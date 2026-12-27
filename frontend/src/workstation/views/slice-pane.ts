@@ -242,7 +242,7 @@ export class SlicePane extends Pane {
     if (w > 220) drawText(ctx, name.slice(0, 26), 10, 34, { color: '#a3b2c9' });
     if (image && image.texture.reduction > 1 && w > 260) drawText(ctx, `shown at 1/${image.texture.reduction} resolution`, 10, 50, { color: '#e5ab4f' });
     if (!image) {
-      const text = load?.status === 'error' ? load.message : `Loading image ${load?.status === 'loading' ? `${Math.round(load.progress * 100)} %` : ''}`;
+      const text = load?.status === 'error' ? load.message : `Loading image ${load?.status === 'loading' ? `${Math.round(load.progress * 100)}%` : ''}`;
       drawText(ctx, text, w / 2, h / 2 - 14, { font: `12px ${SANS}`, align: 'center', color: load?.status === 'error' ? '#f0847c' : '#a3b2c9' });
       return;
     }

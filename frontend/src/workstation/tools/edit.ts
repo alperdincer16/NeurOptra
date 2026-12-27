@@ -9,7 +9,7 @@ import { beginSculpt } from '@/lib/geometry/sculpt';
 import { selection as select } from '@/lib/geometry/selection';
 import { topologyOf } from '@/lib/geometry/topology';
 import type { Sight } from '@/lib/surgery/sight';
-import { add, cross, dist, dot, frameMatrix, invertAffine, multiply, normalize, perpendicular, scale, sub, transformDirection, transformPoint } from '@/lib/vec';
+import { add, cross, dist, dot, frameMatrix, IDENTITY, invertAffine, multiply, normalize, perpendicular, scale, sub, transformDirection, transformPoint } from '@/lib/vec';
 import { setGhost, setLive } from '../engine/live';
 import { bvhOf } from '../engine/mesh-prep';
 import { boundingSphere, LiveSurface, solidMaterial } from '../engine/scene-renderer';
@@ -17,7 +17,7 @@ import { shadedGeometry } from '../engine/shapes';
 import { session } from '../session';
 import { findMesh } from '../state/case';
 import { applyCut, cancelCut, previewCut, useCut } from '../state/cut';
-import { commitEdit, currentSelection, editable, elementsObject, selectedVertices, setSelection } from '../state/edit';
+import { commitEdit, currentSelection, editable, elementsObject, refreshSelection, selectedVertices, setSelection } from '../state/edit';
 import { busy } from '../state/operations';
 import { changeObject } from '../state/plan';
 import { options, setOptions } from '../state/tool-options';
@@ -26,6 +26,7 @@ import { drawPlate, strokeLine } from '../views/pane';
 import { redrawOverlays, redrawScenes } from '../views/panes';
 import type { ScenePane } from '../views/scene-pane';
 import { ANATOMICAL, drawGizmo, GizmoDrag, handleAt, objectAxes, sliceView, viewOf, type GizmoFrame, type GizmoView, type Handle } from './gizmo';
+import { RegionPreview, transformRegion } from './region';
 import { registerTool, type ScenePointer, type ToolPointer } from './types';
 
 /** Tools act on the selected structure; without one, the first click selects what was hit. */
@@ -123,7 +124,8 @@ registerTool({
     if (!editable()) return;
     if (method === 'polygon') {
       if (region?.pane === p.pane && region.kind === 'polygon') {
-        if (p.clicks > 1) return pickRegion();
+        const [first] = region.points;
+        if (p.clicks > 1 || (region.points.length > 2 && Math.hypot(first.x - p.x, first.y - p.y) < 8)) return pickRegion();
         region.points.push({ x: p.x, y: p.y });
       } else region = { pane: p.pane, kind: 'polygon', points: [{ x: p.x, y: p.y }], how: modifier(p) };
     } else region = { pane: p.pane, kind: method, points: [{ x: p.x, y: p.y }], how: modifier(p) };
@@ -296,7 +298,7 @@ registerTool({
     const label = `${LABELS[options().sculpt.tool]} ${findMesh(s.meshId)?.name ?? ''}`.trim();
     queue = queue.then(async () => {
       try {
-        await commitEdit(s.meshId, mesh, label, 'sculpt', true);
+        await commitEdit(s.meshId, mesh, label, { type: 'sculpt', keepSelection: true });
       } catch (error) {
         toast.error('The stroke was not kept', error);
       } finally {
@@ -362,7 +364,7 @@ registerTool({
     void busy('Erasing', async () => {
       try {
         const mesh = await session().geometry.deleteFaces(done.data, done.faces!.elements);
-        await commitEdit(done.object.mesh_id, mesh, `Erase surface of ${findMesh(done.object.mesh_id)?.name}`, 'erase');
+        await commitEdit(done.object.mesh_id, mesh, `Erase surface of ${findMesh(done.object.mesh_id)?.name}`, { type: 'erase' });
       } finally {
         setGhost('solids', 'erase', null);
       }
@@ -559,8 +561,16 @@ registerTool({
 
 // ---------------------------------------------------------------- transform
 
-let moving: { drag: GizmoDrag; object: StageObject; text: string; matrix: Matrix4Elements; vertices: Uint32Array | null; data: MeshData } | null = null;
+let moving: { drag: GizmoDrag; object: StageObject; text: string; matrix: Matrix4Elements; region: RegionPreview | null } | null = null;
 let over: Handle | null = null;
+/** Drops an unfinished movement. */
+function stopMoving(): void {
+  if (!moving) return;
+  setLive(moving.object.mesh_id, null);
+  moving.region?.dispose();
+  if (moving.region) refreshSelection();
+  moving = null;
+}
 
 export function transformFrame(): GizmoFrame | null {
   const target = editable(true);
@@ -578,46 +588,8 @@ export function transformFrame(): GizmoFrame | null {
   if (moving) center = transformPoint(moving.matrix, center);
   return { pivot: pivot === 'cursor' ? view().cursor : center, ...(space === 'anatomical' ? ANATOMICAL : objectAxes(object.transform)), scalable: true };
 }
-/** Moves selected vertices; others within the falloff distance follow with decreasing weight. */
-export function transformRegion(data: MeshData, vertices: Uint32Array, matrix: Matrix4Elements, falloffMm: number): MeshData {
-  const positions = data.positions.slice();
-  const weight = new Float32Array(positions.length / 3);
-  for (const v of vertices) weight[v] = 1;
-  if (falloffMm > 0) {
-    // Shortest way along the edges, from the selection outwards.
-    const { vertexNeighborOffsets: offsets, vertexNeighbors: neighbors } = topologyOf(data);
-    const reached = new Float32Array(weight.length).fill(Infinity);
-    for (const v of vertices) reached[v] = 0;
-    let front = [...vertices];
-    while (front.length) {
-      const next: number[] = [];
-      for (const v of front) {
-        for (let i = offsets[v]; i < offsets[v + 1]; i++) {
-          const n = neighbors[i];
-          const d = reached[v] + Math.hypot(positions[v * 3] - positions[n * 3], positions[v * 3 + 1] - positions[n * 3 + 1], positions[v * 3 + 2] - positions[n * 3 + 2]);
-          if (d < reached[n] - 1e-6 && d < falloffMm) {
-            reached[n] = d;
-            next.push(n);
-          }
-        }
-      }
-      front = [...new Set(next)];
-    }
-    for (let v = 0; v < weight.length; v++) {
-      if (reached[v] < falloffMm) {
-        const t = 1 - reached[v] / falloffMm;
-        weight[v] = t * t * (3 - 2 * t);
-      }
-    }
-  }
-  for (let v = 0; v < weight.length; v++) {
-    if (!weight[v]) continue;
-    const p: Vec3 = [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
-    const q = transformPoint(matrix, p);
-    for (let c = 0; c < 3; c++) positions[v * 3 + c] = p[c] + (q[c] - p[c]) * weight[v];
-  }
-  return { positions, indices: data.indices };
-}
+/** A movement given in world coordinates, as it acts on the coordinates of the object. */
+const localMatrix = (object: StageObject, matrix: Matrix4Elements): Matrix4Elements => multiply(invertAffine(object.transform), multiply(matrix, object.transform));
 /** Applies a change in world coordinates to the object or its selected region. */
 export async function transformBy(matrix: Matrix4Elements, label: string): Promise<void> {
   const target = editable();
@@ -626,19 +598,23 @@ export async function transformBy(matrix: Matrix4Elements, label: string): Promi
   const name = findMesh(object.mesh_id)?.name ?? 'structure';
   const vertices = options().transform.target === 'selection' ? selectedVertices() : undefined;
   if (vertices?.length) {
-    const local = multiply(invertAffine(object.transform), multiply(matrix, object.transform));
-    await busy('Moving the region', () => commitEdit(object.mesh_id, transformRegion(data, vertices, local, options().transform.falloffMm / scaleOf(object.transform)), `${label} region of ${name}`, 'transform-region', true));
+    const local = localMatrix(object, matrix);
+    await busy('Moving the region', () => commitEdit(object.mesh_id, transformRegion(data, vertices, local, options().transform.falloffMm / scaleOf(object.transform)), `${label} region of ${name}`, { type: 'transform-region', keepSelection: true, simulated: true }));
   } else changeObject(`${label} ${name}`, object.mesh_id, { transform: multiply(matrix, object.transform) });
 }
-export const resetTransform = (meshId: string): void => changeObject('Reset position', meshId, { transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] });
+export const resetTransform = (meshId: string): void => changeObject('Reset position', meshId, { transform: IDENTITY });
 
 registerTool({
   id: 'transform',
   works: 'both',
   targets: onlySelected,
   cursor: () => (over ? 'move' : 'grab'),
-  activate: () => setView({ hint: 'Drag an arrow, ring or box. Ctrl snaps to 1 mm and 5°. Moving anatomy is a simulation and marked as such.' }),
-  deactivate() { moving = null; over = null; },
+  activate() {
+    // Whoever has just selected a region means that region.
+    setOptions('transform', { target: currentSelection() ? 'selection' : 'object' });
+    setView({ hint: 'Drag an arrow, ring or box. Ctrl snaps to 1 mm and 5°. Moving anatomy is a simulation and marked as such.' });
+  },
+  deactivate() { stopMoving(); over = null; },
   down(p) {
     const camera = viewOf(p);
     const frame = transformFrame();
@@ -646,8 +622,11 @@ registerTool({
     if (!handle || !frame || !camera) return false;
     const target = editable();
     if (!target) return;
-    const vertices = options().transform.target === 'selection' ? (selectedVertices() ?? null) : null;
-    moving = { drag: new GizmoDrag(frame, camera, handle, p), object: target.object, data: target.data, text: '', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], vertices };
+    const { object, data } = target;
+    const vertices = options().transform.target === 'selection' ? selectedVertices() : undefined;
+    const shading = session().meshes.peek(object.version_id)?.gpu.prepared.shading;
+    const region = vertices?.length && shading ? new RegionPreview(data, vertices, options().transform.falloffMm / scaleOf(object.transform), shading.slice(), object.transform, currentSelection()?.selection ?? null) : null;
+    moving = { drag: new GizmoDrag(frame, camera, handle, p), object, text: '', matrix: [...IDENTITY], region };
   },
   click(p) {
     if (p.on === '3d' && p.hit) setView({ cursor: p.hit.point });
@@ -661,15 +640,21 @@ registerTool({
     const { matrix, text } = moving.drag.update(p, p.ctrl);
     moving.matrix = matrix;
     moving.text = text;
-    if (!moving.vertices) setLive(moving.object.mesh_id, { matrix: multiply(matrix, moving.object.transform) });
+    if (moving.region) {
+      moving.region.update(localMatrix(moving.object, matrix));
+      setLive(moving.object.mesh_id, { surface: moving.region.surface });
+    } else setLive(moving.object.mesh_id, { matrix: multiply(matrix, moving.object.transform) });
     redrawOverlays();
   },
   up() {
     const done = moving;
+    if (!done?.text) return stopMoving();
     moving = null;
-    if (!done || !done.text) return;
     const { kind } = done.drag.handle;
-    void transformBy(done.matrix, kind === 'turn' ? 'Rotate' : kind === 'scale' || kind === 'size' ? 'Scale' : 'Move').finally(() => setLive(done.object.mesh_id, null));
+    void transformBy(done.matrix, kind === 'turn' ? 'Rotate' : kind === 'scale' || kind === 'size' ? 'Scale' : 'Move').finally(() => {
+      setLive(done.object.mesh_id, null);
+      done.region?.dispose();
+    });
   },
   hover(p) {
     const camera = viewOf(p);
@@ -679,8 +664,7 @@ registerTool({
   },
   key(event) {
     if (event.key !== 'Escape' || !moving) return false;
-    setLive(moving.object.mesh_id, null);
-    moving = null;
+    stopMoving();
     return true;
   },
   drawSlice(ctx, pane) {

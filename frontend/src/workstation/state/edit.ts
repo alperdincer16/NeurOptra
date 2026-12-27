@@ -41,7 +41,7 @@ export function editable(quiet = false): { object: StageObject; data: MeshData }
 export function setSelection(object: Pick<StageObject, 'mesh_id' | 'version_id'> | null, selection: Selection | null): void {
   const some = object && selection?.elements.length ? selection : null;
   useEdit.setState({ meshId: some ? object!.mesh_id : null, versionId: some ? object!.version_id : null, selection: some });
-  showSelection();
+  refreshSelection();
 }
 /** Selection on the version that is shown now; null when it belongs to an older shape. */
 export function currentSelection(): { object: StageObject; data: MeshData; selection: Selection } | null {
@@ -111,7 +111,7 @@ export function elementsObject(data: MeshData, matrix: number[], selection: Sele
   object.frustumCulled = false;
   return object;
 }
-function showSelection(): void {
+export function refreshSelection(): void {
   live.selection = null;
   const now = hasSession() && view().mode === 'edit' ? currentSelection() : null;
   if (now) live.selection = elementsObject(now.data, now.object.transform, now.selection);
@@ -120,10 +120,10 @@ function showSelection(): void {
 /** Keeps the highlight in step with undo, step changes and the mode. */
 export function watchSelection(): () => void {
   const stops = [
-    usePlan.subscribe((s, b) => s.document !== b.document && useEdit.getState().selection && showSelection()),
+    usePlan.subscribe((s, b) => s.document !== b.document && useEdit.getState().selection && refreshSelection()),
     useView.subscribe((s, b) => {
       if (s.selectedMesh !== b.selectedMesh && useEdit.getState().meshId && s.selectedMesh !== useEdit.getState().meshId) setSelection(null, null);
-      else if (s.mode !== b.mode) showSelection();
+      else if (s.mode !== b.mode) refreshSelection();
     }),
   ];
   return () => {
@@ -135,16 +135,22 @@ export function watchSelection(): () => void {
 
 // ----------------------------------------------------------------- writing
 
+interface EditOptions {
+  type?: string;
+  keepSelection?: boolean;
+  /** Moves anatomy instead of correcting how it was reconstructed */
+  simulated?: boolean;
+}
 /**
- * Stores an edited surface (in the object's own coordinates): as a correction of the
- * reconstruction while the structure is still untouched by surgery, as a simulated change after that.
+ * Stores an edited surface (in the object's own coordinates): as an edit of the reconstruction
+ * while the structure is still untouched by surgery, as a simulated change after that.
  */
-export async function commitEdit(id: string, mesh: MeshData, label: string, type = 'edit', keepSelection = false): Promise<void> {
+export async function commitEdit(id: string, mesh: MeshData, label: string, { type = 'edit', keepSelection = false, simulated = false }: EditOptions = {}): Promise<void> {
   const meshId = withFinalIds(id);
   const object = stageObjectOf(meshId);
   if (!object) return;
   const before = keepSelection ? useEdit.getState().selection : null;
-  if (canCorrect(object)) await commitCorrection(meshId, mesh, label);
+  if (!simulated && canCorrect(object)) await commitCorrection(meshId, mesh, label);
   else await commit(type, { label, params: { mesh_id: meshId }, changes: [{ meshId, mesh: object.transform.every((v, i) => v === (i % 5 ? 0 : 1)) ? mesh : transformMesh(mesh, object.transform) }] });
   setSelection(before ? (stageObjectOf(meshId) ?? null) : null, before);
 }

@@ -230,7 +230,7 @@ registerTool({
   id: 'polygon',
   works: 'slice',
   cursor: () => 'crosshair',
-  activate: () => setView({ hint: 'Click the corners. Double-click or Enter fills the region, Ctrl+Enter removes it, Backspace deletes the last corner.' }),
+  activate: () => setView({ hint: 'Click the corners. Clicking the first one again, a double-click or Enter fills the region; with Ctrl it is removed. Backspace deletes the last corner.' }),
   deactivate: drop,
   down(p) {
     if (p.on !== 'slice') return false;
@@ -239,7 +239,8 @@ registerTool({
       if (!editable(p)) return;
       outline = { pane: p.pane, points: [], hover: null, tool: 'polygon' };
     }
-    if (p.clicks > 1) return closePolygon(!p.ctrl);
+    const first = outline.points.length > 2 ? p.pane.toPane(outline.points[0]) : null;
+    if (p.clicks > 1 || (first && Math.hypot(first.x - p.x, first.y - p.y) < 8)) return closePolygon(!p.ctrl);
     outline.points.push(p.world);
     redrawOverlays();
   },

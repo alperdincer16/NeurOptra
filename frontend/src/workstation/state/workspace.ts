@@ -7,13 +7,14 @@ import { gridCenter, gridOf } from '../engine/volume';
 import { closeSession, hasSession, openSession, session, type Session } from '../session';
 import { mainScene, redrawAll, redrawOverlays, redrawScenes, redrawSlices, slicePanes } from '../views/panes';
 import { analyzeTrajectory, resetAnalysis, useAnalysis } from './analysis';
-import { findSeries, loadCase, resetCase, useCase } from './case';
+import { findMesh, findSeries, loadCase, resetCase, useCase } from './case';
 import { changePlan, currentStage, localVersions, openPlan, resetPlan, usePlan } from './plan';
 import { adoptMeshes } from './plan-data';
 import { watchSelection } from './edit';
 import { resetMaskEdits, saveMasks, hasUnsavedMasks } from './masks';
 import { save, startAutosave } from './sync';
 import { resetExposure } from './exposure';
+import { resetAcPc } from './stereotaxy';
 import { resetMeasures } from './measures';
 import { resetTracts, useTracts } from './tracts';
 import { resetView, restoreView, savedView, setView, SLICE_KINDS, useView, view, type LayoutKey, type ViewState } from './view';
@@ -79,6 +80,7 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
       resetAnalysis();
       resetMeasures();
       resetExposure();
+      resetAcPc();
       resetTracts();
       localVersions.clear();
       resetMaskEdits();
@@ -108,6 +110,7 @@ export async function switchPlan(planId: string | null, stageId?: string): Promi
   clearLive();
   resetMeasures();
   resetExposure();
+  resetAcPc();
   const meshes = await planMeshes(plan);
   openPlan(plan, meshes, `Plan ${useCase.getState().plans.length + 1}`);
   changePlan('', (d) => ({ ...d, data: { ...adoptMeshes(d.data, meshes), ...(stageId ? { active_stage_id: stageId } : {}) } }), { undoable: false });
@@ -136,6 +139,7 @@ function connect(current: Session): () => void {
       if (changed(SCENE_KEYS) || (imageShown && changed(SCENE_IMAGE_KEYS)) || (planes && state.cursor !== before.cursor)) redrawScenes();
       if (changed(OVERLAY_KEYS)) redrawOverlays();
       if (state.seriesId !== before.seriesId || state.hiddenMasks !== before.hiddenMasks) loadMasks();
+      linkSelection(state, before);
     }),
     usePlan.subscribe((state, before) => {
       if (state.document === before.document) return;
@@ -181,6 +185,18 @@ function connect(current: Session): () => void {
     window.removeEventListener('beforeunload', onLeave);
     clearTimeout(analysisTimer);
   };
+}
+
+/** A mask and the surface made from it are one structure to the user: choosing one chooses the other. */
+function linkSelection(state: ViewState, before: ViewState): void {
+  const { meshes, segmentations } = useCase.getState();
+  if (state.selectedMesh && state.selectedMesh !== before.selectedMesh) {
+    const mask = segmentations.find((s) => s.id === findMesh(state.selectedMesh!)?.segmentation_id);
+    if (mask && mask.id !== state.selectedSegmentation) setView({ selectedSegmentation: mask.id });
+  } else if (state.selectedSegmentation && state.selectedSegmentation !== before.selectedSegmentation) {
+    const mesh = meshes.find((m) => m.segmentation_id === state.selectedSegmentation && currentStage().objects.some((o) => o.mesh_id === m.id));
+    if (mesh && mesh.id !== state.selectedMesh) setView({ selectedMesh: mesh.id });
+  }
 }
 
 let analysisTimer: ReturnType<typeof setTimeout> | undefined;

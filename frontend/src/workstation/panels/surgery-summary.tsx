@@ -1,9 +1,9 @@
 'use client';
 /** What the simulated surgery achieved in this step: resection, exposure, canal, and every operation with its numbers. */
 import clsx from 'clsx';
-import { Crosshair } from 'lucide-react';
+import { Crosshair, EyeOff } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Datum, Section, SelectField, toast } from '@/components/ui';
+import { Button, Datum, IconButton, Section, SelectField, toast } from '@/components/ui';
 import { formatArea, formatMeasure, formatMm, formatPercent, formatVolume } from '@/lib/format';
 import { formatPoint } from '@/lib/vec';
 import { tissueOf } from '../state/anatomy';
@@ -12,9 +12,11 @@ import { useCase } from '../state/case';
 import { exposureKey, keepExposure, measureExposure, useExposure } from '../state/exposure';
 import { measureObject, resections, useMeasures } from '../state/measures';
 import { meshOptions } from '../state/operations';
+import { setVisible } from '../state/objects';
 import { usePlan, useStage } from '../state/plan';
-import { acpcCoordinates, clearAcPc, formatAcPc, markAcPc, markedAcPc, type AcPc } from '../state/stereotaxy';
+import { acpcCoordinates, clearAcPc, formatAcPc, useAcPc } from '../state/stereotaxy';
 import { setView, useView } from '../state/view';
+import { ACPC_POINTS, startAcPc } from '../tools/acpc';
 import { Note } from './tool-settings';
 
 export function SurgerySummary() {
@@ -106,6 +108,18 @@ function ExposureSection() {
                 <Datum label="Working angle, narrowest">{result.angles.narrowestDeg.toFixed(0)}°</Datum>
               </>
             ) : <Datum label="Working angle">none</Datum>}
+            {result.inTheWay.length > 0 && (
+              <div className="mt-2">
+                <p className="text-xs text-dim">In the way, each on its own</p>
+                {result.inTheWay.slice(0, 5).map((b) => (
+                  <div key={b.meshId} className="flex h-6 items-center gap-2 text-[13px]">
+                    <span className="min-w-0 flex-1 truncate" title={b.name}>{b.name}</span>
+                    <span className="num text-xs text-dim">{formatPercent(b.share)}</span>
+                    <IconButton size="sm" label={`Hide ${b.name}`} description="Counts as retracted or removed." disabled={!current} onClick={() => setVisible([b.meshId], false)}><EyeOff size={13} /></IconButton>
+                  </div>
+                ))}
+              </div>
+            )}
             {!current && <p className="mt-1 text-xs text-warn">The step has changed since. Measure again.</p>}
             {current && !readOnly && <Button size="sm" className="mt-1.5" onClick={keepExposure}>Keep in this step</Button>}
           </div>
@@ -154,9 +168,6 @@ function CanalSection() {
   );
 }
 
-const POINTS: { key: keyof AcPc; label: string; full: string }[] = [
-  { key: 'ac', label: 'AC', full: 'Anterior commissure' }, { key: 'pc', label: 'PC', full: 'Posterior commissure' }, { key: 'midline', label: 'Midline', full: 'Any other point in the midsagittal plane, e.g. in the falx' },
-];
 /** Shown when functional planning starts: with electrodes, or once the points are set. */
 function StereotaxySection() {
   const tool = useView((s) => s.tool);
@@ -164,22 +175,22 @@ function StereotaxySection() {
   const readOnly = useCase((s) => s.readOnly);
   const acpc = usePlan((s) => s.document.data.acpc);
   const electrodes = useStage().trajectories.some((t) => t.purpose === 'electrode');
-  const [, refresh] = useState(0);
-  if (!acpc && !electrodes && tool !== 'electrode') return null;
-  const marked = markedAcPc();
+  const { marked, next } = useAcPc();
+  if (!acpc && !electrodes && tool !== 'electrode' && tool !== 'acpc') return null;
+  const points = acpc ?? marked;
   return (
     <Section title="AC–PC coordinates" id="ws-acpc">
       <div className="space-y-1.5 text-[13px]">
-        {POINTS.map(({ key, label, full }) => (
+        {ACPC_POINTS.map(({ key, label, full }) => (
           <div key={key} className="flex h-7 items-center gap-2">
-            <span className="w-14 text-dim" title={full}>{label}</span>
-            {marked[key] ? <button type="button" className="num min-w-0 flex-1 truncate text-left text-xs hover:text-accent" title="Show in all panes" onClick={() => setView({ cursor: marked[key] })}>{formatPoint(marked[key])}</button> : <span className="flex-1 text-xs text-faint">not set</span>}
-            {!readOnly && <Button size="sm" icon={<Crosshair size={13} />} onClick={() => { if (!markAcPc(key)) toast.info('These points are too close together', { description: 'AC, PC and the midline point must span the midsagittal plane.' }); refresh((n) => n + 1); }}>Set</Button>}
+            <span className="w-14 text-dim" title={`Click ${full}`}>{label}</span>
+            {points[key] ? <button type="button" className="num min-w-0 flex-1 truncate text-left text-xs hover:text-accent" title="Show in all panes" onClick={() => setView({ cursor: points[key] })}>{formatPoint(points[key])}</button> : <span className="flex-1 text-xs text-faint">not set</span>}
+            {!readOnly && <Button size="sm" icon={<Crosshair size={13} />} aria-label={`Set ${label}`} aria-pressed={next === key} className={clsx(next === key && 'border-accent text-accent')} onClick={() => startAcPc(key)}>{next === key ? 'Click it' : 'Set'}</Button>}
           </div>
         ))}
         {acpc && <Datum label="Crosshair">{formatAcPc(acpcCoordinates(cursor, acpc))}</Datum>}
-        {acpc && !readOnly && <Button size="sm" onClick={() => { clearAcPc(); refresh((n) => n + 1); }}>Remove points</Button>}
-        <Note>Set the crosshair on each point first. Values are millimeters from the midcommissural point.</Note>
+        {acpc && !readOnly && <Button size="sm" onClick={clearAcPc}>Remove points</Button>}
+        <Note>Values are millimeters from the midcommissural point.</Note>
       </div>
     </Section>
   );

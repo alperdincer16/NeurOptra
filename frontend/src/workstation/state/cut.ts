@@ -13,7 +13,7 @@ import { commitEdit } from './edit';
 import { busy, commit } from './operations';
 import { onFinalIds, stageObjectOf } from './plan';
 import { remapIds } from './plan-data';
-import { options } from './tool-options';
+import { options, setOptions } from './tool-options';
 import { transformMesh } from '@/lib/geometry/mesh';
 
 export interface PendingCut { meshId: string; versionId: string; a: MeshData; b: MeshData; volumes: [number | null, number | null] }
@@ -40,6 +40,9 @@ export async function previewCut(meshId: string, parts: { a: MeshData; b: MeshDa
   const { background } = session();
   const [ma, mb] = await Promise.all([background.measure(parts.a), background.measure(parts.b)]);
   useCut.setState({ pending: { meshId, versionId: object.version_id, ...parts, volumes: [ma.volumeMm3, mb.volumeMm3] }, shape: null });
+  // The larger part stays unless the user swaps them; a drawn shape always marks what is cut out.
+  const larger = (ma.volumeMm3 ?? ma.areaMm2) >= (mb.volumeMm3 ?? mb.areaMm2) ? 'a' : 'b';
+  setOptions('cut', { keep: options().cut.method === 'plane' ? larger : 'a' });
   showCut();
 }
 /** The part that stays in its own color, the part that goes in red. */
@@ -71,7 +74,7 @@ export async function applyCut(): Promise<void> {
   const kept = keep === 'a' ? pending.a : pending.b;
   const other = keep === 'a' ? pending.b : pending.a;
   await busy('Cutting', async () => {
-    if (result === 'remove') await commitEdit(pending.meshId, kept, `Cut ${mesh.name}`, 'cut');
+    if (result === 'remove') await commitEdit(pending.meshId, kept, `Cut ${mesh.name}`, { type: 'cut' });
     else {
       const world = (m: MeshData) => transformMesh(m, object.transform);
       await commit('separate', {

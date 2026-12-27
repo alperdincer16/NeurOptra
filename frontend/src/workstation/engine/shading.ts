@@ -179,12 +179,14 @@ uniform sampler3D uImage;
 uniform mat4 uImageFromWorld;
 uniform vec2 uImageWindow, uViewport;
 uniform bool uImageOn, uBehind;
+uniform float uTie;
 uniform sampler2D uOpaqueDepth;
 in vec3 vWorld;
 out vec4 outColor;
 void main() {
   if (isClipped(vWorld)) discard;
-  if (uBehind && gl_FragCoord.z > texture(uOpaqueDepth, gl_FragCoord.xy / uViewport).r) discard;
+  // Cut faces of nested structures lie in the same plane: uTie says which one is on top.
+  if (uBehind && gl_FragCoord.z > texture(uOpaqueDepth, gl_FragCoord.xy / uViewport).r + uTie) discard;
   vec3 color = shade(uColor, uFacing, vec3(0.0, 0.0, 1.0), 0.0, vec4(0.6, 0.0, 1.0, 0.0)) * 0.9;
   vec3 t = (uImageFromWorld * vec4(vWorld, 1.0)).xyz;
   if (uImageOn && all(greaterThanEqual(t, vec3(0.0))) && all(lessThanEqual(t, vec3(1.0)))) {
@@ -238,6 +240,21 @@ uniform sampler2D uLayer;
 in vec2 vUv;
 out vec4 outColor;
 void main() { outColor = texture(uLayer, vUv); }`;
+
+/**
+ * Adds one translucent structure to those already collected. The depth test decides per pixel
+ * whether it lies in front of them or behind; the slack keeps equal depths (cut faces) together.
+ */
+export const collectFragment = /* glsl */ `
+precision highp float;
+uniform sampler2D uLayer, uDepth;
+in vec2 vUv;
+out vec4 outColor;
+void main() {
+  outColor = texture(uLayer, vUv);
+  if (outColor.a <= 0.0) discard;
+  gl_FragDepth = min(texture(uDepth, vUv).r + 1e-6, 1.0);
+}`;
 
 /** Front-to-back ray marching with gradient shading. */
 export const volumeFragment = /* glsl */ `

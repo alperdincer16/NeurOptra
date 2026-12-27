@@ -130,9 +130,10 @@ export abstract class Pane {
       const box = el.getBoundingClientRect();
       return {
         x: event.clientX - box.left, y: event.clientY - box.top, button: event.button, buttons: event.buttons, shift: event.shiftKey, alt: event.altKey,
-        ctrl: event.ctrlKey || event.metaKey, clicks: event.detail, touch: 'pointerType' in event && event.pointerType === 'touch',
+        ctrl: event.ctrlKey || event.metaKey, clicks: 1, touch: 'pointerType' in event && event.pointerType === 'touch',
       };
     };
+    let last = { time: -Infinity, x: 0, y: 0, button: 0, clicks: 0 };
     el.addEventListener('contextmenu', (event) => event.preventDefault(), options);
     el.addEventListener('pointerdown', (event) => {
       const p = read(event);
@@ -145,6 +146,10 @@ export abstract class Pane {
         if (this.touches.size > 1) return;
       }
       if (this.captured) return;
+      // Browsers count clicks for mouse events only, not for pointer events.
+      const again = event.timeStamp - last.time < 400 && event.button === last.button && Math.hypot(p.x - last.x, p.y - last.y) < 6;
+      p.clicks = again ? last.clicks + 1 : 1;
+      last = { time: event.timeStamp, x: p.x, y: p.y, button: event.button, clicks: p.clicks };
       el.setPointerCapture(event.pointerId);
       (document.activeElement as HTMLElement | null)?.blur?.();
       this.captured = p;
@@ -236,6 +241,41 @@ export function drawPlate(ctx: CanvasRenderingContext2D, text: string, x: number
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(text, x, y + 0.5);
+}
+
+export interface Label {
+  text: string;
+  color: string;
+  strong?: boolean;
+  /** Wanted middle of the label */
+  x: number;
+  y: number;
+  /** What it belongs to. A line leads there when the label had to move, or always with `lead` */
+  at: { x: number; y: number };
+  lead?: boolean;
+}
+const ROW = 21;
+/** Draws labels so that none covers another or leaves the picture. */
+export function drawLabels(ctx: CanvasRenderingContext2D, labels: Label[], width: number, height: number): void {
+  const within = (v: number, margin: number, size: number) => Math.max(margin, Math.min(size - margin, v));
+  const placed: { label: Label; x: number; y: number; w: number }[] = [];
+  // The selected ones get their place first.
+  for (const label of [...labels].sort((a, b) => Number(b.strong ?? false) - Number(a.strong ?? false) || a.y - b.y)) {
+    ctx.font = `${label.strong ? 600 : 500} 11px ${SANS}`;
+    const w = ctx.measureText(label.text).width + 10;
+    const x = within(label.x, Math.min(w / 2 + 2, width / 2), width);
+    const wanted = within(label.y, 11, height);
+    let y = wanted;
+    for (let i = 0; i <= 2 * placed.length + 2; i++) {
+      const next = wanted + Math.ceil(i / 2) * ROW * (i % 2 ? -1 : 1);
+      if (next < 11 || next > height - 11 || placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 + 3 && Math.abs(p.y - next) < ROW)) continue;
+      y = next;
+      break;
+    }
+    placed.push({ label, x, y, w });
+  }
+  for (const { label, x, y } of placed) if (label.lead || Math.hypot(x - label.x, y - label.y) > 6) strokeLine(ctx, [label.at, { x, y }], label.color, { width: 1.2 });
+  for (const { label, x, y } of placed.reverse()) drawPlate(ctx, label.text, x, y, label.color, label.strong);
 }
 
 export function drawDot(ctx: CanvasRenderingContext2D, x: number, y: number, color: string, radius = 4, filled = true): void {

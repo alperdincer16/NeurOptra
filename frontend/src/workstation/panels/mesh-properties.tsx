@@ -80,7 +80,7 @@ function Overview({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
 
       <div className="mt-3 space-y-2.5 border-t border-line pt-3">
         <Pair label="Color"><ColorPicker label={`Color of ${mesh.name}`} value={object.color} onChange={(color) => set({ color }, 'Color')} /></Pair>
-        <Slider label="Opacity" value={object.opacity} min={0} max={1} step={0.01} format={(v) => `${Math.round(v * 100)} %`} onChange={(opacity) => set({ opacity }, 'Opacity')} />
+        <Slider label="Opacity" value={object.opacity} min={0} max={1} step={0.01} format={(v) => `${Math.round(v * 100)}%`} onChange={(opacity) => set({ opacity }, 'Opacity')} />
         <Pair label="Material">
           <SelectField small className="w-32" ariaLabel="Material" value={material} onChange={(v) => set({ material: v as StageObject['material'] }, 'Material')} options={[{ value: 'tissue', label: 'Tissue' }, { value: 'bone', label: 'Bone' }, { value: 'matte', label: 'Matte' }, { value: 'glossy', label: 'Glossy' }]} />
         </Pair>
@@ -209,7 +209,7 @@ function RepairTools({ object }: { object: StageObject }) {
             { value: 'taubin', label: 'Keeps volume', tooltip: 'Taubin smoothing', description: 'Removes steps without shrinking.' }, { value: 'laplacian', label: 'Stronger', tooltip: 'Laplacian smoothing', description: 'Smooths more, and shrinks the structure slightly.' },
           ]} />
           <Slider label="Passes" value={smooth.iterations} min={1} max={60} onChange={(iterations) => setSmooth({ ...smooth, iterations })} />
-          <Slider label="Strength" value={smooth.strength} min={0.05} max={1} step={0.05} format={(v) => `${Math.round(v * 100)} %`} onChange={(strength) => setSmooth({ ...smooth, strength })} />
+          <Slider label="Strength" value={smooth.strength} min={0.05} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(strength) => setSmooth({ ...smooth, strength })} />
           {run(() => smoothMesh(smooth.method, smooth.iterations, smooth.strength), 'Smooth')}
         </div>
 
@@ -340,7 +340,7 @@ function Versions({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
           <Pair label="Difference to the shown version"><Switch label={<span className="text-xs font-normal">Colors</span>} checked={heat} onChange={showHeat} /></Pair>
           <Datum label="Largest">{formatMm(deviation.maxMm)}</Datum>
           <Datum label="Mean">{formatMm(deviation.meanMm)}</Datum>
-          <Datum label="95 % of the surface below">{formatMm(deviation.p95Mm)}</Datum>
+          <Datum label="95% of the surface below">{formatMm(deviation.p95Mm)}</Datum>
           {heat && <HeatScale range={heatScale(deviation)} />}
           {deviation.maxMm > TOLERANCE_MM && <p className="mt-1.5 text-xs text-warn">More than {TOLERANCE_MM} mm in places. Check the outline against the images.</p>}
         </div>

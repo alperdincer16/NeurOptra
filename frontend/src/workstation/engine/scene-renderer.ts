@@ -2,9 +2,11 @@
  * Draws the 3D scene of one pane.
  *
  * Opaque surfaces come first. Every translucent structure is then drawn by itself into a layer
- * (its nearest surface only, hidden by opaque ones) and blended from far to near. A structure
- * therefore looks like a clean glass shell, and nothing inside another translucent structure
- * ever disappears: a tumor stays visible through brain, dura and skull at the same time.
+ * (its nearest surface only, hidden by opaque ones). A structure therefore looks like a clean
+ * glass shell, and nothing inside another translucent structure ever disappears: a tumor stays
+ * visible through brain, dura and skull at the same time. The layers are collected from the
+ * inner to the outer structures, and each goes above or below the collected ones pixel by
+ * pixel: the skull lies in front of the brain, but behind it where a cut opens both.
  */
 import * as THREE from 'three';
 import type { Vec3 } from '@/lib/api/types';
@@ -14,7 +16,7 @@ import type { Sphere, ViewProjection } from './camera';
 import { asShown, screenQuad, type Gpu } from './gpu';
 import { bufferGeometryOf, bvhOf, type PreparedMesh } from './mesh-prep';
 import {
-  capFragment, compositeFragment, compositeVertex, flatFragment, flatVertex, MATERIALS, planeFragment, planeVertex, stencilFragment, surfaceFragment, surfaceVertex, volumeFragment,
+  capFragment, collectFragment, compositeFragment, compositeVertex, flatFragment, flatVertex, MATERIALS, planeFragment, planeVertex, stencilFragment, surfaceFragment, surfaceVertex, volumeFragment,
   type MaterialKey,
 } from './shading';
 import type { VolumeTexture } from './volume';
@@ -153,6 +155,11 @@ function setClips(uniforms: Record<string, THREE.IUniform>, clips: HalfSpace[]):
   uniforms.uClipCount.value = used.length;
 }
 
+/** Clip planes for an object made with the materials below. */
+export function clipObject(object: THREE.Object3D, clips: HalfSpace[]): void {
+  setClips(((object as THREE.Mesh).material as THREE.ShaderMaterial).uniforms, clips);
+}
+
 /** Unlit color for lines, points and selection overlays. */
 export function flatMaterial(color: string, options: { opacity?: number; vertexColors?: boolean; onTop?: boolean; size?: number; offset?: number } = {}): THREE.ShaderMaterial {
   const translucent = (options.opacity ?? 1) < 1;
@@ -210,6 +217,9 @@ export class SceneRenderer {
   private readonly root = new THREE.Group();
   private main: THREE.WebGLRenderTarget | null = null;
   private layer: THREE.WebGLRenderTarget | null = null;
+  private shells: THREE.WebGLRenderTarget | null = null;
+  private readonly over: THREE.ShaderMaterial;
+  private readonly under: THREE.ShaderMaterial;
   private readonly quad: THREE.Mesh;
   private readonly composite: THREE.ShaderMaterial;
   private readonly volumeMaterial: THREE.ShaderMaterial;
@@ -227,6 +237,12 @@ export class SceneRenderer {
       glslVersion: THREE.GLSL3, vertexShader: compositeVertex, fragmentShader: compositeFragment, uniforms: { uLayer: { value: null } },
       ...premultiplied, transparent: true, depthTest: false, depthWrite: false,
     });
+    const collecting = (options: Partial<THREE.ShaderMaterial>) => new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: compositeVertex, fragmentShader: collectFragment, uniforms: { uLayer: { value: null }, uDepth: { value: null } },
+      ...premultiplied, transparent: true, depthTest: true, ...options,
+    });
+    this.over = collecting({ depthFunc: THREE.LessDepth, depthWrite: true });
+    this.under = collecting({ depthFunc: THREE.GreaterEqualDepth, depthWrite: false, blendSrc: THREE.OneMinusDstAlphaFactor, blendDst: THREE.OneFactor });
     this.volumeMaterial = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: compositeVertex, fragmentShader: volumeFragment, depthTest: false, depthWrite: false,
       uniforms: {
@@ -252,7 +268,7 @@ export class SceneRenderer {
       uniforms: {
         ...clipUniforms(), uSize: { value: 1 }, uColor: { value: new THREE.Color() }, uAccent: { value: ACCENT }, uFacing: { value: new THREE.Vector3() }, uOpacity: { value: 1 }, uDesaturate: { value: 0 },
         uHighlight: { value: 0 }, uImage: { value: null }, uImageFromWorld: { value: new THREE.Matrix4() }, uImageWindow: { value: new THREE.Vector2() }, uViewport: { value: new THREE.Vector2() },
-        uImageOn: { value: false }, uBehind: { value: false }, uOpaqueDepth: { value: null },
+        uImageOn: { value: false }, uBehind: { value: false }, uTie: { value: 0 }, uOpaqueDepth: { value: null },
       },
     }));
     this.cap.matrixAutoUpdate = false;
@@ -263,7 +279,7 @@ export class SceneRenderer {
    * Fills the cut of a closed structure. Counting surface crossings on the visible side leaves a
    * non-zero stencil exactly where the line of sight enters the structure through the cut.
    */
-  private drawCaps(item: SceneItem, frame: SceneFrame, width: number, height: number): void {
+  private drawCaps(item: SceneItem, frame: SceneFrame, width: number, height: number, tie = 0): void {
     const { renderer } = this.gpu;
     const { view } = frame;
     const facing = item.clips.filter((clip) =>
@@ -286,6 +302,7 @@ export class SceneRenderer {
     u.uImageOn.value = frame.cutImage !== null;
     if (frame.cutImage) setImage(u, frame.cutImage);
     u.uBehind.value = shell;
+    u.uTie.value = tie;
     u.uOpaqueDepth.value = shell ? (this.targets(width, height)[0].depthTexture ?? null) : null;
     u.uViewport.value.set(width, height);
     const center = new THREE.Vector3(...item.mesh.sphere.center).applyMatrix4(this.counter.matrix);
@@ -329,7 +346,7 @@ export class SceneRenderer {
       renderer.render(this.root, camera);
       for (const item of cut) this.drawCaps(item, frame, width, height);
     } else {
-      const [main, layer] = this.targets(width, height);
+      const [main, layer, collected] = this.targets(width, height);
       renderer.setRenderTarget(main);
       renderer.setClearColor(asShown(frame.background), 1);
       renderer.clear();
@@ -341,16 +358,28 @@ export class SceneRenderer {
         this.drawVolume(frame.volume, frame, width, height, layer, main);
         this.blend(layer, main);
       }
-      shells.sort((a, b) => b.depth - a.depth);
-      for (const { node, item } of shells) {
-        node.object.visible = true;
-        if (node.wire) node.wire.visible = true;
-        renderer.setRenderTarget(layer);
+      if (shells.length) {
+        shells.sort((a, b) => b.depth - a.depth);
+        const widestOpaque = Math.max(0, ...cut.map((item) => (item.opacity >= 0.995 ? item.mesh.sphere.radius : 0)));
+        renderer.setRenderTarget(collected);
         renderer.clear();
-        renderer.render(node.object, camera);
-        if (cut.includes(item)) this.drawCaps(item, frame, width, height);
-        this.blend(layer, main);
-        node.object.visible = false;
+        for (const { node, item } of shells) {
+          node.object.visible = true;
+          if (node.wire) node.wire.visible = true;
+          renderer.setRenderTarget(layer);
+          renderer.clear();
+          renderer.render(node.object, camera);
+          if (cut.includes(item)) this.drawCaps(item, frame, width, height, item.mesh.sphere.radius < widestOpaque ? 1e-6 : -1e-6);
+          node.object.visible = false;
+          renderer.setRenderTarget(collected);
+          for (const material of [this.under, this.over]) {
+            material.uniforms.uLayer.value = layer.texture;
+            material.uniforms.uDepth.value = layer.depthTexture;
+            this.quad.material = material;
+            renderer.render(this.quad, this.still);
+          }
+        }
+        this.blend(collected, main);
       }
       renderer.setRenderTarget(main);
       this.drawGlass(frame.glass, camera);
@@ -454,8 +483,9 @@ export class SceneRenderer {
       u.uCarveCount.value = carve.length;
       u.uBoxMode.value = item.box ? (item.box.show === 'outside' ? 1 : 2) : 0;
       if (item.box) {
-        // The walls of the block lie exactly on the box and are not tissue surfaces.
-        const inset = item.box.show === 'inside' ? 0.004 : 0;
+        // The walls of the block lie exactly on the box and are not tissue surfaces. The rest reaches
+        // a hair into the box, which closes the seam between the two pieces.
+        const inset = item.box.show === 'inside' ? 0.004 : 0.06;
         u.uBoxMin.value.set(...item.box.min).addScalar(inset);
         u.uBoxMax.value.set(...item.box.max).addScalar(-inset);
       }
@@ -547,27 +577,34 @@ export class SceneRenderer {
     this.gpu.renderer.render(this.quad, this.still);
   }
 
-  private targets(width: number, height: number): [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget] {
-    if (!this.main || !this.layer || this.main.width !== width || this.main.height !== height) {
-      this.main?.dispose();
-      this.main?.depthTexture?.dispose();
-      this.layer?.dispose();
+  private targets(width: number, height: number): [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget, THREE.WebGLRenderTarget] {
+    if (!this.main || !this.layer || !this.shells || this.main.width !== width || this.main.height !== height) {
+      this.disposeTargets();
       const samples = this.gpu.software ? 0 : 4;
-      const depthTexture = new THREE.DepthTexture(width, height, THREE.UnsignedInt248Type);
-      depthTexture.format = THREE.DepthStencilFormat;
-      const options = { samples, stencilBuffer: true, type: THREE.UnsignedByteType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter } as const;
-      this.main = new THREE.WebGLRenderTarget(width, height, { ...options, depthTexture });
-      this.layer = new THREE.WebGLRenderTarget(width, height, options);
+      const options = { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter } as const;
+      const withDepth = () => {
+        const depthTexture = new THREE.DepthTexture(width, height, THREE.UnsignedInt248Type);
+        depthTexture.format = THREE.DepthStencilFormat;
+        return new THREE.WebGLRenderTarget(width, height, { ...options, samples, stencilBuffer: true, depthTexture });
+      };
+      this.main = withDepth();
+      this.layer = withDepth();
+      this.shells = new THREE.WebGLRenderTarget(width, height, { ...options, depthBuffer: true });
     }
-    return [this.main, this.layer];
+    return [this.main, this.layer, this.shells];
+  }
+
+  private disposeTargets(): void {
+    for (const target of [this.main, this.layer, this.shells]) {
+      target?.depthTexture?.dispose();
+      target?.dispose();
+    }
   }
 
   dispose(): void {
     for (const [id, node] of this.nodes) this.drop(id, node);
-    this.main?.depthTexture?.dispose();
-    this.main?.dispose();
-    this.layer?.dispose();
-    this.composite.dispose();
+    this.disposeTargets();
+    for (const material of [this.composite, this.over, this.under]) material.dispose();
     this.volumeMaterial.dispose();
     this.quad.geometry.dispose();
     this.planeGeometry.dispose();

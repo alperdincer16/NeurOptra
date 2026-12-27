@@ -68,6 +68,21 @@ describe('plan data', () => {
     expect(adoptMeshes(adopted, next, next)).toBe(adopted);
   });
 
+  it('does not put back anatomy that was removed in a stage', () => {
+    let data = initialPlanData(meshes);
+    data = insertStage(data, data.stages[0].id, 'Resection', 'resection');
+    const [first, second] = data.stages;
+    data = updateStage(data, second.id, (s) => ({ ...s, objects: s.objects.filter((o) => o.mesh_id !== 'brain'), operations: [operation([{ mesh_id: 'brain', before_version_id: 'brain-v1', after_version_id: null }])] }));
+    // Saving hands out final ids, which renews the list of meshes without adding anatomy.
+    expect(adoptMeshes(data, meshes.map((m) => ({ ...m })), meshes)).toBe(data);
+    const adopted = adoptMeshes(data, [...meshes, mesh('tumor', 'tumor')], meshes);
+    expect(adopted.stages.find((s) => s.id === first.id)!.objects.map((o) => o.mesh_id)).toContain('brain');
+    expect(adopted.stages.find((s) => s.id === second.id)!.objects.map((o) => o.mesh_id)).toEqual(['skull', 'lobe', 'art', 'tumor']);
+    // Also when the only stage that showed it is gone.
+    const alone = { ...data, stages: data.stages.slice(1) };
+    expect(adoptMeshes(alone, meshes, meshes)).toBe(alone);
+  });
+
   it('replaces local ids everywhere and keeps untouched parts identical', () => {
     let data = initialPlanData([...meshes]);
     data = updateStage(data, data.stages[0].id, (s) => ({ ...s, operations: [operation([{ mesh_id: 'local-m', before_version_id: null, after_version_id: 'local-v' }])], notes: 'local-v' }));

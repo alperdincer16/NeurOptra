@@ -1,14 +1,18 @@
 'use client';
 import clsx from 'clsx';
 import { ChevronRight } from 'lucide-react';
-import { useId, useState, type ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
+import { create } from 'zustand';
 
-const memory = new Map<string, boolean>();
+/** Sections that were opened or closed by hand; the others follow `defaultOpen`. */
+const useSections = create<Record<string, boolean>>(() => ({}));
+/** Opens a section because something in it needs attention. */
+export const revealSection = (id: string): void => useSections.setState({ [id]: true });
 
 /** Collapsible group for dense side panels. Remembers its state for the page's lifetime. */
 export function Section({ title, children, defaultOpen = true, actions, id }: { title: string; children: ReactNode; defaultOpen?: boolean; actions?: ReactNode; id?: string }) {
   const key = id ?? title;
-  const [open, setOpen] = useState(() => memory.get(key) ?? defaultOpen);
+  const open = useSections((s) => s[key] ?? defaultOpen);
   const bodyId = useId();
   return (
     <section className="border-b border-line">
@@ -18,10 +22,7 @@ export function Section({ title, children, defaultOpen = true, actions, id }: { 
           aria-expanded={open}
           aria-controls={bodyId}
           className="flex h-full min-w-0 flex-1 items-center gap-1 text-left text-[13px] font-semibold text-text"
-          onClick={() => {
-            memory.set(key, !open);
-            setOpen(!open);
-          }}
+          onClick={() => useSections.setState({ [key]: !open })}
         >
           <ChevronRight size={14} aria-hidden className={clsx('shrink-0 text-faint transition-transform duration-100', open && 'rotate-90')} />
           <span className="truncate">{title}</span>

@@ -116,16 +116,17 @@ export function stageStart(stage: PlanStage): StageObject[] {
 
 /**
  * Follows changes of the case: new anatomy appears in every stage, deleted anatomy disappears,
- * and corrected reconstructions replace the version they were made from.
+ * and corrected reconstructions replace the version they were made from. Anatomy the plan already
+ * knows is never put back: where a stage lacks it, it was removed there.
  */
 export function adoptMeshes(data: PlanData, meshes: Mesh[], previous: Mesh[] = []): PlanData {
   const anatomy = meshes.filter((mesh) => mesh.plan_id === null);
   const known = new Set(meshes.map((mesh) => mesh.id));
+  const familiar = referencedIds(data).meshes;
+  const missing = anatomy.filter((mesh) => !familiar.has(mesh.id));
   const before = new Map(previous.map((mesh) => [mesh.id, mesh.current_version.id]));
   let changed = false;
   const stages = data.stages.map((stage) => {
-    const present = new Set(stage.objects.map((object) => object.mesh_id));
-    const missing = anatomy.filter((mesh) => !present.has(mesh.id));
     const objects = stage.objects.filter((object) => known.has(object.mesh_id) || object.mesh_id.startsWith('local-')).map((object) => {
       const mesh = meshes.find((m) => m.id === object.mesh_id);
       const replaced = mesh && mesh.current_version.id !== object.version_id && before.get(mesh.id) === object.version_id;
@@ -138,8 +139,7 @@ export function adoptMeshes(data: PlanData, meshes: Mesh[], previous: Mesh[] = [
     return { ...stage, objects: [...objects, ...missing.map((mesh) => stageObject(mesh, anatomy))] };
   });
   if (!changed) return data;
-  const added = anatomy.filter((mesh) => isCriticalByDefault(mesh) && !data.stages.some((stage) => stage.objects.some((object) => object.mesh_id === mesh.id)));
-  return { ...data, stages, critical_mesh_ids: [...data.critical_mesh_ids.filter((id) => known.has(id)), ...added.map((mesh) => mesh.id)] };
+  return { ...data, stages, critical_mesh_ids: [...data.critical_mesh_ids.filter((id) => known.has(id)), ...missing.filter(isCriticalByDefault).map((mesh) => mesh.id)] };
 }
 
 /** Replaces ids wherever they occur. Ids are unique strings, so a value can only match on purpose. */

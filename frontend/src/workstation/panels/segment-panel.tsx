@@ -63,7 +63,7 @@ function SegmentationJobs() {
           <button type="button" aria-label="Dismiss" onClick={() => useCase.setState((s) => ({ jobs: s.jobs.filter((j) => j.id !== job.id) }))}><X size={14} /></button>
         </div>
       ) : (
-        <div className="flex items-center gap-2"><Spinner size={13} /> <span className="flex-1 truncate">{job.stage || 'Waiting to start'}</span><span className="num text-dim">{Math.round(job.progress * 100)} %</span>
+        <div className="flex items-center gap-2"><Spinner size={13} /> <span className="flex-1 truncate">{job.stage || 'Waiting to start'}</span><span className="num text-dim">{Math.round(job.progress * 100)}%</span>
           <button type="button" aria-label="Cancel" title="Cancel" onClick={() => void api.jobs.cancel(job.id).catch((e: unknown) => toast.error('The job was not cancelled', e))} className="text-dim hover:text-text"><X size={14} /></button></div>
       )}
     </div>
@@ -226,7 +226,7 @@ function BrushSettings() {
         {painting && <Segmented size="sm" ariaLabel="Brush shape" value={brush.shape} onChange={(shape) => setOptions('brush', { shape })} options={[{ value: 'disc', label: 'This slice', tooltip: 'Disc', description: 'Paints only on the slice you see.' }, { value: 'ball', label: 'Across slices', tooltip: 'Ball', description: 'Paints a sphere through neighboring slices.' }]} />}
         {tool === 'grow' ? (
           <>
-            <Slider label="Tolerance" value={grow.tolerance} min={0.01} max={0.5} step={0.01} format={(v) => `± ${Math.round(v * 100)} %`} onChange={(v) => setOptions('grow', { tolerance: v })} />
+            <Slider label="Tolerance" value={grow.tolerance} min={0.01} max={0.5} step={0.01} format={(v) => `± ${Math.round(v * 100)}%`} onChange={(v) => setOptions('grow', { tolerance: v })} />
             <Slider label="Stay within" value={grow.radiusMm} min={2} max={150} step={1} format={(v) => `${v} mm`} onChange={(v) => setOptions('grow', { radiusMm: v })} />
             <Switch label="Only this slice" checked={grow.flat} onChange={(flat) => setOptions('grow', { flat })} />
           </>
@@ -260,8 +260,9 @@ function Operations({ segmentation, all }: { segmentation: Segmentation; all: Se
   const [other, setOther] = useState('');
   if (!series) return null;
   const partners = all.filter((s) => s.series_id === segmentation.series_id && s.id !== segmentation.id);
-  const row = 'flex items-center gap-2 text-[13px]';
+  const row = 'flex items-center gap-1.5 text-[13px]';
   const label = 'min-w-0 flex-1 text-dim';
+  const field = 'w-20 shrink-0';
   const lo = low ?? series.intensity.p50;
   const hi = high ?? series.intensity.max;
   return (
@@ -279,11 +280,11 @@ function Operations({ segmentation, all }: { segmentation: Segmentation; all: Se
             <Button size="sm" onClick={() => thresholdMask(segmentation, lo, hi, 'within')}>Keep only in range</Button>
           </div>
         </div>
-        <div className={row}><span className={label}>Grow or shrink</span><NumberField value={mm} min={0.2} max={30} step={0.5} decimals={1} unit="mm" ariaLabel="Distance" onChange={setMm} />
+        <div className={row}><NumberField className={`${field} mr-auto`} value={mm} min={0.2} max={30} step={0.5} decimals={1} unit="mm" ariaLabel="Distance" onChange={setMm} />
           <Button size="sm" onClick={() => void runMaskOperation('Grow', { kind: 'dilate', mm })}>Grow</Button><Button size="sm" onClick={() => void runMaskOperation('Shrink', { kind: 'erode', mm })}>Shrink</Button></div>
-        <div className={row}><span className={label}>Smooth, same volume</span><NumberField value={sigma} min={0.3} max={5} step={0.25} decimals={2} unit="mm" ariaLabel="Smoothing width" onChange={setSigma} /><Button size="sm" onClick={() => void runMaskOperation('Smooth', { kind: 'smooth', sigmaMm: sigma })}>Smooth</Button></div>
-        <div className={row}><span className={label}>Keep largest parts</span><NumberField value={parts} min={1} max={20} step={1} decimals={0} ariaLabel="Number of parts" onChange={(v) => setParts(Math.round(v))} /><Button size="sm" onClick={() => void runMaskOperation('Keep largest parts', { kind: 'largest', count: parts })}>Keep</Button></div>
-        <div className={row}><span className={label}>Fill enclosed holes</span><Button size="sm" onClick={() => void runMaskOperation('Fill holes', { kind: 'fill-holes', axis: null })}>Fill</Button></div>
+        <div className={row}><span className={label}>Smooth surface</span><NumberField className={field} value={sigma} min={0.3} max={5} step={0.25} decimals={2} unit="mm" ariaLabel="Smoothing width" onChange={setSigma} /><Button size="sm" onClick={() => void runMaskOperation('Smooth', { kind: 'smooth', sigmaMm: sigma })}>Smooth</Button></div>
+        <div className={row}><span className={label}>Largest parts</span><NumberField className={field} value={parts} min={1} max={20} step={1} decimals={0} ariaLabel="Number of parts" onChange={(v) => setParts(Math.round(v))} /><Button size="sm" onClick={() => void runMaskOperation('Keep largest parts', { kind: 'largest', count: parts })}>Keep</Button></div>
+        <div className={row}><span className={label}>Enclosed holes</span><Button size="sm" onClick={() => void runMaskOperation('Fill holes', { kind: 'fill-holes', axis: null })}>Fill</Button></div>
         <div className={row}>
           <span className={label}><Tooltip title="Interpolate between slices" description="Outline a structure on every few slices, then fill the slices in between."><span className="underline decoration-line-strong decoration-dotted underline-offset-2">Interpolate slices</span></Tooltip></span>
           <SelectField small ariaLabel="Direction" value={plane} onChange={(v) => setPlane(v as typeof plane)} options={[{ value: 'axial', label: 'Axial' }, { value: 'coronal', label: 'Coronal' }, { value: 'sagittal', label: 'Sagittal' }]} />

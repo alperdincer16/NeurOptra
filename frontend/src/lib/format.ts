@@ -38,7 +38,7 @@ export function formatMeasure(value: number, unit: MeasurementUnit): string {
     case '°': return `${value.toFixed(1)}°`;
     case 'cm²': return `${value.toFixed(value < 10 ? 2 : 1)} cm²`;
     case 'mL': return `${value.toFixed(value < 10 ? 2 : 1)} mL`;
-    case '%': return `${value.toFixed(1)} %`;
+    case '%': return `${value.toFixed(1)}%`;
     case 'HU': return `${Math.round(value)} HU`;
   }
 }
@@ -46,7 +46,7 @@ export const formatMm = (mm: number): string => formatMeasure(mm, 'mm');
 export const formatVolume = (mm3: number | null): string => (mm3 === null ? 'open surface' : formatMeasure(mm3 / 1000, 'mL'));
 export const formatArea = (mm2: number): string => formatMeasure(mm2 / 100, 'cm²');
 export const formatCount = (n: number): string => n.toLocaleString('en-GB');
-export const formatPercent = (fraction: number): string => `${Math.round(fraction * 100)} %`;
+export const formatPercent = (fraction: number): string => `${Math.round(fraction * 100)}%`;
 
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${formatCount(n)} ${n === 1 ? one : many}`;

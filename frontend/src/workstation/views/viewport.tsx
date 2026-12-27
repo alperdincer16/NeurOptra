@@ -251,7 +251,7 @@ export function ImageIn3d() {
         {volume.enabled && (
           <div className="mt-3 space-y-3">
             <SelectField small ariaLabel="Tissue preset" value={volume.transfer} onChange={(transfer) => setView({ volume: { ...volume, transfer: transfer as TransferKey } })} options={[{ value: 'auto', label: 'Automatic' }, ...Object.entries(TRANSFERS).map(([value, t]) => ({ value, label: t.label, description: t.description }))]} />
-            <Slider label="Density" min={0.1} max={3} step={0.05} value={volume.density} onChange={(density) => setView({ volume: { ...volume, density } })} format={(v) => `${Math.round(v * 100)} %`} />
+            <Slider label="Density" min={0.1} max={3} step={0.05} value={volume.density} onChange={(density) => setView({ volume: { ...volume, density } })} format={(v) => `${Math.round(v * 100)}%`} />
             <p className="text-dim">Drawn directly from the image, together with the visible surfaces. Hide surfaces that cover it.</p>
           </div>
         )}

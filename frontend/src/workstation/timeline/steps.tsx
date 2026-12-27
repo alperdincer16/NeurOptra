@@ -43,7 +43,7 @@ export function Steps() {
             onDragEnd={() => setDrag(null)}
           />
         ))}
-        {!readOnly && <li className="shrink-0"><AddStep data={data} /></li>}
+        {!readOnly && <li className="shrink-0"><AddStep /></li>}
       </ol>
       <div className="hidden w-64 shrink-0 border-l border-line @3xl:block"><StepDetails key={data.active_stage_id} data={data} readOnly={readOnly} /></div>
     </div>
@@ -131,7 +131,7 @@ function keepView(stageId: string): void {
 }
 
 /** The next usual kind of step first; nothing is added without the user. */
-function AddStep({ data }: { data: PlanData }) {
+function AddStep() {
   const stage = useStage();
   const spinal = useCase((s) => s.case?.region?.startsWith('spine') ?? false);
   const { autoSteps, setAutoSteps } = useUi();
@@ -144,7 +144,7 @@ function AddStep({ data }: { data: PlanData }) {
       return { ...next, stages: next.stages.map((s) => (s.id === next.active_stage_id ? { ...s, camera: camera ?? s.camera } : s)) };
     });
   };
-  const item = (kind: StageKind): MenuItem => ({ label: STAGE_KINDS[kind].label, checked: data.stages.some((s) => s.kind === kind), onSelect: () => add(kind) });
+  const item = (kind: StageKind): MenuItem => ({ label: STAGE_KINDS[kind].label, onSelect: () => add(kind) });
   return (
     <Menu
       side="top"

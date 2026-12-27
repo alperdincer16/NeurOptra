@@ -28,6 +28,9 @@ export function materialOf(structure: string): MaterialKey {
   return tissue === 'bone' ? 'bone' : tissue === 'vessel' || tissue === 'fluid' || tissue === 'instrument' ? 'glossy' : 'tissue';
 }
 
+/** Opacity of the layers around a target when they should be looked through. */
+export const SEE_THROUGH: Partial<Record<Tissue, number>> = { skin: 0.15, muscle: 0.5, bone: 0.3, dura: 0.12, brain: 0.4, edema: 0.25 };
+
 /** Parts that repeat a structure shown as a whole start hidden, so nothing is drawn twice. */
 function startsHidden(mesh: Mesh, all: Mesh[]): boolean {
   const has = (test: RegExp) => all.some((other) => other.id !== mesh.id && test.test(other.structure));

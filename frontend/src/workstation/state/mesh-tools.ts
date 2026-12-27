@@ -35,11 +35,12 @@ async function change(label: string, busyLabel: string, run: (data: MeshData, fa
     const { mesh, errorMm, note } = await run(target.data, faces);
     if (mesh === target.data) return void toast.info(note ?? 'Nothing had to be changed.');
     const moved = errorMm ?? (options.compare ? (await session().background.deviation(mesh, target.data)).maxMm : null);
-    await commitEdit(id, mesh, `${label} ${name}${faces ? ' (region)' : ''}`, 'optimize', options.keepSelection);
+    await commitEdit(id, mesh, `${label} ${name}${faces ? ' (region)' : ''}`, { type: 'optimize', keepSelection: options.keepSelection });
+    const done = label.replace(/ of$/, '');
     const text = [note, moved === null ? null : moved < 0.005 ? 'The shape did not change.' : `The surface moved by up to ${formatMm(moved)}.`].filter(Boolean).join(' ');
     if (moved !== null && moved > TOLERANCE_MM) {
-      toast.warn(`${label}: check the result`, { description: `${text} That is more than ${TOLERANCE_MM} mm. Compare it with the images or undo.`, action: { label: 'Undo', run: () => void undo() }, durationMs: 12_000 });
-    } else if (text) toast.success(`${label} finished`, { description: text });
+      toast.warn(`${done}: check the result`, { description: `${text} That is more than ${TOLERANCE_MM} mm. Compare it with the images or undo.`, action: { label: 'Undo', run: () => void undo() }, durationMs: 12_000 });
+    } else if (text) toast.success(`${done} finished`, { description: text });
   });
 }
 
@@ -74,13 +75,15 @@ const describe = (r: RepairReport): string => {
 export const repairMesh = (options: { holesMm: number; fragmentsMm3: number }): Promise<void> =>
   change('Repair', 'Repairing', async (data) => {
     const { mesh, report } = await session().geometry.repair(data, { fillHolesUpToPerimeterMm: options.holesMm, removeComponentsBelowMm3: options.fragmentsMm3 });
+    const { boundaryLoops, boundaryEdges } = await session().geometry.quality(mesh);
+    const open = boundaryLoops || boundaryEdges ? `${plural(Math.max(1, boundaryLoops), 'hole')} with a rim longer than ${formatMm(options.holesMm)} ${boundaryLoops > 1 ? 'are' : 'is'} still open. Raise the limit or use “Fill holes”.` : '';
     const note = describe(report);
-    return note ? { mesh, note } : { mesh: data, note: 'No defects found.' };
+    return note ? { mesh, note: [note, open].filter(Boolean).join(' ') } : { mesh: data, note: open ? `No other defects. ${open}` : 'No defects found.' };
   }, { compare: true });
 export const fillMeshHoles = (): Promise<void> =>
   change('Fill holes', 'Filling holes', async (data, nearFaces) => {
     const { mesh, filled } = await session().geometry.fillHoles(data, { nearFaces });
-    return filled ? { mesh, errorMm: 0, note: `${plural(filled, 'hole')} closed. The new area is interpolated, not anatomy.` } : { mesh: data, note: 'There are no holes.' };
+    return filled ? { mesh, note: `${plural(filled, 'hole')} closed. The new area is interpolated, not anatomy.` } : { mesh: data, note: 'There are no holes.' };
   }, { region: true });
 export const closeMesh = (voxelMm: number): Promise<void> =>
   change('Make watertight', 'Rebuilding a closed surface', async (data) => session().geometry.makeWatertight(data, { voxelMm }));
@@ -88,7 +91,7 @@ export const flipNormals = (): Promise<void> =>
   change('Flip normals of', 'Turning triangles', (data) => {
     const indices = data.indices.slice();
     for (let i = 0; i < indices.length; i += 3) [indices[i + 1], indices[i + 2]] = [indices[i + 2], indices[i + 1]];
-    return Promise.resolve({ mesh: { positions: data.positions, indices }, errorMm: 0, note: 'Inside and outside were exchanged.' });
+    return Promise.resolve({ mesh: { positions: data.positions, indices }, note: 'Inside and outside were exchanged.' });
   });
 export const thickenMesh = (thicknessMm: number): Promise<void> =>
   change('Thicken', 'Building a solid sheet', async (data) => ({ mesh: await session().geometry.thicken(data, { thicknessMm }), note: `${formatMm(thicknessMm)} thick, towards the inside.` }));

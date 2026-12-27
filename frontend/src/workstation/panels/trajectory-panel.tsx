@@ -147,14 +147,14 @@ function ImplantSection({ trajectory: t, implant, readOnly }: { trajectory: Traj
           <SelectField small ariaLabel="Common sizes" value={`${implant.diameter_mm}x${implant.length_mm}`} disabled={readOnly} onChange={(v) => { const [d, l] = v.split('x').map(Number); set({ diameter_mm: d, length_mm: l }); }}
             options={[...(SCREWS.some(([d, l]) => d === implant.diameter_mm && l === implant.length_mm) ? [] : [[implant.diameter_mm, implant.length_mm]]), ...SCREWS].map(([d, l]) => ({ value: `${d}x${l}`, label: `${d} × ${l} mm` }))} />
         )}
-        <label className={row}><span className="text-dim">Diameter</span><NumberField value={implant.diameter_mm} min={0.5} max={12} step={0.1} decimals={2} unit="mm" ariaLabel="Diameter" onChange={(v) => set({ diameter_mm: v })} /></label>
+        <label className={row}><span className="text-dim">Diameter</span><NumberField className="w-24 shrink-0" value={implant.diameter_mm} min={0.5} max={12} step={0.1} decimals={2} unit="mm" ariaLabel="Diameter" onChange={(v) => set({ diameter_mm: v })} /></label>
         {implant.kind === 'screw' ? (
-          <label className={row}><span className="text-dim">Length</span><NumberField value={implant.length_mm} min={10} max={120} step={1} decimals={0} unit="mm" ariaLabel="Length" onChange={(v) => set({ length_mm: v })} /></label>
+          <label className={row}><span className="text-dim">Length</span><NumberField className="w-24 shrink-0" value={implant.length_mm} min={10} max={120} step={1} decimals={0} unit="mm" ariaLabel="Length" onChange={(v) => set({ length_mm: v })} /></label>
         ) : (
           <>
-            <label className={row}><span className="text-dim">Contacts</span><NumberField value={implant.contacts} min={1} max={18} step={1} decimals={0} ariaLabel="Number of contacts" onChange={(v) => set({ contacts: Math.round(v) })} /></label>
-            <label className={row}><span className="text-dim">Contact length</span><NumberField value={implant.contact_length_mm} min={0.5} max={10} step={0.5} decimals={1} unit="mm" ariaLabel="Contact length" onChange={(v) => set({ contact_length_mm: v })} /></label>
-            <label className={row}><span className="text-dim">Gap between contacts</span><NumberField value={implant.contact_spacing_mm} min={0} max={10} step={0.5} decimals={1} unit="mm" ariaLabel="Gap between contacts" onChange={(v) => set({ contact_spacing_mm: v })} /></label>
+            <label className={row}><span className="text-dim">Contacts</span><NumberField className="w-24 shrink-0" value={implant.contacts} min={1} max={18} step={1} decimals={0} ariaLabel="Number of contacts" onChange={(v) => set({ contacts: Math.round(v) })} /></label>
+            <label className={row}><span className="text-dim">Contact length</span><NumberField className="w-24 shrink-0" value={implant.contact_length_mm} min={0.5} max={10} step={0.5} decimals={1} unit="mm" ariaLabel="Contact length" onChange={(v) => set({ contact_length_mm: v })} /></label>
+            <label className={row}><span className="text-dim">Gap between contacts</span><NumberField className="w-24 shrink-0" value={implant.contact_spacing_mm} min={0} max={10} step={0.5} decimals={1} unit="mm" ariaLabel="Gap between contacts" onChange={(v) => set({ contact_spacing_mm: v })} /></label>
           </>
         )}
       </div>

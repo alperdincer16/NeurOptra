@@ -8,6 +8,7 @@ import { session } from '../session';
 import { caseId, findMesh, putPlan, useCase } from './case';
 import { applyIds, localVersions, openPlan, usePlan, type PlanDocument } from './plan';
 import { referencedIds, remapIds } from './plan-data';
+import { useUi } from './ui';
 
 const QUIET_MS = 2500;
 const LONGEST_MS = 20_000;
@@ -94,6 +95,7 @@ async function run(): Promise<void> {
   } catch (error) {
     if (error instanceof ApiError && error.code === 'revision_conflict') {
       usePlan.setState({ status: 'conflict', saveError: 'Somebody else saved this plan in the meantime.' });
+      useUi.setState({ dialog: 'conflict' }); // nothing is saved from here on until this is decided
       return;
     }
     failures += 1;

@@ -184,7 +184,7 @@ export class GizmoDrag {
     const factor = handle.kind === 'scale'
       ? Math.max(0.05, this.along(p, handle.axis) / (Math.abs(this.offset) < 1e-6 ? 1e-6 : this.offset))
       : Math.max(0.05, Math.hypot(p.x - center.x, p.y - center.y) / Math.max(1, Math.hypot(this.at.x - center.x, this.at.y - center.y)));
-    return { matrix: scaling(frame, handle.kind === 'scale' ? handle.axis : null, factor), text: `${Math.round(factor * 100)} %` };
+    return { matrix: scaling(frame, handle.kind === 'scale' ? handle.axis : null, factor), text: `${Math.round(factor * 100)}%` };
   }
 }
 

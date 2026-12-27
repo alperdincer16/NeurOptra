@@ -114,7 +114,7 @@ function SculptSettings() {
         ))}
       </div>
       <Slider label="Diameter" value={o.radiusMm * 2} min={1} max={80} step={0.5} format={mm} onChange={(v) => set({ radiusMm: v / 2 })} />
-      <Slider label="Strength" value={o.strength} min={0.02} max={1} step={0.02} format={(v) => `${Math.round(v * 100)} %`} onChange={(strength) => set({ strength })} />
+      <Slider label="Strength" value={o.strength} min={0.02} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(strength) => set({ strength })} />
       <Pair label="Falloff" tip="How the effect fades towards the edge of the brush.">
         <SelectField small className="w-32" ariaLabel="Falloff" value={o.falloff} onChange={(v) => set({ falloff: v as typeof o.falloff })} options={[{ value: 'smooth', label: 'Smooth' }, { value: 'sphere', label: 'Round' }, { value: 'linear', label: 'Linear' }, { value: 'constant', label: 'Hard edge' }]} />
       </Pair>

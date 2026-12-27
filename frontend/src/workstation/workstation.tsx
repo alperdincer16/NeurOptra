@@ -19,6 +19,7 @@ import { ToolBar, TopBar } from './panels/top-bar';
 import { useShortcuts } from './shortcuts';
 import { BottomPanel } from './timeline/bottom-panel';
 import { Viewport } from './views/viewport';
+import './tools/acpc';
 import './tools/basic';
 import './tools/edit';
 import './tools/outline';
@@ -125,7 +126,7 @@ function StatusBar() {
   return (
     <footer className="flex h-6 shrink-0 items-center gap-4 border-t border-line bg-surface px-3 text-xs text-dim">
       <span className="min-w-0 flex-1 truncate">{hint ?? (readOnly ? 'You can view this case. Changes you make here are not stored.' : '')}</span>
-      {running && <span className="num shrink-0 text-accent">{running.stage || 'Waiting'} {Math.round(running.progress * 100)} %</span>}
+      {running && <span className="num shrink-0 text-accent">{running.stage || 'Waiting'} {Math.round(running.progress * 100)}%</span>}
       {session().gpu.software && <span className="shrink-0 text-warn" title="The browser draws without a graphics card. Allow hardware acceleration for smooth 3D.">Software rendering</span>}
       <span className="shrink-0">Research and education only. Not for clinical decisions.</span>
     </footer>

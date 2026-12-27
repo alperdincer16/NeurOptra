@@ -9,6 +9,7 @@ import type { Annotation, Measurement, Mesh, Series, StageObject, Trajectory, Tr
 import { formatMeasure } from '@/lib/format';
 import { pathLength } from '@/lib/vec';
 import { useImages, useMeshes } from '../hooks';
+import { SEE_THROUGH, tissueOf } from '../state/anatomy';
 import { useCase } from '../state/case';
 import { changeData, changeStage, isSimulated, usePlan, useStage } from '../state/plan';
 import {
@@ -59,7 +60,7 @@ const EyeButton = ({ on, onChange, name }: { on: boolean; onChange: () => void; 
 
 /** Name that turns into an input when it is double-clicked or renamed from the menu. */
 export function EditableName({ value, onChange, editing, onEditing, className }: { value: string; onChange: (name: string) => void; editing: boolean; onEditing: (on: boolean) => void; className?: string }) {
-  if (!editing) return <span className={clsx('min-w-0 flex-1 truncate', className)} onDoubleClick={(e) => { e.stopPropagation(); onEditing(true); }}>{value}</span>;
+  if (!editing) return <span title={value} className={clsx('min-w-0 flex-1 truncate', className)} onDoubleClick={(e) => { e.stopPropagation(); onEditing(true); }}>{value}</span>;
   return (
     <input
       autoFocus
@@ -110,7 +111,7 @@ function ImageRow({ series }: { series: Series }) {
         <span className="ml-1.5 text-faint">{name === series.description ? '' : series.description}</span>
       </span>
       {worst && <Tooltip title="Check this series" description={worst.message}><AlertCircle size={14} className="shrink-0 text-warn" /></Tooltip>}
-      {state?.status === 'loading' && <span className="num text-[11px] text-faint">{Math.round(state.progress * 100)} %</span>}
+      {state?.status === 'loading' && <span className="num text-[11px] text-faint">{Math.round(state.progress * 100)}%</span>}
       {state?.status === 'error' && <button type="button" className="text-xs text-danger underline" onClick={(e) => { e.stopPropagation(); void images.load(series, 0).catch(() => undefined); }}>Retry</button>}
       {!active && (
         <Tooltip title={overlaid ? 'Remove overlay' : 'Overlay on the main image'} description="Fuses this series in color with the main image.">
@@ -151,6 +152,7 @@ function StructuresSection() {
     return [...found].sort((a, b) => (order.get(a[0]) ?? 999) - (order.get(b[0]) ?? 999));
   }, [stage.objects, meshes, structures, filter]);
   const all = stage.objects.map((o) => o.mesh_id);
+  const tissue = (object: StageObject) => tissueOf(meshes.find((m) => m.id === object.mesh_id)?.structure ?? '');
   return (
     <Section
       title="Structures"
@@ -161,7 +163,8 @@ function StructuresSection() {
           <Menu align="end" trigger={<button type="button" aria-label="Structure actions" className="flex size-6 items-center justify-center rounded-md text-dim hover:bg-raised hover:text-text"><MoreHorizontal size={15} /></button>} items={[
             { label: 'Show all', onSelect: () => setVisible(all, true) },
             { label: 'Hide all', onSelect: () => setVisible(all, false) },
-            { label: 'Make outer layers transparent', onSelect: () => changeStage('Transparent layers', (s) => ({ ...s, objects: s.objects.map((o) => ({ ...o, opacity: /^(scalp|skull|dura|brain|temporalis)/.test(meshes.find((m) => m.id === o.mesh_id)?.structure ?? '') ? 0.25 : o.opacity })) })) },
+            { label: 'See through the layers', onSelect: () => changeStage('See-through layers', (s) => ({ ...s, objects: s.objects.map((o) => ({ ...o, opacity: SEE_THROUGH[tissue(o)] ?? o.opacity })) })) },
+            { label: 'Solid layers', onSelect: () => changeStage('Solid layers', (s) => ({ ...s, objects: s.objects.map((o) => (SEE_THROUGH[tissue(o)] && tissue(o) !== 'edema' ? { ...o, opacity: 1 } : o)) })) },
             { label: 'Reset colors and opacity', onSelect: () => changeStage('Reset appearance', (s) => ({ ...s, objects: s.objects.map((o) => { const m = meshes.find((x) => x.id === o.mesh_id); return m ? { ...o, color: m.color, opacity: m.opacity, wireframe: false } : o; }) })) },
           ]} />
         </>
@@ -191,7 +194,7 @@ function StructureGroup({ name, rows }: { name: string; rows: { mesh: Mesh; obje
           <span className="truncate">{name}</span>
           <span className="num text-faint">{rows.length}</span>
         </button>
-        <EyeButton on={shown} name={name} onChange={() => setVisible(rows.map((r) => r.mesh.id), !shown)} />
+        <EyeButton on={shown} name={`all in ${name}`} onChange={() => setVisible(rows.map((r) => r.mesh.id), !shown)} />
       </div>
       {open && rows.map((row) => <StructureRow key={row.mesh.id} {...row} />)}
     </div>
@@ -233,7 +236,7 @@ function StructureRow({ mesh, object }: { mesh: Mesh; object: StageObject }) {
         <Tooltip title="Surface not loaded" description={failed}><AlertCircle size={13} className="shrink-0 text-danger" /></Tooltip>
       ) : object.visible && (!surface || surface.preview) ? <Loader2 size={12} className="shrink-0 animate-[np-spin_900ms_linear_infinite] text-faint" aria-label="Loading" /> : null}
       <input
-        type="range" min={0.05} max={1} step={0.01} value={object.opacity} aria-label={`Opacity of ${mesh.name}`} title={`Opacity ${Math.round(object.opacity * 100)} %`}
+        type="range" min={0.05} max={1} step={0.01} value={object.opacity} aria-label={`Opacity of ${mesh.name}`} title={`Opacity ${Math.round(object.opacity * 100)}%`}
         onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => { e.stopPropagation(); setObject(mesh.id, { opacity: object.opacity > 0.99 ? 0.3 : 1 }, 'Change opacity'); }}
         onChange={(e) => setObject(mesh.id, { opacity: Number(e.target.value) }, 'Change opacity')}
         className="h-1 w-12 shrink-0 cursor-ew-resize accent-[var(--dim)]"

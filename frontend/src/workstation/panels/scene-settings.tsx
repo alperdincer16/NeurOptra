@@ -3,7 +3,7 @@
 import clsx from 'clsx';
 import { ArrowLeftRight, Plus, Trash2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import { Button, IconButton, Menu, NumberField, Section, SelectField, Segmented, Slider, Switch } from '@/components/ui';
+import { Button, IconButton, Menu, NumberField, revealSection, Section, SelectField, Segmented, Slider, Switch } from '@/components/ui';
 import type { ClipPlane, Series } from '@/lib/api/types';
 import { formatMm } from '@/lib/format';
 import { LUTS, lutGradient, type LutKey } from '../engine/luts';
@@ -45,7 +45,7 @@ export function ImageSettings() {
             <SelectField small label={<span className="font-normal text-dim">Overlay</span>} value={overlay?.id ?? 'none'} onChange={(id) => setView({ fusion: { ...v.fusion, seriesId: id === 'none' ? null : id } })} options={[{ value: 'none', label: 'None' }, ...all.filter((s) => s.id !== series.id).map((s) => ({ value: s.id, label: seriesName(s), description: s.description }))]} />
             {overlay && (
               <>
-                <Slider label="Overlay opacity" value={v.fusion.opacity} min={0} max={1} step={0.02} format={(x) => `${Math.round(x * 100)} %`} onChange={(opacity) => setView({ fusion: { ...v.fusion, opacity } })} />
+                <Slider label="Overlay opacity" value={v.fusion.opacity} min={0} max={1} step={0.02} format={(x) => `${Math.round(x * 100)}%`} onChange={(opacity) => setView({ fusion: { ...v.fusion, opacity } })} />
                 <SelectField small ariaLabel="Overlay colors" value={v.fusion.lut} onChange={(lut) => setView({ fusion: { ...v.fusion, lut: lut as LutKey } })} options={LUT_OPTIONS} />
                 <Switch label="Hide low values" checked={v.fusion.threshold !== null} onChange={(on) => setView({ fusion: { ...v.fusion, threshold: on ? overlay.intensity.p50 : null } })} />
                 {v.fusion.threshold !== null && <Slider label="Shown from" value={v.fusion.threshold} min={overlay.intensity.min} max={overlay.intensity.max} step={(overlay.intensity.max - overlay.intensity.min) / 200} format={(x) => (Math.abs(x) < 10 ? x.toFixed(2) : String(Math.round(x)))} onChange={(threshold) => setView({ fusion: { ...v.fusion, threshold } })} />}
@@ -62,7 +62,7 @@ export function ImageSettings() {
           ]} />
           {v.slab.mode !== 'none' && <Slider label="Thickness" value={v.slab.thicknessMm} min={1} max={60} step={1} format={(x) => `${x} mm`} onChange={(thicknessMm) => setView({ slab: { ...v.slab, thicknessMm } })} />}
           <Pair label="Outlines of surfaces" tip="Draws the 3D surfaces of this step on the images, to check them against the original."><Segmented size="sm" ariaLabel="Outlines of surfaces" value={v.contours} onChange={(contours) => setView({ contours })} options={[{ value: 'off', label: 'Off' }, { value: 'selected', label: 'Selected' }, { value: 'all', label: 'All' }]} /></Pair>
-          <Slider label="Mask fill" value={v.masks.fill} min={0} max={1} step={0.02} format={(x) => `${Math.round(x * 100)} %`} onChange={(fill) => setView({ masks: { ...v.masks, fill } })} />
+          <Slider label="Mask fill" value={v.masks.fill} min={0} max={1} step={0.02} format={(x) => `${Math.round(x * 100)}%`} onChange={(fill) => setView({ masks: { ...v.masks, fill } })} />
           <Pair label="Patient’s right" tip="Radiological: on the left of the screen. Neurological: on the right."><Segmented size="sm" ariaLabel="Side of the patient’s right" value={v.neurological ? 'right' : 'left'} onChange={(side) => setView({ neurological: side === 'right' })} options={[{ value: 'left', label: 'On the left' }, { value: 'right', label: 'On the right' }]} /></Pair>
           <Switch label="Smooth between voxels" checked={v.smooth} onChange={(smooth) => setView({ smooth })} />
           {isOblique(v.axes) && <Button size="sm" onClick={straightenSlices}>Straighten oblique slices</Button>}
@@ -75,11 +75,15 @@ export function ImageSettings() {
 export function ClipSection() {
   const { clips } = useStage();
   const full = clips.length >= CLIP_LIMIT;
+  const add = (kind: Parameters<typeof addClip>[0]) => {
+    addClip(kind);
+    revealSection('ws-clips');
+  };
   return (
     <Section title="Clip planes" id="ws-clips" defaultOpen={clips.length > 0} actions={
       <Menu align="end" trigger={<Button size="sm" variant="ghost" icon={<Plus size={14} />} disabled={full}>Add</Button>} items={[
         { kind: 'label', label: 'Through the crosshair' },
-        { label: 'Axial', onSelect: () => addClip('axial') }, { label: 'Coronal', onSelect: () => addClip('coronal') }, { label: 'Sagittal', onSelect: () => addClip('sagittal') }, { label: 'Facing the 3D view', onSelect: () => addClip('view') },
+        { label: 'Axial', onSelect: () => add('axial') }, { label: 'Coronal', onSelect: () => add('coronal') }, { label: 'Sagittal', onSelect: () => add('sagittal') }, { label: 'Facing the 3D view', onSelect: () => add('view') },
       ]} />
     }>
       {clips.length ? <div className="space-y-3">{clips.map((clip) => <ClipRow key={clip.id} clip={clip} />)}</div> : <Note>Cut the scene open along a plane to look inside. The cut faces show the image. Nothing is removed from the structures.</Note>}
@@ -102,7 +106,7 @@ function ClipRow({ clip }: { clip: ClipPlane }) {
       </div>
       <Slider hideLabel label={`Position of ${clip.name}`} min={low} max={high} step={0.5} value={Math.min(high, Math.max(low, -clip.constant))} format={formatMm} onChange={(at) => changeClip(clip.id, { constant: -at })} />
       <SelectField small className="mt-1.5" ariaLabel="Cuts" value={scope} onChange={(v) => changeClip(clip.id, { scope: v === 'all' ? null : v === 'only' ? [selected!] : objects.map((o) => o.mesh_id).filter((id) => id !== selected) }, 'Change what is clipped')} options={[
-        { value: 'all', label: 'Cuts everything' }, ...(name ? [{ value: 'only', label: `Only ${name}` }, { value: 'except', label: `All but ${name}` }] : []), ...(scope === 'custom' ? [{ value: 'custom', label: `Cuts ${clip.scope?.length} structures`, disabled: true }] : []),
+        { value: 'all', label: 'Cuts all structures' }, ...(name ? [{ value: 'only', label: `Only ${name}` }, { value: 'except', label: `All but ${name}` }] : []), ...(scope === 'custom' ? [{ value: 'custom', label: `Cuts ${clip.scope?.length} structures`, disabled: true }] : []),
       ]} />
     </div>
   );

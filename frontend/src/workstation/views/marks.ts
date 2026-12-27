@@ -4,20 +4,22 @@ import type { Annotation, Measurement, PlanStage, Trajectory, Vec3 } from '@/lib
 import { formatMeasure } from '@/lib/format';
 import { along, centroid, dot } from '@/lib/vec';
 import type { ViewProjection } from '../engine/camera';
-import { solidMaterial } from '../engine/scene-renderer';
+import { clipObject, solidMaterial } from '../engine/scene-renderer';
 import { corridorMesh, implantParts, shadedGeometry, smallContour, sphereMesh, sweep } from '../engine/shapes';
 import type { SlicePlane } from '../engine/slice-renderer';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { useAnalysis } from '../state/analysis';
 import { useCase } from '../state/case';
 import { currentStage } from '../state/plan';
+import { markedAcPc } from '../state/stereotaxy';
 import { tractObject, tractPoints, tractView, useTracts } from '../state/tracts';
 import { PLANE_COLORS, view } from '../state/view';
-import { drawDot, drawPlate, drawText, SANS, strokeLine } from './pane';
+import { drawDot, drawLabels, drawText, type Label, SANS, strokeLine } from './pane';
 import type { ScenePane } from './scene-pane';
 import type { SlicePane } from './slice-pane';
 
 export const MEASURE_COLOR = '#f2d06b';
+const ACPC_COLOR = '#7fd4ff';
 const SIMULATED_COLOR = '#c9a6ff';
 const markColor = (m: Measurement): string => (m.basis === 'simulated' ? SIMULATED_COLOR : MEASURE_COLOR);
 /** A mark belongs to a slice when it lies within this distance of it. */
@@ -60,7 +62,10 @@ export function decorations(stage: PlanStage): { solids: THREE.Object3D[]; glass
   for (const tract of useCase.getState().tractograms) {
     if (!tractView(tract.id).visible) continue;
     const object = tractObject(tract);
-    if (object) (tractView(tract.id).xray ? glass : solids).push(object);
+    if (!object) continue;
+    // Planes that cut everything cut the fibers too; those meant for single structures do not.
+    clipObject(object, stage.clips.filter((clip) => clip.enabled && !clip.scope));
+    (tractView(tract.id).xray ? glass : solids).push(object);
   }
   return { solids, glass };
 }
@@ -73,18 +78,38 @@ export function drawSliceMarks(ctx: CanvasRenderingContext2D, pane: SlicePane, p
   drawTracts(ctx, pane, plane);
   for (const trajectory of stage.trajectories) if (trajectory.visible) drawTrajectory(ctx, pane, plane, trajectory);
 
+  drawAcPc(ctx, pane, plane);
+
+  const labels: Label[] = [];
   for (const measurement of stage.measurements) {
     if (!measurement.points.length) continue;
     drawPolyline(ctx, pane, plane, measurement.points, markColor(measurement), measurement.type === 'surface_area' || measurement.type === 'image_area', measurement.id === view().selectedMeasurement);
     const anchor = labelAnchor(measurement);
     const p = at(anchor);
-    if (Math.abs(p.depth) < NEAR_MM * 2) drawPlate(ctx, `${measurement.label ? `${measurement.label}: ` : ''}${formatMeasure(measurement.value, measurement.unit)}`, p.x, p.y - 14, markColor(measurement));
+    if (Math.abs(p.depth) < NEAR_MM * 2) labels.push(measureLabel(measurement, p));
   }
   for (const note of stage.annotations) {
     const p = at(note.point);
-    if (Math.abs(p.depth) < NEAR_MM * 2) drawNote(ctx, note, p.x, p.y);
+    if (Math.abs(p.depth) < NEAR_MM * 2) labels.push(noteLabel(ctx, note, p));
+  }
+  drawLabels(ctx, labels, pane.width, pane.height);
+}
+
+/** The commissures and the line between them, for checking where they were set. */
+function drawAcPc(ctx: CanvasRenderingContext2D, pane: SlicePane, plane: SlicePlane): void {
+  const { ac, pc, midline } = markedAcPc();
+  if (ac && pc) drawPolyline(ctx, pane, plane, [ac, pc], ACPC_COLOR, false);
+  for (const [name, point] of [['AC', ac], ['PC', pc], ['Midline', midline]] as const) {
+    if (!point) continue;
+    const p = pane.toPane(point, plane);
+    if (Math.abs(p.depth) > NEAR_MM) continue;
+    drawDot(ctx, p.x, p.y, ACPC_COLOR, 3);
+    drawText(ctx, name, p.x + 7, p.y - 6, { font: `600 11px ${SANS}`, color: ACPC_COLOR });
   }
 }
+
+type Spot = { x: number; y: number };
+const measureLabel = (m: Measurement, at: Spot): Label => ({ text: `${m.label ? `${m.label}: ` : ''}${formatMeasure(m.value, m.unit)}`, color: markColor(m), strong: m.id === view().selectedMeasurement, x: at.x, y: at.y - 14, at });
 
 function labelAnchor(m: Measurement): Vec3 {
   if (m.type === 'angle') return m.points[1];
@@ -175,6 +200,7 @@ export function drawSceneMarks(ctx: CanvasRenderingContext2D, pane: ScenePane, p
   const state = view();
   const { stage } = pane;
   const at = (p: Vec3) => projection.project(p);
+  const labels: Label[] = [];
 
   for (const measurement of stage.measurements) {
     if (!measurement.points.length) continue;
@@ -186,38 +212,42 @@ export function drawSceneMarks(ctx: CanvasRenderingContext2D, pane: ScenePane, p
     if (points.length <= 12) for (const p of points) drawDot(ctx, p.x, p.y, color, 3);
     if (state.labels) {
       const p = at(labelAnchor(measurement));
-      drawPlate(ctx, `${measurement.label ? `${measurement.label}: ` : ''}${formatMeasure(measurement.value, measurement.unit)}`, p.x, p.y - 14, color, measurement.id === state.selectedMeasurement);
+      labels.push(measureLabel(measurement, p));
     }
   }
   if (state.labels) {
     for (const note of stage.annotations) {
       const p = at(note.point);
-      if (p.visible) drawNote(ctx, note, p.x, p.y);
+      if (p.visible) labels.push(noteLabel(ctx, note, p));
     }
     for (const trajectory of stage.trajectories) {
       if (!trajectory.visible || trajectory.points.length < 2) continue;
       const p = at(trajectory.points[0]);
-      if (p.visible) drawPlate(ctx, trajectory.preferred ? `${trajectory.name} · preferred` : trajectory.name, p.x, p.y - 16, trajectory.color, trajectory.id === state.selectedTrajectory);
+      if (p.visible) labels.push({ text: trajectory.preferred ? `${trajectory.name} · preferred` : trajectory.name, x: p.x, y: p.y - 16, color: trajectory.color, strong: trajectory.id === state.selectedTrajectory, at: p });
     }
   }
-  drawClearances(ctx, projection, stage);
+  labels.push(...drawClearances(ctx, projection, stage));
   if (state.crosshair && !pane.source) drawCursor(ctx, projection, state.cursor);
+  drawLabels(ctx, labels, pane.width, pane.height);
 }
 
 /** Shortest distances from the selected path to the structures marked as critical. */
-function drawClearances(ctx: CanvasRenderingContext2D, projection: ViewProjection, stage: PlanStage): void {
+function drawClearances(ctx: CanvasRenderingContext2D, projection: ViewProjection, stage: PlanStage): Label[] {
   const { selectedTrajectory } = view();
   // Another step may not have the path at all.
   const analysis = stage.trajectories.some((t) => t.id === selectedTrajectory && t.visible) ? useAnalysis.getState().results[selectedTrajectory!] : null;
-  if (!analysis) return;
+  if (!analysis) return [];
+  const labels: Label[] = [];
   for (const c of analysis.structures.filter((s) => s.critical).slice(0, 6)) {
     const a = projection.project(c.onPath);
     const b = projection.project(c.onStructure);
     if (!a.visible || !b.visible) continue;
     const color = c.marginMm < 0 ? '#f0847c' : c.marginMm < 5 ? '#e5ab4f' : '#8fd694';
     strokeLine(ctx, [a, b], color, { width: 1.4, dash: [3, 4] });
-    if (view().labels) drawPlate(ctx, c.inside.length ? `passes through ${c.name}` : `${c.name} ${formatMeasure(c.distanceMm, 'mm')}`, (a.x + b.x) / 2, (a.y + b.y) / 2, color);
+    const middle = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (view().labels) labels.push({ text: c.inside.length ? `passes through ${c.name}` : `${c.name} ${formatMeasure(c.distanceMm, 'mm')}`, ...middle, color, at: middle });
   }
+  return labels;
 }
 
 function drawCursor(ctx: CanvasRenderingContext2D, projection: ViewProjection, cursor: Vec3): void {
@@ -229,9 +259,9 @@ function drawCursor(ctx: CanvasRenderingContext2D, projection: ViewProjection, c
   }
 }
 
-function drawNote(ctx: CanvasRenderingContext2D, note: Annotation, x: number, y: number): void {
-  strokeLine(ctx, [{ x, y }, { x: x + 16, y: y - 20 }], note.color, { width: 1.2 });
-  drawDot(ctx, x, y, note.color, 3);
+function noteLabel(ctx: CanvasRenderingContext2D, note: Annotation, at: Spot): Label {
+  drawDot(ctx, at.x, at.y, note.color, 3);
+  const text = note.text.length > 60 ? `${note.text.slice(0, 58)}…` : note.text;
   ctx.font = `500 11px ${SANS}`;
-  drawPlate(ctx, note.text.length > 60 ? `${note.text.slice(0, 58)}…` : note.text, x + 16 + ctx.measureText(note.text.slice(0, 60)).width / 2, y - 26, note.color);
+  return { text, x: at.x + 16 + ctx.measureText(text).width / 2, y: at.y - 26, color: note.color, at, lead: true };
 }
