@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 from email_validator import SPECIAL_USE_DOMAIN_NAMES, EmailNotValidError, validate_email
 from pydantic import AfterValidator, Field, StringConstraints
 
-from neuroptra.schemas.common import Line, Model, PersonName, PersonWithEmail, Role
+from neuroptra.schemas.common import Id, Line, Model, PersonName, PersonWithEmail, Role
 from neuroptra.security.sessions import AuthStatus
 
 # Names that never exist on the public internet are real mail domains inside hospital networks
@@ -31,7 +31,7 @@ def _address_or_text(value: str) -> str:
     try:
         return _address(value)
     except ValueError:
-        return value.strip().lower()
+        return value.replace("\0", " ").strip().lower()
 
 
 Email = Annotated[str, StringConstraints(max_length=254), AfterValidator(_address)]
@@ -191,7 +191,7 @@ class MemberPatch(Model):
 
 
 class TransferIn(Model):
-    to_user_id: str
+    to_user_id: Id
 
 
 class Transferred(Model):

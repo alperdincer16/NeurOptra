@@ -1,7 +1,7 @@
 /** Words for the audit log. Unknown actions are shown as the server names them. */
-import type { AuditEntry } from './api/types';
+import type { AuditEntry, Role } from './api/types';
 import { formatBytes, formatDate, plural } from './format';
-import { humanize } from './labels';
+import { humanize, roleInfo } from './labels';
 
 /** Grouped by the part before the dot, which the server also accepts as a filter for the whole group. */
 const groups: Record<string, { label: string; actions: Record<string, string> }> = {
@@ -157,6 +157,7 @@ const formats: Record<string, string> = { nifti: 'NIfTI', 'dicom-seg': 'DICOM SE
 const phrases: Record<string, (value: unknown, text: string) => string | false | null> = {
   account: (_, text) => `${text} account`,
   author_id: (_, text) => `written by ${text}`,
+  by: (_, text) => `on the ${text}`,
   bytes: (value) => (typeof value === 'number' ? formatBytes(value) : null),
   combined: either('one file', 'separate files'),
   coordinates: (_, text) => `${text} coordinates`,
@@ -188,7 +189,7 @@ const phrases: Record<string, (value: unknown, text: string) => string | false |
   restored_version: (_, text) => `version ${text} restored`,
   revision: (_, text) => `version ${text}`,
   revisions: counted('version', 'versions'),
-  role: (_, text) => text,
+  role: (value, text) => roleInfo[value as Role]?.label ?? text,
   sample: (_, text) => `${text} sample`,
   second_factor: (_, text) => `second factor ${text}`,
   segmentation_id: (_, text) => `from ${text}`,
@@ -211,7 +212,7 @@ const phrases: Record<string, (value: unknown, text: string) => string | false |
 
 /** The order in which details are read, where the alphabet would be confusing. */
 const first = ['user_id', 'from', 'from_user_id', 'to', 'to_user_id', 'from_plan', 'segmentation_id', 'structure', 'files', 'format', 'models', 'mode', 'series'];
-const rank = (key: string) => (first.indexOf(key) + 1 || first.length + 1);
+const rank = (key: string) => (key === 'by' ? 99 : first.indexOf(key) + 1 || first.length + 1);
 
 /**
  * The details of an entry in words, after what it is about where that has a name. Details without

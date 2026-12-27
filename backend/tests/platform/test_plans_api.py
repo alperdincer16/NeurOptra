@@ -18,7 +18,9 @@ from neuroptra.models import Blob, MeshVersion, PlanVersion
 
 
 def stage(number: int, *objects: tuple[dict, dict], **values) -> dict:
-    shown = [{"mesh_id": mesh["id"], "version_id": version["id"], "visible": True} for mesh, version in objects]
+    shown = [
+        {"mesh_id": mesh["id"], "version_id": version["id"], "visible": True} for mesh, version in objects
+    ]
     return {"id": f"s{number}", "name": f"Step {number}", "objects": shown} | values
 
 
@@ -112,7 +114,9 @@ def test_only_geometry_of_the_case_can_be_used(alice, bob):
         lambda v: stage(1, (v, v["original_version"])),
         lambda v: stage(
             1,
-            objects=[{"mesh_id": "x", "version_id": None, "flap": {"rest_version_id": v["original_version"]["id"]}}],
+            objects=[
+                {"mesh_id": "x", "version_id": None, "flap": {"rest_version_id": v["original_version"]["id"]}}
+            ],
         ),
         lambda v: stage(
             1, operations=[{"changes": [{"mesh_id": "x", "after_version_id": v["original_version"]["id"]}]}]
@@ -135,7 +139,13 @@ def test_size_and_syntax(alice):
     big["data"]["notes"] = "n" * 12 * 1024 * 1024
     alice.post(path, big, 413)
     typed = {"Content-Type": "application/json"}
-    for content in (b"{", b"[]", b'{"name": "x", "data": NaN}', b'{"name":"x","data":{"schema":NaN}}', b"\xff"):
+    for content in (
+        b"{",
+        b"[]",
+        b'{"name": "x", "data": NaN}',
+        b'{"name":"x","data":{"schema":NaN}}',
+        b"\xff",
+    ):
         alice.post(path, content=content, headers=typed, status=422)
     deep = b'{"name":"x","data":' + b'{"a":' * 5000 + b"1" + b"}" * 5000 + b"}"
     alice.post(path, content=deep, headers=typed, status=422)
@@ -170,7 +180,9 @@ def surgery(alice):
     anatomy = alice.mesh(case)
     plan = alice.plan(case)
     resected = alice.mesh_version(anatomy, cuboid((0, 0, 0), (5, 5, 5)), kind="simulated", plan_id=plan["id"])
-    flap = alice.mesh(case, cuboid((1, 1, 1), (2, 2, 2)), origin="simulation", plan_id=plan["id"], name="Flap")
+    flap = alice.mesh(
+        case, cuboid((1, 1, 1), (2, 2, 2)), origin="simulation", plan_id=plan["id"], name="Flap"
+    )
     data = plan_with(
         stage(1, (anatomy, anatomy["original_version"])),
         stage(2, (anatomy, resected), (flap, flap["original_version"])),

@@ -371,7 +371,7 @@ class Transfer {
         this.result = ended.result as unknown as IngestResult;
         this.setState('done');
       } else {
-        this.fail(ended.status === 'cancelled' ? 'The import was cancelled.' : (ended.error ?? 'The server could not import the files.'), null);
+        this.fail(ended.status === 'cancelled' ? 'The import was canceled.' : (ended.error ?? 'The server could not import the files.'), null);
       }
       void refreshResources(`/cases/${this.caseId}`, '/cases?', '/cases/facets', '/account/storage');
     } catch (cause) {

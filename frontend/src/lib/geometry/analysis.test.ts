@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { surfaceClearance } from './clearance';
+import { booleanMeshes, subtractTools } from './cut';
 import { surfaceDeviation } from './deviation';
 import { emptyMesh, type MeshData, type Vec3 } from './mesh';
 import { mergeMeshes } from './parts';
 import { pathClearance, pathInside } from './path';
 import { meshQuality } from './quality';
-import { bruteDistance, inspect } from './testing/inspect';
+import { bruteDistance, inspect, sampledDistance } from './testing/inspect';
 import { box, brainlike, flipped, icosphere, randomizer, sheet, soup, torus, translated, tube, withoutFaces } from './testing/shapes';
 
 describe('meshQuality', () => {
@@ -76,8 +77,55 @@ describe('surfaceDeviation', () => {
     expect(Math.min(...outwards.perVertex)).toBeGreaterThan(0.49);
     const inwards = surfaceDeviation(inner, outer);
     expect(Math.max(...inwards.perVertex)).toBeLessThan(-0.45);
-    const same = surfaceDeviation(inner, inner);
-    expect(same).toMatchObject({ maxMm: 0, meanMm: 0, p95Mm: 0 });
+    expect(inwards.maxMm).toBeCloseTo(outwards.maxMm, 2);
+  });
+  it('is zero for the same surface, whatever its triangles', () => {
+    const mesh = brainlike(30, 12);
+    const fine = box([10, 10, 10], 9);
+    for (const [a, b] of [[mesh, mesh], [mesh, soup(mesh)], [box([10, 10, 10], 2), fine], [fine, box([10, 10, 10], 1)]]) {
+      const { maxMm, meanMm, p95Mm } = surfaceDeviation(a, b);
+      expect(Math.max(maxMm, meanMm, p95Mm)).toBeLessThan(2e-6);
+    }
+  });
+  it('sees what was cut away, and the inside of the large triangles that close the cut', async () => {
+    const cube = box([10, 10, 10], 1);
+    const lower = await booleanMeshes(cube, box([20, 20, 20], 1, [0, 0, 10]), 'subtract');
+    for (const [a, b] of [[lower, cube], [cube, lower]]) {
+      const { maxMm, meanMm, p95Mm } = surfaceDeviation(a, b);
+      // the top lies half an edge length above the cut, and so do bottom and sides from its middle
+      expect(maxMm).toBeCloseTo(5, 3);
+      // whole to half: 100 mm2 at 5 mm, 200 mm2 at 2.5 mm on average, 300 mm2 at 0; half to whole:
+      // the cut is 5/3 mm from the sides on average, the other 300 mm2 are part of the cube
+      expect(meanMm).toBeCloseTo((1000 / 600 + (100 * 5) / 3 / 400) / 2, 2);
+      expect(p95Mm).toBeCloseTo(5, 3);
+    }
+    // all vertices of the lower half lie on the cube
+    expect(Math.max(...surfaceDeviation(lower, cube).perVertex.map(Math.abs))).toBeLessThan(1e-6);
+  });
+  it('finds a dent far smaller than the triangles around it, on either side', async () => {
+    const plate = box([200, 200, 20], 1);
+    const { mesh: dented } = await subtractTools(plate, [{ kind: 'capsule', a: [31, -17, 10], b: [31, -17, 10], radius: 0.5 }]);
+    const depth = 10 - Math.min(...dented.positions.filter((z, i) => i % 3 === 2 && z > 0));
+    expect(depth).toBeCloseTo(0.5, 1);
+    for (const [a, b] of [[plate, dented], [dented, plate]]) {
+      const { maxMm, meanMm, p95Mm } = surfaceDeviation(a, b);
+      expect(maxMm).toBeCloseTo(depth, 3);
+      expect(meanMm).toBeLessThan(1e-4);
+      expect(p95Mm).toBeLessThan(1e-6);
+    }
+  });
+  it('never reports less than the largest distance, and little more', () => {
+    const still = brainlike(30, 14);
+    const random = randomizer(6);
+    const moved = { positions: still.positions.map((x) => x + 0.6 * (random() - 0.5)), indices: still.indices };
+    for (const [a, b] of [[still, moved], [still, brainlike(30, 5)], [withoutFaces(still, (t) => t < 300), still]]) {
+      const { maxMm } = surfaceDeviation(a, b);
+      const sampled = Math.max(sampledDistance(a, b, 30), sampledDistance(b, a, 30));
+      expect(maxMm).toBeGreaterThanOrEqual(sampled - 1e-6);
+      expect(maxMm).toBeLessThan(1.1 * sampled);
+      expect(maxMm).toBeCloseTo(surfaceDeviation(b, a).maxMm, 1);
+      expect(maxMm).toBeGreaterThanOrEqual(Math.max(...surfaceDeviation(a, b).perVertex.map(Math.abs)) - 1e-6);
+    }
   });
   it('has the right sign around sharp edges and corners and matches an exhaustive search', () => {
     const random = randomizer(9);
@@ -94,16 +142,15 @@ describe('surfaceDeviation', () => {
     }
   });
   it('weights the statistics by area, not by the number of vertices', () => {
-    // a sheet whose left tenth is ten times finer and 1 mm away from the reference
-    const fine = translated(sheet(1, 10, 20, 200), [0.5, 0, 1]);
-    const coarse = translated(sheet(9, 10, 9, 10), [5.5, 0, 0]);
-    const reference = sheet(40, 40, 1, 1);
-    const result = surfaceDeviation(mergeMeshes([fine, coarse]), reference);
-    expect(result.meanMm).toBeCloseTo(0.1, 5);
-    expect(result.maxMm).toBeCloseTo(1, 5);
-    expect(result.p95Mm).toBeCloseTo(1, 5);
-    const less = surfaceDeviation(mergeMeshes([translated(sheet(0.4, 10, 20, 200), [0.2, 0, 1]), coarse]), reference);
-    expect(less.p95Mm).toBeLessThan(1e-9);
+    // plates 10 mm wide; a tenth of the upper one is ten times finer and raised by 1 mm
+    const flat = sheet(10, 10, 5, 5);
+    const parts = (width: number): MeshData => mergeMeshes([translated(sheet(width, 10, 20, 200), [width / 2 - 5, 0, 1]), translated(sheet(10 - width, 10, 9, 10), [width / 2, 0, 0])]);
+    const tenth = surfaceDeviation(parts(1), flat);
+    expect(tenth.maxMm).toBeCloseTo(1, 5);
+    // back from the flat plate: 1 mm from the raised strip or less, the way to the lower one
+    expect(tenth.meanMm).toBeCloseTo((0.1 + 0.1 * 0.5) / 2, 3);
+    expect(tenth.p95Mm).toBeCloseTo(1, 1);
+    expect(surfaceDeviation(parts(0.4), flat).p95Mm).toBeLessThan(1e-6);
   });
   it('explains empty input', () => {
     expect(() => surfaceDeviation(icosphere(1, 1), emptyMesh())).toThrow('The reference is empty.');

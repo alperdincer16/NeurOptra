@@ -34,6 +34,7 @@ from neuroptra.storage.vault import CaseKeyDestroyedError, CaseVault, open_vault
 log = logging.getLogger(__name__)
 
 WRITE_INTERVAL = 0.5  # seconds between two progress updates of a job
+LOOK_INTERVAL = 1.0  # seconds after which a job looks again whether somebody cancelled it
 WAITING = "Waiting to start"
 
 Finish = Callable[[Session, Case], dict[str, Any]]
@@ -86,6 +87,7 @@ class JobProgress:
         self._fraction = 0.0
         self._unwritten: dict[str, Any] = {}
         self._written = 0.0
+        self._looked = 0.0
         self._ending: type[Cancelled] | None = None
         self.deadline = time.monotonic() + rt.settings.job_max_minutes * 60
 
@@ -95,6 +97,12 @@ class JobProgress:
             self._unwritten = {"progress": round(self._fraction, 4), "stage": stage[:200]}
             due = time.monotonic() - self._written >= WRITE_INTERVAL
         if due:
+            self.beat()
+        self.check()
+
+    def pulse(self) -> None:
+        """For work in many small pieces that is too short to report a progress."""
+        if time.monotonic() - self._looked >= LOOK_INTERVAL:
             self.beat()
         self.check()
 
@@ -111,6 +119,7 @@ class JobProgress:
         """Shows that the job is alive and how far it is, and looks whether somebody cancelled it."""
         now = clock.utcnow()
         with self._lock:
+            self._looked = time.monotonic()
             values = dict(self._unwritten)
             if values:
                 self._written = time.monotonic()
@@ -237,8 +246,10 @@ def _run(rt: Runtime, claim: Claim, handler: Handler, stop: threading.Event) -> 
             progress.check()
             with rt.db.read() as db:
                 vault = open_vault(db, rt.store, rt.master_keys, claim.case_id)
+            vault.checkpoint = progress.pulse
             with rt.work.directory(claim.kind) as workdir:
                 finish = handler.run(JobContext(rt, claim, vault, progress, workdir))
+            vault.checkpoint = None  # from here on a transaction is open
             progress.check()
         _publish(rt, claim, vault, finish)
     except Exception as exc:

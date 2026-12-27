@@ -2,12 +2,13 @@
 import type { AuditEntry } from '@/lib/api/types';
 import { describeAction, describeDetail, shortId, type Names } from '@/lib/audit';
 import { formatDateTime } from '@/lib/format';
+import { ScrollBox } from './scroll-box';
 
 /** Entries of the audit log. For a whole institution they also say which case and which address. */
 export function AuditTable({ entries, institution, names }: { entries: AuditEntry[]; institution?: boolean; names?: Names }) {
   const head = 'py-2 pr-6 text-left font-medium text-faint';
   return (
-    <div className="relative overflow-x-auto border-y border-line">
+    <ScrollBox label="Audit entries">
       <table className="w-full min-w-[40rem] text-[13px]">
         <thead className="border-b border-line">
           <tr>
@@ -32,7 +33,7 @@ export function AuditTable({ entries, institution, names }: { entries: AuditEntr
           ))}
         </tbody>
       </table>
-    </div>
+    </ScrollBox>
   );
 }
 

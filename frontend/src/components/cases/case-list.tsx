@@ -2,6 +2,7 @@
 import clsx from 'clsx';
 import { ArrowRight, MoreVertical } from 'lucide-react';
 import Link from 'next/link';
+import { ScrollBox } from '@/components/shell/scroll-box';
 import { IconButton, Menu, Tooltip } from '@/components/ui';
 import type { Case } from '@/lib/api/types';
 import { formatBytes, formatDate, formatDateTime, formatRelative, plural } from '@/lib/format';
@@ -72,7 +73,7 @@ function CaseDate({ item, sort }: { item: Case; sort: string }) {
 export function CaseTable({ items }: { items: Case[] }) {
   const head = 'px-3 py-2 text-left font-medium text-faint';
   return (
-    <div className="relative overflow-x-auto border-y border-line">
+    <ScrollBox label="Cases">
       <table className="w-full border-collapse text-[13px]">
         <thead className="border-b border-line">
           <tr>
@@ -90,7 +91,7 @@ export function CaseTable({ items }: { items: Case[] }) {
         </thead>
         <tbody>{items.map((item) => <CaseRow key={item.id} item={item} />)}</tbody>
       </table>
-    </div>
+    </ScrollBox>
   );
 }
 

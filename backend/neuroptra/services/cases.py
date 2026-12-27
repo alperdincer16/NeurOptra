@@ -12,7 +12,7 @@ from sqlalchemy import ColumnElement, Select, Text, and_, cast, delete, func, or
 
 from neuroptra import clock
 from neuroptra.access import permission_of, visible_cases
-from neuroptra.db import Session, lock_row, new_id
+from neuroptra.db import Base, Session, lock_row, new_id
 from neuroptra.errors import invalid
 from neuroptra.models import (
     Blob,
@@ -310,6 +310,12 @@ def destroy(rt: Runtime, case_id: str, *, user: User | None, ip: str | None, rea
 def _finish_deletion(rt: Runtime, case_id: str) -> None:
     rt.store.delete_prefix(case_prefix(case_id))
     with rt.db.write() as db:
+        # What refers to something goes before it. A cascade from the case takes its own order, and
+        # PostgreSQL stops it when a file is removed while a frame or a model still refers to it.
+        for table in reversed(Base.metadata.sorted_tables):
+            for key in table.foreign_keys:
+                if key.references(Case.__table__):
+                    db.execute(delete(table).where(key.parent == case_id))
         db.execute(delete(Case).where(Case.id == case_id).execution_options(synchronize_session=False))
 
 

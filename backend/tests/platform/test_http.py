@@ -10,7 +10,8 @@ import zlib
 
 import pytest
 from fake_imaging import image_file
-from support import Browser, wire
+from sqlalchemy.exc import DataError
+from support import Browser, plan_with, wire
 
 from neuroptra import engine, logs
 from neuroptra.middleware import SECURITY_HEADERS
@@ -167,6 +168,39 @@ def test_names_with_unusual_characters(alice):
     for name in ("Ødegård 🧠 – 頭", "<b>&amp;</b>", "'; DROP TABLE cases; --"):
         case = alice.case(name=name)
         assert alice.get(f"/cases/{case}").json()["name"] == name
+
+
+def test_the_character_that_postgresql_refuses(alice, bob, app):
+    """A NUL is a problem in every text, also in those that are only looked up."""
+    nul = "x\0"
+    case = alice.case()
+    plan, series = alice.plan(case)["id"], alice.series(case)["id"]
+    alice.get("/cases/x%00", 404)
+    alice.get(f"/plans/{plan}%00/versions/1", 404)
+    alice.get("/cases?q=x%00", 422)
+    alice.get(f"/cases/{case}/meshes?plan_id=%00", 422)
+    alice.patch(f"/cases/{case}", {"reference_series_id": nul}, 422)
+    alice.post(f"/cases/{case}/segmentations", {"series_id": nul, "name": "x", "structure": "tumor"}, 422)
+    alice.post(f"/cases/{case}/segmentations/auto", {"series_id": series, "structures": [nul]}, 422)
+    alice.post(f"/cases/{case}/exports/segmentations", {"segmentation_ids": [nul]}, 422)
+    alice.post(f"/cases/{case}/comments", {"body": "Hello", "anchor": {"stage_id": nul}}, 422)
+    alice.post(f"/cases/{case}/exports/models", {"items": [{"mesh_version_id": nul}], "format": "stl"}, 422)
+    alice.post(f"/plans/{plan}/branch", {"name": "x", "from_stage_id": nul}, 422)
+    alice.put(f"/plans/{plan}", {"revision": 1, "data": plan_with({"id": nul})}, 200)
+    assert alice.get(f"/plans/{plan}").json()["data"]["stages"][0]["id"] == nul  # it is kept compressed
+    alice.post(f"/plans/{plan}/report", {"images": [], "sections": []}, 200)
+    alice.put(f"/cases/{case}/workspace", {"note": nul}, 422)
+    Browser(app).post("/auth/login", {"email": f"a{nul}@example.org", "password": nul}, 401)
+    Browser(app).post("/auth/reset-password", {"token": nul, "password": "correct horse battery"}, 400)
+
+
+def test_a_value_that_only_the_database_refuses(alice, monkeypatch, lines):
+    def broken(*args, **kwargs):
+        raise DataError("SELECT 1", {}, ValueError("a name"))
+
+    monkeypatch.setattr(engine, "structures", broken)
+    assert alice.get("/system/structures", 422).json()["code"] == "invalid_value"
+    assert any("refused a value" in line["message"] for line in lines())
 
 
 # ---------------------------------------------------------------------------------- errors

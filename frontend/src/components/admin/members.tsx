@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Loaded } from '@/components/case/parts';
 import { DevelopmentMail } from '@/components/auth/development-mail';
 import { DialogActions } from '@/components/shell/dialog-actions';
+import { ScrollBox } from '@/components/shell/scroll-box';
 import { SettingsBlock } from '@/components/shell/section-page';
 import { Badge, Banner, Button, confirm, Dialog, IconButton, Menu, SelectField, TextField, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
@@ -26,7 +27,7 @@ export function Members() {
       <SettingsBlock title="Members" description="Administrators manage accounts and policy. They cannot open the cases of others unless a case is shared with them.">
         <Loaded resource={members} what="members">
           {(list) => (
-            <div className="relative overflow-x-auto border-t border-line">
+            <ScrollBox label="Members" className="border-b-0">
               <table className="w-full min-w-[46rem] text-[13px]">
                 <thead className="border-b border-line text-left text-faint">
                   <tr>
@@ -40,7 +41,7 @@ export function Members() {
                 </thead>
                 <tbody>{list.map((member) => <MemberRow key={member.id} member={member} onTransfer={() => setTransfer(member)} />)}</tbody>
               </table>
-            </div>
+            </ScrollBox>
           )}
         </Loaded>
       </SettingsBlock>

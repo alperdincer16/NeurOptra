@@ -41,6 +41,23 @@ def _open(sealed: bytes, user: User, keys: MasterKeys) -> bytes:
     return keys.open(user.totp_key_id, sealed, _context(user.id))
 
 
+def rewrap_secrets(db: Session, keys: MasterKeys, *, limit: int = 200) -> int:
+    """Moves the secrets of up to ``limit`` accounts to the current master key."""
+    users = db.scalars(
+        select(User)
+        .where(User.totp_key_id != keys.current_id)
+        .order_by(User.id)
+        .limit(limit)
+        .with_for_update(of=User)
+    ).all()
+    for user in users:
+        for column in ("totp_secret", "totp_pending"):
+            if (sealed := getattr(user, column)) is not None:
+                setattr(user, column, keys.seal(_open(sealed, user, keys), _context(user.id))[1])
+        user.totp_key_id = keys.current_id
+    return len(users)
+
+
 def qr_svg(uri: str) -> str:
     buffer = io.BytesIO()
     segno.make(uri, error="m").save(buffer, kind="svg", scale=4, border=2, xmldecl=False, light="#fff")

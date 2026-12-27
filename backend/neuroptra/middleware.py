@@ -78,6 +78,14 @@ class RequestMiddleware:
                     send_with_headers, 403, "csrf_failed", "Requests from other websites are not accepted."
                 )
                 return
+            if "\0" in scope["path"]:  # nothing has such a name, and PostgreSQL refuses to look
+                await _respond(send_with_headers, 404, "not_found", "There is nothing at this address.")
+                return
+            if b"%00" in scope["query_string"]:
+                await _respond(
+                    send_with_headers, 422, "validation_error", "The address contains an invisible character."
+                )
+                return
             await self._app(scope, receive, send_with_headers)
         except Exception:
             log.exception("Unexpected error")

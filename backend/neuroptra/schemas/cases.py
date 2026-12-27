@@ -21,6 +21,7 @@ from neuroptra.schemas.common import (
     Region,
     Sequence,
     ShortLine,
+    StageId,
     Vec3,
 )
 
@@ -194,7 +195,7 @@ class ShareOut(Model):
 
 class CommentAnchor(Model):
     plan_id: Id | None = None
-    stage_id: Annotated[str, StringConstraints(max_length=100)] | None = None
+    stage_id: StageId | None = None
     point: Vec3 | None = None
 
 

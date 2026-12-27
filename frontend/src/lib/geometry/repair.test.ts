@@ -56,6 +56,18 @@ describe('repairMesh', () => {
     const inverted = flipped(mergeMeshes([ball, flipped(icosphere(4, 5))]));
     expect(signedVolume(repairMesh(inverted).mesh)).toBeCloseTo(signedVolume(ball) - signedVolume(icosphere(4, 5)), 1);
   });
+  it('recognizes cavities when the walls have holes', () => {
+    const near = (mesh: MeshData, direction: number): ((t: number) => boolean) => (t) => direction * mesh.positions[3 * mesh.indices[3 * t]] > 0.8 * Math.hypot(...mesh.positions.subarray(0, 3));
+    const [outer, inner] = [icosphere(20, 12), icosphere(17, 12)];
+    const walls = [[outer, inner], [withoutFaces(outer, near(outer, 1)), inner], [outer, withoutFaces(inner, near(inner, 1))], [withoutFaces(outer, near(outer, 1)), withoutFaces(inner, near(inner, -1))]];
+    for (const [wall, lining] of walls) {
+      const shell = mergeMeshes([wall, flipped(lining), icosphere(3, 4)]);
+      expect(repairMesh(shell).report).toEqual(nothing);
+      const { mesh, report } = repairMesh(flipped(shell));
+      expect(report).toEqual({ ...nothing, flippedTriangles: shell.indices.length / 3 });
+      expect(mesh).toEqual(repairMesh(shell).mesh);
+    }
+  });
   it('separates what touches and removes what is there twice', () => {
     const cube = box([10, 10, 10], 3);
     const [face, edge, corner] = [[10, 0, 0], [10, 10, 0], [10, 10, 10]].map((offset) => repairMesh(mergeMeshes([cube, translated(cube, offset as [number, number, number])])));

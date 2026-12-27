@@ -228,9 +228,9 @@ function headCt({ slices = 24, size = 64, patient = 'DOE^JANE^TEST' } = {}) {
   });
 }
 
-/** Creates a case through the form and returns its address. */
+/** Creates a case through the form of the case list and returns its address. */
 async function createCase(page, { name, identifier, region, pathology }) {
-  await page.getByRole('button', { name: /^(New case|Create a case|Create case|Start with your own images)/ }).first().click();
+  await page.getByRole('button', { name: 'New case' }).click();
   const dialog = page.getByRole('dialog', { name: 'New case' });
   await dialog.getByLabel('Case name').fill(name);
   if (identifier) await dialog.getByLabel('Case identifier').fill(identifier);

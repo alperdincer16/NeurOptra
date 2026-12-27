@@ -161,6 +161,13 @@ test('plans are branched, preferred, restored, exported and deleted', async ({ p
   expect(text).toMatch(/Largest diameter.*original/i);
   expect(text).toMatch(/Opening.*simulated/i);
 
+  // A comment from the workstation leads back to its plan.
+  await call('POST', `${address}/comments`, { data: { body: 'Could the opening be smaller?', anchor: { plan_id: plan.id, stage_id: 's2' } } });
+  await page.goto(`${address}?tab=comments`);
+  const comment = page.getByRole('listitem').filter({ hasText: 'Could the opening be smaller?' });
+  await expect(comment.getByRole('link', { name: 'In the plan Pterional, open in the workstation' })).toHaveAttribute('href', `${address}/workstation?plan=${plan.id}`);
+  await page.getByRole('tab', { name: 'Plans' }).click();
+
   // The first save had one stage. Restoring it makes another version.
   await actions('Pterional', 'Earlier versions');
   const versions = page.getByRole('dialog', { name: 'Earlier versions' });
@@ -172,6 +179,8 @@ test('plans are branched, preferred, restored, exported and deleted', async ({ p
   await page.getByRole('dialog').getByRole('button', { name: 'Delete plan' }).click();
   await expect(row('Pterional')).toHaveCount(0);
   await expect(row('Supraorbital')).toBeVisible(); // a branch is a plan of its own
+  await page.getByRole('tab', { name: 'Comments' }).click();
+  await expect(comment.getByText('About a plan that was deleted')).toBeVisible();
 
   // The owner can follow all of this.
   await page.getByRole('tab', { name: 'Activity' }).click();

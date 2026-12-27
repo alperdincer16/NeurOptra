@@ -10,9 +10,11 @@
 3. A uniform offset, usually a few hundredths of a millimeter, that matches the enclosed
    volume to the volume of the voxels.
 4. Simplification by edge collapse.
-5. Verification: the result must be an oriented 2-manifold, and the deviation from the voxel
-   surface is measured in both directions. If it exceeds the tolerance the surface is rebuilt
-   with less simplification and then with less smoothing.
+5. A second smoothing on the simplified surface. Its longer edges reach across the wide, flat
+   steps that voxels leave on gently curved surfaces such as the scalp or the skull.
+6. Verification: the result must be an oriented 2-manifold, and the deviation from the voxel
+   surface is measured in both directions. Where it exceeds the tolerance step 5 is undone; if
+   that is not enough the surface is rebuilt with less smoothing.
 
 Small and thin components are processed on a grid twice as fine, and thick slices are first
 interpolated between the outlines of neighboring slices.
@@ -48,7 +50,7 @@ from neuroptra.meshing import topology
 from neuroptra.meshing.distance import SurfaceDistance, VoxelSurfaceDistance
 from neuroptra.meshing.raster import winding_at_voxels
 
-ALGORITHM = {"name": "Constrained voxel surface", "version": "1.0"}
+ALGORITHM = {"name": "Constrained voxel surface", "version": "1.1"}
 PREVIEW_TRIANGLES = 20_000
 TARGET_TRIANGLES = 150_000
 
@@ -256,6 +258,40 @@ def _match_volume(vertices: Array, faces: Array, target: float, anchors: Array, 
     return result
 
 
+_TERRACE_REACH = 0.28  # how far the second smoothing may move a vertex, in voxels
+
+
+def _level_terraces(
+    vertices: Array, faces: Array, reference: VoxelSurfaceDistance, target: float, voxel: float
+) -> Array:
+    """Smooths the simplified surface along its normals, never beyond half a voxel from the voxels."""
+    average = _averaging(len(vertices), faces)
+    anchors = vertices.astype(np.float32)
+    moved = anchors.copy()
+    normals = topology.vertex_normals(moved, faces).astype(np.float32)
+    # The reach of the filter grows with the edge length and with the root of the iterations
+    edge = float(np.linalg.norm(anchors[faces[:, 0]] - anchors[faces[:, 1]], axis=1).mean())
+    iterations = int(np.clip(32 * (2.5 * voxel / edge) ** 2, 16, 72))
+    for iteration in range(iterations):
+        if iteration % 8 == 7:
+            normals = topology.vertex_normals(moved, faces).astype(np.float32)
+        for weight in (0.6, -0.62):
+            step = np.einsum("ij,ij->i", average @ moved - moved, normals)
+            moved += np.float32(weight) * step[:, None] * normals
+    drift = np.einsum("ij,ij->i", moved - anchors, normals)
+    for _ in range(6):
+        drift = 0.5 * drift + 0.5 * (average @ drift)
+    reach = np.full((len(anchors), 3), _TERRACE_REACH * voxel, dtype=np.float32)
+    moved = _pull_back(moved - drift[:, None] * normals, anchors, reach)
+    moved = _match_volume(moved, faces, target, anchors, 1.2 * reach)
+    for _ in range(3):
+        off = reference(moved) > 0.5 * voxel
+        if not off.any():
+            break
+        moved[off] = 0.5 * (moved[off] + vertices[off])
+    return moved
+
+
 def _surface(
     grid: _WorkGrid, spacing: Array, settings: _Settings, target: float, tight: Array
 ) -> tuple[Array, Array]:
@@ -346,20 +382,66 @@ def preview_mesh(geometry: MeshGeometry) -> MeshGeometry:
 # ---------------------------------------------------------------------------- the pipeline
 
 
-def _voxel_deviation(
-    vertices: Array, faces: Array, reference: VoxelSurfaceDistance, tolerance: float
-) -> tuple[float, float, Array]:
-    """Largest and mean distance between a mesh and the voxel surface, and where it is too large."""
-    surface = SurfaceDistance(vertices, faces)
-    from_voxels = surface(reference.centers, exact_above=0.6 * tolerance)
-    points = np.concatenate([vertices, vertices[faces].mean(axis=1)])
-    from_mesh = reference(points)
-    off = np.concatenate([reference.centers[from_voxels > tolerance], points[from_mesh > tolerance]])
-    return (
-        float(max(from_voxels.max(), from_mesh.max())),
-        float((from_voxels.mean() + from_mesh.mean()) / 2.0),
-        off,
-    )
+class _Check:
+    """Deviation between a mesh and the voxel surface, measured in both directions."""
+
+    def __init__(
+        self, vertices: Array, faces: Array, reference: VoxelSurfaceDistance, tolerance: float
+    ) -> None:
+        self._faces, self._reference, self._tolerance = faces, reference, tolerance
+        self._points = np.concatenate([vertices, vertices[faces].mean(axis=1)])
+        surface = SurfaceDistance(vertices, faces)
+        self._from_voxels = surface(reference.centers, exact_above=0.6 * tolerance)
+        self._from_mesh = reference(self._points)
+
+    def update(self, vertices: Array, moved: npt.NDArray[np.bool_]) -> None:
+        """Measures again where vertices were moved."""
+        touched = moved[self._faces].any(axis=1)
+        changed = np.concatenate([moved, touched])
+        corners = vertices[self._faces[touched]]
+        centers = corners.mean(axis=1)
+        self._points[changed] = np.concatenate([vertices[moved], centers])
+        self._from_mesh[changed] = self._reference(self._points[changed])
+        reach = float(np.linalg.norm(corners - centers[:, None], axis=2).max()) + 2.0 * self._tolerance
+        near, _ = cKDTree(centers).query(self._reference.centers, distance_upper_bound=reach)
+        again = np.isfinite(near)
+        surface = SurfaceDistance(vertices, self._faces)
+        self._from_voxels[again] = surface(self._reference.centers[again], exact_above=0.6 * self._tolerance)
+
+    @property
+    def largest(self) -> float:
+        return float(max(self._from_voxels.max(), self._from_mesh.max()))
+
+    @property
+    def mean(self) -> float:
+        return float((self._from_voxels.mean() + self._from_mesh.mean()) / 2.0)
+
+    @property
+    def off(self) -> Array:
+        """Positions where the deviation is too large."""
+        return np.concatenate(
+            [
+                self._reference.centers[self._from_voxels > self._tolerance],
+                self._points[self._from_mesh > self._tolerance],
+            ]
+        )
+
+
+def _undo_where_off(vertices: Array, before: Array, check: _Check, reach: float) -> Array:
+    """Takes the second smoothing back around the places where it went too far."""
+    undone = np.zeros(len(vertices), dtype=bool)
+    for _ in range(3):
+        off = check.off
+        if not len(off):
+            break
+        distance, _ = cKDTree(off).query(vertices, distance_upper_bound=reach)
+        near = np.isfinite(distance) & ~undone
+        if not near.any():
+            break  # the surface was off before the second smoothing already
+        vertices = np.where(near[:, None], before, vertices)
+        check.update(vertices, near)
+        undone |= near
+    return vertices
 
 
 def mesh_from_mask(
@@ -415,8 +497,16 @@ def mesh_from_mask(
         faces = np.concatenate([part[1] for part in parts])
         progress.report(start + 0.08, "Simplifying the surface")
         vertices, faces = _simplify(vertices, faces, settings.simplify * float(spacing.min()))
+        before = vertices
+        if settings.rounds:
+            progress.report(start + 0.11, "Smoothing the surface")
+            vertices = _level_terraces(before, faces, reference, target_volume, float(spacing.min()))
         progress.report(start + 0.14, "Checking the surface")
-        largest, mean, tight = _voxel_deviation(vertices, faces, reference, tolerance)
+        check = _Check(vertices, faces, reference, tolerance)
+        if settings.rounds:
+            vertices = _undo_where_off(vertices, before, check, 3.0 * float(spacing.max()))
+        tight = check.off
+        largest, mean = check.largest, check.mean
         if best is None or largest < best[0]:
             best = (largest, mean, vertices, faces, preset, refined)
         if largest <= tolerance:

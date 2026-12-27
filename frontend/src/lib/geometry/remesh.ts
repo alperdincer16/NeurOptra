@@ -53,6 +53,7 @@ export function remeshSurface(mesh: MeshData, { edgeLengthMm, iterations = DEFAU
   const original = new TriangleTree({ positions: form.positions, indices: form.indices });
   const tolerated = countSelfIntersections(original);
   for (let round = 0; ; round++) {
+    const T0 = performance.now();
     for (let c = 0; c < form.indices.length; c++) if (!region[(c / 3) | 0]) locked[form.indices[c]] = 1;
     const surface = new HalfedgeMesh(form.positions, form.indices, form.twins);
     const remesher = new Remesher(surface, {
@@ -66,13 +67,16 @@ export function remeshSurface(mesh: MeshData, { edgeLengthMm, iterations = DEFAU
     if (form.onCut.includes(1)) remesher.pinned = form.onCut;
     remesher.run(Math.max(1, Math.min(MAX_ITERATIONS, Math.round(iterations))));
     const result = joinCuts(surface, form.source, form.onCut);
+    const T1 = performance.now();
     const tree = new TriangleTree(result);
     const missed = new DistanceBound(result, tree).of(mesh);
+    const T2 = performance.now();
     let corrections = 0;
     if (round < MAX_CORRECTIONS) {
       corrections += keepCrossings(tree, original, tolerated, edgeLengthMm, region);
       if (missed > MISSED * edgeLengthMm) corrections += pinMissed(form.positions, tree, edgeLengthMm, locked);
     }
+    console.log('round', round, 'remesh', (T1 - T0).toFixed(0), 'measure', (T2 - T1).toFixed(0), 'check', (performance.now() - T2).toFixed(0), 'missed', missed.toFixed(4), 'corrections', corrections);
     if (corrections === 0) return { mesh: result, errorMm: Math.max(missed, new DistanceBound(mesh).of(result)) };
   }
 }

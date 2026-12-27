@@ -234,7 +234,9 @@ def test_the_options_reach_the_library(alice):
 
 def test_plaintext_is_gone_after_the_import(alice, rt):
     alice.series(alice.case())
-    left = [path for path in rt.settings.private_work_dir.rglob("*") if path.name != "lock" and path.is_file()]
+    left = [
+        path for path in rt.settings.private_work_dir.rglob("*") if path.name != "lock" and path.is_file()
+    ]
     assert left == []
 
 

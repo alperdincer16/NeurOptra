@@ -1,6 +1,7 @@
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
 import type { ArticleSection } from '@/components/shell/article';
+import { ScrollBox } from '@/components/shell/scroll-box';
 
 export interface HelpTopic {
   slug: string;
@@ -14,7 +15,7 @@ export interface HelpTopic {
 /** A table inside running text. The first column names the row. */
 export function HelpTable({ head, rows, nameWidth, className }: { head: string[]; rows: ReactNode[][]; /** Same width of the first column in tables that follow each other */ nameWidth?: string; className?: string }) {
   return (
-    <div className={clsx('relative mt-4 overflow-x-auto border-y border-line', className)}>
+    <ScrollBox label={head.join(', ')} className={clsx('mt-4', className)}>
       <table className={clsx('w-full text-sm', head.length > 2 && 'min-w-[30rem]')}>
         <thead>
           <tr className="border-b border-line">{head.map((title, i) => <th key={title} scope="col" style={i === 0 ? { width: nameWidth } : undefined} className="py-2 pr-5 text-left font-medium text-text">{title}</th>)}</tr>
@@ -27,7 +28,7 @@ export function HelpTable({ head, rows, nameWidth, className }: { head: string[]
           ))}
         </tbody>
       </table>
-    </div>
+    </ScrollBox>
   );
 }
 

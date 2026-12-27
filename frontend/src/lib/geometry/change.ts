@@ -28,6 +28,12 @@ const DRAWN_IN = 1e-4;
 /** Lines this close to the border of the view, in parts of its size, do not lead to the neighbor */
 const BORDER = 1e-9;
 
+/** Distance of each vertex of one mesh from another surface, and the triangle nearest to it */
+export interface VertexDistances {
+  readonly distance: Float64Array;
+  readonly nearest: Uint32Array;
+}
+
 /** Bounds distances to one surface */
 export class DistanceBound {
   private readonly target: MeshData;
@@ -66,11 +72,32 @@ export class DistanceBound {
       bounds[c / 3] = this.byOverlay(corners, false);
       reached = Math.max(reached, this.nearest.squaredDistance);
     }
-    // Only triangles whose bound exceeds the distances found need a closer look, the worst ones first
-    let worst = Math.sqrt(reached);
+    return this.closeIn(positions, indices, bounds, Math.sqrt(reached));
+  }
+
+  /**
+   * The same when the distances of all vertices are known: upper bound for the larger of
+   * `reached`, a distance that really occurs somewhere, and the distances of all points of `mesh`.
+   */
+  ofMeasured({ positions, indices }: MeshData, { distance, nearest }: VertexDistances, reached: number): number {
+    const corners = new Float64Array(9);
+    const bounds = new Float64Array(indices.length / 3);
+    for (let c = 0; c < indices.length; c += 3) {
+      loadCorners(positions, indices, c, corners);
+      const atCorners = Math.max(distance[indices[c]], distance[indices[c + 1]], distance[indices[c + 2]]);
+      if (atCorners + farthestFromCorners(corners) <= reached) continue;
+      const bound = this.overlayAlongNormal(corners, corners, nearest[indices[c]]);
+      bounds[c / 3] = bound < Infinity ? bound : this.byOverlay(corners, false);
+    }
+    return this.closeIn(positions, indices, bounds, reached);
+  }
+
+  /** Examines the triangles whose bound exceeds a distance that really occurs, the worst ones first */
+  private closeIn(positions: Float32Array, indices: Uint32Array, bounds: Float64Array, worst: number): number {
     const open: number[] = [];
     for (let t = 0; t < bounds.length; t++) if (bounds[t] > worst) open.push(t);
     open.sort((s, t) => bounds[t] - bounds[s]);
+    const corners = new Float64Array(9);
     this.parts = 0;
     for (const t of open) {
       if (bounds[t] <= worst) break;
@@ -99,19 +126,10 @@ export class DistanceBound {
     this.tree.nearest((t[0] + t[3] + t[6]) / 3, (t[1] + t[4] + t[7]) / 3, (t[2] + t[5] + t[8]) / 3, nearest, Infinity, this.hint);
     const start = nearest.triangle;
     this.hint = start;
-    const ux = t[3] - t[0];
-    const uy = t[4] - t[1];
-    const uz = t[5] - t[2];
-    const vx = t[6] - t[0];
-    const vy = t[7] - t[1];
-    const vz = t[8] - t[2];
-    const nx = uy * vz - uz * vy;
-    const ny = uz * vx - ux * vz;
-    const nz = ux * vy - uy * vx;
-    let own = this.overlayAlong(t, start, nx, ny, nz);
+    let own = this.overlayAlongNormal(t, t, start);
     if (own === Infinity || bothViews) {
       const shift = this.drawIn(t);
-      own = Math.min(own, shift + this.overlayAlong(this.inner, start, nx, ny, nz));
+      own = Math.min(own, shift + this.overlayAlongNormal(this.inner, t, start));
     }
     if (own < Infinity && !bothViews) return own;
     const { positions, indices } = this.target;
@@ -125,6 +143,17 @@ export class DistanceBound {
     const qy = positions[c + 1] - positions[a + 1];
     const qz = positions[c + 2] - positions[a + 2];
     return Math.min(own, this.overlayAlong(t, start, py * qz - pz * qy, pz * qx - px * qz, px * qy - py * qx));
+  }
+
+  /** Overlay of a triangle seen along the normal of `facing`, which is itself or a larger copy of it */
+  private overlayAlongNormal(t: Float64Array, facing: Float64Array, start: number): number {
+    const ux = facing[3] - facing[0];
+    const uy = facing[4] - facing[1];
+    const uz = facing[5] - facing[2];
+    const vx = facing[6] - facing[0];
+    const vy = facing[7] - facing[1];
+    const vz = facing[8] - facing[2];
+    return this.overlayAlong(t, start, uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
   }
 
   /**
@@ -321,9 +350,7 @@ export class DistanceBound {
       }
       bound = Math.min(bound, Math.sqrt(largest));
     }
-    // No point of a triangle is farther from its nearest corner than this, and distances cannot grow faster than the way
-    const longest = Math.sqrt(Math.max(edgeSquared(t, 0, 3), edgeSquared(t, 3, 6), edgeSquared(t, 6, 0)));
-    bound = Math.min(bound, farthest + longest / Math.sqrt(3));
+    bound = Math.min(bound, farthest + farthestFromCorners(t)); // distances cannot grow faster than the way
     if (bound > worst && bound > farthest * 1.02 + 1e-4) bound = Math.min(bound, this.byOverlay(t, true));
     if (bound <= worst) return worst;
     if (depth === MAX_DIVISIONS || bound <= farthest * 1.02 + 1e-4 || ++this.parts > MAX_PARTS) return bound;
@@ -358,6 +385,10 @@ function loadCorners(positions: Float32Array, indices: Uint32Array, c: number, o
     out[3 * k + 2] = positions[v + 2];
   }
 }
+
+/** No point of a triangle is farther from its nearest corner than this */
+const farthestFromCorners = (t: Float64Array): number =>
+  Math.sqrt(Math.max(edgeSquared(t, 0, 3), edgeSquared(t, 3, 6), edgeSquared(t, 6, 0)) / 3);
 
 const edgeSquared = (t: Float64Array, i: number, j: number): number =>
   (t[i] - t[j]) ** 2 + (t[i + 1] - t[j + 1]) ** 2 + (t[i + 2] - t[j + 2]) ** 2;

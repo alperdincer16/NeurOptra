@@ -158,7 +158,7 @@ function Row({ segmentation, series, nameSeries, mayEdit, selected, onSelect, on
             </button>
             <p className="pl-[18px] text-[13px] text-dim">
               {structure !== segmentation.name && `${structure}, `}
-              {segmentation.voxel_count ? <span className="num text-xs">{formatMeasure(segmentation.volume_ml, 'mL')}</span> : 'empty'}
+              {segmentation.voxel_count ? <span className="num whitespace-nowrap text-xs">{formatMeasure(segmentation.volume_ml, 'mL')}</span> : 'empty'}
               {`, version ${segmentation.version}`}
               {nameSeries && series && `, on ${describeSeries(series)}`}
             </p>
@@ -252,7 +252,7 @@ function Versions({ segmentation, mayEdit }: { segmentation: Segmentation; mayEd
               <li key={entry.version} className="flex items-center gap-3 border-t border-line py-1.5 first:border-t-0">
                 <span className="num w-6 shrink-0 text-xs text-faint">{entry.version}</span>
                 <span className="min-w-0 flex-1">
-                  {entry.voxel_count ? <span className="num text-xs">{formatMeasure(entry.volume_ml, 'mL')}</span> : 'empty'}
+                  {entry.voxel_count ? <span className="num whitespace-nowrap text-xs">{formatMeasure(entry.volume_ml, 'mL')}</span> : 'empty'}
                   <span className="text-dim">{entry.note && `, ${entry.note}`}, {entry.created_by?.full_name ?? 'automatic'}, {formatRelative(entry.created_at)}</span>
                 </span>
                 {entry.version === segmentation.version ? <Badge>Current</Badge> : mayEdit && <Button size="sm" variant="ghost" loading={restoring === entry.version} disabled={restoring !== null} onClick={() => void restore(entry.version)}>Restore</Button>}
@@ -280,6 +280,7 @@ function ExportDialog({ item, items, series, onClose }: CaseTabProps & { items: 
   const onDicom = list.every((entry) => series.find((candidate) => candidate.id === entry.series_id)?.source_format === 'dicom');
   const format = wanted === 'dicom-seg' && !onDicom ? 'nifti' : wanted;
   const unreviewed = list.filter((entry) => entry.review_status !== 'approved').length;
+  const severalSeries = new Set(list.map((entry) => entry.series_id)).size > 1;
   const start = async () => {
     const done = await run('export', () => api.exports.segmentations(item.id, { segmentation_ids: list.map((entry) => entry.id), format, combined: combined && list.length > 1 }));
     if (done) onClose();
@@ -294,7 +295,7 @@ function ExportDialog({ item, items, series, onClose }: CaseTabProps & { items: 
       <div className="space-y-4">
         <PhiReminder item={item} action="export it" />
         <SelectField label="Format" value={format} onChange={(value) => setFormat(value as typeof format)} options={formats.map((entry) => (entry.value === 'dicom-seg' && !onDicom ? { ...entry, description: 'Only for structures that were drawn on DICOM images', disabled: true } : { ...entry }))} />
-        {list.length > 1 && <Switch checked={combined} onChange={setCombined} label="One file with all structures" description={combined ? 'Where structures overlap, only one of them can keep the voxel in a label map.' : 'Each structure becomes a file of its own in a ZIP archive.'} />}
+        {list.length > 1 && <Switch checked={combined} onChange={setCombined} label={severalSeries ? 'One file per series' : 'One file with all structures'} description={!combined ? 'Each structure becomes a file of its own in a ZIP archive.' : format === 'nifti' ? 'A label map holds one structure per voxel. Where structures overlap, the later one is kept.' : 'Each structure stays a segment of its own, also where structures overlap.'} />}
         {unreviewed > 0 && <p className="text-[13px] text-warn">{unreviewed === list.length ? 'None of these segmentations has been approved.' : `${unreviewed} of these segmentations ${unreviewed === 1 ? 'has' : 'have'} not been approved.`}</p>}
       </div>
     </Dialog>

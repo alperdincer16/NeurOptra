@@ -62,25 +62,25 @@ def _cranial() -> list[StructureInfo]:
         ("insular", "#f49780", "#bb6948"),
     )
     items = [
-        StructureInfo("scalp", "Scalp and skin", _SOFT, "cranial", "#e2b69c", 0.35),
-        StructureInfo("subcutaneous_tissue", "Subcutaneous tissue", _SOFT, "cranial", "#ffce83", 0.4),
-        StructureInfo("temporalis_muscle", "Temporalis muscle", _SOFT, "cranial", "#b04a52", 0.9),
-        StructureInfo("skull", "Skull", _BONE, "cranial", "#ece4d0", 0.6),
+        StructureInfo("scalp", "Scalp and skin", _SOFT, "cranial", "#e2b69c", 0.15),
+        StructureInfo("subcutaneous_tissue", "Subcutaneous tissue", _SOFT, "cranial", "#ffce83", 0.2),
+        StructureInfo("temporalis_muscle", "Temporalis muscle", _SOFT, "cranial", "#b04a52", 0.5),
+        StructureInfo("skull", "Skull", _BONE, "cranial", "#ece4d0", 0.3),
         StructureInfo("skull_base", "Skull base", _BONE, "cranial", "#b2a98a", 1.0),
-        StructureInfo("dura", "Dura mater", _MENINGES, "cranial", "#a6c5ce", 0.35),
-        StructureInfo("brain", "Brain", _BRAIN, "cranial", "#e29aa6", 0.75),
-        StructureInfo("hemisphere_left", "Left cerebral hemisphere", _BRAIN, "cranial", "#fec0d7", 0.75),
-        StructureInfo("hemisphere_right", "Right cerebral hemisphere", _BRAIN, "cranial", "#bd7497", 0.75),
-        StructureInfo("cerebellum", "Cerebellum", _BRAIN, "cranial", "#a08cba", 1.0),
+        StructureInfo("dura", "Dura mater", _MENINGES, "cranial", "#a6c5ce", 0.12),
+        StructureInfo("brain", "Brain", _BRAIN, "cranial", "#e29aa6", 0.4),
+        StructureInfo("hemisphere_left", "Left cerebral hemisphere", _BRAIN, "cranial", "#fec0d7", 0.4),
+        StructureInfo("hemisphere_right", "Right cerebral hemisphere", _BRAIN, "cranial", "#bd7497", 0.4),
+        StructureInfo("cerebellum", "Cerebellum", _BRAIN, "cranial", "#a08cba", 0.7),
         StructureInfo("brainstem", "Brainstem", _BRAIN, "cranial", "#b8830f", 1.0, critical=True),
         StructureInfo("ventricles", "Ventricles", _BRAIN, "cranial", "#45c4ea", 0.8, critical=True),
     ]
     for name, left, right in lobes:
-        items.append(StructureInfo(f"{name}_lobe_left", f"Left {name} lobe", _LOBES, "cranial", left, 0.9))
-        items.append(StructureInfo(f"{name}_lobe_right", f"Right {name} lobe", _LOBES, "cranial", right, 0.9))
+        items.append(StructureInfo(f"{name}_lobe_left", f"Left {name} lobe", _LOBES, "cranial", left, 0.6))
+        items.append(StructureInfo(f"{name}_lobe_right", f"Right {name} lobe", _LOBES, "cranial", right, 0.6))
     items += [
         StructureInfo("tumor", "Tumor", _PATHOLOGY, "cranial", "#a8e24c", 1.0),
-        StructureInfo("edema", "Peritumoral edema", _PATHOLOGY, "cranial", "#2ddfc3", 0.35),
+        StructureInfo("edema", "Peritumoral edema", _PATHOLOGY, "cranial", "#2ddfc3", 0.25),
         StructureInfo("arteries", "Arteries", _VESSELS, "cranial", "#ea3f40", 1.0, critical=True),
         StructureInfo("veins", "Veins", _VESSELS, "cranial", "#4774ea", 1.0, critical=True),
         StructureInfo(

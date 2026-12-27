@@ -116,9 +116,8 @@ def test_filters_facets_and_sorting(alice, bob):
     theirs = bob.case(name="Bob's case", pathology="Glioma")
     bob.share(theirs, alice)
 
-    assert names(alice, "?sort=created") == ["Bob's case", "delta", "Cervical stenosis 100%", "beta"] + [
-        "Acoustic neuroma"
-    ]
+    newest = ["Bob's case", "delta", "Cervical stenosis 100%", "beta", "Acoustic neuroma"]
+    assert names(alice, "?sort=created") == newest
     assert names(alice, "?sort=name")[:3] == ["Acoustic neuroma", "beta", "Bob's case"]
     assert names(alice, "?shared=shared") == ["Bob's case"]
     assert len(names(alice, "?shared=mine")) == 4

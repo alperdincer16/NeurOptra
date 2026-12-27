@@ -16,11 +16,11 @@ from neuroptra.imaging.types import RegistrationResult
 
 IDENTITY = np.eye(4).tolist()
 SHIFT = [[1, 0, 0, 1], [0, 1, 0, 2], [0, 0, 1, 3], [0, 0, 0, 1]]  # what the fake registration finds
-FIELDS = (
-    "id case_id modality sequence sequence_source description source_format dims frames spacing affine "
-    "to_world dtype unit intensity window acquisition_plane num_files size_bytes warnings deidentified "
-    "metadata derived_from registration_id created_at"
-).split()
+FIELDS = """
+    id case_id modality sequence sequence_source description source_format dims frames spacing
+    affine to_world dtype unit intensity window acquisition_plane num_files size_bytes warnings
+    deidentified metadata derived_from registration_id created_at
+"""
 
 
 def voxels(content: bytes) -> np.ndarray:
@@ -55,7 +55,7 @@ def test_voxels_arrive_exactly_as_documented(alice, dtype):
     assert series["dtype"] == dtype and series["dims"] == list(DIMS) and series["frames"] == 1
     assert series["size_bytes"] == array.nbytes and series["spacing"] == [2, 2, 3]
     assert series["affine"] == AFFINE.tolist() and series["to_world"] == IDENTITY
-    assert set(FIELDS) <= series.keys()
+    assert set(FIELDS.split()) <= series.keys()
 
     with alice.http.stream("GET", f"/api/series/{series['id']}/volume") as response:
         raw = b"".join(response.iter_raw())

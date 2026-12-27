@@ -5,8 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-from support import PASSWORD, Browser, World
-from test_accounts import token_of
+from support import PASSWORD, Browser, World, token_of
 
 from neuroptra import clock
 from neuroptra.jobs import maintenance
@@ -188,7 +187,9 @@ def test_shares_end_within_the_limit(world, home, admin):
     changed = owner.patch(f"/shares/{share['id']}", {"expires_at": later}).json()
     assert abs(datetime.fromisoformat(changed["expires_at"]) - limit) < timedelta(minutes=1)
     sooner = (clock.utcnow() + timedelta(days=2)).isoformat()
-    assert owner.patch(f"/shares/{share['id']}", {"expires_at": sooner}).json()["expires_at"][:10] == sooner[:10]
+    assert (
+        owner.patch(f"/shares/{share['id']}", {"expires_at": sooner}).json()["expires_at"][:10] == sooner[:10]
+    )
 
 
 def test_deidentification_can_be_enforced(world, home, admin):

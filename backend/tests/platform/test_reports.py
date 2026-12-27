@@ -476,8 +476,12 @@ def test_slides_do_not_overflow(planned):
     planned.save()
     slides = Presentation(io.BytesIO(planned.ask("pptx").content)).slides
     parts = [s for s in slides if s.shapes.title.text_frame.text.startswith("Measurements: original")]
-    assert len(parts) == 3
-    assert parts[0].shapes.title.text_frame.text.endswith("(1 of 3)")
+    titles = [slide.shapes.title.text_frame.text for slide in parts]
+    assert titles == [
+        f"Measurements: original anatomy ({n} of {len(parts)})" for n in range(1, len(parts) + 1)
+    ]
+    counts = [len(shape.table.rows) - 1 for slide in parts for shape in slide.shapes if shape.has_table]
+    assert sum(counts) == 41 and max(counts) <= 10  # two lines each
     for slide in slides:
         for shape in slide.shapes:
             assert shape.left >= 0 and shape.top >= 0

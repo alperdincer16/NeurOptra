@@ -1,3 +1,4 @@
+import { ScrollBox } from '@/components/shell/scroll-box';
 import { roleOptions } from '@/lib/labels';
 import { Caution, HelpTable, type HelpTopic } from '../parts';
 
@@ -26,6 +27,17 @@ export const administration: HelpTopic = {
           <li>Disable the account. The person is signed out everywhere and loses all access at once. The account and its cases are kept.</li>
           <li>Transfer the cases to a colleague who continues the work. Existing shares stay as they are.</li>
         </ol>
+      ),
+    },
+    {
+      id: 'locked-out',
+      title: 'When somebody is locked out',
+      body: (
+        <>
+          <p>A forgotten password can be replaced from the sign-in page. Whoever lost both the phone and the recovery codes needs the person who operates the server. This command turns the second factor off and signs the account out everywhere:</p>
+          <ScrollBox label="Command" className="mt-3 bg-sunken px-3 py-2"><code className="num whitespace-nowrap text-[13px] text-text">python -m neuroptra.cli reset-mfa person@example.org</code></ScrollBox>
+          <p>Make sure first that the request really comes from the owner of the account.</p>
+        </>
       ),
     },
     {

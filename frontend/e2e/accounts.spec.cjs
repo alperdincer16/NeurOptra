@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { expect, test } = require('playwright/test');
-const { createAccount, mailLink, oneTimeCode, openCases, person, signIn, signOut } = require('./support.cjs');
+const { createAccount, createCaseWithImages, mailLink, oneTimeCode, openCases, person, run, signIn, signOut } = require('./support.cjs');
 
 test('a new user registers, confirms the address, signs in and out', async ({ page }) => {
   const user = person('Ada Berg');
@@ -154,4 +154,29 @@ test('changing the password ends the sessions on other devices', async ({ page, 
   await other.goto('/settings');
   await expect(other).toHaveURL(/\/login\?next=/);
   await elsewhere.close();
+});
+
+test('the profile and the storage are shown and kept up to date', async ({ page, request }) => {
+  const user = await createAccount(request, person('Noor Castell'));
+  await openCases(page, user);
+  await page.goto('/settings');
+  await expect(page.getByRole('button', { name: 'Save profile' })).toBeDisabled();
+  await page.getByLabel('Full name').fill(`Dr. ${user.name}`);
+  await page.getByLabel('Title').fill('MD');
+  await page.getByLabel('Specialty').fill('Skull base surgery');
+  await page.getByRole('button', { name: 'Save profile' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Profile saved' })).toBeVisible();
+  await expect(page.getByRole('button', { name: `Account of Dr. ${user.name}` })).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel('Specialty')).toHaveValue('Skull base surgery');
+
+  await page.goto('/settings?section=storage');
+  await expect(page.getByText('You do not own any cases yet.')).toBeVisible();
+  await page.goto('/cases');
+  const { address } = await createCaseWithImages(page, { name: `Stored ${run}` });
+  await page.goto('/settings?section=storage');
+  const entry = page.getByRole('listitem').filter({ hasText: `Stored ${run}` });
+  await expect(entry).toContainText(/[\d.]+ [kM]B/);
+  await entry.getByRole('link').click();
+  await expect(page).toHaveURL(new RegExp(`${address}$`));
 });

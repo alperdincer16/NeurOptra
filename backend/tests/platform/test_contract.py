@@ -10,7 +10,9 @@ import pytest
 from neuroptra.api import protection
 
 CONTRACT = Path(__file__).resolve().parents[3] / "docs" / "API.md"
-_ROW = re.compile(r"^\|\s*((?:GET|POST|PUT|PATCH|DELETE)(?:\s*/\s*(?:GET|POST|PUT|PATCH|DELETE))*)\s*\|\s*(/\S+)")
+_ROW = re.compile(
+    r"^\|\s*((?:GET|POST|PUT|PATCH|DELETE)(?:\s*/\s*(?:GET|POST|PUT|PATCH|DELETE))*)\s*\|\s*(/\S+)"
+)
 
 
 def _documented() -> set[tuple[str, str]]:
@@ -34,9 +36,7 @@ def test_every_documented_route_exists_and_nothing_else(app):
 def test_the_generated_description_is_complete(app):
     """Also covers the bodies that routes read by themselves."""
     description = app.openapi()
-    listed = {
-        (method.upper(), path) for path, item in description["paths"].items() for method in item
-    }
+    listed = {(method.upper(), path) for path, item in description["paths"].items() for method in item}
     assert listed == {(item.method, item.path) for item in protection.endpoints(app)}
     known = description["components"]["schemas"]
     wanted = set(re.findall(r'#/components/schemas/([^"\']+)', str(description)))

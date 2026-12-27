@@ -12,7 +12,10 @@ import queue
 import threading
 import time
 from collections.abc import Iterable
+from datetime import timedelta
 from typing import Any, Protocol
+
+from sqlalchemy import update
 
 from neuroptra import clock
 from neuroptra.db import Session, new_id
@@ -23,6 +26,8 @@ from neuroptra.runtime import Runtime
 log = logging.getLogger(__name__)
 
 _SHUTDOWN_SECONDS = 20
+# A message in a broker is probably waiting behind others. After this long it counts as lost.
+HAND_OVER_AGAIN = timedelta(minutes=10)
 
 
 class Backend(Protocol):
@@ -190,8 +195,19 @@ class JobRunner:
             try:
                 self.backend.dispatch(job_id)
             except Exception:
-                # The row says "queued", so the next recovery run hands the job over again
                 log.exception("Job %s could not be handed to the %s backend", job_id, self.backend.name)
+                self._not_handed_over(job_id)
+
+    def _not_handed_over(self, job_id: str) -> None:
+        """Makes the next recovery run try again instead of waiting for a message that never left."""
+        long_ago = clock.utcnow() - HAND_OVER_AGAIN - timedelta(minutes=1)
+        with self._rt.db.write() as db:
+            db.execute(
+                update(Job)
+                .where(Job.id == job_id, Job.status == "queued")
+                .values(heartbeat_at=long_ago)
+                .execution_options(synchronize_session=False)
+            )
 
     def start(self) -> None:
         self.backend.start()

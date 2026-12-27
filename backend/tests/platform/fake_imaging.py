@@ -193,7 +193,9 @@ def segment(volume: Volume, structures: list[str], progress) -> SegmentationOutc
         if key == "tumor":
             algorithm = {"name": "Threshold", "version": "1", "kind": "classical", "params": {}}
             outcome.masks.append(
-                Mask(box(volume.dims), "Tumor", key, "automated", algorithm, (0.8, "contrast"), ["Test only."])
+                Mask(
+                    box(volume.dims), "Tumor", key, "automated", algorithm, (0.8, "contrast"), ["Test only."]
+                )
             )
         else:
             outcome.skipped.append((key, "Draw this structure by hand."))

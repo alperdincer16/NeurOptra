@@ -15,6 +15,7 @@ from sqlalchemy import select
 from neuroptra import clock
 from neuroptra.db import lock_row
 from neuroptra.jobs.execution import WAITING
+from neuroptra.jobs.runner import HAND_OVER_AGAIN
 from neuroptra.models import Blob, Job, Upload
 from neuroptra.runtime import Runtime
 from neuroptra.services import accounts, cases, plans, uploads
@@ -23,7 +24,6 @@ log = logging.getLogger(__name__)
 
 RECOVERY_SECONDS = 60
 CLEANUP_SECONDS = 3600
-_REDISPATCH_AFTER = timedelta(minutes=10)
 _ORPHAN_AGE = timedelta(hours=24)
 
 
@@ -62,7 +62,7 @@ def recover(rt: Runtime) -> int:
                 after_end(rt, db, job, "server_problem")
                 log.error("Job %s (%s) was given up after %d attempts", job.id, job.kind, job.attempts)
     # A queue inside a process knows nothing of jobs that another process left behind
-    patience = timedelta(seconds=15) if rt.runner.backend.volatile else _REDISPATCH_AFTER
+    patience = timedelta(seconds=15) if rt.runner.backend.volatile else HAND_OVER_AGAIN
     with rt.db.write() as db:
         waiting = select(Job).where(Job.status == "queued", Job.heartbeat_at < now - patience)
         for job in db.scalars(waiting.order_by(Job.created_at).with_for_update(of=Job, skip_locked=True)):
@@ -75,16 +75,23 @@ def recover(rt: Runtime) -> int:
 # ---------------------------------------------------------------------------------- cleanup
 
 
-def cleanup(rt: Runtime) -> None:
-    """Removes expired uploads, sessions and links, and files that belong to nothing."""
+def cleanup(rt: Runtime) -> list[str]:
+    """Removes expired uploads, sessions and links, and files that belong to nothing.
+
+    One problem does not keep the other steps from running. Returns the steps that failed.
+    """
     steps = [_expired_uploads, _accounts, _deletions, _plan_history, _orphan_files, _work_area]
     if rt.settings.retention_automatic:
         steps.append(_retention)
+    failed = []
     for step in steps:
         try:
             step(rt)
         except Exception:
-            log.exception("Cleanup step %s failed and will be repeated later", step.__name__.strip("_"))
+            name = step.__name__.strip("_").replace("_", " ")
+            log.exception("Cleanup step '%s' failed and will be repeated later", name)
+            failed.append(name)
+    return failed
 
 
 def _expired_uploads(rt: Runtime) -> None:

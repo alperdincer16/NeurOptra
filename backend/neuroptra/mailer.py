@@ -85,6 +85,10 @@ class SmtpMailer:
     def send(self, email: Email) -> None:
         self._pool.submit(self._deliver, email)
 
+    def send_now(self, email: Email) -> None:
+        """Raises OSError or SMTPException when the server does not take it."""
+        self._transmit(self._message(email))
+
     def _message(self, email: Email) -> EmailMessage:
         message = EmailMessage()
         message["From"] = self._settings.mail_from
@@ -100,7 +104,7 @@ class SmtpMailer:
     def _deliver(self, email: Email) -> None:
         for attempt in range(1, self._ATTEMPTS + 1):
             try:
-                self._transmit(self._message(email))
+                self.send_now(email)
             except (OSError, smtplib.SMTPException) as exc:
                 log.warning("Email attempt %d of %d failed: %s", attempt, self._ATTEMPTS, type(exc).__name__)
                 if attempt < self._ATTEMPTS:
@@ -161,6 +165,13 @@ class Messages:
 
     def _email(self, to: str, subject: str, body: str, link: str | None = None) -> Email:
         return Email(to, subject, body + self._FOOTER, link)
+
+    def test(self, to: str) -> Email:
+        return self._email(
+            to,
+            "Test message from NeurOptra",
+            f"The NeurOptra server at {self._origin} can send email. No action is needed.",
+        )
 
     def verify_address(self, to: str, token: str, hours: int) -> Email:
         link = self._link("/verify-email", "token", token)

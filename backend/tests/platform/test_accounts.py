@@ -5,12 +5,10 @@ from __future__ import annotations
 import time
 from datetime import timedelta
 from http.cookies import SimpleCookie
-from urllib.parse import parse_qs, urlsplit
 
-import pyotp
 import pytest
 from sqlalchemy import select, text
-from support import PASSWORD, Browser
+from support import PASSWORD, code_of, next_step, token_of, turn_on_mfa
 
 from neuroptra import clock
 from neuroptra.models import RecoveryCode, User, UserSession
@@ -25,27 +23,6 @@ def registration(email: str, **values) -> dict:
         "full_name": "Dr. Ada Example",
         "account_type": "individual",
     } | values
-
-
-def token_of(link: str) -> str:
-    return parse_qs(urlsplit(link).query)["token"][0]
-
-
-def code_of(secret: str, steps: int = 0) -> str:
-    return pyotp.TOTP(secret).at(int(clock.timestamp()) + 30 * steps)
-
-
-def next_step() -> None:
-    """A code works once, so the next sign-in needs the next one."""
-    clock.shift(timedelta(seconds=30))
-
-
-def turn_on_mfa(browser: Browser) -> tuple[str, list[str]]:
-    secret = browser.post("/account/mfa/setup", status=200).json()["secret"]
-    answer = browser.post("/account/mfa/confirm", {"code": code_of(secret)}, 200).json()
-    browser.take(answer["auth"])
-    next_step()
-    return secret, answer["recovery_codes"]
 
 
 # ----------------------------------------------------------------------------- registration
@@ -580,7 +557,9 @@ def test_preferences(alice, bob):
     assert bob.get("/account/preferences").json() == {}
     assert alice.put("/account/preferences", {"x": "y" * 70_000}, 413).json()["code"] == "payload_too_large"
     alice.put("/account/preferences", {"x": "\x00"}, 422)
-    alice.put("/account/preferences", status=422, content=b"[1]", headers={"Content-Type": "application/json"})
+    alice.put(
+        "/account/preferences", status=422, content=b"[1]", headers={"Content-Type": "application/json"}
+    )
 
 
 def test_storage(alice):

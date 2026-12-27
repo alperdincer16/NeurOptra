@@ -1,11 +1,10 @@
 /**
  * The surface between the inside and the outside of a voxel grid, by marching cubes.
  *
- * The result is always closed and manifold. The cases are not taken from the classic table but
- * derived here from one rule per cube face, which two neighboring cubes apply alike: inside
- * corners that lie diagonally across a face are connected, so that a thin vessel does not fall
- * apart where it steps from one row of voxels to the next. In addition, no triangle has a
- * diagonal inside a cube face, where the neighboring cube could use the same one.
+ * The result is always closed and manifold and never crosses itself. The cases are not taken from
+ * the classic table but derived here from one rule per cube face, which two neighboring cubes
+ * apply alike: inside corners that lie diagonally across a face are connected, so that a thin
+ * vessel does not fall apart where it steps from one row of voxels to the next.
  */
 import { GrowingIndices, GrowingPoints } from './buffers';
 import type { Vec3 } from './mesh';
@@ -54,24 +53,21 @@ const CASES: readonly Uint8Array[] = Array.from({ length: 256 }, (_, inside) => 
       if (following === loop[0]) break;
       loop.push(following);
     }
-    const found = triangulate(loop);
-    if (!found) throw new Error('Every loop of a cube can be triangulated without face diagonals');
-    triangles.push(...found);
+    triangles.push(...fanOf(loop));
   }
   return Uint8Array.from(triangles);
 });
 
-/** Triangles of a loop of cube edges without diagonals inside a cube face, or null */
-function triangulate(loop: number[]): number[] | null {
-  if (loop.length < 3) return [];
-  const last = loop.length - 1;
-  for (let i = 1; i < last; i++) {
-    if ((i > 1 && shareFace(loop[0], loop[i])) || (i < last - 1 && shareFace(loop[i], loop[last]))) continue;
-    const before = triangulate(loop.slice(0, i + 1));
-    const after = before && triangulate(loop.slice(i));
-    if (before && after) return [...before, loop[0], loop[i], loop[last], ...after];
-  }
-  return null;
+/**
+ * Triangles of a loop of cube edges, all around one of them. No diagonal may lie inside a cube
+ * face, where the neighboring cube could use the same one; every loop has a corner that allows
+ * this. Such fans never cross themselves or those of other loops in the cube, wherever the
+ * vertices lie on their edges, which is not true of other ways to divide the loops.
+ */
+function fanOf(loop: number[]): number[] {
+  const around = (start: number): number[] => [...loop.slice(start), ...loop.slice(0, start)];
+  const fan = loop.map((_, start) => around(start)).find(([center, ...rest]) => rest.slice(1, -1).every((other) => !shareFace(center, other)))!;
+  return fan.slice(2).flatMap((corner, i) => [fan[0], fan[i + 1], corner]);
 }
 
 /** Where the surface crosses the grid edge that runs from the point (x, y, z) along an axis, 0 to 1 */

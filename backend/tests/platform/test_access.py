@@ -100,7 +100,9 @@ def scene(world) -> Scene:
 
 
 def guarded(app: FastAPI) -> list[protection.Endpoint]:
-    routes = [item for item in protection.endpoints(app) if item.parameters and "token" not in item.parameters]
+    routes = [
+        item for item in protection.endpoints(app) if item.parameters and "token" not in item.parameters
+    ]
     assert len(routes) > 70
     return routes
 
@@ -163,6 +165,7 @@ def test_the_owner_does_reach_every_one_of_these_routes(app, scene):
         person = scene.admin if {"user_id", "invitation_id"} & set(route.parameters) else scene.owner
         status, code = ask(person, route, scene.url(route.path))
         assert status not in (401, 403, 404), f"{route.method} {route.path}: {status} {code}"
+        assert status < 500, f"{route.method} {route.path}: {status} {code}"
         if route.path.endswith("/shares/{share_id}") and route.method == "DELETE":
             assert ask(scene.guest, route, scene.url(route.path))[0] == 404
 
@@ -216,7 +219,10 @@ def test_the_role_viewer_cannot_change_anything_even_with_edit_permission(app, w
             assert status == 200, key
         else:
             assert (status, code) == (403, "read_only_role"), key
-    for path, body in (("/cases", {"case_identifier": "1", "name": "x"}), ("/cases/sample", {"sample": "spine"})):
+    for path, body in (
+        ("/cases", {"case_identifier": "1", "name": "x"}),
+        ("/cases/sample", {"sample": "spine"}),
+    ):
         assert reader.post(path, body, 403).json()["code"] == "read_only_role"
 
 

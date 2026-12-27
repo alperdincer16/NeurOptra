@@ -11,7 +11,7 @@ import pytest
 from conftest import SECRETS, test_settings
 from sqlalchemy import select
 
-from neuroptra.config import generate_master_key
+from neuroptra.config import BACKEND_DIR, generate_master_key
 from neuroptra.db import new_id
 from neuroptra.models import Blob, CaseKey
 from neuroptra.runtime import Runtime
@@ -108,7 +108,9 @@ size = sum(len(p) for p in decrypt_stream(encrypt_stream(parts, bytes(32), "x"),
 assert size == 300 << 20
 print((resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) // 1024)
 """
-    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True, cwd=BACKEND_DIR
+    )
     assert int(done.stdout) < 40  # MB, for 300 MB of data
 
 
@@ -216,16 +218,14 @@ def test_files_on_disk_hold_nothing_readable(alice, rt):
     for file in files:
         content = file.read_bytes()
         assert content.startswith(b"NPEB")
-        assert voxels[:16] not in content and b"\x1f\x8b\x08" != content[HEADER_BYTES : HEADER_BYTES + 3]
+        assert voxels[:16] not in content and content[HEADER_BYTES : HEADER_BYTES + 3] != b"\x1f\x8b\x08"
 
 
 def test_files_cannot_be_moved_between_cases(alice, rt):
     first, second = alice.case(), alice.case()
     a, b = (alice.series(case) for case in (first, second))
     with rt.db.read() as db:
-        blobs = {
-            blob.case_id: blob.id for blob in db.scalars(select(Blob).where(Blob.kind == "volume"))
-        }
+        blobs = {blob.case_id: blob.id for blob in db.scalars(select(Blob).where(Blob.kind == "volume"))}
     root = rt.settings.local_storage_dir / "cases"
     (root / second / blobs[second]).write_bytes((root / first / blobs[first]).read_bytes())
     alice.get(f"/series/{a['id']}/volume")
@@ -339,7 +339,7 @@ with WorkArea(Path({str(tmp_path)!r})).directory("ingest") as path:
     (path / "scan.dcm").write_bytes(b"patient")
     os._exit(9)
 """
-    subprocess.run([sys.executable, "-c", script], check=False)
+    subprocess.run([sys.executable, "-c", script], check=False, cwd=BACKEND_DIR)
     assert len(list(tmp_path.rglob("scan.dcm"))) == 1
     running = WorkArea(tmp_path)
     with running.directory("ingest") as path:

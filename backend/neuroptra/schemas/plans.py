@@ -15,9 +15,8 @@ from neuroptra.schemas.common import (
     Name,
     PersonRef,
     ShortLine,
+    StageId,
 )
-
-StageId = Annotated[str, StringConstraints(max_length=100)]
 
 
 class PlanOut(Model):

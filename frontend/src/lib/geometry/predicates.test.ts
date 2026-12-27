@@ -17,6 +17,25 @@ const exactSide = (p: number[]): number => {
   return value > 0n ? 1 : value < 0n ? -1 : 0;
 };
 
+/**
+ * Another independent reference: convex shapes are apart exactly when their shadows on some axis
+ * are, and for triangles it suffices to try these axes. Integers do not round here either.
+ */
+const areApart = (a: number[], b: number[]): boolean => {
+  const cross = (u: number[], v: number[]): number[] => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+  const edgesOf = (t: number[]): number[][] => [0, 3, 6].map((i) => [0, 1, 2].map((k) => t[((i + 3) % 9) + k] - t[i + k]));
+  const [edgesA, edgesB] = [edgesOf(a), edgesOf(b)];
+  const [normalA, normalB] = [cross(edgesA[0], edgesA[1]), cross(edgesB[0], edgesB[1])];
+  const axes = [
+    normalA, normalB, ...edgesA.flatMap((e) => edgesB.map((f) => cross(e, f))),
+    ...edgesA.map((e) => cross(normalA, e)), ...edgesB.map((f) => cross(normalB, f)),
+  ];
+  return axes.some((axis) => {
+    const [shadowA, shadowB] = [a, b].map((t) => [0, 3, 6].map((i) => t[i] * axis[0] + t[i + 1] * axis[1] + t[i + 2] * axis[2]));
+    return Math.max(...shadowA) < Math.min(...shadowB) || Math.max(...shadowB) < Math.min(...shadowA);
+  });
+};
+
 describe('exact predicates', () => {
   it('knows the side of a plane, exactly on it included', () => {
     expect(sideOfPlane(0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0.3, 1)).toBeGreaterThan(0);
@@ -66,6 +85,26 @@ describe('exact predicates', () => {
       expect(meet(base, lift([1, 0, 3, 0, 2, -3]))).toBe(true); // along one edge
       expect(meet(base, lift([3, 3, 9, 3, 9, 9]))).toBe(false);
     }
+  });
+
+  it('is right about all touching, crossing and separate triangles of a small lattice', () => {
+    const random = randomizer(8);
+    let inOnePlane = 0;
+    let apart = 0;
+    for (let i = 0; i < 60_000; i++) {
+      const a = Array.from({ length: 9 }, () => Math.floor(4 * random()));
+      const b = Array.from({ length: 9 }, () => Math.floor(4 * random()));
+      // every other pair lies in one plane, often one that is inclined by 45 degrees
+      const [p, q, r] = [1, 1, 1].map(() => Math.floor(3 * random()) - 1);
+      if (i % 2 === 0) for (const t of [a, b]) for (let k = 0; k < 9; k += 3) t[k + (i % 6) / 2] = p * t[k + ((i % 6) / 2 + 1) % 3] + q * t[k + ((i % 6) / 2 + 2) % 3] + r;
+      if (![a, b].every((t) => [0, 1, 2].some((k) => (t[3 + k] - t[k]) * (t[6 + ((k + 1) % 3)] - t[(k + 1) % 3]) !== (t[6 + k] - t[k]) * (t[3 + ((k + 1) % 3)] - t[(k + 1) % 3])))) continue;
+      if (i % 2 === 0) inOnePlane++;
+      const expected = areApart(a, b);
+      if (expected) apart++;
+      expect(meet(a, b), `${a} and ${b}`).toBe(!expected);
+    }
+    expect(inOnePlane).toBeGreaterThan(10_000);
+    expect(apart).toBeGreaterThan(5000);
   });
 
   it('agrees with dense sampling on random triangles', () => {

@@ -82,6 +82,10 @@ def test_the_catalogue_is_complete_and_consistent() -> None:
         assert re.fullmatch(r"#[0-9a-f]{6}", item.color)
         assert 0 < item.opacity <= 1
         assert item.region in ("cranial", "spinal", "any")
+    # A target inside the enclosing layers must stay visible with the default settings
+    layers = {item.key: item.opacity for item in STRUCTURES}
+    passing = np.prod([1 - layers[key] for key in ("scalp", "skull", "dura", "brain")])
+    assert passing >= 0.25
     critical = {item.key for item in STRUCTURES if item.critical}
     assert {"arteries", "veins", "venous_sinuses", "brainstem", "spinal_cord", "nerve_roots"} <= critical
 

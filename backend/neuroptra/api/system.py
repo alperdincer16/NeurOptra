@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 
 from fastapi import APIRouter, Response
-from sqlalchemy import select, text
+from sqlalchemy import select
 
-from neuroptra import __version__, engine, migrations
+from neuroptra import __version__, engine
 from neuroptra.deps import DbSession, RuntimeDep, SignedIn
 from neuroptra.errors import not_found
 from neuroptra.imaging.types import ImagingError
 from neuroptra.models import OutboxEmail
+from neuroptra.readiness import OK, check_services
 from neuroptra.runtime import Runtime
 from neuroptra.schemas.accounts import OutboxEmailOut
 from neuroptra.schemas.plans import (
@@ -33,32 +33,16 @@ def health() -> Health:
     return Health(status="ok", version=__version__)
 
 
-def _database(rt: Runtime) -> str:
-    with rt.db.read() as db:
-        db.execute(text("SELECT 1"))
-        return "ok" if migrations.is_current(db) else "migrations pending"
-
-
-def _checked(name: str, check: Callable[[], object]) -> str:
-    """One word for the outside. The reason goes to the log."""
-    try:
-        answer = check()
-    except Exception as exc:
-        log.warning("Not ready: %s does not answer (%s)", name, type(exc).__name__)
-        return "unavailable"
-    return answer if isinstance(answer, str) else "ok"
-
-
 @router.get("/health/ready", responses={503: {"model": Readiness}})
 def readiness(rt: RuntimeDep, response: Response) -> Readiness:
-    state = Readiness(
-        database=_checked("the database", lambda: _database(rt)),
-        storage=_checked("the file storage", rt.store.check),
-        queue=_checked("the job queue", lambda: rt.runner.backend.check()),
-    )
-    if {state.database, state.storage, state.queue} != {"ok"}:
+    """One word about each service for the outside. The reason goes to the log."""
+    states = check_services(rt)
+    for name, state in states.items():
+        if state.error is not None:
+            log.warning("Not ready: the %s does not answer (%s)", name, type(state.error).__name__)
+    if any(state.word != OK for state in states.values()):
         response.status_code = 503
-    return state
+    return Readiness(**{name: state.word for name, state in states.items()})
 
 
 _FEATURES: dict[str, tuple[str, ...]] = {

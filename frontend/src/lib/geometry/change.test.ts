@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DistanceBound, surfaceChange } from './change';
+import { subtractTools } from './cut';
 import { emptyMesh, type MeshData } from './mesh';
 import { mergeMeshes } from './parts';
 import { sampledDistance } from './testing/inspect';
@@ -31,6 +32,12 @@ describe('surfaceChange', () => {
     expect(surfaceChange(sheet(10, 10, 4, 4), translated(sheet(10, 10, 7, 3), [0, 0, 0.25]))).toBeCloseTo(0.25, 5);
     const half = withoutFaces(box([10, 10, 10], 1), (t) => t < 2); // without its bottom
     expect(surfaceChange(box([10, 10, 10], 1), half)).toBeCloseTo(5, 1);
+  });
+  it('finds a dent far smaller than the triangles around it, on either side', async () => {
+    const plate = box([200, 200, 20], 1);
+    const { mesh: dented } = await subtractTools(plate, [{ kind: 'capsule', a: [31, -17, 10], b: [31, -17, 10], radius: 0.5 }]);
+    const depth = 10 - Math.min(...dented.positions.filter((z, i) => i % 3 === 2 && z > 0));
+    for (const [from, to] of [[plate, dented], [dented, plate]]) expect(new DistanceBound(to).of(from)).toBeCloseTo(depth, 3);
   });
   it('is zero for the same shape in other triangles', () => {
     expect(surfaceChange(box([10, 10, 10], 4), box([10, 10, 10], 7))).toBeLessThan(1e-5);

@@ -8,7 +8,14 @@ import sys
 
 import pytest
 
-from neuroptra.config import ConfigurationError, generate_master_key, generate_secret_key, load_settings
+from neuroptra.config import (
+    BACKEND_DIR,
+    ConfigurationError,
+    Settings,
+    generate_master_key,
+    generate_secret_key,
+    load_settings,
+)
 
 
 def production(tmp_path, **changes):
@@ -104,7 +111,7 @@ def test_the_real_server_process_stops_with_a_clear_message(tmp_path):
     environment["NEUROPTRA_VAR_DIR"] = str(tmp_path)
     done = subprocess.run(
         [sys.executable, "-c", "import neuroptra.main; neuroptra.main.app"],
-        env=environment | {"PYTHONPATH": "."},
+        env=environment | {"PYTHONPATH": str(BACKEND_DIR)},
         capture_output=True,
         text=True,
         check=False,
@@ -122,3 +129,16 @@ def test_production_has_neither_an_outbox_nor_a_public_description(tmp_path):
     paths = {endpoint.path for endpoint in endpoints(app)}
     assert "/api/auth/login" in paths
     assert "/api/dev/outbox" not in paths and app.openapi_url is None and app.docs_url is None
+
+
+def test_the_example_lists_every_variable():
+    """A new setting needs an explanation there, and a renamed one must not leave a stale line."""
+    text = (BACKEND_DIR.parent / ".env.example").read_text()
+    listed = {line[1:].partition("=")[0]: line.partition("=")[2] for line in text.splitlines() if "=" in line}
+    listed = {name: value for name, value in listed.items() if name.startswith("NEUROPTRA_")}
+    fields = {f"NEUROPTRA_{name.upper()}": field for name, field in Settings.model_fields.items()}
+    assert listed.keys() == fields.keys()
+    required = {"ENV", "PUBLIC_URL", "DATABASE_URL", "STORAGE_DIR", "REDIS_URL"}  # shown with an example
+    for name, value in listed.items():
+        if value and name.removeprefix("NEUROPTRA_") not in required:
+            assert str(fields[name].default).lower() == value.strip('"').lower(), name

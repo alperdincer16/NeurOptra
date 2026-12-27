@@ -5,12 +5,15 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+from datetime import timedelta
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
+import pyotp
 from fake_imaging import DIMS, cuboid, image_file
 from httpx2 import Response
-from sqlalchemy import select
+from sqlalchemy import select, text
 from starlette.testclient import TestClient
 
 from neuroptra import clock
@@ -206,6 +209,38 @@ class World:
         """Newest first."""
         with self.rt.db.read() as db:
             return list(db.scalars(select(OutboxEmail).order_by(OutboxEmail.created_at.desc())))
+
+
+def token_of(link: str) -> str:
+    return parse_qs(urlsplit(link).query)["token"][0]
+
+
+def code_of(secret: str, steps: int = 0) -> str:
+    return pyotp.TOTP(secret).at(int(clock.timestamp()) + 30 * steps)
+
+
+def next_step() -> None:
+    """A code works once, so the next sign-in needs the next one."""
+    clock.shift(timedelta(seconds=30))
+
+
+def turn_on_mfa(browser: Browser) -> tuple[str, list[str]]:
+    secret = browser.post("/account/mfa/setup", status=200).json()["secret"]
+    answer = browser.post("/account/mfa/confirm", {"code": code_of(secret)}, 200).json()
+    browser.take(answer["auth"])
+    next_step()
+    return secret, answer["recovery_codes"]
+
+
+def tamper(rt: Runtime, statement: str, **values: Any) -> None:
+    """What somebody with full access to the database could do."""
+    with rt.db.write() as db:
+        if rt.db.is_sqlite:
+            for name in db.scalars(text("SELECT name FROM sqlite_master WHERE type = 'trigger'")).all():
+                db.execute(text(f"DROP TRIGGER {name}"))
+        else:
+            db.execute(text("SET LOCAL session_replication_role = replica"))
+        assert db.execute(text(statement), values).rowcount == 1
 
 
 def plan_with(*stages: dict[str, Any], **values: Any) -> dict[str, Any]:

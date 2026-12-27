@@ -8,7 +8,7 @@ from collections.abc import Iterator
 
 import fake_imaging
 import pytest
-from sqlalchemy import text
+from sqlalchemy import create_engine, make_url, text
 from support import Browser, World
 
 from neuroptra import clock, engine, migrations
@@ -20,11 +20,26 @@ POSTGRES = os.environ.get("NEUROPTRA_TEST_DATABASE_URL")
 SECRETS = {"secret_key": generate_secret_key(), "master_key": generate_master_key()}
 
 
+def _postgres(address: str) -> str:
+    """The given database, or one next to it for each of several test processes."""
+    url = make_url(address.replace("postgresql://", "postgresql+psycopg://"))
+    if worker := os.environ.get("PYTEST_XDIST_WORKER"):
+        name = f"{url.database}_{worker}"
+        server = create_engine(url, isolation_level="AUTOCOMMIT")
+        with server.connect() as connection:
+            known = text("SELECT count(*) FROM pg_database WHERE datname = :name")
+            if not connection.scalar(known, {"name": name}):
+                connection.execute(text(f'CREATE DATABASE "{name}"'))
+        server.dispose()
+        url = url.set(database=name)
+    return url.render_as_string(hide_password=False)
+
+
 @pytest.fixture(scope="session")
 def _migrated(tmp_path_factory) -> Iterator[str]:
     """A database with the schema and without rows. Creating it once saves a second per test."""
     if POSTGRES:
-        url = POSTGRES.replace("postgresql://", "postgresql+psycopg://")
+        url = _postgres(POSTGRES)
     else:
         url = f"sqlite:///{tmp_path_factory.mktemp('database') / 'empty.sqlite3'}"
     database = Database(url)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { signedVolume } from './audit';
 import { TriangleTree } from './bvh';
+import { subtractTools } from './cut';
 import { countSelfIntersections } from './intersections';
 import { emptyMesh, type MeshData } from './mesh';
 import { mergeMeshes } from './parts';
@@ -44,6 +45,16 @@ describe('simplifyMesh', () => {
     expect(last / 3).toBeLessThan(8000 / 8);
     // whichever limit is reached first
     expect(simplifyMesh(mesh, { toleranceMm: 0.5, targetTriangles: 6000 }).mesh.indices.length / 3).toBeGreaterThan(5900);
+  });
+  it('does not hide a lost detail far smaller than the new triangles', async () => {
+    const { mesh: dented } = await subtractTools(box([200, 200, 20], 1), [{ kind: 'capsule', a: [31, -17, 10], b: [31, -17, 9.5], radius: 0.4 }]);
+    const depth = 10 - Math.min(...dented.positions.filter((z, i) => i % 3 === 2 && z > 0));
+    const { mesh, errorMm } = simplifyMesh(dented, { targetTriangles: 12 });
+    expect(mesh.indices.length / 3).toBe(12);
+    // all vertices of the new surface lie on the old one, but the dent is gone
+    expect(errorMm).toBeGreaterThanOrEqual(0.99 * depth);
+    expect(errorMm).toBeLessThan(1.05 * depth);
+    expect(simplifyMesh(dented, { toleranceMm: 0.5 * depth }).errorMm).toBeLessThanOrEqual(0.5 * depth);
   });
   it('needs only twelve triangles for a cube', () => {
     const { mesh, errorMm } = simplifyMesh(box([20, 30, 10], 16), { toleranceMm: 0.01 });

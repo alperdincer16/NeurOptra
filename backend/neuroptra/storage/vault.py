@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import zlib
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import delete, select
@@ -24,7 +24,7 @@ from neuroptra.storage.backends import BlobStore
 from neuroptra.storage.crypto import CorruptBlobError, decrypt_stream, encrypt_stream
 
 GZIP = 31  # zlib window bits for the gzip container
-_LEVEL = 5  # within a few percent of the best level at a fraction of the time
+_LEVEL = 4  # images get no smaller above this level, but take two to five times as long
 _PIECE = 1024 * 1024
 
 
@@ -75,6 +75,8 @@ class CaseVault:
         self._store = store
         self._data_key = data_key
         self._created: list[Blob] = []
+        # Called between two pieces of a file that is written. Jobs stop there by raising.
+        self.checkpoint: Callable[[], None] | None = None
 
     def _key(self, blob_id: str) -> str:
         return _storage_key(self.case_id, blob_id)
@@ -92,6 +94,8 @@ class CaseVault:
         def counted() -> Iterator[bytes]:
             nonlocal size
             for part in parts:
+                if self.checkpoint is not None:
+                    self.checkpoint()
                 size += len(part)
                 yield part
 
@@ -211,7 +215,11 @@ def read_uid_salt(db: Session, keys: MasterKeys, case_id: str) -> bytes:
 def rewrap_case_keys(db: Session, keys: MasterKeys, *, limit: int = 200) -> int:
     """Moves up to ``limit`` data keys to the current master key. Files are not touched."""
     rows = db.scalars(
-        select(CaseKey).where(CaseKey.master_key_id != keys.current_id).limit(limit).with_for_update()
+        select(CaseKey)
+        .where(CaseKey.master_key_id != keys.current_id)
+        .order_by(CaseKey.case_id)
+        .limit(limit)
+        .with_for_update()
     ).all()
     for row in rows:
         data_key = keys.open(row.master_key_id, row.wrapped_key, _context(row.case_id))

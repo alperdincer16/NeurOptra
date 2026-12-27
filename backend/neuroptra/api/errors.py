@@ -8,7 +8,7 @@ from typing import Any, cast
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DataError, IntegrityError, OperationalError
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
@@ -135,6 +135,12 @@ async def _integrity_error(_: Request, exc: IntegrityError) -> Response:
     )
 
 
+async def _data_error(_: Request, exc: DataError) -> Response:
+    """The schemas should have refused this value already. The log does not contain it."""
+    log.warning("The database refused a value: %s", type(exc.orig).__name__, exc_info=exc)
+    return _respond(422, "invalid_value", "The request contains a value that NeurOptra cannot process.")
+
+
 async def _database_error(_: Request, exc: OperationalError) -> Response:
     log.error("The database does not answer: %s", type(exc.orig).__name__)
     response = _respond(
@@ -154,6 +160,7 @@ def install(app: FastAPI) -> None:
         (RequestValidationError, _validation_error),
         (ImagingError, _imaging_error),
         (IntegrityError, _integrity_error),
+        (DataError, _data_error),
         (OperationalError, _database_error),
     ]
     handlers += [

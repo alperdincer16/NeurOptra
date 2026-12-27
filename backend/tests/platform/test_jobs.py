@@ -18,6 +18,7 @@ from neuroptra.imaging.types import ImagingError
 from neuroptra.jobs import execution, maintenance
 from neuroptra.models import Blob, Job, Series
 from neuroptra.runtime import Runtime
+from neuroptra.services import images
 
 INGEST = "imaging.ingest:ingest_files"
 
@@ -276,17 +277,60 @@ def test_living_jobs_are_left_alone(alice, rt, monkeypatch):
     alice.job(job, "running")
 
 
-def test_a_lost_message_is_sent_again(alice, rt, monkeypatch, caplog):
+def test_cancelling_while_files_are_written(alice, rt, monkeypatch):
+    """A large image takes a while to encrypt, and nothing reports a progress meanwhile."""
+    job = waiting_job(alice, rt, monkeypatch, alice.case())
+    before = counts(rt)
+    monkeypatch.setattr(execution, "LOOK_INTERVAL", 0)
+    store, pieces = images.store, []
+
+    def cancelled_meanwhile(vault, volume, **options):
+        look = vault.checkpoint
+
+        def checkpoint() -> None:
+            pieces.append(1)
+            if len(pieces) == 3:
+                alice.post(f"/jobs/{job['id']}/cancel", status=202)
+            look()
+
+        vault.checkpoint = checkpoint
+        return store(vault, volume, **options)
+
+    monkeypatch.setattr(images, "store", cancelled_meanwhile)
+    execution.execute(rt, job["id"])
+    alice.job(job, "cancelled")
+    assert len(pieces) == 3
+    assert before[0] == 0 and counts(rt) == (0, 0)
+
+
+def test_a_broker_that_is_away(alice, rt, monkeypatch, caplog):
+    """The request succeeds, and the job starts within a minute after the broker is back."""
+
     def broken(job_id):
         raise ConnectionError("redis is away")
 
     upload = alice.start_upload(alice.case(), {"a.npz": image_file()})
     with monkeypatch.context() as patch:
+        patch.setattr(rt.runner.backend, "volatile", False)
         patch.setattr(rt.runner.backend, "dispatch", broken)
         job = alice.post(f"/uploads/{upload['id']}/complete", status=202).json()
-    assert job["status"] == "queued" and "could not be handed" in caplog.text
-    assert maintenance.recover(rt) == 0  # it may still be on its way
-    clock.shift(timedelta(seconds=20))
+        assert job["status"] == "queued" and "could not be handed" in caplog.text
+        for _ in range(2):  # still away
+            assert maintenance.recover(rt) == 1
+            alice.job(job, "queued")
+        patch.undo()
+        patch.setattr(rt.runner.backend, "volatile", False)
+        assert maintenance.recover(rt) == 1
+    alice.job(job)
+    assert maintenance.recover(rt) == 0
+
+
+def test_a_lost_message_is_sent_again(alice, rt, monkeypatch):
+    monkeypatch.setattr(rt.runner.backend, "volatile", False)
+    job = waiting_job(alice, rt, monkeypatch, alice.case())
+    clock.shift(timedelta(minutes=9))
+    assert maintenance.recover(rt) == 0  # it may still be waiting behind others
+    clock.shift(timedelta(minutes=2))
     assert maintenance.recover(rt) == 1
     alice.job(job)
 
@@ -331,9 +375,7 @@ def test_a_process_that_lost_its_job_publishes_nothing(alice, rt, monkeypatch):
 def test_progress_is_written_at_a_bounded_rate(alice, rt, monkeypatch):
     writes = []
     beat = execution.JobProgress.beat
-    monkeypatch.setattr(
-        execution.JobProgress, "beat", lambda self: writes.append(1) or beat(self)
-    )
+    monkeypatch.setattr(execution.JobProgress, "beat", lambda self: writes.append(1) or beat(self))
 
     def chatty(files, options, references, workdir, progress):
         for step in range(5000):

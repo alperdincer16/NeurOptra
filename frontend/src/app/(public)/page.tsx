@@ -95,7 +95,7 @@ const origins: { label: string; tone: Tone; text: string }[] = [
   { label: 'Original', tone: 'accent', text: 'The reconstruction exactly as derived from the images.' },
   { label: 'Automated', tone: 'auto', text: 'Found by an algorithm in this patient’s images.' },
   { label: 'Estimated', tone: 'warn', text: 'Inferred from an atlas or a rule, not directly seen.' },
-  { label: 'Corrected', tone: 'ok', text: 'Changed by a person who compared it with the images.' },
+  { label: 'Corrected', tone: 'ok', text: 'Changed by a person. The original reconstruction is kept.' },
   { label: 'Simulated', tone: 'sim', text: 'The result of a surgical step, not the patient’s anatomy.' },
 ];
 

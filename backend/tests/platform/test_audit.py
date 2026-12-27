@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import csv
 import io
+from itertools import pairwise
 from threading import Thread
 
 import pytest
 from conftest import POSTGRES
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
+from support import tamper
 
 from neuroptra import audit
 from neuroptra.models import AuditEntry
@@ -25,17 +27,6 @@ def verify(rt, chain: str = "one") -> audit.Verification:
     return audit.verify(rt.db, rt.signing_keys, chain)
 
 
-def tamper(rt, statement: str, **values) -> None:
-    """What somebody with full access to the database could do."""
-    with rt.db.write() as db:
-        if rt.db.is_sqlite:
-            for name in db.scalars(text("SELECT name FROM sqlite_master WHERE type = 'trigger'")).all():
-                db.execute(text(f"DROP TRIGGER {name}"))
-        else:
-            db.execute(text("SET LOCAL session_replication_role = replica"))
-        assert db.execute(text(statement), values).rowcount == 1
-
-
 def test_an_intact_chain(rt):
     assert verify(rt) == audit.Verification(True, 0, None)
     write(rt, 5, detail={"é": [1, 2.5, None]}, ip="::1")
@@ -46,7 +37,7 @@ def test_an_intact_chain(rt):
         entries = db.scalars(select(AuditEntry).where(AuditEntry.chain == "one").order_by(AuditEntry.seq))
         rows = list(entries)
     assert [row.seq for row in rows] == [1, 2, 3, 4, 5]
-    assert all(b.previous_hash == a.hash for a, b in zip(rows, rows[1:], strict=False))
+    assert all(b.previous_hash == a.hash for a, b in pairwise(rows))
 
 
 @pytest.mark.parametrize(

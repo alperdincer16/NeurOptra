@@ -174,7 +174,7 @@ def test_corrections_and_the_original(alice, modeled):
 
 
 def test_a_surgical_step_never_becomes_the_anatomy(alice, modeled):
-    case, mesh, plan = modeled
+    _, mesh, plan = modeled
     step = cuboid((0, 0, 0), (3, 3, 3))
     simulated = alice.mesh_version(mesh, step, kind="simulated", plan_id=plan["id"], label="Resection")
     assert simulated["kind"] == "simulated" and simulated["plan_id"] == plan["id"]
@@ -209,7 +209,12 @@ def test_wrong_versions(alice, modeled):
 def test_objects_of_a_plan(alice, modeled):
     case, mesh, plan = modeled
     flap = alice.mesh(
-        case, name="Bone flap", origin="simulation", plan_id=plan["id"], parent_mesh_id=mesh["id"], label="Cut"
+        case,
+        name="Bone flap",
+        origin="simulation",
+        plan_id=plan["id"],
+        parent_mesh_id=mesh["id"],
+        label="Cut",
     )
     assert flap["original_version"]["kind"] == "simulated" and flap["parent_mesh_id"] == mesh["id"]
     assert [item["id"] for item in alice.get(f"/cases/{case}/meshes").json()] == [mesh["id"]]
@@ -243,7 +248,10 @@ def test_editing_and_deleting(alice, bob, modeled):
 def test_a_mesh_becomes_a_mask(alice, modeled):
     case, mesh, plan = modeled
     series = alice.get(f"/cases/{case}/series").json()[0]
-    low, high = AFFINE[:3, :3] @ (1.5, 1.5, 0.5) + AFFINE[:3, 3], AFFINE[:3, :3] @ (5.5, 4.5, 3.5) + AFFINE[:3, 3]
+    low, high = (
+        AFFINE[:3, :3] @ (1.5, 1.5, 0.5) + AFFINE[:3, 3],
+        AFFINE[:3, :3] @ (5.5, 4.5, 3.5) + AFFINE[:3, 3],
+    )
     shape = alice.mesh(case, cuboid(low, high))
     body = {"series_id": series["id"], "name": "From a model"}
     made = alice.post(f"/meshes/{shape['id']}/voxelize", body, 201).json()

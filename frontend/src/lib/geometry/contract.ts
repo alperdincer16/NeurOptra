@@ -79,8 +79,11 @@ export interface MeshQuality {
   sliverFraction: number;
 }
 
+/** Distance between two surfaces in both directions, so that a part missing in either one counts */
 export interface Deviation {
+  /** Upper bound for every point of both surfaces, at most about 2 % above a distance that occurs */
   maxMm: number;
+  /** Mean and 95th percentile by area, both surfaces with the same weight */
   meanMm: number;
   p95Mm: number;
   /** Per vertex of the first mesh: distance to the reference surface, positive outside it */

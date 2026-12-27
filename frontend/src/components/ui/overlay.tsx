@@ -2,7 +2,7 @@
 import clsx from 'clsx';
 import { X } from 'lucide-react';
 import { ContextMenu as RadixContext, Dialog as RadixDialog, DropdownMenu as RadixMenu, Popover as RadixPopover } from 'radix-ui';
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { create } from 'zustand';
 import { Button } from './button';
 import { Kbd } from './feedback';
@@ -18,6 +18,12 @@ function focusContent(event: Event) {
   first.focus();
 }
 
+/** What the focus came from: the button that opened a dialog, or the button of the menu it was chosen from. */
+function openerOf(from: EventTarget | null): HTMLElement | null {
+  if (!(from instanceof HTMLElement)) return null;
+  return document.getElementById(from.closest('[role=menu]')?.getAttribute('aria-labelledby') ?? '') ?? from;
+}
+
 export function Dialog({ open, onOpenChange, title, description, children, footer, size = 'md', preventClose }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -28,6 +34,7 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
   size?: 'sm' | 'md' | 'lg' | 'xl';
   preventClose?: boolean;
 }) {
+  const opener = useRef<HTMLElement | null>(null);
   return (
     <RadixDialog.Root open={open} onOpenChange={(next) => (preventClose && !next ? undefined : onOpenChange(next))}>
       <RadixDialog.Portal>
@@ -35,6 +42,14 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
         <RadixDialog.Content
           aria-describedby={description ? undefined : ''}
           onOpenAutoFocus={focusContent}
+          onFocus={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) opener.current ??= openerOf(event.relatedTarget);
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            opener.current?.focus();
+            opener.current = null;
+          }}
           onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}
           className={clsx(
             'fixed left-1/2 top-1/2 z-[61] flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line-strong bg-surface shadow-popover outline-none',

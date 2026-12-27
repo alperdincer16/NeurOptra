@@ -188,7 +188,7 @@ def test_measurements_tell_original_from_simulated(alice):
     rows = list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
     assert [row["Anatomy"] for row in rows] == ["Original", "Simulated", "Simulated"]
     first, second, third = rows
-    assert first["Label"] == "'=HYPERLINK(\"https://evil\")" and second["Label"] == "'@angle"
+    assert first["Label"] == '\'=HYPERLINK("https://evil")' and second["Label"] == "'@angle"
     assert first["Plan"] == "'-Plan" and second["Step"] == "'+Step"
     assert first["Value"] == "12.3457" and second["Value"] == "-7.5"  # numbers stay numbers
     assert first["Structures"] == "Tumor" and first["Step number"] == "1"

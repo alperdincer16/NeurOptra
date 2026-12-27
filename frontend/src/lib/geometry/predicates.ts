@@ -139,8 +139,9 @@ function coplanarTrianglesIntersect(a: Float32Array, s: number, b: Float32Array,
   const nx = Math.abs(uy * vz - uz * vy);
   const ny = Math.abs(uz * vx - ux * vz);
   const nz = Math.abs(ux * vy - uy * vx);
-  const x = nx >= ny && nx >= nz ? 1 : 0;
-  const y = nz >= nx && nz >= ny ? 1 : 2;
+  const dropped = nx >= ny && nx >= nz ? 0 : ny >= nz ? 1 : 2;
+  const x = dropped === 0 ? 1 : 0;
+  const y = dropped === 2 ? 1 : 2;
   for (let i = 0; i < 9; i += 3) {
     const p = s + i;
     const q = s + ((i + 3) % 9);

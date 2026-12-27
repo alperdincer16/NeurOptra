@@ -75,7 +75,8 @@ def _sweep(**_: Any) -> None:
 
 @worker_process_init.connect
 def _start_process(**_: Any) -> None:
-    _get_runtime()
+    # Also when it replaces a process that was killed, whose decrypted files must not stay
+    _get_runtime().work.sweep()
 
 
 @worker_process_shutdown.connect

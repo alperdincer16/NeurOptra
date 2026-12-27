@@ -46,7 +46,7 @@ export const plans: HelpTopic = {
           rows={[
             ['Report (PDF)', 'Case details, structures with their origin and review state, stages, measurements and trajectories', 'Plans tab, or the workstation, which adds images of the stages'],
             ['Presentation (PPTX)', 'The same as slides that you can edit', 'Plans tab, or the workstation'],
-            ['Measurements (CSV)', 'One row per measurement, with a column that tells original from simulated anatomy', 'Plans tab'],
+            ['Measurements (CSV)', 'One row per measurement and per result of a step, with a column that tells original from simulated anatomy', 'Plans tab'],
           ]}
         />
       ),

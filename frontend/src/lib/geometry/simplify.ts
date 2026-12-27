@@ -32,18 +32,19 @@ export function simplifyMesh(mesh: MeshData, { targetTriangles, toleranceMm }: S
   if (targetTriangles !== undefined) assertPositive(targetTriangles, 'The number of triangles');
   if (toleranceMm !== undefined) assertPositive(toleranceMm, 'The largest deviation');
   const target = Math.max(1, Math.round(targetTriangles ?? 0));
-  if (triangleCount(mesh) <= target) return { mesh: compactMesh(mesh.positions, mesh.indices), errorMm: 0 };
+  const unchanged = (): { mesh: MeshData; errorMm: number } => ({ mesh: compactMesh(mesh.positions, mesh.indices), errorMm: 0 });
+  if (triangleCount(mesh) <= target) return unchanged();
 
   const originalTree = new TriangleTree(mesh);
   const original = new DistanceBound(mesh, originalTree);
   let limit = 0.9 * (toleranceMm ?? Infinity);
   for (let attempt = 0; ; attempt++) {
     const simplified = collapseEdges(mesh, target, limit === Infinity ? null : { original, limit });
-    if (simplified.indices.length === 0) return { mesh: simplified, errorMm: 0 };
+    if (simplified.indices.length === 0) return unchanged(); // there was nothing but collapsed triangles
     const errorMm = Math.max(original.of(simplified), new DistanceBound(simplified).of(mesh));
     if (toleranceMm === undefined || errorMm <= toleranceMm) return { mesh: simplified, errorMm };
     // Each new triangle was checked against the original, but not the reverse; tighten and repeat
-    if (attempt === 5) return { mesh: compactMesh(mesh.positions, mesh.indices), errorMm: 0 };
+    if (attempt === 5) return unchanged();
     limit *= Math.min(0.8, (0.95 * toleranceMm) / errorMm);
   }
 }

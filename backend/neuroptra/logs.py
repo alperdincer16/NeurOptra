@@ -76,6 +76,11 @@ def names_in(paths: Iterable[Path]) -> frozenset[str]:
     return frozenset(part for part in parts if len(part) >= 3)
 
 
+def _only_steps(record: logging.LogRecord) -> bool:
+    """Alembic describes the database each time somebody asks whether the schema is up to date."""
+    return record.levelno > logging.INFO or str(record.msg).startswith("Running")
+
+
 def configure(settings: Settings) -> None:
     """One handler for everything, including the web server and the worker."""
     as_json = settings.log_format == "json" or (settings.log_format == "auto" and settings.is_production)
@@ -98,5 +103,6 @@ def configure(settings: Settings) -> None:
         *("fontTools", "PIL", "nibabel", "trimesh"),
     ):
         logging.getLogger(name).setLevel(logging.WARNING)
+    logging.getLogger("alembic.runtime.migration").addFilter(_only_steps)
     # Its messages can quote patient names from malformed headers
     logging.getLogger("pydicom").setLevel(logging.CRITICAL)

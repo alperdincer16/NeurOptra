@@ -17,7 +17,7 @@ from typing import Any
 
 from sqlalchemy import delete, func, select, update
 
-from neuroptra import clock
+from neuroptra import audit, clock
 from neuroptra.db import Session, insert_if_absent, lock_row, new_id
 from neuroptra.errors import ApiError, conflict, forbidden, invalid
 from neuroptra.models import EmailToken, Institution, Invitation, User, UserSession
@@ -627,6 +627,102 @@ def replace_recovery_codes(rt: Runtime, db: Session, user: User, code: str, ip: 
     codes = totp.replace_recovery_codes(db, user)
     rt.audit(db, "auth.recovery_codes_replaced", user=user, resource_type="user", resource_id=user.id, ip=ip)
     return codes
+
+
+# ------------------------------------------------------------------------- the command line
+
+
+def _audit_operator(
+    rt: Runtime, db: Session, action: str, user: User, resource: tuple[str, str], **detail: Any
+) -> None:
+    """Whoever works on the server itself is not signed in, so the entry names no account."""
+    audit.record(
+        db,
+        rt.signing_keys,
+        action,
+        chain=audit.chain_of(user),
+        resource_type=resource[0],
+        resource_id=resource[1],
+        detail=detail | {"by": "command line"},
+    )
+
+
+def create_admin(
+    rt: Runtime,
+    db: Session,
+    *,
+    email: str,
+    full_name: str,
+    password: str,
+    institution_name: str | None = None,
+    institution_id: str | None = None,
+    same_name: bool = False,
+) -> User:
+    """An administrator for a new institution, or for one that has none any more.
+
+    The account can be used at once: whoever has access to the server vouches for the address.
+    """
+    check_new_password(password, email)
+    password_hash = rt.passwords.hash(password)
+    created = clock.utcnow()
+    insert_if_absent(
+        db,
+        User,
+        id=new_id(),
+        email=email,
+        full_name=full_name,
+        role="admin",
+        password_hash=password_hash,
+        preferences={},
+        created_at=created,
+    )
+    user = find(db, email, lock=True)
+    assert user is not None
+    if user.email_verified_at is not None:
+        raise conflict("account_exists", "There is already an account with this address. Use another one.")
+
+    if institution_id is not None:
+        institution = db.get(Institution, institution_id)
+        if institution is None:
+            raise ApiError(404, "not_found", "There is no institution with this id.")
+    else:
+        assert institution_name is not None
+        alike = select(Institution).where(func.lower(Institution.name) == institution_name.lower())
+        known = db.scalars(alike.order_by(Institution.created_at)).all()
+        if known and not same_name:
+            ids = ", ".join(item.id for item in known)
+            raise conflict(
+                "institution_exists",
+                f"There is already an institution with this name (id {ids}). Anyone can register one, so "
+                "check whose it is before you give it an administrator.",
+            )
+        institution = Institution(id=new_id(), name=institution_name, created_at=created)
+        db.add(institution)
+        db.flush()
+
+    user.full_name, user.password_hash, user.email_verified_at = full_name, password_hash, created
+    user.institution, user.institution_id, user.role = institution, institution.id, "admin"
+    _forget_links(db, user.id, "verify")
+    db.flush()
+    if institution_id is None:
+        _audit_operator(rt, db, "institution.created", user, ("institution", institution.id))
+    _audit_operator(rt, db, "institution.member_joined", user, ("user", user.id), role="admin")
+    return user
+
+
+def reset_second_factor(rt: Runtime, db: Session, email: str) -> bool:
+    """For somebody who lost phone and recovery codes. Returns whether it was turned on."""
+    user = find(db, email, lock=True)
+    if user is None:
+        raise ApiError(404, "not_found", "There is no account with this address.")
+    if not user.mfa_enabled:
+        return False
+    totp.disable(db, user)
+    db.execute(delete(UserSession).where(UserSession.user_id == user.id))
+    _audit_operator(rt, db, "auth.second_factor_disabled", user, ("user", user.id))
+    if rt.mailer.available:
+        rt.send_after_commit(db, rt.messages.mfa_disabled(user.email))
+    return True
 
 
 # --------------------------------------------------------------------------------- cleanup

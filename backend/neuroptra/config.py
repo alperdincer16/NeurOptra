@@ -1,7 +1,7 @@
 """Configuration from environment variables with the prefix ``NEUROPTRA_``.
 
 Development works without any configuration: keys are generated once into the ignored
-directory ``backend/var`` and everything else has a local default. Production has no
+directory ``var`` and everything else has a local default. Production has no
 defaults for anything that protects or locates patient data. :func:`load_settings` raises
 :class:`ConfigurationError` with the complete list of problems instead of starting unsafely.
 """
@@ -23,7 +23,9 @@ from pydantic import Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_VAR_DIR = BACKEND_DIR / "var"
+# Local files belong next to the source code, or to where the program runs if it was installed
+_IN_SOURCE_TREE = (BACKEND_DIR / "pyproject.toml").is_file()
+DEFAULT_VAR_DIR = (BACKEND_DIR if _IN_SOURCE_TREE else Path.cwd()) / "var"
 DEV_KEY_FILE = "dev-keys.json"
 DEV_PUBLIC_URL = "http://localhost:3000"
 
@@ -210,7 +212,7 @@ def generate_master_key() -> str:
 def _development_keys(var_dir: Path) -> dict[str, str]:
     """Reads the local key file, creating it once. Safe when several processes start together."""
     path = var_dir / DEV_KEY_FILE
-    var_dir.mkdir(parents=True, exist_ok=True)
+    var_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not path.exists():
         content = json.dumps(
             {
@@ -333,10 +335,12 @@ def _general_problems(settings: Settings) -> list[str]:
 
 
 def _env_files() -> tuple[Path, ...]:
-    """``.env`` next to the repository or the backend; real environment variables win."""
+    """``.env`` in the repository or in the backend; real environment variables win."""
     explicit = os.environ.get("NEUROPTRA_ENV_FILE")
     if explicit is not None:
         return (Path(explicit),) if explicit else ()
+    if not _IN_SOURCE_TREE:
+        return (Path.cwd() / ".env",)
     return (BACKEND_DIR.parent / ".env", BACKEND_DIR / ".env")
 
 
@@ -363,7 +367,7 @@ def load_settings(**overrides: Any) -> Settings:
                 if not getattr(settings, name).get_secret_value():
                     defaults[name] = SecretStr(keys[name])
         if not settings.database_url.get_secret_value():
-            settings.var_dir.mkdir(parents=True, exist_ok=True)
+            settings.var_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             defaults["database_url"] = SecretStr(f"sqlite:///{settings.var_dir / 'neuroptra.sqlite3'}")
         if not settings.public_url:
             defaults["public_url"] = DEV_PUBLIC_URL
