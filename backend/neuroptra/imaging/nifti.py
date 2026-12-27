@@ -1,0 +1,288 @@
+"""Reading NIfTI-1, NIfTI-2 and Analyze files, and removing free text from their headers."""
+
+from __future__ import annotations
+
+import gzip
+import io
+import json
+import struct
+import zlib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import nibabel as nib
+import numpy as np
+import numpy.typing as npt
+
+from neuroptra.imaging.archive import InputFile
+from neuroptra.imaging.geometry import grid_distance_mm, shear_degrees, spacing_of
+from neuroptra.imaging.types import Affine, DataWarning, ImagingError
+from neuroptra.imaging.values import to_supported
+
+_STATISTICS = {2: "correlation", 3: "t", 4: "f", 5: "z", 6: "chi2", 22: "p"}
+_LABEL_INTENT = 1002
+
+
+@dataclass(slots=True)
+class RawImage:
+    """An image as stored, before its axes are re-ordered."""
+
+    item: InputFile
+    data: npt.NDArray[Any]  # [i, j, k] or [i, j, k, t]
+    affine: Affine
+    source_format: Literal["nifti", "nrrd"]
+    intent: Literal["label", "statistic"] | None = None
+    statistic: str | None = None
+    warnings: list[DataWarning] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+    source_files: list[Path] = field(default_factory=list)
+    segments: dict[int, str] = field(default_factory=dict)  # label value -> name, if the file has them
+    layers: list[tuple[npt.NDArray[Any], int, str]] | None = None  # overlapping segments of a seg.nrrd
+
+
+def check_grid(affine: Affine, dims: tuple[int, ...]) -> list[DataWarning]:
+    """Warnings about geometry that is legal but unusual."""
+    warnings = []
+    spacing = spacing_of(affine)
+    skew = shear_degrees(affine)
+    if skew > 0.1:
+        warnings.append(
+            DataWarning(
+                "sheared_grid",
+                "warning",
+                f"The voxel axes are not at right angles ({skew:.1f} degrees off). Positions are correct, "
+                "but the image was probably transformed by other software; check it before measuring.",
+            )
+        )
+    if spacing.min() < 0.05 or spacing.max() > 20:
+        warnings.append(
+            DataWarning(
+                "odd_spacing",
+                "warning",
+                f"The voxel size of {spacing[0]:.3g} x {spacing[1]:.3g} x {spacing[2]:.3g} mm is implausible "
+                "for a clinical scan. The unit in the file may be wrong.",
+            )
+        )
+    if spacing.max() / spacing.min() >= 4 and dims[int(np.argmax(spacing))] < 60:
+        warnings.append(
+            DataWarning(
+                "thick_slices",
+                "info",
+                f"Slices are {spacing.max():.1f} mm apart. Models built from this series are coarse in "
+                "that direction.",
+            )
+        )
+    return warnings
+
+
+def _orientation(header: Any, dims: tuple[int, ...]) -> tuple[Affine, list[DataWarning], str]:
+    """Chooses the affine the way other viewers do and reports every doubt."""
+    warnings: list[DataWarning] = []
+    candidates: dict[str, Affine] = {}
+    if isinstance(header, nib.Nifti1Header):
+        for name, code, getter in (
+            ("sform", int(header["sform_code"]), header.get_sform),
+            ("qform", int(header["qform_code"]), header.get_qform),
+        ):
+            if code <= 0:
+                continue
+            try:
+                affine = np.asarray(getter(), dtype=np.float64)
+            except (ValueError, nib.spatialimages.HeaderDataError):
+                affine = np.zeros((4, 4))
+            usable = np.isfinite(affine).all() and abs(np.linalg.det(affine[:3, :3])) > 1e-9
+            if usable:
+                candidates[name] = affine
+            else:
+                warnings.append(
+                    DataWarning(
+                        "bad_affine", "warning", f"The {name} of the file is unusable and was ignored."
+                    )
+                )
+    if not candidates:
+        zooms = np.abs(np.asarray(header.get_zooms()[:3], dtype=np.float64))
+        zooms = np.where(np.isfinite(zooms) & (zooms > 0), zooms, 1.0)
+        affine = np.diag([*zooms, 1.0])
+        affine[:3, 3] = -zooms * (np.asarray(dims[:3]) - 1) / 2
+        warnings.append(
+            DataWarning(
+                "no_orientation",
+                "error",
+                "The file does not say how the patient lies in the image. Left and right, front and back may "
+                "be swapped. Do not plan on this series before its sides have been verified.",
+            )
+        )
+        return affine, warnings, "none"
+    if len(candidates) == 2:
+        distance = grid_distance_mm(dims[:3], candidates["sform"], candidates["qform"])
+        if distance > max(1.0, 0.5 * float(spacing_of(candidates["sform"]).min())):
+            warnings.append(
+                DataWarning(
+                    "affine_conflict",
+                    "warning",
+                    f"The file contains two different positions for the patient, up to {distance:.1f} mm "
+                    "apart. The sform was used, as in most other software. Compare with another series "
+                    "before use.",
+                )
+            )
+    used = "sform" if "sform" in candidates else "qform"
+    return candidates[used], warnings, used
+
+
+def _load(path: Path, voxels: Path | None) -> Any:
+    raw = _plain_bytes(path)
+    second = 540 in (int.from_bytes(raw[:4], "little"), int.from_bytes(raw[:4], "big"))
+    try:
+        if voxels is None:
+            return (nib.Nifti2Image if second else nib.Nifti1Image).from_bytes(raw)
+        files = {
+            "header": nib.FileHolder(fileobj=io.BytesIO(raw)),
+            "image": nib.FileHolder(fileobj=io.BytesIO(_plain_bytes(voxels))),
+        }
+        if second:
+            return nib.Nifti2Pair.from_file_map(files)
+        is_nifti = raw[344:347] == b"ni1"
+        return (nib.Nifti1Pair if is_nifti else nib.AnalyzeImage).from_file_map(files)
+    except ImagingError:
+        raise
+    except Exception as problem:  # nibabel raises many types for damaged headers
+        raise ImagingError("damaged_file", "The NIfTI header is damaged and could not be read.") from problem
+
+
+def _plain_bytes(path: Path) -> bytes:
+    raw = path.read_bytes()
+    if raw[:2] != b"\x1f\x8b":
+        return raw
+    try:
+        return gzip.decompress(raw)
+    except (EOFError, zlib.error, OSError) as problem:
+        raise ImagingError(
+            "truncated_file", "The compressed file is incomplete. Copy or export it again."
+        ) from problem
+
+
+def read_nifti(item: InputFile, voxels: InputFile | None = None, *, statistic: bool = False) -> RawImage:
+    """Reads a NIfTI file, or a header and image pair. ``statistic`` marks an activation map."""
+    image = _load(item.path, voxels.path if voxels else None)
+    header = image.header
+    dims = tuple(int(n) for n in image.shape)
+    while len(dims) > 3 and dims[-1] == 1:
+        dims = dims[:-1]
+    if len(dims) == 5 and dims[3] == 1:
+        raise ImagingError("vector_image", "Vector and tensor images are not supported.")
+    if len(dims) < 3 or min(dims[:3]) < 2 or len(dims) > 4:
+        raise ImagingError(
+            "not_a_volume", "The file holds a single slice or an unusual number of dimensions, not a volume."
+        )
+    if header.get_data_dtype().kind not in "iuf":
+        raise ImagingError("bad_voxels", "Color and complex-valued images are not supported.")
+    try:
+        raw = np.asanyarray(image.dataobj.get_unscaled()).reshape(dims, order="A")
+    except Exception as problem:
+        raise ImagingError(
+            "truncated_file", "The file ends before all voxels were read. Copy or export it again."
+        ) from problem
+    slope, intercept = image.dataobj.slope, image.dataobj.inter
+    code = int(header["intent_code"]) if isinstance(header, nib.Nifti1Header) else 0
+    background = 0.0 if statistic or code in _STATISTICS else None
+    data, warnings = to_supported(raw, float(slope), float(intercept), fill=background)
+    affine, geometry_warnings, source = _orientation(header, dims)
+    unit = str(header.get_xyzt_units()[0]) if isinstance(header, nib.Nifti1Header) else "unknown"
+    scale = {"meter": 1000.0, "micron": 0.001}.get(unit, 1.0)
+    if scale != 1.0:
+        affine = np.diag([scale, scale, scale, 1.0]) @ affine
+        warnings.append(
+            DataWarning("unit_converted", "info", f"Coordinates were converted from {unit}s to mm.")
+        )
+    warnings += geometry_warnings + check_grid(affine, dims)
+    result = RawImage(item, data, affine, "nifti", warnings=warnings, source_files=[item.path])
+    if voxels is not None:
+        result.source_files.append(voxels.path)
+    result.metadata["orientation_source"] = source
+    if code == _LABEL_INTENT:
+        result.intent = "label"
+    elif code in _STATISTICS:
+        result.intent, result.statistic = "statistic", _STATISTICS[code]
+    if len(dims) == 4 and len(header.get_zooms()) > 3 and float(header.get_zooms()[3]) > 0:
+        unit = str(header.get_xyzt_units()[1]) if isinstance(header, nib.Nifti1Header) else "unknown"
+        step = float(header.get_zooms()[3]) * {"msec": 1e-3, "usec": 1e-6}.get(unit, 1.0)
+        result.metadata["frame_spacing_s"] = round(step, 6)
+    return result
+
+
+def scrub_nifti(path: Path, target: Path) -> None:
+    """Copies a NIfTI or Analyze file without its free text and extensions.
+
+    Voxels, geometry and scaling stay bit for bit the same.
+    """
+    raw = bytearray(_plain_bytes(path))
+    order = "<" if struct.unpack_from("<i", raw)[0] in (348, 540) else ">"
+    version2 = struct.unpack_from(order + "i", raw)[0] == 540
+    if version2:
+        text = ((240, 80), (320, 24), (508, 16))  # descrip, aux_file, intent_name
+        header_size, offset = 540, struct.unpack_from(order + "q", raw, 168)[0]
+    else:
+        # data_type, db_name, descrip, aux_file, intent_name
+        text = ((4, 10), (14, 18), (148, 80), (228, 24), (328, 16))
+        header_size, offset = 348, int(struct.unpack_from(order + "f", raw, 108)[0])
+    single = raw[344:347] == b"n+1" or raw[4:7] == b"n+2"
+    if not version2 and raw[344:346] != b"n+" and raw[344:346] != b"ni":
+        text = ((4, 10), (14, 18), (148, 80), (228, 24), (253, 95))  # Analyze: history block as well
+    for start, length in text:
+        raw[start : start + length] = bytes(length)
+    # Extensions sit between the header and the voxels and may hold a whole DICOM header
+    end = max(offset, header_size) if single else len(raw)
+    raw[header_size:end] = bytes(end - header_size)
+    target.write_bytes(gzip.compress(bytes(raw), 6, mtime=0) if target.suffix == ".gz" else bytes(raw))
+
+
+def read_sidecar(path: Path) -> dict[str, Any]:
+    """Acquisition parameters from a BIDS JSON file, in DICOM units (ms). Free text is not returned."""
+    try:
+        content = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (ValueError, OSError):
+        return {}
+    if not isinstance(content, dict):
+        return {}
+    result: dict[str, Any] = {}
+    for key in ("EchoTime", "RepetitionTime", "InversionTime"):
+        value = content.get(key)
+        if isinstance(value, (int, float)) and 0 < value < 100:
+            result[key] = float(value) * 1000.0
+    for key in ("FlipAngle", "MagneticFieldStrength", "SliceThickness"):
+        if isinstance(content.get(key), (int, float)):
+            result[key] = float(content[key])
+    for key in ("Modality", "MRAcquisitionType", "Manufacturer", "ManufacturersModelName"):
+        if isinstance(content.get(key), str):
+            result[key] = content[key][:64]
+    for key in ("ScanningSequence", "SequenceVariant", "ImageType"):
+        value = content.get(key)
+        if isinstance(value, str):
+            result[key] = [part for part in value.replace("_", "\\").split("\\") if part]
+        elif isinstance(value, list):
+            result[key] = [str(part) for part in value]
+    result["ContrastAgent"] = bool(
+        content.get("ContrastBolusIngredient") or content.get("ContrastBolusAgent")
+    )
+    result["Description"] = " ".join(
+        str(content[key])
+        for key in ("SeriesDescription", "ProtocolName")
+        if isinstance(content.get(key), str)
+    )
+    return result
+
+
+def read_gradients(bval: Path | None, bvec: Path | None) -> tuple[list[float], list[list[float]]]:
+    """FSL gradient tables as a list of b-values and a list of directions."""
+
+    def rows(path: Path) -> npt.NDArray[np.float64]:
+        lines = [line.split() for line in path.read_text().replace(",", " ").splitlines()]
+        return np.array([[float(v) for v in line] for line in lines if line])
+
+    values = rows(bval).reshape(-1).tolist() if bval else []
+    directions: list[list[float]] = []
+    if bvec:
+        table = rows(bvec)
+        directions = (table.T if table.shape[0] == 3 else table).tolist()
+    return values, directions

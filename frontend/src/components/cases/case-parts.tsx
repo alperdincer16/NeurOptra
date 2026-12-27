@@ -1,0 +1,78 @@
+'use client';
+import clsx from 'clsx';
+import { TriangleAlert } from 'lucide-react';
+import { useState } from 'react';
+import { Badge } from '@/components/ui';
+import { api } from '@/lib/api/client';
+import type { Case } from '@/lib/api/types';
+import { nameModality, regionLabel } from '@/lib/labels';
+import { refreshResources } from '@/lib/resource';
+import { JobProgress, useCaseJobs } from './jobs';
+
+export const casePath = (id: string) => `/cases/${id}`;
+export const workstationPath = (id: string, planId?: string) => `/cases/${id}/workstation${planId ? `?plan=${encodeURIComponent(planId)}` : ''}`;
+
+/** Something to look at in the workstation. */
+export const hasContent = (item: Case) => item.counts.series + item.counts.meshes > 0;
+
+export const refreshCaseLists = () => void refreshResources('/cases?', '/cases/facets', '/account/storage');
+
+/** Medical images sit on black in both themes. */
+export function CaseThumbnail({ item, className, sizes = 'large' }: { item: Case; className?: string; sizes?: 'large' | 'small' }) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const url = api.cases.thumbnailUrl(item);
+  if (item.has_thumbnail && failed !== url) {
+    return (
+      <span className={clsx('block overflow-hidden bg-black', className)}>
+        <img src={url} alt="" loading="lazy" decoding="async" className="size-full object-contain" onError={() => setFailed(url)} />
+      </span>
+    );
+  }
+  return (
+    <span className={clsx('flex items-center justify-center overflow-hidden bg-sunken text-line-strong', className)}>
+      <svg viewBox="0 0 64 40" aria-hidden className={sizes === 'large' ? 'w-28' : 'w-9'} fill="none" stroke="currentColor" strokeWidth="1">
+        <path d="M32 6c9.500 0 15 6.500 15 14.500S41 34 32 34s-15-5.500-15-13.500S22.500 6 32 6Z" />
+        <path d="M32 2v36M10 20h44" strokeDasharray="2 2" />
+      </svg>
+    </span>
+  );
+}
+
+/** Region and pathology in one line. */
+export function caseSubject(item: Case): string {
+  return [item.region && regionLabel[item.region], item.pathology].filter(Boolean).join(', ') || 'No region or pathology set';
+}
+
+export function Modalities({ item }: { item: Case }) {
+  if (!item.modalities.length) return <span className="text-faint">No imaging</span>;
+  return <span className="flex flex-wrap gap-1">{item.modalities.map((modality) => <Badge key={modality}>{nameModality(modality)}</Badge>)}</span>;
+}
+
+export function CaseBadges({ item }: { item: Case }) {
+  return (
+    <>
+      {item.status === 'archived' && <Badge>Archived</Badge>}
+      {item.is_sample && <Badge tone="accent">Sample</Badge>}
+      {item.permission !== 'owner' && <Badge tone="auto">{item.permission === 'edit' ? 'Shared, can edit' : 'Shared, view only'}</Badge>}
+    </>
+  );
+}
+
+/** Live progress of whatever is being computed for the case. */
+export function CaseProcessing({ caseId, className }: { caseId: string; className?: string }) {
+  const [job] = useCaseJobs(caseId, { idleMs: 4000, onFinished: refreshCaseLists });
+  return (
+    <div className={className}>
+      {job ? <JobProgress job={job} compact /> : <p className="text-[13px] text-dim">Processing</p>}
+    </div>
+  );
+}
+
+export function CaseStatusText({ item }: { item: Case }) {
+  switch (item.processing_status) {
+    case 'processing': return <CaseProcessing caseId={item.id} className="min-w-36" />;
+    case 'error': return <span className="inline-flex items-center gap-1.5 text-danger"><TriangleAlert size={14} aria-hidden />Last job failed</span>;
+    case 'empty': return <span className="text-faint">Waiting for imaging</span>;
+    case 'ready': return <span className="text-dim">Ready</span>;
+  }
+}

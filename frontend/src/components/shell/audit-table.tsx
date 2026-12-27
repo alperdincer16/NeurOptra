@@ -1,0 +1,35 @@
+'use client';
+import type { AuditEntry } from '@/lib/api/types';
+import { describeAction, describeDetail } from '@/lib/audit';
+import { formatDateTime } from '@/lib/format';
+
+/** Entries of the audit log, for one case or a whole institution. */
+export function AuditTable({ entries, withAddress }: { entries: AuditEntry[]; withAddress?: boolean }) {
+  const head = 'py-2 pr-6 text-left font-medium text-faint';
+  return (
+    <div className="overflow-x-auto border-y border-line">
+      <table className="w-full min-w-[40rem] text-[13px]">
+        <thead className="border-b border-line">
+          <tr>
+            <th scope="col" className={head}>Time</th>
+            <th scope="col" className={head}>Person</th>
+            <th scope="col" className={head}>Action</th>
+            <th scope="col" className={head}>Details</th>
+            {withAddress && <th scope="col" className={head}>Address</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {entries.map((entry) => (
+            <tr key={entry.id} className="border-b border-line align-top last:border-b-0">
+              <td className="num whitespace-nowrap py-2 pr-6 text-xs leading-5 text-dim"><time dateTime={entry.created_at}>{formatDateTime(entry.created_at)}</time></td>
+              <td className="max-w-52 truncate py-2 pr-6" title={entry.user?.email}>{entry.user?.full_name ?? <span className="text-faint">System</span>}</td>
+              <td className="whitespace-nowrap py-2 pr-6 font-medium">{describeAction(entry.action)}</td>
+              <td className="w-full min-w-48 break-words py-2 pr-6 text-dim">{describeDetail(entry.detail)}</td>
+              {withAddress && <td className="num whitespace-nowrap py-2 pr-6 text-xs leading-5 text-dim">{entry.ip ?? '–'}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

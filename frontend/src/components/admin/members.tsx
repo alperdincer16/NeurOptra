@@ -1,0 +1,197 @@
+'use client';
+import { MoreVertical } from 'lucide-react';
+import { useState } from 'react';
+import { Loaded } from '@/components/case/parts';
+import { DevelopmentMail } from '@/components/auth/development-mail';
+import { SettingsBlock } from '@/components/shell/section-page';
+import { Badge, Banner, Button, confirm, Dialog, IconButton, Menu, SelectField, TextField, toast } from '@/components/ui';
+import { api } from '@/lib/api/client';
+import type { Invitation, Member, Role } from '@/lib/api/types';
+import { useAuth } from '@/lib/auth';
+import { formatDate, formatRelative, plural } from '@/lib/format';
+import { roleInfo, roleOptions } from '@/lib/labels';
+import { queries } from '@/lib/queries';
+import { refreshResources, setResource, useResource } from '@/lib/resource';
+import { isEmail, useSubmit } from '@/lib/use-submit';
+
+const membersKey = queries.members().key;
+const invitationsKey = queries.invitations().key;
+
+export function Members() {
+  const members = useResource(queries.members());
+  const [transfer, setTransfer] = useState<Member | null>(null);
+  return (
+    <>
+      <SettingsBlock title="Members" description="Administrators manage accounts and policy. They cannot open the cases of others unless a case is shared with them.">
+        <Loaded resource={members} what="members">
+          {(list) => (
+            <div className="overflow-x-auto border-y border-line">
+              <table className="w-full min-w-[46rem] text-[13px]">
+                <thead className="border-b border-line text-left text-faint">
+                  <tr>
+                    <th scope="col" className="py-2 pr-4 font-medium">Person</th>
+                    <th scope="col" className="w-40 py-2 pr-4 font-medium">Role</th>
+                    <th scope="col" className="py-2 pr-4 font-medium">Second factor</th>
+                    <th scope="col" className="py-2 pr-4 text-right font-medium">Cases</th>
+                    <th scope="col" className="py-2 pr-4 font-medium">Last sign-in</th>
+                    <th scope="col" className="w-10"><span className="sr-only">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody>{list.map((member) => <MemberRow key={member.id} member={member} onTransfer={() => setTransfer(member)} />)}</tbody>
+              </table>
+            </div>
+          )}
+        </Loaded>
+      </SettingsBlock>
+      <Invitations />
+      <Dialog open={transfer !== null} onOpenChange={(open) => !open && setTransfer(null)} title="Transfer cases" description={transfer ? `All ${plural(transfer.case_count, 'case')} of ${transfer.full_name} get a new owner. Shares stay as they are.` : undefined}>
+        {transfer && <TransferForm member={transfer} members={members.data ?? []} onDone={() => setTransfer(null)} />}
+      </Dialog>
+    </>
+  );
+}
+
+function MemberRow({ member, onTransfer }: { member: Member; onTransfer: () => void }) {
+  const me = useAuth((s) => s.auth?.user?.id) === member.id;
+  const [saving, setSaving] = useState(false);
+  const update = async (change: { role?: Role; disabled?: boolean }, done: string) => {
+    setSaving(true);
+    try {
+      const saved = await api.institution.updateMember(member.id, change);
+      setResource<Member[]>(membersKey, (list) => list.map((entry) => (entry.id === saved.id ? saved : entry)));
+      toast.success(done, { description: member.full_name });
+      if (me) await useAuth.getState().refresh();
+    } catch (cause) {
+      toast.error('The member was not changed', cause);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const changeRole = async (role: Role) => {
+    if (role === member.role) return;
+    if (role === 'admin' || member.role === 'admin') {
+      const ok = await confirm({
+        title: role === 'admin' ? 'Make this person an administrator?' : me ? 'Give up your administrator role?' : 'Remove the administrator role?',
+        body: role === 'admin' ? `${member.full_name} will be able to manage members, policy and the audit log.` : me ? 'You will lose access to this page at once. Only another administrator can give the role back.' : `${member.full_name} will no longer be able to manage this institution.`,
+        confirmLabel: 'Change role',
+        danger: role !== 'admin',
+      });
+      if (!ok) return;
+    }
+    await update({ role }, `Role changed to ${roleInfo[role].label.toLowerCase()}`);
+  };
+  const disable = async () => {
+    const ok = await confirm({
+      title: 'Disable this account?',
+      body: <>{member.full_name} is signed out everywhere and cannot sign in again. {member.case_count > 0 && `Their ${plural(member.case_count, 'case')} are kept; transfer them if somebody else should continue. `}You can enable the account at any time.</>,
+      confirmLabel: 'Disable account',
+      danger: true,
+    });
+    if (ok) await update({ disabled: true }, 'Account disabled');
+  };
+  return (
+    <tr className="border-b border-line last:border-b-0">
+      <td className="max-w-0 py-2 pr-4 [width:36%]">
+        <p className="truncate font-medium">{member.full_name}{me && <span className="font-normal text-dim"> (you)</span>}{member.disabled && <Badge tone="danger" className="ml-2">Disabled</Badge>}</p>
+        <p className="truncate text-dim">{member.email}</p>
+      </td>
+      <td className="py-2 pr-4"><SelectField small ariaLabel={`Role of ${member.full_name}`} value={member.role} disabled={saving} onChange={(value) => void changeRole(value as Role)} options={roleOptions} /></td>
+      <td className="py-2 pr-4">{member.mfa_enabled ? <Badge tone="ok">On</Badge> : <Badge>Off</Badge>}{!member.email_verified && <Badge tone="warn" className="ml-1.5">Email not confirmed</Badge>}</td>
+      <td className="num py-2 pr-4 text-right text-xs">{member.case_count}</td>
+      <td className="whitespace-nowrap py-2 pr-4 text-dim">{member.last_login_at ? formatRelative(member.last_login_at) : 'Never'}</td>
+      <td className="py-2 text-right">
+        <Menu
+          align="end"
+          trigger={<IconButton label={`Actions for ${member.full_name}`}><MoreVertical size={16} aria-hidden /></IconButton>}
+          items={[
+            { label: 'Transfer cases', disabled: !member.case_count, onSelect: onTransfer },
+            { kind: 'separator' },
+            member.disabled
+              ? { label: 'Enable account', onSelect: () => void update({ disabled: false }, 'Account enabled') }
+              : { label: 'Disable account', danger: true, disabled: me, onSelect: () => void disable() },
+          ]}
+        />
+      </td>
+    </tr>
+  );
+}
+
+function TransferForm({ member, members, onDone }: { member: Member; members: Member[]; onDone: () => void }) {
+  const [to, setTo] = useState<string | null>(null);
+  const { pending, message, fieldError, submit } = useSubmit();
+  // A viewer could own the cases but not change anything in them.
+  const candidates = members.filter((entry) => entry.id !== member.id && !entry.disabled && entry.role !== 'viewer');
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit(async () => {
+          const { transferred } = await api.institution.transferCases(member.id, to ?? '');
+          toast.success(`${plural(transferred, 'case')} transferred`, { description: `New owner: ${members.find((entry) => entry.id === to)?.full_name}` });
+          void refreshResources('/institution', '/cases?');
+          onDone();
+        }, { to_user_id: !to && 'Choose the new owner.' });
+      }}
+    >
+      {message && <Banner tone="danger">{message}</Banner>}
+      {candidates.length ? (
+        <SelectField label="New owner" value={to} onChange={setTo} placeholder="Choose a member" error={fieldError('to_user_id')} options={candidates.map((entry) => ({ value: entry.id, label: entry.full_name, description: `${entry.email}, ${roleInfo[entry.role].label.toLowerCase()}` }))} />
+      ) : <p className="text-dim">No other active member can take over cases. Invite somebody first.</p>}
+      <div className="flex justify-end gap-2">
+        <Button onClick={onDone}>Cancel</Button>
+        <Button type="submit" variant="primary" loading={pending} disabled={!candidates.length}>Transfer cases</Button>
+      </div>
+    </form>
+  );
+}
+
+function Invitations() {
+  const invitations = useResource(queries.invitations());
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState<Role>('surgeon');
+  const { pending, message, fieldError, submit } = useSubmit();
+  const invite = () => submit(async () => {
+    const created = await api.institution.invite(email.trim(), role);
+    setResource<Invitation[]>(invitationsKey, (list) => [created, ...list.filter((entry) => entry.id !== created.id && entry.email !== created.email)]);
+    setEmail('');
+    toast.success('Invitation sent', { description: created.email });
+  }, { email: !isEmail(email) && 'Enter an email address.' });
+  const withdraw = async (invitation: Invitation) => {
+    try {
+      await api.institution.revokeInvitation(invitation.id);
+      setResource<Invitation[]>(invitationsKey, (list) => list.filter((entry) => entry.id !== invitation.id));
+      toast.success('Invitation withdrawn', { description: invitation.email });
+    } catch (cause) {
+      toast.error('The invitation was not withdrawn', cause);
+    }
+  };
+  return (
+    <SettingsBlock title="Invitations" description="Only invited people can join. The link in the email works once and is tied to the address.">
+      {message && <Banner tone="danger" className="mb-3">{message}</Banner>}
+      <form noValidate className="grid max-w-3xl items-start gap-3 sm:grid-cols-[minmax(0,1fr)_12rem_auto]" onSubmit={(event) => { event.preventDefault(); void invite(); }}>
+        <TextField label="Email" type="email" autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} error={fieldError('email')} />
+        <SelectField label="Role" value={role} onChange={(value) => setRole(value as Role)} options={roleOptions} />
+        <Button type="submit" variant="primary" className="sm:mt-[1.45rem]" loading={pending}>Send invitation</Button>
+      </form>
+      <div className="mt-5 max-w-3xl">
+        <Loaded resource={invitations} what="invitations">
+          {(list) => list.length ? (
+            <ul className="border-t border-line">
+              {list.map((invitation) => (
+                <li key={invitation.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line py-2.5">
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">{invitation.email}</p>
+                    <p className="text-[13px] text-dim">{roleInfo[invitation.role].label}, sent {formatRelative(invitation.created_at)}, valid until {formatDate(invitation.expires_at)}</p>
+                  </div>
+                  <Button size="sm" onClick={() => void withdraw(invitation)}>Withdraw</Button>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="text-[13px] text-dim">No invitation is waiting for an answer.</p>}
+        </Loaded>
+        <DevelopmentMail />
+      </div>
+    </SettingsBlock>
+  );
+}

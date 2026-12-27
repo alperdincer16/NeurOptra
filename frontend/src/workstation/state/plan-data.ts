@@ -1,0 +1,179 @@
+/** Pure operations on the plan document. Nothing here knows about the server or the screen. */
+import type { Mesh, PlanData, PlanStage, StageKind, StageObject } from '@/lib/api/types';
+import { stageObject } from './anatomy';
+
+export const newId = (): string => crypto.randomUUID().replaceAll('-', '');
+export const now = (): string => new Date().toISOString();
+
+export const STAGE_KINDS: Record<StageKind, { label: string; description: string }> = {
+  initial: { label: 'Initial anatomy', description: 'The reconstruction before any surgical step.' },
+  scalp_incision: { label: 'Skin incision', description: 'Incision line and first opening of the skin.' },
+  scalp_reflection: { label: 'Flap reflection', description: 'Scalp flap folded back.' },
+  muscle_dissection: { label: 'Muscle dissection', description: 'Temporalis or paraspinal muscle reflected.' },
+  craniotomy: { label: 'Craniotomy', description: 'Burr holes and bone flap.' },
+  skull_base_drilling: { label: 'Skull base drilling', description: 'Sphenoid wing, clinoid or petrous bone removal.' },
+  dural_opening: { label: 'Dural opening', description: 'Dural incision and reflection.' },
+  corridor: { label: 'Surgical corridor', description: 'Corticectomy, retraction or tubular access.' },
+  tumor_exposure: { label: 'Tumor exposure', description: 'Lesion in view, critical structures identified.' },
+  resection: { label: 'Tumor resection', description: 'Partial or complete removal.' },
+  spinal_exposure: { label: 'Spinal exposure', description: 'Posterior elements exposed.' },
+  bone_removal: { label: 'Bone removal', description: 'Laminectomy, laminotomy or facetectomy.' },
+  instrumentation: { label: 'Instrumentation', description: 'Screws, rods or electrodes placed.' },
+  trajectory: { label: 'Trajectory planning', description: 'Entry points, targets and corridors.' },
+  final: { label: 'Final exposure', description: 'The result of all steps.' },
+  custom: { label: 'Custom step', description: 'Any other step.' },
+};
+
+/** Suggested sequence for a new plan; offered, never filled in by itself. */
+export const CRANIAL_SEQUENCE: StageKind[] = ['scalp_incision', 'scalp_reflection', 'muscle_dissection', 'craniotomy', 'dural_opening', 'corridor', 'resection', 'final'];
+export const SPINAL_SEQUENCE: StageKind[] = ['spinal_exposure', 'bone_removal', 'dural_opening', 'resection', 'instrumentation', 'final'];
+
+export function createStage(name: string, kind: StageKind, from: PlanStage | null, objects: StageObject[] = from?.objects ?? []): PlanStage {
+  const at = now();
+  return {
+    id: newId(), name, kind, notes: '', created_at: at, updated_at: at,
+    based_on: from ? { stage_id: from.id, updated_at: from.updated_at } : null,
+    objects, camera: from?.camera ?? null, clips: from?.clips ?? [],
+    // Results carry over: a craniotomy's measurements still describe the next stage.
+    measurements: from?.measurements ?? [], annotations: from?.annotations ?? [], trajectories: from?.trajectories ?? [], operations: [],
+  };
+}
+
+export function initialPlanData(meshes: Mesh[]): PlanData {
+  const stage = createStage(STAGE_KINDS.initial.label, 'initial', null, meshes.map((mesh) => stageObject(mesh, meshes)));
+  return { schema: 1, stages: [stage], active_stage_id: stage.id, viewpoints: [], critical_mesh_ids: meshes.filter(isCriticalByDefault).map((mesh) => mesh.id), acpc: null };
+}
+const CRITICAL = /^(brainstem|ventricles|arteries|veins|venous_sinuses|cranial_nerves|white_matter_tracts|spinal_canal|spinal_cord|nerve_roots|spinal_vessels)$/;
+export const isCriticalByDefault = (mesh: Mesh): boolean => CRITICAL.test(mesh.structure);
+
+export const activeStage = (data: PlanData): PlanStage => data.stages.find((stage) => stage.id === data.active_stage_id) ?? data.stages[0];
+export const stageIndex = (data: PlanData, id: string): number => data.stages.findIndex((stage) => stage.id === id);
+
+export function updateStage(data: PlanData, id: string, change: (stage: PlanStage) => PlanStage): PlanData {
+  return { ...data, stages: data.stages.map((stage) => (stage.id === id ? change(stage) : stage)) };
+}
+export function updateObject(stage: PlanStage, meshId: string, change: Partial<StageObject>): PlanStage {
+  return { ...stage, objects: stage.objects.map((object) => (object.mesh_id === meshId ? { ...object, ...change } : object)) };
+}
+
+export function insertStage(data: PlanData, afterId: string, name: string, kind: StageKind): PlanData {
+  const at = stageIndex(data, afterId);
+  const stage = createStage(name, kind, data.stages[at]);
+  return { ...data, stages: data.stages.toSpliced(at + 1, 0, stage), active_stage_id: stage.id };
+}
+
+export function duplicateStage(data: PlanData, id: string): PlanData {
+  const at = stageIndex(data, id);
+  const source = data.stages[at];
+  const copy: PlanStage = { ...source, id: newId(), name: `${source.name} (copy)`, created_at: now(), updated_at: now() };
+  return { ...data, stages: data.stages.toSpliced(at + 1, 0, copy), active_stage_id: copy.id };
+}
+
+/** The first stage is the anatomy itself and stays. */
+export function removeStage(data: PlanData, id: string): PlanData {
+  const at = stageIndex(data, id);
+  if (at <= 0) return data;
+  const stages = data.stages.toSpliced(at, 1);
+  return { ...data, stages, active_stage_id: data.active_stage_id === id ? stages[at - 1].id : data.active_stage_id };
+}
+
+export function moveStage(data: PlanData, id: string, to: number): PlanData {
+  const from = stageIndex(data, id);
+  if (from <= 0 || to <= 0 || to >= data.stages.length || from === to) return data;
+  const stages = data.stages.toSpliced(from, 1);
+  stages.splice(to, 0, data.stages[from]);
+  return { ...data, stages };
+}
+
+/** The stage was built on another one that has changed, moved behind it or disappeared since. */
+export function isOutdated(data: PlanData, stage: PlanStage): boolean {
+  if (!stage.based_on) return false;
+  const at = stageIndex(data, stage.based_on.stage_id);
+  return at < 0 || at > stageIndex(data, stage.id) || data.stages[at].updated_at !== stage.based_on.updated_at;
+}
+
+/** State of the stage's objects before its first operation; the starting point of a replay. */
+export function stageStart(stage: PlanStage): StageObject[] {
+  const first = new Map<string, string | null>();
+  for (const operation of stage.operations) for (const change of operation.changes) if (!first.has(change.mesh_id)) first.set(change.mesh_id, change.before_version_id);
+  return stage.objects
+    .filter((object) => first.get(object.mesh_id) !== null)
+    .map((object) => {
+      const version = first.get(object.mesh_id);
+      return version ? { ...object, version_id: version, flap: null } : object;
+    });
+}
+
+/**
+ * Follows changes of the case: new anatomy appears in every stage, deleted anatomy disappears,
+ * and corrected reconstructions replace the version they were made from.
+ */
+export function adoptMeshes(data: PlanData, meshes: Mesh[], previous: Mesh[] = []): PlanData {
+  const anatomy = meshes.filter((mesh) => mesh.plan_id === null);
+  const known = new Set(meshes.map((mesh) => mesh.id));
+  const before = new Map(previous.map((mesh) => [mesh.id, mesh.current_version.id]));
+  let changed = false;
+  const stages = data.stages.map((stage) => {
+    const present = new Set(stage.objects.map((object) => object.mesh_id));
+    const missing = anatomy.filter((mesh) => !present.has(mesh.id));
+    const objects = stage.objects.filter((object) => known.has(object.mesh_id) || object.mesh_id.startsWith('local-')).map((object) => {
+      const mesh = meshes.find((m) => m.id === object.mesh_id);
+      const replaced = mesh && mesh.current_version.id !== object.version_id && before.get(mesh.id) === object.version_id;
+      if (!replaced) return object;
+      changed = true;
+      return { ...object, version_id: mesh.current_version.id };
+    });
+    if (!missing.length && objects.length === stage.objects.length && !changed) return stage;
+    changed = true;
+    return { ...stage, objects: [...objects, ...missing.map((mesh) => stageObject(mesh, anatomy))] };
+  });
+  if (!changed) return data;
+  const added = anatomy.filter((mesh) => isCriticalByDefault(mesh) && !data.stages.some((stage) => stage.objects.some((object) => object.mesh_id === mesh.id)));
+  return { ...data, stages, critical_mesh_ids: [...data.critical_mesh_ids.filter((id) => known.has(id)), ...added.map((mesh) => mesh.id)] };
+}
+
+/** Replaces ids wherever they occur. Ids are unique strings, so a value can only match on purpose. */
+export function remapIds<T>(value: T, map: ReadonlyMap<string, string>): T {
+  if (typeof value === 'string') return (map.get(value) ?? value) as T;
+  if (Array.isArray(value)) {
+    if (typeof value[0] === 'number') return value;
+    let changed = false;
+    const next = value.map((item) => {
+      const mapped = remapIds(item, map);
+      changed ||= mapped !== item;
+      return mapped;
+    });
+    return changed ? (next as T) : value;
+  }
+  if (value && typeof value === 'object') {
+    let next: Record<string, unknown> | null = null;
+    for (const [key, item] of Object.entries(value)) {
+      const mapped = remapIds(item, map);
+      if (mapped !== item) (next ??= { ...(value as Record<string, unknown>) })[key] = mapped;
+    }
+    return (next ?? value) as T;
+  }
+  return value;
+}
+
+/** Every mesh and version a plan refers to. */
+export function referencedIds(data: PlanData): { meshes: Set<string>; versions: Set<string> } {
+  const meshes = new Set<string>();
+  const versions = new Set<string>();
+  for (const stage of data.stages) {
+    for (const object of stage.objects) {
+      meshes.add(object.mesh_id);
+      versions.add(object.version_id);
+      if (object.flap) versions.add(object.flap.rest_version_id);
+    }
+    for (const operation of stage.operations) {
+      for (const change of operation.changes) {
+        meshes.add(change.mesh_id);
+        if (change.before_version_id) versions.add(change.before_version_id);
+        if (change.after_version_id) versions.add(change.after_version_id);
+      }
+    }
+    for (const measurement of stage.measurements) for (const id of measurement.mesh_version_ids) versions.add(id);
+  }
+  return { meshes, versions };
+}

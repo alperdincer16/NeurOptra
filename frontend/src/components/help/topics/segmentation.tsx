@@ -1,0 +1,76 @@
+import { MethodBadge } from '@/components/ui';
+import { Caution, HelpTable, type HelpTopic } from '../parts';
+
+export const segmentation: HelpTopic = {
+  slug: 'segmentation',
+  title: 'Segmentation',
+  summary: 'What can be found automatically, what is estimated, and how to review it.',
+  intro: <p>A segmentation says which voxels belong to a structure. Models, volumes and distances are only as good as the segmentation behind them, so NeurOptra shows for each one where it comes from and whether somebody has checked it.</p>,
+  sections: [
+    {
+      id: 'origin',
+      title: 'Where a segmentation comes from',
+      body: (
+        <HelpTable
+          head={['Label', 'Meaning']}
+          rows={[
+            [<MethodBadge key="a" method="automated" />, 'An algorithm found the structure in the voxels of this patient.'],
+            [<MethodBadge key="e" method="estimated" />, 'Inferred from an atlas or a geometric rule. The structure is not directly seen in the images, and its true position can differ.'],
+            [<MethodBadge key="m" method="manual" />, 'Drawn by a person.'],
+            [<MethodBadge key="c" method="edited" />, 'Automated or estimated, then corrected by a person. The share of changed voxels is recorded.'],
+            [<MethodBadge key="i" method="imported" />, 'Came with an uploaded file. NeurOptra does not know how it was made.'],
+          ]}
+        />
+      ),
+    },
+    {
+      id: 'automatic',
+      title: 'Start an automatic segmentation',
+      body: (
+        <>
+          <ol>
+            <li>Open the Segmentation tab and choose a series.</li>
+            <li>The list shows for this series which structures can be produced, which would only be estimates, and which have to be drawn by hand. Each entry gives the reason.</li>
+            <li>Select what you need and choose <strong>Start segmentation</strong>. Surfaces are built in the same step.</li>
+          </ol>
+          <p>If a structure cannot be found in the images, it is skipped and the report says why. NeurOptra does not fill the gap with generic anatomy.</p>
+        </>
+      ),
+    },
+    {
+      id: 'review',
+      title: 'Review every result',
+      body: (
+        <>
+          <p>Every segmentation starts as unreviewed. Open it in the workstation, go through the slices, and compare the outline with the image, especially at the borders to neighboring structures. Then approve or reject it on the Segmentation tab.</p>
+          <p>Any change to the voxels sets it back to unreviewed, because the approval was given for something else.</p>
+          <Caution><p>Quality notes such as “several separate parts” or “touches the edge of the image” point to likely problems. Their absence does not mean that the result is right.</p></Caution>
+        </>
+      ),
+    },
+    {
+      id: 'correct',
+      title: 'Correct and restore',
+      body: (
+        <>
+          <p>Use the workstation in the mode <strong>Segment</strong> to paint, erase, outline or grow a region. Each saved change is a new version.</p>
+          <p>Under <strong>Versions</strong> you can return to any earlier state. The restored state becomes the newest version; nothing is lost. A model built before the change is marked as outdated until you rebuild it.</p>
+        </>
+      ),
+    },
+    {
+      id: 'export',
+      title: 'Export segmentations',
+      body: (
+        <HelpTable
+          head={['Format', 'Use it for']}
+          rows={[
+            ['NIfTI', 'Research tools. One file per structure, or one label map with all of them.'],
+            ['NRRD', 'Research tools that read names and colors from the file.'],
+            ['DICOM SEG', 'Systems that expect segmentations as DICOM objects. Needs a series that was uploaded as DICOM.'],
+          ]}
+        />
+      ),
+    },
+  ],
+};

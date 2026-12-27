@@ -1,0 +1,249 @@
+/**
+ * Everything that changes geometry goes through here: an operation reads surfaces of the step,
+ * computes new ones, and is committed as one undoable change that never touches its inputs.
+ * Operations whose parameters fully describe them can be run again on changed anatomy.
+ */
+import { create } from 'zustand';
+import type { FlapPose, OperationMetric, PlanStage, StageObject } from '@/lib/api/types';
+import { toast } from '@/components/ui';
+import { GeometryError } from '@/lib/geometry/contract';
+import type { MeshData } from '@/lib/geometry/mesh';
+import { IDENTITY } from '@/lib/vec';
+import { clearLive } from '../engine/live';
+import { session } from '../session';
+import { worldMesh } from './analysis';
+import { findMesh, useCase } from './case';
+import { addMesh, addVersion, changePlan, currentStage, planData, usePlan, type NewMesh, type PlanDocument } from './plan';
+import { newId, now, stageIndex, updateStage } from './plan-data';
+
+export interface MeshChange { meshId: string; mesh: MeshData; flap?: FlapPose | null; hidden?: boolean }
+export interface MeshCreation extends NewMesh { mesh: MeshData; flap?: FlapPose | null; hidden?: boolean; material?: StageObject['material'] }
+export interface OperationResult {
+  label: string;
+  params?: Record<string, unknown>;
+  changes?: MeshChange[];
+  created?: MeshCreation[];
+  /** Objects that no longer exist after this step */
+  removed?: string[];
+  metrics?: OperationMetric[];
+  /** Notes for the user, e.g. small loose fragments that were removed */
+  notes?: string[];
+}
+
+/** What an operation can read: the step as it is at that moment. */
+export interface OperationContext {
+  objects: StageObject[];
+  /** Exact surface in the world, transforms applied */
+  mesh(meshId: string): Promise<MeshData>;
+  name(meshId: string): string;
+  structure(meshId: string): string;
+}
+export interface OperationType<P = Record<string, unknown>> {
+  type: string;
+  /** False when the result depends on hand movements that parameters do not capture */
+  replayable: boolean;
+  run(context: OperationContext, params: P): Promise<OperationResult>;
+}
+const registry = new Map<string, OperationType>();
+export function defineOperation<P extends object>(operation: OperationType<P>): OperationType<P> {
+  registry.set(operation.type, operation as unknown as OperationType);
+  return operation;
+}
+export const operationType = (type: string): OperationType | undefined => registry.get(type);
+
+export const useBusy = create<{ label: string | null; since: number }>(() => ({ label: null, since: 0 }));
+
+/** Runs one task at a time with a visible label; failures become a message. */
+export async function busy<R>(label: string, task: () => Promise<R>): Promise<R | null> {
+  if (useBusy.getState().label) {
+    toast.info('Please wait', { description: `“${useBusy.getState().label}” is still running.` });
+    return null;
+  }
+  useBusy.setState({ label, since: performance.now() });
+  try {
+    return await task();
+  } catch (error) {
+    if (!session().signal.aborted) toast.error(`${label} did not work`, error);
+    return null;
+  } finally {
+    useBusy.setState({ label: null });
+  }
+}
+
+export function contextFor(objects: StageObject[]): OperationContext {
+  const cache = new Map<string, Promise<MeshData>>();
+  const find = (meshId: string) => {
+    const object = objects.find((o) => o.mesh_id === meshId);
+    if (!object) throw new GeometryError('invalid_input', 'This step no longer contains one of the structures the operation needs.');
+    return object;
+  };
+  return {
+    objects,
+    mesh(meshId) {
+      let mesh = cache.get(meshId);
+      if (!mesh) {
+        const object = find(meshId);
+        const version = findMesh(meshId)?.current_version;
+        const ready = session().meshes.exact(object.version_id) || object.version_id.startsWith('local-')
+          ? Promise.resolve()
+          : session().meshes.load({ id: object.version_id, triangle_count: version?.triangle_count ?? 0 }, 0).then(() => undefined);
+        mesh = ready.then(() => worldMesh(object));
+        cache.set(meshId, mesh);
+      }
+      return mesh;
+    },
+    name: (meshId) => findMesh(meshId)?.name ?? 'Structure',
+    structure: (meshId) => findMesh(meshId)?.structure ?? 'custom',
+  };
+}
+
+/** Runs an operation on the active step and commits it. Returns false when nothing changed. */
+export async function runOperation<P extends object>(operation: OperationType<P>, params: P, busyLabel: string): Promise<OperationResult | null> {
+  const stage = currentStage();
+  return busy(busyLabel, async () => {
+    const result = await operation.run(contextFor(stage.objects), params);
+    if (currentStage().id !== stage.id) throw new Error('The step was changed while the operation was running. Try again.');
+    await commit(operation.type, { ...result, params: { ...(params as Record<string, unknown>), ...result.params } });
+    result.notes?.forEach((note) => toast.info(note));
+    return result;
+  });
+}
+
+/** Writes new geometry into a step. The previous versions stay as they are. */
+export async function applyResult(stage: PlanStage, type: string, result: OperationResult, reuse: string[] = []): Promise<PlanStage> {
+  const changes: PlanStage['operations'][number]['changes'] = [];
+  let { objects } = stage;
+  for (const change of result.changes ?? []) {
+    const object = objects.find((o) => o.mesh_id === change.meshId);
+    if (!object) continue;
+    const versionId = await addVersion(change.meshId, change.mesh, { kind: 'simulated', label: result.label, parent: object.version_id });
+    changes.push({ mesh_id: change.meshId, before_version_id: object.version_id, after_version_id: versionId });
+    objects = objects.map((o) =>
+      o === object ? { ...o, version_id: versionId, transform: IDENTITY, flap: change.flap === undefined ? (o.flap ?? null) : change.flap, visible: change.hidden ? false : o.visible } : o,
+    );
+  }
+  for (const [i, creation] of (result.created ?? []).entries()) {
+    const { mesh, flap, hidden, material, ...spec } = creation;
+    // A step that is computed again keeps the objects it created before, with their colors and names.
+    const previous = reuse[i] ? objects.find((o) => o.mesh_id === reuse[i]) ?? { ...(await blankObject(reuse[i])) } : null;
+    let object: StageObject;
+    if (previous && findMesh(reuse[i])) {
+      const versionId = await addVersion(reuse[i], mesh, { kind: 'simulated', label: result.label, parent: null });
+      object = { ...previous, version_id: versionId, transform: IDENTITY, flap: flap ?? null };
+    } else object = { ...(await addMesh(spec, mesh)), flap: flap ?? null, visible: !hidden, ...(material ? { material } : {}) };
+    changes.push({ mesh_id: object.mesh_id, before_version_id: null, after_version_id: object.version_id });
+    objects = [...objects.filter((o) => o.mesh_id !== object.mesh_id), object];
+  }
+  for (const id of result.removed ?? []) {
+    const object = objects.find((o) => o.mesh_id === id);
+    if (!object) continue;
+    changes.push({ mesh_id: id, before_version_id: object.version_id, after_version_id: null });
+    objects = objects.filter((o) => o !== object);
+  }
+  return {
+    ...stage,
+    objects,
+    updated_at: now(),
+    operations: [...stage.operations, { id: newId(), type, label: result.label, at: now(), params: result.params ?? {}, changes, metrics: result.metrics ?? [] }],
+  };
+}
+async function blankObject(meshId: string): Promise<StageObject> {
+  const mesh = findMesh(meshId);
+  return {
+    mesh_id: meshId, version_id: '', visible: true, opacity: mesh?.opacity ?? 1, color: mesh?.color ?? '#cccccc', wireframe: false, locked: false, transform: IDENTITY, flap: null,
+  };
+}
+
+export async function commit(type: string, result: OperationResult): Promise<void> {
+  if (!result.changes?.length && !result.created?.length && !result.removed?.length) return;
+  const stage = await applyResult(currentStage(), type, result);
+  clearLive();
+  changePlan(result.label, (document) => ({ ...document, data: updateStage(document.data, stage.id, (now_) => ({ ...now_, objects: stage.objects, operations: stage.operations, updated_at: stage.updated_at })) }));
+}
+
+/** Version of a mesh that counts as its reconstruction: the stored one, or a correction not saved yet. */
+export function baseVersion(meshId: string, document: PlanDocument = usePlan.getState().document): string | null {
+  return document.corrected[meshId] ?? findMesh(meshId)?.current_version.id ?? null;
+}
+/** Corrections are possible while no surgical step has changed the structure in this stage. */
+export function canCorrect(object: StageObject): boolean {
+  const mesh = findMesh(object.mesh_id);
+  return !!mesh && mesh.origin !== 'simulation' && object.version_id === baseVersion(object.mesh_id) && object.transform.every((v, i) => Math.abs(v - IDENTITY[i]) < 1e-9);
+}
+
+/**
+ * Replaces a reconstruction by a corrected one, in every step that shows it unchanged. The
+ * original stays available as version 1; steps built on the old shape are flagged.
+ */
+export async function commitCorrection(meshId: string, mesh: MeshData, label: string): Promise<void> {
+  const before = baseVersion(meshId);
+  if (!before) return;
+  const versionId = await addVersion(meshId, mesh, { kind: 'edited', label, parent: before });
+  clearLive();
+  changePlan(label, (document) => {
+    const at = now();
+    const touched = new Set<string>();
+    const stages = document.data.stages.map((stage) => {
+      if (!stage.objects.some((o) => o.mesh_id === meshId && o.version_id === before)) return stage;
+      touched.add(stage.id);
+      const base = stage.based_on && touched.has(stage.based_on.stage_id) ? { ...stage.based_on, updated_at: at } : stage.based_on;
+      return { ...stage, based_on: base, updated_at: at, objects: stage.objects.map((o) => (o.mesh_id === meshId ? { ...o, version_id: versionId } : o)) };
+    });
+    return { corrected: { ...document.corrected, [meshId]: versionId }, data: { ...document.data, stages } };
+  });
+}
+
+/**
+ * Runs the operations of the following steps again on the changed anatomy. Steps with
+ * operations that cannot be repeated keep their geometry and stay flagged.
+ */
+export async function updateFollowing(fromStageId: string): Promise<{ updated: string[]; kept: string[] } | null> {
+  return busy('Updating the following steps', async () => {
+    let { stages } = planData();
+    const updated: string[] = [];
+    const kept: string[] = [];
+    for (let i = stageIndex(planData(), fromStageId) + 1; i < stages.length; i++) {
+      const base = stages[i - 1];
+      const stage = stages[i];
+      const manual = stage.operations.find((o) => !operationType(o.type)?.replayable);
+      if (manual) {
+        kept.push(stage.name);
+        continue;
+      }
+      // Appearance chosen in this step wins over the previous step's.
+      const look = new Map(stage.objects.map((o) => [o.mesh_id, o]));
+      let next: PlanStage = {
+        ...stage,
+        operations: [],
+        based_on: { stage_id: base.id, updated_at: base.updated_at },
+        objects: base.objects.map((o) => {
+          const own = look.get(o.mesh_id);
+          return own ? { ...o, visible: own.visible, opacity: own.opacity, color: own.color, wireframe: own.wireframe, locked: own.locked, material: own.material } : o;
+        }),
+      };
+      for (const operation of stage.operations) {
+        const result = await operationType(operation.type)!.run(contextFor(next.objects), operation.params);
+        const reuse = operation.changes.filter((c) => c.before_version_id === null).map((c) => c.mesh_id);
+        next = await applyResult(next, operation.type, { ...result, params: { ...operation.params, ...result.params } }, reuse);
+        next = {
+          ...next,
+          objects: next.objects.map((o) => {
+            const own = reuse.includes(o.mesh_id) ? look.get(o.mesh_id) : undefined;
+            return own ? { ...o, visible: own.visible, opacity: own.opacity, color: own.color, wireframe: own.wireframe, material: own.material } : o;
+          }),
+        };
+      }
+      stages = stages.with(i, next);
+      updated.push(stage.name);
+    }
+    if (updated.length) changePlan('Update following steps', (document) => ({ ...document, data: { ...document.data, stages } }));
+    return { updated, kept };
+  });
+}
+
+export const visibleObjects = (): StageObject[] => currentStage().objects.filter((o) => o.visible);
+export const meshOptions = (test?: (structure: string) => boolean): { id: string; name: string; structure: string }[] =>
+  currentStage().objects.flatMap((o) => {
+    const mesh = useCase.getState().meshes.find((m) => m.id === o.mesh_id);
+    return mesh && (!test || test(mesh.structure)) ? [{ id: mesh.id, name: mesh.name, structure: mesh.structure }] : [];
+  });

@@ -1,0 +1,232 @@
+/** Opening and closing the workstation, redrawing on changes, and remembering the layout. */
+import { api } from '@/lib/api/client';
+import type { Plan, Segmentation } from '@/lib/api/types';
+import { usePreferences } from '@/lib/preferences';
+import { clearLive } from '../engine/live';
+import { gridCenter, gridOf } from '../engine/volume';
+import { closeSession, hasSession, openSession, session, type Session } from '../session';
+import { mainScene, redrawAll, redrawOverlays, redrawScenes, redrawSlices, slicePanes } from '../views/panes';
+import { analyzeTrajectory, resetAnalysis, useAnalysis } from './analysis';
+import { findSeries, loadCase, resetCase, useCase } from './case';
+import { changePlan, currentStage, localVersions, openPlan, resetPlan, usePlan } from './plan';
+import { adoptMeshes } from './plan-data';
+import { save, startAutosave } from './sync';
+import { resetTracts, useTracts } from './tracts';
+import { resetView, restoreView, savedView, setView, SLICE_KINDS, useView, view, type LayoutKey, type ViewState } from './view';
+
+const PREFERRED_LAYOUT: Record<string, LayoutKey> = { quad: 'quad', '3d': 'main3d', slices: 'slices' };
+
+/** Loads the case and connects everything. Returns the function that closes it again. */
+export async function openWorkspace(caseId: string, planId: string | null, role: string): Promise<() => Promise<void>> {
+  const current = openSession();
+  resetCase();
+  resetPlan();
+  resetView();
+  const stop: (() => void)[] = [];
+  try {
+    const [, saved] = await Promise.all([loadCase(caseId, role), api.cases.workspace(caseId).catch(() => ({}) as Record<string, unknown>)]);
+    const { plans, series, case: record } = useCase.getState();
+    const remembered = typeof saved.planId === 'string' ? saved.planId : null;
+    const wanted = planId ?? remembered ?? [...plans].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]?.id ?? null;
+    const plan: Plan | null = wanted && plans.some((p) => p.id === wanted) ? await api.plans.get(wanted) : null;
+    if (!hasSession() || session() !== current) return async () => undefined;
+    const meshes = await planMeshes(plan);
+    openPlan(plan, meshes, `Plan ${plans.length + 1}`);
+    changePlan('', (document) => ({ ...document, data: adoptMeshes(document.data, meshes) }), { undoable: false });
+    // Following the case is not a change of the plan by the user.
+    usePlan.setState({ status: 'saved' });
+
+    const first = findSeries(record?.reference_series_id ?? null) ?? series[0];
+    setView({ seriesId: first?.id ?? null, layout: PREFERRED_LAYOUT[usePreferences.getState().preferences?.default_layout ?? ''] ?? 'quad' });
+    if (first) setView({ cursor: gridCenter(gridOf(first)) });
+    restoreView(saved.view);
+    if (!findSeries(view().seriesId)) setView({ seriesId: first?.id ?? null });
+    if (view().fusion.seriesId && !findSeries(view().fusion.seriesId)) setView({ fusion: { ...view().fusion, seriesId: null } });
+    if (typeof saved.stageId === 'string' && plan?.data?.stages.some((s) => s.id === saved.stageId)) {
+      changePlan('', (d) => ({ ...d, data: { ...d.data, active_stage_id: saved.stageId as string } }), { undoable: false });
+      usePlan.setState({ status: 'saved' });
+    }
+    stop.push(connect(current), startAutosave(), rememberWorkspace(caseId));
+    loadMasks();
+  } catch (error) {
+    useCase.setState({ status: 'error', error: error instanceof Error ? error.message : 'The case could not be opened.' });
+    stop.forEach((f) => f());
+    closeSession(current);
+    throw error;
+  }
+  return async () => {
+    await save();
+    stop.forEach((f) => f());
+    clearLive();
+    resetAnalysis();
+    resetTracts();
+    localVersions.clear();
+    if (hasSession() && session() === current) {
+      resetCase();
+      resetPlan();
+      resetView();
+    }
+    closeSession(current);
+  };
+}
+
+/** Anatomy of the case plus the simulated objects of one plan. */
+async function planMeshes(plan: Plan | null) {
+  const { case: record, meshes } = useCase.getState();
+  if (!plan || !record) return meshes;
+  const all = await api.meshes.list(record.id, plan.id);
+  const merged = [...meshes.filter((m) => m.plan_id === null || !all.some((other) => other.id === m.id)), ...all.filter((m) => !meshes.some((other) => other.id === m.id && other.plan_id === null))];
+  useCase.setState({ meshes: merged });
+  return merged;
+}
+
+/** Opens another plan of the same case. Unsaved work is stored first. */
+export async function switchPlan(planId: string | null, stageId?: string): Promise<void> {
+  await save();
+  const plan = planId ? await api.plans.get(planId) : null;
+  clearLive();
+  const meshes = await planMeshes(plan);
+  openPlan(plan, meshes, `Plan ${useCase.getState().plans.length + 1}`);
+  changePlan('', (d) => ({ ...d, data: { ...adoptMeshes(d.data, meshes), ...(stageId ? { active_stage_id: stageId } : {}) } }), { undoable: false });
+  usePlan.setState({ status: 'saved' });
+  const url = new URL(window.location.href);
+  if (planId) url.searchParams.set('plan', planId);
+  else url.searchParams.delete('plan');
+  window.history.replaceState(null, '', url);
+  setView({ selectedTrajectory: null, selectedMeasurement: null, isolated: null });
+}
+
+// ---------------------------------------------------------------- redrawing
+
+const SLICE_KEYS: (keyof ViewState)[] = ['cursor', 'axes', 'slices', 'neurological', 'seriesId', 'compareSeriesId', 'comparePlane', 'frame', 'windows', 'luts', 'smooth', 'fusion', 'slab', 'masks', 'hiddenMasks', 'selectedSegmentation'];
+const SCENE_KEYS: (keyof ViewState)[] = ['camera', 'planesIn3d', 'imageOnCuts', 'volume', 'selectedMesh', 'hoveredMesh', 'isolated', 'mode', 'compareStage'];
+const SCENE_IMAGE_KEYS: (keyof ViewState)[] = ['seriesId', 'frame', 'windows', 'axes'];
+const OVERLAY_KEYS: (keyof ViewState)[] = ['contours', 'crosshair', 'overlayText', 'labels', 'selectedMesh', 'selectedTrajectory', 'selectedMeasurement', 'tool', 'cursor', 'selectedSegmentation'];
+
+function connect(current: Session): () => void {
+  const stops = [
+    useView.subscribe((state, before) => {
+      const changed = (keys: (keyof ViewState)[]) => keys.some((key) => state[key] !== before[key]);
+      if (changed(SLICE_KEYS)) redrawSlices();
+      const imageShown = state.volume.enabled || state.imageOnCuts || Object.values(state.planesIn3d).some(Boolean);
+      const planes = Object.values(state.planesIn3d).some(Boolean);
+      if (changed(SCENE_KEYS) || (imageShown && changed(SCENE_IMAGE_KEYS)) || (planes && state.cursor !== before.cursor)) redrawScenes();
+      if (changed(OVERLAY_KEYS)) redrawOverlays();
+      if (state.seriesId !== before.seriesId || state.hiddenMasks !== before.hiddenMasks) loadMasks();
+    }),
+    usePlan.subscribe((state, before) => {
+      if (state.document === before.document) return;
+      redrawScenes();
+      redrawOverlays();
+      queueAnalysis();
+    }),
+    useCase.subscribe((state, before) => {
+      if (state.segmentations !== before.segmentations || state.series !== before.series) {
+        for (const old of before.series) {
+          const next = state.series.find((s) => s.id === old.id);
+          if (!next || JSON.stringify(next.to_world) !== JSON.stringify(old.to_world)) current.images.forget(old.id);
+        }
+        for (const old of before.segmentations) if (!state.segmentations.some((s) => s.id === old.id)) current.masks.remove(old.id);
+        loadMasks();
+        redrawSlices();
+      }
+      if (state.meshes !== before.meshes) {
+        const { data } = usePlan.getState().document;
+        const adopted = adoptMeshes(data, state.meshes, before.meshes);
+        if (adopted !== data) changePlan('', (d) => ({ ...d, data: adopted }), { undoable: false });
+      }
+      if (state.tractograms !== before.tractograms) redrawAll();
+    }),
+    useAnalysis.subscribe(redrawOverlays),
+    useTracts.subscribe(() => queueAnalysis()),
+    current.images.subscribe(redrawAll),
+    current.masks.subscribe(redrawSlices),
+    current.meshes.subscribe(() => {
+      redrawScenes();
+      redrawOverlays();
+      queueAnalysis();
+    }),
+    current.graphics.subscribe(redrawAll),
+  ];
+  const onVisible = () => document.visibilityState === 'visible' && redrawAll();
+  document.addEventListener('visibilitychange', onVisible);
+  return () => {
+    stops.forEach((f) => f());
+    document.removeEventListener('visibilitychange', onVisible);
+    clearTimeout(analysisTimer);
+  };
+}
+
+let analysisTimer: ReturnType<typeof setTimeout> | undefined;
+/** Keeps the numbers of the trajectories current without recomputing at every drag step. */
+export function queueAnalysis(): void {
+  clearTimeout(analysisTimer);
+  analysisTimer = setTimeout(() => {
+    if (!hasSession()) return;
+    const stage = currentStage();
+    const { selectedTrajectory } = view();
+    for (const trajectory of stage.trajectories) if (trajectory.visible || trajectory.id === selectedTrajectory) analyzeTrajectory(trajectory, stage);
+  }, 350);
+}
+
+/** Loads the masks that are shown; the selected one first. */
+export function loadMasks(): void {
+  const { segmentations } = useCase.getState();
+  const { hiddenMasks, selectedSegmentation, seriesId } = view();
+  const rank = (s: Segmentation) => (s.id === selectedSegmentation ? 0 : s.series_id === seriesId ? 1 : 2);
+  const wanted = segmentations.filter((s) => !hiddenMasks[s.id] && s.voxel_count > 0).sort((a, b) => rank(a) - rank(b));
+  const perSeries = new Map<string, number>();
+  for (const segmentation of wanted) {
+    const count = (perSeries.get(segmentation.series_id) ?? 0) + 1;
+    perSeries.set(segmentation.series_id, count);
+    const series = findSeries(segmentation.series_id);
+    if (series && count <= 32) void session().masks.load(segmentation, series).catch(() => undefined);
+  }
+}
+
+// ------------------------------------------------------------- remembering
+
+function rememberWorkspace(caseId: string): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let last = '';
+  const content = () => ({ view: savedView(), planId: usePlan.getState().meta.id, stageId: usePlan.getState().document.data.active_stage_id });
+  const store = () => {
+    const body = content();
+    const text = JSON.stringify(body);
+    if (text === last) return;
+    last = text;
+    // Losing the layout is not worth a message.
+    void api.cases.saveWorkspace(caseId, body).catch(() => undefined);
+  };
+  last = JSON.stringify(content());
+  const later = () => {
+    clearTimeout(timer);
+    timer = setTimeout(store, 4000);
+  };
+  const stops = [useView.subscribe(later), usePlan.subscribe((s, b) => s.document.data.active_stage_id !== b.document.data.active_stage_id && later())];
+  const thumbnail = setTimeout(() => void storeThumbnail(caseId), 12_000);
+  return () => {
+    clearTimeout(timer);
+    clearTimeout(thumbnail);
+    stops.forEach((f) => f());
+    store();
+  };
+}
+
+/** Picture for the case list: the 3D model, or the axial slice when there is none. */
+export async function storeThumbnail(caseId: string): Promise<void> {
+  const { readOnly, case: record } = useCase.getState();
+  if (readOnly || !record || !hasSession() || document.visibilityState !== 'visible') return;
+  const scene = currentStage().objects.some((o) => o.visible) ? mainScene() : null;
+  const source = (scene ?? [...slicePanes].find((p) => p.kind === SLICE_KINDS[0]))?.snapshot();
+  if (!source || source.width < 100) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = 480;
+  canvas.height = 300;
+  const scale = Math.max(canvas.width / source.width, canvas.height / source.height);
+  const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, (canvas.width - source.width * scale) / 2, (canvas.height - source.height * scale) / 2, source.width * scale, source.height * scale);
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.85));
+  if (blob) await api.cases.saveThumbnail(caseId, blob).catch(() => undefined);
+}

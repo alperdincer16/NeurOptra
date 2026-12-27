@@ -1,0 +1,216 @@
+"""De-identification of DICOM files after the Basic Application Level Confidentiality Profile
+(DICOM PS3.15, annex E) with the option "Clean Descriptors".
+
+The profile lists what must go. This implementation turns it around and lists what may stay:
+an attribute survives only if it is a public, technical one. Whatever is new, private, unknown
+or free text disappears. Compressed or not, the pixel data is copied byte for byte.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+from collections.abc import Callable
+from pathlib import Path
+
+import pydicom
+from pydicom.datadict import keyword_for_tag
+from pydicom.dataelem import DataElement
+from pydicom.dataset import Dataset, FileMetaDataset
+from pydicom.sequence import Sequence
+from pydicom.tag import BaseTag
+from pydicom.uid import UID
+
+from neuroptra.imaging.classify import agent_given
+from neuroptra.imaging.dicom_tags import b_value_of, text_of
+from neuroptra.imaging.naming import clean_description
+
+IMPLEMENTATION_UID = "2.25.141766393398032847128785142528793479773"
+METHOD = "NeurOptra 1.0"
+PROFILE = "PS3.15 Basic Profile, descriptors cleaned"
+
+
+def _words(text: str) -> frozenset[str]:
+    return frozenset(text.split())
+
+
+_TEXT_VRS = _words("LO SH LT ST UT UC UR AE AS PN")
+_DATE_VRS = _words("DA TM DT")
+_NUMBER_VRS = _words("US SS UL SL UV SV FL FD DS IS AT OF OD OL")
+_WELL_KNOWN = "1.2.840.10008."
+
+# Text that describes the machine or the measurement, never the person
+_TEXT_KEPT = _words(
+    """
+    Manufacturer ManufacturerModelName SoftwareVersions SequenceName PulseSequenceName ConvolutionKernel
+    FilterType RescaleType TransmitCoilName ReceiveCoilName ReconstructionAlgorithm CodeValue LongCodeValue
+    CodingSchemeDesignator CodingSchemeVersion CodeMeaning LUTLabel LUTExplanation SegmentAlgorithmName
+    """
+)
+# Free text that is reduced to a technical vocabulary
+_TEXT_CLEANED = _words(
+    """
+    StudyDescription SeriesDescription ProtocolName SegmentLabel SegmentDescription ContentLabel
+    WindowCenterWidthExplanation
+    """
+)
+# Attributes a file must have, but may have empty
+_BLANKED = (
+    "StudyDate",
+    "StudyTime",
+    "AccessionNumber",
+    "ReferringPhysicianName",
+    "PatientBirthDate",
+    "PatientSex",
+    "StudyID",
+)
+_GROUPS_KEPT = frozenset((0x0018, 0x0020, 0x0028, 0x0062, 0x2050, 0x5200, 0x7FE0))
+_KEPT_ELSEWHERE = _words(
+    """
+    SpecificCharacterSet ImageType SOPClassUID SOPInstanceUID Modality ModalitiesInStudy ConversionType
+    PresentationIntentType Manufacturer StudyDescription SeriesDescription ManufacturerModelName
+    ReferencedImageSequence ReferencedSeriesSequence ReferencedInstanceSequence ReferencedSOPClassUID
+    ReferencedSOPInstanceUID ReferencedFrameNumber SourceImageSequence ReferencedImageEvidenceSequence
+    DerivationCodeSequence DerivationImageSequence PurposeOfReferenceCodeSequence FrameType PixelPresentation
+    VolumetricProperties VolumeBasedCalculationTechnique ComplexImageComponent AcquisitionContrast
+    AnatomicRegionSequence AnatomicRegionModifierSequence PrimaryAnatomicStructureSequence CodeValue
+    LongCodeValue CodingSchemeDesignator CodingSchemeVersion CodeMeaning ReferencedSOPSequence
+    RealWorldValueMappingSequence RealWorldValueFirstValueMapped RealWorldValueLastValueMapped
+    RealWorldValueIntercept RealWorldValueSlope LUTLabel MeasurementUnitsCodeSequence Units DecayCorrection
+    CountsSource SeriesType
+    """
+)
+# Inside the groups kept, but free text, a serial number, or possibly holding drawn text
+_DROPPED = _words(
+    """
+    DeviceSerialNumber PlateID GantryID CassetteID DetectorID ProtocolContextSequence ImageComments
+    FrameComments FiducialUID ContributingEquipmentSequence RequestedSubsequentWorkitemCodeSequence
+    AcquisitionComments UDISequence DeviceUID IrradiationEventUID ContrastBolusAgentSequence
+    AcquisitionProtocolElementSequence PerformedProtocolCodeSequence PatientOrientationInFrameSequence
+    """
+)
+_BINARY_KEPT = _words(
+    "PixelData FloatPixelData DoubleFloatPixelData ExtendedOffsetTable ExtendedOffsetTableLengths LUTData"
+)
+_CODE = re.compile(r"[A-Z0-9_ .+*/^-]{0,16}", re.IGNORECASE)
+
+
+def replace_uid(uid: str, salt: bytes) -> str:
+    """A new UID that depends only on the old one and the salt of the case."""
+    if not uid or uid.startswith(_WELL_KNOWN):
+        return uid
+    digest = hmac.new(salt, uid.encode("ascii", "replace"), hashlib.sha256).digest()
+    return f"2.25.{int.from_bytes(digest[:16], 'big')}"
+
+
+def _is_kept(tag: BaseTag, keyword: str) -> bool:
+    if tag.is_private or not keyword or keyword in _DROPPED:
+        return False
+    return tag.group in _GROUPS_KEPT or keyword in _KEPT_ELSEWHERE
+
+
+def _clean_text(element: DataElement, keyword: str) -> bool:
+    """Reduces a text attribute to what is safe. False if it has to go."""
+    text = str(element.value or "")
+    if keyword in _TEXT_CLEANED:
+        element.value = clean_description(text)[:64]
+    elif keyword == "ContrastBolusAgent":
+        # Often typed in by hand, together with a dose, a remark or a name
+        given = agent_given(text)
+        element.value = "" if not text.strip() else "CONTRAST AGENT" if given else "NONE"
+    elif keyword == "StackID":
+        return re.fullmatch(r"\d{1,4}", text) is not None
+    else:
+        return keyword in _TEXT_KEPT
+    return True
+
+
+def _clean(dataset: Dataset, uid: Callable[[str], str]) -> None:
+    """Removes or replaces everything identifying in a data set and its nested sequences."""
+    for tag in list(dataset.keys()):
+        keyword = keyword_for_tag(tag)
+        if not _is_kept(tag, keyword):
+            del dataset[tag]
+            continue
+        try:
+            element = dataset[tag]
+            vr = element.VR
+            if vr == "SQ":
+                items = element.value or []
+                for item in items:
+                    _clean(item, uid)
+                keep = not items or any(len(item) for item in items)
+            elif vr == "UI":
+                values = element.value
+                if values is not None:
+                    single = isinstance(values, str)
+                    element.value = uid(str(values)) if single else [uid(str(value)) for value in values]
+                keep = True
+            elif vr in _TEXT_VRS:
+                keep = _clean_text(element, keyword)
+            elif vr == "CS":
+                values = element.value if element.VM > 1 else [element.value]
+                keep = all(_CODE.fullmatch(str(value or "")) for value in values)
+            else:
+                keep = vr in _NUMBER_VRS or keyword in _BINARY_KEPT
+        except Exception:  # an attribute that cannot be understood cannot be judged safe
+            keep = False
+        if not keep:
+            del dataset[tag]
+
+
+def _code(value: str, meaning: str) -> Dataset:
+    item = Dataset()
+    item.CodeValue = value
+    item.CodingSchemeDesignator = "DCM"
+    item.CodeMeaning = meaning
+    return item
+
+
+def deidentify(dataset: Dataset, salt: bytes) -> Dataset:
+    """Cleans a complete DICOM file in place, keeping transfer syntax and pixel bytes."""
+
+    def uid(value: str) -> str:
+        return replace_uid(value, salt)
+
+    # The b-value of older scanners is only in a private element; move it to the standard one
+    diffusion = b_value_of(dataset) if text_of(dataset, "Modality") == "MR" else None
+    person = text_of(dataset, "PatientID") or text_of(dataset, "PatientName")
+    _clean(dataset, uid)
+    for keyword in _BLANKED:
+        setattr(dataset, keyword, "")
+    pseudonym = hmac.new(salt, person.encode("utf-8", "replace"), hashlib.sha256).hexdigest()[:10]
+    dataset.PatientID = f"NP-{pseudonym}" if person else ""
+    dataset.PatientName = ""
+    if "FrameOfReferenceUID" in dataset:
+        dataset.PositionReferenceIndicator = ""
+    if diffusion is not None and "DiffusionBValue" not in dataset:
+        dataset.DiffusionBValue = diffusion
+    dataset.PatientIdentityRemoved = "YES"
+    dataset.DeidentificationMethod = [METHOD, PROFILE]
+    dataset.DeidentificationMethodCodeSequence = Sequence(
+        [
+            _code("113100", "Basic Application Confidentiality Profile"),
+            _code("113105", "Clean Descriptors Option"),
+        ]
+    )
+    dataset.LongitudinalTemporalInformationModified = "REMOVED"
+
+    old = dataset.file_meta
+    meta = FileMetaDataset()
+    meta.FileMetaInformationVersion = b"\x00\x01"
+    meta.MediaStorageSOPClassUID = UID(str(dataset.get("SOPClassUID", "")))
+    meta.MediaStorageSOPInstanceUID = UID(str(dataset.get("SOPInstanceUID", "")))
+    meta.TransferSyntaxUID = old.TransferSyntaxUID
+    meta.ImplementationClassUID = UID(IMPLEMENTATION_UID)
+    meta.ImplementationVersionName = "NEUROPTRA_1"
+    dataset.file_meta = meta
+    dataset.preamble = b"\0" * 128
+    return dataset
+
+
+def write_deidentified(dataset: Dataset, path: Path, salt: bytes) -> None:
+    """Cleans a data set and writes it as a DICOM file."""
+    clean = deidentify(dataset, salt)
+    pydicom.dcmwrite(path, clean, enforce_file_format=True)

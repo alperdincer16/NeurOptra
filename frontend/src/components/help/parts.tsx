@@ -1,0 +1,35 @@
+import clsx from 'clsx';
+import type { ReactNode } from 'react';
+import type { ArticleSection } from '@/components/shell/article';
+
+export interface HelpTopic {
+  slug: string;
+  title: string;
+  /** One line for the list of topics */
+  summary: string;
+  intro: ReactNode;
+  sections: ArticleSection[];
+}
+
+/** A table inside running text. The first column names the row. */
+export function HelpTable({ head, rows, className }: { head: string[]; rows: ReactNode[][]; className?: string }) {
+  return (
+    <div className={clsx('mt-4 overflow-x-auto border-y border-line', className)}>
+      <table className="w-full min-w-[30rem] text-sm">
+        <thead>
+          <tr className="border-b border-line">{head.map((title) => <th key={title} scope="col" className="py-2 pr-5 text-left font-medium text-text">{title}</th>)}</tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr key={i} className="border-b border-line align-top last:border-b-0">
+              {row.map((cell, j) => (j === 0 ? <th key={j} scope="row" className="py-2 pr-5 text-left font-medium text-text">{cell}</th> : <td key={j} className="py-2 pr-5">{cell}</td>))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Something that leads to wrong conclusions when it is overlooked. */
+export const Caution = ({ children }: { children: ReactNode }) => <div className="mt-4 border-l-2 border-warn pl-4 [&>p:first-child]:mt-0">{children}</div>;

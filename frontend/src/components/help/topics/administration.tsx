@@ -1,0 +1,59 @@
+import { roleOptions } from '@/lib/labels';
+import { Caution, HelpTable, type HelpTopic } from '../parts';
+
+export const administration: HelpTopic = {
+  slug: 'administration',
+  title: 'Administration',
+  summary: 'Members, roles, policy and the audit log of an institution.',
+  intro: <p>Administrators manage who can use NeurOptra in their institution and under which rules. The role gives no access to cases: an administrator sees a case only if its owner shares it.</p>,
+  sections: [
+    {
+      id: 'members',
+      title: 'Members and roles',
+      body: (
+        <>
+          <p>Invite people by email. The link works once, for the invited address only, until the date shown in the list.</p>
+          <HelpTable head={['Role', 'What it is for']} rows={roleOptions.map((role) => [role.label, role.description])} />
+          <p>An institution always keeps at least one active administrator.</p>
+        </>
+      ),
+    },
+    {
+      id: 'leaving',
+      title: 'When somebody leaves',
+      body: (
+        <ol>
+          <li>Disable the account. The person is signed out everywhere and loses all access at once. The account and its cases are kept.</li>
+          <li>Transfer the cases to a colleague who continues the work. Existing shares stay as they are.</li>
+        </ol>
+      ),
+    },
+    {
+      id: 'policy',
+      title: 'Policy',
+      body: (
+        <>
+          <ul>
+            <li><strong>Second factor</strong>: members without one must set it up before they can go on.</li>
+            <li><strong>Sign out after inactivity</strong>: between 5 and 240 minutes.</li>
+            <li><strong>Sharing outside the institution</strong>: turning it off ends existing external access at once.</li>
+            <li><strong>Longest duration of a share</strong>: applies to new and changed shares.</li>
+            <li><strong>De-identification</strong>: members can no longer turn it off. Files that are already stored stay as they are.</li>
+            <li><strong>Retention</strong>: archived cases are deleted after the number of days you set.</li>
+          </ul>
+          <Caution><p>Retention destroys cases for good. Tell your members before you turn it on, and check that it agrees with the record-keeping rules that apply to you.</p></Caution>
+        </>
+      ),
+    },
+    {
+      id: 'audit',
+      title: 'Audit log',
+      body: (
+        <>
+          <p>The log records sign-ins, access to cases, changes, shares, exports and deletions, with person, time and network address. It contains no patient names and no image content. Filter it by action, person and date, or download it as CSV for your records.</p>
+          <p>Each entry is linked to the one before it by a checksum. <strong>Check integrity</strong> recomputes the chain and reports the first entry that does not fit. It proves that nothing was changed within the log. Whether the log was replaced as a whole can only be seen by comparing it with an earlier download, so store one regularly in a separate place.</p>
+        </>
+      ),
+    },
+  ],
+};

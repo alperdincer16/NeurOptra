@@ -1,0 +1,212 @@
+'use client';
+import { FileX2 } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { JobProgress } from '@/components/cases/jobs';
+import { Banner, Button, confirm, Progress } from '@/components/ui';
+import type { IngestResult, Upload } from '@/lib/api/types';
+import { formatBytes, plural } from '@/lib/format';
+import { baseName, type PickedFile, type Selection } from '@/lib/files';
+import { detachUpload, discardInterrupted, findInterrupted, isTransferring, matchFiles, pauseUpload, removeUpload, resumeInterrupted, resumeUpload, type UploadView } from '@/lib/uploads';
+import { FileList } from './file-list';
+import { WarningList } from './parts';
+import { ChooseFiles } from './upload-zone';
+
+function duration(seconds: number): string {
+  if (seconds < 60) return `${Math.max(1, Math.round(seconds))} s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  return `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min`;
+}
+
+/** Seconds until a point in time, counted down. */
+function useCountdown(until: number | null): number {
+  const [now, setNow] = useState(0);
+  useEffect(() => {
+    if (until === null) return;
+    const tick = () => setNow(Date.now());
+    const first = window.setTimeout(tick);
+    const timer = window.setInterval(tick, 500);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+  }, [until]);
+  return until === null || !now ? 0 : Math.max(0, Math.ceil((until - now) / 1000));
+}
+
+export function UploadCard({ view, onInterrupted }: { view: UploadView; onInterrupted: () => void }) {
+  const [open, setOpen] = useState<boolean | null>(null);
+  const wait = useCountdown(view.retryAt);
+  const count = plural(view.files.length, 'file');
+  const listed = open ?? (view.files.length > 1 && view.files.length <= 6);
+
+  const cancel = async () => {
+    const ok = await confirm({ title: 'Cancel this upload?', body: 'The files that have already arrived are deleted from the server.', confirmLabel: 'Cancel upload', danger: true });
+    if (ok) void removeUpload(view.key);
+  };
+
+  if (view.state === 'done' && view.result) return <ImportReport result={view.result} onDismiss={() => void removeUpload(view.key)} />;
+  if (view.state === 'failed') {
+    return (
+      <div className="rounded-lg border border-line bg-surface p-4">
+        <Banner tone="danger" title={view.job ? 'The files could not be imported' : 'The upload stopped'}>{view.error}</Banner>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-[13px] text-dim">{count}, {formatBytes(view.sentBytes)} of {formatBytes(view.totalBytes)} arrived</p>
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => void removeUpload(view.key)}>{view.recovery ? 'Discard' : 'Dismiss'}</Button>
+            {view.recovery === 'retry' && <Button size="sm" variant="primary" onClick={() => resumeUpload(view.key)}>Try again</Button>}
+            {view.recovery === 'choose_again' && <Button size="sm" variant="primary" onClick={() => { detachUpload(view.key); onInterrupted(); }}>Choose the files again</Button>}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const left = view.speed ? (view.totalBytes - view.sentBytes) / view.speed : null;
+  const title = {
+    starting: `Preparing ${count}`,
+    uploading: `Uploading ${count}`,
+    waiting: 'Connection lost',
+    paused: 'Upload paused',
+    finishing: 'Checking the files',
+    processing: `Importing ${count}`,
+    done: 'Imported',
+  }[view.state];
+
+  return (
+    <div className="rounded-lg border border-line bg-surface p-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <h3 className="font-medium" aria-live="polite">{title}</h3>
+        <div className="flex gap-2">
+          {view.files.length > 1 && view.state !== 'processing' && <Button size="sm" variant="ghost" aria-expanded={listed} onClick={() => setOpen(!listed)}>{listed ? 'Hide files' : 'Show files'}</Button>}
+          {(view.state === 'uploading' || view.state === 'waiting') && <Button size="sm" onClick={() => pauseUpload(view.key)}>Pause</Button>}
+          {view.state === 'paused' && <Button size="sm" variant="primary" onClick={() => resumeUpload(view.key)}>Resume</Button>}
+          {isTransferring(view) && view.state !== 'finishing' && <Button size="sm" onClick={() => void cancel()}>Cancel</Button>}
+        </div>
+      </div>
+
+      {view.state === 'processing' && view.job ? (
+        <div className="mt-3">
+          <JobProgress job={view.job} />
+          <p className="mt-2 text-[13px] text-dim">Everything has arrived. You can leave this page; the import goes on.</p>
+        </div>
+      ) : (
+        <div className="mt-3">
+          <Progress value={view.totalBytes ? view.sentBytes / view.totalBytes : 0} label={title} tone={view.state === 'waiting' ? 'warn' : 'accent'} />
+          <p className="mt-1.5 flex flex-wrap justify-between gap-x-4 text-[13px] text-dim">
+            <span>{plural(view.filesDone, 'file')} complete, <span className="num text-xs">{formatBytes(view.sentBytes)}</span> of <span className="num text-xs">{formatBytes(view.totalBytes)}</span></span>
+            {view.speed !== null && <span><span className="num text-xs">{formatBytes(view.speed)}/s</span>{left !== null && left > 1 && `, about ${duration(left)} left`}</span>}
+          </p>
+        </div>
+      )}
+
+      {view.state === 'waiting' && (
+        <Banner tone="warn" className="mt-3" action={<Button size="sm" onClick={() => resumeUpload(view.key)}>Try now</Button>}>
+          {view.error} {wait > 0 ? `The next attempt is in ${wait} s.` : 'Trying again.'} Nothing that has arrived is sent twice.
+        </Banner>
+      )}
+      {view.state === 'paused' && view.error && <Banner tone="warn" className="mt-3">{view.error}</Banner>}
+      {listed && view.state !== 'processing' && <FileList files={view.files} />}
+    </div>
+  );
+}
+
+/** What became of the uploaded files, including those that were refused and why. */
+export function ImportReport({ result, onDismiss, title }: { result: IngestResult; onDismiss?: () => void; title?: string }) {
+  const [all, setAll] = useState(false);
+  const made = [
+    result.series_ids.length && plural(result.series_ids.length, 'series', 'series'),
+    result.segmentation_ids.length && plural(result.segmentation_ids.length, 'segmentation'),
+    result.mesh_ids.length && plural(result.mesh_ids.length, 'model'),
+    result.tractogram_ids.length && plural(result.tractogram_ids.length, 'tractogram'),
+  ].filter(Boolean);
+  const rejected = all ? result.rejected : result.rejected.slice(0, 5);
+  const clean = made.length > 0 && !result.rejected.length && !result.warnings.length;
+  return (
+    <div className="rounded-lg border border-line bg-surface p-4">
+      <Banner
+        tone={made.length ? (clean ? 'ok' : 'warn') : 'danger'}
+        title={title ?? (made.length ? `Imported ${made.join(', ')}` : 'Nothing could be imported')}
+        action={onDismiss && <Button size="sm" onClick={onDismiss}>Dismiss</Button>}
+      >
+        {!clean && (made.length ? 'Read the notes below before you rely on the result.' : 'None of the files could be used. The reasons are listed below.')}
+      </Banner>
+      {result.warnings.length > 0 && <WarningList warnings={result.warnings} className="mt-3" />}
+      {result.rejected.length > 0 && (
+        <div className="mt-3 text-[13px]">
+          <p className="flex items-center gap-2 font-medium"><FileX2 size={14} aria-hidden className="text-dim" />{plural(result.rejected.length, 'file')} not imported</p>
+          <ul className="mt-1">
+            {rejected.map((item, index) => (
+              <li key={`${item.file}-${index}`} className="grid gap-x-4 border-t border-line py-1.5 sm:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
+                <span className="truncate" title={item.file} dir="auto">{baseName(item.file)}</span>
+                <span className="text-dim">{item.reason}</span>
+              </li>
+            ))}
+          </ul>
+          {result.rejected.length > 5 && <Button size="sm" variant="ghost" className="mt-1" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${result.rejected.length}`}</Button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Uploads that a reload cut off. The browser has forgotten the files, the server has not. */
+export function useInterruptedUploads(caseId: string) {
+  const [uploads, setUploads] = useState<Upload[]>([]);
+  const look = useCallback(() => {
+    findInterrupted(caseId).then(setUploads, () => undefined);
+  }, [caseId]);
+  useEffect(() => {
+    look();
+  }, [look]);
+  const drop = (id: string) => setUploads((current) => current.filter((upload) => upload.id !== id));
+  return { uploads, look, drop };
+}
+
+export function InterruptedUpload({ upload, onGone }: { upload: Upload; onGone: () => void }) {
+  const [chosen, setChosen] = useState<PickedFile[]>([]);
+  const [missing, setMissing] = useState<string[] | null>(null);
+  const chunksDone = upload.files.reduce((sum, file) => sum + file.received.length, 0);
+  const chunks = upload.files.reduce((sum, file) => sum + file.chunks, 0);
+  const filesDone = upload.files.filter((file) => file.received.length >= file.chunks).length;
+
+  const take = (selection: Selection) => {
+    const files = [...chosen, ...selection.files];
+    const match = matchFiles(upload, files);
+    if (match.missing.length) {
+      setChosen(files);
+      setMissing(match.missing);
+      return;
+    }
+    resumeInterrupted(upload, match.sources);
+    onGone();
+  };
+  const discard = async () => {
+    const ok = await confirm({ title: 'Discard this upload?', body: 'The files that have already arrived are deleted from the server.', confirmLabel: 'Discard upload', danger: true });
+    if (!ok) return;
+    await discardInterrupted(upload.id);
+    onGone();
+  };
+
+  return (
+    <div className="rounded-lg border border-line bg-surface p-4">
+      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0 max-w-2xl">
+          <h3 className="font-medium">An upload was interrupted</h3>
+          <p className="mt-0.5 text-[13px] text-dim">
+            {filesDone} of {plural(upload.files.length, 'file')} arrived. Choose the same files or the same folder again to continue; only what is missing is sent.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <ChooseFiles onFiles={take} primary />
+          <Button variant="ghost" onClick={() => void discard()}>Discard</Button>
+        </div>
+      </div>
+      <div className="mt-3"><Progress value={chunks ? chunksDone / chunks : 0} label="Part of the upload that arrived" /></div>
+      {missing && (
+        <Banner tone="warn" className="mt-3" title={`${plural(missing.length, 'file')} still missing`}>
+          {missing.slice(0, 3).map(baseName).join(', ')}{missing.length > 3 && ` and ${missing.length - 3} more`}. Name and size must be the same as before. Choose them as well, or discard this upload and start a new one.
+        </Banner>
+      )}
+    </div>
+  );
+}

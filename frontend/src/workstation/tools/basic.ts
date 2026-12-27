@@ -1,0 +1,238 @@
+/** Looking around and measuring. */
+import type { Measurement, MeasurementType, MeasurementUnit, Vec3 } from '@/lib/api/types';
+import { formatMeasure } from '@/lib/format';
+import { angleAt, dist, formatPoint, pathLength } from '@/lib/vec';
+import { gridOf } from '../engine/volume';
+import { session } from '../session';
+import { findMesh, findSeries, useCase } from '../state/case';
+import { changeStage, isSimulated, stageObjectOf } from '../state/plan';
+import { newId, now } from '../state/plan-data';
+import { setView, setWindow, view, windowOf } from '../state/view';
+import { drawDot, drawPlate, drawText, strokeLine } from '../views/pane';
+import { redrawOverlays } from '../views/panes';
+import { SURFACE_PATHS } from './surface-path';
+import { registerTool, type Tool, type ToolPointer } from './types';
+
+/** World position a click stands for: the slice point, or the surface in 3D. */
+export const pointOf = (p: ToolPointer): Vec3 | null => (p.on === 'slice' ? p.world : (p.hit?.point ?? null));
+
+// ----------------------------------------------------------------- navigate
+
+/** Dragging turns the model; a click places the crosshair and selects the structure. */
+registerTool({
+  id: 'navigate',
+  works: '3d',
+  cursor: () => 'grab',
+  down: () => false,
+  click(p) {
+    if (p.on === '3d') setView(p.hit ? { cursor: p.hit.point, selectedMesh: p.hit.id } : { selectedMesh: null });
+  },
+});
+
+registerTool({ id: 'pan', works: 'both', cursor: () => 'grab', move: (p, dx, dy) => p.pane.panBy(dx, dy), down: () => true });
+
+registerTool({
+  id: 'window',
+  works: 'slice',
+  cursor: () => 'ns-resize',
+  down: () => true,
+  move(p, dx, dy) {
+    if (p.on !== 'slice') return;
+    const { series } = p.pane;
+    if (!series) return;
+    const w = windowOf(series);
+    const range = Math.max(series.intensity.p99 - series.intensity.p01, 1e-6);
+    const speed = Math.max(w.width, range * 0.05) / 260;
+    setWindow(series.id, { center: w.center - dy * speed, width: Math.max(range * 0.002, w.width + dx * speed) });
+  },
+});
+
+// -------------------------------------------------------------------- probe
+
+let probe: { p: ToolPointer; lines: string[] } | null = null;
+function readProbe(p: ToolPointer): void {
+  const at = pointOf(p);
+  const lines: string[] = [];
+  if (at) {
+    lines.push(formatPoint(at));
+    for (const series of useCase.getState().series) {
+      const image = session().images.peek(series.id, Math.min(view().frame, series.frames - 1));
+      const value = image?.volume.valueAt(at);
+      if (value !== null && value !== undefined) lines.push(`${series.sequence === 'OTHER' ? series.description : series.sequence}  ${Number.isInteger(value) ? value : value.toFixed(3)}${series.unit === 'HU' ? ' HU' : ''}`);
+    }
+    for (const s of useCase.getState().segmentations) {
+      const volume = session().masks.volumes.get(s.series_id);
+      const series = findSeries(s.series_id);
+      if (!volume?.has(s.id) || !series || view().hiddenMasks[s.id]) continue;
+      const g = gridOf(series);
+      const m = g.voxelFromWorld;
+      const [i, j, k] = [0, 1, 2].map((r) => Math.round(m[r] * at[0] + m[r + 4] * at[1] + m[r + 8] * at[2] + m[r + 12]));
+      if (i < 0 || j < 0 || k < 0 || i >= g.dims[0] || j >= g.dims[1] || k >= g.dims[2]) continue;
+      if (volume.isSet(s.id, i + g.dims[0] * (j + g.dims[1] * k))) lines.push(`in ${s.name}`);
+    }
+    if (p.on === '3d' && p.hit) lines.push(`on ${findMesh(p.hit.id)?.name ?? 'surface'}`);
+  }
+  probe = lines.length ? { p, lines } : null;
+  redrawOverlays();
+}
+const drawProbe = (ctx: CanvasRenderingContext2D, pane: unknown) => {
+  if (!probe || probe.p.pane !== pane) return;
+  const { x, y } = probe.p;
+  const left = x > ctx.canvas.clientWidth - 170;
+  probe.lines.forEach((line, i) => drawText(ctx, line, x + (left ? -14 : 14), y + 18 + i * 15, { align: left ? 'right' : 'left' }));
+};
+registerTool({
+  id: 'probe', works: 'both', hover: readProbe, down: (p) => { readProbe(p); const at = pointOf(p); if (at) setView({ cursor: at }); }, move: readProbe,
+  leave() { probe = null; redrawOverlays(); }, deactivate() { probe = null; }, drawSlice: drawProbe, drawScene: drawProbe,
+});
+
+// ------------------------------------------------------------- measurements
+
+/** Points of the measurement being placed. `pane` keeps it in the kind of view where it was started. */
+let draft: { tool: string; points: Vec3[]; on: 'slice' | '3d'; mesh: string | null; hover: Vec3 | null } | null = null;
+export const cancelDraft = (): boolean => {
+  if (!draft) return false;
+  draft = null;
+  redrawOverlays();
+  return true;
+};
+
+function provenance(mesh: string | null, on: 'slice' | '3d'): Pick<Measurement, 'basis' | 'source' | 'mesh_version_ids'> {
+  const object = mesh ? stageObjectOf(mesh) : undefined;
+  if (on === 'slice' || !object) return { basis: 'original', source: 'image', mesh_version_ids: [] };
+  return { basis: isSimulated(object) ? 'simulated' : 'original', source: 'model', mesh_version_ids: [object.version_id] };
+}
+export function addMeasurement(type: MeasurementType, value: number, unit: MeasurementUnit, points: Vec3[], options: Pick<Measurement, 'basis' | 'source' | 'mesh_version_ids'> & { label?: string }): void {
+  const { label = '', ...rest } = options;
+  const measurement: Measurement = { id: newId(), type, label, points, value, unit, created_at: now(), ...rest };
+  changeStage(`Measure ${formatMeasure(value, unit)}`, (stage) => ({ ...stage, measurements: [...stage.measurements, measurement] }));
+  setView({ selectedMeasurement: measurement.id });
+}
+
+/** Area of a planar outline. */
+export function outlineArea(points: Vec3[]): number {
+  let sum: Vec3 = [0, 0, 0];
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    sum = [sum[0] + a[1] * b[2] - a[2] * b[1], sum[1] + a[2] * b[0] - a[0] * b[2], sum[2] + a[0] * b[1] - a[1] * b[0]];
+  }
+  return Math.hypot(...sum) / 2;
+}
+
+const NEED: Record<string, number> = { distance: 2, angle: 3, path: Infinity, area: Infinity };
+const HINTS: Record<string, string> = {
+  distance: 'Click the two end points.', angle: 'Click a point, the corner, and a second point.',
+  path: 'Click along the path. Double-click or Enter finishes, Backspace removes the last point.',
+  area: 'Click or drag around the region. Double-click or Enter closes it, Backspace removes the last point.',
+};
+
+function finish(): void {
+  if (!draft) return;
+  const { tool, points, on, mesh } = draft;
+  const p = provenance(mesh, on);
+  if (tool === 'distance' && points.length === 2) addMeasurement('distance', dist(points[0], points[1]), 'mm', points, p);
+  else if (tool === 'angle' && points.length === 3) addMeasurement('angle', angleAt(points[0], points[1], points[2]), '°', points, p);
+  else if (tool === 'path' && points.length > 1) {
+    const curve = on === '3d' && mesh ? SURFACE_PATHS.follow(mesh, points, false) : points;
+    addMeasurement('path', pathLength(curve), 'mm', curve, p);
+  } else if (tool === 'area' && points.length > 2) {
+    if (on === '3d' && mesh) {
+      const patch = SURFACE_PATHS.patch(mesh, points);
+      if (patch) addMeasurement('surface_area', patch.areaMm2 / 100, 'cm²', patch.outline, p);
+    } else addMeasurement('image_area', outlineArea(points) / 100, 'cm²', points, p);
+  } else return;
+  draft = null;
+  redrawOverlays();
+}
+
+function preview(): string | null {
+  if (!draft) return null;
+  const points = draft.hover ? [...draft.points, draft.hover] : draft.points;
+  if (draft.tool === 'angle') return points.length === 3 ? formatMeasure(angleAt(points[0], points[1], points[2]), '°') : null;
+  if (draft.tool === 'area') return points.length > 2 && draft.on === 'slice' ? formatMeasure(outlineArea(points) / 100, 'cm²') : null;
+  return points.length > 1 ? formatMeasure(pathLength(points), 'mm') : null;
+}
+function drawDraft(ctx: CanvasRenderingContext2D, project: (p: Vec3) => { x: number; y: number }): void {
+  if (!draft) return;
+  const points = (draft.hover ? [...draft.points, draft.hover] : draft.points).map(project);
+  strokeLine(ctx, points, '#f2d06b', { closed: draft.tool === 'area' && points.length > 2, dash: [5, 4] });
+  if (points.length <= 14) points.forEach((p) => drawDot(ctx, p.x, p.y, '#f2d06b', 3));
+  const text = preview();
+  const last = points.at(-1);
+  if (text && last) drawPlate(ctx, text, last.x + 34, last.y - 16, '#f2d06b', true);
+}
+
+for (const id of ['distance', 'angle', 'path', 'area']) {
+  registerTool({
+    id,
+    works: 'both',
+    activate: () => setView({ hint: HINTS[id] }),
+    deactivate: () => void cancelDraft(),
+    down(p) {
+      const at = pointOf(p);
+      if (!at) return false;
+      if (!draft || draft.on !== p.on || draft.tool !== id) draft = { tool: id, points: [], on: p.on, mesh: p.on === '3d' ? (p.hit?.id ?? null) : null, hover: null };
+      // Picking the second point on another structure is fine for lines, but a path stays on one surface.
+      if (p.on === '3d' && NEED[id] === Infinity && draft.mesh && p.hit?.id !== draft.mesh) return true;
+      if (p.clicks > 1 && NEED[id] === Infinity) return finish();
+      draft.points.push(at);
+      draft.hover = null;
+      if (draft.points.length >= NEED[id]) finish();
+      redrawOverlays();
+    },
+    move(p) {
+      const at = pointOf(p);
+      if (!draft || !at) return;
+      // Dragging draws freehand for outlines, and stretches the line for distances.
+      if (id === 'area' || id === 'path') {
+        const spacing = p.on === 'slice' ? (p.pane.plane()?.mmPerPixel ?? 1) * 4 : p.pane.projection().mmPerPixel(at) * 6;
+        if (dist(at, draft.points[draft.points.length - 1]) > spacing) draft.points.push(at);
+      } else draft.hover = at;
+      redrawOverlays();
+    },
+    up(p) {
+      const at = pointOf(p);
+      if (draft && id === 'distance' && draft.points.length === 1 && at && draft.hover && dist(at, draft.points[0]) > 1) {
+        draft.points.push(at);
+        finish();
+      } else if (draft && id === 'area' && draft.points.length > 14) finish();
+    },
+    hover(p) {
+      if (!draft?.points.length) return;
+      draft.hover = p.on === draft.on ? pointOf(p) : null;
+      redrawOverlays();
+    },
+    key(event) {
+      if (event.key === 'Enter') return finish(), true;
+      if (event.key === 'Backspace' && draft) {
+        draft.points.pop();
+        if (!draft.points.length) draft = null;
+        redrawOverlays();
+        return true;
+      }
+      return event.key === 'Escape' && cancelDraft();
+    },
+    drawSlice: (ctx, pane) => draft?.on === 'slice' && drawDraft(ctx, (p) => pane.toPane(p)),
+    drawScene: (ctx, pane) => {
+      if (draft?.on !== '3d') return;
+      const projection = pane.projection();
+      drawDraft(ctx, (p) => projection.project(p));
+    },
+  } satisfies Tool);
+}
+
+// -------------------------------------------------------------------- notes
+
+registerTool({
+  id: 'annotate',
+  works: 'both',
+  activate: () => setView({ hint: 'Click the point the note belongs to.' }),
+  down(p) {
+    const at = pointOf(p);
+    if (!at) return false;
+    noteRequest.ask(at, p.on === '3d' ? (p.hit?.id ?? null) : null);
+  },
+});
+/** Set by the workstation; opens the text dialog. */
+export const noteRequest = { ask: (point: Vec3, meshId: string | null): void => void [point, meshId] };

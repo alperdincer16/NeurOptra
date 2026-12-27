@@ -1,0 +1,349 @@
+"""The seam between the imaging library and the platform.
+
+The platform (API, jobs, database, storage) calls the functions documented at the end of
+this module and exchanges only the types defined here. The imaging library implements
+them without knowing about users, cases or storage.
+
+Conventions, identical to docs/API.md section 1:
+
+* Arrays are indexed ``[i, j, k]`` with +i ~ Right, +j ~ Anterior, +k ~ Superior after
+  re-ordering to closest canonical axes. In memory they may be C or Fortran ordered;
+  :func:`to_wire` produces the i-fastest byte order used on the network.
+* Affines are 4x4 float64, voxel index -> RAS millimetres.
+* Mesh vertices are float32 RAS millimetres, triangles uint32 and outward CCW.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal, Protocol
+
+import numpy as np
+import numpy.typing as npt
+
+FloatArray = npt.NDArray[np.floating[Any]]
+Affine = npt.NDArray[np.float64]
+MaskArray = npt.NDArray[np.uint8]
+
+Modality = Literal["MR", "CT", "OTHER"]
+Sequence_ = Literal[
+    "T1", "T1C", "T2", "FLAIR", "DWI", "ADC", "SWI", "CT", "CTA", "MRA", "MRV", "DTI", "FMRI", "PD", "OTHER"
+]
+Severity = Literal["info", "warning", "error"]
+Method = Literal["automated", "estimated", "manual", "edited", "imported"]
+AlgorithmKind = Literal["classical", "atlas", "ai_model"]
+
+
+class Cancelled(Exception):  # control flow, not an error
+    """Raised by :meth:`Progress.report` when the user cancelled the job."""
+
+
+class Progress(Protocol):
+    def report(self, fraction: float, stage: str) -> None:
+        """Publish progress (0..1) and a short present-tense stage text.
+
+        Raises :class:`Cancelled` when the job should stop. Call it at least every few seconds.
+        """
+
+
+class NullProgress:
+    def report(self, fraction: float, stage: str) -> None:
+        return None
+
+
+class ScaledProgress:
+    """Maps a sub-task's 0..1 onto a window of the parent's progress."""
+
+    def __init__(self, parent: Progress, start: float, end: float) -> None:
+        self._parent, self._start, self._end = parent, start, end
+
+    def report(self, fraction: float, stage: str) -> None:
+        clipped = min(max(fraction, 0.0), 1.0)
+        self._parent.report(self._start + (self._end - self._start) * clipped, stage)
+
+
+class ImagingError(Exception):
+    """A problem with the user's data, with a message fit to show to them.
+
+    ``code`` is stable and machine readable. Never put patient information in it.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(slots=True)
+class DataWarning:
+    code: str
+    severity: Severity
+    message: str
+
+
+@dataclass(slots=True)
+class Volume:
+    """A 3-D (or 4-D, frames last) image in canonical axis order."""
+
+    data: npt.NDArray[Any]  # int16, uint8 or float32; [i, j, k] or [i, j, k, t]
+    affine: Affine
+    modality: Modality
+    sequence: Sequence_
+    sequence_source: Literal["header", "inferred", "user"]
+    description: str = ""
+    unit: str = "a.u."
+    source_format: Literal["dicom", "nifti", "nrrd", "derived"] = "nifti"
+    window: tuple[float, float] | None = None  # centre, width from the header, if any
+    frame_of_reference_uid: str | None = None
+    study_uid: str | None = None
+    series_uid: str | None = None
+    acquisition_plane: Literal["axial", "coronal", "sagittal", "oblique", "isotropic"] = "isotropic"
+    metadata: dict[str, Any] = field(default_factory=dict)  # JSON-serialisable, no direct identifiers
+    warnings: list[DataWarning] = field(default_factory=list)
+    source_files: list[Path] = field(default_factory=list)  # files to preserve verbatim
+    deidentified: bool = False
+
+    @property
+    def dims(self) -> tuple[int, int, int]:
+        return self.data.shape[0], self.data.shape[1], self.data.shape[2]
+
+    @property
+    def frames(self) -> int:
+        return self.data.shape[3] if self.data.ndim == 4 else 1
+
+    @property
+    def spacing(self) -> tuple[float, float, float]:
+        s = np.linalg.norm(self.affine[:3, :3], axis=0)
+        return float(s[0]), float(s[1]), float(s[2])
+
+    @property
+    def voxel_volume_mm3(self) -> float:
+        return float(abs(np.linalg.det(self.affine[:3, :3])))
+
+
+@dataclass(slots=True)
+class Mask:
+    data: MaskArray  # 0 or 1, same grid as its reference volume
+    name: str
+    structure: str  # key of the structure catalogue
+    method: Method
+    algorithm: dict[str, Any] | None = None  # {name, version, kind, params}
+    confidence: tuple[float, str] | None = None  # (0..1, what the number is based on)
+    limitations: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class MeshGeometry:
+    vertices: npt.NDArray[np.float32]  # (V, 3)
+    faces: npt.NDArray[np.uint32]  # (T, 3)
+
+
+@dataclass(slots=True)
+class MeshMetrics:
+    vertex_count: int
+    triangle_count: int
+    volume_mm3: float | None  # None when the surface is not closed
+    area_mm2: float
+    watertight: bool
+    manifold: bool
+    bounds: tuple[tuple[float, float, float], tuple[float, float, float]]
+    components: int
+    boundary_edges: int
+    non_manifold_edges: int
+    degenerate_triangles: int
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class Deviation:
+    max_mm: float
+    mean_mm: float
+    tolerance_mm: float
+
+
+@dataclass(slots=True)
+class MeshBuild:
+    geometry: MeshGeometry
+    preview: MeshGeometry  # at most 20 000 triangles
+    metrics: MeshMetrics
+    deviation: Deviation  # against the voxel surface
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ImportedMesh:
+    name: str
+    geometry: MeshGeometry  # already converted to RAS mm
+    source_file: Path
+    warnings: list[DataWarning] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ImportedTractogram:
+    name: str
+    source_format: Literal["trk", "tck"]
+    offsets: npt.NDArray[np.uint32]  # (S + 1,)
+    points: npt.NDArray[np.float32]  # (P, 3), RAS mm
+    source_file: Path
+    warnings: list[DataWarning] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ImportedMask:
+    mask: Mask
+    volume: Volume | None  # set when the mask does not fit any known series grid
+    reference_index: int | None  # index into the ``references`` given to ingest_files
+    source_file: Path
+    # Index into IngestResult.volumes when the mask fits an image of the same upload. ``volume``
+    # is then that very object (compare with ``is``), so that no second series is created for it.
+    upload_volume_index: int | None = None
+
+
+@dataclass(slots=True)
+class GridReference:
+    """An existing series that an uploaded mask may belong to."""
+
+    dims: tuple[int, int, int]
+    affine: Affine
+
+
+@dataclass(slots=True)
+class IngestOptions:
+    deidentify: bool = True
+    kind: Literal["auto", "mask", "activation"] = "auto"
+    sequence: Sequence_ | None = None
+    mesh_space: Literal["auto", "RAS", "LPS"] = "auto"
+    mesh_unit: Literal["mm", "cm", "m"] = "mm"
+    preferred_reference: int | None = None
+    uid_salt: bytes = b""  # per case, so that de-identified UIDs stay consistent across uploads
+
+
+@dataclass(slots=True)
+class IngestResult:
+    volumes: list[Volume] = field(default_factory=list)
+    masks: list[ImportedMask] = field(default_factory=list)
+    meshes: list[ImportedMesh] = field(default_factory=list)
+    tractograms: list[ImportedTractogram] = field(default_factory=list)
+    rejected: list[tuple[str, str]] = field(default_factory=list)  # (file name, reason)
+    warnings: list[DataWarning] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class RegistrationResult:
+    matrix: Affine  # moving RAS -> fixed RAS
+    metric_name: str
+    metric_before: float
+    metric_after: float
+    inverse_consistency_mm: float | None
+    overlap_fraction: float
+    quality: Literal["good", "review", "failed"]
+    checks: list[tuple[str, bool, str]]  # name, passed, detail
+    resampled: Volume | None  # deformable mode only, on the fixed grid
+
+
+@dataclass(slots=True)
+class Capability:
+    structure: str
+    label: str
+    group: str
+    supported: bool
+    kind: Literal["classical", "atlas", "ai_model", "manual"]
+    yields: Literal["automated", "estimated"] | None
+    reason: str
+    requires: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class SegmentationOutcome:
+    masks: list[Mask]
+    skipped: list[tuple[str, str]]  # (structure, reason fit for the user)
+
+
+@dataclass(slots=True)
+class SampleCase:
+    """A complete demonstration case. Reference series first."""
+
+    case_identifier: str
+    name: str
+    pathology: str
+    region: str
+    procedure: str
+    notes: str
+    volumes: list[Volume]
+    masks: list[tuple[int, Mask]]  # (index into volumes, mask)
+    tractograms: list[ImportedTractogram] = field(default_factory=list)
+
+
+def to_wire(data: npt.NDArray[Any]) -> bytes:
+    """Little-endian bytes with ``i`` fastest, as documented in docs/API.md."""
+    little = data.astype(data.dtype.newbyteorder("<"), copy=False)
+    return little.tobytes(order="F")
+
+
+def from_wire(raw: bytes, dims: Sequence[int], dtype: str) -> npt.NDArray[Any]:
+    array = np.frombuffer(raw, dtype=np.dtype(dtype).newbyteorder("<"))
+    expected = int(np.prod(dims))
+    if array.size != expected:
+        raise ImagingError("size_mismatch", f"Expected {expected} voxels but received {array.size}.")
+    return array.reshape(tuple(dims), order="F")
+
+
+# --------------------------------------------------------------------------------------
+# Entry points implemented by the imaging library and called by the platform
+#
+# neuroptra.imaging.ingest
+#   ingest_files(files: list[Path], options: IngestOptions, references: list[GridReference],
+#                workdir: Path, progress: Progress) -> IngestResult
+#       Files are plain (already decrypted) temporary files whose names are the user's
+#       original names. With options.deidentify the DICOM files in Volume.source_files are
+#       de-identified copies written to workdir.
+#
+# neuroptra.imaging.volume
+#   intensity_summary(volume: Volume) -> dict[str, float]            # min max p01 p50 p99
+#   default_window(volume: Volume) -> tuple[float, float]            # centre, width
+#   thumbnail_png(volume: Volume, size: int = 256) -> bytes          # mid-slice montage or MIP
+#   write_volume(volume_data, affine, fmt: "nifti" | "nrrd") -> tuple[bytes, str]   # content, extension
+#
+# neuroptra.imaging.registration
+#   register(fixed: Volume, moving: Volume, mode: "rigid" | "affine" | "deformable",
+#            progress: Progress) -> RegistrationResult
+#
+# neuroptra.segmentation.catalogue
+#   STRUCTURES: list[StructureInfo]      # key label group region color opacity critical
+#
+# neuroptra.segmentation.auto
+#   capabilities(volume_header: Volume, others: list[Volume]) -> list[Capability]
+#       Volumes may be passed without voxel data (``data`` is an empty array of the right
+#       shape via np.broadcast_to) because only headers are inspected.
+#   segment(volume: Volume, structures: list[str], progress: Progress) -> SegmentationOutcome
+#   mask_quality(mask: MaskArray) -> dict   # components largest_component_fraction holes touches_border notes
+#   model_registry() -> list[dict]          # SystemCapabilities.models
+#
+# neuroptra.meshing.build
+#   mesh_from_mask(mask: MaskArray, affine: Affine, *, smoothing: str = "standard",
+#                  max_deviation_mm: float | None = None, progress: Progress) -> MeshBuild
+#   preview_mesh(geometry: MeshGeometry) -> MeshGeometry
+#   mask_from_mesh(geometry: MeshGeometry, dims, affine) -> MaskArray
+#   mesh_metrics(geometry: MeshGeometry) -> MeshMetrics
+#   mesh_deviation(a: MeshGeometry, b: MeshGeometry, tolerance_mm: float) -> Deviation
+#
+# neuroptra.meshing.codec
+#   encode_npmg(geometry) -> bytes ; decode_npmg(raw: bytes) -> MeshGeometry
+#   encode_npst(offsets, points) -> bytes
+#
+# neuroptra.meshing.exporters
+#   export_mesh(items: list[tuple[str, MeshGeometry, str]], fmt: "stl" | "obj" | "ply" | "glb",
+#               space: "RAS" | "LPS") -> list[tuple[str, bytes]]     # one combined scene for glb and obj
+#
+# neuroptra.segmentation.exporters
+#   export_masks(masks: list[tuple[str, str, str, MaskArray]], affine, source: Volume | None,
+#                source_dicom: list[Path], fmt: "nifti" | "nrrd" | "dicom-seg", combined: bool)
+#       -> list[tuple[str, bytes]]
+#
+# neuroptra.samples
+#   build_sample(name: "cranial" | "spine", progress: Progress) -> SampleCase
+# --------------------------------------------------------------------------------------
+
+EntryPoint = Callable[..., Any]

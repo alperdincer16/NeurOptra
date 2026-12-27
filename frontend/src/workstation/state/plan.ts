@@ -1,0 +1,191 @@
+/** The open plan: its document, undo history and saving state. Saving itself is in sync.ts. */
+import { create } from 'zustand';
+import type { Mesh, MeshVersion, Plan, PlanData, PlanStage, StageObject } from '@/lib/api/types';
+import { session } from '../session';
+import { stageObject } from './anatomy';
+import { findMesh, useCase } from './case';
+import { activeStage, initialPlanData, newId, now, remapIds, updateObject, updateStage } from './plan-data';
+
+export interface PlanMeta {
+  /** Null until the plan is stored for the first time */
+  id: string | null;
+  name: string;
+  description: string | null;
+  approach: string | null;
+  revision: number;
+  preferred: boolean;
+}
+export interface PlanDocument {
+  data: PlanData;
+  /** Corrected reconstructions by mesh; they replace the mesh's current version when saved */
+  corrected: Record<string, string>;
+}
+export interface HistoryEntry { id: string; label: string; at: string; before: PlanDocument }
+export type SaveStatus = 'saved' | 'dirty' | 'saving' | 'failed' | 'conflict';
+
+interface PlanState {
+  meta: PlanMeta;
+  document: PlanDocument;
+  past: HistoryEntry[];
+  future: HistoryEntry[];
+  status: SaveStatus;
+  savedAt: string | null;
+  saveError: string | null;
+}
+
+const EMPTY: PlanState = {
+  meta: { id: null, name: 'Plan 1', description: null, approach: null, revision: 0, preferred: false },
+  document: { data: initialPlanData([]), corrected: {} },
+  past: [], future: [], status: 'saved', savedAt: null, saveError: null,
+};
+const HISTORY_LIMIT = 200;
+
+export const usePlan = create<PlanState>(() => EMPTY);
+export const resetPlan = (): void => usePlan.setState(EMPTY, true);
+
+export const planData = (): PlanData => usePlan.getState().document.data;
+export const currentStage = (): PlanStage => activeStage(planData());
+export const stageObjectOf = (meshId: string): StageObject | undefined => currentStage().objects.find((object) => object.mesh_id === meshId);
+/** For React: the active stage without re-rendering on unrelated plan changes. */
+export const useStage = (): PlanStage => usePlan((s) => activeStage(s.document.data));
+
+export function openPlan(plan: Plan | null, meshes: Mesh[], suggestedName = 'Plan 1'): void {
+  usePlan.setState({
+    ...EMPTY,
+    meta: plan
+      ? { id: plan.id, name: plan.name, description: plan.description, approach: plan.approach, revision: plan.revision, preferred: plan.is_preferred }
+      : { ...EMPTY.meta, name: suggestedName },
+    document: { data: plan?.data?.stages.length ? plan.data : initialPlanData(meshes), corrected: {} },
+    savedAt: plan?.updated_at ?? null,
+  }, true);
+}
+
+interface ChangeOptions {
+  /** Successive changes with the same key within a moment become one undo step (sliders, dragging) */
+  merge?: string;
+  /** False for bookkeeping that undo should not visit */
+  undoable?: boolean;
+}
+let lastMerge = { key: '', at: 0 };
+
+export function changePlan(label: string, change: (document: PlanDocument) => PlanDocument, options: ChangeOptions = {}): void {
+  usePlan.setState((state) => {
+    const document = change(state.document);
+    if (document === state.document) return state;
+    const at = performance.now();
+    const merged = options.merge !== undefined && options.merge === lastMerge.key && at - lastMerge.at < 1500 && state.past.length > 0;
+    lastMerge = { key: options.merge ?? '', at };
+    if (options.undoable === false || merged) return { document, status: next(state.status) };
+    const entry: HistoryEntry = { id: newId(), label, at: now(), before: state.document };
+    return { document, past: [...state.past, entry].slice(-HISTORY_LIMIT), future: [], status: next(state.status) };
+  });
+}
+const next = (status: SaveStatus): SaveStatus => (status === 'conflict' ? 'conflict' : 'dirty');
+
+export const changeData = (label: string, change: (data: PlanData) => PlanData, options?: ChangeOptions): void =>
+  changePlan(label, (document) => {
+    const data = change(document.data);
+    return data === document.data ? document : { ...document, data };
+  }, options);
+export const changeStage = (label: string, change: (stage: PlanStage) => PlanStage, options?: ChangeOptions & { stageId?: string }): void =>
+  changeData(label, (data) => updateStage(data, options?.stageId ?? activeStage(data).id, change), options);
+export const changeObject = (label: string, meshId: string, change: Partial<StageObject>, options?: ChangeOptions): void =>
+  changeStage(label, (stage) => updateObject(stage, meshId, change), options);
+
+/** Keeps the stage the user is looking at, also when it did not exist yet or no longer does. */
+function keepStage(target: PlanDocument, from: PlanDocument): PlanDocument {
+  const id = from.data.active_stage_id;
+  return target.data.stages.some((stage) => stage.id === id) ? { ...target, data: { ...target.data, active_stage_id: id } } : target;
+}
+export function undo(): string | null {
+  const { past, future, document, status } = usePlan.getState();
+  const entry = past.at(-1);
+  if (!entry) return null;
+  lastMerge = { key: '', at: 0 };
+  usePlan.setState({ document: keepStage(entry.before, document), past: past.slice(0, -1), future: [{ ...entry, before: document }, ...future], status: next(status) });
+  return entry.label;
+}
+export function redo(): string | null {
+  const { past, future, document, status } = usePlan.getState();
+  const entry = future[0];
+  if (!entry) return null;
+  usePlan.setState({ document: keepStage(entry.before, document), past: [...past, { ...entry, before: document }], future: future.slice(1), status: next(status) });
+  return entry.label;
+}
+/** Goes back to the state before the given entry; everything after it can be redone. */
+export function undoTo(entryId: string): void {
+  while (usePlan.getState().past.some((entry) => entry.id === entryId)) undo();
+}
+
+// ------------------------------------------------------------ new geometry
+
+export interface VersionInfo { mesh_id: string; kind: 'edited' | 'simulated'; label: string; parent: string | null }
+/** Versions made here and not stored yet. The surfaces themselves are in the MeshStore. */
+export const localVersions = new Map<string, VersionInfo>();
+
+function versionStub(id: string, meshId: string, info: Omit<VersionInfo, 'mesh_id'>, triangles: number, vertices: number): MeshVersion {
+  return {
+    id, mesh_id: meshId, number: 0, kind: info.kind, label: info.label, plan_id: usePlan.getState().meta.id, parent_version_id: info.parent, sha256: '',
+    vertex_count: vertices, triangle_count: triangles, volume_ml: null, area_cm2: 0, watertight: false, manifold: false,
+    bounds: [[0, 0, 0], [0, 0, 0]], quality: {}, deviation: null, created_at: now(), created_by: null,
+  };
+}
+
+/** Registers changed geometry of an existing mesh and returns its local version id. */
+export async function addVersion(meshId: string, mesh: Parameters<ReturnType<typeof session>['meshes']['put']>[1], info: Omit<VersionInfo, 'mesh_id'>): Promise<string> {
+  const id = `local-${newId()}`;
+  localVersions.set(id, { ...info, mesh_id: meshId });
+  await session().meshes.put(id, mesh);
+  return id;
+}
+
+export interface NewMesh {
+  name: string;
+  structure: string;
+  group: string;
+  color: string;
+  opacity: number;
+  parentMeshId: string | null;
+  label: string;
+}
+/** Registers a new simulated object and returns its stage entry. */
+export async function addMesh(spec: NewMesh, mesh: Parameters<ReturnType<typeof session>['meshes']['put']>[1]): Promise<StageObject> {
+  const id = `local-${newId()}`;
+  const versionId = await addVersion(id, mesh, { kind: 'simulated', label: spec.label, parent: null });
+  const version = versionStub(versionId, id, { kind: 'simulated', label: spec.label, parent: null }, mesh.indices.length / 3, mesh.positions.length / 3);
+  const at = now();
+  const record: Mesh = {
+    id, case_id: useCase.getState().case?.id ?? '', plan_id: usePlan.getState().meta.id ?? 'local', parent_mesh_id: spec.parentMeshId, segmentation_id: null,
+    name: spec.name, structure: spec.structure, group: spec.group, color: spec.color, opacity: spec.opacity, origin: 'simulation', source_method: null, review_status: null,
+    original_version: version, current_version: version, version_count: 1, outdated: false, created_at: at, updated_at: at,
+  };
+  useCase.setState((s) => ({ meshes: [...s.meshes, record] }));
+  return stageObject(record);
+}
+
+/** Stored objects got their final ids: replace the local ones everywhere, history included. */
+export function applyIds(map: ReadonlyMap<string, string>): void {
+  if (!map.size) return;
+  usePlan.setState((state) => {
+    const entry = (e: HistoryEntry): HistoryEntry => ({ ...e, before: remapIds(e.before, map) });
+    return { document: remapIds(state.document, map), past: state.past.map(entry), future: state.future.map(entry) };
+  });
+  for (const [from, to] of map) {
+    session().meshes.rename(from, to);
+    localVersions.delete(from);
+  }
+  for (const [id, info] of localVersions) if (map.has(info.mesh_id) || (info.parent && map.has(info.parent))) {
+    localVersions.set(id, { ...info, mesh_id: map.get(info.mesh_id) ?? info.mesh_id, parent: info.parent ? (map.get(info.parent) ?? info.parent) : null });
+  }
+}
+
+/** Whether what is shown of a mesh differs from its reconstruction because of a surgical step. */
+export function isSimulated(object: StageObject): boolean {
+  const local = localVersions.get(object.version_id);
+  if (local) return local.kind === 'simulated';
+  const mesh = findMesh(object.mesh_id);
+  if (!mesh || mesh.origin === 'simulation') return true;
+  const corrected = usePlan.getState().document.corrected[mesh.id];
+  const moved = object.transform.some((value, i) => Math.abs(value - (i % 5 === 0 ? 1 : 0)) > 1e-6);
+  return moved || (object.version_id !== mesh.current_version.id && object.version_id !== mesh.original_version.id && object.version_id !== corrected);
+}

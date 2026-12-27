@@ -1,0 +1,47 @@
+import Link from 'next/link';
+import type { HelpTopic } from '../parts';
+
+export const account: HelpTopic = {
+  slug: 'account',
+  title: 'Account and security',
+  summary: 'Sign-in, second factor, recovery codes and sessions.',
+  intro: <p>Your account opens the door to patient data. These settings protect it.</p>,
+  sections: [
+    {
+      id: 'password',
+      title: 'Password',
+      body: (
+        <>
+          <p>A password needs at least 12 characters, must not contain your email name, and must not be a common one. A sentence of several unrelated words works well.</p>
+          <p>If you forgot it, use <Link href="/forgot-password">Reset password</Link>. After five wrong attempts the account is locked for a while; waiting is enough to unlock it.</p>
+        </>
+      ),
+    },
+    {
+      id: 'second-factor',
+      title: 'Second factor',
+      body: (
+        <>
+          <p>With a second factor, signing in needs a six-digit code from an authenticator app on your phone, in addition to the password. Set it up under <Link href="/settings?section=security">Settings, Security</Link>. Your institution may require it.</p>
+          <p>You receive ten recovery codes. Each works once in place of the app. Print them or keep them in a password manager, not on the same phone. If you lose the phone and the codes, only the operator of your installation can help.</p>
+        </>
+      ),
+    },
+    {
+      id: 'sessions',
+      title: 'Automatic sign-out',
+      body: (
+        <>
+          <p>NeurOptra signs you out after a period without activity, 30 minutes unless your institution chose another value. Two minutes before, it asks whether you are still there. Uploads and running jobs do not count as activity, but they are not lost: an upload continues after you sign in again, and jobs run on the server.</p>
+          <p>A session ends after 12 hours in any case. After signing in again you return to the page you were on.</p>
+          <p>Settings, Security lists where you are signed in. End every session that you do not recognize, and change your password.</p>
+        </>
+      ),
+    },
+    {
+      id: 'institution',
+      title: 'Join an institution',
+      body: <p>An institution can only be joined by invitation. If you already have an individual account with the invited address, accept the invitation with your current password. Your cases move with you, and the policy of the institution applies to them from then on.</p>,
+    },
+  ],
+};

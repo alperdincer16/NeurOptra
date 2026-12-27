@@ -1,0 +1,302 @@
+"""Series: between encrypted files, database rows and the volumes of the imaging library."""
+
+from __future__ import annotations
+
+import io
+import zipfile
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+from sqlalchemy import select
+
+from neuroptra import engine
+from neuroptra.db import Database, Session, new_id
+from neuroptra.imaging.types import Affine, DataWarning, Volume, from_wire
+from neuroptra.models import Blob, Series, SeriesFrame
+from neuroptra.schemas.imaging import SeriesOut
+from neuroptra.services.values import (
+    IDENTITY,
+    ITEM_BYTES,
+    finite,
+    matrix,
+    one_line,
+    plain_json,
+    rows,
+)
+from neuroptra.storage.vault import CaseVault
+
+_COPY_BYTES = 1024 * 1024
+
+
+def world_affine(series: Series) -> Affine:
+    """Voxel index to case world."""
+    return np.asarray(matrix(series.to_world) @ matrix(series.affine), dtype=np.float64)
+
+
+def voxel_volume_mm3(series: Series) -> float:
+    return float(abs(np.linalg.det(matrix(series.affine)[:3, :3])))
+
+
+# ---------------------------------------------------------------------------------- reading
+
+
+def header(series: Series, data: npt.NDArray[Any] | None = None) -> Volume:
+    """The volume of a series. Without voxels its data is an empty array of the right shape."""
+    if data is None:
+        shape = series.dims if series.frames == 1 else (*series.dims, series.frames)
+        data = np.broadcast_to(np.zeros((), dtype=series.dtype), shape)
+    return Volume(
+        data=data,
+        affine=matrix(series.affine),
+        modality=series.modality,  # type: ignore[arg-type]
+        sequence=series.sequence,  # type: ignore[arg-type]
+        sequence_source=series.sequence_source,  # type: ignore[arg-type]
+        description=series.description,
+        unit=series.unit,
+        source_format=series.source_format,  # type: ignore[arg-type]
+        window=(series.window["center"], series.window["width"]),
+        frame_of_reference_uid=series.frame_of_reference_uid,
+        study_uid=series.study_uid,
+        series_uid=series.series_uid,
+        acquisition_plane=series.acquisition_plane,  # type: ignore[arg-type]
+        metadata=series.details,
+        warnings=[DataWarning(**warning) for warning in series.warnings],
+        deidentified=series.deidentified,
+    )
+
+
+def frame_blobs(db: Session, series_id: str) -> list[Blob]:
+    query = select(Blob).join(SeriesFrame, SeriesFrame.blob_id == Blob.id)
+    return list(db.scalars(query.where(SeriesFrame.series_id == series_id).order_by(SeriesFrame.frame)))
+
+
+def load(database: Database, vault: CaseVault, series: Series) -> Volume:
+    """Reads a series with all its frames into memory."""
+    with database.read() as db:
+        blobs = frame_blobs(db, series.id)
+    size = series.voxels * ITEM_BYTES[series.dtype]
+    raw = bytearray(size * len(blobs))
+    view = memoryview(raw)
+    for index, blob in enumerate(blobs):
+        view[index * size : (index + 1) * size] = vault.read(blob, size=size)
+    # Frames lie one after the other in memory, which is exactly what "frames last, i fastest" means
+    dims = series.dims if series.frames == 1 else (*series.dims, series.frames)
+    return header(series, from_wire(raw, dims, series.dtype))  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------------- writing
+
+
+@dataclass(slots=True)
+class NewSeries:
+    """Files are written, rows are waiting for the transaction."""
+
+    row: Series
+    blobs: list[Blob]
+    frames: list[SeriesFrame] = field(default_factory=list)
+
+    def insert(self, db: Session) -> Series:
+        db.add_all(self.blobs)
+        db.flush()
+        db.add(self.row)
+        db.flush()
+        db.add_all(self.frames)
+        db.flush()
+        return self.row
+
+
+def _wire(data: npt.NDArray[Any]) -> memoryview:
+    """The bytes of one frame, i fastest, without a copy when the array already is in that order."""
+    little = data.astype(data.dtype.newbyteorder("<"), copy=False)
+    return memoryview(np.asfortranarray(little).ravel(order="K")).cast("B")
+
+
+def store(vault: CaseVault, volume: Volume, *, created_by: str | None) -> NewSeries:
+    """Encrypts a volume with its originals and preview. The caller sets ``to_world``."""
+    dtype = volume.data.dtype.name
+    if dtype not in ITEM_BYTES or volume.data.ndim not in (3, 4):
+        raise ValueError(f"Unsupported volume: {dtype}, {volume.data.ndim} dimensions")
+    blobs: list[Blob] = []
+    series_id = new_id()
+    frames = []
+    for index in range(volume.frames):
+        data = volume.data if volume.data.ndim == 3 else volume.data[..., index]
+        blob = vault.write("volume", [_wire(data)], compress=True)
+        blobs.append(blob)
+        frames.append(SeriesFrame(series_id=series_id, frame=index, blob_id=blob.id))
+    thumbnail = vault.write("thumbnail", engine.thumbnail_png(volume))
+    blobs.append(thumbnail)
+    originals = None
+    if volume.source_files:
+        names = original_names(volume.source_files, neutral=volume.deidentified)
+        originals = vault.write("originals", zip_stream(zip(names, volume.source_files, strict=True)))
+        blobs.append(originals)
+
+    center, width = volume.window or engine.default_window(volume)
+    row = Series(
+        id=series_id,
+        case_id=vault.case_id,
+        modality=volume.modality,
+        sequence=volume.sequence,
+        sequence_source=volume.sequence_source,
+        description=one_line(volume.description, 500),
+        source_format=volume.source_format,
+        nx=volume.dims[0],
+        ny=volume.dims[1],
+        nz=volume.dims[2],
+        frames=volume.frames,
+        spacing=[float(value) for value in volume.spacing],
+        affine=rows(volume.affine),
+        to_world=IDENTITY,
+        dtype=dtype,
+        unit=one_line(volume.unit, 20),
+        intensity={key: finite(value) for key, value in engine.intensity_summary(volume).items()},
+        window={"center": finite(center), "width": max(finite(width, 1.0), 1e-6)},
+        acquisition_plane=volume.acquisition_plane,
+        num_files=len(volume.source_files),
+        size_bytes=int(np.prod(volume.data.shape)) * ITEM_BYTES[dtype],
+        warnings=[warning_json(warning) for warning in volume.warnings],
+        deidentified=volume.deidentified,
+        details=plain_json(volume.metadata),
+        frame_of_reference_uid=volume.frame_of_reference_uid,
+        study_uid=volume.study_uid,
+        series_uid=volume.series_uid,
+        originals_blob_id=originals.id if originals else None,
+        thumbnail_blob_id=thumbnail.id,
+        created_by=created_by,
+    )
+    return NewSeries(row, blobs, frames)
+
+
+def warning_json(warning: DataWarning) -> dict[str, str]:
+    return {"code": warning.code, "severity": warning.severity, "message": plain_json(warning.message)}
+
+
+# -------------------------------------------------------------------------------- originals
+
+
+def original_names(files: Sequence[Path], *, neutral: bool) -> list[str]:
+    """Names inside the archive: as uploaded, or numbered when names could identify a patient."""
+    if neutral:
+        width = max(4, len(str(len(files))))
+        return [f"{number:0{width}d}{_extension(path)}" for number, path in enumerate(files, 1)]
+    parents = [set(path.parents) for path in files]
+    shared = max(set.intersection(*parents), key=lambda path: len(path.parts))
+    return [path.relative_to(shared).as_posix() for path in files]
+
+
+def _extension(path: Path) -> str:
+    name = path.name.lower()
+    for known in (".nii.gz", ".nii", ".nrrd", ".nhdr", ".raw.gz", ".raw", ".bval", ".bvec", ".hdr", ".img"):
+        if name.endswith(known):
+            return known
+    return ".dcm"
+
+
+class _Sink(io.RawIOBase):
+    """Collects what the ZIP writer produces until it is passed on."""
+
+    def __init__(self) -> None:
+        self._parts: list[bytes] = []
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: Any) -> int:
+        self._parts.append(bytes(data))
+        return len(self._parts[-1])
+
+    def take(self) -> bytes:
+        content = b"".join(self._parts)
+        self._parts.clear()
+        return content
+
+
+def zip_stream(files: Iterable[tuple[str, Path | bytes]]) -> Iterator[bytes]:
+    """A ZIP archive as a stream, so that its size does not matter. Contents are unchanged."""
+    sink = _Sink()
+    with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED, compresslevel=4) as archive:
+        for name, source in files:
+            # The fixed default date of 1980 keeps the time of the examination out of it
+            info = zipfile.ZipInfo(name)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o600 << 16
+            with archive.open(info, "w", force_zip64=True) as target:
+                if isinstance(source, bytes):
+                    target.write(source)
+                else:
+                    with source.open("rb") as file:
+                        while part := file.read(_COPY_BYTES):
+                            target.write(part)
+                            yield sink.take()
+            yield sink.take()
+    yield sink.take()
+
+
+# --------------------------------------------------------------------------------- response
+
+
+def _alignment_warning(contradicts: bool) -> dict[str, str]:
+    if contradicts:  # both scanners said where they were, and it was not the same place
+        return {
+            "code": "unregistered",
+            "severity": "warning",
+            "message": "This series was acquired in another frame of reference than the reference series. "
+            "Register it before you compare positions.",
+        }
+    return {
+        "code": "unregistered",
+        "severity": "info",
+        "message": "The files do not say whether this series is aligned with the reference series. Check "
+        "the overlay, and register the series if it does not match.",
+    }
+
+
+def present(series: Series, *, aligned: bool, contradicts: bool) -> SeriesOut:
+    """``contradicts``: the headers name two different frames of reference."""
+    extra = [] if aligned else [_alignment_warning(contradicts)]
+    return SeriesOut(
+        id=series.id,
+        case_id=series.case_id,
+        modality=series.modality,  # type: ignore[arg-type]
+        sequence=series.sequence,  # type: ignore[arg-type]
+        sequence_source=series.sequence_source,  # type: ignore[arg-type]
+        description=series.description,
+        source_format=series.source_format,  # type: ignore[arg-type]
+        dims=series.dims,
+        frames=series.frames,
+        spacing=tuple(series.spacing),  # type: ignore[arg-type]
+        affine=series.affine,
+        to_world=series.to_world,
+        dtype=series.dtype,  # type: ignore[arg-type]
+        unit=series.unit,
+        intensity=series.intensity,  # type: ignore[arg-type]
+        window=series.window,  # type: ignore[arg-type]
+        acquisition_plane=series.acquisition_plane,  # type: ignore[arg-type]
+        num_files=series.num_files,
+        size_bytes=series.size_bytes,
+        warnings=[*series.warnings, *extra],  # type: ignore[list-item]
+        deidentified=series.deidentified,
+        metadata=series.details,
+        derived_from=series.derived_from,
+        registration_id=series.registration_id,
+        created_at=series.created_at,
+    )
+
+
+_ANATOMICAL = ("T1C", "T1", "CTA", "CT", "T2", "FLAIR", "MRA", "MRV", "PD", "SWI", "OTHER")
+
+
+def choose_reference(candidates: Sequence[Series]) -> Series:
+    """The series everything else is placed relative to: anatomical, single time point, sharpest."""
+
+    def rank(series: Series) -> tuple[bool, float, int, int]:
+        anatomical = series.sequence in _ANATOMICAL and series.frames == 1
+        kind = _ANATOMICAL.index(series.sequence) if series.sequence in _ANATOMICAL else len(_ANATOMICAL)
+        return not anatomical, round(max(series.spacing), 1), kind, -series.voxels
+
+    return min(candidates, key=rank)

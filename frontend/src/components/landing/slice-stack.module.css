@@ -1,0 +1,15 @@
+/* The path draws itself once, from the entry on the scalp to the target, when it comes into view. */
+.armed .segment { stroke-dashoffset: 1; }
+.armed .ring { opacity: 0; }
+.drawn .segment { animation: draw 320ms linear both; animation-delay: calc(var(--level) * 320ms); }
+.drawn .ring { animation: appear 160ms ease-out both; animation-delay: calc((var(--level) + 1) * 320ms - 40ms); }
+.segment { stroke-dasharray: 1; }
+
+@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes appear { from { opacity: 0; } to { opacity: 1; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .armed .segment { stroke-dashoffset: 0; }
+  .armed .ring { opacity: 1; }
+  .drawn .segment, .drawn .ring { animation: none; }
+}

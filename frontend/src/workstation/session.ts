@@ -1,0 +1,412 @@
+/**
+ * Resources of one open workstation: the graphics context, the workers, and the images, masks
+ * and surfaces that are loaded. Created when the page opens and released when it closes, so
+ * that nothing of a patient stays in memory afterwards.
+ */
+import { api } from '@/lib/api/client';
+import type { MeshVersion, Segmentation, Series } from '@/lib/api/types';
+import { createGeometryClient, type GeometryClient } from '@/lib/geometry/client';
+import type { MeshData } from '@/lib/geometry/mesh';
+import { FrameScheduler, Gpu } from './engine/gpu';
+import { MaskVolume } from './engine/mask-volume';
+import type { PreparedMesh } from './engine/mesh-prep';
+import { GpuMesh } from './engine/scene-renderer';
+import { SliceRenderer } from './engine/slice-renderer';
+import { gridOf, Volume, voxelArray, VolumeTexture } from './engine/volume';
+
+type Listener = () => void;
+class Emitter {
+  private readonly listeners = new Set<Listener>();
+  /** Raised with every change; lets React subscribe through useSyncExternalStore */
+  revision = 0;
+  readonly subscribe = (listener: Listener): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+  emit(): void {
+    this.revision += 1;
+    this.listeners.forEach((listener) => listener());
+  }
+}
+
+/** Runs at most `limit` tasks at once; lower priority numbers first. */
+class Queue {
+  private active = 0;
+  private readonly waiting: { priority: number; run: () => void }[] = [];
+  constructor(private readonly limit: number) {}
+  async run<R>(priority: number, task: () => Promise<R>): Promise<R> {
+    if (this.active >= this.limit) {
+      await new Promise<void>((resolve) => {
+        const at = this.waiting.findIndex((w) => w.priority > priority);
+        this.waiting.splice(at < 0 ? this.waiting.length : at, 0, { priority, run: resolve });
+      });
+    }
+    this.active += 1;
+    try {
+      return await task();
+    } finally {
+      this.active -= 1;
+      this.waiting.shift()?.run();
+    }
+  }
+}
+
+// ------------------------------------------------------------------ images
+
+export interface LoadedImage { volume: Volume; texture: VolumeTexture; usedAt: number }
+export type LoadState = { status: 'loading'; progress: number } | { status: 'error'; message: string } | { status: 'ready' };
+
+const IMAGE_BUDGET = 1.6e9; // bytes of graphics memory
+
+export class ImageStore extends Emitter {
+  private readonly loaded = new Map<string, LoadedImage>();
+  private readonly states = new Map<string, LoadState>();
+  private readonly pending = new Map<string, Promise<LoadedImage>>();
+  constructor(private readonly gpu: Gpu, private readonly signal: AbortSignal) {
+    super();
+  }
+
+  static key = (seriesId: string, frame = 0) => `${seriesId}:${frame}`;
+  peek(seriesId: string | null, frame = 0): LoadedImage | null {
+    const image = seriesId ? (this.loaded.get(ImageStore.key(seriesId, frame)) ?? null) : null;
+    if (image) image.usedAt = performance.now();
+    return image;
+  }
+  state(seriesId: string, frame = 0): LoadState | null {
+    return this.states.get(ImageStore.key(seriesId, frame)) ?? null;
+  }
+
+  load(series: Series, frame = 0): Promise<LoadedImage> {
+    const key = ImageStore.key(series.id, frame);
+    const existing = this.loaded.get(key);
+    if (existing) return Promise.resolve(existing);
+    let promise = this.pending.get(key);
+    if (!promise) {
+      promise = this.fetch(series, frame, key).finally(() => this.pending.delete(key));
+      this.pending.set(key, promise);
+      promise.catch(() => undefined); // reported through state()
+    }
+    return promise;
+  }
+
+  private async fetch(series: Series, frame: number, key: string): Promise<LoadedImage> {
+    const set = (state: LoadState) => {
+      this.states.set(key, state);
+      this.emit();
+    };
+    set({ status: 'loading', progress: 0 });
+    let shown = 0;
+    try {
+      const bytes = series.dims[0] * series.dims[1] * series.dims[2] * { int16: 2, uint8: 1, float32: 4 }[series.dtype];
+      const buffer = await api.series.volume(series.id, frame, {
+        signal: this.signal,
+        bytes,
+        onProgress: (progress) => {
+          if (progress - shown < 0.04) return;
+          shown = progress;
+          set({ status: 'loading', progress });
+        },
+      });
+      const volume = new Volume(series, frame, voxelArray(buffer, series.dtype));
+      this.makeRoom(bytes);
+      const image = { volume, texture: new VolumeTexture(this.gpu, volume), usedAt: performance.now() };
+      this.loaded.set(key, image);
+      set({ status: 'ready' });
+      return image;
+    } catch (error) {
+      if (!this.signal.aborted) set({ status: 'error', message: error instanceof Error ? error.message : 'The image could not be loaded.' });
+      throw error;
+    }
+  }
+
+  private makeRoom(incoming: number): void {
+    let total = incoming + [...this.loaded.values()].reduce((sum, image) => sum + image.texture.bytes, 0);
+    for (const [key, image] of [...this.loaded].sort((a, b) => a[1].usedAt - b[1].usedAt)) {
+      if (total <= IMAGE_BUDGET || performance.now() - image.usedAt < 3000) break;
+      total -= image.texture.bytes;
+      image.texture.dispose();
+      this.loaded.delete(key);
+      this.states.delete(key);
+    }
+  }
+
+  /** The series got a new place in the world, or was deleted. */
+  forget(seriesId: string): void {
+    for (const [key, image] of this.loaded) {
+      if (!key.startsWith(`${seriesId}:`)) continue;
+      image.texture.dispose();
+      this.loaded.delete(key);
+      this.states.delete(key);
+    }
+    this.emit();
+  }
+  restore(): void {
+    this.loaded.forEach((image) => image.texture.upload());
+  }
+  dispose(): void {
+    this.loaded.forEach((image) => image.texture.dispose());
+    this.loaded.clear();
+  }
+}
+
+// ------------------------------------------------------------------- masks
+
+export class MaskStore extends Emitter {
+  /** By series: masks share the voxel grid of their image */
+  readonly volumes = new Map<string, MaskVolume>();
+  private readonly versions = new Map<string, number>();
+  private readonly pending = new Map<string, Promise<void>>();
+  private readonly failed = new Map<string, string>();
+  constructor(private readonly gpu: Gpu, private readonly signal: AbortSignal) {
+    super();
+  }
+
+  volumeFor(series: Series): MaskVolume {
+    let volume = this.volumes.get(series.id);
+    if (!volume) {
+      volume = new MaskVolume(this.gpu, gridOf(series));
+      this.volumes.set(series.id, volume);
+    }
+    return volume;
+  }
+  isLoaded(segmentation: Segmentation): boolean {
+    return this.versions.has(segmentation.id);
+  }
+  loadedVersion(id: string): number | null {
+    return this.versions.get(id) ?? null;
+  }
+  error(id: string): string | null {
+    return this.failed.get(id) ?? null;
+  }
+
+  /** Loads the current version; a newer server version replaces an older loaded one. */
+  load(segmentation: Segmentation, series: Series): Promise<void> {
+    if (this.versions.get(segmentation.id) === segmentation.version) return Promise.resolve();
+    const key = `${segmentation.id}:${segmentation.version}`;
+    let promise = this.pending.get(key);
+    if (!promise) {
+      promise = (async () => {
+        try {
+          const mask = segmentation.voxel_count
+            ? await api.segmentations.mask(segmentation.id, segmentation.version, this.signal)
+            : new Uint8Array(series.dims[0] * series.dims[1] * series.dims[2]);
+          const volume = this.volumeFor(series);
+          volume.add(segmentation.id);
+          volume.write(segmentation.id, mask);
+          this.versions.set(segmentation.id, segmentation.version);
+          this.failed.delete(segmentation.id);
+        } catch (error) {
+          if (!this.signal.aborted) this.failed.set(segmentation.id, error instanceof Error ? error.message : 'The mask could not be loaded.');
+          throw error;
+        } finally {
+          this.pending.delete(key);
+          this.emit();
+        }
+      })();
+      this.pending.set(key, promise);
+      promise.catch(() => undefined);
+    }
+    return promise;
+  }
+
+  /** The loaded voxels are now what the server calls this version. */
+  markSaved(id: string, version: number): void {
+    this.versions.set(id, version);
+  }
+  remove(id: string): void {
+    this.volumes.forEach((volume) => volume.remove(id));
+    this.versions.delete(id);
+    this.emit();
+  }
+  restore(): void {
+    this.volumes.forEach((volume) => volume.upload());
+  }
+  dispose(): void {
+    this.volumes.forEach((volume) => volume.dispose());
+    this.volumes.clear();
+  }
+}
+
+// ---------------------------------------------------------------- surfaces
+
+interface Surface { data: MeshData; gpu: GpuMesh; preview: boolean; usedAt: number }
+const LOD_TRIANGLES = 40_000;
+const SURFACE_BUDGET = 1.2e9;
+
+export class MeshStore extends Emitter {
+  private readonly surfaces = new Map<string, Surface>();
+  private readonly full = new Map<string, Promise<MeshData>>();
+  private readonly errors = new Map<string, string>();
+  private readonly queue = new Queue(3);
+  constructor(private readonly background: GeometryClient, private readonly signal: AbortSignal) {
+    super();
+  }
+
+  /** What can be drawn now: possibly a preview, possibly nothing yet. */
+  peek(versionId: string): Surface | null {
+    const surface = this.surfaces.get(versionId) ?? null;
+    if (surface) surface.usedAt = performance.now();
+    return surface;
+  }
+  error(versionId: string): string | null {
+    return this.errors.get(versionId) ?? null;
+  }
+  /** Exact geometry if it is in memory. Never a preview. */
+  exact(versionId: string): MeshData | null {
+    const surface = this.surfaces.get(versionId);
+    return surface && !surface.preview ? surface.data : null;
+  }
+
+  /** Exact geometry for editing and measuring. */
+  data(versionId: string): Promise<MeshData> {
+    const exact = this.exact(versionId);
+    if (exact) return Promise.resolve(exact);
+    return this.full.get(versionId) ?? Promise.reject(new Error('This surface is no longer in memory. Reload the page.'));
+  }
+
+  /** Loads a version stored on the server, first as a preview when it is large. */
+  load(version: Pick<MeshVersion, 'id' | 'triangle_count'>, priority = 1): Promise<MeshData> {
+    const exact = this.exact(version.id);
+    if (exact) return Promise.resolve(exact);
+    let promise = this.full.get(version.id);
+    if (!promise) {
+      promise = (async () => {
+        try {
+          if (version.triangle_count > 60_000 && !this.surfaces.has(version.id)) {
+            const preview = await this.queue.run(priority - 10, () => this.fetch(version.id, 1));
+            if (!this.exact(version.id)) await this.accept(version.id, preview, true);
+          }
+          const data = await this.queue.run(priority, () => this.fetch(version.id, 0));
+          await this.accept(version.id, data, false);
+          this.errors.delete(version.id);
+          return data;
+        } catch (error) {
+          if (!this.signal.aborted) {
+            this.errors.set(version.id, error instanceof Error ? error.message : 'The surface could not be loaded.');
+            this.emit();
+          }
+          this.full.delete(version.id);
+          throw error;
+        }
+      })();
+      this.full.set(version.id, promise);
+      promise.catch(() => undefined);
+    }
+    return promise;
+  }
+
+  private async fetch(versionId: string, lod: 0 | 1): Promise<MeshData> {
+    return this.background.decode(await api.meshes.geometry(versionId, lod, this.signal));
+  }
+
+  /** Adds geometry made in the browser under a local version id. Resolves once it can be drawn. */
+  async put(versionId: string, data: MeshData): Promise<void> {
+    this.full.set(versionId, Promise.resolve(data));
+    await this.accept(versionId, data, false);
+  }
+
+  private async accept(versionId: string, data: MeshData, preview: boolean): Promise<void> {
+    const prepared: PreparedMesh = await this.background.prepareMesh(data);
+    if (this.signal.aborted) return;
+    this.makeRoom();
+    this.surfaces.get(versionId)?.gpu.dispose();
+    const gpu = new GpuMesh(data, prepared);
+    this.surfaces.set(versionId, { data, gpu, preview, usedAt: performance.now() });
+    this.emit();
+    if (data.indices.length / 3 > LOD_TRIANGLES * 2) {
+      const indices = await this.background.lodIndices(data, LOD_TRIANGLES);
+      if (this.surfaces.get(versionId)?.gpu === gpu) gpu.setLod(indices);
+    }
+  }
+
+  /** A local version was stored on the server and is now known by another id. */
+  rename(from: string, to: string): void {
+    const surface = this.surfaces.get(from);
+    const full = this.full.get(from);
+    if (surface) this.surfaces.set(to, surface);
+    if (full) this.full.set(to, full);
+    this.surfaces.delete(from);
+    this.full.delete(from);
+  }
+
+  /** Versions that must stay in memory because they exist nowhere else. */
+  pinned: (versionId: string) => boolean = (id) => id.startsWith('local-');
+
+  private makeRoom(): void {
+    let total = [...this.surfaces.values()].reduce((sum, s) => sum + s.gpu.bytes, 0);
+    for (const [id, surface] of [...this.surfaces].sort((a, b) => a[1].usedAt - b[1].usedAt)) {
+      if (total <= SURFACE_BUDGET || performance.now() - surface.usedAt < 10_000) break;
+      if (this.pinned(id)) continue;
+      total -= surface.gpu.bytes;
+      surface.gpu.dispose();
+      this.surfaces.delete(id);
+      this.full.delete(id);
+    }
+  }
+  dispose(): void {
+    this.surfaces.forEach((surface) => surface.gpu.dispose());
+    this.surfaces.clear();
+    this.full.clear();
+  }
+}
+
+// ----------------------------------------------------------------- session
+
+export class Session {
+  readonly gpu = new Gpu();
+  readonly frames = new FrameScheduler();
+  readonly slices = new SliceRenderer(this.gpu);
+  private readonly controller = new AbortController();
+  /** Answers tools while the user waits */
+  readonly geometry = createGeometryClient();
+  /** Decoding, analysis and simplification, so that they never delay a tool */
+  readonly background = createGeometryClient();
+  readonly images = new ImageStore(this.gpu, this.controller.signal);
+  readonly masks = new MaskStore(this.gpu, this.controller.signal);
+  readonly meshes = new MeshStore(this.background, this.controller.signal);
+  /** Set while the graphics driver has dropped the context */
+  readonly graphics = new Emitter();
+  graphicsLost = false;
+
+  constructor() {
+    this.gpu.onContextChange((lost) => {
+      this.graphicsLost = lost;
+      if (!lost) {
+        this.images.restore();
+        this.masks.restore();
+      }
+      this.graphics.emit();
+    });
+  }
+  get signal(): AbortSignal {
+    return this.controller.signal;
+  }
+  dispose(): void {
+    this.controller.abort();
+    this.frames.dispose();
+    this.images.dispose();
+    this.masks.dispose();
+    this.meshes.dispose();
+    this.slices.dispose();
+    this.geometry.dispose();
+    this.background.dispose();
+    this.gpu.dispose();
+  }
+}
+
+let current: Session | null = null;
+export function openSession(): Session {
+  current?.dispose();
+  current = new Session();
+  return current;
+}
+export function closeSession(session: Session): void {
+  session.dispose();
+  if (current === session) current = null;
+}
+/** The open session. Only call this from code that runs while the workstation is mounted. */
+export function session(): Session {
+  if (!current) throw new Error('The workstation is closed.');
+  return current;
+}
+export const hasSession = (): boolean => current !== null;

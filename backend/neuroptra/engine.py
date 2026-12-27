@@ -1,0 +1,207 @@
+"""The imaging library as the platform sees it.
+
+Every call into ``imaging``, ``segmentation``, ``meshing`` and ``samples`` goes through this
+module. The library is imported on first use: the API starts quickly, and it still starts when
+a part of the library is missing, in which case only the functions that need it are unavailable.
+
+The functions and their contracts are documented at the end of ``neuroptra/imaging/types.py``.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from importlib import import_module
+from pathlib import Path
+from typing import Any, Literal, cast
+
+import numpy as np
+import numpy.typing as npt
+
+from neuroptra.imaging.types import (
+    Affine,
+    Capability,
+    Deviation,
+    EntryPoint,
+    GridReference,
+    ImagingError,
+    IngestOptions,
+    IngestResult,
+    MaskArray,
+    MeshBuild,
+    MeshGeometry,
+    MeshMetrics,
+    Progress,
+    RegistrationResult,
+    SampleCase,
+    SegmentationOutcome,
+    Volume,
+)
+
+log = logging.getLogger(__name__)
+
+# Replacements installed by tests, keyed by "module:function"
+overrides: dict[str, EntryPoint] = {}
+
+
+class EngineUnavailableError(ImagingError):
+    def __init__(self, target: str) -> None:
+        super().__init__(
+            "engine_unavailable",
+            "This function is not installed on this server. Ask your administrator to check it.",
+        )
+        self.target = target
+
+
+def _entry(target: str) -> EntryPoint:
+    if (replacement := overrides.get(target)) is not None:
+        return replacement
+    module, _, name = target.partition(":")
+    try:
+        return cast(EntryPoint, getattr(import_module(f"neuroptra.{module}"), name))
+    except (ImportError, AttributeError) as exc:
+        log.error("Imaging function %s is not available: %s", target, exc)
+        raise EngineUnavailableError(target) from exc
+
+
+def available(*targets: str) -> bool:
+    """Whether all functions exist, for the capability report."""
+    for target in targets:
+        if target in overrides:
+            continue
+        module, _, name = target.partition(":")
+        try:
+            if not hasattr(import_module(f"neuroptra.{module}"), name):
+                return False
+        except ImportError:
+            return False
+    return True
+
+
+# ------------------------------------------------------------------------------------ images
+
+
+def ingest_files(
+    files: list[Path],
+    options: IngestOptions,
+    references: list[GridReference],
+    workdir: Path,
+    progress: Progress,
+) -> IngestResult:
+    return _entry("imaging.ingest:ingest_files")(files, options, references, workdir, progress)
+
+
+def intensity_summary(volume: Volume) -> dict[str, float]:
+    return _entry("imaging.volume:intensity_summary")(volume)
+
+
+def default_window(volume: Volume) -> tuple[float, float]:
+    return _entry("imaging.volume:default_window")(volume)
+
+
+def thumbnail_png(volume: Volume, size: int = 256) -> bytes:
+    return _entry("imaging.volume:thumbnail_png")(volume, size)
+
+
+def write_volume(data: npt.NDArray[Any], affine: Affine, fmt: Literal["nifti", "nrrd"]) -> tuple[bytes, str]:
+    return _entry("imaging.volume:write_volume")(data, affine, fmt)
+
+
+def register(fixed: Volume, moving: Volume, mode: str, progress: Progress) -> RegistrationResult:
+    return _entry("imaging.registration:register")(fixed, moving, mode, progress)
+
+
+# ----------------------------------------------------------------------------- segmentations
+
+
+def structures() -> list[Any]:
+    """The structure catalogue; empty when the library is not installed."""
+    if "segmentation.catalogue:STRUCTURES" in overrides:
+        return cast(list[Any], overrides["segmentation.catalogue:STRUCTURES"])
+    try:
+        return cast(list[Any], import_module("neuroptra.segmentation.catalogue").STRUCTURES)
+    except (ImportError, AttributeError):
+        return []
+
+
+def structure(key: str) -> Any | None:
+    return next((item for item in structures() if item.key == key), None)
+
+
+def capabilities(volume: Volume, others: list[Volume]) -> list[Capability]:
+    return _entry("segmentation.auto:capabilities")(volume, others)
+
+
+def segment(volume: Volume, structures: list[str], progress: Progress) -> SegmentationOutcome:
+    return _entry("segmentation.auto:segment")(volume, structures, progress)
+
+
+def mask_quality(mask: MaskArray) -> dict[str, Any]:
+    return _entry("segmentation.auto:mask_quality")(mask)
+
+
+def model_registry() -> list[dict[str, Any]]:
+    return _entry("segmentation.auto:model_registry")()
+
+
+def export_masks(
+    masks: list[tuple[str, str, str, MaskArray]],
+    affine: Affine,
+    source: Volume | None,
+    source_dicom: list[Path],
+    fmt: str,
+    combined: bool,
+) -> list[tuple[str, bytes]]:
+    return _entry("segmentation.exporters:export_masks")(masks, affine, source, source_dicom, fmt, combined)
+
+
+# ----------------------------------------------------------------------------------- meshes
+
+
+def mesh_from_mask(
+    mask: MaskArray,
+    affine: Affine,
+    *,
+    smoothing: str = "standard",
+    max_deviation_mm: float | None = None,
+    progress: Progress,
+) -> MeshBuild:
+    return _entry("meshing.build:mesh_from_mask")(
+        mask, affine, smoothing=smoothing, max_deviation_mm=max_deviation_mm, progress=progress
+    )
+
+
+def preview_mesh(geometry: MeshGeometry) -> MeshGeometry:
+    return _entry("meshing.build:preview_mesh")(geometry)
+
+
+def mask_from_mesh(geometry: MeshGeometry, dims: Sequence[int], affine: Affine) -> MaskArray:
+    return _entry("meshing.build:mask_from_mesh")(geometry, tuple(dims), affine)
+
+
+def mesh_metrics(geometry: MeshGeometry) -> MeshMetrics:
+    return _entry("meshing.build:mesh_metrics")(geometry)
+
+
+def mesh_deviation(a: MeshGeometry, b: MeshGeometry, tolerance_mm: float) -> Deviation:
+    return _entry("meshing.build:mesh_deviation")(a, b, tolerance_mm)
+
+
+def encode_npmg(geometry: MeshGeometry) -> bytes:
+    return _entry("meshing.codec:encode_npmg")(geometry)
+
+
+def decode_npmg(raw: bytes) -> MeshGeometry:
+    return _entry("meshing.codec:decode_npmg")(raw)
+
+
+def encode_npst(offsets: npt.NDArray[np.uint32], points: npt.NDArray[np.float32]) -> bytes:
+    return _entry("meshing.codec:encode_npst")(offsets, points)
+
+
+def export_mesh(items: list[tuple[str, MeshGeometry, str]], fmt: str, space: str) -> list[tuple[str, bytes]]:
+    return _entry("meshing.exporters:export_mesh")(items, fmt, space)
+
+
+def build_sample(name: str, progress: Progress) -> SampleCase:
+    return _entry("samples:build_sample")(name, progress)

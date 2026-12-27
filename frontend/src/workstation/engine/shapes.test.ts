@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import type { Trajectory, Vec3 } from '@/lib/api/types';
+import { checkSolidity } from '@/lib/geometry/audit';
+import { measureMesh } from '@/lib/geometry/measure';
+import { dist } from '@/lib/vec';
+import { contactCenters, corridorMesh, implantParts, smallContour, sphereMesh, sweep } from './shapes';
+
+const trajectory = (points: Vec3[], corridor: Trajectory['corridor']): Trajectory =>
+  ({ id: 't', name: '', purpose: 'surgical', points, color: '#fff', visible: true, preferred: false, corridor, implant: null, notes: '', created_at: '' });
+
+describe('swept shapes', () => {
+  it('makes closed solids of the right volume, also with bends', () => {
+    const cylinder = sweep([[0, 0, 0], [0, 0, 50]], [5, 5], 96);
+    expect(checkSolidity(cylinder).solid).toBe(true);
+    expect(measureMesh(cylinder).volumeMm3! / (Math.PI * 25 * 50)).toBeCloseTo(1, 2);
+    const cone = corridorMesh(trajectory([[0, 0, 0], [30, 0, 0]], { shape: 'cone', entry_radius_mm: 12, target_radius_mm: 4 }))!;
+    expect(measureMesh(cone).volumeMm3! / ((Math.PI * 30 * (144 + 48 + 16)) / 3)).toBeCloseTo(1, 2);
+    const bent = sweep([[0, 0, 0], [0, 0, 40], [0, 25, 70]], [4, 4, 4], 64);
+    expect(checkSolidity(bent).solid).toBe(true);
+    // A mitered tube has the volume of its axis length times its cross-section.
+    expect(measureMesh(bent).volumeMm3! / (Math.PI * 16 * (40 + Math.hypot(25, 30)))).toBeCloseTo(1, 1);
+    expect(checkSolidity(sphereMesh([1, 2, 3], 4)).solid).toBe(true);
+  });
+
+  it('places screws from the entry point and electrode contacts from the tip', () => {
+    const [shaft] = implantParts([[0, 0, 0], [0, 40, 0]], { kind: 'screw', diameter_mm: 6, length_mm: 45, head_diameter_mm: 12, head_length_mm: 8 });
+    let reach = 0;
+    for (let i = 1; i < shaft.mesh.positions.length; i += 3) reach = Math.max(reach, shaft.mesh.positions[i]);
+    expect(reach).toBeCloseTo(45, 1);
+    const centers = contactCenters([[0, 0, 60], [0, 0, 0]], { kind: 'electrode', diameter_mm: 1.27, contacts: 4, contact_length_mm: 1.5, contact_spacing_mm: 0.5, tip_length_mm: 1.5 });
+    expect(centers.map((c) => c[2])).toEqual([2.25, 4.25, 6.25, 8.25]);
+  });
+
+  it('cuts a corridor with a slice plane', () => {
+    const tube = sweep([[0, 0, -20], [0, 0, 20]], [6, 6], 64);
+    const outline = smallContour(tube, [0, 0, 1], 3);
+    expect(outline.length).toBeGreaterThanOrEqual(64);
+    for (const [a] of outline) expect(dist(a, [0, 0, 3])).toBeCloseTo(6, 0);
+  });
+});

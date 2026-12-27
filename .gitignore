@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local state: databases, uploaded imaging, generated keys
+/var/
+backend/var/
+*.sqlite3*
+.env
+.env.*
+!.env.example
+
+# Patient data must never be committed. The bundled atlas is the only exception.
+*.dcm
+*.nii
+*.nii.gz
+*.nrrd
+!backend/neuroptra/assets/**
+
+.DS_Store

@@ -1,0 +1,404 @@
+import type { CameraState, ClipPlane, PlanStage, StageObject, Vec3 } from '@/lib/api/types';
+import { add, along, dist, dot, frameMatrix, scale, sub, transformPoint } from '@/lib/vec';
+import { frameSphere, orbit, pan, STANDARD_VIEWS, ViewProjection, zoom, type Sphere, type StandardView } from '../engine/camera';
+import { live } from '../engine/live';
+import { raycast, SceneRenderer, type HalfSpace, type PickHit, type SceneItem, type SlicePlaneItem, type VolumeRendering } from '../engine/scene-renderer';
+import { resolveTransfer, transferTexture } from '../engine/transfer';
+import { gridCorners, gridOf } from '../engine/volume';
+import { session } from '../session';
+import { findMesh, findSeries } from '../state/case';
+import { currentStage } from '../state/plan';
+import { PLANE_COLORS, setView, SLICE_KINDS, sliceAxes, view, windowOf } from '../state/view';
+import { toolById, type ScenePointer } from '../tools/types';
+import { decorations, drawSceneMarks } from './marks';
+import { drawText, Pane, SANS, type PanePointer } from './pane';
+import { redrawScenes, scenePanes } from './panes';
+
+export const SCENE_BACKGROUND = '#0b1220';
+type Gesture = 'tool' | 'orbit' | 'pan' | 'widget' | null;
+
+/** A step to show instead of the active one, for comparisons. */
+export interface SceneSource { label: string; stage: PlanStage }
+
+const WIDGET = { size: 34, margin: 46 };
+
+/** The 3D view of one step. All 3D panes share the camera, so comparisons stay aligned. */
+export class ScenePane extends Pane {
+  private readonly renderer = new SceneRenderer(session().gpu);
+  private gesture: Gesture = null;
+  private moving = false;
+  private settle: ReturnType<typeof setTimeout> | undefined;
+  private lastFrame = 0;
+  private slow = 0;
+  private transfer: { key: string; value: ReturnType<typeof transferTexture> } | null = null;
+  private pressed: PanePointer | null = null;
+  source: SceneSource | null = null;
+
+  constructor(host: HTMLElement) {
+    super(host);
+    scenePanes.add(this);
+    this.invalidate();
+  }
+
+  setSource(source: SceneSource | null): void {
+    this.source = source;
+    this.invalidate();
+  }
+
+  // ----------------------------------------------------------------- scene
+
+  private get playing() {
+    return this.source ? null : live.playback;
+  }
+  get stage(): PlanStage {
+    return this.source?.stage ?? currentStage();
+  }
+  objects(): StageObject[] {
+    const { isolated } = view();
+    const objects = this.playing?.objects ?? this.stage.objects;
+    return objects.filter((object) => object.visible && (!isolated || isolated.includes(object.mesh_id)));
+  }
+
+  clipsFor(meshId: string, clips: ClipPlane[] = this.stage.clips): HalfSpace[] {
+    return clips.filter((clip) => clip.enabled && (!clip.scope || clip.scope.includes(meshId)));
+  }
+
+  items(): SceneItem[] {
+    const state = view();
+    const { meshes } = session();
+    const items: SceneItem[] = [];
+    for (const object of this.objects()) {
+      const preview = this.source || this.playing ? undefined : live.objects.get(object.mesh_id);
+      let mesh = preview?.mesh ?? this.playing?.meshes.get(object.mesh_id);
+      if (!mesh) {
+        const surface = meshes.peek(object.version_id);
+        if (!surface || surface.preview) requestSurface(object);
+        if (!surface) continue;
+        mesh = surface.gpu;
+      }
+      const selected = !this.source && !this.playing && object.mesh_id === state.selectedMesh;
+      items.push({
+        id: object.mesh_id,
+        mesh,
+        matrix: preview?.matrix ?? object.transform,
+        color: object.color,
+        opacity: preview?.opacity ?? object.opacity,
+        material: object.material ?? 'tissue',
+        wireframe: object.wireframe,
+        clips: this.clipsFor(object.mesh_id),
+        highlight: selected && state.mode !== 'review' ? 'selected' : !this.playing && object.mesh_id === state.hoveredMesh ? 'hover' : null,
+        heat: live.heat && !preview?.mesh && live.heat.versionId === object.version_id && !this.source ? live.heat : null,
+        carve: preview?.carve,
+        live: preview?.surface,
+      });
+    }
+    return items;
+  }
+
+  /** Everything visible, for the depth range and for framing. */
+  sphere(items: SceneItem[] = this.items()): Sphere {
+    const spheres = items.map((item) => {
+      const { center, radius } = item.mesh.sphere;
+      const m = item.matrix;
+      return { center: transformPoint(m, center), radius: radius * Math.max(Math.hypot(m[0], m[1], m[2]), Math.hypot(m[4], m[5], m[6]), Math.hypot(m[8], m[9], m[10])) };
+    });
+    if (!spheres.length) {
+      const series = findSeries(view().seriesId);
+      if (!series) return { center: [0, 0, 0], radius: 120 };
+      const corners = gridCorners(gridOf(series));
+      const center = scale(corners.reduce((sum, p) => add(sum, p)), 1 / 8);
+      return { center, radius: dist(center, corners[0]) };
+    }
+    let { center, radius } = spheres[0];
+    for (const s of spheres.slice(1)) {
+      const d = dist(center, s.center);
+      if (d + s.radius <= radius) continue;
+      if (d + radius <= s.radius) ({ center, radius } = s);
+      else {
+        const r = (d + radius + s.radius) / 2;
+        center = along(center, scale(sub(s.center, center), 1 / d), r - radius);
+        radius = r;
+      }
+    }
+    return { center, radius };
+  }
+
+  camera(): CameraState {
+    return this.playing?.camera ?? view().camera ?? this.framed('anterior');
+  }
+  private framed(name: StandardView): CameraState {
+    const { from, up } = STANDARD_VIEWS[name];
+    return frameSphere(this.sphere(), from, up, { aspect: this.width / Math.max(1, this.height) });
+  }
+
+  projection(width = this.width, height = this.height, items = this.items()): ViewProjection {
+    const sphere = this.sphere(items);
+    // Slice planes, tools and trajectories reach beyond the anatomy.
+    return new ViewProjection(this.camera(), width, height, { center: sphere.center, radius: Math.max(sphere.radius * 1.35, 60) });
+  }
+
+  protected drawImage(width: number, height: number): void {
+    const { gpu } = session();
+    const now = performance.now();
+    if (this.moving) {
+      // Lower the resolution while turning when the graphics card cannot keep up.
+      const interval = now - this.lastFrame;
+      if (interval < 1000) this.slow = Math.min(1, Math.max(0, this.slow + (interval > 45 ? 0.25 : interval < 24 ? -0.05 : 0)));
+    }
+    this.lastFrame = now;
+    const quality = this.moving ? (gpu.software ? 0.5 : 1 - 0.45 * this.slow) : 1;
+    const w = Math.max(2, Math.round(width * quality));
+    const h = Math.max(2, Math.round(height * quality));
+    this.render(w, h);
+    gpu.present(this.imageContext, w, h, width, height);
+  }
+
+  /** Draws into the shared canvas; also used for high-resolution images and videos. */
+  render(width: number, height: number, options: { background?: string; planes?: boolean } = {}): void {
+    const background = options.background ?? SCENE_BACKGROUND;
+    session().gpu.begin(width, height, background);
+    const items = this.items();
+    const ghosts = this.source || this.playing ? null : live;
+    const { solids, glass } = decorations(this.stage);
+    this.renderer.draw({
+      view: this.projection(width, height, items),
+      background,
+      items,
+      solids: [...solids, ...(ghosts?.solids.values() ?? [])],
+      glass: [...glass, ...(ghosts?.glass.values() ?? [])],
+      planes: options.planes === false ? [] : this.slicePlanes(),
+      volume: this.volumeRendering(),
+      cutImage: this.cutImage(),
+      moving: this.moving,
+    }, width, height);
+  }
+
+  private currentImage() {
+    const series = findSeries(view().seriesId);
+    if (!series) return null;
+    const frame = Math.min(view().frame, series.frames - 1);
+    const loaded = session().images.peek(series.id, frame);
+    if (!loaded) return void session().images.load(series, frame).catch(() => undefined), null;
+    const w = windowOf(series);
+    return { series, volume: loaded.texture, lower: w.center - w.width / 2, upper: w.center + w.width / 2 };
+  }
+  private cutImage() {
+    return view().imageOnCuts && this.stage.clips.some((clip) => clip.enabled) ? this.currentImage() : null;
+  }
+
+  private slicePlanes(): SlicePlaneItem[] {
+    const state = view();
+    const shown = SLICE_KINDS.filter((kind) => state.planesIn3d[kind]);
+    const image = shown.length ? this.currentImage() : null;
+    if (!image) return [];
+    const corners = gridCorners(gridOf(image.series));
+    return shown.map((kind) => {
+      const { right, up, normal } = sliceAxes(kind);
+      const extent = (axis: Vec3) => {
+        const values = corners.map((corner) => dot(corner, axis));
+        return [Math.min(...values), Math.max(...values)];
+      };
+      const [r0, r1] = extent(right);
+      const [u0, u1] = extent(up);
+      const center = add(add(scale(right, (r0 + r1) / 2), scale(up, (u0 + u1) / 2)), scale(normal, dot(state.cursor, normal)));
+      return { matrix: frameMatrix(right, up, normal, center), halfWidth: (r1 - r0) / 2, halfHeight: (u1 - u0) / 2, image, border: PLANE_COLORS[kind] };
+    });
+  }
+
+  private volumeRendering(): VolumeRendering | null {
+    const { volume } = view();
+    const image = volume.enabled ? this.currentImage() : null;
+    if (!image) return null;
+    const preset = resolveTransfer(volume.transfer, image.series);
+    const key = `${preset}|${image.series.id}|${preset === 'mip' ? `${image.lower}:${image.upper}` : ''}`;
+    if (this.transfer?.key !== key) {
+      this.transfer?.value.texture.dispose();
+      this.transfer = { key, value: transferTexture(preset, image.series) };
+    }
+    const { texture, lower, upper, mip } = this.transfer.value;
+    return { image: image.volume, transfer: texture, lower: mip ? image.lower : lower, upper: mip ? image.upper : upper, mip, density: volume.density * 1.6, clips: this.stage.clips.filter((clip) => clip.enabled && !clip.scope) };
+  }
+
+  protected drawOverlay(ctx: CanvasRenderingContext2D): void {
+    if (this.playing) return;
+    const projection = this.projection();
+    drawSceneMarks(ctx, this, projection);
+    if (!this.source) toolById(view().tool)?.drawScene?.(ctx, this);
+    this.drawWidget(ctx, projection);
+    if (this.source) drawText(ctx, this.source.label, 12, 20, { font: `600 12px ${SANS}` });
+    else if (scenePanes.size > 1) drawText(ctx, this.stage.name, 12, 20, { font: `600 12px ${SANS}` });
+  }
+
+  // ---------------------------------------------------------------- widget
+
+  private widgetPoints(projection: ViewProjection): { view: StandardView; letter: string; x: number; y: number; depth: number }[] {
+    const { right, up, forward } = projection.axes;
+    const cx = WIDGET.margin;
+    const cy = this.height - WIDGET.margin;
+    const letters: [StandardView, string][] = [['right', 'R'], ['left', 'L'], ['anterior', 'A'], ['posterior', 'P'], ['superior', 'S'], ['inferior', 'I']];
+    return letters.map(([name, letter]) => {
+      const d = STANDARD_VIEWS[name].from;
+      return { view: name, letter, x: cx + dot(d, right) * WIDGET.size, y: cy - dot(d, up) * WIDGET.size, depth: dot(d, forward) };
+    });
+  }
+  private drawWidget(ctx: CanvasRenderingContext2D, projection: ViewProjection): void {
+    if (this.width < 200) return;
+    const cx = WIDGET.margin;
+    const cy = this.height - WIDGET.margin;
+    const color: Record<string, string> = { R: PLANE_COLORS.sagittal, L: PLANE_COLORS.sagittal, A: PLANE_COLORS.coronal, P: PLANE_COLORS.coronal, S: PLANE_COLORS.axial, I: PLANE_COLORS.axial };
+    for (const p of this.widgetPoints(projection).sort((a, b) => b.depth - a.depth)) {
+      ctx.globalAlpha = p.depth > 0.35 ? 0.35 : 1;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(p.x, p.y);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = color[p.letter];
+      ctx.stroke();
+      drawText(ctx, p.letter, p.x, p.y, { font: `600 12px ${SANS}`, color: '#ffffff', align: 'center', baseline: 'middle' });
+    }
+    ctx.globalAlpha = 1;
+  }
+  private widgetAt(p: PanePointer): StandardView | null {
+    if (Math.hypot(p.x - WIDGET.margin, p.y - (this.height - WIDGET.margin)) > WIDGET.size + 14) return null;
+    const near = this.widgetPoints(this.projection()).filter((w) => w.depth < 0.35).map((w) => ({ w, d: Math.hypot(w.x - p.x, w.y - p.y) })).sort((a, b) => a.d - b.d)[0];
+    return near && near.d < 13 ? near.w.view : null;
+  }
+
+  // --------------------------------------------------------------- picking
+
+  /** Nearest visible surface at a pane position. `targets` limits which meshes count. */
+  pick(x: number, y: number, targets: string[] | null = null): PickHit | null {
+    const ray = this.projection().rayAt(x, y);
+    // Glass-like structures are looked through unless they are the target.
+    const items = this.items().filter((item) => (targets ? targets.includes(item.id) : item.opacity > 0.25));
+    return raycast(items, ray.origin, ray.direction)[0] ?? null;
+  }
+  pickAll(x: number, y: number, targets: string[] | null = null): PickHit[] {
+    const ray = this.projection().rayAt(x, y);
+    return raycast(this.items().filter((item) => !targets || targets.includes(item.id)), ray.origin, ray.direction);
+  }
+
+  private tool() {
+    const tool = toolById(view().tool);
+    return tool && tool.works !== 'slice' && !this.source ? tool : null;
+  }
+  private pointerFor(p: PanePointer): ScenePointer {
+    return { ...p, on: '3d', pane: this, hit: this.pick(p.x, p.y, this.tool()?.targets?.() ?? null) };
+  }
+
+  // ------------------------------------------------------------ navigation
+
+  /** Marks the camera as moving; full quality returns shortly after the last change. */
+  move(camera: CameraState): void {
+    scenePanes.forEach((pane) => pane.startMoving());
+    setView({ camera });
+  }
+  private startMoving(): void {
+    this.moving = true;
+    clearTimeout(this.settle);
+    this.settle = setTimeout(() => {
+      this.moving = false;
+      this.invalidate();
+    }, 160);
+  }
+
+  protected onDown(p: PanePointer): void {
+    if (view().activePane !== '3d') setView({ activePane: '3d' });
+    this.pressed = p;
+    const tool = this.tool();
+    const widget = p.button === 0 ? this.widgetAt(p) : null;
+    if (widget) {
+      this.gesture = 'widget';
+      this.lookFrom(widget);
+    } else if (p.button === 1 || (p.button === 0 && p.shift && !tool) || (p.button === 2 && (!tool || p.shift))) this.gesture = 'pan';
+    else if (p.button === 0 && tool?.down && tool.down(this.pointerFor(p)) !== false) this.gesture = 'tool';
+    else this.gesture = 'orbit';
+    this.updateCursor(p);
+  }
+  protected onMove(p: PanePointer, dx: number, dy: number): void {
+    if (this.pressed && Math.hypot(p.x - this.pressed.x, p.y - this.pressed.y) > (p.touch ? 10 : 4)) this.pressed = null;
+    if (this.gesture === 'tool') return this.tool()?.move?.(this.pointerFor(p), dx, dy);
+    const camera = this.camera();
+    if (this.gesture === 'orbit') {
+      const speed = Math.PI / Math.max(280, Math.min(this.width, this.height));
+      this.move(p.alt ? orbit(camera, 0, 0, dx * speed) : orbit(camera, dx * speed, dy * speed));
+    } else if (this.gesture === 'pan') this.panBy(dx, dy);
+  }
+  panBy(dx: number, dy: number): void {
+    this.move(pan(this.camera(), dx / this.height, -dy / this.height));
+  }
+  protected onUp(p: PanePointer): void {
+    if (this.gesture === 'tool') this.tool()?.up?.(this.pointerFor(p));
+    else if (this.gesture === 'orbit' && this.pressed && p.button === 0) this.tool()?.click?.(this.pointerFor(p));
+    this.pressed = null;
+    this.gesture = null;
+    this.updateCursor(p);
+  }
+  protected onHover(p: PanePointer): void {
+    this.tool()?.hover?.(this.pointerFor(p));
+    this.updateCursor(p);
+  }
+  protected onLeave(): void {
+    this.tool()?.leave?.();
+    if (view().hoveredMesh) setView({ hoveredMesh: null });
+  }
+  protected onDoubleClick(p: PanePointer): void {
+    const tool = this.tool();
+    if (tool?.doubleClick) return tool.doubleClick(this.pointerFor(p));
+    const hit = this.pick(p.x, p.y);
+    if (!hit) return;
+    // Turn around the point that was double-clicked from now on.
+    const camera = this.camera();
+    const shift = sub(hit.point, camera.target);
+    const { forward } = this.projection().axes;
+    const lateral = along(shift, forward, -dot(shift, forward));
+    this.move({ ...camera, target: hit.point, position: add(camera.position, lateral) });
+  }
+  protected onWheel(p: PanePointer, delta: number): void {
+    if ((p.alt || p.shift) && this.tool()?.wheel?.(this.pointerFor(p), delta)) return;
+    const camera = this.camera();
+    const anchor = this.pick(p.x, p.y)?.point ?? this.projection().onPlaneThrough(camera.target, p.x, p.y) ?? camera.target;
+    this.move(zoom(camera, Math.exp(-delta * 0.0016), anchor));
+  }
+  protected onPinch(dx: number, dy: number, scaleBy: number, turn: number): void {
+    this.move(orbit(zoom(pan(this.camera(), dx / this.height, -dy / this.height), scaleBy), 0, 0, turn));
+  }
+
+  lookFrom(name: StandardView): void {
+    const camera = this.camera();
+    const { from, up } = STANDARD_VIEWS[name];
+    this.move({ ...camera, position: along(camera.target, from, dist(camera.position, camera.target)), up });
+  }
+  /** Shows everything, or one structure, from the current direction. */
+  frame(meshId?: string): void {
+    const items = this.items();
+    const chosen = meshId ? items.filter((item) => item.id === meshId) : items;
+    const camera = this.camera();
+    const from = sub(camera.position, camera.target);
+    this.move(frameSphere(this.sphere(chosen.length ? chosen : items), from, camera.up, { aspect: this.width / Math.max(1, this.height), fov: camera.fov, orthographic: camera.orthographic }));
+  }
+
+  private updateCursor(p: PanePointer): void {
+    const tool = this.tool();
+    this.element.style.cursor =
+      this.gesture === 'orbit' || this.gesture === 'pan' ? 'grabbing' : this.widgetAt(p) ? 'pointer' : tool ? (tool.cursor?.({ ...p, on: '3d', pane: this, hit: null }) ?? 'crosshair') : 'grab';
+  }
+
+  override dispose(): void {
+    clearTimeout(this.settle);
+    scenePanes.delete(this);
+    this.transfer?.value.texture.dispose();
+    this.renderer.dispose();
+    super.dispose();
+  }
+}
+
+/** Loads what a step shows. Triangle counts are only known for current versions; others load as if large. */
+export function requestSurface(object: Pick<StageObject, 'mesh_id' | 'version_id'>): void {
+  const { meshes } = session();
+  if (meshes.error(object.version_id) || object.version_id.startsWith('local-')) return;
+  const mesh = findMesh(object.mesh_id);
+  const version = [mesh?.current_version, mesh?.original_version].find((v) => v?.id === object.version_id);
+  void meshes.load({ id: object.version_id, triangle_count: version?.triangle_count ?? 100_000 }).then(redrawScenes, () => undefined);
+}
+

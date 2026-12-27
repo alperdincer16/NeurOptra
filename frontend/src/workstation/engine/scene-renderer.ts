@@ -1,0 +1,597 @@
+/**
+ * Draws the 3D scene of one pane.
+ *
+ * Opaque surfaces come first. Every translucent structure is then drawn by itself into a layer
+ * (its nearest surface only, hidden by opaque ones) and blended from far to near. A structure
+ * therefore looks like a clean glass shell, and nothing inside another translucent structure
+ * ever disappears: a tumor stays visible through brain, dura and skull at the same time.
+ */
+import * as THREE from 'three';
+import type { Vec3 } from '@/lib/api/types';
+import type { MeshData } from '@/lib/geometry/mesh';
+import { dot, perpendicular } from '@/lib/vec';
+import type { Sphere, ViewProjection } from './camera';
+import { screenQuad, type Gpu } from './gpu';
+import { bufferGeometryOf, bvhOf, type PreparedMesh } from './mesh-prep';
+import {
+  capFragment, compositeFragment, compositeVertex, flatFragment, flatVertex, MATERIALS, planeFragment, planeVertex, stencilFragment, surfaceFragment, surfaceVertex, volumeFragment,
+  type MaterialKey,
+} from './shading';
+import type { VolumeTexture } from './volume';
+
+export interface HalfSpace { normal: Vec3; constant: number }
+export interface Capsule { a: Vec3; b: Vec3; radius: number }
+
+/** GPU buffers of one immutable mesh, shared by all panes that show it. */
+export class GpuMesh {
+  readonly geometry: THREE.BufferGeometry;
+  /** Same vertices, fewer triangles; drawn while the camera moves */
+  lod: THREE.BufferGeometry | null = null;
+  readonly sphere: Sphere;
+  constructor(readonly data: MeshData, readonly prepared: PreparedMesh) {
+    this.geometry = bufferGeometryOf(data);
+    this.geometry.setAttribute('aShade', new THREE.BufferAttribute(prepared.shading, 4, true));
+    this.sphere = boundingSphere(data.positions);
+    this.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(...this.sphere.center), this.sphere.radius);
+  }
+  setLod(indices: Uint32Array): void {
+    this.lod?.dispose();
+    this.lod = new THREE.BufferGeometry();
+    for (const [name, attribute] of Object.entries(this.geometry.attributes)) this.lod.setAttribute(name, attribute);
+    this.lod.setIndex(new THREE.BufferAttribute(indices, 1));
+    this.lod.boundingSphere = this.geometry.boundingSphere;
+  }
+  get bytes(): number {
+    return this.data.positions.byteLength * 1.7 + this.data.indices.byteLength * 2;
+  }
+  dispose(): void {
+    this.geometry.dispose();
+    this.lod?.dispose();
+  }
+}
+
+export function boundingSphere(positions: ArrayLike<number>): Sphere {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < positions.length; i += 3) {
+    for (let c = 0; c < 3; c++) {
+      min[c] = Math.min(min[c], positions[i + c]);
+      max[c] = Math.max(max[c], positions[i + c]);
+    }
+  }
+  if (min[0] > max[0]) return { center: [0, 0, 0], radius: 1 };
+  const center: Vec3 = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+  let r = 0;
+  for (let i = 0; i < positions.length; i += 3) r = Math.max(r, Math.hypot(positions[i] - center[0], positions[i + 1] - center[1], positions[i + 2] - center[2]));
+  return { center, radius: Math.max(r, 0.1) };
+}
+
+export interface CutImage { volume: VolumeTexture; lower: number; upper: number }
+
+export interface SceneItem {
+  id: string;
+  mesh: GpuMesh;
+  /** Column-major */
+  matrix: number[];
+  color: string;
+  opacity: number;
+  material: MaterialKey;
+  wireframe: boolean;
+  clips: HalfSpace[];
+  highlight?: 'hover' | 'selected' | null;
+  /** Grayed out while another structure is being edited */
+  muted?: boolean;
+  /** Signed distance per vertex and the range of the color scale in mm: [full color, tolerance] */
+  heat?: { values: Float32Array; range: [number, number] } | null;
+  /** Tool volumes already removed on screen while the worker computes the real cut */
+  carve?: Capsule[];
+  /** Vertices being sculpted; replaces the mesh's own buffers */
+  live?: LiveSurface | null;
+}
+
+/** Editable copy of a surface's vertices during a sculpting stroke. */
+export class LiveSurface {
+  readonly geometry: THREE.BufferGeometry;
+  private readonly position: THREE.BufferAttribute;
+  private readonly shading: THREE.BufferAttribute;
+  constructor(indices: Uint32Array, positions: Float32Array, shading: Int16Array, sphere: Sphere) {
+    this.geometry = new THREE.BufferGeometry();
+    this.position = new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage);
+    this.shading = new THREE.BufferAttribute(shading, 4, true).setUsage(THREE.DynamicDrawUsage);
+    this.geometry.setAttribute('position', this.position);
+    this.geometry.setAttribute('aShade', this.shading);
+    this.geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    this.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(...sphere.center), sphere.radius * 1.5);
+  }
+  changed(): void {
+    this.position.needsUpdate = true;
+    this.shading.needsUpdate = true;
+  }
+  dispose(): void {
+    this.geometry.dispose();
+  }
+}
+
+export interface SlicePlaneItem { matrix: number[]; halfWidth: number; halfHeight: number; image: CutImage; border: string }
+export interface VolumeRendering { image: VolumeTexture; transfer: THREE.Texture; lower: number; upper: number; mip: boolean; density: number; clips: HalfSpace[] }
+
+export interface SceneFrame {
+  view: ViewProjection;
+  background: string;
+  items: SceneItem[];
+  /** Lines, tubes, markers: any three.js objects using the materials of this module */
+  solids: THREE.Object3D[];
+  glass: THREE.Object3D[];
+  planes: SlicePlaneItem[];
+  volume: VolumeRendering | null;
+  /** Image painted on cut surfaces */
+  cutImage: CutImage | null;
+  /** The camera is moving: use simplified surfaces */
+  moving: boolean;
+}
+
+const ACCENT = new THREE.Color(0x5cc6dc).convertLinearToSRGB();
+const displayColor = (color: string) => new THREE.Color(color).convertLinearToSRGB();
+const premultiplied = { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor } as const;
+
+const clipUniforms = () => ({
+  uClip: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) }, uClipCount: { value: 0 },
+  uCarveA: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) }, uCarveB: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) }, uCarveCount: { value: 0 },
+});
+function setClips(uniforms: Record<string, THREE.IUniform>, clips: HalfSpace[]): void {
+  const used = clips.slice(0, 8);
+  used.forEach((clip, i) => uniforms.uClip.value[i].set(...clip.normal, clip.constant));
+  uniforms.uClipCount.value = used.length;
+}
+
+/** Unlit color for lines, points and selection overlays. */
+export function flatMaterial(color: string, options: { opacity?: number; vertexColors?: boolean; onTop?: boolean; size?: number; offset?: number } = {}): THREE.ShaderMaterial {
+  const translucent = (options.opacity ?? 1) < 1;
+  return new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: flatVertex,
+    fragmentShader: flatFragment,
+    defines: options.vertexColors ? { VERTEX_COLOR: 1 } : {},
+    uniforms: { ...clipUniforms(), uColor: { value: displayColor(color) }, uOpacity: { value: options.opacity ?? 1 }, uSize: { value: options.size ?? 6 } },
+    ...(translucent ? premultiplied : {}),
+    transparent: translucent,
+    depthWrite: !translucent,
+    depthTest: !options.onTop,
+    side: THREE.DoubleSide,
+    polygonOffset: options.offset !== undefined,
+    polygonOffsetFactor: options.offset ?? 0,
+    polygonOffsetUnits: options.offset ?? 0,
+  });
+}
+
+/** Lit surface for instruments, implants and markers. */
+export function solidMaterial(color: string, options: { opacity?: number; material?: MaterialKey } = {}): THREE.ShaderMaterial {
+  const material = surfaceMaterial(false, false);
+  const opacity = options.opacity ?? 1;
+  material.uniforms.uColor.value = displayColor(color);
+  material.uniforms.uMaterial.value.fromArray(MATERIALS[options.material ?? 'glossy'].values);
+  material.uniforms.uOpacity.value = opacity;
+  material.uniforms.uShell.value = opacity < 1;
+  if (opacity < 1) {
+    Object.assign(material, premultiplied, { transparent: true, depthWrite: false, side: THREE.FrontSide });
+  }
+  return material;
+}
+
+function surfaceMaterial(cut: boolean, heat: boolean): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: surfaceVertex,
+    fragmentShader: surfaceFragment,
+    defines: { ...(cut ? { CUT: 1 } : {}), ...(heat ? { HEAT: 1 } : {}) },
+    side: THREE.DoubleSide,
+    uniforms: {
+      ...clipUniforms(),
+      uColor: { value: new THREE.Color() }, uAccent: { value: ACCENT }, uMaterial: { value: new THREE.Vector4() }, uHighlight: { value: 0 }, uOpacity: { value: 1 },
+      uDesaturate: { value: 0 }, uShell: { value: false }, uBehind: { value: false }, uOpaqueDepth: { value: null }, uViewport: { value: new THREE.Vector2(1, 1) },
+      uPerspective: { value: true }, uHeatRange: { value: new THREE.Vector2(1, 0) },
+    },
+  });
+}
+
+interface Node { object: THREE.Mesh; heat: Float32Array | null; heatGeometry: THREE.BufferGeometry | null; materials: Map<string, THREE.ShaderMaterial>; wire: THREE.Mesh | null }
+
+export class SceneRenderer {
+  private readonly nodes = new Map<string, Node>();
+  private readonly root = new THREE.Group();
+  private main: THREE.WebGLRenderTarget | null = null;
+  private layer: THREE.WebGLRenderTarget | null = null;
+  private readonly quad: THREE.Mesh;
+  private readonly composite: THREE.ShaderMaterial;
+  private readonly volumeMaterial: THREE.ShaderMaterial;
+  private readonly planeGeometry = screenQuad();
+  private readonly planeMeshes: THREE.Mesh[] = [];
+  private readonly counter: THREE.Mesh;
+  private readonly countIn: THREE.ShaderMaterial;
+  private readonly countOut: THREE.ShaderMaterial;
+  private readonly cap: THREE.Mesh;
+  private readonly still = new THREE.Camera();
+
+  constructor(private readonly gpu: Gpu) {
+    this.root.matrixAutoUpdate = false;
+    this.composite = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: compositeVertex, fragmentShader: compositeFragment, uniforms: { uLayer: { value: null } },
+      ...premultiplied, transparent: true, depthTest: false, depthWrite: false,
+    });
+    this.volumeMaterial = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: compositeVertex, fragmentShader: volumeFragment, depthTest: false, depthWrite: false,
+      uniforms: {
+        ...clipUniforms(), uImage: { value: null }, uTransfer: { value: null }, uOpaqueDepth: { value: null }, uImageFromWorld: { value: new THREE.Matrix4() },
+        uWorldFromClip: { value: new THREE.Matrix4() }, uClipFromWorld: { value: new THREE.Matrix4() }, uTexel: { value: new THREE.Vector3() }, uRange: { value: new THREE.Vector2() },
+        uViewport: { value: new THREE.Vector2() }, uStepMm: { value: 1 }, uDensity: { value: 1 }, uJitter: { value: 1 }, uMode: { value: 0 },
+      },
+    });
+    this.quad = new THREE.Mesh(screenQuad(), this.composite);
+    this.quad.frustumCulled = false;
+
+    const counting = (side: THREE.Side, zPass: THREE.StencilOp) => new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: flatVertex, fragmentShader: stencilFragment, side, uniforms: { ...clipUniforms(), uSize: { value: 1 } },
+      colorWrite: false, depthWrite: false, depthTest: false, stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: zPass,
+    });
+    this.countIn = counting(THREE.BackSide, THREE.IncrementWrapStencilOp);
+    this.countOut = counting(THREE.FrontSide, THREE.DecrementWrapStencilOp);
+    this.counter = new THREE.Mesh();
+    this.counter.matrixAutoUpdate = false;
+    this.cap = new THREE.Mesh(this.planeGeometry, new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: flatVertex, fragmentShader: capFragment, side: THREE.DoubleSide, ...premultiplied, transparent: true,
+      depthFunc: THREE.LessEqualDepth, stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 0,
+      uniforms: {
+        ...clipUniforms(), uSize: { value: 1 }, uColor: { value: new THREE.Color() }, uAccent: { value: ACCENT }, uFacing: { value: new THREE.Vector3() }, uOpacity: { value: 1 }, uDesaturate: { value: 0 },
+        uHighlight: { value: 0 }, uImage: { value: null }, uImageFromWorld: { value: new THREE.Matrix4() }, uImageWindow: { value: new THREE.Vector2() }, uViewport: { value: new THREE.Vector2() },
+        uImageOn: { value: false }, uBehind: { value: false }, uOpaqueDepth: { value: null },
+      },
+    }));
+    this.cap.matrixAutoUpdate = false;
+    this.cap.frustumCulled = false;
+  }
+
+  /**
+   * Fills the cut of a closed structure. Counting surface crossings on the visible side leaves a
+   * non-zero stencil exactly where the line of sight enters the structure through the cut.
+   */
+  private drawCaps(item: SceneItem, frame: SceneFrame, width: number, height: number): void {
+    const { renderer } = this.gpu;
+    const { view } = frame;
+    const facing = item.clips.filter((clip) =>
+      view.state.orthographic ? dot(clip.normal, view.axes.forward) > 1e-6 : dot(clip.normal, view.state.position) + clip.constant < 0);
+    if (!facing.length) return;
+    this.counter.geometry = frame.moving && item.mesh.lod ? item.mesh.lod : item.mesh.geometry;
+    this.counter.matrix.fromArray(item.matrix);
+    this.counter.matrixWorldNeedsUpdate = true;
+    for (const material of [this.countIn, this.countOut]) {
+      setClips(material.uniforms, item.clips);
+      this.counter.material = material;
+      renderer.render(this.counter, view.three);
+    }
+    const u = (this.cap.material as THREE.ShaderMaterial).uniforms;
+    const shell = item.opacity < 0.995;
+    u.uColor.value.set(item.color).convertLinearToSRGB();
+    u.uOpacity.value = item.opacity;
+    u.uDesaturate.value = item.muted ? 0.75 : 0;
+    u.uHighlight.value = item.highlight ? 1 : 0;
+    u.uImageOn.value = frame.cutImage !== null;
+    if (frame.cutImage) setImage(u, frame.cutImage);
+    u.uBehind.value = shell;
+    u.uOpaqueDepth.value = shell ? (this.targets(width, height)[0].depthTexture ?? null) : null;
+    u.uViewport.value.set(width, height);
+    const center = new THREE.Vector3(...item.mesh.sphere.center).applyMatrix4(this.counter.matrix);
+    const radius = item.mesh.sphere.radius * this.counter.matrix.getMaxScaleOnAxis() * 1.01;
+    for (const clip of facing) {
+      const n = new THREE.Vector3(...clip.normal);
+      const at = center.clone().addScaledVector(n, -(n.dot(center) + clip.constant));
+      const side = new THREE.Vector3(...perpendicular(clip.normal)).multiplyScalar(radius);
+      this.cap.matrix.makeBasis(side, new THREE.Vector3().crossVectors(n, side), n).setPosition(at);
+      this.cap.matrixWorldNeedsUpdate = true;
+      u.uFacing.value.copy(n).negate().transformDirection(view.three.matrixWorldInverse);
+      setClips(u, item.clips.filter((other) => other !== clip));
+      renderer.render(this.cap, view.three);
+    }
+    renderer.clear(false, false, true);
+  }
+
+  /** Between Gpu.begin() and Gpu.present(). */
+  draw(frame: SceneFrame, width: number, height: number): void {
+    const { renderer } = this.gpu;
+    const camera = frame.view.three;
+    const shells: { node: Node; item: SceneItem; depth: number }[] = [];
+    const seen = new Set<string>();
+    for (const item of frame.items) {
+      if (item.opacity <= 0.004) continue;
+      seen.add(item.id);
+      const node = this.sync(item, frame, width, height);
+      const shell = item.opacity < 0.995;
+      node.object.visible = !shell;
+      if (node.wire) node.wire.visible = !shell;
+      if (shell) shells.push({ node, item, depth: this.frontDepth(item, frame.view) });
+    }
+    for (const [id, node] of this.nodes) if (!seen.has(id)) this.drop(id, node);
+    this.syncPlanes(frame);
+    for (const object of frame.solids) this.root.add(object);
+
+    const layered = shells.length > 0 || frame.volume !== null;
+    // Larger structures first: at equal depth the smaller one inside is painted over them.
+    const cut = frame.items.filter((item) => item.opacity > 0.004 && item.clips.length > 0 && isCapped(item)).sort((a, b) => b.mesh.sphere.radius - a.mesh.sphere.radius);
+    if (!layered) {
+      renderer.render(this.root, camera);
+      for (const item of cut) this.drawCaps(item, frame, width, height);
+    } else {
+      const [main, layer] = this.targets(width, height);
+      renderer.setRenderTarget(main);
+      renderer.setClearColor(frame.background, 1);
+      renderer.clear();
+      renderer.render(this.root, camera);
+      for (const item of cut) if (item.opacity >= 0.995) this.drawCaps(item, frame, width, height);
+
+      renderer.setClearColor(0x000000, 0);
+      if (frame.volume) {
+        this.drawVolume(frame.volume, frame, width, height, layer, main);
+        this.blend(layer, main);
+      }
+      shells.sort((a, b) => b.depth - a.depth);
+      for (const { node, item } of shells) {
+        node.object.visible = true;
+        if (node.wire) node.wire.visible = true;
+        renderer.setRenderTarget(layer);
+        renderer.clear();
+        renderer.render(node.object, camera);
+        if (cut.includes(item)) this.drawCaps(item, frame, width, height);
+        this.blend(layer, main);
+        node.object.visible = false;
+      }
+      // Show the result in the shared canvas.
+      renderer.setRenderTarget(null);
+      renderer.setViewport(0, 0, width, height);
+      renderer.setScissor(0, 0, width, height);
+      this.composite.uniforms.uLayer.value = main.texture;
+      this.quad.material = this.composite;
+      renderer.render(this.quad, this.still);
+    }
+    // Tool previews last, on top of everything that is translucent.
+    for (const object of frame.glass) renderer.render(object, camera);
+    for (const object of frame.solids) this.root.remove(object);
+  }
+
+  private blend(layer: THREE.WebGLRenderTarget, main: THREE.WebGLRenderTarget): void {
+    this.composite.uniforms.uLayer.value = layer.texture;
+    this.quad.material = this.composite;
+    this.gpu.renderer.setRenderTarget(main);
+    this.gpu.renderer.render(this.quad, this.still);
+  }
+
+  /** Smallest distance along the view direction: which shell is in front of which. */
+  private frontDepth(item: SceneItem, view: ViewProjection): number {
+    const s = item.mesh.prepared.support;
+    const m = item.matrix;
+    const f = view.axes.forward;
+    let depth = Infinity;
+    for (let i = 0; i < s.length; i += 3) {
+      const x = m[0] * s[i] + m[4] * s[i + 1] + m[8] * s[i + 2] + m[12];
+      const y = m[1] * s[i] + m[5] * s[i + 1] + m[9] * s[i + 2] + m[13];
+      const z = m[2] * s[i] + m[6] * s[i + 1] + m[10] * s[i + 2] + m[14];
+      depth = Math.min(depth, x * f[0] + y * f[1] + z * f[2]);
+    }
+    return depth - dot(view.state.position, f);
+  }
+
+  private sync(item: SceneItem, frame: SceneFrame, width: number, height: number): Node {
+    let node = this.nodes.get(item.id);
+    if (!node) {
+      const object = new THREE.Mesh();
+      object.matrixAutoUpdate = false;
+      node = { object, heat: null, heatGeometry: null, materials: new Map(), wire: null };
+      this.nodes.set(item.id, node);
+      this.root.add(object);
+    }
+    const heat = item.heat && !item.live ? item.heat : null;
+    if (heat?.values !== node.heat) {
+      node.heatGeometry?.dispose();
+      node.heatGeometry = null;
+      node.heat = heat?.values ?? null;
+      if (heat) {
+        node.heatGeometry = new THREE.BufferGeometry();
+        for (const [name, attribute] of Object.entries(item.mesh.geometry.attributes)) node.heatGeometry.setAttribute(name, attribute);
+        node.heatGeometry.setAttribute('aHeat', new THREE.BufferAttribute(heat.values, 1));
+        node.heatGeometry.setIndex(item.mesh.geometry.getIndex());
+        node.heatGeometry.boundingSphere = item.mesh.geometry.boundingSphere;
+      }
+    }
+    const cut = item.clips.length > 0 || !!item.carve?.length;
+    const key = `${cut ? 'c' : ''}${heat ? 'h' : ''}`;
+    let material = node.materials.get(key);
+    if (!material) node.materials.set(key, (material = surfaceMaterial(cut, heat !== null)));
+    const u = material.uniforms;
+    u.uColor.value.set(item.color).convertLinearToSRGB();
+    u.uMaterial.value.fromArray(MATERIALS[item.material].values);
+    u.uHighlight.value = item.highlight === 'selected' ? 0.9 : item.highlight === 'hover' ? 0.45 : 0;
+    u.uDesaturate.value = item.muted ? 0.75 : 0;
+    u.uOpacity.value = item.opacity;
+    u.uShell.value = item.opacity < 0.995;
+    u.uBehind.value = u.uShell.value;
+    u.uOpaqueDepth.value = u.uShell.value ? (this.targets(width, height)[0].depthTexture ?? null) : null;
+    u.uViewport.value.set(width, height);
+    u.uPerspective.value = !frame.view.state.orthographic;
+    if (heat) u.uHeatRange.value.set(...heat.range);
+    if (cut) {
+      setClips(u, item.clips);
+      const carve = (item.carve ?? []).slice(-8);
+      carve.forEach((c, i) => {
+        u.uCarveA.value[i].set(...c.a, c.radius);
+        u.uCarveB.value[i].set(...c.b, 0);
+      });
+      u.uCarveCount.value = carve.length;
+    }
+    // Closed structures get a filled cut surface, so their inside is never seen.
+    const side = item.clips.length > 0 && isCapped(item) ? THREE.FrontSide : THREE.DoubleSide;
+    if (material.side !== side) {
+      material.side = side;
+      material.needsUpdate = true;
+    }
+    node.object.material = material;
+    node.object.geometry = item.live?.geometry ?? node.heatGeometry ?? (frame.moving && item.mesh.lod ? item.mesh.lod : item.mesh.geometry);
+    node.object.matrix.fromArray(item.matrix);
+    node.object.matrixWorldNeedsUpdate = true;
+
+    if (item.wireframe) {
+      if (!node.wire) {
+        const wire = flatMaterial('#0b1220', { opacity: 0.55, offset: -1 });
+        wire.wireframe = true;
+        node.wire = new THREE.Mesh(node.object.geometry, wire);
+        node.wire.matrixAutoUpdate = false;
+        node.wire.renderOrder = 1;
+        node.object.add(node.wire);
+      }
+      node.wire.geometry = node.object.geometry;
+      setClips((node.wire.material as THREE.ShaderMaterial).uniforms, item.clips);
+    } else if (node.wire) {
+      node.object.remove(node.wire);
+      (node.wire.material as THREE.Material).dispose();
+      node.wire = null;
+    }
+    return node;
+  }
+
+  private drop(id: string, node: Node): void {
+    this.root.remove(node.object);
+    node.heatGeometry?.dispose();
+    node.materials.forEach((material) => material.dispose());
+    if (node.wire) (node.wire.material as THREE.Material).dispose();
+    this.nodes.delete(id);
+  }
+
+  private syncPlanes({ planes }: SceneFrame): void {
+    while (this.planeMeshes.length < planes.length) {
+      const mesh = new THREE.Mesh(this.planeGeometry, new THREE.ShaderMaterial({
+        glslVersion: THREE.GLSL3, vertexShader: planeVertex, fragmentShader: planeFragment, side: THREE.DoubleSide,
+        uniforms: { uExtent: { value: new THREE.Vector2() }, uImage: { value: null }, uImageFromWorld: { value: new THREE.Matrix4() }, uImageWindow: { value: new THREE.Vector2() }, uBorder: { value: new THREE.Color() } },
+      }));
+      mesh.matrixAutoUpdate = false;
+      mesh.frustumCulled = false;
+      this.planeMeshes.push(mesh);
+      this.root.add(mesh);
+    }
+    this.planeMeshes.forEach((mesh, i) => {
+      mesh.visible = i < planes.length;
+      if (!mesh.visible) return;
+      const plane = planes[i];
+      const u = (mesh.material as THREE.ShaderMaterial).uniforms;
+      u.uExtent.value.set(plane.halfWidth, plane.halfHeight);
+      u.uBorder.value.set(plane.border).convertLinearToSRGB();
+      setImage(u, plane.image);
+      mesh.matrix.fromArray(plane.matrix);
+      mesh.matrixWorldNeedsUpdate = true;
+    });
+  }
+
+  private drawVolume(rendering: VolumeRendering, frame: SceneFrame, width: number, height: number, layer: THREE.WebGLRenderTarget, main: THREE.WebGLRenderTarget): void {
+    const u = this.volumeMaterial.uniforms;
+    const { image } = rendering;
+    const [nx, ny, nz] = image.volume.grid.dims;
+    u.uImage.value = image.texture;
+    u.uTransfer.value = rendering.transfer;
+    u.uOpaqueDepth.value = main.depthTexture;
+    u.uImageFromWorld.value.copy(image.fromWorld);
+    u.uClipFromWorld.value.fromArray(frame.view.viewProjection);
+    u.uWorldFromClip.value.copy(u.uClipFromWorld.value).invert();
+    u.uTexel.value.set(1 / nx, 1 / ny, 1 / nz);
+    const low = image.encode(rendering.lower);
+    u.uRange.value.set(low, 1 / Math.max(1e-6, image.encode(rendering.upper) - low));
+    const finest = Math.min(...image.volume.grid.spacing);
+    u.uStepMm.value = Math.max(finest * (frame.moving ? 1.6 : 0.6), 0.25) * (this.gpu.software ? 2 : 1);
+    u.uDensity.value = rendering.density;
+    u.uMode.value = rendering.mip ? 1 : 0;
+    u.uViewport.value.set(width, height);
+    setClips(u, rendering.clips);
+    this.quad.material = this.volumeMaterial;
+    this.gpu.renderer.setRenderTarget(layer);
+    this.gpu.renderer.clear();
+    this.gpu.renderer.render(this.quad, this.still);
+  }
+
+  private targets(width: number, height: number): [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget] {
+    if (!this.main || !this.layer || this.main.width !== width || this.main.height !== height) {
+      this.main?.dispose();
+      this.main?.depthTexture?.dispose();
+      this.layer?.dispose();
+      const samples = this.gpu.software ? 0 : 4;
+      const depthTexture = new THREE.DepthTexture(width, height, THREE.UnsignedInt248Type);
+      depthTexture.format = THREE.DepthStencilFormat;
+      const options = { samples, stencilBuffer: true, type: THREE.UnsignedByteType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter } as const;
+      this.main = new THREE.WebGLRenderTarget(width, height, { ...options, depthTexture });
+      this.layer = new THREE.WebGLRenderTarget(width, height, options);
+    }
+    return [this.main, this.layer];
+  }
+
+  dispose(): void {
+    for (const [id, node] of this.nodes) this.drop(id, node);
+    this.main?.depthTexture?.dispose();
+    this.main?.dispose();
+    this.layer?.dispose();
+    this.composite.dispose();
+    this.volumeMaterial.dispose();
+    this.quad.geometry.dispose();
+    this.planeGeometry.dispose();
+    this.planeMeshes.forEach((mesh) => (mesh.material as THREE.Material).dispose());
+    this.countIn.dispose();
+    this.countOut.dispose();
+    (this.cap.material as THREE.Material).dispose();
+  }
+}
+
+const isCapped = (item: SceneItem): boolean => item.mesh.prepared.closed && !item.live && !item.carve?.length;
+
+function setImage(u: Record<string, THREE.IUniform>, { volume, lower, upper }: CutImage): void {
+  const low = volume.encode(lower);
+  u.uImage.value = volume.texture;
+  u.uImageFromWorld.value.copy(volume.fromWorld);
+  u.uImageWindow.value.set(low, 1 / Math.max(1e-6, volume.encode(upper) - low));
+}
+
+// ------------------------------------------------------------------ picking
+
+export interface PickHit {
+  id: string;
+  /** World point and outward unit normal of the triangle */
+  point: Vec3;
+  normal: Vec3;
+  face: number;
+  distance: number;
+  /** The ray met the inside of the surface */
+  back: boolean;
+}
+
+const threeRay = new THREE.Ray();
+const inverse = new THREE.Matrix4();
+const point = new THREE.Vector3();
+const direction = new THREE.Vector3();
+
+/** Every surface a ray crosses, nearest first, leaving out what clipping planes hide. */
+export function raycast(items: Pick<SceneItem, 'id' | 'mesh' | 'matrix' | 'clips'>[], origin: Vec3, dir: Vec3): PickHit[] {
+  const hits: PickHit[] = [];
+  for (const item of items) {
+    const world = new THREE.Matrix4().fromArray(item.matrix);
+    inverse.copy(world).invert();
+    threeRay.origin.set(...origin).applyMatrix4(inverse);
+    threeRay.direction.set(...dir).transformDirection(inverse);
+    const found = bvhOf(item.mesh.data, item.mesh.prepared).raycast(threeRay, THREE.DoubleSide) as unknown as { point: THREE.Vector3; face: { normal: THREE.Vector3 }; faceIndex: number }[];
+    for (const hit of found) {
+      point.copy(hit.point).applyMatrix4(world);
+      const p = point.toArray() as Vec3;
+      if (item.clips.some((clip) => dot(clip.normal, p) + clip.constant < 0)) continue;
+      // Normals transform with the inverse transpose; for rigid and uniform scaling this is the rotation.
+      direction.copy(hit.face.normal).applyMatrix3(normalMatrix(world)).normalize();
+      const n = direction.toArray() as Vec3;
+      hits.push({ id: item.id, point: p, normal: n, face: hit.faceIndex, distance: Math.hypot(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]), back: dot(n, dir) > 0 });
+    }
+  }
+  return hits.sort((a, b) => a.distance - b.distance);
+}
+const normalMatrix = (() => {
+  const m = new THREE.Matrix3();
+  return (world: THREE.Matrix4) => m.getNormalMatrix(world);
+})();
