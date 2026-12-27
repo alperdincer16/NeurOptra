@@ -102,7 +102,12 @@ _VOCABULARY = (
     "venous delayed phase mag magnitude head brain skull neck spine cervical thoracic lumbar sacral sacrum",
     "orbit orbits iac pituitary sella bone soft tissue standard std sharp smooth thin thick helical volume",
     "vol recon reformat mpr mip subtraction derived map high low res resolution hr dose and mask seg",
-    "segmentation label labels tumor tumour edema oedema angio carotid",
+    "segmentation label labels left right hippocampus thalamus caudate putamen pallidum amygdala cortex",
+    "nucleus stn gpi gpe vim cst ica mca aca pca basilar vertebral artery arteries vein veins nerve tract",
+    "tracts sinus clivus core necrosis necrotic enhancing nonenhancing cavity resection hematoma aneurysm",
+    "meningioma glioma excision of previous removed defect cyst burr hole",
+    "metastasis schwannoma plate screw implant electrode catheter shunt craniotomy ventricle ventricles",
+    "cerebellum brainstem vertebra disc cord canal tumor tumour edema oedema angio carotid",
 )
 _SAFE_WORDS = frozenset(word for line in _VOCABULARY for word in line.split())
 _SAFE_PATTERN = re.compile(r"\d+\.\d+|\d+(?:\.\d+)?mm|b\d{1,4}|\d{1,3}dir|[zt]stat\d{0,3}|[zt]map")
@@ -115,6 +120,11 @@ _SPELLINGS = (
     (re.compile(r"\bw\s*/(?=\s*\w)", re.IGNORECASE), "with "),
     (re.compile(r"\b(pre|post)[\s_-]*op(?:erative)?(?=\b|_)", re.IGNORECASE), r"\1op"),
 )
+
+
+def is_vocabulary(word: str) -> bool:
+    """Whether a word is one of the technical terms that are kept."""
+    return word.lower() in _SAFE_WORDS
 
 
 def clean_description(text: str) -> str:

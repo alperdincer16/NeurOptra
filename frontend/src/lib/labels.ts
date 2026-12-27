@@ -39,11 +39,11 @@ export const modalityLabel: Record<Series['modality'], string> = { MR: 'MRI', CT
 export const nameModality = (value: string): string => modalityLabel[value as Series['modality']] ?? value;
 
 export const planeLabel: Record<Series['acquisition_plane'], string> = {
-  axial: 'Axial',
-  coronal: 'Coronal',
-  sagittal: 'Sagittal',
-  oblique: 'Oblique',
-  isotropic: 'Isotropic 3D',
+  axial: 'axial',
+  coronal: 'coronal',
+  sagittal: 'sagittal',
+  oblique: 'oblique',
+  isotropic: 'isotropic 3D',
 };
 export const sourceFormatLabel: Record<Series['source_format'], string> = { dicom: 'DICOM', nifti: 'NIfTI', nrrd: 'NRRD', derived: 'Derived' };
 

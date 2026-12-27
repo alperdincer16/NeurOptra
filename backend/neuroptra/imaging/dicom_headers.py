@@ -152,7 +152,7 @@ def _first(dataset: Dataset | None, keyword: str) -> Dataset | None:
     return sequence[0] if sequence is not None and len(sequence) else None
 
 
-class _Groups:
+class Groups:
     """Functional group access: per-frame values override shared ones."""
 
     def __init__(self, dataset: Dataset, index: int) -> None:
@@ -171,9 +171,21 @@ def _window(dataset: Dataset) -> tuple[float, float] | None:
     return (center, width) if center is not None and width is not None and width > 0 else None
 
 
+def image_type_of(dataset: Dataset, index: int | None) -> tuple[str, ...]:
+    """Image type of a frame, or of the whole object."""
+    if index is not None:
+        groups = Groups(dataset, index)
+        for sequence in ("MRImageFrameTypeSequence", "CTImageFrameTypeSequence"):
+            if (own := groups.item(sequence)) is not dataset and (
+                kinds := as_strings(value_of(own, "FrameType"))
+            ):
+                return kinds
+    return as_strings(value_of(dataset, "ImageType"))
+
+
 def _frame(file: DicomFile, index: int | None) -> Frame | None:
     """Reads the geometry and the parameters that vary between slices. None without a position."""
-    groups = _Groups(file.dataset, index or 0)
+    groups = Groups(file.dataset, index or 0)
     dataset = file.dataset
     place, orientation = groups.item("PlanePositionSequence"), groups.item("PlaneOrientationSequence")
     measures = groups.item("PixelMeasuresSequence")
@@ -191,9 +203,6 @@ def _frame(file: DicomFile, index: int | None) -> Frame | None:
     echo = groups.item("MREchoSequence")
     diffusion = groups.item("MRDiffusionSequence")
     vector = b_vector_of(_first(diffusion, "DiffusionGradientDirectionSequence") or diffusion)
-    kinds = value_of(groups.item("MRImageFrameTypeSequence"), "FrameType")
-    if kinds is None:
-        kinds = value_of(groups.item("CTImageFrameTypeSequence"), "FrameType")
     temporal = number_of(content, "TemporalPositionIndex")
     if temporal is None:
         temporal = number_of(dataset, "TemporalPositionIdentifier")
@@ -207,7 +216,7 @@ def _frame(file: DicomFile, index: int | None) -> Frame | None:
         (float(spacing[1]), float(spacing[0])),
         slope if slope else 1.0,
         number_of(values, "RescaleIntercept") or 0.0,
-        as_strings(kinds if kinds is not None else value_of(dataset, "ImageType")),
+        image_type_of(dataset, index),
         number_of(echo, "EffectiveEchoTime") or number_of(dataset, "EchoTime"),
         b_value_of(diffusion) if file.modality == "MR" else None,
         tuple(round(part, 3) for part in vector) if vector and file.modality == "MR" else None,

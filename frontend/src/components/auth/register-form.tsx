@@ -26,7 +26,7 @@ export function RegisterForm() {
   if (sentTo) {
     return (
       <CheckYourEmail email={sentTo} title="Confirm your email address" onChangeAddress={() => setSentTo(null)}>
-        We sent a link to <strong className="font-medium text-text">{sentTo}</strong>. Open it to activate the account.
+        We sent an email to <strong className="font-medium text-text">{sentTo}</strong>. Open the link in it to activate the account. If the address already has an account, the email says so instead.
       </CheckYourEmail>
     );
   }

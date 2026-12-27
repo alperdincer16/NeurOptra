@@ -128,6 +128,14 @@ def structure(key: str) -> Any | None:
     return next((item for item in structures() if item.key == key), None)
 
 
+def structure_from_name(name: str) -> str:
+    """The structure an imported file most likely shows, going by its name."""
+    try:
+        return cast(str, _entry("segmentation.catalogue:structure_from_name")(name))
+    except EngineUnavailableError:
+        return "custom"
+
+
 def capabilities(volume: Volume, others: list[Volume]) -> list[Capability]:
     return _entry("segmentation.auto:capabilities")(volume, others)
 

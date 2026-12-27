@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     job_heartbeat_seconds: float = Field(default=10, gt=0)
     job_stale_seconds: float = Field(default=90, gt=0)
     job_max_attempts: int = Field(default=2, ge=1)
+    job_max_minutes: float = Field(default=180, gt=0)
 
     # ---- email
     smtp_host: str = ""
@@ -103,6 +104,9 @@ class Settings(BaseSettings):
     max_geometry_mb: int = Field(default=512, ge=1)
 
     # ---- operation
+    # Whether the API process deletes archived cases when the period their institution has set is
+    # over. Turn it off to run "python -m neuroptra.cli retention" on a schedule of your own.
+    retention_automatic: bool = True
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_format: Literal["auto", "json", "text"] = "auto"
     db_pool_size: int = Field(default=10, ge=1)

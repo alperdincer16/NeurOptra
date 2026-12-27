@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
+import { LinkButton } from '@/components/shell/link-button';
 import { StatusPage } from '@/components/shell/status-page';
-import { buttonClass } from '@/components/ui';
 
 export const metadata: Metadata = { title: 'Page not found' };
 
@@ -11,8 +10,8 @@ export default function NotFound() {
       title="There is no page at this address"
       actions={
         <>
-          <Link href="/cases" className={buttonClass('primary')}>Go to your cases</Link>
-          <Link href="/help" className={buttonClass('secondary')}>Open the user guide</Link>
+          <LinkButton href="/cases" variant="primary">Go to your cases</LinkButton>
+          <LinkButton href="/help">Open the user guide</LinkButton>
         </>
       }
     >

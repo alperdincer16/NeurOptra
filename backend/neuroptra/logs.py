@@ -9,14 +9,19 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from collections.abc import Iterable
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from neuroptra.config import Settings
 
 request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
 job_id: ContextVar[str | None] = ContextVar("job_id", default=None)
+# File names of the current job. They often contain a patient's name and tend to appear in the
+# messages of file errors.
+private_names: ContextVar[frozenset[str]] = ContextVar("private_names", default=frozenset())
 
 _STANDARD = frozenset(logging.LogRecord("", 0, "", 0, "", None, None).__dict__) | {
     "message",
@@ -35,7 +40,15 @@ def _context(record: logging.LogRecord) -> dict[str, Any]:
     return extra
 
 
-class JsonFormatter(logging.Formatter):
+class _Formatter(logging.Formatter):
+    def traceback(self, record: logging.LogRecord) -> str:
+        text = self.formatException(record.exc_info) if record.exc_info else ""
+        for name in sorted(private_names.get(), key=len, reverse=True):
+            text = text.replace(name, "[file]")
+        return text
+
+
+class JsonFormatter(_Formatter):
     def format(self, record: logging.LogRecord) -> str:
         entry: dict[str, Any] = {
             "time": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
@@ -45,16 +58,22 @@ class JsonFormatter(logging.Formatter):
             **_context(record),
         }
         if record.exc_info:
-            entry["traceback"] = self.formatException(record.exc_info)
+            entry["traceback"] = self.traceback(record)
         return json.dumps(entry, ensure_ascii=False, default=str)
 
 
-class TextFormatter(logging.Formatter):
+class TextFormatter(_Formatter):
     def format(self, record: logging.LogRecord) -> str:
         time = datetime.fromtimestamp(record.created).strftime("%H:%M:%S")
         extra = " ".join(f"{key}={value}" for key, value in _context(record).items())
         line = f"{time} {record.levelname[0]} {record.name}: {record.getMessage()} {extra}".rstrip()
-        return f"{line}\n{self.formatException(record.exc_info)}" if record.exc_info else line
+        return f"{line}\n{self.traceback(record)}" if record.exc_info else line
+
+
+def names_in(paths: Iterable[Path]) -> frozenset[str]:
+    """What must not appear in the log when one of these files causes an error."""
+    parts = {part for path in paths for part in path.parts}
+    return frozenset(part for part in parts if len(part) >= 3)
 
 
 def configure(settings: Settings) -> None:

@@ -12,6 +12,7 @@ import { useTheme } from '@/lib/theme';
 import { useCase } from '../state/case';
 import { redoStep, undoStep, useUndo } from '../state/history';
 import { usePlan } from '../state/plan';
+import { saveMasks, useMaskEdit } from '../state/masks';
 import { save } from '../state/sync';
 import { LAYOUTS, setView, useView, type LayoutKey, type Mode } from '../state/view';
 import { GROUP_ORDER, TOOLS } from '../tools/catalog';
@@ -52,9 +53,14 @@ export function TopBar() {
   );
 }
 
+/** One state for the plan and the masks, which are stored separately. */
 function SaveState() {
-  const { status, savedAt, saveError } = usePlan(useShallow((s) => ({ status: s.status, savedAt: s.savedAt, saveError: s.saveError })));
+  const plan = usePlan(useShallow((s) => ({ status: s.status, savedAt: s.savedAt, saveError: s.saveError })));
+  const masks = useMaskEdit(useShallow((s) => ({ saving: s.saving, error: s.error, unsaved: Object.keys(s.unsaved).length > 0 })));
   const readOnly = useCase((s) => s.readOnly);
+  const { savedAt } = plan;
+  const status = plan.status === 'conflict' || plan.status === 'failed' ? plan.status : masks.error ? 'failed' : plan.status === 'saving' || masks.saving ? 'saving' : masks.unsaved ? 'dirty' : plan.status;
+  const saveError = plan.saveError ?? masks.error;
   if (readOnly) return <span className="px-2 text-xs text-dim">View only: changes are not saved</span>;
   const [icon, text, description] =
     status === 'saving' ? [<Loader2 key="i" size={14} className="animate-[np-spin_900ms_linear_infinite]" />, 'Saving', 'The plan is being stored.']
@@ -64,7 +70,7 @@ function SaveState() {
     : [<Check key="i" size={14} />, 'Saved', savedAt ? `Last change stored ${formatDateTime(savedAt)}.` : 'Nothing to store yet.'];
   return (
     <Tooltip title={text} description={description} shortcut="Ctrl+S">
-      <button type="button" onClick={() => (status === 'conflict' ? useUi.setState({ dialog: 'conflict' }) : void save())} className={clsx('flex h-7 w-[86px] items-center justify-center gap-1.5 rounded-md text-xs hover:bg-raised', status === 'failed' || status === 'conflict' ? 'text-danger' : 'text-dim')}>
+      <button type="button" onClick={() => (status === 'conflict' ? useUi.setState({ dialog: 'conflict' }) : void saveAll())} className={clsx('flex h-7 w-[86px] items-center justify-center gap-1.5 rounded-md text-xs hover:bg-raised', status === 'failed' || status === 'conflict' ? 'text-danger' : 'text-dim')}>
         {icon}
         {text}
       </button>
@@ -98,6 +104,7 @@ function LayoutMenu() {
     </>
   );
 }
+export const saveAll = (): Promise<unknown> => Promise.all([save(), saveMasks()]);
 export function toggleFullscreen(): void {
   if (document.fullscreenElement) void document.exitFullscreen();
   else void document.documentElement.requestFullscreen().catch(() => undefined);

@@ -1,6 +1,7 @@
 'use client';
 import { Check, Copy, Download } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import { DialogActions } from '@/components/shell/dialog-actions';
 import { Banner, Button, Checkbox, TextField, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { AuthState } from '@/lib/api/types';
@@ -28,22 +29,28 @@ export function CodeField({ value, onChange, onComplete, error, autoFocus, label
   );
 }
 
-interface Setup { secret: string; otpauth_uri: string; qr_svg: string }
+export interface MfaSetup { secret: string; otpauth_uri: string; qr_svg: string }
+
+/** On a page the main button comes first, on the left. In a dialog the buttons are where every dialog has them. */
+function Actions({ dialog, main, cancel }: { dialog?: boolean; main: ReactNode; cancel?: () => void }) {
+  const other = cancel && <Button onClick={cancel}>Cancel</Button>;
+  return dialog ? <DialogActions>{other}{main}</DialogActions> : <div className="mt-5 flex gap-2">{main}{other}</div>;
+}
 
 /**
  * Sets up the second factor: scan, confirm with a code, save the recovery codes.
  * `onDone` receives the new session state only after the codes were saved, because they are
  * shown once and applying the state may lead to another page. `onConfirmed` is called as soon as
- * the second factor is active.
+ * the second factor is active. With `initial` it begins at the QR code.
  */
-export function MfaEnrollment({ onDone, onCancel, onConfirmed }: { onDone: (auth: AuthState) => void; onCancel?: () => void; onConfirmed?: () => void }) {
-  const [setup, setSetup] = useState<Setup | null>(null);
+export function MfaEnrollment({ onDone, onCancel, onConfirmed, initial = null, dialog }: { onDone: (auth: AuthState) => void; onCancel?: () => void; onConfirmed?: () => void; initial?: MfaSetup | null; dialog?: boolean }) {
+  const [setup, setSetup] = useState(initial);
   const [code, setCode] = useState('');
   const [finished, setFinished] = useState<{ codes: string[]; auth: AuthState } | null>(null);
   const start = useSubmit();
   const confirm = useSubmit();
 
-  if (finished) return <RecoveryCodes codes={finished.codes} onSaved={() => onDone(finished.auth)} />;
+  if (finished) return <RecoveryCodes dialog={dialog} codes={finished.codes} onSaved={() => onDone(finished.auth)} />;
 
   if (!setup) {
     return (
@@ -52,10 +59,7 @@ export function MfaEnrollment({ onDone, onCancel, onConfirmed }: { onDone: (auth
           Besides your password you will enter a code from an authenticator app on your phone, such as the one built into your password manager. The app works without an internet connection.
         </p>
         {start.message && <Banner tone="danger" className="mt-4">{start.message}</Banner>}
-        <div className="mt-5 flex gap-2">
-          <Button variant="primary" loading={start.pending} onClick={() => void start.submit(async () => setSetup(await api.account.mfaSetup()))}>Set up second factor</Button>
-          {onCancel && <Button onClick={onCancel}>Cancel</Button>}
-        </div>
+        <Actions dialog={dialog} cancel={onCancel} main={<Button variant="primary" loading={start.pending} onClick={() => void start.submit(async () => setSetup(await api.account.mfaSetup()))}>Set up second factor</Button>} />
       </div>
     );
   }
@@ -89,16 +93,13 @@ export function MfaEnrollment({ onDone, onCancel, onConfirmed }: { onDone: (auth
           <CodeField label="2. Enter the code that the app shows" value={code} onChange={setCode} onComplete={verify} error={confirm.fieldError('code') ?? confirm.message ?? undefined} />
         </li>
       </ol>
-      <div className="mt-5 flex gap-2">
-        <Button type="submit" variant="primary" loading={confirm.pending}>Confirm</Button>
-        {onCancel && <Button onClick={onCancel}>Cancel</Button>}
-      </div>
+      <Actions dialog={dialog} cancel={onCancel} main={<Button type="submit" variant="primary" loading={confirm.pending}>Confirm</Button>} />
     </form>
   );
 }
 
 /** Shown once. The person has to say that they are stored before going on. */
-export function RecoveryCodes({ codes, onSaved, action = 'Continue' }: { codes: string[]; onSaved: () => void; action?: string }) {
+export function RecoveryCodes({ codes, onSaved, action = 'Continue', dialog }: { codes: string[]; onSaved: () => void; action?: string; dialog?: boolean }) {
   const [saved, setSaved] = useState(false);
   const text = codes.join('\n');
   const download = () => {
@@ -121,7 +122,7 @@ export function RecoveryCodes({ codes, onSaved, action = 'Continue' }: { codes: 
         <Button size="sm" icon={<Download size={14} aria-hidden />} onClick={download}>Download</Button>
       </div>
       <div className="mt-5"><Checkbox checked={saved} onChange={setSaved} label="I have saved these codes" /></div>
-      <Button variant="primary" className="mt-4" disabled={!saved} onClick={onSaved}>{action}</Button>
+      <Actions dialog={dialog} main={<Button variant="primary" disabled={!saved} onClick={onSaved}>{action}</Button>} />
     </div>
   );
 }

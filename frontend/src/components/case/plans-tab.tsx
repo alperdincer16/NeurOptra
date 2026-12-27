@@ -1,8 +1,9 @@
 'use client';
 import { ArrowRight, Copy, FileSpreadsheet, FileText, GitBranch, History, MoreVertical, Pencil, Presentation, Route, Star, Trash2 } from 'lucide-react';
 import Link from 'next/link';
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { hasContent, workstationPath } from '@/components/cases/case-parts';
+import { DialogActions } from '@/components/shell/dialog-actions';
 import { Badge, Banner, Button, buttonClass, confirm, Dialog, EmptyState, IconButton, Menu, Spinner, TextArea, TextField, toast, type MenuItem } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Plan, PlanVersion } from '@/lib/api/types';
@@ -69,6 +70,7 @@ function Row({ item, mayEdit, plan, depth }: CaseTabProps & { plan: Plan; depth:
   const key = queries.plans(item.id).key;
   const refresh = () => refreshResources(`/cases/${item.id}`, '/cases?');
   const close = (open: boolean) => !open && setDialog(null);
+  const indent = Math.min(depth, 6) * 26;
 
   const prefer = async () => {
     try {
@@ -114,13 +116,9 @@ function Row({ item, mayEdit, plan, depth }: CaseTabProps & { plan: Plan; depth:
 
   return (
     <li className="flex items-start gap-3 border-b border-line py-3" aria-level={depth + 1}>
-      {depth > 0 && (
-        <span aria-hidden className="flex shrink-0 self-stretch text-line-strong" style={{ paddingLeft: Math.min(depth - 1, 5) * 22 }}>
-          <svg width="18" height="22" viewBox="0 0 18 22" fill="none" stroke="currentColor"><path d="M5 0v9a4 4 0 0 0 4 4h8" /></svg>
-        </span>
-      )}
-      <div className="grid min-w-0 flex-1 gap-x-6 gap-y-1 md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
-        <div className="min-w-0">
+      <div className="grid min-w-0 flex-1 gap-x-6 gap-y-1 md:grid-cols-[minmax(0,1fr)_15rem]">
+        <div className="relative min-w-0" style={{ paddingLeft: indent }}>
+          {depth > 0 && <svg aria-hidden width="18" height="22" viewBox="0 0 18 22" fill="none" stroke="currentColor" className="absolute top-0 text-line-strong" style={{ left: indent - 26 }}><path d="M5 0v9a4 4 0 0 0 4 4h8" /></svg>}
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <Link href={workstationPath(item.id, plan.id)} className="min-w-0 truncate font-medium hover:underline">{plan.name}</Link>
             {plan.is_preferred && <Badge tone="accent" icon={<Star size={11} aria-hidden />}>Preferred</Badge>}
@@ -129,7 +127,7 @@ function Row({ item, mayEdit, plan, depth }: CaseTabProps & { plan: Plan; depth:
           {plan.approach && <p className="text-[13px]">{plan.approach}</p>}
           {plan.description && <p className="line-clamp-2 text-[13px] text-dim">{plan.description}</p>}
         </div>
-        <p className="text-[13px] text-dim">
+        <p className="text-[13px] text-dim max-md:pl-[var(--indent)]" style={{ '--indent': `${indent}px` } as CSSProperties}>
           {plural(plan.stage_count, 'stage')}, saved {formatRelative(plan.updated_at)}
           <span className="block">by {plan.created_by.full_name}</span>
         </p>
@@ -177,10 +175,10 @@ function EditForm({ plan, onDone, onCancel }: { plan: Plan; onDone: () => void; 
       <TextField label="Name" autoFocus maxLength={200} value={name} onChange={(event) => setName(event.target.value)} error={fieldError('name')} />
       <TextField label="Approach" required={false} maxLength={200} placeholder="Left pterional" value={approach} onChange={(event) => setApproach(event.target.value)} error={fieldError('approach')} />
       <TextArea label="Description" required={false} rows={4} value={description} onChange={(event) => setDescription(event.target.value)} error={fieldError('description')} />
-      <div className="flex justify-end gap-2">
+      <DialogActions>
         <Button onClick={onCancel}>Cancel</Button>
         <Button type="submit" variant="primary" loading={pending}>Save plan</Button>
-      </div>
+      </DialogActions>
     </form>
   );
 }

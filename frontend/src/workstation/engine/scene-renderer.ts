@@ -70,6 +70,8 @@ export interface CutImage { volume: VolumeTexture; lower: number; upper: number 
 
 export interface SceneItem {
   id: string;
+  /** Set when a structure is drawn in several pieces */
+  part?: string;
   mesh: GpuMesh;
   /** Column-major */
   matrix: number[];
@@ -85,6 +87,8 @@ export interface SceneItem {
   heat?: { values: Float32Array; range: [number, number] } | null;
   /** Tool volumes already removed on screen while the worker computes the real cut */
   carve?: Capsule[];
+  /** Draws only what lies outside or inside a box: a block that is being carved replaces that part of the structure */
+  box?: { min: Vec3; max: Vec3; show: 'outside' | 'inside' };
   /** Vertices being sculpted; replaces the mesh's own buffers */
   live?: LiveSurface | null;
 }
@@ -94,14 +98,18 @@ export class LiveSurface {
   readonly geometry: THREE.BufferGeometry;
   private readonly position: THREE.BufferAttribute;
   private readonly shading: THREE.BufferAttribute;
+  /** Extent of the shape as it is now, for the depth range of the view */
+  sphere: Sphere;
   constructor(indices: Uint32Array, positions: Float32Array, shading: Int16Array, sphere: Sphere) {
+    this.sphere = sphere;
     this.geometry = new THREE.BufferGeometry();
     this.position = new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage);
     this.shading = new THREE.BufferAttribute(shading, 4, true).setUsage(THREE.DynamicDrawUsage);
     this.geometry.setAttribute('position', this.position);
     this.geometry.setAttribute('aShade', this.shading);
     this.geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-    this.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(...sphere.center), sphere.radius * 1.5);
+    // Never culled by its bounds: they change with every movement.
+    this.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
   }
   changed(): void {
     this.position.needsUpdate = true;
@@ -137,6 +145,7 @@ const premultiplied = { blending: THREE.CustomBlending, blendSrc: THREE.OneFacto
 const clipUniforms = () => ({
   uClip: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) }, uClipCount: { value: 0 },
   uCarveA: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) }, uCarveB: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) }, uCarveCount: { value: 0 },
+  uBoxMin: { value: new THREE.Vector3() }, uBoxMax: { value: new THREE.Vector3() }, uBoxMode: { value: 0 },
 });
 function setClips(uniforms: Record<string, THREE.IUniform>, clips: HalfSpace[]): void {
   const used = clips.slice(0, 8);
@@ -302,7 +311,7 @@ export class SceneRenderer {
     const seen = new Set<string>();
     for (const item of frame.items) {
       if (item.opacity <= 0.004) continue;
-      seen.add(item.id);
+      seen.add(nodeKey(item));
       const node = this.sync(item, frame, width, height);
       const shell = item.opacity < 0.995;
       node.object.visible = !shell;
@@ -343,6 +352,8 @@ export class SceneRenderer {
         this.blend(layer, main);
         node.object.visible = false;
       }
+      renderer.setRenderTarget(main);
+      this.drawGlass(frame.glass, camera);
       // Show the result in the shared canvas.
       renderer.setRenderTarget(null);
       renderer.setViewport(0, 0, width, height);
@@ -351,9 +362,26 @@ export class SceneRenderer {
       this.quad.material = this.composite;
       renderer.render(this.quad, this.still);
     }
-    // Tool previews last, on top of everything that is translucent.
-    for (const object of frame.glass) renderer.render(object, camera);
+    if (!layered) this.drawGlass(frame.glass, camera);
     for (const object of frame.solids) this.root.remove(object);
+  }
+
+  /** Tool previews and fibers: over everything translucent, and faintly through what is solid. */
+  private drawGlass(objects: THREE.Object3D[], camera: THREE.Camera): void {
+    for (const object of objects) {
+      const materials: THREE.ShaderMaterial[] = [];
+      object.traverse((child) => (child as THREE.Mesh).material && materials.push((child as THREE.Mesh).material as THREE.ShaderMaterial));
+      const pass = (depth: THREE.DepthModes, factor: number) => {
+        for (const material of materials) {
+          material.depthFunc = depth;
+          material.uniforms.uOpacity.value *= factor;
+        }
+        this.gpu.renderer.render(object, camera);
+        for (const material of materials) material.uniforms.uOpacity.value /= factor;
+      };
+      pass(THREE.GreaterDepth, 0.3);
+      pass(THREE.LessEqualDepth, 1);
+    }
   }
 
   private blend(layer: THREE.WebGLRenderTarget, main: THREE.WebGLRenderTarget): void {
@@ -379,12 +407,12 @@ export class SceneRenderer {
   }
 
   private sync(item: SceneItem, frame: SceneFrame, width: number, height: number): Node {
-    let node = this.nodes.get(item.id);
+    let node = this.nodes.get(nodeKey(item));
     if (!node) {
       const object = new THREE.Mesh();
       object.matrixAutoUpdate = false;
       node = { object, heat: null, heatGeometry: null, materials: new Map(), wire: null };
-      this.nodes.set(item.id, node);
+      this.nodes.set(nodeKey(item), node);
       this.root.add(object);
     }
     const heat = item.heat && !item.live ? item.heat : null;
@@ -400,7 +428,7 @@ export class SceneRenderer {
         node.heatGeometry.boundingSphere = item.mesh.geometry.boundingSphere;
       }
     }
-    const cut = item.clips.length > 0 || !!item.carve?.length;
+    const cut = item.clips.length > 0 || !!item.carve?.length || !!item.box;
     const key = `${cut ? 'c' : ''}${heat ? 'h' : ''}`;
     let material = node.materials.get(key);
     if (!material) node.materials.set(key, (material = surfaceMaterial(cut, heat !== null)));
@@ -424,6 +452,13 @@ export class SceneRenderer {
         u.uCarveB.value[i].set(...c.b, 0);
       });
       u.uCarveCount.value = carve.length;
+      u.uBoxMode.value = item.box ? (item.box.show === 'outside' ? 1 : 2) : 0;
+      if (item.box) {
+        // The walls of the block lie exactly on the box and are not tissue surfaces.
+        const inset = item.box.show === 'inside' ? 0.004 : 0;
+        u.uBoxMin.value.set(...item.box.min).addScalar(inset);
+        u.uBoxMax.value.set(...item.box.max).addScalar(-inset);
+      }
     }
     // Closed structures get a filled cut surface, so their inside is never seen.
     const side = item.clips.length > 0 && isCapped(item) ? THREE.FrontSide : THREE.DoubleSide;
@@ -543,7 +578,8 @@ export class SceneRenderer {
   }
 }
 
-const isCapped = (item: SceneItem): boolean => item.mesh.prepared.closed && !item.live && !item.carve?.length;
+const nodeKey = (item: SceneItem): string => (item.part ? `${item.id}/${item.part}` : item.id);
+const isCapped = (item: SceneItem): boolean => item.mesh.prepared.closed && !item.live && !item.carve?.length && !item.box;
 
 function setImage(u: Record<string, THREE.IUniform>, { volume, lower, upper }: CutImage): void {
   const low = volume.encode(lower);
@@ -571,7 +607,7 @@ const point = new THREE.Vector3();
 const direction = new THREE.Vector3();
 
 /** Every surface a ray crosses, nearest first, leaving out what clipping planes hide. */
-export function raycast(items: Pick<SceneItem, 'id' | 'mesh' | 'matrix' | 'clips'>[], origin: Vec3, dir: Vec3): PickHit[] {
+export function raycast(items: Pick<SceneItem, 'id' | 'mesh' | 'matrix' | 'clips' | 'box'>[], origin: Vec3, dir: Vec3): PickHit[] {
   const hits: PickHit[] = [];
   for (const item of items) {
     const world = new THREE.Matrix4().fromArray(item.matrix);
@@ -583,6 +619,7 @@ export function raycast(items: Pick<SceneItem, 'id' | 'mesh' | 'matrix' | 'clips
       point.copy(hit.point).applyMatrix4(world);
       const p = point.toArray() as Vec3;
       if (item.clips.some((clip) => dot(clip.normal, p) + clip.constant < 0)) continue;
+      if (item.box && [0, 1, 2].every((c) => p[c] > item.box!.min[c] + 0.004 && p[c] < item.box!.max[c] - 0.004) === (item.box.show === 'outside')) continue;
       // Normals transform with the inverse transpose; for rigid and uniform scaling this is the rotation.
       direction.copy(hit.face.normal).applyMatrix3(normalMatrix(world)).normalize();
       const n = direction.toArray() as Vec3;

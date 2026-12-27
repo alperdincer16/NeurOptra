@@ -10,18 +10,32 @@ import { analyzeTrajectory, resetAnalysis, useAnalysis } from './analysis';
 import { findSeries, loadCase, resetCase, useCase } from './case';
 import { changePlan, currentStage, localVersions, openPlan, resetPlan, usePlan } from './plan';
 import { adoptMeshes } from './plan-data';
+import { watchSelection } from './edit';
+import { resetMaskEdits, saveMasks, hasUnsavedMasks } from './masks';
 import { save, startAutosave } from './sync';
 import { resetTracts, useTracts } from './tracts';
 import { resetView, restoreView, savedView, setView, SLICE_KINDS, useView, view, type LayoutKey, type ViewState } from './view';
 
 const PREFERRED_LAYOUT: Record<string, LayoutKey> = { quad: 'quad', '3d': 'main3d', slices: 'slices' };
 
-/** Loads the case and connects everything. Returns the function that closes it again. */
-export async function openWorkspace(caseId: string, planId: string | null, role: string): Promise<() => Promise<void>> {
+/** Settled when the last closed case is stored. Its geometry must not be released earlier. */
+let closing: Promise<void> = Promise.resolve();
+
+/**
+ * Loads the case and connects everything. Returns the function that stores and closes it again.
+ * An aborted signal stops the loading; nothing is shown or reported then.
+ */
+export async function openWorkspace(caseId: string, planId: string | null, role: string, signal: AbortSignal): Promise<() => Promise<void>> {
+  const nothing = async () => undefined;
+  await closing;
+  if (signal.aborted) return nothing;
   const current = openSession();
+  let ready = false;
+  signal.addEventListener('abort', () => ready || closeSession(current), { once: true });
   resetCase();
   resetPlan();
   resetView();
+  resetMaskEdits();
   const stop: (() => void)[] = [];
   try {
     const [, saved] = await Promise.all([loadCase(caseId, role), api.cases.workspace(caseId).catch(() => ({}) as Record<string, unknown>)]);
@@ -29,8 +43,8 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     const remembered = typeof saved.planId === 'string' ? saved.planId : null;
     const wanted = planId ?? remembered ?? [...plans].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]?.id ?? null;
     const plan: Plan | null = wanted && plans.some((p) => p.id === wanted) ? await api.plans.get(wanted) : null;
-    if (!hasSession() || session() !== current) return async () => undefined;
-    const meshes = await planMeshes(plan);
+    const meshes = signal.aborted ? [] : await planMeshes(plan);
+    if (signal.aborted) return nothing;
     openPlan(plan, meshes, `Plan ${plans.length + 1}`);
     changePlan('', (document) => ({ ...document, data: adoptMeshes(document.data, meshes) }), { undoable: false });
     // Following the case is not a change of the plan by the user.
@@ -46,27 +60,30 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
       changePlan('', (d) => ({ ...d, data: { ...d.data, active_stage_id: saved.stageId as string } }), { undoable: false });
       usePlan.setState({ status: 'saved' });
     }
-    stop.push(connect(current), startAutosave(), rememberWorkspace(caseId));
+    stop.push(connect(current), startAutosave(), watchSelection(), rememberWorkspace(caseId));
     loadMasks();
+    ready = true;
   } catch (error) {
-    useCase.setState({ status: 'error', error: error instanceof Error ? error.message : 'The case could not be opened.' });
     stop.forEach((f) => f());
+    if (!signal.aborted) useCase.setState({ status: 'error', error: error instanceof Error ? error.message : 'The case could not be opened.' });
     closeSession(current);
-    throw error;
+    return nothing;
   }
-  return async () => {
-    await save();
-    stop.forEach((f) => f());
-    clearLive();
-    resetAnalysis();
-    resetTracts();
-    localVersions.clear();
-    if (hasSession() && session() === current) {
+  return () => {
+    closing = (async () => {
+      await Promise.all([save(), saveMasks()]);
+      stop.forEach((f) => f());
+      clearLive();
+      resetAnalysis();
+      resetTracts();
+      localVersions.clear();
+      resetMaskEdits();
       resetCase();
       resetPlan();
       resetView();
-    }
-    closeSession(current);
+      closeSession(current);
+    })();
+    return closing;
   };
 }
 
@@ -148,11 +165,14 @@ function connect(current: Session): () => void {
     }),
     current.graphics.subscribe(redrawAll),
   ];
-  const onVisible = () => document.visibilityState === 'visible' && redrawAll();
+  const onVisible = () => (document.visibilityState === 'visible' ? redrawAll() : void saveMasks());
+  const onLeave = (event: BeforeUnloadEvent) => hasUnsavedMasks() && event.preventDefault();
   document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('beforeunload', onLeave);
   return () => {
     stops.forEach((f) => f());
     document.removeEventListener('visibilitychange', onVisible);
+    window.removeEventListener('beforeunload', onLeave);
     clearTimeout(analysisTimer);
   };
 }

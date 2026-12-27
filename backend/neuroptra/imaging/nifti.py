@@ -206,8 +206,9 @@ def read_nifti(item: InputFile, voxels: InputFile | None = None, *, statistic: b
         result.intent, result.statistic = "statistic", _STATISTICS[code]
     if len(dims) == 4 and len(header.get_zooms()) > 3 and float(header.get_zooms()[3]) > 0:
         unit = str(header.get_xyzt_units()[1]) if isinstance(header, nib.Nifti1Header) else "unknown"
-        step = float(header.get_zooms()[3]) * {"msec": 1e-3, "usec": 1e-6}.get(unit, 1.0)
-        result.metadata["frame_spacing_s"] = round(step, 6)
+        seconds = {"sec": 1.0, "msec": 1e-3, "usec": 1e-6}.get(unit)
+        if seconds is not None:  # without a unit the number may be anything
+            result.metadata["frame_spacing_s"] = round(float(header.get_zooms()[3]) * seconds, 6)
     return result
 
 

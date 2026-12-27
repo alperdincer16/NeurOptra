@@ -3,7 +3,9 @@
 
 The profile lists what must go. This implementation turns it around and lists what may stay:
 an attribute survives only if it is a public, technical one. Whatever is new, private, unknown
-or free text disappears. Compressed or not, the pixel data is copied byte for byte.
+or free text disappears. As a second line of defense, a technical attribute goes as well if it
+contains part of a name or number of this patient. Compressed or not, the pixel data is copied
+byte for byte.
 """
 
 from __future__ import annotations
@@ -15,16 +17,16 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pydicom
-from pydicom.datadict import keyword_for_tag
+from pydicom.datadict import dictionary_VR, keyword_for_tag
 from pydicom.dataelem import DataElement
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.sequence import Sequence
 from pydicom.tag import BaseTag
 from pydicom.uid import UID
 
-from neuroptra.imaging.classify import agent_given
+from neuroptra.imaging.classify import agent_given, as_strings
 from neuroptra.imaging.dicom_tags import b_value_of, text_of
-from neuroptra.imaging.naming import clean_description
+from neuroptra.imaging.naming import clean_description, is_vocabulary
 
 IMPLEMENTATION_UID = "2.25.141766393398032847128785142528793479773"
 METHOD = "NeurOptra 1.0"
@@ -44,8 +46,8 @@ _WELL_KNOWN = "1.2.840.10008."
 _TEXT_KEPT = _words(
     """
     Manufacturer ManufacturerModelName SoftwareVersions SequenceName PulseSequenceName ConvolutionKernel
-    FilterType RescaleType TransmitCoilName ReceiveCoilName ReconstructionAlgorithm CodeValue LongCodeValue
-    CodingSchemeDesignator CodingSchemeVersion CodeMeaning LUTLabel LUTExplanation SegmentAlgorithmName
+    FilterType RescaleType ReconstructionAlgorithm CodeValue LongCodeValue CodingSchemeDesignator
+    CodingSchemeVersion CodeMeaning LUTLabel LUTExplanation SegmentAlgorithmName
     """
 )
 # Free text that is reduced to a technical vocabulary
@@ -93,7 +95,16 @@ _DROPPED = _words(
 _BINARY_KEPT = _words(
     "PixelData FloatPixelData DoubleFloatPixelData ExtendedOffsetTable ExtendedOffsetTableLengths LUTData"
 )
+# Without these the image cannot be read; their values are checked by every reader
+_ESSENTIAL = _words("Modality PhotometricInterpretation")
 _CODE = re.compile(r"[A-Z0-9_ .+*/^-]{0,16}", re.IGNORECASE)
+_IDENTIFYING = _words(
+    """
+    PatientName PatientID OtherPatientNames OtherPatientIDs PatientBirthName PatientMotherBirthName
+    AccessionNumber ReferringPhysicianName PerformingPhysicianName OperatorsName RequestingPhysician
+    PhysiciansOfRecord NameOfPhysiciansReadingStudy InstitutionName MedicalRecordLocator PatientBirthDate
+    """
+)
 
 
 def replace_uid(uid: str, salt: bytes) -> str:
@@ -107,7 +118,19 @@ def replace_uid(uid: str, salt: bytes) -> str:
 def _is_kept(tag: BaseTag, keyword: str) -> bool:
     if tag.is_private or not keyword or keyword in _DROPPED:
         return False
+    if tag.group == 0x0018 and tag.element < 0x9000 and dictionary_VR(tag) == "SQ":
+        return False  # drugs, interventions and other events of the examination
     return tag.group in _GROUPS_KEPT or keyword in _KEPT_ELSEWHERE
+
+
+def _personal_words(dataset: Dataset) -> frozenset[str]:
+    """Parts of the names and numbers in a header that must not turn up in any text that is kept."""
+    words: set[str] = set()
+    for keyword in _IDENTIFYING:
+        for value in re.split(r"[\^=,;\\\s]+", text_of(dataset, keyword).upper()):
+            if len(value) >= 3 and not is_vocabulary(value):
+                words.add(value)
+    return frozenset(words)
 
 
 def _clean_text(element: DataElement, keyword: str) -> bool:
@@ -126,7 +149,7 @@ def _clean_text(element: DataElement, keyword: str) -> bool:
     return True
 
 
-def _clean(dataset: Dataset, uid: Callable[[str], str]) -> None:
+def _clean(dataset: Dataset, uid: Callable[[str], str], personal: frozenset[str]) -> None:
     """Removes or replaces everything identifying in a data set and its nested sequences."""
     for tag in list(dataset.keys()):
         keyword = keyword_for_tag(tag)
@@ -139,7 +162,7 @@ def _clean(dataset: Dataset, uid: Callable[[str], str]) -> None:
             if vr == "SQ":
                 items = element.value or []
                 for item in items:
-                    _clean(item, uid)
+                    _clean(item, uid, personal)
                 keep = not items or any(len(item) for item in items)
             elif vr == "UI":
                 values = element.value
@@ -154,6 +177,16 @@ def _clean(dataset: Dataset, uid: Callable[[str], str]) -> None:
                 keep = all(_CODE.fullmatch(str(value or "")) for value in values)
             else:
                 keep = vr in _NUMBER_VRS or keyword in _BINARY_KEPT
+            if keep and vr in ("CS", *_TEXT_VRS):
+                if keyword in ("ImageType", "FrameType"):
+                    element.value = [
+                        part
+                        for part in as_strings(element.value)
+                        if not any(word in part for word in personal)
+                    ]
+                elif keyword not in _ESSENTIAL:
+                    text = str(element.value or "").upper()
+                    keep = not any(word in text for word in personal)
         except Exception:  # an attribute that cannot be understood cannot be judged safe
             keep = False
         if not keep:
@@ -177,7 +210,7 @@ def deidentify(dataset: Dataset, salt: bytes) -> Dataset:
     # The b-value of older scanners is only in a private element; move it to the standard one
     diffusion = b_value_of(dataset) if text_of(dataset, "Modality") == "MR" else None
     person = text_of(dataset, "PatientID") or text_of(dataset, "PatientName")
-    _clean(dataset, uid)
+    _clean(dataset, uid, _personal_words(dataset))
     for keyword in _BLANKED:
         setattr(dataset, keyword, "")
     pseudonym = hmac.new(salt, person.encode("utf-8", "replace"), hashlib.sha256).hexdigest()[:10]

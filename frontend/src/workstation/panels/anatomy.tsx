@@ -290,7 +290,7 @@ function TractRow({ tract }: { tract: Tractogram }) {
       {error && <Tooltip title="Tract not loaded" description={error}><AlertCircle size={13} className="text-danger" /></Tooltip>}
       <RowMenu label={`Actions for ${tract.name}`} items={[
         { label: 'Color by direction', checked: state.directional, onSelect: () => setTractView(tract.id, { directional: !state.directional }) },
-        { label: 'Transparent', checked: state.opacity < 1, onSelect: () => setTractView(tract.id, { opacity: state.opacity < 1 ? 1 : 0.55 }) },
+        { label: 'Show through solid structures', checked: state.xray, onSelect: () => setTractView(tract.id, { xray: !state.xray }) },
       ]} />
     </Row>
   );

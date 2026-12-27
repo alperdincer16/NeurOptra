@@ -9,16 +9,22 @@ import { decodeMesh, encodeMesh } from './codec';
 import { GeometryError, type GeometryApi } from './contract';
 import { booleanMeshes, splitByPlane, splitBySolid, subtractTools, toolMesh } from './cut';
 import { surfaceDeviation } from './deviation';
+import { extrudeFaces, thickenSurface } from './extrude';
+import { fillHoles } from './fill';
 import { lodIndices } from './lod';
 import { measureMesh } from './measure';
 import { mergeMeshes } from './parts';
 import { pathClearance, pathInside } from './path';
 import { meshQuality } from './quality';
+import { remeshSurface } from './remesh';
+import { repairMesh } from './repair';
 import { sectionMesh } from './section';
 import { deleteFaces, extractFaces, separateParts } from './separate';
+import { simplifyMesh } from './simplify';
 import { smoothMesh } from './smooth';
 import { subdivideMesh } from './subdivide';
 import { assertMesh } from './validate';
+import { maskFromMesh, meshFromMask } from './voxel';
 
 const pending = (): Promise<never> =>
   Promise.reject(new GeometryError('internal', 'This operation is not available yet.'));
@@ -70,16 +76,28 @@ export function createGeometryEngine(): GeometryApi {
     async smooth(mesh, options) {
       return smoothMesh(mesh, options);
     },
-    simplify: pending,
-    remesh: pending,
+    async simplify(mesh, options) {
+      return simplifyMesh(mesh, options);
+    },
+    async remesh(mesh, options) {
+      return remeshSurface(mesh, options);
+    },
     async subdivide(mesh, options) {
       return subdivideMesh(mesh, options);
     },
-    repair: pending,
+    async repair(mesh, options) {
+      return repairMesh(mesh, options);
+    },
     makeWatertight: pending,
-    fillHoles: pending,
-    extrude: pending,
-    thicken: pending,
+    async fillHoles(mesh, options) {
+      return fillHoles(mesh, options);
+    },
+    async extrude(mesh, options) {
+      return extrudeFaces(mesh, options);
+    },
+    async thicken(mesh, options) {
+      return thickenSurface(mesh, options);
+    },
     async deleteFaces(mesh, faces) {
       return deleteFaces(mesh, faces);
     },
@@ -93,8 +111,12 @@ export function createGeometryEngine(): GeometryApi {
       return mergeMeshes(meshes);
     },
 
-    meshFromMask: pending,
-    maskFromMesh: pending,
+    async meshFromMask(mask, grid, options) {
+      return meshFromMask(mask, grid, options?.smoothIterations);
+    },
+    async maskFromMesh(mesh, grid) {
+      return maskFromMesh(mesh, grid);
+    },
 
     async encode(mesh) {
       return encodeMesh(mesh);

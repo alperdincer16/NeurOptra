@@ -8,8 +8,11 @@ Every file ends up in the result: imported, attached to something that was impor
 from __future__ import annotations
 
 import logging
+import re
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -18,12 +21,17 @@ import numpy.typing as npt
 
 from neuroptra.imaging.archive import InputFile, unpack
 from neuroptra.imaging.classify import Acquisition, as_strings, classify, modality_of
+from neuroptra.imaging.dicom_read import read_dicom
+from neuroptra.imaging.dicom_seg import read_segmentation
 from neuroptra.imaging.geometry import canonicalize, plane_of, spacing_of
-from neuroptra.imaging.masks import display_name, fit, is_mask, read_label_map, stem_of
+from neuroptra.imaging.masks import LabelMap, display_name, fit, is_mask, read_label_map, stem_of
+from neuroptra.imaging.mesh_read import Kind as MeshKind
+from neuroptra.imaging.mesh_read import read_meshes, scrub_mesh
 from neuroptra.imaging.naming import clean_description, sequence_from_text
 from neuroptra.imaging.nifti import RawImage, read_gradients, read_nifti, read_sidecar, scrub_nifti
 from neuroptra.imaging.nrrdfile import data_files, read_nrrd, scrub_nrrd
 from neuroptra.imaging.sniff import Kind, sniff
+from neuroptra.imaging.tract_read import read_tractogram, scrub_tractogram
 from neuroptra.imaging.types import (
     Cancelled,
     DataWarning,
@@ -47,7 +55,7 @@ _REASONS: dict[Kind, str] = {
     "picture": "Pictures are not medical images: they carry no position or scale. Upload the DICOM series.",
     "unknown": "The file is not in a format NeurOptra reads.",
 }
-_TEXT_KINDS = ("bval", "bvec", "sidecar")
+_DOCUMENT = re.compile(r"\.(pdf|docx?|rtf|csv|tsv|html?|xml)$", re.IGNORECASE)
 _HEAD_WORDS = ("head", "brain", "skull", "orbit", "face", "sinus", "iac")
 _BODY_WORDS = ("spine", "lumbar", "thoracic", "cervical", "neck", "sacr", "chest", "abdomen", "pelvis")
 
@@ -59,19 +67,19 @@ class _Job:
     workdir: Path
     files: dict[Kind, list[InputFile]]
     result: IngestResult = field(default_factory=IngestResult)
-    label_maps: list[RawImage] = field(default_factory=list)
+    label_maps: list[tuple[str, Callable[[], LabelMap]]] = field(default_factory=list)  # read last
     used: set[Path] = field(default_factory=set)
     copies: int = 0
 
     def reject(self, name: str, reason: str) -> None:
         self.result.rejected.append((name, reason))
 
-    def copy_path(self, extension: str) -> Path:
+    def copy_path(self, extension: str, prefix: str = "image") -> Path:
         """A new neutral file name for a cleaned copy."""
         folder = self.workdir / "clean"
         folder.mkdir(parents=True, exist_ok=True)
         self.copies += 1
-        return folder / f"image_{self.copies:04d}{extension}"
+        return folder / f"{prefix}_{self.copies:04d}{extension}"
 
 
 def ingest_files(
@@ -93,10 +101,13 @@ def ingest_files(
     job = _Job(options, references, workdir, groups)
     job.result.rejected += unpacked.rejected
 
-    _read_images(job, ScaledProgress(progress, 0.1, 0.9))
+    _read_dicom(job, ScaledProgress(progress, 0.1, 0.65))
+    _read_images(job, ScaledProgress(progress, 0.65, 0.8))
+    _read_surfaces(job, ScaledProgress(progress, 0.8, 0.88))
+    _read_tractograms(job, ScaledProgress(progress, 0.88, 0.9))
     progress.report(0.9, "Matching masks to their series")
-    for raw in job.label_maps:
-        _guard(job, raw.item.name, lambda raw=raw: _add_masks(job, raw))
+    for name, read in job.label_maps:
+        _guard(job, name, partial(_add_masks, job, read))
     _warn_about_faces(job)
     for kind, items in job.files.items():
         for item in items:
@@ -104,6 +115,9 @@ def ingest_files(
                 continue
             if kind in _REASONS:
                 job.reject(item.name, _REASONS[kind])
+            elif kind == "junk" and item.path in files and _DOCUMENT.search(item.name):
+                # Documents that come along in an archive are not worth a message, chosen ones are
+                job.reject(item.name, _REASONS["unknown"])
             elif kind in ("bval", "bvec"):
                 job.reject(
                     item.name, "No diffusion series with matching gradient directions was uploaded with it."
@@ -125,6 +139,21 @@ def _guard(job: _Job, name: str, action: Any) -> None:
     except Exception as problem:  # damaged files fail in countless ways inside the format libraries
         log.warning("A file could not be read: %s", type(problem).__name__)
         job.reject(name, "The file is damaged or uses an unusual variant of its format.")
+
+
+# ------------------------------------------------------------------------------------- DICOM
+
+
+def _read_dicom(job: _Job, progress: Progress) -> None:
+    items = job.files.get("dicom", [])
+    if not items:
+        return
+    found = read_dicom(items, job.options, job.workdir, progress)
+    job.result.volumes += found.volumes
+    job.result.rejected += found.rejected
+    job.result.warnings += found.warnings
+    for file in found.segmentations:
+        job.label_maps.append((file.item.name, partial(read_segmentation, file, job.options)))
 
 
 # ---------------------------------------------------------------------------- NIfTI and NRRD
@@ -173,7 +202,7 @@ def _read_images(job: _Job, progress: Progress) -> None:
             if raw.data.nbytes > _MAX_BYTES:
                 raise ImagingError("too_large", "The image is too large to be opened here.")
             if is_mask(raw, job.options.kind):
-                job.label_maps.append(raw)
+                job.label_maps.append((item.name, partial(read_label_map, raw, job.options)))
             else:
                 job.result.volumes.append(_volume(job, raw))
 
@@ -387,10 +416,52 @@ def _preserve(job: _Job, raw: RawImage) -> list[Path]:
     return [target]
 
 
-def _add_masks(job: _Job, raw: RawImage) -> None:
-    label_map = read_label_map(raw, job.options)
+def _add_masks(job: _Job, read: Callable[[], LabelMap]) -> None:
+    """Attaches masks to their series, once all series of the upload are known."""
+    label_map = read()
     job.result.masks += fit(label_map, job.references, job.options.preferred_reference, job.result.volumes)
     job.result.warnings += label_map.warnings
+
+
+# ----------------------------------------------------------------------- surfaces and tractograms
+
+
+def _read_surfaces(job: _Job, progress: Progress) -> None:
+    kinds: tuple[MeshKind, ...] = ("stl", "obj", "ply", "gltf", "glb")
+    everything = [item for items in job.files.values() for item in items]
+    found = [(item, kind) for kind in kinds for item in job.files.get(kind, [])]
+    volumes = [GridReference(volume.dims, volume.affine) for volume in job.result.volumes]
+    for number, (item, kind) in enumerate(found):
+        progress.report(number / len(found), "Reading the surface models")
+
+        def read(item: InputFile = item, kind: MeshKind = kind) -> None:
+            meshes, used = read_meshes(item, kind, everything, job.options, job.references or volumes)
+            job.used.update(used)
+            if job.options.deidentify:
+                extension = ".glb" if kind == "gltf" else f".{kind}"
+                copy = job.copy_path(extension, "model")
+                scrub_mesh(item.path, kind, meshes, copy)
+                for mesh in meshes:
+                    mesh.source_file = copy
+            job.result.meshes += meshes
+
+        _guard(job, item.name, read)
+
+
+def _read_tractograms(job: _Job, progress: Progress) -> None:
+    items = job.files.get("trk", []) + job.files.get("tck", [])
+    for number, item in enumerate(items):
+        progress.report(number / len(items), "Reading the tractograms")
+
+        def read(item: InputFile = item) -> None:
+            tractogram = read_tractogram(item, job.options.deidentify)
+            if job.options.deidentify:
+                copy = job.copy_path(f".{tractogram.source_format}", "tracts")
+                scrub_tractogram(tractogram, item.path, copy)
+                tractogram.source_file = copy
+            job.result.tractograms.append(tractogram)
+
+        _guard(job, item.name, read)
 
 
 # ----------------------------------------------------------------------------------- general

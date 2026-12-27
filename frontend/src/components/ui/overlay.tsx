@@ -8,6 +8,16 @@ import { Button } from './button';
 import { Kbd } from './feedback';
 import { TextField } from './fields';
 
+/** Starts in the first field, or at the first button of the footer: never at the button that closes the dialog. */
+function focusContent(event: Event) {
+  const content = event.currentTarget as HTMLElement;
+  const enabled = ':is(input:not([type=hidden]), textarea, button, [href]):not(:disabled)';
+  const first = content.querySelector<HTMLElement>(`[data-body] ${enabled}`) ?? content.querySelector<HTMLElement>(`[data-footer] ${enabled}`);
+  if (!first) return;
+  event.preventDefault();
+  first.focus();
+}
+
 export function Dialog({ open, onOpenChange, title, description, children, footer, size = 'md', preventClose }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -24,6 +34,7 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
         <RadixDialog.Overlay className="fixed inset-0 z-[60] animate-[np-fade_120ms] bg-overlay" />
         <RadixDialog.Content
           aria-describedby={description ? undefined : ''}
+          onOpenAutoFocus={focusContent}
           onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}
           className={clsx(
             'fixed left-1/2 top-1/2 z-[61] flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line-strong bg-surface shadow-popover outline-none',
@@ -39,8 +50,8 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
               <RadixDialog.Close aria-label="Close" className="-mr-1.5 rounded-md p-1.5 text-faint hover:bg-raised hover:text-text"><X size={16} aria-hidden /></RadixDialog.Close>
             )}
           </div>
-          <div className="scroll-slim min-h-0 flex-1 overflow-y-auto px-5 py-3">{children}</div>
-          {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>}
+          <div data-body className="scroll-slim min-h-0 flex-1 overflow-y-auto px-5 py-3">{children}</div>
+          {footer && <div data-footer className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>}
         </RadixDialog.Content>
       </RadixDialog.Portal>
     </RadixDialog.Root>
@@ -105,12 +116,13 @@ const menuBox = 'z-[75] min-w-48 rounded-lg border border-line-strong bg-raised 
 const menuRow = 'flex cursor-pointer select-none items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm outline-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-45 data-[highlighted]:bg-accent-soft';
 
 function renderItems(items: MenuItem[], parts: Pick<typeof RadixMenu, 'Item' | 'Separator' | 'Label' | 'CheckboxItem'>) {
+  const icons = items.some((item) => (item.kind ?? 'item') === 'item' && 'label' in item && ('icon' in item || 'checked' in item));
   return items.map((item, index) => {
     if (item.kind === 'separator') return <parts.Separator key={index} className="my-1 h-px bg-line" />;
     if (item.kind === 'label') return <parts.Label key={index} className="px-2.5 pb-0.5 pt-1.5 text-xs text-faint">{item.label}</parts.Label>;
     const content = (
       <>
-        <span className="flex size-4 items-center justify-center text-dim">{item.checked ? '✓' : item.icon}</span>
+        {icons && <span className="flex size-4 items-center justify-center text-dim">{item.checked ? '✓' : item.icon}</span>}
         <span className="flex-1">{item.label}</span>
         {item.shortcut && <Kbd>{item.shortcut}</Kbd>}
       </>

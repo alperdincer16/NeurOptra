@@ -45,30 +45,32 @@ function PolicyForm({ settings }: { settings: InstitutionSettings }) {
 
   return (
     <>
-      <SettingsBlock title="Signing in">
-        <div className="max-w-2xl space-y-5">
-          <Switch checked={value.require_mfa} onChange={(require_mfa) => set({ require_mfa })} label="Require a second factor" description="Members without one have to set it up before they can go on, also in sessions that are open now." />
-          <div className="grid grid-cols-[minmax(0,1fr)_7rem] items-start gap-4">
-            <div>
-              <p className="text-sm font-medium">Sign out after inactivity</p>
-              <p className="text-[13px] text-dim">Between 5 and 240 minutes. A warning appears two minutes before.</p>
+      <div>
+        <SettingsBlock title="Signing in">
+          <div className="max-w-2xl space-y-5">
+            <Switch checked={value.require_mfa} onChange={(require_mfa) => set({ require_mfa })} label="Require a second factor" description="Members without one have to set it up before they can go on, also in sessions that are open now." />
+            <div className="grid grid-cols-[minmax(0,1fr)_7rem] items-start gap-4">
+              <div>
+                <p className="text-sm font-medium">Sign out after inactivity</p>
+                <p className="text-[13px] text-dim">Between 5 and 240 minutes. A warning appears two minutes before.</p>
+              </div>
+              <NumberField small={false} ariaLabel="Minutes of inactivity" value={value.idle_timeout_minutes} min={5} max={240} step={5} decimals={0} unit="min" onChange={(idle_timeout_minutes) => set({ idle_timeout_minutes: Math.round(idle_timeout_minutes) })} />
             </div>
-            <NumberField small={false} ariaLabel="Minutes of inactivity" value={value.idle_timeout_minutes} min={5} max={240} step={5} decimals={0} unit="min" onChange={(idle_timeout_minutes) => set({ idle_timeout_minutes: Math.round(idle_timeout_minutes) })} />
           </div>
-        </div>
-      </SettingsBlock>
-      <SettingsBlock title="Sharing">
-        <div className="max-w-2xl space-y-5">
-          <Switch checked={value.allow_external_sharing} onChange={(allow_external_sharing) => set({ allow_external_sharing })} label="Allow sharing outside the institution" description="Members can then share cases with any NeurOptra user of this installation. Turning it off ends existing external access at once." />
-          <OptionalDays label="Limit how long shares last" description="New shares cannot be granted for longer than this." unitHint="Days a share can last" value={value.max_share_days} fallback={90} max={3650} onChange={(max_share_days) => set({ max_share_days })} />
-        </div>
-      </SettingsBlock>
-      <SettingsBlock title="Patient data">
-        <div className="max-w-2xl space-y-5">
-          <Switch checked={value.force_deidentification} onChange={(force_deidentification) => set({ force_deidentification })} label="Always remove identifying header fields" description="Members can then no longer turn de-identification off when they upload. Files that are already stored are not changed." />
-          <OptionalDays label="Delete archived cases automatically" description="Cases are destroyed when they have been archived for this long." unitHint="Days until an archived case is deleted" value={value.archived_retention_days} fallback={365} max={36500} onChange={(archived_retention_days) => set({ archived_retention_days })} />
-        </div>
-      </SettingsBlock>
+        </SettingsBlock>
+        <SettingsBlock title="Sharing">
+          <div className="max-w-2xl space-y-5">
+            <Switch checked={value.allow_external_sharing} onChange={(allow_external_sharing) => set({ allow_external_sharing })} label="Allow sharing outside the institution" description="Members can then share cases with any NeurOptra user of this installation. Turning it off ends existing external access at once." />
+            <OptionalDays label="Limit how long shares last" description="New shares cannot be granted for longer than this." unitHint="Days a share can last" value={value.max_share_days} fallback={90} max={3650} onChange={(max_share_days) => set({ max_share_days })} />
+          </div>
+        </SettingsBlock>
+        <SettingsBlock title="Patient data">
+          <div className="max-w-2xl space-y-5">
+            <Switch checked={value.force_deidentification} onChange={(force_deidentification) => set({ force_deidentification })} label="Always remove identifying header fields" description="Members can then no longer turn de-identification off when they upload. Files that are already stored are not changed." />
+            <OptionalDays label="Delete archived cases automatically" description="Cases are destroyed when they have been archived for this long." unitHint="Days until an archived case is deleted" value={value.archived_retention_days} fallback={365} max={36500} onChange={(archived_retention_days) => set({ archived_retention_days })} />
+          </div>
+        </SettingsBlock>
+      </div>
       <div className="sticky bottom-0 -mx-1 flex flex-wrap items-center gap-2 border-t border-line bg-bg px-1 py-3">
         <Button variant="primary" disabled={!dirty} loading={pending} onClick={() => void save()}>Save policy</Button>
         <Button disabled={!dirty || pending} onClick={() => { setChanges({}); reset(); }}>Discard changes</Button>

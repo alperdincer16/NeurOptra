@@ -1,0 +1,655 @@
+"""Second pass over DICOM files: decodes the pixels, builds volumes and writes cleaned copies."""
+
+from __future__ import annotations
+
+import copy
+import logging
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+import pydicom
+from pydicom.pixels import iter_pixels
+from pydicom.uid import UID
+from scipy import ndimage
+
+from neuroptra.imaging.archive import InputFile
+from neuroptra.imaging.classify import Acquisition, agent_given, as_strings, classify
+from neuroptra.imaging.dicom_deid import deidentify, replace_uid, write_deidentified
+from neuroptra.imaging.dicom_headers import (
+    DicomFile,
+    Frame,
+    Groups,
+    Headers,
+    frames_of,
+    image_type_of,
+    read_headers,
+)
+from neuroptra.imaging.dicom_stack import (
+    FEWEST_SLICES,
+    Layout,
+    Stack,
+    blocks,
+    distances,
+    geometry_groups,
+    layout,
+    separate,
+    to_stack,
+)
+from neuroptra.imaging.dicom_tags import number_of, text_of, value_of
+from neuroptra.imaging.geometry import LPS_TO_RAS, canonicalize, plane_of
+from neuroptra.imaging.naming import clean_description
+from neuroptra.imaging.types import (
+    DataWarning,
+    ImagingError,
+    IngestOptions,
+    Modality,
+    Progress,
+    ScaledProgress,
+    Volume,
+)
+from neuroptra.imaging.values import INT16
+
+log = logging.getLogger(__name__)
+
+_AIR = -1024.0
+_LOSSY = ("1.2.840.10008.1.2.4.50", "1.2.840.10008.1.2.4.51", "1.2.840.10008.1.2.4.81")
+_LOCALIZER = re.compile(
+    r"localizer|localiser|\bscout\b|\bsurvey\b|topogram|surview|scanogram|\b(?:3|three)?\s*-?pl(?:ane)?[\s_-]*loc|\bloc\b",
+    re.IGNORECASE,
+)
+Pixels = npt.NDArray[Any]
+
+
+@dataclass(slots=True)
+class DicomResult:
+    volumes: list[Volume] = field(default_factory=list)
+    segmentations: list[DicomFile] = field(default_factory=list)
+    rejected: list[tuple[str, str]] = field(default_factory=list)
+    warnings: list[DataWarning] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class _Reader:
+    """Decodes files once and remembers the cleaned copy made on the way."""
+
+    options: IngestOptions
+    folder: Path
+    copies: dict[Path, Path] = field(default_factory=dict)
+    broken: dict[Path, str] = field(default_factory=dict)
+    salt: bytes = b""
+
+    def decode(self, file: DicomFile, indices: list[int]) -> dict[int, Pixels]:
+        """The requested frames as [column, row] arrays of stored values."""
+        path = file.item.path
+        try:
+            dataset = pydicom.dcmread(path, force=True)
+            if "TransferSyntaxUID" not in dataset.file_meta:
+                dataset.file_meta.TransferSyntaxUID = _implied_syntax(dataset)
+            found = dict(zip(indices, iter_pixels(dataset, indices=indices), strict=True))
+        except Exception as problem:  # every codec fails in its own way
+            log.info("Pixel data could not be decoded: %s", type(problem).__name__)
+            self.broken[path] = _decode_reason(path, problem)
+            return {}
+        if self.options.deidentify and path not in self.copies:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            target = self.folder / f"IM{len(self.copies) + 1:05d}.dcm"
+            write_deidentified(dataset, target, self.salt)
+            self.copies[path] = target
+        return {index: np.asarray(pixels).T for index, pixels in found.items()}
+
+
+def _implied_syntax(dataset: pydicom.Dataset) -> UID:
+    """Transfer syntax of a file without the standard header, as the parser understood it."""
+    implicit, little = dataset.original_encoding
+    if implicit:
+        return pydicom.uid.ImplicitVRLittleEndian
+    return pydicom.uid.ExplicitVRLittleEndian if little else pydicom.uid.ExplicitVRBigEndian
+
+
+def _decode_reason(path: Path, problem: Exception) -> str:
+    text = str(problem).lower()
+    if "expected" in text and ("length" in text or "bytes" in text):
+        return "The file is incomplete: it ends before the last pixel."
+    if "unable to decompress" in text or "unable to decode" in text:
+        return "The image compression could not be decoded; the file is damaged or uses a rare variant."
+    if "pixel data" in text and ("no" in text or "missing" in text):
+        return "The file holds no image."
+    return "The pixels of the file could not be read; it is probably incomplete."
+
+
+def _grouped(entries: list[tuple[InputFile, str, str]]) -> list[tuple[str, str]]:
+    """One line per series and reason instead of one per file."""
+    groups: dict[tuple[str, str], list[InputFile]] = {}
+    for item, series, reason in entries:
+        groups.setdefault((series, reason), []).append(item)
+    found = []
+    for (_, reason), items in groups.items():
+        more = f" and {len(items) - 1} more" if len(items) > 1 else ""
+        found.append((f"{items[0].name}{more}", reason))
+    return found
+
+
+def read_dicom(
+    items: list[InputFile], options: IngestOptions, workdir: Path, progress: Progress
+) -> DicomResult:
+    """Reads all DICOM files of an upload."""
+    result = DicomResult()
+    headers = read_headers(items, ScaledProgress(progress, 0.0, 0.3).report)
+    rejected = headers.rejected
+    stacks: list[Stack] = []
+    series: dict[str, list[DicomFile]] = {}
+    for file in headers.files:
+        series.setdefault(file.series, []).append(file)
+    for files in series.values():
+        _collect(files, stacks, rejected)
+    result.warnings += _upload_warnings(headers)
+
+    reader = _Reader(options, workdir / "clean" / "dicom", salt=options.uid_salt)
+    total = max(len(stacks), 1)
+    examinations = _examinations(headers)
+    for number, stack in enumerate(stacks):
+        part = ScaledProgress(progress, 0.3 + 0.7 * number / total, 0.3 + 0.7 * (number + 1) / total)
+        try:
+            volume = _build(stack, reader, part.report)
+        except ImagingError as problem:
+            used = {id(frame.file): frame.file for frames in stack.frames for frame in frames}
+            rejected += [(file.item, file.series, problem.message) for file in used.values()]
+            continue
+        if len(set(examinations.values())) > 1 and stack.first.file.study in examinations:
+            volume.metadata["examination"] = examinations[stack.first.file.study]
+        result.volumes.append(volume)
+    for file in headers.files:
+        if (reason := reader.broken.get(file.item.path)) is not None:
+            rejected.append((file.item, file.series, reason))
+    result.segmentations = headers.segmentations
+    result.rejected = _grouped(_unique(rejected))
+    return result
+
+
+def _unique(entries: list[tuple[InputFile, str, str]]) -> list[tuple[InputFile, str, str]]:
+    """The first reason for every file."""
+    seen: set[Path] = set()
+    return [entry for entry in entries if not (entry[0].path in seen or seen.add(entry[0].path))]
+
+
+def _upload_warnings(headers: Headers) -> list[DataWarning]:
+    warnings = []
+    if headers.duplicates:
+        text = f"{headers.duplicates} images were contained twice in the upload and were imported once."
+        warnings.append(DataWarning("duplicate_files", "info", text))
+    if len(headers.patients) > 1:
+        warnings.append(
+            DataWarning(
+                "several_patients",
+                "error",
+                f"The images carry {len(headers.patients)} different patient names or numbers. Make sure "
+                "that they all belong to this case before using them.",
+            )
+        )
+    return warnings
+
+
+def _examinations(headers: Headers) -> dict[str, int]:
+    """Numbers the days of examination in order, because dates themselves are not kept."""
+    days = sorted({date for date in headers.study_dates.values() if date})
+    return {study: days.index(date) + 1 for study, date in headers.study_dates.items() if date}
+
+
+def _collect(files: list[DicomFile], stacks: list[Stack], rejected: list[tuple[InputFile, str, str]]) -> None:
+    """Finds the volumes in one series."""
+    frames: list[Frame] = []
+    for file in files:
+        try:
+            frames += frames_of(file)
+        except ImagingError as problem:
+            rejected.append((file.item, file.series, problem.message))
+    if not frames:
+        return
+    description = (
+        f"{text_of(files[0].dataset, 'SeriesDescription')} {text_of(files[0].dataset, 'ProtocolName')}"
+    )
+    groups = geometry_groups(frames)
+    found: list[Stack] = []
+    small: list[Frame] = []
+    for group in groups:
+        for part in separate(group):
+            stack = to_stack(part)
+            along = distances(stack.frames[0], stack.first.normal)
+            numbers = np.array([frame.instance for frame in stack.frames[0]])
+            for block in blocks(along, numbers):
+                piece = Stack([frames[block] for frames in stack.frames], list(stack.warnings))
+                if len(piece.frames[0]) < FEWEST_SLICES:
+                    small += [frame for frames in piece.frames for frame in frames]
+                else:
+                    found.append(piece)
+    if _LOCALIZER.search(description) and sum(len(stack.frames[0]) for stack in found) < 60:
+        small += [frame for stack in found for frames in stack.frames for frame in frames]
+        found = []
+        reason = "Localizer images only serve to plan a scan and were not imported."
+    elif len(groups) > 1 and not found:
+        reason = (
+            f"The {len(frames)} images point in {len(groups)} different directions (localizer, rotating "
+            "projection or radial scan) and do not form a volume."
+        )
+    else:
+        reason = f"Fewer than {FEWEST_SLICES} parallel slices do not form a volume."
+    kept = {id(frame.file) for stack in found for frames in stack.frames for frame in frames}
+    names = {id(frame.file): frame.file for frame in small if id(frame.file) not in kept}
+    rejected += [(file.item, file.series, reason) for file in names.values()]
+    stacks += found
+
+
+# --------------------------------------------------------------------------- building a volume
+
+
+def _build(stack: Stack, reader: _Reader, report: Callable[[float, str], None]) -> Volume:
+    wanted: dict[int, tuple[DicomFile, list[Frame]]] = {}
+    for frames in stack.frames:
+        for frame in frames:
+            wanted.setdefault(id(frame.file), (frame.file, []))[1].append(frame)
+    pixels: dict[int, Pixels] = {}
+    for number, (file, frames) in enumerate(wanted.values()):
+        if number % 8 == 0:
+            report(0.9 * number / len(wanted), "Decoding the images")
+        found = reader.decode(file, [frame.index or 0 for frame in frames])
+        for frame in frames:
+            if (frame.index or 0) in found:
+                pixels[id(frame)] = found[frame.index or 0]
+    report(0.9, "Building the volume")
+
+    warnings = list(stack.warnings)
+    lost = sum(id(frame) not in pixels for frames in stack.frames for frame in frames)
+    sets = stack.frames
+    if lost:
+        # A position is usable only if it was read for every time frame
+        good = [level for level in range(len(sets[0])) if all(id(frames[level]) in pixels for frames in sets)]
+        sets = [[frames[level] for level in good] for frames in sets]
+        text = f"{lost} images could not be decoded and are missing from the volume."
+        warnings.append(DataWarning("undecodable_images", "error", text))
+        if len(sets[0]) < FEWEST_SLICES:
+            raise ImagingError("damaged_file", "Too few images of the series could be decoded.")
+
+    first = sets[0][0]
+    thickness = _thickness(first)
+    normal = first.normal
+    plan = layout(distances(sets[0], normal), thickness)
+    warnings += plan.warnings
+    shifts, extra, origin = _lateral(sets[0], normal)
+    is_ct = first.file.modality == "CT"
+    if shifts is not None:
+        warnings.append(_tilt_warning(sets[0], normal, is_ct))
+    data = _assemble(sets, pixels, plan, shifts, extra, is_ct)
+    data, sets = _drop_repeated(data, sets, warnings)
+
+    lps = np.eye(4)
+    lps[:3, 0] = first.along_columns * first.spacing[0]
+    lps[:3, 1] = first.along_rows * first.spacing[1]
+    lps[:3, 2] = normal * plan.step
+    lps[:3, 3] = origin
+    data, affine = canonicalize(data, LPS_TO_RAS @ lps)
+    return _describe(np.ascontiguousarray(data), affine, sets, plan, reader, warnings)
+
+
+def _thickness(frame: Frame) -> float | None:
+    dataset = frame.file.dataset
+    if (plain := number_of(dataset, "SliceThickness")) is not None:
+        return plain
+    return number_of(Groups(dataset, frame.index or 0).item("PixelMeasuresSequence"), "SliceThickness")
+
+
+def _lateral(
+    frames: list[Frame], normal: npt.NDArray[np.float64]
+) -> tuple[npt.NDArray[np.float64] | None, tuple[int, int], npt.NDArray[np.float64]]:
+    """In-plane displacement of the slices relative to a stack at right angles.
+
+    Returns the shift of every slice in pixels (None if there is none), the pixels to add, and
+    the position of the first voxel of the resulting grid.
+    """
+    first = frames[0]
+    offset = np.array([frame.position - first.position for frame in frames])
+    u = offset @ first.along_columns / first.spacing[0]
+    v = offset @ first.along_rows / first.spacing[1]
+    if max(np.abs(u).max(), np.abs(v).max()) <= 0.1:
+        return None, (0, 0), first.position
+    low_u, low_v = float(u.min()), float(v.min())
+    extra = int(np.ceil(u.max() - low_u - 1e-6)), int(np.ceil(v.max() - low_v - 1e-6))
+    origin = (
+        first.position
+        + first.along_columns * low_u * first.spacing[0]
+        + first.along_rows * low_v * first.spacing[1]
+    )
+    return np.stack([u - low_u, v - low_v], axis=1), extra, origin
+
+
+def _tilt_warning(frames: list[Frame], normal: npt.NDArray[np.float64], is_ct: bool) -> DataWarning:
+    way = frames[-1].position - frames[0].position
+    angle = float(np.degrees(np.arccos(np.clip(abs(way @ normal) / np.linalg.norm(way), 0, 1))))
+    cause = "The CT gantry was tilted" if is_ct else "The slices are displaced sideways"
+    return DataWarning(
+        "gantry_tilt",
+        "warning",
+        f"{cause} by {angle:.1f} degrees. The slices were moved to their true position on a rectangular "
+        "grid by interpolation within each slice; fine detail is slightly smoothed.",
+    )
+
+
+def _physical(frame: Frame, stored: Pixels, is_ct: bool) -> tuple[Pixels, bool]:
+    """Rescaled values, and whether they are whole numbers."""
+    dataset = frame.file.dataset
+    whole = (
+        float(frame.slope).is_integer() and float(frame.intercept).is_integer() and stored.dtype.kind in "iu"
+    )
+    if whole:
+        values: Pixels = stored.astype(np.int32) * int(frame.slope) + int(frame.intercept)
+    else:
+        values = (stored.astype(np.float64) * frame.slope + frame.intercept).astype(np.float32)
+    padding = number_of(dataset, "PixelPaddingValue")
+    if is_ct and padding is not None:
+        limit = number_of(dataset, "PixelPaddingRangeLimit")
+        low, high = sorted((padding, padding if limit is None else limit))
+        outside = (stored >= low) & (stored <= high)
+        if outside.any():
+            values = np.where(outside, np.asarray(_AIR, dtype=values.dtype), values)
+    return values, whole
+
+
+def _assemble(
+    sets: list[list[Frame]],
+    pixels: dict[int, Pixels],
+    plan: Layout,
+    shifts: npt.NDArray[np.float64] | None,
+    extra: tuple[int, int],
+    is_ct: bool,
+) -> Pixels:
+    """Fills the regular grid, keeping whole numbers whole."""
+    first = pixels[id(sets[0][0])]
+    shape = first.shape[0] + extra[0], first.shape[1] + extra[1], plan.count, len(sets)
+    fill = _AIR if is_ct else 0.0
+    wanted: dict[int, list[tuple[int, float]]] = {}
+    for k, parts in enumerate(plan.weights):
+        for i, weight in parts:
+            wanted.setdefault(i, []).append((k, weight))
+    blended = any(len(parts) > 1 for parts in plan.weights)
+    dtype: Any = np.float32 if blended else np.int16
+    data: Pixels = np.full(shape, fill, dtype=dtype)
+    if blended:
+        for k, parts in enumerate(plan.weights):
+            if parts:
+                data[:, :, k] = 0
+    all_whole = True
+    for t, frames in enumerate(sets):
+        for i, frame in enumerate(frames):
+            if i not in wanted:
+                continue
+            values, whole = _physical(frame, pixels.pop(id(frame)), is_ct)
+            all_whole &= whole
+            if shifts is not None:
+                values = _shift(values, shifts[i], extra, fill, whole)
+            if data.dtype == np.int16 and not (
+                whole and INT16.min <= values.min() and values.max() <= INT16.max
+            ):
+                data = data.astype(np.float32)
+            for k, weight in wanted[i]:
+                if weight == 1.0:
+                    data[:, :, k, t] = values
+                else:
+                    data[:, :, k, t] += weight * values.astype(np.float32)
+    if blended and all_whole and np.abs(data).max() <= INT16.max:
+        data = np.rint(data).astype(np.int16)
+    if not is_ct and text_of(sets[0][0].file.dataset, "PhotometricInterpretation").upper() == "MONOCHROME1":
+        low, high = data.min(), data.max()  # low values are meant to be bright; turn the scale around
+        data = ((data - low) * -1 + high).astype(data.dtype) if data.dtype.kind == "f" else _invert(data)
+    return data[..., 0] if len(sets) == 1 else data
+
+
+def _invert(data: Pixels) -> Pixels:
+    wide = data.astype(np.int32)
+    return (int(wide.max()) + int(wide.min()) - wide).astype(np.int16)
+
+
+def _shift(
+    values: Pixels, shift: npt.NDArray[np.float64], extra: tuple[int, int], fill: float, whole: bool
+) -> Pixels:
+    """Moves a slice sideways by a fraction of a pixel, on a larger canvas."""
+    shape = values.shape[0] + extra[0], values.shape[1] + extra[1]
+    moved: Pixels = ndimage.affine_transform(
+        values.astype(np.float32), np.ones(2), offset=-shift, output_shape=shape, order=1, mode="nearest"
+    )
+    # Beyond the edge of the slice nothing was measured
+    for axis, (size, length) in enumerate(zip(values.shape, shape, strict=True)):
+        place = np.arange(length) - shift[axis]
+        outside = (place < -0.5) | (place > size - 0.5)
+        moved[(outside, slice(None)) if axis == 0 else (slice(None), outside)] = fill
+    return np.rint(moved).astype(np.int32) if whole else moved
+
+
+def _drop_repeated(
+    data: Pixels, sets: list[list[Frame]], warnings: list[DataWarning]
+) -> tuple[Pixels, list[list[Frame]]]:
+    """Removes time frames that are copies of the first one (the same images sent twice)."""
+    if data.ndim == 3 or data.shape[3] > 4:
+        return data, sets
+    keep = [0] + [t for t in range(1, data.shape[3]) if not np.array_equal(data[..., t], data[..., 0])]
+    if len(keep) == data.shape[3]:
+        return data, sets
+    warnings.append(DataWarning("duplicate_slices", "info", "Images contained twice were imported once."))
+    kept = [sets[t] for t in keep]
+    return (data[..., 0] if len(keep) == 1 else data[..., keep]), kept
+
+
+def _describe(
+    data: Pixels,
+    affine: npt.NDArray[np.float64],
+    sets: list[list[Frame]],
+    plan: Layout,
+    reader: _Reader,
+    warnings: list[DataWarning],
+) -> Volume:
+    """Header information that is useful and not identifying."""
+    middle = sets[0][len(sets[0]) // 2]
+    dataset, options = middle.file.dataset, reader.options
+    # Text shown to users comes from a cleaned copy of the header, never from the original
+    shown = deidentify(copy.deepcopy(dataset), reader.salt) if options.deidentify else dataset
+    if float(data.min()) == float(data.max()):
+        raise ImagingError("empty_volume", "Every pixel of the series has the same value; it is empty.")
+    raw_text = f"{text_of(dataset, 'SeriesDescription')} {text_of(dataset, 'ProtocolName')}".strip()
+    weights = tuple(sets[t][0].b_value for t in range(len(sets)))
+    b_values = tuple(value for value in weights if value is not None)
+    vectors = {frames[0].b_vector for frames in sets if frames[0].b_vector and (frames[0].b_value or 0) > 50}
+    agent = value_of(dataset, "ContrastBolusAgent")
+    if agent is None and value_of(dataset, "ContrastBolusAgentSequence") is not None:
+        agent = "yes"
+    groups = Groups(dataset, middle.index or 0)
+    timing = groups.item("MRTimingAndRelatedParametersSequence")
+    tr = number_of(timing, "RepetitionTime") or number_of(dataset, "RepetitionTime")
+    flip = number_of(timing, "FlipAngle") or number_of(dataset, "FlipAngle")
+    ti = number_of(dataset, "InversionTime") or number_of(groups.item("MRModifierSequence"), "InversionTimes")
+    found = classify(
+        Acquisition(
+            modality=middle.file.modality,
+            text=raw_text,
+            image_type=middle.image_type,
+            scanning_sequence=as_strings(value_of(dataset, "ScanningSequence"))
+            or _enhanced_sequence(dataset),
+            sequence_variant=as_strings(value_of(dataset, "SequenceVariant")),
+            scan_options=as_strings(value_of(dataset, "ScanOptions")),
+            sequence_name=text_of(dataset, "SequenceName") or text_of(dataset, "PulseSequenceName"),
+            tr=tr,
+            te=middle.echo,
+            ti=ti,
+            flip=flip,
+            three_d=text_of(dataset, "MRAcquisitionType") == "3D",
+            agent=None if agent is None else str(agent),
+            angio=text_of(dataset, "AngioFlag").upper() == "Y",
+            b_values=b_values,
+            directions=len(vectors),
+            frames=len(sets),
+        )
+    )
+    warnings += [DataWarning("sequence_conflict", "warning", note) for note in found.notes]
+    sequence, source = found.sequence, found.source
+    modality: Modality = (
+        "MR" if middle.file.modality == "MR" else "CT" if middle.file.modality == "CT" else "OTHER"
+    )
+    window = _median_window(sets[0])
+    if modality != "CT" and text_of(dataset, "PhotometricInterpretation").upper() == "MONOCHROME1":
+        window = None
+    unit = _unit(modality, dataset, data, middle, warnings)
+    _content_warnings(dataset, middle, options, warnings)
+
+    syntax = dataset.file_meta.get("TransferSyntaxUID")
+    metadata: dict[str, Any] = {
+        "manufacturer": text_of(shown, "Manufacturer")[:64],
+        "model": text_of(shown, "ManufacturerModelName")[:64],
+        "field_strength_t": number_of(dataset, "MagneticFieldStrength") if modality == "MR" else None,
+        "repetition_time_ms": tr,
+        "echo_time_ms": middle.echo,
+        "inversion_time_ms": ti,
+        "flip_angle_deg": flip,
+        "tube_voltage_kv": number_of(dataset, "KVP") if modality == "CT" else None,
+        "kernel": " ".join(as_strings(value_of(shown, "ConvolutionKernel")))[:32],
+        "slice_thickness_mm": _thickness(middle),
+        "slice_spacing_mm": round(plan.step, 4),
+        "body_part": clean_description(text_of(shown, "BodyPartExamined")),
+        "patient_position": text_of(shown, "PatientPosition")[:16],
+        "image_type": list(image_type_of(shown, middle.index)),
+        "series_number": number_of(dataset, "SeriesNumber"),
+        "contrast_agent": found.contrast if found.contrast is not None else agent_given(agent),
+        "compression": UID(str(syntax)).name if syntax and UID(str(syntax)).is_compressed else None,
+        "orientation_source": "header",
+    }
+    if b_values and max(b_values) > 0:
+        metadata["b_values"] = [value if value is not None else 0.0 for value in weights]
+        if vectors:
+            metadata["b_vectors_ras"] = [
+                [round(-v[0], 4), round(-v[1], 4), round(v[2], 4)] if (v := frames[0].b_vector) else [0, 0, 0]
+                for frames in sets
+            ]
+    elif len(sets) > 1 and tr and modality == "MR":
+        metadata["frame_spacing_s"] = round(tr / 1000.0, 4)
+    paths = list(dict.fromkeys(frame.file.item.path for frames in sets for frame in frames))
+
+    def uid(value: str) -> str | None:
+        return (replace_uid(value, reader.salt) if options.deidentify else value) or None
+
+    volume = Volume(
+        data,
+        affine,
+        modality,
+        sequence,
+        source,
+        description=_title(shown, options.deidentify),
+        unit=unit,
+        source_format="dicom",
+        window=window,
+        frame_of_reference_uid=uid(middle.file.frame_of_reference),
+        study_uid=uid(middle.file.study),
+        series_uid=uid(middle.file.series),
+        acquisition_plane=plane_of(affine, _slice_axis(affine, sets[0], data)),
+        metadata={key: value for key, value in metadata.items() if value not in (None, "", [])},
+        warnings=warnings,
+        source_files=[reader.copies[path] for path in paths] if options.deidentify else paths,
+        deidentified=options.deidentify,
+    )
+    if options.sequence is not None:
+        volume.sequence, volume.sequence_source = options.sequence, "user"
+    return volume
+
+
+def _title(dataset: pydicom.Dataset, deidentify: bool) -> str:
+    """Series description, or the protocol name when there is none."""
+    texts = (text_of(dataset, name) for name in ("SeriesDescription", "ProtocolName"))
+    return next((text for text in map(clean_description if deidentify else str.strip, texts) if text), "")
+
+
+def _slice_axis(affine: npt.NDArray[np.float64], frames: list[Frame], data: Pixels) -> int | None:
+    """Voxel axis along which slices were stacked, None for (nearly) isotropic volumes."""
+    spacing = np.linalg.norm(affine[:3, :3], axis=0)
+    if spacing.max() <= 1.25 * spacing.min() and spacing.max() <= 1.5:
+        return None
+    normal = LPS_TO_RAS[:3, :3] @ frames[0].normal
+    return int(np.argmax(np.abs(normal @ (affine[:3, :3] / spacing))))
+
+
+def _enhanced_sequence(dataset: pydicom.Dataset) -> tuple[str, ...]:
+    """Scanning sequence of an enhanced MR object in the terms of the classic one."""
+    kinds = {"SPIN": ("SE",), "GRADIENT": ("GR",), "BOTH": ("SE", "GR")}.get(
+        text_of(dataset, "EchoPulseSequence").upper(), ()
+    )
+    if text_of(dataset, "InversionRecovery").upper() == "YES":
+        kinds = (*kinds, "IR")
+    if text_of(dataset, "EchoPlanarPulseSequence").upper() == "YES":
+        kinds = (*kinds, "EP")
+    return kinds
+
+
+def _median_window(frames: list[Frame]) -> tuple[float, float] | None:
+    windows = [frame.window for frame in frames if frame.window is not None]
+    if not windows:
+        return None
+    center, width = np.median(np.array(windows), axis=0)
+    return float(center), float(width)
+
+
+def _unit(
+    modality: Modality,
+    dataset: pydicom.Dataset,
+    data: Pixels,
+    frame: Frame,
+    warnings: list[DataWarning],
+) -> str:
+    if modality != "CT":
+        return "a.u."
+    stated = text_of(dataset, "RescaleType").upper()
+    if stated in ("", "HU", "US") and not (frame.slope == 1.0 and frame.intercept == 0.0 and data.min() >= 0):
+        return "HU"
+    if stated == "HU":
+        return "HU"
+    warnings.append(
+        DataWarning(
+            "not_hounsfield",
+            "warning",
+            "The values of this CT are not Hounsfield units. Thresholds for bone and tissue do not apply.",
+        )
+    )
+    return "a.u."
+
+
+def _content_warnings(
+    dataset: pydicom.Dataset, frame: Frame, options: IngestOptions, warnings: list[DataWarning]
+) -> None:
+    if text_of(dataset, "BurnedInAnnotation").upper() == "YES":
+        warnings.append(
+            DataWarning(
+                "burned_in_text",
+                "error" if options.deidentify else "warning",
+                "The header states that text is drawn into the pixels. It may identify the patient and "
+                "cannot be removed automatically. Look through the slices before sharing this series.",
+            )
+        )
+    syntax = str(dataset.file_meta.get("TransferSyntaxUID", ""))
+    if text_of(dataset, "LossyImageCompression") == "01" or syntax in _LOSSY:
+        warnings.append(
+            DataWarning(
+                "lossy_compression",
+                "warning",
+                "The images were compressed with loss before they were uploaded. Fine structures and "
+                "intensity values may be altered.",
+            )
+        )
+    tilt = number_of(dataset, "GantryDetectorTilt")
+    upright = abs(frame.normal[2]) > 0.99999
+    if tilt and abs(tilt) > 0.5 and upright and not any(w.code == "gantry_tilt" for w in warnings):
+        warnings.append(
+            DataWarning(
+                "tilt_inconsistent",
+                "warning",
+                f"The header reports a gantry tilt of {tilt:.1f} degrees, but the slice positions show none. "
+                "The geometry may have been changed by other software; check it against a second series.",
+            )
+        )

@@ -11,13 +11,12 @@ export function AdminPage() {
   const { data } = useResource(queries.institution());
   return (
     <SectionPage
-      wide
       title={data?.name ?? 'Administration'}
       subtitle={data && `${plural(data.member_count, 'member')}, ${plural(data.case_count, 'case')}, ${formatBytes(data.storage_bytes)} stored, since ${formatDate(data.created_at)}`}
       sections={[
-        { id: 'members', label: 'Members', content: <Members /> },
+        { id: 'members', label: 'Members', content: <Members />, wide: true },
         { id: 'policy', label: 'Policy', content: <Policy /> },
-        { id: 'audit', label: 'Audit log', content: <AuditLog /> },
+        { id: 'audit', label: 'Audit log', content: <AuditLog />, wide: true },
       ]}
     />
   );

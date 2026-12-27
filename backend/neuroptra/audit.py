@@ -16,13 +16,14 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from threading import Lock
 from typing import Any
 
 from sqlalchemy import insert, select
 
 from neuroptra import clock
-from neuroptra.db import Session, insert_if_absent, new_id
+from neuroptra.db import Database, Session, insert_if_absent, new_id
 from neuroptra.models import AuditChain, AuditEntry, Institution, User
 from neuroptra.security.keys import SigningKeys
 
@@ -30,6 +31,21 @@ GENESIS = "0" * 64
 PLATFORM = "platform"  # events that belong to no account, such as sign-ins of unknown addresses
 _PENDING = "neuroptra.audit"
 _ACTION = re.compile(r"[a-z_]+\.[a-z_]+")
+
+
+_last = datetime.min.replace(tzinfo=UTC)
+_last_lock = Lock()
+
+
+def _distinct_time() -> datetime:
+    """The current time, but never the same twice, because lists are read on from a point in time."""
+    global _last
+    with _last_lock:
+        now = clock.utcnow()
+        if now <= _last < now + timedelta(milliseconds=1):
+            now = _last + timedelta(microseconds=1)
+        _last = now
+        return now
 
 
 def chain_of(user: User | None) -> str:
@@ -68,7 +84,7 @@ def record(
         _Pending(
             chain,
             {
-                "created_at": clock.utcnow(),
+                "created_at": _distinct_time(),
                 "user_id": user_id,
                 "action": action,
                 "resource_type": resource_type,
@@ -176,8 +192,14 @@ class Verification:
     problem: str | None = None
 
 
-def verify(db: Session, keys: SigningKeys, chain: str) -> Verification:
+def verify(database: Database, keys: SigningKeys, chain: str) -> Verification:
     """Recomputes a whole chain. ``first_broken_id`` is the first entry that does not fit."""
+    # Entries that are added while this runs must not look like a break
+    with database.snapshot() as db:
+        return _verify(db, keys, chain)
+
+
+def _verify(db: Session, keys: SigningKeys, chain: str) -> Verification:
     head = db.get(AuditChain, chain)
     checked, previous, last_id = 0, GENESIS, None
     entries: Iterator[AuditEntry] = db.scalars(

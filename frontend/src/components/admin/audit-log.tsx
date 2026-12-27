@@ -8,14 +8,20 @@ import { SettingsBlock } from '@/components/shell/section-page';
 import { Banner, Button, EmptyState, SelectField, TextField, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { AuditEntry, Page } from '@/lib/api/types';
-import { actionLabels } from '@/lib/audit';
+import { actionChoices } from '@/lib/audit';
 import { formatCount } from '@/lib/format';
 import { queries } from '@/lib/queries';
 import { useResource, type Query } from '@/lib/resource';
 import { useDownload } from '@/lib/use-download';
 
 const PAGE = 100;
-const actionOptions = () => [{ value: 'all', label: 'All actions' }, ...Object.entries(actionLabels).map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label))];
+const actionOptions = [{ value: 'all', label: 'All actions' }, ...actionChoices];
+
+/** Midnight after the given day where the user is: the server returns what came before it. */
+const dayAfter = (date: string): string => {
+  const [year, month, day] = date.split('-').map(Number);
+  return new Date(year, month - 1, day + 1).toISOString();
+};
 
 export function AuditLog() {
   const [action, setAction] = useState('all');
@@ -26,25 +32,28 @@ export function AuditLog() {
   const filter = {
     action: action === 'all' ? undefined : action,
     user_id: person === 'all' ? undefined : person,
-    before: until ? new Date(`${until}T23:59:59.999`).toISOString() : undefined,
+    before: until ? dayAfter(until) : undefined,
   };
   return (
     <>
       <SettingsBlock title="Integrity"><Integrity /></SettingsBlock>
-      <SettingsBlock title="Audit log" description="Every sign-in, access, change, share, export and deletion in this institution. Entries name people and cases by their identifiers, never patients.">
+      <SettingsBlock
+        title="Audit log"
+        description="Every sign-in, access, change, share, export and deletion in this institution. Cases appear by their internal number, without names or patient data."
+        action={<Button icon={<Download size={15} aria-hidden />} loading={busy !== null} onClick={() => void run('csv', () => api.institution.auditCsv())}>Download all as CSV</Button>}
+      >
         <div className="mb-4 flex flex-wrap items-end gap-3">
-          <SelectField className="w-56" label="Action" value={action} onChange={setAction} options={actionOptions()} />
+          <SelectField className="w-56" label="Action" value={action} onChange={setAction} options={actionOptions} />
           <SelectField className="w-56" label="Person" value={person} onChange={setPerson} options={[{ value: 'all', label: 'Everyone' }, ...(members ?? []).map((member) => ({ value: member.id, label: member.full_name }))]} />
           <TextField className="w-40" label="Up to and including" type="date" value={until} onChange={(event) => setUntil(event.target.value)} />
-          <Button className="ml-auto" icon={<Download size={15} aria-hidden />} loading={busy !== null} onClick={() => void run('csv', () => api.institution.auditCsv())}>Download all as CSV</Button>
         </div>
-        <Entries key={JSON.stringify(filter)} filter={filter} />
+        <Entries key={JSON.stringify(filter)} filter={filter} people={new Map((members ?? []).map((member) => [member.id, member.full_name]))} />
       </SettingsBlock>
     </>
   );
 }
 
-function Entries({ filter }: { filter: { action?: string; user_id?: string; before?: string } }) {
+function Entries({ filter, people }: { filter: { action?: string; user_id?: string; before?: string }; people: Map<string, string> }) {
   const query: Query<Page<AuditEntry>> = { key: `/institution/audit?${JSON.stringify(filter)}`, load: () => api.institution.audit({ ...filter, limit: PAGE }) };
   const first = useResource(query);
   const [older, setOlder] = useState<AuditEntry[]>([]);
@@ -67,7 +76,7 @@ function Entries({ filter }: { filter: { action?: string; user_id?: string; befo
     <Loaded resource={first} what="audit log">
       {(page) => entries.length ? (
         <>
-          <AuditTable entries={entries} withAddress />
+          <AuditTable entries={entries} people={people} institution />
           <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-dim">
             {!end && page.items.length === PAGE && <Button loading={loading} onClick={() => void more()}>Show older entries</Button>}
             <span>{formatCount(entries.length)} of {formatCount(page.total)} entries shown</span>

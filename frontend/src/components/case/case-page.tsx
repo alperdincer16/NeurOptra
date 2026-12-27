@@ -1,9 +1,9 @@
 'use client';
 import clsx from 'clsx';
-import { ArrowRight, MoreVertical, Pencil } from 'lucide-react';
+import { ArrowRight, ChevronRight, MoreVertical, Pencil } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { setArchived, useCaseActions } from '@/components/cases/case-actions';
 import { CaseBadges, caseSubject, hasContent, workstationPath } from '@/components/cases/case-parts';
 import { JobProgress, useCaseJobs } from '@/components/cases/jobs';
@@ -37,7 +37,7 @@ export function CasePage({ id }: { id: string }) {
       ) : (
         <div className="mx-auto max-w-md">
           <h1 className="text-lg font-semibold">{error.status === 404 ? 'This case is not available' : 'The case could not be loaded'}</h1>
-          <p className="mt-1 text-dim">{error.status === 404 ? 'It was deleted, or it is not shared with you any more.' : error.message}</p>
+          <p className="mt-1 text-dim">{error.status === 404 ? 'It was deleted, or you do not have access to it.' : error.message}</p>
           <div className="mt-4 flex gap-2">
             {error.status !== 404 && <Button variant="primary" onClick={() => void reload()}>Try again</Button>}
             <Link href="/cases" className={buttonClass('secondary')}>All cases</Link>
@@ -97,7 +97,7 @@ function CaseView({ item }: { item: Case }) {
     <main id="content" className={clsx(pageWidth, 'pb-14 pt-5')}>
       <nav aria-label="Breadcrumb" className="text-[13px]"><Link href="/cases" className="text-dim hover:text-text hover:underline">Cases</Link></nav>
       <div className="mt-1 flex flex-wrap items-start justify-between gap-x-8 gap-y-3">
-        <div className="min-w-0">
+        <div className="min-w-[min(100%,20rem)] flex-1">
           <h1 className="break-words text-[26px] font-medium leading-tight tracking-[-0.022em] [font-stretch:86%]">{item.name}</h1>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-dim">
             <span className="num text-xs">{item.case_identifier}</span>
@@ -148,16 +148,25 @@ function CaseView({ item }: { item: Case }) {
   );
 }
 
-/** What the case is about. Beside the tabs on a wide screen, a compact row above them otherwise. */
+/** What the case is about. Beside the tabs on a wide screen; one line above them that opens otherwise. */
 function Details({ item, onEdit }: { item: Case; onEdit?: () => void }) {
+  const [open, setOpen] = useState(false);
   const unset = <span className="text-faint">Not set</span>;
+  const summary = [item.procedure, item.owner.full_name, formatBytes(item.storage_bytes), `updated ${formatRelative(item.updated_at)}`].filter(Boolean).join(', ');
   return (
-    <aside aria-label="Case details" className="mb-5 xl:order-2 xl:mb-0">
-      <div className="flex items-center justify-between gap-3 max-xl:hidden">
-        <h2 className="text-sm font-semibold">Details</h2>
-        {onEdit && <Button size="sm" variant="ghost" icon={<Pencil size={13} aria-hidden />} onClick={onEdit}>Edit</Button>}
+    <aside aria-label="Case details" className="mb-4 border-line max-xl:border-y xl:order-2 xl:mb-0">
+      <div className="flex items-center justify-between gap-3 max-xl:py-1">
+        <h2 className="shrink-0 text-sm font-semibold max-xl:hidden">Details</h2>
+        <h2 className="min-w-0 xl:hidden">
+          <button type="button" aria-expanded={open} aria-controls="case-details" onClick={() => setOpen(!open)} className="flex h-8 max-w-full items-center gap-2 text-[13px] text-dim hover:text-text">
+            <ChevronRight size={14} aria-hidden className={clsx('shrink-0 transition-transform', open && 'rotate-90')} />
+            <span className="font-semibold text-text">Details</span>
+            {!open && <span className="truncate">{summary}</span>}
+          </button>
+        </h2>
+        {onEdit && <Button size="sm" variant="ghost" className="shrink-0" icon={<Pencil size={13} aria-hidden />} onClick={onEdit}>Edit</Button>}
       </div>
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-line max-xl:border-y max-xl:py-3 sm:grid-cols-4 lg:grid-cols-6 xl:mt-2 xl:grid-cols-2 xl:border-t xl:pt-3">
+      <dl id="case-details" className={clsx('grid grid-cols-2 gap-x-6 gap-y-3 border-line max-xl:pb-4 max-xl:pt-2 sm:grid-cols-4 lg:grid-cols-6 xl:mt-2 xl:grid-cols-2 xl:border-t xl:pt-3', !open && 'max-xl:hidden')}>
         <Fact label="Region">{item.region ? regionLabel[item.region] : unset}</Fact>
         <Fact label="Pathology">{item.pathology ?? unset}</Fact>
         <Fact label="Procedure" className="xl:col-span-2">{item.procedure ?? unset}</Fact>
@@ -168,7 +177,6 @@ function Details({ item, onEdit }: { item: Case; onEdit?: () => void }) {
         {item.tags.length > 0 && <Fact label="Tags" className="col-span-2"><span className="mt-0.5 flex flex-wrap gap-1">{item.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}</span></Fact>}
         {item.notes && <Fact label="Notes" className="col-span-full xl:col-span-2"><span className="whitespace-pre-wrap">{item.notes}</span></Fact>}
       </dl>
-      {onEdit && <Button size="sm" variant="ghost" className="-ml-2.5 mt-1 xl:hidden" icon={<Pencil size={13} aria-hidden />} onClick={onEdit}>Edit details</Button>}
     </aside>
   );
 }

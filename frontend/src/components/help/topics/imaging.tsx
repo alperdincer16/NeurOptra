@@ -34,7 +34,7 @@ export const imaging: HelpTopic = {
           <ol>
             <li>Drag files, a folder or a ZIP archive onto the Imaging tab, or choose them.</li>
             <li>Check the options. The defaults suit an ordinary study.</li>
-            <li>Choose <strong>Upload</strong>. You can go to other pages of NeurOptra while the files are sent.</li>
+            <li>Choose <strong>Start upload</strong>. You can go to other pages of NeurOptra while the files are sent.</li>
           </ol>
           <p>If the connection drops, the upload waits and continues by itself. You can also pause it. After closing the tab or restarting the computer, open the case again and choose the same files: only what is missing is sent. Unfinished uploads are kept for a limited time, which is shown next to them.</p>
         </>
@@ -84,7 +84,7 @@ export const imaging: HelpTopic = {
         <>
           <p>Series from the same examination usually share their coordinates already. A CT and an MRI, or scans from different days, have to be registered first.</p>
           <ol>
-            <li>Choose <strong>Register series</strong>, then the series to move and the series that stays in place, normally the reference.</li>
+            <li>Choose <strong>Register two series</strong>, then the series to move and the series that stays in place, normally the reference.</li>
             <li>Choose the mode. <strong>Rigid</strong> is right for two scans of the same head. <strong>Affine</strong> also scales. <strong>Deformable</strong> warps the image and stores a changed copy.</li>
             <li>When it has finished, look at the checks and compare both series in the workstation, at the skull, the ventricles and the target.</li>
             <li><strong>Accept</strong> or <strong>reject</strong> the result. Only an accepted registration changes the position of the series.</li>

@@ -4,20 +4,36 @@
  * Operations whose parameters fully describe them can be run again on changed anatomy.
  */
 import { create } from 'zustand';
-import type { FlapPose, OperationMetric, PlanStage, StageObject } from '@/lib/api/types';
+import type { FlapPose, Matrix4Elements, OperationMetric, PlanStage, StageObject } from '@/lib/api/types';
 import { toast } from '@/components/ui';
 import { GeometryError } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
+import { foldFlap, type FlapFold } from '@/lib/surgery/flap';
 import { IDENTITY } from '@/lib/vec';
 import { clearLive } from '../engine/live';
 import { session } from '../session';
 import { worldMesh } from './analysis';
 import { findMesh, useCase } from './case';
 import { addMesh, addVersion, changePlan, currentStage, planData, usePlan, type NewMesh, type PlanDocument } from './plan';
-import { newId, now, stageIndex, updateStage } from './plan-data';
+import { activeStage, newId, now, stageIndex, updateStage } from './plan-data';
 
-export interface MeshChange { meshId: string; mesh: MeshData; flap?: FlapPose | null; hidden?: boolean }
-export interface MeshCreation extends NewMesh { mesh: MeshData; flap?: FlapPose | null; hidden?: boolean; material?: StageObject['material'] }
+export interface MeshChange {
+  meshId: string;
+  mesh: MeshData;
+  flap?: FlapPose | null;
+  hidden?: boolean;
+  /** Shown solid from now on, so that an opening in it can be seen */
+  solid?: boolean;
+}
+export interface MeshCreation extends NewMesh {
+  mesh: MeshData;
+  /** The piece is stored flat and folded; the angle can be changed later */
+  fold?: FlapFold | null;
+  /** Where it is put, e.g. a bone flap lifted off */
+  transform?: Matrix4Elements;
+  hidden?: boolean;
+  material?: StageObject['material'];
+}
 export interface OperationResult {
   label: string;
   params?: Record<string, unknown>;
@@ -51,6 +67,12 @@ export function defineOperation<P extends object>(operation: OperationType<P>): 
 }
 export const operationType = (type: string): OperationType | undefined => registry.get(type);
 
+/**
+ * Work that a tool still holds back, e.g. the strokes of a drill. It is written before anything
+ * else reads the geometry, or dropped by undo.
+ */
+export const pending: { current: { finish(): Promise<void>; drop(): void } | null } = { current: null };
+
 export const useBusy = create<{ label: string | null; since: number }>(() => ({ label: null, since: 0 }));
 
 /** Runs one task at a time with a visible label; failures become a message. */
@@ -61,6 +83,7 @@ export async function busy<R>(label: string, task: () => Promise<R>): Promise<R 
   }
   useBusy.setState({ label, since: performance.now() });
   try {
+    await pending.current?.finish();
     return await task();
   } catch (error) {
     if (!session().signal.aborted) toast.error(`${label} did not work`, error);
@@ -119,18 +142,22 @@ export async function applyResult(stage: PlanStage, type: string, result: Operat
     const versionId = await addVersion(change.meshId, change.mesh, { kind: 'simulated', label: result.label, parent: object.version_id });
     changes.push({ mesh_id: change.meshId, before_version_id: object.version_id, after_version_id: versionId });
     objects = objects.map((o) =>
-      o === object ? { ...o, version_id: versionId, transform: IDENTITY, flap: change.flap === undefined ? (o.flap ?? null) : change.flap, visible: change.hidden ? false : o.visible } : o,
+      o === object ? { ...o, version_id: versionId, transform: IDENTITY, flap: change.flap === undefined ? (o.flap ?? null) : change.flap, visible: change.hidden ? false : o.visible, opacity: change.solid ? 1 : o.opacity } : o,
     );
   }
   for (const [i, creation] of (result.created ?? []).entries()) {
-    const { mesh, flap, hidden, material, ...spec } = creation;
+    const { mesh, fold, transform, hidden, material, ...spec } = creation;
     // A step that is computed again keeps the objects it created before, with their colors and names.
-    const previous = reuse[i] ? objects.find((o) => o.mesh_id === reuse[i]) ?? { ...(await blankObject(reuse[i])) } : null;
-    let object: StageObject;
-    if (previous && findMesh(reuse[i])) {
-      const versionId = await addVersion(reuse[i], mesh, { kind: 'simulated', label: result.label, parent: null });
-      object = { ...previous, version_id: versionId, transform: IDENTITY, flap: flap ?? null };
-    } else object = { ...(await addMesh(spec, mesh)), flap: flap ?? null, visible: !hidden, ...(material ? { material } : {}) };
+    const known = reuse[i] && findMesh(reuse[i]) ? reuse[i] : null;
+    let object: StageObject = known
+      ? { ...(objects.find((o) => o.mesh_id === known) ?? (await blankObject(known))), version_id: await addVersion(known, mesh, { kind: 'simulated', label: result.label, parent: null }), flap: null }
+      : { ...(await addMesh(spec, mesh)), visible: !hidden, ...(material ? { material } : {}) };
+    object = { ...object, transform: transform ?? IDENTITY };
+    if (fold) {
+      const rest = object.version_id;
+      const folded = await addVersion(object.mesh_id, foldFlap(mesh, fold), { kind: 'simulated', label: result.label, parent: rest });
+      object = { ...object, version_id: folded, flap: { ...fold, rest_version_id: rest } };
+    }
     changes.push({ mesh_id: object.mesh_id, before_version_id: null, after_version_id: object.version_id });
     objects = [...objects.filter((o) => o.mesh_id !== object.mesh_id), object];
   }
@@ -154,11 +181,29 @@ async function blankObject(meshId: string): Promise<StageObject> {
   };
 }
 
-export async function commit(type: string, result: OperationResult): Promise<void> {
+/** `stageId`: the step the result belongs to, when work was finished after another one was chosen. */
+export async function commit(type: string, result: OperationResult, stageId = currentStage().id): Promise<void> {
   if (!result.changes?.length && !result.created?.length && !result.removed?.length) return;
-  const stage = await applyResult(currentStage(), type, result);
-  clearLive();
+  const before = planData().stages.find((s) => s.id === stageId);
+  if (!before) throw new Error('The step this belongs to has been deleted.');
+  const stage = await applyResult(before, type, result);
+  if (currentStage().id === stageId) clearLive();
   changePlan(result.label, (document) => ({ ...document, data: updateStage(document.data, stage.id, (now_) => ({ ...now_, objects: stage.objects, operations: stage.operations, updated_at: stage.updated_at })) }));
+}
+
+/** Folds a flap further open or closed. The flat shape it was cut with is never changed. */
+export async function refold(meshId: string, change: Partial<FlapFold>): Promise<void> {
+  const object = currentStage().objects.find((o) => o.mesh_id === meshId);
+  if (!object?.flap) return;
+  const { rest_version_id, ...before } = object.flap;
+  const fold = { ...before, ...change };
+  const rest = await session().meshes.load({ id: rest_version_id, triangle_count: 0 }, 0);
+  const versionId = await addVersion(meshId, foldFlap(rest, fold), { kind: 'simulated', label: `Reflected ${Math.round(fold.angle_deg)}°`, parent: rest_version_id });
+  clearLive();
+  changePlan(`Reflect ${findMesh(meshId)?.name ?? 'flap'}`, (document) => ({
+    ...document,
+    data: updateStage(document.data, activeStage(document.data).id, (stage) => ({ ...stage, updated_at: now(), objects: stage.objects.map((o) => (o.mesh_id === meshId ? { ...o, version_id: versionId, flap: { ...fold, rest_version_id } } : o)) })),
+  }), { merge: `fold:${meshId}` });
 }
 
 /** Version of a mesh that counts as its reconstruction: the stored one, or a correction not saved yet. */

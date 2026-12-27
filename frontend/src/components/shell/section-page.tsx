@@ -4,10 +4,16 @@ import type { ReactNode } from 'react';
 import { useUrlState } from '@/lib/url-state';
 import { pageWidth } from './page-width';
 
-export interface PageSection { id: string; label: string; content: ReactNode }
+export interface PageSection {
+  id: string;
+  label: string;
+  content: ReactNode;
+  /** Uses the whole width, for tables */
+  wide?: boolean;
+}
 
 /** A page made of sections with its own navigation: settings and administration. `?section=` selects one. */
-export function SectionPage({ title, subtitle, sections, wide }: { title: string; subtitle?: ReactNode; sections: PageSection[]; wide?: boolean }) {
+export function SectionPage({ title, subtitle, sections }: { title: string; subtitle?: ReactNode; sections: PageSection[] }) {
   const url = useUrlState();
   const current = sections.find((section) => section.id === url.get('section')) ?? sections[0];
   return (
@@ -42,18 +48,23 @@ export function SectionPage({ title, subtitle, sections, wide }: { title: string
             })}
           </ul>
         </nav>
-        <div className={clsx('min-w-0', !wide && 'max-w-3xl')}>{current.content}</div>
+        <div className={clsx('min-w-0', !current.wide && 'max-w-3xl')}>{current.content}</div>
       </div>
     </main>
   );
 }
 
 /** One subject of a settings page, with the explanation beside the controls on wide screens. */
-export function SettingsBlock({ title, description, children, id }: { title: string; description?: ReactNode; children: ReactNode; id?: string }) {
+export function SettingsBlock({ title, description, action, children, id }: { title: string; description?: ReactNode; action?: ReactNode; children: ReactNode; id?: string }) {
   return (
     <section id={id} aria-label={title} className="border-b border-line py-7 first:pt-0 last:border-b-0">
-      <h2 className="text-base font-semibold">{title}</h2>
-      {description && <p className="mt-0.5 max-w-2xl text-dim">{description}</p>}
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+        <div className="min-w-[min(100%,18rem)] max-w-2xl flex-1">
+          <h2 className="text-base font-semibold">{title}</h2>
+          {description && <p className="mt-0.5 text-dim">{description}</p>}
+        </div>
+        {action}
+      </div>
       <div className="mt-4">{children}</div>
     </section>
   );

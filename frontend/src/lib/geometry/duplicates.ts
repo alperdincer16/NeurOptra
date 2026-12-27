@@ -1,0 +1,114 @@
+/** Triangles that occur more than once. */
+import { buildEdgeTable, DisjointSets, NONE } from './connectivity';
+
+/**
+ * Flags the triangles that must go so that no three points are joined twice. Of equal triangles
+ * the first stays. Two triangles back to back are a wall without thickness: where it separates
+ * two parts that touch, or hangs on a closed surface as a fin, both sides go, which joins the
+ * parts; where it stands alone or continues an open surface, one side stays.
+ */
+export function findDuplicates(indices: Uint32Array, vertices: number): { remove: Uint8Array; count: number } {
+  const triangles = indices.length / 3;
+  const remove = new Uint8Array(triangles);
+  const groups = groupBySameVertices(indices);
+  let count = 0;
+  const drop = (t: number): void => {
+    remove[t] = 1;
+    count++;
+  };
+  /** Triangle on the back of each triangle that has one */
+  const back = new Uint32Array(triangles).fill(NONE);
+  const paired: number[] = [];
+  for (let t = 0; t < triangles; t++) {
+    if (groups.first[t] !== t || groups.next[t] === NONE) continue;
+    let opposite = NONE;
+    for (let s = groups.next[t]; s !== NONE; s = groups.next[s]) {
+      if (opposite === NONE && !runsAlike(indices, t, s)) opposite = s;
+      else drop(s);
+    }
+    if (opposite === NONE) continue;
+    back[t] = opposite;
+    back[opposite] = t;
+    paired.push(t);
+  }
+  if (paired.length === 0) return { remove, count };
+
+  // Walls: pairs connected through edges where nothing else is attached
+  const { cornerEdges, edgeUse } = buildEdgeTable(indices, vertices);
+  const others = new Uint32Array(edgeUse.length);
+  for (let c = 0; c < indices.length; c++) {
+    const t = Math.floor(c / 3);
+    if (!remove[t] && back[t] === NONE) others[cornerEdges[c]]++;
+  }
+  const walls = new DisjointSets(paired.length);
+  const pairAt = new Uint32Array(edgeUse.length).fill(NONE);
+  paired.forEach((t, i) => {
+    for (let c = 3 * t; c < 3 * t + 3; c++) {
+      const edge = cornerEdges[c];
+      if (others[edge] > 0) continue;
+      if (pairAt[edge] === NONE) pairAt[edge] = i;
+      else walls.union(pairAt[edge], i);
+    }
+  });
+  const touches = new Uint8Array(paired.length);
+  const continues = new Uint8Array(paired.length);
+  paired.forEach((t, i) => {
+    for (let c = 3 * t; c < 3 * t + 3; c++) {
+      const attached = others[cornerEdges[c]];
+      if (attached % 2 === 1) continues[walls.find(i)] = 1;
+      else if (attached > 0) touches[walls.find(i)] = 1;
+    }
+  });
+  paired.forEach((t, i) => {
+    drop(back[t]);
+    const wall = walls.find(i);
+    if (touches[wall] && !continues[wall]) drop(t);
+  });
+  return { remove, count };
+}
+
+/** Chains the triangles that use the same three vertices, in ascending order */
+function groupBySameVertices(indices: Uint32Array): { first: Uint32Array; next: Uint32Array } {
+  const triangles = indices.length / 3;
+  let size = 16;
+  while (size < 2 * triangles) size *= 2;
+  const slots = new Uint32Array(size).fill(NONE);
+  const first = new Uint32Array(triangles);
+  const next = new Uint32Array(triangles).fill(NONE);
+  const last = new Uint32Array(triangles);
+  for (let t = 0; t < triangles; t++) {
+    const a = indices[3 * t];
+    const b = indices[3 * t + 1];
+    const c = indices[3 * t + 2];
+    const low = Math.min(a, b, c);
+    const high = Math.max(a, b, c);
+    const middle = a ^ b ^ c ^ low ^ high;
+    let hash = Math.imul(low, 0x9e3779b1) ^ Math.imul(middle, 0x85ebca77) ^ Math.imul(high, 0xc2b2ae3d);
+    hash ^= hash >>> 15;
+    for (let slot = hash & (size - 1); ; slot = (slot + 1) & (size - 1)) {
+      const other = slots[slot];
+      if (other === NONE) {
+        slots[slot] = t;
+        first[t] = t;
+        last[t] = t;
+        break;
+      }
+      const x = indices[3 * other];
+      const y = indices[3 * other + 1];
+      const z = indices[3 * other + 2];
+      if ((a === x || a === y || a === z) && (b === x || b === y || b === z) && (c === x || c === y || c === z)) {
+        first[t] = other;
+        next[last[other]] = t;
+        last[other] = t;
+        break;
+      }
+    }
+  }
+  return { first, next };
+}
+
+/** Whether two triangles with the same vertices face the same way */
+function runsAlike(indices: Uint32Array, s: number, t: number): boolean {
+  for (let k = 0; k < 3; k++) if (indices[3 * t + k] === indices[3 * s]) return indices[3 * t + ((k + 1) % 3)] === indices[3 * s + 1];
+  return false;
+}

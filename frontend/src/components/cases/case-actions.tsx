@@ -2,6 +2,7 @@
 import { Archive, ArchiveRestore, Copy, Pencil, Trash2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { DialogActions } from '@/components/shell/dialog-actions';
 import { Banner, Button, Checkbox, confirm, Dialog, TextField, toast, type MenuItem } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Case } from '@/lib/api/types';
@@ -124,10 +125,10 @@ function DuplicateForm({ item, onDone }: { item: Case; onDone: () => void }) {
         label={item.counts.plans ? `Include ${plural(item.counts.plans, 'surgical plan')}` : 'No surgical plans to include'}
         description={item.counts.plans ? 'Without them the copy starts with the anatomy only.' : undefined}
       />
-      <div className="flex justify-end gap-2 pt-1">
+      <DialogActions>
         <Button onClick={onDone}>Cancel</Button>
         <Button type="submit" variant="primary" loading={pending}>Duplicate case</Button>
-      </div>
+      </DialogActions>
     </form>
   );
 }

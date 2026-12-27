@@ -210,7 +210,7 @@ def present(db: Session, user: User, rows: Sequence[tuple[Case, str | None]]) ->
             is_sample=case.is_sample,
             owner=PersonRef(id=case.owner.id, full_name=case.owner.full_name),
             permission=permission_of(user, case, shared),
-            has_thumbnail=case.thumbnail_blob_id is not None,
+            has_thumbnail=bool(case.thumbnail_blob_id or case.reference_series_id),
             counts=CaseCounts(
                 series=series.get(case.id, 0),
                 segmentations=segmentations.get(case.id, 0),
@@ -341,9 +341,7 @@ def expired(db: Session) -> list[tuple[Case, int]]:
         .order_by(Case.archived_at)
     )
     return [
-        (row[0], row[1])
-        for row in db.execute(query)
-        if row[0].archived_at <= now - timedelta(days=row[1])
+        (row[0], row[1]) for row in db.execute(query) if row[0].archived_at <= now - timedelta(days=row[1])
     ]
 
 
@@ -355,4 +353,3 @@ def confirm_identifier(case: Case, given: str | None) -> None:
             field="confirm",
             code="confirmation_required",
         )
-

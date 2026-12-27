@@ -4,7 +4,7 @@ import { ArrowRight, MoreVertical } from 'lucide-react';
 import Link from 'next/link';
 import { IconButton, Menu, Tooltip } from '@/components/ui';
 import type { Case } from '@/lib/api/types';
-import { formatBytes, formatDate, formatRelative, plural } from '@/lib/format';
+import { formatBytes, formatDate, formatDateTime, formatRelative, plural } from '@/lib/format';
 import { regionLabel } from '@/lib/labels';
 import { useCaseActions } from './case-actions';
 import { CaseBadges, casePath, CaseProcessing, caseSubject, CaseStatusText, CaseThumbnail, hasContent, Modalities, workstationPath } from './case-parts';
@@ -12,7 +12,7 @@ import { CaseBadges, casePath, CaseProcessing, caseSubject, CaseStatusText, Case
 /** The case as an object: its image, what it is about, and how far it has come. */
 export function CaseGrid({ items, sort }: { items: Case[]; sort: string }) {
   return (
-    <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,16.5rem),1fr))] gap-4">
+    <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,15rem),1fr))] gap-4">
       {items.map((item) => <CaseCard key={item.id} item={item} sort={sort} />)}
     </ul>
   );
@@ -23,7 +23,7 @@ function CaseCard({ item, sort }: { item: Case; sort: string }) {
   return (
     <li className="group relative flex flex-col overflow-hidden rounded-lg border border-line bg-surface transition-colors hover:border-line-strong has-[a[data-main]:focus-visible]:border-accent">
       <CaseThumbnail item={item} className="aspect-[16/10] w-full border-b border-line" />
-      <div className="flex flex-1 flex-col px-3 pb-3 pt-2.5">
+      <div className="@container flex flex-1 flex-col px-3 pb-3 pt-2.5">
         <div className="flex items-start gap-1">
           <div className="min-w-0 flex-1">
             <h3 className="truncate font-medium leading-snug">
@@ -45,7 +45,7 @@ function CaseCard({ item, sort }: { item: Case; sort: string }) {
             <div className="flex items-center justify-between gap-2 text-[13px]">
               <span className="min-w-0 truncate text-dim">
                 {item.processing_status === 'ready'
-                  ? `${plural(item.counts.plans, 'plan')}, ${dateOf(item, sort)}`
+                  ? <>{item.counts.plans ? plural(item.counts.plans, 'plan') : 'No plans'}, <CaseDate item={item} sort={sort} /></>
                   : <CaseStatusText item={item} />}
               </span>
               {hasContent(item) && (
@@ -62,10 +62,10 @@ function CaseCard({ item, sort }: { item: Case; sort: string }) {
   );
 }
 
-function dateOf(item: Case, sort: string): string {
-  if (sort === 'created') return `created ${formatRelative(item.created_at)}`;
-  if (sort === 'opened' && item.last_opened_at) return `opened ${formatRelative(item.last_opened_at)}`;
-  return `updated ${formatRelative(item.updated_at)}`;
+/** The date the list is sorted by. A narrow card leaves out the word, not the date. */
+function CaseDate({ item, sort }: { item: Case; sort: string }) {
+  const [word, at] = sort === 'created' ? ['created', item.created_at] : sort === 'opened' && item.last_opened_at ? ['opened', item.last_opened_at] : ['updated', item.updated_at];
+  return <span title={`${word[0].toUpperCase()}${word.slice(1)} ${formatDateTime(at)}`}><span className="@max-[15rem]:sr-only">{word} </span>{formatRelative(at)}</span>;
 }
 
 /** Dense list. Columns that carry less leave first when the window gets narrow. */

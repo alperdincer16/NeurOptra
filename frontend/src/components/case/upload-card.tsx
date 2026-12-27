@@ -1,6 +1,7 @@
 'use client';
-import { FileX2 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import clsx from 'clsx';
+import { CircleAlert, CircleCheck, FileX2, TriangleAlert } from 'lucide-react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { JobProgress } from '@/components/cases/jobs';
 import { Banner, Button, confirm, Progress } from '@/components/ui';
 import type { IngestResult, Upload } from '@/lib/api/types';
@@ -33,6 +34,29 @@ function useCountdown(until: number | null): number {
   return until === null || !now ? 0 : Math.max(0, Math.ceil((until - now) / 1000));
 }
 
+const outcomeIcon = {
+  ok: <CircleCheck size={16} aria-hidden className="text-ok" />,
+  warn: <TriangleAlert size={16} aria-hidden className="text-warn" />,
+  danger: <CircleAlert size={16} aria-hidden className="text-danger" />,
+};
+
+/** How an upload or import ended, with room for the details below. */
+function Outcome({ tone, title, text, action, children }: { tone: keyof typeof outcomeIcon; title: string; text?: ReactNode; action?: ReactNode; children?: ReactNode }) {
+  return (
+    <section role={tone === 'danger' ? 'alert' : undefined} aria-label={title} className="rounded-lg border border-line bg-surface p-4">
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 shrink-0">{outcomeIcon[tone]}</span>
+        <div className="min-w-0 flex-1">
+          <h3 className="font-medium">{title}</h3>
+          {text && <p className="mt-0.5 text-[13px] text-dim">{text}</p>}
+        </div>
+        {action && <div className="flex shrink-0 gap-2">{action}</div>}
+      </div>
+      {children && <div className="mt-3 border-t border-line pt-3">{children}</div>}
+    </section>
+  );
+}
+
 export function UploadCard({ view, onInterrupted }: { view: UploadView; onInterrupted: () => void }) {
   const [open, setOpen] = useState<boolean | null>(null);
   const wait = useCountdown(view.retryAt);
@@ -47,17 +71,18 @@ export function UploadCard({ view, onInterrupted }: { view: UploadView; onInterr
   if (view.state === 'done' && view.result) return <ImportReport result={view.result} onDismiss={() => void removeUpload(view.key)} />;
   if (view.state === 'failed') {
     return (
-      <div className="rounded-lg border border-line bg-surface p-4">
-        <Banner tone="danger" title={view.job ? 'The files could not be imported' : 'The upload stopped'}>{view.error}</Banner>
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-[13px] text-dim">{count}, {formatBytes(view.sentBytes)} of {formatBytes(view.totalBytes)} arrived</p>
-          <div className="flex gap-2">
+      <Outcome
+        tone="danger"
+        title={view.job ? 'The files could not be imported' : 'The upload stopped'}
+        text={<>{view.error} <span className="whitespace-nowrap">{count}, {formatBytes(view.sentBytes)} of {formatBytes(view.totalBytes)} arrived.</span></>}
+        action={(
+          <>
             <Button size="sm" onClick={() => void removeUpload(view.key)}>{view.recovery ? 'Discard' : 'Dismiss'}</Button>
             {view.recovery === 'retry' && <Button size="sm" variant="primary" onClick={() => resumeUpload(view.key)}>Try again</Button>}
             {view.recovery === 'choose_again' && <Button size="sm" variant="primary" onClick={() => { detachUpload(view.key); onInterrupted(); }}>Choose the files again</Button>}
-          </div>
-        </div>
-      </div>
+          </>
+        )}
+      />
     );
   }
 
@@ -120,32 +145,35 @@ export function ImportReport({ result, onDismiss, title }: { result: IngestResul
     result.tractogram_ids.length && plural(result.tractogram_ids.length, 'tractogram'),
   ].filter(Boolean);
   const rejected = all ? result.rejected : result.rejected.slice(0, 5);
-  const clean = made.length > 0 && !result.rejected.length && !result.warnings.length;
+  const notes = result.rejected.length > 0 || result.warnings.length > 0;
+  const serious = result.rejected.length > 0 || result.warnings.some((warning) => warning.severity !== 'info');
   return (
-    <div className="rounded-lg border border-line bg-surface p-4">
-      <Banner
-        tone={made.length ? (clean ? 'ok' : 'warn') : 'danger'}
-        title={title ?? (made.length ? `Imported ${made.join(', ')}` : 'Nothing could be imported')}
-        action={onDismiss && <Button size="sm" onClick={onDismiss}>Dismiss</Button>}
-      >
-        {!clean && (made.length ? 'Read the notes below before you rely on the result.' : 'None of the files could be used. The reasons are listed below.')}
-      </Banner>
-      {result.warnings.length > 0 && <WarningList warnings={result.warnings} className="mt-3" />}
-      {result.rejected.length > 0 && (
-        <div className="mt-3 text-[13px]">
-          <p className="flex items-center gap-2 font-medium"><FileX2 size={14} aria-hidden className="text-dim" />{plural(result.rejected.length, 'file')} not imported</p>
-          <ul className="mt-1">
-            {rejected.map((item, index) => (
-              <li key={`${item.file}-${index}`} className="grid gap-x-4 border-t border-line py-1.5 sm:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
-                <span className="truncate" title={item.file} dir="auto">{baseName(item.file)}</span>
-                <span className="text-dim">{item.reason}</span>
-              </li>
-            ))}
-          </ul>
-          {result.rejected.length > 5 && <Button size="sm" variant="ghost" className="mt-1" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${result.rejected.length}`}</Button>}
-        </div>
+    <Outcome
+      tone={made.length ? (serious ? 'warn' : 'ok') : 'danger'}
+      title={title ?? (made.length ? `Imported ${made.join(', ')}` : 'Nothing could be imported')}
+      text={!made.length ? 'None of the files could be used.' : serious && 'Read the notes below before you rely on the result.'}
+      action={onDismiss && <Button size="sm" onClick={onDismiss}>Dismiss</Button>}
+    >
+      {notes && (
+        <>
+          {result.warnings.length > 0 && <WarningList warnings={result.warnings} />}
+          {result.rejected.length > 0 && (
+            <div className={clsx('text-[13px]', result.warnings.length > 0 && 'mt-3')}>
+              <p className="flex items-center gap-2 font-medium"><FileX2 size={14} aria-hidden className="text-dim" />{plural(result.rejected.length, 'file')} not imported</p>
+              <ul className="mt-1">
+                {rejected.map((item, index) => (
+                  <li key={`${item.file}-${index}`} className="grid gap-x-4 border-t border-line py-1.5 sm:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
+                    <span className="truncate" title={item.file} dir="auto">{baseName(item.file)}</span>
+                    <span className="text-dim">{item.reason}</span>
+                  </li>
+                ))}
+              </ul>
+              {result.rejected.length > 5 && <Button size="sm" variant="ghost" className="mt-1" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${result.rejected.length}`}</Button>}
+            </div>
+          )}
+        </>
       )}
-    </div>
+    </Outcome>
   );
 }
 

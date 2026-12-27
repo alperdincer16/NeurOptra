@@ -60,7 +60,7 @@ export function decorations(stage: PlanStage): { solids: THREE.Object3D[]; glass
   for (const tract of useCase.getState().tractograms) {
     if (!tractView(tract.id).visible) continue;
     const object = tractObject(tract);
-    if (object) (tractView(tract.id).opacity < 1 ? glass : solids).push(object);
+    if (object) (tractView(tract.id).xray ? glass : solids).push(object);
   }
   return { solids, glass };
 }

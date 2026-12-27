@@ -1,0 +1,138 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+const { readFileSync } = require('node:fs');
+const { expect, test } = require('playwright/test');
+const { createAccount, createCase, mailLink, oneTimeCode, openCases, person, run, signIn } = require('./support.cjs');
+
+const status = (page, text) => page.getByRole('status').filter({ hasText: text }).first();
+
+test('an institution is registered, staffed and administered', async ({ page, request, browser }) => {
+  const admin = person('Petra Lang');
+  const resident = person('Quinn Adler');
+  const outsider = await createAccount(request, person('Rosa Diaz'));
+  const institution = `University Hospital ${run}`;
+
+  await page.goto('/register');
+  await page.getByRole('radio', { name: 'My institution' }).click();
+  await page.getByLabel('Institution', { exact: true }).fill(institution);
+  await page.getByLabel('Full name').fill(admin.name);
+  await page.getByLabel('Work email').fill(admin.email);
+  await page.getByLabel('Password', { exact: true }).fill(admin.password);
+  await page.getByRole('checkbox').check();
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('heading', { name: 'Confirm your email address' })).toBeVisible();
+  await page.goto(await mailLink(request, admin.email, /confirm|verify/i));
+  await page.getByRole('button', { name: 'Confirm email address' }).click();
+  await expect(page.getByRole('heading', { name: 'Email address confirmed' })).toBeVisible();
+  await openCases(page, admin);
+  await page.getByRole('button', { name: /^Account/ }).click();
+  await page.getByRole('menuitem', { name: 'Administration' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: institution })).toBeVisible();
+
+  // Invitation
+  await page.getByLabel('Email').fill(resident.email);
+  await page.getByRole('combobox', { name: 'Role', exact: true }).click();
+  await page.getByRole('option', { name: /Resident/ }).click();
+  await page.getByRole('button', { name: 'Send invitation' }).click();
+  await expect(page.getByRole('listitem').filter({ hasText: resident.email }).filter({ hasText: 'Resident' })).toBeVisible();
+  const elsewhere = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const other = await elsewhere.newPage();
+  await other.goto(await mailLink(request, resident.email, /invite|join/i));
+  await expect(other.getByRole('heading', { name: `Join ${institution}` })).toBeVisible();
+  await expect(other.getByLabel('Email')).toHaveValue(resident.email);
+  await other.getByLabel('Full name').fill(resident.name);
+  await other.getByLabel('Password', { exact: true }).fill(resident.password);
+  await other.getByRole('checkbox').check();
+  await other.getByRole('button', { name: 'Create account' }).click();
+  await expect(other.getByRole('heading', { name: 'Account created' })).toBeVisible();
+  await openCases(other, resident);
+  await other.goto('/admin');
+  await expect(other.getByRole('heading', { name: 'This page is for administrators' })).toBeVisible();
+  await other.goto('/cases');
+  const name = `Spinal metastasis ${run}`;
+  await createCase(other, { name, region: 'Thoracic spine' });
+
+  // A new institution does not let cases go outside until its administrator allows it.
+  const share = async () => {
+    await other.getByLabel('Email').fill(outsider.email);
+    await other.getByRole('button', { name: 'Share case' }).click();
+  };
+  await other.getByRole('tab', { name: 'Sharing' }).click();
+  await share();
+  await expect(other.getByText(/does not allow sharing cases with people outside/)).toBeVisible();
+  await page.goto('/admin?section=policy');
+  await page.getByRole('switch', { name: 'Allow sharing outside the institution' }).click();
+  await page.getByRole('switch', { name: 'Limit how long shares last' }).click();
+  await page.getByLabel('Days a share can last').fill('7');
+  await page.getByLabel('Days a share can last').press('Tab');
+  await expect(page.getByText('You have changes that are not saved.')).toBeVisible();
+  await page.getByRole('button', { name: 'Save policy' }).click();
+  await expect(status(page, 'Policy saved')).toBeVisible();
+  await share();
+  // 30 days were asked for, the policy allows 7, and the page says so.
+  const until = new Date(Date.now() + 7 * 86_400_000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  await expect(status(other, 'Case shared')).toContainText(until);
+  await expect(other.getByRole('button', { name: `Until ${until}` })).toBeVisible();
+
+  // A colleague leaves: the cases get a new owner, then the account is disabled.
+  await page.goto('/admin');
+  await page.getByRole('button', { name: `Actions for ${resident.name}` }).click();
+  await page.getByRole('menuitem', { name: 'Transfer cases' }).click();
+  const transfer = page.getByRole('dialog', { name: 'Transfer cases' });
+  await transfer.getByRole('combobox', { name: 'New owner' }).click();
+  await page.getByRole('option', { name: new RegExp(admin.name) }).click();
+  await transfer.getByRole('button', { name: 'Transfer cases' }).click();
+  await expect(status(page, '1 case transferred')).toBeVisible();
+  await page.getByRole('button', { name: `Actions for ${resident.name}` }).click();
+  await page.getByRole('menuitem', { name: 'Disable account' }).click();
+  await page.getByRole('dialog', { name: 'Disable this account?' }).getByRole('button', { name: 'Disable account' }).click();
+  await expect(status(page, 'Account disabled')).toBeVisible();
+  await other.goto('/cases');
+  await expect(other).toHaveURL(/\/login/);
+  await signIn(other, resident);
+  await expect(other.getByText(/disabled/i).first()).toBeVisible();
+  await elsewhere.close();
+  await page.goto('/cases');
+  await expect(page.getByRole('link', { name: new RegExp(name) }).first()).toBeVisible();
+
+  // The audit log knows all of it and is intact.
+  await page.goto('/admin?section=audit');
+  const log = page.getByRole('table');
+  await expect(log.getByRole('row').filter({ hasText: 'Account disabled' })).toContainText(resident.name);
+  await expect(log.getByRole('row').filter({ hasText: 'Case transferred' })).toContainText(admin.name);
+  await page.getByRole('combobox', { name: 'Action' }).click();
+  await page.getByRole('option', { name: 'Institution and members: all' }).click();
+  await expect(log.getByRole('row').filter({ hasText: 'Case transferred' })).toHaveCount(0);
+  await expect(log.getByRole('row').filter({ hasText: 'Member invited' })).toHaveCount(1);
+  await page.getByRole('button', { name: 'Check integrity' }).click();
+  await expect(page.getByText('The log is intact')).toBeVisible();
+  const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download all as CSV' }).click()]);
+  expect(readFileSync(await file.path(), 'utf8')).toContain('institution.member_disabled');
+});
+
+test('a required second factor has to be set up before going on', async ({ page, request }) => {
+  const admin = await createAccount(request, person('Sven Aune'), { institution: `Clinic ${run}` });
+  await openCases(page, admin);
+  await page.goto('/admin?section=policy');
+  await page.getByRole('switch', { name: 'Require a second factor' }).click();
+  await page.getByRole('button', { name: 'Save policy' }).click();
+
+  // The rule also applies to the one who made it.
+  await expect(page.getByRole('heading', { name: 'Set up a second factor' })).toBeVisible();
+  await page.goto('/cases');
+  await expect(page.getByRole('heading', { name: 'Set up a second factor' })).toBeVisible();
+  await page.getByRole('button', { name: 'Set up second factor' }).click();
+  const secret = await page.locator('code').innerText();
+  await page.getByLabel(/Enter the code/).fill(oneTimeCode(secret));
+  await page.getByRole('checkbox', { name: 'I have saved these codes' }).check();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page).toHaveURL(/\/cases$/);
+
+  // And it cannot be turned off again.
+  await page.goto('/settings?section=security');
+  await page.getByRole('button', { name: 'Turn off' }).click();
+  const off = page.getByRole('dialog', { name: 'Turn off the second factor?' });
+  await off.getByLabel('Password', { exact: true }).fill(admin.password);
+  await off.getByLabel(/recovery code/).fill(oneTimeCode(secret, 1));
+  await off.getByRole('button', { name: 'Turn off' }).click();
+  await expect(off.getByRole('alert')).toContainText(/institution/i);
+});

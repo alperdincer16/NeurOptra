@@ -87,9 +87,7 @@ class Placement:
         known, reference = self.aligned(), self.reference
         result = []
         for item in self.series.values() if chosen is None else chosen:
-            contradicts = bool(
-                reference and item.frame_of_reference_uid and reference.frame_of_reference_uid
-            )
+            contradicts = bool(reference and item.frame_of_reference_uid and reference.frame_of_reference_uid)
             result.append(images.present(item, aligned=item.id in known, contradicts=contradicts))
         return result
 
@@ -250,4 +248,3 @@ class Placement:
                 "The models and plans of this case are positioned relative to this series, and no other "
                 "series could take its place. Delete them first.",
             )
-

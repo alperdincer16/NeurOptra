@@ -1,13 +1,16 @@
 'use client';
-import { useState } from 'react';
 import { Users } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { useState } from 'react';
+import { refreshCaseLists } from '@/components/cases/case-parts';
 import { Badge, Banner, Button, confirm, EmptyState, SelectField, TextField, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
-import type { Share } from '@/lib/api/types';
+import type { Case, Share } from '@/lib/api/types';
+import { useAuth } from '@/lib/auth';
 import { formatDate } from '@/lib/format';
 import { initials } from '@/lib/labels';
 import { queries } from '@/lib/queries';
-import { setResource, useResource } from '@/lib/resource';
+import { dropResources, setResource, useResource } from '@/lib/resource';
 import { isEmail, useSubmit } from '@/lib/use-submit';
 import { Block, Loaded, PhiReminder, type CaseTabProps } from './parts';
 
@@ -46,7 +49,7 @@ export function SharingTab({ item, isOwner }: CaseTabProps) {
                 <p className="min-w-0 flex-1 truncate font-medium">{item.owner.full_name}{isOwner && <span className="font-normal text-dim"> (you)</span>}</p>
                 <Badge tone="accent">Owner</Badge>
               </li>
-              {list.map((share) => <Row key={share.id} share={share} caseId={item.id} isOwner={isOwner} />)}
+              {list.map((share) => <Row key={share.id} share={share} item={item} isOwner={isOwner} />)}
               {!list.length && isOwner && (
                 <li><EmptyState icon={<Users size={22} aria-hidden />} title="Only you can open this case">Share it with a colleague to plan together or to get a second opinion.</EmptyState></li>
               )}
@@ -73,7 +76,9 @@ function Invite({ item }: Pick<CaseTabProps, 'item'>) {
       const created = await api.collaboration.share(item.id, { email: email.trim(), permission, expires_at });
       setResource<Share[]>(queries.shares(item.id).key, (list) => [...list.filter((entry) => entry.id !== created.id), created]);
       setEmail('');
-      toast.success('Case shared', { description: `${created.user.full_name} ${created.permission === 'edit' ? 'can now edit it' : 'can now view it'}.` });
+      // The institution may allow less time than was asked for, so say what the server made of it.
+      const until = created.expires_at ? ` until ${formatDate(created.expires_at)}` : '';
+      toast.success('Case shared', { description: `${created.user.full_name} can ${created.permission} it${until}.` });
     },
     { email: !isEmail(email) && 'Enter the email address of a NeurOptra user.', expires_at: expiry === 'date' && !date && 'Choose a date.' },
   );
@@ -96,8 +101,10 @@ function Invite({ item }: Pick<CaseTabProps, 'item'>) {
   );
 }
 
-function Row({ share, caseId, isOwner }: { share: Share; caseId: string; isOwner: boolean }) {
-  const key = queries.shares(caseId).key;
+function Row({ share, item, isOwner }: { share: Share; item: Case; isOwner: boolean }) {
+  const key = queries.shares(item.id).key;
+  const router = useRouter();
+  const mine = useAuth((s) => s.auth?.user?.id) === share.user.id;
   /** The date being edited, null when the plain text is shown */
   const [ending, setEnding] = useState<string | null>(null);
   // Compared once per rendering of the list; it is refreshed whenever the tab gets the focus.
@@ -123,12 +130,24 @@ function Row({ share, caseId, isOwner }: { share: Share; caseId: string; isOwner
       toast.error('The access was not removed', cause);
     }
   };
+  const leave = async () => {
+    if (!(await confirm({ title: 'Leave this case?', body: `It disappears from your list. Only ${item.owner.full_name} can share it with you again.`, confirmLabel: 'Leave case', danger: true }))) return;
+    try {
+      await api.collaboration.revokeShare(share.id);
+      router.replace('/cases');
+      dropResources(`/cases/${item.id}`);
+      refreshCaseLists();
+      toast.success('You left the case', { description: item.name });
+    } catch (cause) {
+      toast.error('Your access was not ended', cause);
+    }
+  };
   const until = share.expires_at ? `${expired ? 'Ended' : 'Until'} ${formatDate(share.expires_at)}` : 'No end date';
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line py-2.5">
       <Avatar name={share.user.full_name} />
       <div className="min-w-40 flex-1">
-        <p className="truncate font-medium">{share.user.full_name}</p>
+        <p className="truncate font-medium">{share.user.full_name}{mine && <span className="font-normal text-dim"> (you)</span>}</p>
         <p className="truncate text-[13px] text-dim">{share.user.email}</p>
       </div>
       {isOwner ? (
@@ -146,7 +165,12 @@ function Row({ share, caseId, isOwner }: { share: Share; caseId: string; isOwner
           <SelectField small ariaLabel={`Permission of ${share.user.full_name}`} className="w-28" value={share.permission} onChange={(value) => void update({ permission: value as 'view' | 'edit' })} options={permissions} />
           <Button size="sm" variant="ghost" onClick={() => void revoke()}>Remove</Button>
         </div>
-      ) : <span className="text-[13px] text-dim">{share.permission === 'edit' ? 'Can edit' : 'Can view'}, {until.toLowerCase()}</span>}
+      ) : (
+        <div className="flex items-center gap-3">
+          <span className="text-[13px] text-dim">{share.permission === 'edit' ? 'Can edit' : 'Can view'}, {until[0].toLowerCase() + until.slice(1)}</span>
+          {mine && <Button size="sm" onClick={() => void leave()}>Leave case</Button>}
+        </div>
+      )}
     </li>
   );
 }

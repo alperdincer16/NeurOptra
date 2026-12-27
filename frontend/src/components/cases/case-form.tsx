@@ -1,5 +1,6 @@
 'use client';
 import { useId, useState } from 'react';
+import { DialogActions } from '@/components/shell/dialog-actions';
 import { Banner, Button, Dialog, SelectField, Switch, TextArea, TextField, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Case, CaseInput, Region } from '@/lib/api/types';
@@ -98,10 +99,10 @@ function CaseForm({ existing, onCancel, onSaved }: { existing?: Case; onCancel: 
       </div>
       <datalist id={`${lists}-pathology`}>{facets?.pathologies.map((item) => <option key={item.value} value={item.value} />)}</datalist>
       <datalist id={`${lists}-procedure`}>{facets?.procedures.map((item) => <option key={item.value} value={item.value} />)}</datalist>
-      <div className="mt-5 flex justify-end gap-2">
+      <DialogActions>
         <Button onClick={onCancel}>Cancel</Button>
         <Button type="submit" variant="primary" loading={pending}>{existing ? 'Save details' : 'Create case'}</Button>
-      </div>
+      </DialogActions>
     </form>
   );
 }

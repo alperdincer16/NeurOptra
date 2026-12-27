@@ -6,6 +6,7 @@ import { HelpTable, type HelpTopic } from '../parts';
 function ToolTable({ groups }: { groups: ToolInfo['group'][] }) {
   return (
     <HelpTable
+      nameWidth="11rem"
       head={['Tool', 'What it does', 'Key']}
       rows={TOOLS.filter((tool) => groups.includes(tool.group)).map((tool) => [
         <span key="name" className="inline-flex items-center gap-2 whitespace-nowrap"><tool.icon size={15} aria-hidden className="text-faint" />{tool.label}</span>,

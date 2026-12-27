@@ -47,6 +47,28 @@ def case_prefix(case_id: str) -> str:
     return f"cases/{case_id}"
 
 
+def _storage_key(case_id: str, blob_id: str) -> str:
+    return f"{case_prefix(case_id)}/{blob_id}"
+
+
+def remove_blobs(db: Session, store: BlobStore, case_id: str, blob_ids: Iterable[str | None]) -> None:
+    """Deletes rows now and their files once the transaction is committed. Needs no key."""
+    ids = [blob_id for blob_id in blob_ids if blob_id]
+    for start in range(0, len(ids), 500):
+        part = ids[start : start + 500]
+        db.execute(
+            delete(Blob)
+            .where(Blob.id.in_(part), Blob.case_id == case_id)
+            .execution_options(synchronize_session=False)
+        )
+
+    def delete_files() -> None:
+        for blob_id in ids:
+            store.delete(_storage_key(case_id, blob_id))
+
+    db.after_commit(delete_files)
+
+
 class CaseVault:
     def __init__(self, store: BlobStore, case_id: str, data_key: bytes) -> None:
         self.case_id = case_id
@@ -55,7 +77,7 @@ class CaseVault:
         self._created: list[Blob] = []
 
     def _key(self, blob_id: str) -> str:
-        return f"{case_prefix(self.case_id)}/{blob_id}"
+        return _storage_key(self.case_id, blob_id)
 
     # -------------------------------------------------------------------------- writing
 
@@ -92,13 +114,7 @@ class CaseVault:
         self._created.clear()
 
     def remove(self, db: Session, blob_ids: Iterable[str | None]) -> None:
-        """Deletes rows now and their files once the transaction is committed."""
-        ids = [blob_id for blob_id in blob_ids if blob_id]
-        for start in range(0, len(ids), 500):
-            db.execute(
-                delete(Blob).where(Blob.id.in_(ids[start : start + 500]), Blob.case_id == self.case_id)
-            )
-        db.after_commit(lambda: [self._store.delete(self._key(blob_id)) for blob_id in ids])
+        remove_blobs(db, self._store, self.case_id, blob_ids)
 
     # -------------------------------------------------------------------------- reading
 

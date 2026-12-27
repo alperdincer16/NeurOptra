@@ -1,0 +1,318 @@
+/** Tools that take tissue away where they are held: drill and aspirator; and placing corridors and spinal openings. */
+import { toast } from '@/components/ui';
+import type { Vec3 } from '@/lib/api/types';
+import type { ToolSolid } from '@/lib/geometry/contract';
+import { along, dist, dot, frameMatrix, multiply, normalize, scale, sub, transformPoint } from '@/lib/vec';
+import { aimAt, live } from '../engine/live';
+import type { Capsule } from '../engine/scene-renderer';
+import { applyBox, applyCorridor, clearAccess, placeBox, setBox, showCorridor, useSpineBox } from '../state/access';
+import { useCase } from '../state/case';
+import { carve, drop, finish, isCarving, rest } from '../state/carving';
+import { currentStage } from '../state/plan';
+import { layersAbove } from '../state/outline';
+import { boxMatrix, objectsOf } from '../state/surgery';
+import { options, setOptions } from '../state/tool-options';
+import { setView, useView, view } from '../state/view';
+import { drawDot } from '../views/pane';
+import { redrawOverlays } from '../views/panes';
+import type { ScenePane } from '../views/scene-pane';
+import { drawGizmo, GizmoDrag, handleAt, sliceView, viewOf, type GizmoFrame } from './gizmo';
+import { surfaceOf } from './surface-path';
+import { registerTool, type ScenePointer, type Tool, type ToolPointer } from './types';
+
+// ------------------------------------------------------------- held in hand
+
+interface Contact { point: Vec3; normal: Vec3; meshId: string }
+/**
+ * What the tool touches: the first tissue on the line of sight that is still there, taking into
+ * account what has been removed since the shown surface was computed.
+ */
+function contact(pane: ScenePane, x: number, y: number, targets: string[]): Contact | null {
+  const ray = pane.projection().rayAt(x, y);
+  let best: (Contact & { at: number }) | null = null;
+  for (const meshId of targets) {
+    const hits = pane.pickAll(x, y, [meshId]);
+    const removed = live.objects.get(meshId)?.carve ?? [];
+    for (let i = 0; i < hits.length; i++) {
+      if (hits[i].back) continue;
+      const leaves = hits.slice(i + 1).find((h) => h.back)?.distance ?? Infinity;
+      let at = hits[i].distance;
+      let normal = hits[i].normal;
+      for (let guard = 0; guard < 16; guard++) {
+        const p = along(ray.origin, ray.direction, at + 1e-3);
+        const hole = removed.find((c) => dist(p, onAxis(c, p)) < c.radius);
+        if (!hole) break;
+        at = leaveCapsule(hole, ray.origin, ray.direction, at);
+        const q = along(ray.origin, ray.direction, at);
+        normal = normalize(sub(onAxis(hole, q), q));
+      }
+      if (at >= leaves) continue;
+      if (!best || at < best.at) best = { at, point: along(ray.origin, ray.direction, at), normal, meshId };
+      break;
+    }
+  }
+  return best;
+}
+function onAxis({ a, b }: Capsule, p: Vec3): Vec3 {
+  const ab = sub(b, a);
+  return along(a, ab, Math.min(1, Math.max(0, dot(sub(p, a), ab) / Math.max(dot(ab, ab), 1e-9))));
+}
+function leaveCapsule(c: Capsule, origin: Vec3, direction: Vec3, from: number): number {
+  let [low, high] = [from, from + 2 * c.radius + dist(c.a, c.b) + 1];
+  for (let i = 0; i < 24; i++) {
+    const middle = (low + high) / 2;
+    const p = along(origin, direction, middle);
+    if (dist(p, onAxis(c, p)) < c.radius) low = middle;
+    else high = middle;
+  }
+  return high + 1e-3;
+}
+
+interface Held {
+  p: ToolPointer;
+  last: Vec3 | null;
+  timer: ReturnType<typeof setInterval>;
+}
+interface Handpiece { id: 'drill' | 'resect'; targets(): string[]; radius(): number; label(): string; shape(center: Vec3, last: Vec3 | null, axis: Vec3): ToolSolid; depth(): number; missing: string }
+let held: Held | null = null;
+let hovered: ToolPointer | null = null;
+
+/** One bite at the current position of the pointer. */
+function bite(tool: Handpiece): void {
+  if (!held) return;
+  const { p } = held;
+  const radius = tool.radius();
+  const targets = tool.targets();
+  let center: Vec3;
+  let axis: Vec3;
+  if (p.on === 'slice') {
+    center = p.world;
+    axis = scale(p.pane.plane()!.normal, -1);
+    if (held.last && dist(center, held.last) < 0.05) return;
+  } else {
+    const touch = contact(p.pane, p.x, p.y, targets);
+    if (!touch) return void (held.last = null);
+    const feed = Math.min(radius * 0.5, 1.4);
+    const limit = tool.depth();
+    if (limit > 0) {
+      // Depth below the surface as it was before the first stroke.
+      const tip = along(touch.point, touch.normal, -feed);
+      const closest = surfaceOf(touch.meshId)?.closest(tip).point;
+      if (closest && dist(closest, tip) > limit) return;
+    }
+    center = along(touch.point, touch.normal, radius - feed);
+    axis = p.pane.projection().rayAt(p.x, p.y).direction;
+  }
+  const joined = held.last && dist(held.last, center) < radius * 3 ? held.last : null;
+  carve(targets, tool.shape(center, joined, axis), tool.label());
+  held.last = center;
+}
+
+const HANDPIECES: Handpiece[] = [
+  {
+    id: 'drill',
+    targets: () => (options().drill.targets === 'selected' ? (view().selectedMesh ? [view().selectedMesh!] : []) : objectsOf(['bone']).filter((o) => !o.locked).map((o) => o.mesh_id)),
+    radius: () => options().drill.diameterMm / 2,
+    label: () => options().drill.step || 'Drill',
+    depth: () => options().drill.depthMm,
+    shape(center, last, axis) {
+      const { burr, diameterMm } = options().drill;
+      const radius = diameterMm / 2;
+      if (burr === 'round') return { kind: 'capsule', a: last ?? center, b: center, radius };
+      const back = along(center, axis, -diameterMm * 2.4);
+      return burr === 'matchhead' ? { kind: 'matchhead', a: back, b: center, radius } : { kind: 'frustum', a: back, b: along(center, axis, radius), radiusA: radius, radiusB: radius };
+    },
+    missing: 'No bone to drill in this step',
+  },
+  {
+    id: 'resect',
+    targets: () => (options().resect.targets === 'selected' ? (view().selectedMesh ? [view().selectedMesh!] : []) : objectsOf(['tumor']).filter((o) => !o.locked).map((o) => o.mesh_id)),
+    radius: () => options().resect.diameterMm / 2,
+    label: () => 'Aspirate tumor',
+    depth: () => 0,
+    shape: (center, last) => ({ kind: 'capsule', a: last ?? center, b: center, radius: options().resect.diameterMm / 2 }),
+    missing: 'No tumor in this step',
+  },
+];
+
+for (const piece of HANDPIECES) {
+  const { id } = piece;
+  const works = () => id === 'drill' || options().resect.method === 'aspirate';
+  registerTool({
+    id,
+    works: 'both',
+    targets: () => (piece.targets().length ? piece.targets() : null),
+    cursor: (p) => (works() && (p.on === 'slice' || p.hit) ? 'none' : 'grab'),
+    activate() {
+      setView({ hint: id === 'drill' ? 'Hold on the bone to drill; keep still to go deeper. Drag beside it to turn the view. Shift+wheel changes the size.' : 'Hold on the tumor to remove it, or choose a method on the right.' });
+      if (!piece.targets().length) toast.info(piece.missing);
+      aimAt(piece.targets(), layersAbove(id === 'drill' ? 'bone' : 'tumor'));
+    },
+    deactivate() {
+      if (held) clearInterval(held.timer);
+      held = null;
+      hovered = null;
+      aimAt([], []);
+      void finish();
+    },
+    down(p) {
+      if (!works() || useCase.getState().readOnly) return false;
+      if (p.on === '3d' && !p.hit) return false;
+      if (!piece.targets().length) return void toast.info(piece.missing);
+      held = { p, last: null, timer: setInterval(() => bite(piece), 110) };
+      bite(piece);
+    },
+    move(p) {
+      hovered = p;
+      if (held) {
+        held.p = p;
+        bite(piece);
+      }
+      redrawOverlays();
+    },
+    up() {
+      if (held) clearInterval(held.timer);
+      held = null;
+      rest();
+    },
+    hover(p) {
+      hovered = p;
+      redrawOverlays();
+    },
+    leave() {
+      hovered = null;
+      redrawOverlays();
+    },
+    wheel(_p, delta) {
+      const factor = delta > 0 ? 0.9 : 1.11;
+      if (id === 'drill') setOptions('drill', { diameterMm: Math.min(16, Math.max(0.5, options().drill.diameterMm * factor)) });
+      else setOptions('resect', { diameterMm: Math.min(40, Math.max(1, options().resect.diameterMm * factor)) });
+      redrawOverlays();
+      return true;
+    },
+    key(event) {
+      if (event.key === 'Escape' && isCarving()) return drop(), true;
+      return false;
+    },
+    drawSlice(ctx, pane) {
+      const plane = pane.plane();
+      if (!plane || !works()) return;
+      if (hovered?.on === 'slice' && hovered.pane === pane) ring(ctx, hovered.x, hovered.y, piece.radius() / plane.mmPerPixel);
+    },
+    drawScene(ctx, pane) {
+      if (!works() || hovered?.on !== '3d' || hovered.pane !== pane || !hovered.hit) return;
+      ring(ctx, hovered.x, hovered.y, piece.radius() / pane.projection().mmPerPixel(hovered.hit.point));
+    },
+  } satisfies Tool);
+}
+function ring(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number): void {
+  ctx.beginPath();
+  ctx.arc(x, y, Math.max(2, radius), 0, Math.PI * 2);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(5,9,16,.6)';
+  ctx.stroke();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = held ? '#ff9a7a' : '#ffffff';
+  ctx.stroke();
+  drawDot(ctx, x, y, '#ffffff', 1.2);
+}
+
+// ---------------------------------------------------------------- corridor
+
+registerTool({
+  id: 'corridor',
+  works: '3d',
+  cursor: () => 'grab',
+  activate() {
+    setView({ hint: currentStage().trajectories.length ? 'The corridor follows the selected trajectory. Set its size on the right, then apply it.' : 'Place a trajectory first; the corridor follows it.' });
+    showCorridor();
+  },
+  deactivate: clearAccess,
+  down: () => false,
+  key: (event) => (event.key === 'Enter' ? (void applyCorridor(), true) : false),
+});
+useView.subscribe((s, b) => s.tool === 'corridor' && s.selectedTrajectory !== b.selectedTrajectory && showCorridor());
+
+// ------------------------------------------------------------------- spine
+
+let drag: { gizmo: GizmoDrag; start: number[] } | null = null;
+const frameOf = (): GizmoFrame | null => {
+  const { box } = useSpineBox.getState();
+  return box && { pivot: box.center, axes: box.axes, names: [['R', 'L'], ['P', 'A'], ['S', 'I']], scalable: true };
+};
+registerTool({
+  id: 'laminectomy',
+  works: 'both',
+  targets: () => objectsOf(['bone']).map((o) => o.mesh_id),
+  cursor: (p) => (p.on === '3d' && p.hit ? 'crosshair' : 'grab'),
+  activate() {
+    setView({ hint: 'Click a lamina or spinous process to place the opening, then adjust it with the handles. Enter removes the bone.' });
+    aimAt(objectsOf(['bone']).map((o) => o.mesh_id), layersAbove('bone'));
+  },
+  deactivate() {
+    drag = null;
+    aimAt([], []);
+    clearAccess();
+  },
+  down(p) {
+    if (useCase.getState().readOnly) return false;
+    const frame = frameOf();
+    const camera = viewOf(p);
+    const handle = frame && camera ? handleAt(frame, camera, p, p.touch) : null;
+    if (!frame || !camera || !handle) return false;
+    drag = { gizmo: new GizmoDrag(frame, camera, handle, p), start: boxMatrix(useSpineBox.getState().box!) };
+  },
+  click(p: ScenePointer | ToolPointer) {
+    const at = p.on === 'slice' ? p.world : p.hit?.point;
+    if (at) placeBox(at);
+  },
+  move(p) {
+    if (!drag) return;
+    const m = multiply(drag.gizmo.update(p, p.ctrl).matrix, drag.start);
+    const size = [0, 4, 8].map((i) => Math.hypot(m[i], m[i + 1], m[i + 2])) as [number, number, number];
+    const axes = [0, 4, 8].map((i, k) => [m[i] / size[k], m[i + 1] / size[k], m[i + 2] / size[k]]) as [Vec3, Vec3, Vec3];
+    setBox({ center: [m[12], m[13], m[14]], axes, size: size.map((v) => Math.min(120, Math.max(3, v))) as [number, number, number] });
+  },
+  up() { drag = null; },
+  key(event) {
+    if (event.key === 'Enter' && useSpineBox.getState().box) return void applyBox(), true;
+    if (event.key === 'Escape' && useSpineBox.getState().box) return clearAccess(), redrawOverlays(), true;
+    return false;
+  },
+  drawScene(ctx, pane) {
+    const frame = frameOf();
+    if (frame) drawGizmo(ctx, frame, pane.projection(), drag?.gizmo.handle ?? null);
+  },
+  drawSlice(ctx, pane) {
+    const frame = frameOf();
+    const camera = sliceView(pane);
+    const { box } = useSpineBox.getState();
+    if (!frame || !camera || !box) return;
+    outline(ctx, pane, box);
+    drawGizmo(ctx, frame, camera, drag?.gizmo.handle ?? null);
+  },
+});
+
+/** Section of the box with the slice, so that its size can be judged on the image. */
+function outline(ctx: CanvasRenderingContext2D, pane: Parameters<NonNullable<Tool['drawSlice']>>[1], box: { center: Vec3; axes: [Vec3, Vec3, Vec3]; size: [number, number, number] }): void {
+  const plane = pane.plane()!;
+  const corner = (i: number): Vec3 => transformPoint(frameMatrix(...box.axes, box.center), [((i & 1) - 0.5) * box.size[0], (((i >> 1) & 1) - 0.5) * box.size[1], (((i >> 2) & 1) - 0.5) * box.size[2]]);
+  const points: { x: number; y: number }[] = [];
+  for (const [a, b] of [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]]) {
+    const [p, q] = [pane.toPane(corner(a), plane), pane.toPane(corner(b), plane)];
+    if (p.depth > 0 === q.depth > 0) continue;
+    const t = p.depth / (p.depth - q.depth);
+    points.push({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
+  }
+  if (points.length < 3) return;
+  const [cx, cy] = [points.reduce((s, p) => s + p.x, 0) / points.length, points.reduce((s, p) => s + p.y, 0) / points.length];
+  points.sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
+  ctx.beginPath();
+  points.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(242,193,78,.16)';
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#f2c14e';
+  ctx.stroke();
+}

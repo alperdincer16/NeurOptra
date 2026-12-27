@@ -1,5 +1,5 @@
 import type { CameraState, ClipPlane, PlanStage, StageObject, Vec3 } from '@/lib/api/types';
-import { add, along, dist, dot, frameMatrix, scale, sub, transformPoint } from '@/lib/vec';
+import { add, along, dist, dot, frameMatrix, IDENTITY, scale, sub, transformPoint } from '@/lib/vec';
 import { frameSphere, orbit, pan, STANDARD_VIEWS, ViewProjection, zoom, type Sphere, type StandardView } from '../engine/camera';
 import { live } from '../engine/live';
 import { raycast, SceneRenderer, type HalfSpace, type PickHit, type SceneItem, type SlicePlaneItem, type VolumeRendering } from '../engine/scene-renderer';
@@ -77,12 +77,15 @@ export class ScenePane extends Pane {
         mesh = surface.gpu;
       }
       const selected = !this.source && !this.playing && object.mesh_id === state.selectedMesh;
-      items.push({
+      const aimed = !this.source && !this.playing;
+      const faded = aimed && live.faded.has(object.mesh_id);
+      const raised = aimed && live.raised.has(object.mesh_id);
+      const item: SceneItem = {
         id: object.mesh_id,
         mesh,
         matrix: preview?.matrix ?? object.transform,
         color: object.color,
-        opacity: preview?.opacity ?? object.opacity,
+        opacity: preview?.opacity ?? (faded ? Math.min(0.2, object.opacity) : raised ? 1 : object.opacity),
         material: object.material ?? 'tissue',
         wireframe: object.wireframe,
         clips: this.clipsFor(object.mesh_id),
@@ -90,7 +93,14 @@ export class ScenePane extends Pane {
         heat: live.heat && !preview?.mesh && live.heat.versionId === object.version_id && !this.source ? live.heat : null,
         carve: preview?.carve,
         live: preview?.surface,
-      });
+      };
+      const block = preview?.block;
+      if (!block) items.push(item);
+      else {
+        // The block is in world coordinates already.
+        items.push({ ...item, box: { min: block.min, max: block.max, show: 'outside' } });
+        items.push({ ...item, part: 'block', mesh: block.mesh, matrix: IDENTITY, heat: null, box: { min: block.min, max: block.max, show: 'inside' } });
+      }
     }
     return items;
   }
@@ -98,7 +108,7 @@ export class ScenePane extends Pane {
   /** Everything visible, for the depth range and for framing. */
   sphere(items: SceneItem[] = this.items()): Sphere {
     const spheres = items.map((item) => {
-      const { center, radius } = item.mesh.sphere;
+      const { center, radius } = item.live?.sphere ?? item.mesh.sphere;
       const m = item.matrix;
       return { center: transformPoint(m, center), radius: radius * Math.max(Math.hypot(m[0], m[1], m[2]), Math.hypot(m[4], m[5], m[6]), Math.hypot(m[8], m[9], m[10])) };
     });
@@ -164,7 +174,7 @@ export class ScenePane extends Pane {
       view: this.projection(width, height, items),
       background,
       items,
-      solids: [...solids, ...(ghosts?.solids.values() ?? [])],
+      solids: [...solids, ...(ghosts?.solids.values() ?? []), ...(ghosts?.selection ? [ghosts.selection] : [])],
       glass: [...glass, ...(ghosts?.glass.values() ?? [])],
       planes: options.planes === false ? [] : this.slicePlanes(),
       volume: this.volumeRendering(),
@@ -278,6 +288,7 @@ export class ScenePane extends Pane {
     return raycast(this.items().filter((item) => !targets || targets.includes(item.id)), ray.origin, ray.direction);
   }
 
+  private hovered: ScenePointer | null = null;
   private tool() {
     const tool = toolById(view().tool);
     return tool && tool.works !== 'slice' && !this.source ? tool : null;
@@ -335,7 +346,8 @@ export class ScenePane extends Pane {
     this.updateCursor(p);
   }
   protected onHover(p: PanePointer): void {
-    this.tool()?.hover?.(this.pointerFor(p));
+    this.hovered = this.tool() ? this.pointerFor(p) : null;
+    if (this.hovered) this.tool()?.hover?.(this.hovered);
     this.updateCursor(p);
   }
   protected onLeave(): void {
@@ -381,7 +393,7 @@ export class ScenePane extends Pane {
   private updateCursor(p: PanePointer): void {
     const tool = this.tool();
     this.element.style.cursor =
-      this.gesture === 'orbit' || this.gesture === 'pan' ? 'grabbing' : this.widgetAt(p) ? 'pointer' : tool ? (tool.cursor?.({ ...p, on: '3d', pane: this, hit: null }) ?? 'crosshair') : 'grab';
+      this.gesture === 'orbit' || this.gesture === 'pan' ? 'grabbing' : this.widgetAt(p) ? 'pointer' : tool ? (tool.cursor?.({ ...p, on: '3d', pane: this, hit: this.hovered?.x === p.x && this.hovered.y === p.y ? this.hovered.hit : null }) ?? 'crosshair') : 'grab';
   }
 
   override dispose(): void {

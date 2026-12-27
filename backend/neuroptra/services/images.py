@@ -176,6 +176,19 @@ def warning_json(warning: DataWarning) -> dict[str, str]:
     return {"code": warning.code, "severity": warning.severity, "message": plain_json(warning.message)}
 
 
+def correct_sequence(series: Series, sequence: str) -> None:
+    """What a person says about a series counts more than what its header says."""
+    series.sequence, series.sequence_source = sequence, "user"
+    if sequence == "OTHER":
+        return
+    series.modality = "CT" if sequence in ("CT", "CTA") else "MR"
+    # The unit follows the same rule as during the import: air is negative in Hounsfield units
+    if series.modality == "MR" and series.unit == "HU":
+        series.unit = "a.u."
+    elif series.modality == "CT" and series.unit == "a.u." and series.intensity["min"] < 0:
+        series.unit = "HU"
+
+
 # -------------------------------------------------------------------------------- originals
 
 

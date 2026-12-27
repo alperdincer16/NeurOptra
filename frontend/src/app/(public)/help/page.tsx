@@ -1,7 +1,6 @@
 import clsx from 'clsx';
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { ResearchNotice } from '@/components/brand';
 import { helpGroups } from '@/components/help';
 import { pageWidth } from '@/components/shell/page-width';
 
@@ -29,7 +28,6 @@ export default function HelpPage() {
           </section>
         ))}
       </div>
-      <ResearchNotice className="mt-6 max-w-2xl" />
     </main>
   );
 }

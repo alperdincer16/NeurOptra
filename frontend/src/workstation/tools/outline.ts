@@ -1,0 +1,210 @@
+/** Incision, muscle, craniotomy and dura: one way to place, draw and adjust a line on a surface. */
+import { toast } from '@/components/ui';
+import type { Vec3 } from '@/lib/api/types';
+import { add, cross, dist, dot, lerp, normalize, pathLength, perpendicular, resample, scale, sub } from '@/lib/vec';
+import { aimAt } from '../engine/live';
+import { useCase } from '../state/case';
+import { applyOutline, drawOutline, isCruciate, layerObjects, layersAbove, LAYER_OF, moveControl, outlineDraft, placeShape, setDraft, tissueNames, usesPreset, type OutlineTool } from '../state/outline';
+import { options, setOptions, type ToolOptions } from '../state/tool-options';
+import { setView, view } from '../state/view';
+import { drawDot, drawPlate, strokeLine } from '../views/pane';
+import { redrawOverlays } from '../views/panes';
+import type { ScenePane } from '../views/scene-pane';
+import { registerTool, type ToolPointer } from './types';
+
+const COLOR = '#f2c14e';
+let stroke: { meshId: string; points: Vec3[] } | null = null;
+let dragging: number | null = null;
+let hovered: number | null = null;
+
+const PLACE: Record<OutlineTool, string> = {
+  incision: 'Click on the skin to place the incision, then drag its points. Enter cuts.',
+  muscle: 'Draw the base of the flap across the muscle. Everything above it is detached. Enter cuts.',
+  craniotomy: 'Click on the bone to place the outline, then drag its points. Enter cuts.',
+  dura: 'Click on the dura to place the opening, then drag its points. Enter cuts.',
+};
+const DRAW: Record<OutlineTool, string> = {
+  incision: 'Draw the incision on the skin, or click its points one by one. Enter cuts.',
+  muscle: PLACE.muscle,
+  craniotomy: 'Draw around the bone flap, or click its corners one by one. Enter cuts.',
+  dura: 'Draw the incision on the dura. Enter cuts.',
+};
+export function showHint(tool: OutlineTool): void {
+  const burr = tool === 'craniotomy' && options().craniotomy.shape === 'burr';
+  setView({ hint: burr ? 'Click on the bone for every burr hole. Enter drills them.' : usesPreset(tool) ? PLACE[tool] : DRAW[tool] });
+}
+/** Corners that can be dragged: of a drawn line, or of a placed shape. */
+function controlAt(p: ToolPointer): number | null {
+  const draft = outlineDraft();
+  if (!draft || p.on !== '3d') return null;
+  const projection = p.pane.projection();
+  let best: number | null = null;
+  let nearest = p.touch ? 20 : 10;
+  draft.controls.forEach((point, i) => {
+    const s = projection.project(point);
+    const d = Math.hypot(s.x - p.x, s.y - p.y);
+    if (s.visible && d < nearest) [best, nearest] = [i, d];
+  });
+  return best;
+}
+const isClosed = (tool: OutlineTool, points: Vec3[]): boolean =>
+  tool === 'craniotomy' || (tool !== 'muscle' && points.length > 3 && dist(points[0], points[points.length - 1]) < Math.min(12, pathLength(points) * 0.12));
+
+for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
+  const burrOnly = () => id === 'craniotomy' && options().craniotomy.shape === 'burr';
+  registerTool({
+    id,
+    works: '3d',
+    targets: () => layerObjects(id).map((o) => o.mesh_id),
+    cursor: (p) => (dragging !== null || controlAt(p) !== null ? 'move' : p.on === '3d' && p.hit ? 'crosshair' : 'grab'),
+    activate() {
+      showHint(id);
+      if (outlineDraft()?.tool !== id) setDraft(null);
+      if (!layerObjects(id).length) toast.info(`No ${tissueNames[id]} surface in this step`, { description: `Build a surface from a segmentation of the ${tissueNames[id]} first, or show it if it is hidden.` });
+      aimAt(layerObjects(id).map((o) => o.mesh_id), layersAbove(LAYER_OF[id]));
+    },
+    deactivate() {
+      stroke = null;
+      dragging = null;
+      aimAt([], []);
+      setDraft(null);
+    },
+    down(p) {
+      if (p.on !== '3d' || useCase.getState().readOnly) return false;
+      const control = controlAt(p);
+      if (control !== null) {
+        dragging = control;
+        return;
+      }
+      // With a preset or an existing line, dragging turns the view and a click places or adds.
+      if (!p.hit || usesPreset(id) || burrOnly() || (outlineDraft() && id !== 'muscle')) return false;
+      stroke = { meshId: p.hit.id, points: [p.hit.point] };
+    },
+    move(p) {
+      if (p.on !== '3d') return;
+      if (dragging !== null) {
+        if (p.hit) moveControl(dragging, p.hit.point);
+        return;
+      }
+      if (!stroke || !p.hit || p.hit.id !== stroke.meshId) return;
+      if (id === 'muscle') stroke.points = [stroke.points[0], p.hit.point];
+      else if (dist(p.hit.point, stroke.points[stroke.points.length - 1]) > 1) stroke.points.push(p.hit.point);
+      redrawOverlays();
+    },
+    up() {
+      dragging = null;
+      const done = stroke;
+      stroke = null;
+      if (!done) return;
+      const length = pathLength(done.points);
+      if (id === 'muscle') return length > 5 ? drawOutline(id, done.meshId, done.points, false) : redrawOverlays();
+      if (length < 6) return drawOutline(id, done.meshId, [done.points[0]], isClosed(id, done.points));
+      const closed = isClosed(id, done.points);
+      drawOutline(id, done.meshId, resample(done.points, Math.min(14, Math.max(4, length / 14)), closed), closed);
+    },
+    click(p) {
+      if (p.on !== '3d' || !p.hit || useCase.getState().readOnly) return;
+      const draft = outlineDraft();
+      if (burrOnly()) return drawOutline(id, p.hit.id, draft?.meshId === p.hit.id ? [...draft.controls, p.hit.point] : [p.hit.point], false);
+      if (usesPreset(id)) return placeShape(id, p.hit.id, p.hit.point, p.hit.normal);
+      if (draft && draft.meshId === p.hit.id && id !== 'muscle') drawOutline(id, draft.meshId, [...draft.controls, p.hit.point], draft.closed);
+    },
+    hover(p) {
+      const now = controlAt(p);
+      if (now !== hovered) {
+        hovered = now;
+        redrawOverlays();
+      }
+    },
+    wheel(_p, delta) {
+      const factor = delta > 0 ? 0.95 : 1.05;
+      if (!outlineDraft()?.placed) return false;
+      const size = <K extends 'incision' | 'dura'>(key: K) => setOptions(key, { sizeMm: Math.round(options()[key].sizeMm * factor * 10) / 10 } as Partial<ToolOptions[K]>);
+      if (id === 'incision' || id === 'dura') size(id);
+      else if (id === 'craniotomy') setOptions('craniotomy', { widthMm: options().craniotomy.widthMm * factor, heightMm: options().craniotomy.heightMm * factor });
+      return true;
+    },
+    key(event) {
+      const draft = outlineDraft();
+      if (event.key === 'Enter' && draft) return void applyOutline(), true;
+      if (event.key === 'Escape' && draft) return setDraft(null), true;
+      if (event.key === 'Backspace' && draft && !draft.placed && draft.controls.length > 1) return drawOutline(id, draft.meshId, draft.controls.slice(0, -1), draft.closed), true;
+      return false;
+    },
+    drawScene: (ctx, pane) => drawDraft(ctx, pane),
+    drawSlice(ctx, pane) {
+      const draft = outlineDraft();
+      const plane = pane.plane();
+      if (!draft || !plane) return;
+      // Where the cut crosses this slice.
+      const line = draft.closed ? [...draft.line, draft.line[0]] : draft.line;
+      for (let i = 1; i < line.length; i++) {
+        const [a, b] = [pane.toPane(line[i - 1], plane), pane.toPane(line[i], plane)];
+        if (a.depth > 0 === b.depth > 0) continue;
+        const q = lerp([a.x, a.y, a.depth], [b.x, b.y, b.depth], a.depth / (a.depth - b.depth));
+        const inward = scale(draft.normals[i - 1] ?? [0, 0, 0], -10);
+        const end = pane.toPane(add(line[i], inward), plane);
+        strokeLine(ctx, [{ x: q[0], y: q[1] }, { x: q[0] + end.x - b.x, y: q[1] + end.y - b.y }], COLOR, { width: 2 });
+        drawDot(ctx, q[0], q[1], COLOR, 3.5);
+      }
+    },
+  });
+}
+
+function drawDraft(ctx: CanvasRenderingContext2D, pane: ScenePane): void {
+  const projection = pane.projection();
+  const { position } = projection.state;
+  const facing = (point: Vec3, normal: Vec3) => dot(projection.state.orthographic ? scale(projection.axes.forward, -1) : sub(position, point), normal) > 0;
+  if (stroke) strokeLine(ctx, stroke.points.map((q) => projection.project(q)), COLOR, { width: 2.5 });
+  const draft = outlineDraft();
+  if (!draft) return;
+  const { line, normals, closed, controls } = draft;
+  const cruciate = isCruciate(draft);
+  // The far side of the head is drawn faintly.
+  if (cruciate) {
+    for (const arm of controls.slice(1)) strokeLine(ctx, [controls[0], arm].map((q) => projection.project(q)), COLOR, { width: 2.5 });
+    strokeLine(ctx, controls.slice(1).map((q) => projection.project(q)), COLOR, { width: 1.2, dash: [4, 4], closed: true });
+  } else {
+    const count = closed ? line.length : line.length - 1;
+    for (let i = 0; i < count; ) {
+      const front = facing(line[i], normals[i] ?? [0, 0, 0]);
+      const run = [line[i]];
+      while (i < count && facing(line[i], normals[i] ?? [0, 0, 0]) === front) run.push(line[(++i) % line.length]);
+      ctx.globalAlpha = front ? 1 : 0.25;
+      strokeLine(ctx, run.map((q) => projection.project(q)), COLOR, { width: 2.5 });
+    }
+    ctx.globalAlpha = 1;
+  }
+  const hinged = !closed && !cruciate && draft.tool !== 'muscle' && line.length > 2 && (draft.tool !== 'incision' || options().incision.action === 'flap');
+  if (hinged) strokeLine(ctx, [line[line.length - 1], ...(draft.closing ?? []), line[0]].map((q) => projection.project(q)), COLOR, { width: 1.2, dash: [4, 4] });
+  if (draft.tool === 'muscle' && line.length > 1) {
+    const middle = lerp(line[0], line[line.length - 1], 0.5);
+    const along = normalize(sub(line[line.length - 1], line[0]));
+    let up = cross(along, normals[0] ?? [1, 0, 0]);
+    if (dot(up, draft.free) < 0) up = scale(up, -1);
+    const [a, b] = [projection.project(middle), projection.project(add(middle, scale(up, 16)))];
+    strokeLine(ctx, [a, b], COLOR, { width: 2 });
+    drawPlate(ctx, 'detach', b.x, b.y - 8, COLOR, true);
+  }
+  for (const hole of draft.burrHoles) {
+    if (!facing(hole.center, hole.normal)) continue;
+    const r = options().craniotomy.burrDiameterMm / 2;
+    const u = perpendicular(hole.normal);
+    const v = cross(hole.normal, u);
+    strokeLine(ctx, Array.from({ length: 24 }, (_, i) => projection.project(add(hole.center, add(scale(u, Math.cos((i / 12) * Math.PI) * r), scale(v, Math.sin((i / 12) * Math.PI) * r))))), '#ffffff', { closed: true, width: 1.5 });
+  }
+  controls.forEach((point, i) => {
+    const s = projection.project(point);
+    if (!s.visible) return;
+    ctx.globalAlpha = facing(point, normalize(sub(point, draft.placed?.center ? add(draft.placed.center, scale(draft.placed.normal, -80)) : point), [0, 0, 1])) || !draft.placed ? 1 : 0.3;
+    drawDot(ctx, s.x, s.y, i === hovered || i === dragging ? '#ffffff' : COLOR, i === hovered || i === dragging ? 6 : 4);
+  });
+  ctx.globalAlpha = 1;
+  if (line.length > 1 && draft.tool !== 'muscle') {
+    const s = projection.project(line[0]);
+    drawPlate(ctx, `${(pathLength(closed ? [...line, line[0]] : line) / 10).toFixed(1)} cm`, s.x + 34, s.y - 14, COLOR, true);
+  }
+}
+/** Whether the given tool draws outlines. */
+export const isOutlineTool = (id: string): id is OutlineTool => id === 'incision' || id === 'muscle' || id === 'craniotomy' || id === 'dura';
+export const activeOutlineTool = (): OutlineTool | null => { const { tool } = view(); return isOutlineTool(tool) ? tool : null; };

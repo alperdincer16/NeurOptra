@@ -111,7 +111,7 @@ function connectedPieces(mesh: MeshData): { ofTriangle: Uint32Array; count: numb
 }
 
 /** One compact mesh per label, in time linear in the size of the mesh whatever the number of labels */
-function splitByLabel(mesh: MeshData, { ofTriangle, count }: { ofTriangle: Uint32Array; count: number }): MeshData[] {
+export function splitByLabel(mesh: MeshData, { ofTriangle, count }: { ofTriangle: Uint32Array; count: number }): MeshData[] {
   const { indices, positions } = mesh;
   const start = new Uint32Array(count + 1);
   for (let t = 0; t < ofTriangle.length; t++) start[ofTriangle[t] + 1]++;

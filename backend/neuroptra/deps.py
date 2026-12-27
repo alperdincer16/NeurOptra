@@ -25,7 +25,7 @@ from fastapi import Depends, Path, Request
 from sqlalchemy import select
 
 from neuroptra import clock
-from neuroptra.access import Permission, check_permission, find_case
+from neuroptra.access import Need, Permission, check_permission, find_case
 from neuroptra.db import Base, Session, insert_if_absent, lock_row
 from neuroptra.errors import ApiError, forbidden, not_found
 from neuroptra.models import (
@@ -219,13 +219,25 @@ class CaseContext:
     ) -> None:
         self.rt = rt
         self.db = db
+        self.principal = principal
         self.user = principal.user
         self.ip = principal.ip
         self.case = case
         self.permission = permission
 
-    def require(self, need: Permission) -> None:
+    def require(self, need: Need) -> None:
         check_permission(self.user, self.permission, need)
+
+    def lock_case(self) -> Case:
+        """The case as it is now, held until the transaction ends.
+
+        Whatever changes a case locks it before anything else. Changes to one case then happen
+        one after the other and never wait for each other in a circle.
+        """
+        case = lock_row(self.db, Case, self.case.id)
+        if case is None or case.deleted_at is not None:
+            raise not_found("case")
+        return case
 
     @cached_property
     def vault(self) -> CaseVault:
@@ -236,16 +248,19 @@ class CaseContext:
         except CaseKeyDestroyedError:
             raise not_found("case") from None
 
-    def write_blob(self, kind: str, content: bytes | Iterable[bytes], *, compress: bool = False) -> Blob:
-        """Stores an encrypted file and adds its row. Undone when the transaction fails.
+    def storing(self) -> CaseVault:
+        """The vault, for writing. What it stores is removed again when the transaction fails.
 
-        Call it before the first statement of the transaction, because storing takes time, and
-        flush before adding rows that refer to it.
+        Store files before the first statement of the transaction, because it takes time.
         """
         vault = self.vault
         self.db.after_rollback(vault.discard)
         self.db.after_commit(vault.keep)
-        blob = vault.write(kind, content, compress=compress)
+        return vault
+
+    def write_blob(self, kind: str, content: bytes | Iterable[bytes], *, compress: bool = False) -> Blob:
+        """Stores an encrypted file and adds its row. Flush before adding rows that refer to it."""
+        blob = self.storing().write(kind, content, compress=compress)
         self.db.add(blob)
         return blob
 
@@ -267,6 +282,23 @@ class CaseContext:
             detail=detail,
         )
 
+    def audit_reading(
+        self, action: str, resource_type: str, resource_id: str, detail: dict[str, Any] | None = None
+    ) -> None:
+        """The same for requests that only read, whose own transaction cannot write."""
+        self.db.commit()
+        with self.rt.db.write() as db:
+            self.rt.audit(
+                db,
+                action,
+                user=self.user,
+                case=self.case,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                ip=self.ip,
+                detail=detail,
+            )
+
     def touch(self) -> None:
         """Moves the case to the top of "recently changed"."""
         self.case.updated_at = clock.utcnow()
@@ -280,7 +312,8 @@ class ItemContext(CaseContext, Generic[M]):
     what: str
 
     def lock(self) -> M:
-        """The item as it is now, held until the transaction ends. For check-then-change."""
+        """The case and the item as they are now. For check-then-change."""
+        self.lock_case()
         item: Any = lock_row(self.db, type(self.item), self.item.id)  # type: ignore[attr-defined]
         if item is None or getattr(item, "deleted_at", None) is not None:
             raise not_found(self.what)
@@ -322,7 +355,7 @@ def _log_access(rt: Runtime, principal: Principal, case: Case) -> None:
 
 
 def _open_case(
-    rt: Runtime, db: Session, principal: Principal, case_id: str, need: Permission, what: str
+    rt: Runtime, db: Session, principal: Principal, case_id: str, need: Need, what: str
 ) -> tuple[Case, Permission]:
     found = find_case(db, principal.user, case_id)
     db.commit()
@@ -348,7 +381,7 @@ def _with_signature(guard: Callable[..., Any], param: str) -> Callable[..., Any]
     return guard
 
 
-def _case(need: Permission) -> Any:
+def _case(need: Need) -> Any:
     def guard(rt: Runtime, db: Session, principal: Principal, case_id: str) -> CaseContext:
         case, permission = _open_case(rt, db, principal, case_id, need, "case")
         return CaseContext(rt, db, principal, case, permission)
@@ -356,7 +389,7 @@ def _case(need: Permission) -> Any:
     return Depends(_with_signature(guard, "case_id"))
 
 
-def _item(model: type[M], param: str, need: Permission, what: str) -> Any:
+def _item(model: type[M], param: str, need: Need, what: str) -> Any:
     """A guard for something that belongs to a case, addressed by its own id."""
 
     def guard(rt: Runtime, db: Session, principal: Principal, **path: str) -> ItemContext[M]:
@@ -372,6 +405,7 @@ def _item(model: type[M], param: str, need: Permission, what: str) -> Any:
 
 
 CaseView = Annotated[CaseContext, _case("view")]
+CaseContribute = Annotated[CaseContext, _case("contribute")]
 CaseEdit = Annotated[CaseContext, _case("edit")]
 CaseOwner = Annotated[CaseContext, _case("owner")]
 
@@ -405,7 +439,7 @@ PlanEdit = Annotated[ItemContext[Plan], _item(Plan, "plan_id", "edit", "plan")]
 
 ShareView = Annotated[ItemContext[Share], _item(Share, "share_id", "view", "share")]
 ShareOwner = Annotated[ItemContext[Share], _item(Share, "share_id", "owner", "share")]
-CommentView = Annotated[ItemContext[Comment], _item(Comment, "comment_id", "view", "comment")]
+CommentChange = Annotated[ItemContext[Comment], _item(Comment, "comment_id", "contribute", "comment")]
 
 
 # ------------------------------------------------------------- the institution and the account

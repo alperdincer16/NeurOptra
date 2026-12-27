@@ -1,0 +1,89 @@
+/** Settings of the tools. Kept while the workstation is open; none of it is patient data. */
+import { create } from 'zustand';
+import type { Trajectory } from '@/lib/api/types';
+import type { SculptBrush, SelectionMode } from '@/lib/geometry/contract';
+
+export interface ToolOptions {
+  brush: {
+    diameterMm: number;
+    /** A disc on the slice, or a ball across slices */
+    shape: 'disc' | 'ball';
+    /** Only voxels whose value lies in the range */
+    limit: boolean;
+    low: number;
+    high: number;
+    /** Not over voxels that belong to another visible segmentation */
+    protect: boolean;
+  };
+  grow: { tolerance: number; radiusMm: number; flat: boolean };
+  select: { mode: 'object' | SelectionMode; method: 'brush' | 'lasso' | 'polygon' | 'box' | 'connected'; radiusMm: number; visibleOnly: boolean };
+  sculpt: Omit<SculptBrush, 'invert'> & { invert: boolean; selectedOnly: boolean };
+  cut: {
+    method: 'plane' | 'freehand' | 'box' | 'sphere' | 'cylinder';
+    /** What happens with the two parts */
+    result: 'remove' | 'separate';
+    keep: 'a' | 'b';
+    sizeMm: [number, number, number];
+  };
+  erase: { radiusMm: number };
+  transform: { target: 'object' | 'selection'; pivot: 'center' | 'cursor'; space: 'anatomical' | 'object'; falloffMm: number };
+  incision: {
+    preset: 'free' | 'linear' | 'curvilinear' | 's-shape' | 'c-shape' | 'question-mark' | 'pterional' | 'bicoronal' | 'midline' | 'retrosigmoid';
+    sizeMm: number;
+    rotationDeg: number;
+    mirrored: boolean;
+    widthMm: number;
+    action: 'incise' | 'flap';
+    /** One layer with the temporalis */
+    withMuscle: boolean;
+    angleDeg: number;
+    bendRadiusMm: number;
+  };
+  muscle: { technique: 'submuscular' | 'subfascial' | 'interfascial'; layerMm: number; angleDeg: number; bendRadiusMm: number };
+  craniotomy: {
+    shape: 'free' | 'circle' | 'ellipse' | 'rounded' | 'burr';
+    widthMm: number;
+    heightMm: number;
+    rotationDeg: number;
+    kerfMm: number;
+    burrHoles: number;
+    burrDiameterMm: number;
+    maxDepthMm: number;
+    flap: 'lift' | 'remove' | 'in-place';
+    liftMm: number;
+  };
+  dura: { shape: 'free' | 'c-shape' | 'cruciate' | 'circle'; sizeMm: number; rotationDeg: number; angleDeg: number; bendRadiusMm: number };
+  laminectomy: { kind: 'laminectomy' | 'hemilaminectomy' | 'laminotomy' | 'laminoplasty' | 'facetectomy'; side: 'left' | 'right'; widthMm: number; heightMm: number; depthMm: number; openDeg: number };
+  drill: { burr: 'round' | 'matchhead' | 'cylinder'; diameterMm: number; /** Below the original surface; 0 = no limit */ depthMm: number; targets: 'bone' | 'selected'; step: string };
+  corridor: { shape: 'cylinder' | 'cone'; entryMm: number; targetMm: number; method: 'corticectomy' | 'retraction'; channelMm: number; influence: number };
+  resect: { method: 'aspirate' | 'debulk' | 'complete' | 'exposed'; diameterMm: number; rimMm: number; targets: 'tumor' | 'selected' };
+  trajectory: { purpose: Trajectory['purpose']; viewScope: 'microscope' | 'endoscope'; workingMm: number; fieldMm: number; depthMm: number; scopeAngle: number; scopeRotation: number };
+  screw: { diameterMm: number; lengthMm: number };
+  electrode: { contacts: number; contactMm: number; spacingMm: number; diameterMm: number };
+}
+export const DEFAULTS: ToolOptions = {
+  brush: { diameterMm: 8, shape: 'disc', limit: false, low: 0, high: 0, protect: false },
+  grow: { tolerance: 0.12, radiusMm: 40, flat: false },
+  select: { mode: 'object', method: 'brush', radiusMm: 5, visibleOnly: true },
+  sculpt: { tool: 'draw', radiusMm: 8, strength: 0.5, falloff: 'smooth', invert: false, maxDepthMm: 0, selectedOnly: false },
+  cut: { method: 'plane', result: 'remove', keep: 'a', sizeMm: [30, 30, 30] },
+  erase: { radiusMm: 4 },
+  transform: { target: 'object', pivot: 'center', space: 'anatomical', falloffMm: 0 },
+  incision: { preset: 'pterional', sizeMm: 130, rotationDeg: 0, mirrored: false, widthMm: 1.5, action: 'flap', withMuscle: false, angleDeg: 110, bendRadiusMm: 14 },
+  muscle: { technique: 'submuscular', layerMm: 3, angleDeg: 80, bendRadiusMm: 12 },
+  craniotomy: { shape: 'rounded', widthMm: 60, heightMm: 50, rotationDeg: 0, kerfMm: 2, burrHoles: 2, burrDiameterMm: 12, maxDepthMm: 25, flap: 'lift', liftMm: 45 },
+  dura: { shape: 'c-shape', sizeMm: 40, rotationDeg: 0, angleDeg: 130, bendRadiusMm: 4 },
+  laminectomy: { kind: 'laminectomy', side: 'left', widthMm: 22, heightMm: 26, depthMm: 45, openDeg: 45 },
+  drill: { burr: 'round', diameterMm: 5, depthMm: 0, targets: 'bone', step: '' },
+  corridor: { shape: 'cylinder', entryMm: 18, targetMm: 14, method: 'corticectomy', channelMm: 2, influence: 3 },
+  resect: { method: 'aspirate', diameterMm: 8, rimMm: 3, targets: 'tumor' },
+  trajectory: { purpose: 'surgical', viewScope: 'microscope', workingMm: 300, fieldMm: 60, depthMm: 40, scopeAngle: 0, scopeRotation: 0 },
+  screw: { diameterMm: 6.5, lengthMm: 45 },
+  electrode: { contacts: 4, contactMm: 1.5, spacingMm: 0.5, diameterMm: 1.27 },
+};
+
+export const useOptions = create<ToolOptions>(() => DEFAULTS);
+export const options = (): ToolOptions => useOptions.getState();
+export function setOptions<K extends keyof ToolOptions>(key: K, change: Partial<ToolOptions[K]>): void {
+  useOptions.setState((s) => ({ [key]: { ...s[key], ...change } }) as Pick<ToolOptions, K>);
+}

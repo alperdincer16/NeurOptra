@@ -9,6 +9,7 @@ import { useAuth } from '@/lib/auth';
 import { AccountMenu } from './account-menu';
 import { pageWidth } from './page-width';
 import { ThemeSwitch } from './theme-switch';
+import { UploadIndicator } from './upload-indicator';
 
 interface NavItem { href: string; label: string }
 
@@ -55,6 +56,7 @@ export function SiteHeader() {
           ))}
         </nav>
         <div className="ml-auto flex items-center gap-1.5">
+          {user && <UploadIndicator />}
           <ThemeSwitch />
           {user ? (
             <AccountMenu user={user} />

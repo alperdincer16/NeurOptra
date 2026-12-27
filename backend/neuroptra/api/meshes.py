@@ -1,0 +1,362 @@
+"""Meshes, their geometry and tractograms (docs/API.md sections 9 and 10)."""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Annotated
+
+import numpy as np
+from fastapi import APIRouter, Depends, Query, Request, Response
+from sqlalchemy import select
+
+from neuroptra import clock, engine
+from neuroptra.api import bodies
+from neuroptra.api.responses import compressed, immutable, unchanged
+from neuroptra.api.series import series_of_case
+from neuroptra.deps import (
+    CaseContext,
+    CaseEdit,
+    CaseView,
+    ItemContext,
+    MeshEdit,
+    MeshVersionView,
+    MeshView,
+    TractogramEdit,
+    TractogramView,
+)
+from neuroptra.errors import conflict, invalid, not_found
+from neuroptra.imaging.types import MeshGeometry
+from neuroptra.models import Blob, Mesh, MeshVersion, Plan, Tractogram
+from neuroptra.schemas.imaging import (
+    MeshMeta,
+    MeshOut,
+    MeshPatch,
+    MeshVersionMeta,
+    MeshVersionOut,
+    RestoreMeshIn,
+    SegmentationOut,
+    TractogramOut,
+    TractogramPatch,
+    VoxelizeIn,
+)
+from neuroptra.services import images, masks, removal, surfaces, tracts
+
+router = APIRouter()
+_KIND = {"original": "", "edited": ", corrected", "simulated": ", simulated"}
+
+
+def _present(ctx: ItemContext[Mesh]) -> MeshOut:
+    return surfaces.present(ctx.db, [ctx.item])[0]
+
+
+def _plan_of_case(ctx: CaseContext, plan_id: str) -> Plan:
+    plan = ctx.db.get(Plan, plan_id)
+    if plan is None or plan.case_id != ctx.case.id:
+        raise invalid("This case has no such plan.", field="plan_id")
+    return plan
+
+
+def _geometry_form(form: tuple[str, bytes], ctx: CaseContext) -> tuple[bytes, MeshGeometry]:
+    raw = bodies.unpacked(form[1], ctx.rt.settings.max_geometry_bytes, "geometry")
+    geometry = engine.decode_npmg(raw)
+    if not len(geometry.faces):
+        raise invalid("The surface has no triangles.", code="empty_mesh")
+    return raw, geometry
+
+
+# ---------------------------------------------------------------------------------- meshes
+
+
+@router.get("/cases/{case_id}/meshes", tags=["Meshes"])
+def list_meshes(ctx: CaseView, plan_id: Annotated[str | None, Query(max_length=64)] = None) -> list[MeshOut]:
+    """The meshes of the case, and with ``plan_id`` also the simulated ones of that plan."""
+    if plan_id is not None:
+        plan = ctx.db.get(Plan, plan_id)
+        if plan is None or plan.case_id != ctx.case.id:
+            raise not_found("plan")
+    return surfaces.present(ctx.db, surfaces.list_of(ctx.db, ctx.case.id, plan_id))
+
+
+async def _new_mesh(request: Request, ctx: CaseEdit) -> tuple[str, bytes]:
+    return await bodies.read_form(request, file="geometry", limit=ctx.rt.settings.max_geometry_bytes)
+
+
+@router.post("/cases/{case_id}/meshes", status_code=201, tags=["Meshes"], openapi_extra=bodies.form(MeshMeta))
+def create_mesh(ctx: CaseEdit, form: Annotated[tuple[str, bytes], Depends(_new_mesh)]) -> MeshOut:
+    meta = bodies.parse(MeshMeta, form[0])
+    if meta.plan_id is not None:
+        _plan_of_case(ctx, meta.plan_id)
+    elif meta.origin == "simulation":
+        raise invalid("A simulated object belongs to a plan.", field="plan_id", code="plan_required")
+    if meta.parent_mesh_id is not None:
+        parent = ctx.db.get(Mesh, meta.parent_mesh_id)
+        if parent is None or parent.case_id != ctx.case.id:
+            raise invalid("This case has no such mesh.", field="parent_mesh_id")
+    ctx.db.commit()
+    raw, geometry = _geometry_form(form, ctx)
+    made = surfaces.create(
+        surfaces.store(ctx.storing(), geometry, raw=raw),
+        case_id=ctx.case.id,
+        name=meta.name,
+        structure=meta.structure,
+        origin=meta.origin,
+        label=meta.label or ("Imported" if meta.origin == "imported" else "Created"),
+        author=ctx.user.id,
+        color=meta.color,
+        opacity=meta.opacity,
+        group=meta.group,
+        plan_id=meta.plan_id,
+        parent_mesh_id=meta.parent_mesh_id,
+    )
+    ctx.lock_case()
+    mesh = made.insert(ctx.db)
+    if meta.origin == "imported":  # simulated objects appear in the trail with their plan
+        ctx.audit("mesh.created", "mesh", mesh.id, {"origin": "imported"})
+    ctx.touch()
+    return surfaces.present(ctx.db, [mesh])[0]
+
+
+@router.get("/meshes/{mesh_id}", tags=["Meshes"])
+def read_mesh(ctx: MeshView) -> MeshOut:
+    return _present(ctx)
+
+
+@router.patch("/meshes/{mesh_id}", tags=["Meshes"])
+def update_mesh(body: MeshPatch, ctx: MeshEdit) -> MeshOut:
+    values = bodies.sent(body, required=("name", "structure", "group", "color", "opacity"))
+    mesh = ctx.lock()
+    if fields := sorted(name for name, value in values.items() if getattr(mesh, name) != value):
+        for name in fields:
+            setattr(mesh, name, values[name])
+        ctx.audit("mesh.updated", "mesh", mesh.id, {"fields": fields})
+        mesh.updated_at = clock.utcnow()
+        ctx.touch()
+        ctx.db.flush()
+    return _present(ctx)
+
+
+@router.delete("/meshes/{mesh_id}", status_code=204, tags=["Meshes"])
+def delete_mesh(ctx: MeshEdit) -> None:
+    if ctx.item.origin == "imaging":
+        ctx.require("owner")
+    mesh = ctx.lock()
+    removal.meshes(ctx.db, [mesh.id])
+    ctx.audit("mesh.deleted", "mesh", mesh.id, {"origin": mesh.origin, "structure": mesh.structure})
+    ctx.touch()
+
+
+# -------------------------------------------------------------------------------- versions
+
+
+@router.get("/meshes/{mesh_id}/versions", tags=["Meshes"])
+def list_versions(ctx: MeshView) -> list[MeshVersionOut]:
+    query = select(MeshVersion).where(MeshVersion.mesh_id == ctx.item.id)
+    return [
+        surfaces.present_version(item) for item in ctx.db.scalars(query.order_by(MeshVersion.number.desc()))
+    ]
+
+
+async def _new_version(request: Request, ctx: MeshEdit) -> tuple[str, bytes]:
+    return await bodies.read_form(request, file="geometry", limit=ctx.rt.settings.max_geometry_bytes)
+
+
+def _reuse(ctx: ItemContext[Mesh], digest: str, kind: str) -> MeshVersion | None:
+    """The version that already has this geometry. A correction makes it the current one."""
+    existing = surfaces.same_geometry(ctx.db, ctx.item.id, digest, kind)
+    if existing is not None and kind == "edited" and ctx.item.current_version_id != existing.id:
+        ctx.item.current_version_id = existing.id
+        ctx.item.updated_at = clock.utcnow()
+        ctx.audit("mesh.restored", "mesh", ctx.item.id, {"version": existing.number})
+        ctx.touch()
+    return existing
+
+
+@router.post(
+    "/meshes/{mesh_id}/versions",
+    status_code=201,
+    responses={200: {"model": MeshVersionOut, "description": "This geometry was stored before"}},
+    tags=["Meshes"],
+    openapi_extra=bodies.form(MeshVersionMeta),
+)
+def create_version(
+    ctx: MeshEdit, form: Annotated[tuple[str, bytes], Depends(_new_version)], response: Response
+) -> MeshVersionOut:
+    """Stores a correction or a surgical step. Geometry that is already there is not stored again."""
+    db, meta = ctx.db, bodies.parse(MeshVersionMeta, form[0])
+    if meta.kind == "edited":
+        meta.plan_id = None  # corrections belong to the case
+    elif meta.plan_id is None:
+        raise invalid("A simulated version belongs to a plan.", field="plan_id", code="plan_required")
+    else:
+        _plan_of_case(ctx, meta.plan_id)
+    parent = db.get(MeshVersion, meta.parent_version_id)
+    if parent is None or parent.mesh_id != ctx.item.id:
+        raise invalid("This mesh has no such version.", field="parent_version_id")
+    original = db.get_one(MeshVersion, ctx.item.original_version_id)
+    original_blob = db.get_one(Blob, original.geometry_blob_id)
+    db.commit()
+
+    raw, geometry = _geometry_form(form, ctx)
+    digest = hashlib.sha256(raw).hexdigest()
+    ctx.lock()
+    if (existing := _reuse(ctx, digest, meta.kind)) is not None:
+        response.status_code = 200
+        return surfaces.present_version(existing)
+    db.commit()
+
+    stored = surfaces.store(ctx.storing(), geometry, raw=raw)
+    if meta.kind == "edited":
+        # Simulated steps are not compared: they are meant to differ, and it can take seconds
+        stored.deviation = engine.mesh_deviation(
+            geometry, surfaces.read_geometry(ctx.vault, original_blob), surfaces.CORRECTION_TOLERANCE_MM
+        )
+    mesh = ctx.lock()
+    if (existing := _reuse(ctx, digest, meta.kind)) is not None:  # a parallel request was faster
+        ctx.vault.discard()
+        response.status_code = 200
+        return surfaces.present_version(existing)
+    version = surfaces.add_version(
+        db,
+        mesh,
+        stored,
+        kind=meta.kind,
+        label=meta.label or ("Correction" if meta.kind == "edited" else "Simulated step"),
+        author=ctx.user.id,
+        plan_id=meta.plan_id,
+        parent_version_id=parent.id,
+    )
+    if meta.kind == "edited":
+        ctx.audit("mesh.edited", "mesh", mesh.id, {"version": version.number})
+    ctx.touch()
+    return surfaces.present_version(version)
+
+
+@router.post("/meshes/{mesh_id}/restore", tags=["Meshes"])
+def restore_version(body: RestoreMeshIn, ctx: MeshEdit) -> MeshOut:
+    mesh = ctx.lock()
+    version = ctx.db.get(MeshVersion, body.version_id)
+    if version is None or version.mesh_id != mesh.id:
+        raise invalid("This mesh has no such version.", field="version_id")
+    if version.kind == "simulated":
+        raise conflict(
+            "simulated_version",
+            "This version shows a surgical step. Only the original and its corrections can be made current.",
+        )
+    if mesh.current_version_id != version.id:
+        mesh.current_version_id = version.id
+        mesh.updated_at = clock.utcnow()
+        ctx.audit("mesh.restored", "mesh", mesh.id, {"version": version.number})
+        ctx.touch()
+        ctx.db.flush()
+    return _present(ctx)
+
+
+@router.get("/mesh-versions/{mesh_version_id}/geometry", tags=["Meshes"])
+def read_geometry(
+    ctx: MeshVersionView, request: Request, lod: Annotated[int, Query(ge=0, le=1)] = 0
+) -> Response:
+    """The surface in the NPMG format. ``lod=1`` is a preview and not meant for measuring."""
+    version = ctx.item
+    blob_id = version.preview_blob_id if lod == 1 and version.preview_blob_id else version.geometry_blob_id
+    blob = ctx.db.get_one(Blob, blob_id)
+    ctx.db.commit()
+    return immutable(request, ctx.vault, blob)
+
+
+@router.post("/meshes/{mesh_id}/voxelize", status_code=201, tags=["Meshes"])
+def voxelize(body: VoxelizeIn, ctx: MeshEdit) -> SegmentationOut:
+    """Turns a closed surface into a mask on the grid of a series."""
+    db, mesh = ctx.db, ctx.item
+    series = series_of_case(ctx, body.series_id)
+    version = db.get(MeshVersion, body.version_id or mesh.current_version_id)
+    if version is None or version.mesh_id != mesh.id:
+        raise invalid("This mesh has no such version.", field="version_id")
+    blob = db.get_one(Blob, version.geometry_blob_id)
+    db.commit()
+    geometry = surfaces.read_geometry(ctx.vault, blob)
+    mask = engine.mask_from_mesh(geometry, series.dims, images.world_affine(series))
+    if not np.any(mask):
+        raise invalid("The surface does not enclose any voxel of this series.", code="empty_mask")
+    made = masks.create(
+        masks.store_array(ctx.storing(), mask, series),
+        series,
+        name=body.name,
+        structure=mesh.structure,
+        method=_method_of(mesh, version),
+        author=ctx.user.id,
+        color=mesh.color,
+        note=f"Made from the model {mesh.name}, version {version.number}{_KIND[version.kind]}",
+    )
+    if version.kind == "simulated":
+        made.row.limitations = [
+            "Made from a simulated surface. It shows the result of a surgical step, not the anatomy in the "
+            "images."
+        ]
+    ctx.lock_case()
+    segmentation = made.insert(db)
+    detail = {"mesh_id": mesh.id, "mesh_version": version.number, "kind": version.kind}
+    ctx.audit("segmentation.created", "segmentation", segmentation.id, detail)
+    ctx.touch()
+    return masks.present(db, [segmentation])[0]
+
+
+def _method_of(mesh: Mesh, version: MeshVersion) -> str:
+    """How the anatomy in a surface was found, in the words used for segmentations."""
+    if version.kind == "simulated":
+        return "manual"
+    if mesh.origin == "imported":
+        return "imported" if version.kind == "original" else "edited"
+    source = mesh.source_method or "manual"
+    return "edited" if version.kind == "edited" and source != "manual" else source
+
+
+# ----------------------------------------------------------------------------- tractograms
+
+
+@router.get("/cases/{case_id}/tractograms", tags=["Tractograms"])
+def list_tractograms(ctx: CaseView) -> list[TractogramOut]:
+    query = select(Tractogram).where(Tractogram.case_id == ctx.case.id)
+    found = ctx.db.scalars(query.order_by(Tractogram.created_at, Tractogram.id))
+    return [tracts.present(row) for row in found]
+
+
+@router.get("/tractograms/{tractogram_id}/geometry", tags=["Tractograms"])
+def read_streamlines(
+    ctx: TractogramView,
+    request: Request,
+    max_streamlines: Annotated[int, Query(ge=1, le=10_000_000)] = 20_000,
+) -> Response:
+    """Streamlines in the NPST format, evenly thinned out when there are more than wanted."""
+    row = ctx.item
+    blob = ctx.db.get_one(Blob, row.blob_id)
+    ctx.db.commit()
+    headers = {"X-Streamlines-Total": str(row.streamline_count)}
+    if row.streamline_count <= max_streamlines:
+        return immutable(request, ctx.vault, blob, headers=headers)
+    etag = f'"{blob.id}-{max_streamlines}"'
+    if (answer := unchanged(request, etag, headers)) is not None:
+        return answer
+    offsets, points = tracts.thinned(*tracts.read(ctx.vault, blob), max_streamlines)
+    return compressed(engine.encode_npst(offsets, points), etag=etag, headers=headers)
+
+
+@router.patch("/tractograms/{tractogram_id}", tags=["Tractograms"])
+def update_tractogram(body: TractogramPatch, ctx: TractogramEdit) -> TractogramOut:
+    values = bodies.sent(body, required=("name", "color"))
+    row = ctx.lock()
+    if fields := sorted(name for name, value in values.items() if getattr(row, name) != value):
+        for name in fields:
+            setattr(row, name, values[name])
+        ctx.audit("tractogram.updated", "tractogram", row.id, {"fields": fields})
+        ctx.touch()
+    return tracts.present(row)
+
+
+@router.delete("/tractograms/{tractogram_id}", status_code=204, tags=["Tractograms"])
+def delete_tractogram(ctx: TractogramEdit) -> None:
+    row = ctx.lock()
+    ctx.db.delete(row)
+    ctx.db.flush()
+    ctx.vault.remove(ctx.db, [row.blob_id])
+    ctx.audit("tractogram.deleted", "tractogram", row.id)
+    ctx.touch()

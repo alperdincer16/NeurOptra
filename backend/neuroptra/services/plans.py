@@ -202,9 +202,7 @@ def create(
     data: Data,
     author: User,
 ) -> Plan:
-    plan = _insert(
-        db, case_id=case_id, name=name, description=description, approach=approach, author=author
-    )
+    plan = _insert(db, case_id=case_id, name=name, description=description, approach=approach, author=author)
     _first_revision(db, plan, data, author)
     return plan
 

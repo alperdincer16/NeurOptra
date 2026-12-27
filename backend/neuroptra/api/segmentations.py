@@ -1,0 +1,327 @@
+"""Segmentations (docs/API.md section 8)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Annotated
+from urllib.parse import unquote
+
+import numpy as np
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from sqlalchemy import select
+
+from neuroptra import clock, engine
+from neuroptra.api import bodies
+from neuroptra.api.responses import immutable
+from neuroptra.api.series import series_of_case
+from neuroptra.db import new_id
+from neuroptra.deps import CaseEdit, CaseView, ItemContext, SegmentationEdit, SegmentationView
+from neuroptra.errors import conflict, invalid
+from neuroptra.models import Blob, Segmentation, SegmentationVersion, Series
+from neuroptra.schemas.cases import JobOut
+from neuroptra.schemas.imaging import (
+    AutoSegmentIn,
+    MeshOptions,
+    RevertIn,
+    SegmentationIn,
+    SegmentationOut,
+    SegmentationPatch,
+    SegmentationVersionOut,
+)
+from neuroptra.services import masks, removal
+from neuroptra.services.masks import StoredMask
+from neuroptra.services.plans import clone
+from neuroptra.services.values import one_line
+
+router = APIRouter(tags=["Segmentations"])
+
+
+def _present(ctx: ItemContext[Segmentation]) -> SegmentationOut:
+    return masks.present(ctx.db, [ctx.item])[0]
+
+
+@router.get("/cases/{case_id}/segmentations")
+def list_segmentations(ctx: CaseView) -> list[SegmentationOut]:
+    return masks.present(ctx.db, masks.list_of(ctx.db, ctx.case.id))
+
+
+@router.post("/cases/{case_id}/segmentations/auto", status_code=202)
+def segment_automatically(body: AutoSegmentIn, ctx: CaseEdit) -> JobOut:
+    series = series_of_case(ctx, body.series_id)
+    wanted = list(dict.fromkeys(body.structures))
+    known = {item.key for item in engine.structures()}
+    if unknown := [key for key in wanted if key not in known]:
+        raise invalid(f"These structures are not known: {', '.join(unknown[:5])}.", field="structures")
+    job = ctx.rt.runner.submit(
+        ctx.db,
+        case_id=ctx.case.id,
+        user_id=ctx.user.id,
+        kind="segment",
+        params={"series_id": series.id, "structures": wanted, "build_meshes": body.build_meshes},
+    )
+    return JobOut.model_validate(job)
+
+
+@router.post("/cases/{case_id}/segmentations", status_code=201)
+def create_segmentation(body: SegmentationIn, ctx: CaseEdit) -> SegmentationOut:
+    """An empty mask to draw in."""
+    series = series_of_case(ctx, body.series_id)
+    ctx.db.commit()
+    made = masks.create(
+        masks.store_empty(ctx.storing(), series),
+        series,
+        name=body.name,
+        structure=body.structure,
+        method="manual",
+        author=ctx.user.id,
+        color=body.color,
+    )
+    ctx.lock_case()
+    segmentation = made.insert(ctx.db)
+    ctx.audit("segmentation.created", "segmentation", segmentation.id, {"structure": body.structure})
+    ctx.touch()
+    return masks.present(ctx.db, [segmentation])[0]
+
+
+@router.get("/segmentations/{segmentation_id}")
+def read_segmentation(ctx: SegmentationView) -> SegmentationOut:
+    return _present(ctx)
+
+
+@router.patch("/segmentations/{segmentation_id}")
+def update_segmentation(body: SegmentationPatch, ctx: SegmentationEdit) -> SegmentationOut:
+    values = bodies.sent(body, required=("name", "structure", "color", "review_status"))
+    segmentation = ctx.lock()
+    changed = {name: value for name, value in values.items() if getattr(segmentation, name) != value}
+    review = changed.pop("review_status", None)
+    for name, value in changed.items():
+        setattr(segmentation, name, value)
+    if "structure" in changed:
+        masks.reset_review(segmentation)  # an approval was for another structure
+        review = values.get("review_status")
+    if changed:
+        ctx.audit("segmentation.updated", "segmentation", segmentation.id, {"fields": sorted(changed)})
+    if review is not None and review != segmentation.review_status:
+        masks.reset_review(segmentation)
+        if review != "unreviewed":
+            segmentation.review_status = review
+            segmentation.reviewer = ctx.user
+            segmentation.reviewed_at = clock.utcnow()
+        detail = {"version": segmentation.version}
+        action = {"approved": "approved", "rejected": "rejected"}.get(review, "review_withdrawn")
+        ctx.audit(f"segmentation.{action}", "segmentation", segmentation.id, detail)
+    elif not changed:
+        return _present(ctx)
+    segmentation.updated_at = clock.utcnow()
+    ctx.touch()
+    ctx.db.flush()
+    return _present(ctx)
+
+
+@router.delete("/segmentations/{segmentation_id}", status_code=204)
+def delete_segmentation(ctx: SegmentationEdit) -> None:
+    segmentation = ctx.lock()
+    detail = {"structure": segmentation.structure, "versions": segmentation.version}
+    removal.segmentation(ctx.db, ctx.vault, segmentation)
+    ctx.audit("segmentation.deleted", "segmentation", segmentation.id, detail)
+    ctx.touch()
+
+
+# ----------------------------------------------------------------------------------- voxels
+
+
+@router.get("/segmentations/{segmentation_id}/mask")
+def read_mask(
+    ctx: SegmentationView, request: Request, version: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None
+) -> Response:
+    chosen = masks.version_of(ctx.db, ctx.item, version)
+    blob = ctx.db.get_one(Blob, chosen.blob_id)
+    ctx.db.commit()
+    return immutable(request, ctx.vault, blob, headers={"X-Mask-Version": str(chosen.version)})
+
+
+@dataclass(slots=True)
+class _Canvas:
+    """What a new mask will be compared with."""
+
+    series: Series
+    current: SegmentationVersion
+    baseline: SegmentationVersion | None
+    baseline_blob: Blob | None
+
+
+def _refuse_stale(current: int, base: int) -> None:
+    if current != base:
+        raise conflict(
+            "version_conflict",
+            "Somebody else changed this segmentation in the meantime. Load their version before you save "
+            "yours, or keep yours as a new segmentation.",
+            current_version=current,
+        )
+
+
+def _canvas(ctx: SegmentationEdit, x_base_version: Annotated[int, Header(ge=1, le=2**31 - 1)]) -> _Canvas:
+    db = ctx.db
+    series = db.get_one(Series, ctx.item.series_id)
+    current = masks.version_of(db, ctx.item)
+    baseline = masks.baseline_of(db, ctx.item.id)
+    blob = db.get(Blob, baseline.blob_id) if baseline else None
+    db.commit()
+    _refuse_stale(current.version, x_base_version)
+    return _Canvas(series, current, baseline, blob)
+
+
+async def _voxels(request: Request, canvas: Annotated[_Canvas, Depends(_canvas)]) -> bytearray:
+    return await bodies.read_exactly(request, canvas.series.voxels, "mask")
+
+
+def _provenance(
+    ctx: ItemContext[Segmentation], canvas: _Canvas, raw: bytearray, stored: StoredMask
+) -> tuple[str, float | None]:
+    """The method of the new version and how much of it a person changed."""
+    baseline = canvas.baseline
+    if baseline is None or canvas.baseline_blob is None:
+        return canvas.current.method, canvas.current.edited_fraction
+    if baseline.sha256 == stored.sha256:
+        return baseline.method, None  # every change was taken back
+    before = masks.to_array(ctx.vault.read(canvas.baseline_blob, size=canvas.series.voxels), canvas.series)
+    return "edited", masks.changed_share(before, masks.to_array(raw, canvas.series))
+
+
+@router.put(
+    "/segmentations/{segmentation_id}/mask", openapi_extra=bodies.binary("The mask, one byte a voxel")
+)
+def save_mask(
+    ctx: SegmentationEdit,
+    canvas: Annotated[_Canvas, Depends(_canvas)],
+    raw: Annotated[bytearray, Depends(_voxels)],
+    x_base_version: Annotated[int, Header(ge=1, le=2**31 - 1)],
+    x_edit_note: Annotated[str | None, Header(max_length=4000)] = None,
+) -> SegmentationOut:
+    if len(raw) and int(np.frombuffer(raw, dtype=np.uint8).max()) > 1:
+        raise invalid("A mask may only contain the values 0 and 1.")
+    stored = masks.store(ctx.storing(), raw, canvas.series)
+    method, share = _provenance(ctx, canvas, raw, stored)
+    segmentation = ctx.lock()
+    _refuse_stale(segmentation.version, x_base_version)
+    if stored.sha256 == canvas.current.sha256:
+        ctx.vault.discard()  # nothing was changed
+        return _present(ctx)
+    version = masks.add_version(
+        ctx.db,
+        segmentation,
+        stored,
+        method=method,
+        author=ctx.user.id,
+        note=one_line(unquote(x_edit_note), 500) or None if x_edit_note else None,
+        edited_fraction=share,
+    )
+    ctx.audit("segmentation.edited", "segmentation", segmentation.id, {"version": version.version})
+    ctx.touch()
+    return _present(ctx)
+
+
+# --------------------------------------------------------------------------------- versions
+
+
+@router.get("/segmentations/{segmentation_id}/versions")
+def list_versions(ctx: SegmentationView) -> list[SegmentationVersionOut]:
+    query = select(SegmentationVersion).where(SegmentationVersion.segmentation_id == ctx.item.id)
+    return [
+        SegmentationVersionOut(
+            version=item.version,
+            method=item.method,  # type: ignore[arg-type]
+            voxel_count=item.voxel_count,
+            volume_ml=item.volume_ml,
+            note=item.note,
+            created_at=item.created_at,
+            created_by=masks.person(item.author),
+        )
+        for item in ctx.db.scalars(query.order_by(SegmentationVersion.version.desc()))
+    ]
+
+
+@router.post("/segmentations/{segmentation_id}/revert")
+def revert(body: RevertIn, ctx: SegmentationEdit) -> SegmentationOut:
+    """Makes the voxels of an earlier version current again, as a new version."""
+    segmentation = ctx.lock()
+    wanted = masks.version_of(ctx.db, segmentation, body.version)
+    current = masks.version_of(ctx.db, segmentation)
+    if wanted.sha256 == current.sha256:
+        return _present(ctx)
+    same = StoredMask(
+        blob=ctx.db.get_one(Blob, wanted.blob_id),  # versions are immutable, so they can share a file
+        sha256=wanted.sha256,
+        voxel_count=wanted.voxel_count,
+        volume_ml=wanted.volume_ml,
+        quality=wanted.quality,
+    )
+    version = masks.add_version(
+        ctx.db,
+        segmentation,
+        same,
+        method=wanted.method,
+        author=ctx.user.id,
+        note=f"Restored version {wanted.version}",
+        edited_fraction=wanted.edited_fraction,
+    )
+    detail = {"version": version.version, "restored_version": wanted.version}
+    ctx.audit("segmentation.reverted", "segmentation", segmentation.id, detail)
+    ctx.touch()
+    return _present(ctx)
+
+
+@router.post("/segmentations/{segmentation_id}/duplicate", status_code=201)
+def duplicate(ctx: SegmentationEdit) -> SegmentationOut:
+    """An independent copy of the current state. When a person has edited it, the copy starts with
+    the unedited version, so that it still says how much of it was changed."""
+    db, source = ctx.db, ctx.item
+    current, baseline = masks.version_of(db, source), masks.baseline_of(db, source.id)
+    kept = [current] if baseline is None or baseline.version == current.version else [baseline, current]
+    originals = [db.get_one(Blob, version.blob_id) for version in kept]
+    db.commit()
+    vault, copies = ctx.storing(), []
+    for blob in originals:
+        copy = vault.write(blob.kind, vault.open(blob.id))
+        copy.encoding = blob.encoding
+        copies.append(copy)
+    ctx.lock_case()
+    now = clock.utcnow()
+    segmentation = clone(
+        source,
+        id=new_id(),
+        name=f"{source.name[:193]} (copy)",
+        version=len(kept),
+        review_status="unreviewed",
+        reviewed_by=None,
+        reviewed_at=None,
+        created_by=ctx.user.id,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add_all(copies)
+    db.flush()
+    db.add(segmentation)
+    db.flush()
+    for number, (version, blob) in enumerate(zip(kept, copies, strict=True), 1):
+        db.add(clone(version, segmentation_id=segmentation.id, version=number, blob_id=blob.id))
+    db.flush()
+    ctx.audit("segmentation.duplicated", "segmentation", source.id, {"copy": segmentation.id})
+    ctx.touch()
+    return masks.present(db, [segmentation])[0]
+
+
+@router.post("/segmentations/{segmentation_id}/mesh", status_code=202)
+def build_mesh(body: MeshOptions, ctx: SegmentationEdit) -> JobOut:
+    if masks.version_of(ctx.db, ctx.item).voxel_count == 0:
+        raise invalid(
+            "This segmentation is empty. Draw something before you build a model.", code="empty_mask"
+        )
+    job = ctx.rt.runner.submit(
+        ctx.db,
+        case_id=ctx.case.id,
+        user_id=ctx.user.id,
+        kind="mesh",
+        params={"segmentation_id": ctx.item.id, **body.model_dump()},
+    )
+    return JobOut.model_validate(job)

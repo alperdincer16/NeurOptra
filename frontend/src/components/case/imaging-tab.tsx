@@ -26,6 +26,9 @@ export function ImagingTab(props: CaseTabProps) {
   const [dismissed, setDismissed] = useState<string | null>(null);
 
   const list = series.data ?? [];
+  const mayAdd = mayEdit && item.status === 'active';
+  // The upload area already says that there is nothing yet.
+  const showList = list.length > 0 || !series.data || !mayAdd;
   const lastImport = jobs?.find((job) => job.kind === 'ingest');
   const report = lastImport && lastImport.id !== dismissed && !uploads.length ? reportOf(lastImport) : null;
 
@@ -36,20 +39,22 @@ export function ImagingTab(props: CaseTabProps) {
         {uploads.map((view) => <UploadCard key={view.key} view={view} onInterrupted={interrupted.look} />)}
         {active.map((job) => <div key={job.id} className="rounded-lg border border-line bg-surface p-4"><JobProgress job={job} /></div>)}
         {report && lastImport && <ImportReport title={`Import of ${formatDateTime(lastImport.created_at)}`} result={report} onDismiss={() => setDismissed(lastImport.id)} />}
-        {mayEdit && item.status === 'active' && series.data && <UploadZone item={item} series={list} />}
+        {mayAdd && series.data && <UploadZone item={item} series={list} />}
       </div>
 
-      <Block title="Series" description={list.length > 1 ? 'The reference series defines the coordinate system of the case. Everything else is shown in relation to it.' : undefined}>
-        <Loaded resource={series} what="series">
-          {(entries) => entries.length ? (
-            <SeriesList {...props} series={entries} onRegister={setMoving} />
-          ) : (
-            <EmptyState icon={<Layers size={22} aria-hidden />} title="No imaging yet">
-              {mayEdit ? 'Add an MRI or CT study above. The images are checked, converted to one coordinate system and listed here.' : 'The owner has not added images to this case.'}
-            </EmptyState>
-          )}
-        </Loaded>
-      </Block>
+      {showList && (
+        <Block title="Series" description={list.length > 1 ? 'The reference series defines the coordinate system of the case. Everything else is shown in relation to it.' : undefined}>
+          <Loaded resource={series} what="series">
+            {(entries) => entries.length ? (
+              <SeriesList {...props} series={entries} onRegister={setMoving} />
+            ) : (
+              <EmptyState icon={<Layers size={22} aria-hidden />} title="No imaging">
+                {item.status === 'archived' ? 'This case was archived without images.' : 'The owner has not added images to this case.'}
+              </EmptyState>
+            )}
+          </Loaded>
+        </Block>
+      )}
 
       {list.length > 1 && (
         <Block

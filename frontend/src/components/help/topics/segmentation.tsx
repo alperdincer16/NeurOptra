@@ -12,6 +12,7 @@ export const segmentation: HelpTopic = {
       title: 'Where a segmentation comes from',
       body: (
         <HelpTable
+          nameWidth="8rem"
           head={['Label', 'Meaning']}
           rows={[
             [<MethodBadge key="a" method="automated" />, 'An algorithm found the structure in the voxels of this patient.'],
@@ -31,7 +32,7 @@ export const segmentation: HelpTopic = {
           <ol>
             <li>Open the Segmentation tab and choose a series.</li>
             <li>The list shows for this series which structures can be produced, which would only be estimates, and which have to be drawn by hand. Each entry gives the reason.</li>
-            <li>Select what you need and choose <strong>Start segmentation</strong>. Surfaces are built in the same step.</li>
+            <li>Select what you need and choose <strong>Segment structures</strong>. The 3D models are built in the same step.</li>
           </ol>
           <p>If a structure cannot be found in the images, it is skipped and the report says why. NeurOptra does not fill the gap with generic anatomy.</p>
         </>
@@ -63,6 +64,7 @@ export const segmentation: HelpTopic = {
       title: 'Export segmentations',
       body: (
         <HelpTable
+          nameWidth="8rem"
           head={['Format', 'Use it for']}
           rows={[
             ['NIfTI', 'Research tools. One file per structure, or one label map with all of them.'],

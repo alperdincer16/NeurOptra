@@ -6,8 +6,8 @@ there is known from the database, so an upload can go on after any interruption.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from datetime import timedelta
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import delete, select
@@ -18,8 +18,9 @@ from neuroptra.db import Database, Session, new_id
 from neuroptra.errors import ApiError, invalid
 from neuroptra.models import Upload, UploadChunk, UploadFile
 from neuroptra.schemas.cases import UploadFileIn, UploadFileOut, UploadOptions, UploadOut
+from neuroptra.storage.backends import BlobStore
 from neuroptra.storage.names import unique_names
-from neuroptra.storage.vault import CaseVault
+from neuroptra.storage.vault import CaseVault, remove_blobs
 
 GIB = 1024**3
 
@@ -163,16 +164,14 @@ def chunk_blobs(db: Session, upload_id: str) -> list[str]:
     return list(db.scalars(query.where(UploadFile.upload_id == upload_id)))
 
 
-def discard_chunks(db: Session, vault: CaseVault, upload_id: str) -> None:
+def discard_chunks(db: Session, store: BlobStore, upload: Upload) -> None:
     """Forgets the uploaded data, but not what was uploaded."""
-    blob_ids = chunk_blobs(db, upload_id)
-    files = select(UploadFile.id).where(UploadFile.upload_id == upload_id)
+    blob_ids = chunk_blobs(db, upload.id)
+    files = select(UploadFile.id).where(UploadFile.upload_id == upload.id)
     db.execute(
-        delete(UploadChunk)
-        .where(UploadChunk.file_id.in_(files))
-        .execution_options(synchronize_session=False)
+        delete(UploadChunk).where(UploadChunk.file_id.in_(files)).execution_options(synchronize_session=False)
     )
-    vault.remove(db, blob_ids)
+    remove_blobs(db, store, upload.case_id, blob_ids)
 
 
 def materialize(
@@ -180,7 +179,7 @@ def materialize(
 ) -> list[Path]:
     """Decrypts the files of a complete upload into a private directory."""
     with database.read() as db:
-        upload = db.get_one(Upload, upload_id)
+        files = list(db.get_one(Upload, upload_id).files)
         rows = db.execute(
             select(UploadChunk.file_id, UploadChunk.blob_id)
             .join(UploadFile, UploadFile.id == UploadChunk.file_id)
@@ -190,9 +189,9 @@ def materialize(
     chunks: dict[str, list[str]] = {}
     for file_id, blob_id in rows:
         chunks.setdefault(file_id, []).append(blob_id)
-    total = sum(file.size for file in upload.files) or 1
+    total = sum(file.size for file in files) or 1
     done, paths = 0, []
-    for file in upload.files:
+    for file in files:
         path = target / file.name
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("xb") as output:
@@ -207,13 +206,17 @@ def materialize(
 # ------------------------------------------------------------------------------------ expiry
 
 
-def expired(db: Session, *, limit: int = 100) -> Iterator[Upload]:
-    """Unfinished uploads past their time, and finished ones nobody looks at any more."""
-    now = clock.utcnow()
-    unfinished = select(Upload).where(Upload.status.in_(("receiving", "failed")), Upload.expires_at <= now)
-    yield from db.scalars(unfinished.limit(limit)).all()
-    finished = select(Upload).where(
-        Upload.status.in_(("done", "aborted")), Upload.expires_at <= now - timedelta(days=7)
-    )
-    yield from db.scalars(finished.limit(limit)).all()
+FINISHED_KEPT = timedelta(days=7)
 
+
+def is_expired(upload: Upload, now: datetime) -> bool:
+    """Unfinished uploads end with their time; finished ones are kept a little longer to look at."""
+    if upload.status in ("receiving", "failed"):
+        return upload.expires_at <= now
+    return upload.status in ("done", "aborted") and upload.expires_at + FINISHED_KEPT <= now
+
+
+def expired(db: Session, now: datetime, *, limit: int = 100) -> list[str]:
+    unfinished = Upload.status.in_(("receiving", "failed")) & (Upload.expires_at <= now)
+    finished = Upload.status.in_(("done", "aborted")) & (Upload.expires_at <= now - FINISHED_KEPT)
+    return list(db.scalars(select(Upload.id).where(unfinished | finished).limit(limit)))

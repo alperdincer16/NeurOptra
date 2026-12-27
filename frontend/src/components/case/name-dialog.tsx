@@ -1,5 +1,6 @@
 'use client';
 import { useState } from 'react';
+import { DialogActions } from '@/components/shell/dialog-actions';
 import { Button, Dialog, TextField } from '@/components/ui';
 import { useSubmit } from '@/lib/use-submit';
 
@@ -18,10 +19,10 @@ function NameForm({ name, action, onSave, onCancel }: { name: string; action: st
   return (
     <form noValidate onSubmit={(event) => { event.preventDefault(); void submit(() => onSave(draft.trim()), { name: !draft.trim() && 'Enter a name.' }); }}>
       <TextField label="Name" autoFocus maxLength={200} value={draft} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setDraft(event.target.value)} error={fieldError('name') ?? message ?? undefined} />
-      <div className="mt-4 flex justify-end gap-2">
+      <DialogActions>
         <Button onClick={onCancel}>Cancel</Button>
         <Button type="submit" variant="primary" loading={pending}>{action}</Button>
-      </div>
+      </DialogActions>
     </form>
   );
 }

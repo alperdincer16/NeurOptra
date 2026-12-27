@@ -26,7 +26,13 @@ uniform vec4 uClip[8];
 uniform int uClipCount;
 uniform vec4 uCarveA[8], uCarveB[8];
 uniform int uCarveCount;
+uniform vec3 uBoxMin, uBoxMax;
+uniform int uBoxMode; // 1: only outside the box, 2: only inside
 bool isClipped(vec3 p) {
+  if (uBoxMode > 0) {
+    bool inside = all(greaterThan(p, uBoxMin)) && all(lessThan(p, uBoxMax));
+    if (inside == (uBoxMode == 1)) return true;
+  }
   for (int i = 0; i < uClipCount; i++) if (dot(uClip[i].xyz, p) + uClip[i].w < 0.0) return true;
   for (int i = 0; i < uCarveCount; i++) {
     vec3 a = uCarveA[i].xyz, ab = uCarveB[i].xyz - a;

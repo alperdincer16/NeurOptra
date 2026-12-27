@@ -20,6 +20,11 @@ import { useShortcuts } from './shortcuts';
 import { BottomPanel } from './timeline/bottom-panel';
 import { Viewport } from './views/viewport';
 import './tools/basic';
+import './tools/edit';
+import './tools/outline';
+import './tools/remove';
+import './tools/segment';
+import './tools/trajectory';
 
 export function Workstation({ caseId, planId }: { caseId: string; planId: string | null }) {
   const status = useCase((s) => s.status);
@@ -35,10 +40,11 @@ export function Workstation({ caseId, planId }: { caseId: string; planId: string
       useCase.setState({ status: 'error', error: 'This browser has no WebGL 2. Use a current version of Chrome, Edge, Firefox or Safari and allow hardware acceleration.' });
       return;
     }
-    const opened = openWorkspace(caseId, firstPlan, role);
-    opened.catch(() => undefined);
+    const controller = new AbortController();
+    const opened = openWorkspace(caseId, firstPlan, role, controller.signal);
     return () => {
-      void opened.then((close) => close(), () => undefined);
+      controller.abort();
+      void opened.then((close) => close());
     };
   }, [caseId, firstPlan, role, attempt]);
 

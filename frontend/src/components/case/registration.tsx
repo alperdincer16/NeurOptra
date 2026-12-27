@@ -2,6 +2,7 @@
 import { Check, X } from 'lucide-react';
 import { useState } from 'react';
 import { trackJob } from '@/components/cases/jobs';
+import { DialogActions } from '@/components/shell/dialog-actions';
 import { Badge, Banner, Button, Dialog, SelectField, toast, type Tone } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Registration, Series } from '@/lib/api/types';
@@ -62,10 +63,10 @@ function RegisterForm({ moving, series, referenceId, onClose }: { moving: Series
       <SelectField label="Move this series" value={movingId} onChange={setMovingId} options={options(series)} />
       <SelectField label="Onto this series" hint="It stays where it is. Usually the reference series." value={fixedId} onChange={setChosen} options={options(others)} />
       <SelectField label="Transformation" value={mode} onChange={(value) => setMode(value as Registration['mode'])} options={registrationModes} />
-      <div className="flex justify-end gap-2 pt-1">
+      <DialogActions>
         <Button onClick={onClose}>Cancel</Button>
         <Button type="submit" variant="primary" loading={pending} disabled={!fixedId}>Start registration</Button>
-      </div>
+      </DialogActions>
     </form>
   );
 }
@@ -129,7 +130,7 @@ function RegistrationRow({ registration, series, mayEdit }: { registration: Regi
         <dl className="mt-3 flex flex-wrap gap-x-8 gap-y-2">
           <Fact label={humanize(metric.name)}><span className="num text-xs">{metric.before.toFixed(3)} → {metric.after.toFixed(3)}</span></Fact>
           <Fact label="Overlap"><span className="num text-xs">{formatPercent(registration.overlap_fraction)}</span></Fact>
-          {registration.inverse_consistency_mm !== null && <Fact label="There and back again"><span className="num text-xs">{formatMm(registration.inverse_consistency_mm)}</span></Fact>}
+          {registration.inverse_consistency_mm !== null && <Fact label="Round-trip error"><span className="num text-xs">{formatMm(registration.inverse_consistency_mm)}</span></Fact>}
         </dl>
       </div>
     </li>

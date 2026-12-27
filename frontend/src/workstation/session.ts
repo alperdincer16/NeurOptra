@@ -382,6 +382,7 @@ export class Session {
     return this.controller.signal;
   }
   dispose(): void {
+    if (this.signal.aborted) return;
     this.controller.abort();
     this.frames.dispose();
     this.images.dispose();

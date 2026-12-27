@@ -243,7 +243,7 @@ function Tractograms({ item, mayEdit, list }: CaseTabProps & { list: Tractogram[
         {list.map((tract) => (
           <li key={tract.id} className="flex items-center gap-3 border-b border-line py-2.5">
             <Swatch color={tract.color} />
-            <div className="min-w-0 flex-1 sm:grid sm:grid-cols-2 sm:gap-6">
+            <div className="min-w-0 flex-1 sm:grid sm:grid-cols-2 sm:items-center sm:gap-6">
               <p className="truncate font-medium">{tract.name}</p>
               <p className="num text-xs text-dim">{formatCount(tract.streamline_count)} streamlines, {tract.length_mm.min.toFixed(0)} to {tract.length_mm.max.toFixed(0)} mm, {tract.source_format.toUpperCase()}</p>
             </div>

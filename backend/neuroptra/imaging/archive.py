@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import stat
 import zipfile
 import zlib
@@ -151,11 +152,11 @@ def unpack(files: list[Path], workdir: Path, progress: Progress, limits: Limits 
         progress.report(index / len(files), "Unpacking the archive")
         before = len(out.files)
         budget = _Budget(limits, path.stat().st_size)
+        target = workdir / f"unpacked{index:03d}"
         try:
-            _extract(path, path.name, workdir / f"unpacked{index:03d}", budget, 0, out)
+            _extract(path, path.name, target, budget, 0, out)
         except _TooMuch as problem:
-            for item in out.files[before:]:
-                item.path.unlink(missing_ok=True)
+            shutil.rmtree(target, ignore_errors=True)
             del out.files[before:]
             out.rejected.append((path.name, f"The archive was not opened: {problem}."))
     return out

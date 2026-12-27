@@ -205,9 +205,9 @@ class Case(Base):
     archived_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     is_sample: Mapped[bool] = mapped_column(default=False)
     reference_series_id: Mapped[str | None] = mapped_column(Id)  # no foreign key: it would be circular
+    # Set when somebody saved a picture of their own; otherwise the reference series provides one
     thumbnail_blob_id: Mapped[str | None] = mapped_column(Id)
     thumbnail_type: Mapped[str | None] = mapped_column(String(20))
-    thumbnail_is_auto: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=clock.utcnow)
     # Set in the same transaction that destroys the key. Hidden from then on, even if the
@@ -309,9 +309,9 @@ class Upload(Base):
     created_at: Mapped[datetime] = _created()
     expires_at: Mapped[datetime] = mapped_column(UtcDateTime)
 
-    files: Mapped[list[UploadFile]] = relationship(
-        order_by="UploadFile.position", lazy="selectin", viewonly=True
-    )
+    # Loaded only where it is used: a study has thousands of files, and each arriving chunk
+    # looks at the upload
+    files: Mapped[list[UploadFile]] = relationship(order_by="UploadFile.position", viewonly=True)
 
 
 class UploadFile(Base):
@@ -396,7 +396,9 @@ class Series(Base):
     frame_of_reference_uid: Mapped[str | None] = mapped_column(String(128))
     study_uid: Mapped[str | None] = mapped_column(String(128))
     series_uid: Mapped[str | None] = mapped_column(String(128))
-    derived_from: Mapped[str | None] = mapped_column(Id, ForeignKey("series.id", ondelete="SET NULL"))
+    derived_from: Mapped[str | None] = mapped_column(
+        Id, ForeignKey("series.id", ondelete="SET NULL"), index=True
+    )
     registration_id: Mapped[str | None] = mapped_column(Id)
     originals_blob_id: Mapped[str | None] = mapped_column(Id, ForeignKey("blobs.id"), index=True)
     thumbnail_blob_id: Mapped[str | None] = mapped_column(Id, ForeignKey("blobs.id"), index=True)
@@ -500,7 +502,9 @@ class Mesh(Base):
     id: Mapped[str] = _pk()
     case_id: Mapped[str] = _case_fk(index=False)
     plan_id: Mapped[str | None] = mapped_column(Id, ForeignKey("plans.id"), index=True)
-    parent_mesh_id: Mapped[str | None] = mapped_column(Id, ForeignKey("meshes.id", ondelete="SET NULL"))
+    parent_mesh_id: Mapped[str | None] = mapped_column(
+        Id, ForeignKey("meshes.id", ondelete="SET NULL"), index=True
+    )
     segmentation_id: Mapped[str | None] = mapped_column(
         Id, ForeignKey("segmentations.id", ondelete="SET NULL"), index=True
     )
@@ -542,7 +546,7 @@ class MeshVersion(Base):
     label: Mapped[str] = mapped_column(String(200))
     plan_id: Mapped[str | None] = mapped_column(Id, ForeignKey("plans.id", ondelete="SET NULL"), index=True)
     parent_version_id: Mapped[str | None] = mapped_column(
-        Id, ForeignKey("mesh_versions.id", ondelete="SET NULL")
+        Id, ForeignKey("mesh_versions.id", ondelete="SET NULL"), index=True
     )
     sha256: Mapped[str] = mapped_column(Hash)
     vertex_count: Mapped[int]
@@ -599,7 +603,9 @@ class Plan(Base):
     name: Mapped[str] = mapped_column(String(200))
     description: Mapped[str | None] = mapped_column(Text)
     approach: Mapped[str | None] = mapped_column(String(200))
-    parent_plan_id: Mapped[str | None] = mapped_column(Id, ForeignKey("plans.id", ondelete="SET NULL"))
+    parent_plan_id: Mapped[str | None] = mapped_column(
+        Id, ForeignKey("plans.id", ondelete="SET NULL"), index=True
+    )
     parent_stage_id: Mapped[str | None] = mapped_column(String(100))
     revision: Mapped[int] = mapped_column(default=1)
     stage_count: Mapped[int]

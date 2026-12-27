@@ -203,7 +203,7 @@ def add_version(
 
 def reset_review(segmentation: Segmentation) -> None:
     segmentation.review_status = "unreviewed"
-    segmentation.reviewed_by = segmentation.reviewed_at = None
+    segmentation.reviewer = segmentation.reviewed_at = None
 
 
 def version_of(db: Session, segmentation: Segmentation, number: int | None = None) -> SegmentationVersion:

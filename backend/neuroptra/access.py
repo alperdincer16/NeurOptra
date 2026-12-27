@@ -20,7 +20,10 @@ from neuroptra.errors import forbidden
 from neuroptra.models import Case, Institution, Share, User
 
 Permission = Literal["owner", "edit", "view"]
-_RANK: dict[str, int] = {"view": 1, "edit": 2, "owner": 3}
+# "contribute" is for what everybody who sees a case may do except the role "viewer": to comment
+# on it and to make a copy
+Need = Literal["owner", "edit", "contribute", "view"]
+_RANK: dict[str, int] = {"view": 1, "contribute": 1, "edit": 2, "owner": 3}
 READ_ONLY_ROLE = "viewer"
 
 
@@ -75,21 +78,21 @@ def find_case(db: Session, user: User, case_id: str) -> tuple[Case, Permission] 
     return case, permission_of(user, case, shared)
 
 
-def check_permission(user: User, permission: Permission, need: Permission) -> None:
+def check_permission(user: User, permission: Permission, need: Need) -> None:
     """Raises 403 for a person who can see the case but not do this."""
-    if _RANK[permission] >= _RANK[need]:
-        return
-    if user.role == READ_ONLY_ROLE:
+    if user.role == READ_ONLY_ROLE and need != "view":
         raise forbidden(
             "Your role allows viewing cases, not changing them. Ask an administrator for another role.",
             "read_only_role",
         )
-    if permission == "view":
-        raise forbidden(
-            "This case is shared with you for viewing only. Ask its owner for permission to edit.",
-            "view_only",
-        )
-    raise forbidden("Only the owner of the case can do this.", "owner_only")
+    if _RANK[permission] >= _RANK[need]:
+        return
+    if need == "owner":
+        raise forbidden("Only the owner of the case can do this.", "owner_only")
+    raise forbidden(
+        "This case is shared with you for viewing only. Ask its owner for permission to edit.",
+        "view_only",
+    )
 
 
 def refuse_read_only_role(user: User) -> None:

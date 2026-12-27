@@ -11,8 +11,14 @@ export interface Streamlines {
   offsets: Uint32Array;
   points: Float32Array;
 }
-export interface TractView { visible: boolean; directional: boolean; opacity: number }
-export const DEFAULT_TRACT_VIEW: TractView = { visible: true, directional: false, opacity: 0.55 };
+export interface TractView {
+  visible: boolean;
+  /** Colored by the direction of the fibers */
+  directional: boolean;
+  /** Also seen through solid structures */
+  xray: boolean;
+}
+export const DEFAULT_TRACT_VIEW: TractView = { visible: true, directional: false, xray: false };
 
 interface TractState { loaded: Record<string, Streamlines>; errors: Record<string, string>; views: Record<string, TractView> }
 export const useTracts = create<TractState>(() => ({ loaded: {}, errors: {}, views: {} }));
@@ -59,8 +65,8 @@ export function tractObject(tract: Tractogram): THREE.Object3D | null {
     loadTract(tract);
     return null;
   }
-  const { directional, opacity } = tractView(tract.id);
-  const key = `${directional}|${opacity}|${tract.color}`;
+  const { directional, xray } = tractView(tract.id);
+  const key = `${directional}|${xray}|${tract.color}`;
   const cached = objects.get(tract.id);
   if (cached?.key === key) return cached.object;
   const { offsets, points } = lines;
@@ -87,7 +93,7 @@ export function tractObject(tract: Tractogram): THREE.Object3D | null {
     object = new THREE.LineSegments(geometry);
     object.frustumCulled = false;
   } else (object.material as THREE.Material).dispose();
-  object.material = flatMaterial(tract.color, { opacity, vertexColors: directional });
+  object.material = flatMaterial(tract.color, { opacity: xray ? 0.5 : 1, vertexColors: directional });
   objects.set(tract.id, { key, object });
   return object;
 }

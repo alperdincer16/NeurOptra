@@ -1,9 +1,10 @@
 'use client';
 import { MonitorSmartphone } from 'lucide-react';
 import { useState } from 'react';
-import { CodeField, MfaEnrollment, RecoveryCodes } from '@/components/auth/mfa';
+import { CodeField, MfaEnrollment, RecoveryCodes, type MfaSetup } from '@/components/auth/mfa';
 import { PASSWORD_HINT, PasswordField } from '@/components/auth/password-field';
 import { Loaded } from '@/components/case/parts';
+import { DialogActions } from '@/components/shell/dialog-actions';
 import { SettingsBlock } from '@/components/shell/section-page';
 import { Badge, Banner, Button, confirm, Dialog, TextField, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
@@ -27,7 +28,7 @@ export function SecuritySettings({ user }: { user: User }) {
 function ChangePassword({ user }: { user: User }) {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
-  const { pending, error, message, fieldError, submit } = useSubmit();
+  const { pending, message, fieldError, submit } = useSubmit();
   const change = () => submit(async () => {
     const result = await api.account.changePassword(current, next);
     setCurrent('');
@@ -39,10 +40,10 @@ function ChangePassword({ user }: { user: User }) {
   }, { current_password: !current && 'Enter your current password.', new_password: passwordProblem(next, user.email) });
   return (
     <form noValidate className="grid max-w-md gap-4" onSubmit={(event) => { event.preventDefault(); void change(); }}>
-      {message && error?.code !== 'invalid_credentials' && <Banner tone="danger">{message}</Banner>}
+      {message && <Banner tone="danger">{message}</Banner>}
       {/* Lets password managers update the right entry */}
       <input type="email" autoComplete="username" value={user.email} readOnly hidden />
-      <PasswordField label="Current password" autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} error={fieldError('current_password') ?? (error?.code === 'invalid_credentials' ? error.message : undefined)} />
+      <PasswordField label="Current password" autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} error={fieldError('current_password')} />
       <PasswordField label="New password" autoComplete="new-password" hint={PASSWORD_HINT} value={next} onChange={(event) => setNext(event.target.value)} error={fieldError('new_password')} />
       <div><Button type="submit" variant="primary" loading={pending}>Change password</Button></div>
     </form>
@@ -51,7 +52,13 @@ function ChangePassword({ user }: { user: User }) {
 
 function SecondFactor({ user }: { user: User }) {
   const [dialog, setDialog] = useState<'enroll' | 'disable' | 'codes' | null>(null);
+  const [setup, setSetup] = useState<MfaSetup | null>(null);
   const [locked, setLocked] = useState(false);
+  const start = useSubmit();
+  const enroll = () => start.submit(async () => {
+    setSetup(await api.account.mfaSetup());
+    setDialog('enroll');
+  });
   const close = () => {
     setDialog(null);
     setLocked(false);
@@ -69,11 +76,12 @@ function SecondFactor({ user }: { user: User }) {
       ) : (
         <>
           <p className="flex items-center gap-2"><Badge tone="warn">Off</Badge> Your account is protected by the password alone.</p>
-          <Button variant="primary" className="mt-3" onClick={() => setDialog('enroll')}>Set up second factor</Button>
+          <Button variant="primary" className="mt-3" loading={start.pending} onClick={() => void enroll()}>Set up second factor</Button>
+          {start.message && <Banner tone="danger" className="mt-3">{start.message}</Banner>}
         </>
       )}
       <Dialog open={dialog === 'enroll'} onOpenChange={(open) => !open && close()} title="Set up second factor" preventClose={locked}>
-        <Enroll onLock={setLocked} onClose={close} />
+        <Enroll setup={setup} onLock={setLocked} onClose={close} />
       </Dialog>
       <Dialog open={dialog === 'disable'} onOpenChange={(open) => !open && close()} title="Turn off the second factor?" size="sm"><Disable onClose={close} /></Dialog>
       <Dialog open={dialog === 'codes'} onOpenChange={(open) => !open && close()} title="New recovery codes" size="sm" preventClose={locked}><NewCodes onLock={setLocked} onClose={close} /></Dialog>
@@ -81,9 +89,11 @@ function SecondFactor({ user }: { user: User }) {
   );
 }
 
-function Enroll({ onClose, onLock }: { onClose: () => void; onLock: (locked: boolean) => void }) {
+function Enroll({ setup, onClose, onLock }: { setup: MfaSetup | null; onClose: () => void; onLock: (locked: boolean) => void }) {
   return (
     <MfaEnrollment
+      dialog
+      initial={setup}
       onCancel={onClose}
       onConfirmed={() => onLock(true)}
       onDone={(auth) => {
@@ -116,7 +126,7 @@ function Disable({ onClose }: { onClose: () => void }) {
       {message && <Banner tone="danger">{message}</Banner>}
       <PasswordField label="Password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} error={fieldError('password')} />
       <TextField label="Code from the app, or a recovery code" autoComplete="one-time-code" className="[&_input]:num" value={code} onChange={(event) => setCode(event.target.value)} error={fieldError('code')} />
-      <div className="flex justify-end gap-2"><Button onClick={onClose}>Keep it on</Button><Button type="submit" variant="danger" loading={pending}>Turn off</Button></div>
+      <DialogActions><Button onClick={onClose}>Keep it on</Button><Button type="submit" variant="danger" loading={pending}>Turn off</Button></DialogActions>
     </form>
   );
 }
@@ -125,7 +135,7 @@ function NewCodes({ onClose, onLock }: { onClose: () => void; onLock: (locked: b
   const [code, setCode] = useState('');
   const [codes, setCodes] = useState<string[] | null>(null);
   const { pending, message, fieldError, submit } = useSubmit();
-  if (codes) return <RecoveryCodes codes={codes} onSaved={onClose} action="Done" />;
+  if (codes) return <RecoveryCodes dialog codes={codes} onSaved={onClose} action="Done" />;
   const create = (value: string) => void submit(async () => {
     const result = await api.account.mfaRecoveryCodes(value);
     setCodes(result.recovery_codes);
@@ -135,7 +145,7 @@ function NewCodes({ onClose, onLock }: { onClose: () => void; onLock: (locked: b
     <form noValidate className="space-y-4" onSubmit={(event) => { event.preventDefault(); create(code); }}>
       <p className="text-dim">The codes you have now stop working as soon as the new ones are created.</p>
       <CodeField autoFocus value={code} onChange={setCode} error={fieldError('code') ?? message ?? undefined} />
-      <div className="flex justify-end gap-2"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" loading={pending}>Create new codes</Button></div>
+      <DialogActions><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" loading={pending}>Create new codes</Button></DialogActions>
     </form>
   );
 }

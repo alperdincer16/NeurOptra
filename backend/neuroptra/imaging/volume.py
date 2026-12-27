@@ -49,9 +49,13 @@ def _foreground(values: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]:
 
 def default_window(volume: Volume) -> tuple[float, float]:
     """Center and width for a first look: the header's window if usable, else by modality."""
+    hounsfield = volume.modality == "CT" and volume.unit == "HU"
     if volume.window is not None and volume.window[1] > 0 and np.isfinite(volume.window).all():
-        return float(volume.window[0]), float(volume.window[1])
-    if volume.modality == "CT" and volume.unit == "HU":
+        center, width = volume.window
+        # Scans with an extended scale for metal carry windows that show no anatomy
+        if not hounsfield or (width <= 4096 and -1000 <= center <= 2000):
+            return float(center), float(width)
+    if hounsfield:
         return (200.0, 700.0) if volume.sequence == "CTA" else (40.0, 160.0)
     values = _values(volume)
     if values.size == 0:

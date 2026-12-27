@@ -160,7 +160,7 @@ export function AcceptInvite({ token }: { token?: string }) {
   const [password, setPassword] = useState('');
   const [agreed, setAgreed] = useState(false);
   const [answer, setAnswer] = useState<string | null>(null);
-  const { pending, message, fieldError, submit, reset } = useSubmit();
+  const { pending, error, message, fieldError, submit, reset } = useSubmit();
 
   useEffect(() => {
     if (!token) return;
@@ -187,9 +187,8 @@ export function AcceptInvite({ token }: { token?: string }) {
   if (answer) {
     return (
       <>
-        <AuthHeading title={existing ? 'Request received' : 'Account created'}>{answer}</AuthHeading>
+        <AuthHeading title={existing ? 'Your account was moved' : 'Account created'}>{answer}</AuthHeading>
         <Link href="/login" className={buttonClass('primary', 'lg', 'w-full')}>Sign in</Link>
-        <DevelopmentMail to={invitation.email} />
       </>
     );
   }
@@ -207,9 +206,18 @@ export function AcceptInvite({ token }: { token?: string }) {
           void submit(
             async () => {
               // For an existing account the server keeps the stored name and only checks the password.
-              const result = await api.auth.register({ email: invitation.email, password, full_name: existing ? invitation.email : name.trim(), invite_token: token });
-              forgetToken();
-              setAnswer(result.message);
+              try {
+                const result = await api.auth.register({ email: invitation.email, password, full_name: existing ? invitation.email : name.trim(), invite_token: token });
+                forgetToken();
+                setAnswer(result.message);
+              } catch (cause) {
+                // The message asks for the password of that account, so the form has to do the same.
+                if (cause instanceof ApiError && cause.code === 'account_exists') {
+                  setExisting(true);
+                  setPassword('');
+                }
+                throw cause;
+              }
             },
             existing
               ? { password: !password && 'Enter the password of your account.' }
@@ -221,7 +229,13 @@ export function AcceptInvite({ token }: { token?: string }) {
           );
         }}
       >
-        {message && <Banner tone="danger">{message}</Banner>}
+        {message && (
+          <Banner tone="danger">
+            {message}
+            {error?.code === 'already_member' && <Link href="/login" className={`${authLink} mt-1 block`}>Sign in</Link>}
+            {error?.code === 'account_exists' && <Link href="/forgot-password" className={`${authLink} mt-1 block`}>Reset password</Link>}
+          </Banner>
+        )}
         <TextField label="Email" type="email" value={invitation.email} readOnly hint="The invitation is tied to this address." autoComplete="username" />
         {existing ? (
           <PasswordField key="current" label="Your current password" autoComplete="current-password" autoFocus hint="Your cases, settings and password stay as they are." value={password} onChange={(event) => setPassword(event.target.value)} error={fieldError('password')} />

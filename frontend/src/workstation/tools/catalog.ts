@@ -44,10 +44,10 @@ export const TOOLS: ToolInfo[] = [
   { id: 'sculpt', label: 'Sculpt', description: 'Shapes the surface with a brush: push and pull, inflate, flatten, smooth, grab, pinch.', icon: Wand2, shortcut: 'K', modes: ['edit'], group: 'shape', edits: true },
   { id: 'cut', label: 'Cut', description: 'Cuts the structure with a plane, a freehand line or a shape.', icon: Slice, shortcut: 'X', modes: ['edit'], group: 'shape', edits: true },
   { id: 'erase', label: 'Surface eraser', description: 'Deletes the triangles under the brush. Leaves an open surface; repair closes it.', icon: Eraser, modes: ['edit'], group: 'shape', edits: true },
-  { id: 'transform', label: 'Transform', description: 'Moves, turns or scales a structure or the selected region along anatomical axes.', icon: Move3d, shortcut: 'T', modes: ['edit', 'surgery'], group: 'shape', edits: true },
+  { id: 'transform', label: 'Transform', description: 'Moves, turns or scales a structure or the selected region along anatomical axes.', icon: Move3d, shortcut: 'M', modes: ['edit', 'surgery'], group: 'shape', edits: true },
 
   { id: 'incision', label: 'Skin incision', description: 'Draw or choose an incision, cut it through the scalp and reflect the flap.', icon: Scissors, modes: ['surgery'], group: 'access', edits: true, region: 'cranial' },
-  { id: 'muscle', label: 'Muscle', description: 'Outline the part of the muscle to detach and reflect it.', icon: FlipHorizontal2, modes: ['surgery'], group: 'access', edits: true, region: 'cranial' },
+  { id: 'muscle', label: 'Muscle', description: 'Draw the base of the flap across the muscle; the part above it is detached and reflected.', icon: FlipHorizontal2, modes: ['surgery'], group: 'access', edits: true, region: 'cranial' },
   { id: 'craniotomy', label: 'Craniotomy', description: 'Outline a bone flap, place burr holes and lift the flap.', icon: Bone, modes: ['surgery'], group: 'access', edits: true, region: 'cranial' },
   { id: 'dura', label: 'Dura', description: 'Open the dura as a flap or with a cruciate incision.', icon: BoxSelect, modes: ['surgery'], group: 'access', edits: true, region: 'cranial' },
   { id: 'laminectomy', label: 'Laminectomy', description: 'Places a bone removal at a level: laminectomy, laminotomy, laminoplasty or facetectomy.', icon: Bone, modes: ['surgery'], group: 'access', edits: true, region: 'spinal' },

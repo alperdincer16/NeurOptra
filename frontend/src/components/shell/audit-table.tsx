@@ -1,10 +1,10 @@
 'use client';
 import type { AuditEntry } from '@/lib/api/types';
-import { describeAction, describeDetail } from '@/lib/audit';
+import { describeAction, describeDetail, shortId } from '@/lib/audit';
 import { formatDateTime } from '@/lib/format';
 
-/** Entries of the audit log, for one case or a whole institution. */
-export function AuditTable({ entries, withAddress }: { entries: AuditEntry[]; withAddress?: boolean }) {
+/** Entries of the audit log. For a whole institution they also say which case and which address. */
+export function AuditTable({ entries, institution, people }: { entries: AuditEntry[]; institution?: boolean; people?: Map<string, string> }) {
   const head = 'py-2 pr-6 text-left font-medium text-faint';
   return (
     <div className="overflow-x-auto border-y border-line">
@@ -15,7 +15,8 @@ export function AuditTable({ entries, withAddress }: { entries: AuditEntry[]; wi
             <th scope="col" className={head}>Person</th>
             <th scope="col" className={head}>Action</th>
             <th scope="col" className={head}>Details</th>
-            {withAddress && <th scope="col" className={head}>Address</th>}
+            {institution && <th scope="col" className={head}>Case</th>}
+            {institution && <th scope="col" className={head}>Address</th>}
           </tr>
         </thead>
         <tbody>
@@ -24,8 +25,9 @@ export function AuditTable({ entries, withAddress }: { entries: AuditEntry[]; wi
               <td className="num whitespace-nowrap py-2 pr-6 text-xs leading-5 text-dim"><time dateTime={entry.created_at}>{formatDateTime(entry.created_at)}</time></td>
               <td className="max-w-52 truncate py-2 pr-6" title={entry.user?.email}>{entry.user?.full_name ?? <span className="text-faint">System</span>}</td>
               <td className="whitespace-nowrap py-2 pr-6 font-medium">{describeAction(entry.action)}</td>
-              <td className="w-full min-w-48 break-words py-2 pr-6 text-dim">{describeDetail(entry.detail)}</td>
-              {withAddress && <td className="num whitespace-nowrap py-2 pr-6 text-xs leading-5 text-dim">{entry.ip ?? '–'}</td>}
+              <td className="w-full min-w-48 break-words py-2 pr-6 text-dim">{describeDetail(entry, people)}</td>
+              {institution && <td className="num whitespace-nowrap py-2 pr-6 text-xs leading-5 text-dim" title={entry.case_id ?? undefined}>{entry.case_id ? shortId(entry.case_id) : ''}</td>}
+              {institution && <td className="num whitespace-nowrap py-2 pr-6 text-xs leading-5 text-dim">{entry.ip ?? ''}</td>}
             </tr>
           ))}
         </tbody>

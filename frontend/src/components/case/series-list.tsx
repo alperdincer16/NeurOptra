@@ -78,7 +78,7 @@ function SeriesRow({ item, series, mayEdit, several, onRegister }: { item: Case;
             )}
           </div>
           <div className="text-[13px] text-dim max-md:mt-1 max-md:pl-[18px]">
-            <p>{modalityLabel[series.modality]}, {sourceFormatLabel[series.source_format]}, {planeLabel[series.acquisition_plane].toLowerCase()}{series.frames > 1 && `, ${series.frames} time points`}</p>
+            <p>{modalityLabel[series.modality]}, {sourceFormatLabel[series.source_format]}, {planeLabel[series.acquisition_plane]}{series.frames > 1 && `, ${series.frames} time points`}</p>
             <p className="num text-xs leading-5">{seriesGeometry(series)}</p>
             <p>{series.num_files > 0 && `${plural(series.num_files, 'file')}, `}{formatBytes(series.size_bytes)}</p>
           </div>
@@ -113,7 +113,7 @@ function SeriesDetails({ series, mayEdit }: { series: Series; mayEdit: boolean }
   };
   const metadata = Object.entries(series.metadata).filter(([, value]) => value !== null && value !== '' && !(Array.isArray(value) && !value.length));
   return (
-    <div className="mt-3 grid gap-x-10 gap-y-5 pl-0 md:pl-[5.5rem] xl:grid-cols-2">
+    <div className="mt-3 grid gap-x-6 gap-y-5 md:pl-[5.5rem] md:pr-12 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
       <div className="space-y-4">
         {series.warnings.length > 0 && <WarningList warnings={series.warnings} />}
         <div className="grid gap-4 sm:grid-cols-2">

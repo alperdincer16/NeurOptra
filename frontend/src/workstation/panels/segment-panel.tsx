@@ -1,0 +1,438 @@
+'use client';
+/** Right panel while segmenting: the masks of the active image, how they were made, and tools to correct them. */
+import clsx from 'clsx';
+import { AlertCircle, Check, ChevronRight, Eye, EyeOff, MoreHorizontal, Plus, Wand2, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import {
+  Badge, Banner, Button, Checkbox, ColorPicker, confirm, Datum, Dialog, Menu, MethodBadge, NumberField, ReviewBadge, Section, Segmented, SelectField, Slider, Spinner, Switch, TextField, toast, Tooltip,
+} from '@/components/ui';
+import { api } from '@/lib/api/client';
+import type { Segmentation, SegmentationCapability, SegmentationVersion, Series } from '@/lib/api/types';
+import { formatDateTime, formatPercent, plural } from '@/lib/format';
+import { threshold, type Axis } from '@/lib/masks/ops';
+import { useMasks } from '../hooks';
+import { session } from '../session';
+import { caseId, findSeries, putSegmentation, structureInfo, track, useCase } from '../state/case';
+import { discardMaskEdits, liveVolumeMl, maskReady, replaceMask, runMaskOperation, saveMasks, useMaskEdit } from '../state/masks';
+import { setOptions, useOptions } from '../state/tool-options';
+import { setView, useView, view } from '../state/view';
+import { EditableName } from './anatomy';
+
+export function SegmentPanel() {
+  const { segmentations, readOnly } = useCase(useShallow((s) => ({ segmentations: s.segmentations, readOnly: s.readOnly })));
+  const seriesId = useView((s) => s.seriesId);
+  const series = findSeries(seriesId);
+  const selected = useView((s) => s.selectedSegmentation);
+  const [dialog, setDialog] = useState<'auto' | 'new' | null>(null);
+  const here = segmentations.filter((s) => s.series_id === seriesId);
+  const elsewhere = segmentations.filter((s) => s.series_id !== seriesId);
+  const current = segmentations.find((s) => s.id === selected);
+  return (
+    <div className="scroll-slim h-full overflow-y-auto bg-surface">
+      <BrushSettings />
+      <Section title="Segmentations" id="ws-masks" actions={
+        !readOnly && series ? (
+          <>
+            <Button size="sm" variant="ghost" icon={<Wand2 size={14} />} onClick={() => setDialog('auto')}>Automatic</Button>
+            <Button size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setDialog('new')}>New</Button>
+          </>
+        ) : undefined
+      }>
+        <SegmentationJobs />
+        {here.map((s) => <SegmentationRow key={s.id} segmentation={s} selected={s.id === selected} />)}
+        {!here.length && <p className="text-[13px] text-dim">{series ? `Nothing is outlined on “${series.description}” yet. Start with automatic segmentation, or create an empty one and paint.` : 'Choose an image on the left first.'}</p>}
+        {elsewhere.length > 0 && <Elsewhere list={elsewhere} selected={selected} />}
+      </Section>
+      {current && <Details key={current.id} segmentation={current} readOnly={readOnly} />}
+      {current && !readOnly && <Operations segmentation={current} all={segmentations} />}
+      {dialog === 'auto' && series && <AutoDialog series={series} onClose={() => setDialog(null)} />}
+      {dialog === 'new' && series && <NewDialog series={series} onClose={() => setDialog(null)} />}
+    </div>
+  );
+}
+
+function SegmentationJobs() {
+  const jobs = useCase((s) => s.jobs).filter((j) => j.kind === 'segment' || j.kind === 'mesh');
+  return jobs.map((job) => (
+    <div key={job.id} className="mb-2 rounded-md border border-line bg-raised px-2.5 py-2 text-[13px]">
+      {job.status === 'failed' ? (
+        <div className="flex items-start gap-2 text-danger">
+          <AlertCircle size={14} className="mt-0.5 shrink-0" />
+          <span className="flex-1">{job.error}</span>
+          <button type="button" aria-label="Dismiss" onClick={() => useCase.setState((s) => ({ jobs: s.jobs.filter((j) => j.id !== job.id) }))}><X size={14} /></button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2"><Spinner size={13} /> <span className="flex-1 truncate">{job.stage || 'Waiting to start'}</span><span className="num text-dim">{Math.round(job.progress * 100)} %</span>
+          <button type="button" aria-label="Cancel" title="Cancel" onClick={() => void api.jobs.cancel(job.id).catch((e: unknown) => toast.error('The job was not cancelled', e))} className="text-dim hover:text-text"><X size={14} /></button></div>
+      )}
+    </div>
+  ));
+}
+
+function Elsewhere({ list, selected }: { list: Segmentation[]; selected: string | null }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-2">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex items-center gap-1 text-xs text-dim hover:text-text"><ChevronRight size={12} className={clsx(open && 'rotate-90')} />On other images ({list.length})</button>
+      {open && list.map((s) => <SegmentationRow key={s.id} segmentation={s} selected={s.id === selected} />)}
+    </div>
+  );
+}
+
+function SegmentationRow({ segmentation: s, selected }: { segmentation: Segmentation; selected: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const hidden = useView((v) => v.hiddenMasks[s.id]);
+  const readOnly = useCase((c) => c.readOnly);
+  const { counts, unsaved } = useMaskEdit(useShallow((m) => ({ counts: m.counts, unsaved: m.unsaved[s.id] })));
+  const masks = useMasks();
+  const failed = masks.error(s.id);
+  const update = async (body: Parameters<typeof api.segmentations.update>[1]) => {
+    putSegmentation({ ...s, ...body });
+    try {
+      putSegmentation(await api.segmentations.update(s.id, body));
+    } catch (error) {
+      putSegmentation(s);
+      toast.error('The change was not saved', error);
+    }
+  };
+  const remove = async () => {
+    const ok = await confirm({ title: `Delete “${s.name}”?`, body: 'The mask and all its versions are deleted. A surface made from it is kept.', confirmLabel: 'Delete segmentation', danger: true });
+    if (!ok) return;
+    try {
+      await api.segmentations.remove(s.id);
+      useCase.setState((c) => ({ segmentations: c.segmentations.filter((x) => x.id !== s.id) }));
+      if (view().selectedSegmentation === s.id) setView({ selectedSegmentation: null });
+    } catch (error) {
+      toast.error('The segmentation was not deleted', error);
+    }
+  };
+  return (
+    <div onClick={() => setView({ selectedSegmentation: s.id })} className={clsx('group/row -mx-2 flex h-8 cursor-default items-center gap-1.5 rounded-md px-2 text-[13px]', selected ? 'bg-accent-soft' : 'hover:bg-raised')}>
+      <button type="button" aria-label={`${hidden ? 'Show' : 'Hide'} ${s.name}`} aria-pressed={!hidden} onClick={(e) => { e.stopPropagation(); setView({ hiddenMasks: { ...view().hiddenMasks, [s.id]: !hidden } }); }} className={clsx('flex size-5 items-center justify-center rounded-sm hover:text-text', hidden ? 'text-faint' : 'text-dim')}>{hidden ? <EyeOff size={14} /> : <Eye size={14} />}</button>
+      <span onClick={(e) => e.stopPropagation()} className="flex items-center"><ColorPicker value={s.color} disabled={readOnly} label={`Color of ${s.name}`} onChange={(color) => void update({ color })} /></span>
+      <EditableName value={s.name} editing={editing} onEditing={(on) => !readOnly && setEditing(on)} onChange={(name) => void update({ name })} />
+      {failed && <Tooltip title="Mask not loaded" description={failed}><AlertCircle size={13} className="text-danger" /></Tooltip>}
+      {unsaved && <span className="size-1.5 rounded-full bg-warn" title="Not stored yet" />}
+      {s.review_status === 'approved' && <Check size={13} className="text-ok" aria-label="Approved" />}
+      {s.review_status === 'rejected' && <X size={13} className="text-danger" aria-label="Rejected" />}
+      <span className="num shrink-0 text-xs text-dim">{liveVolumeMl(s, counts).toFixed(1)} mL</span>
+      <Menu align="end" trigger={<button type="button" aria-label={`Actions for ${s.name}`} onClick={(e) => e.stopPropagation()} className="flex size-5 items-center justify-center rounded-sm text-faint opacity-0 hover:text-text focus-visible:opacity-100 group-hover/row:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100"><MoreHorizontal size={14} /></button>} items={[
+        { label: 'Rename', disabled: readOnly, onSelect: () => setTimeout(() => setEditing(true), 30) },
+        { label: 'Duplicate', disabled: readOnly, onSelect: () => void (async () => { await saveMasks(); try { const copy = await api.segmentations.duplicate(s.id); putSegmentation(copy); setView({ selectedSegmentation: copy.id }); } catch (error) { toast.error('The segmentation was not duplicated', error); } })() },
+        { kind: 'separator' },
+        { label: 'Delete', danger: true, disabled: readOnly, onSelect: () => void remove() },
+      ]} />
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ details
+
+function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; readOnly: boolean }) {
+  const { counts, unsaved, error } = useMaskEdit(useShallow((m) => ({ counts: m.counts, unsaved: !!m.unsaved[s.id], error: m.error })));
+  const [versions, setVersions] = useState<SegmentationVersion[] | null>(null);
+  const [smoothing, setSmoothing] = useState<'none' | 'light' | 'standard'>('light');
+  const busy = useCase((c) => c.jobs.some((j) => j.kind === 'mesh' && (j.status === 'running' || j.status === 'queued')));
+  const info = structureInfo(s.structure);
+  const review = async (review_status: Segmentation['review_status']) => {
+    await saveMasks();
+    try {
+      putSegmentation(await api.segmentations.update(s.id, { review_status }));
+    } catch (e) {
+      toast.error('The review was not saved', e);
+    }
+  };
+  const build = async () => {
+    await saveMasks();
+    try {
+      const done = await track(await api.segmentations.buildMesh(s.id, { smoothing }));
+      if (done.status === 'failed') toast.error('The surface was not built', new Error(done.error ?? ''));
+      else toast.success(`Surface of “${s.name}” is ready`);
+    } catch (e) {
+      toast.error('The surface was not built', e);
+    }
+  };
+  return (
+    <Section title={s.name} id="ws-mask-details">
+      {error && unsaved && <div className="mb-3"><Banner tone="danger" title="Your edits are not stored" action={<Button size="sm" onClick={() => void discardMaskEdits(s.id)}>Discard edits</Button>}>{error}</Banner></div>}
+      <div className="mb-3 flex flex-wrap items-center gap-1.5">
+        <MethodBadge method={s.method} />
+        <ReviewBadge status={s.review_status} />
+        {s.edited_fraction ? <Badge tone="neutral">{formatPercent(s.edited_fraction)} corrected</Badge> : null}
+      </div>
+      <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
+        <Datum label="Volume">{liveVolumeMl(s, counts).toFixed(2)} mL</Datum>
+        <Datum label="Structure">{info?.label ?? s.structure}</Datum>
+        {s.confidence && <Datum label="Confidence" title={s.confidence.basis}>{formatPercent(s.confidence.score)}</Datum>}
+        {s.quality && <Datum label="Separate parts">{s.quality.components}</Datum>}
+      </dl>
+      {s.confidence && <p className="mt-2 text-xs text-dim">{s.confidence.basis}</p>}
+      {s.algorithm && <p className="mt-2 text-xs text-dim">Made by {s.algorithm.name}, version {s.algorithm.version} ({s.algorithm.kind === 'ai_model' ? 'trained model' : s.algorithm.kind === 'atlas' ? 'atlas registration' : 'image processing'}).</p>}
+      {[...s.limitations, ...(s.quality?.notes ?? [])].length > 0 && (
+        <ul className="mt-2 space-y-1 text-xs text-dim">{[...s.limitations, ...(s.quality?.notes ?? [])].map((note) => <li key={note} className="flex gap-1.5"><span aria-hidden className="text-warn">•</span>{note}</li>)}</ul>
+      )}
+      {!readOnly && (
+        <div className="mt-3 flex gap-1.5">
+          <Button size="sm" variant={s.review_status === 'approved' ? 'secondary' : 'primary'} icon={<Check size={14} />} disabled={s.review_status === 'approved' && !unsaved} onClick={() => void review('approved')}>Approve</Button>
+          <Button size="sm" onClick={() => void review(s.review_status === 'rejected' ? 'unreviewed' : 'rejected')}>{s.review_status === 'rejected' ? 'Back to unreviewed' : 'Reject'}</Button>
+        </div>
+      )}
+
+      <div className="mt-4 border-t border-line pt-3">
+        <p className="mb-2 text-[13px] text-dim">{s.mesh_id ? (s.mesh_outdated || unsaved ? 'The surface was made from an earlier state of this mask.' : 'The surface matches this mask.') : 'No surface has been made from this mask.'}</p>
+        {!readOnly && (
+          <div className="flex items-end gap-2">
+            <SelectField small label="Smoothing" value={smoothing} onChange={(v) => setSmoothing(v as typeof smoothing)} options={[{ value: 'none', label: 'None', description: 'Follows every voxel' }, { value: 'light', label: 'Light', description: 'At most half a voxel' }, { value: 'standard', label: 'Standard', description: 'At most one voxel' }]} />
+            <Button size="sm" loading={busy} disabled={s.voxel_count === 0 && !unsaved} onClick={() => void build()}>{s.mesh_id ? 'Update surface' : 'Build surface'}</Button>
+          </div>
+        )}
+      </div>
+
+      <details className="mt-3 text-[13px]" onToggle={(e) => e.currentTarget.open && void api.segmentations.versions(s.id).then(setVersions, (err: unknown) => toast.error('The versions could not be loaded', err))}>
+        <summary className="cursor-pointer text-dim hover:text-text">Versions ({s.version})</summary>
+        <ul className="mt-2 space-y-1">
+          {(versions ?? []).map((v) => (
+            <li key={v.version} className="flex items-center gap-2">
+              <span className="num w-6 text-dim">{v.version}</span>
+              <span className="min-w-0 flex-1 truncate" title={v.note ?? undefined}>{v.note ?? (v.version === 1 ? 'Created' : 'Edited')} <span className="text-faint">{formatDateTime(v.created_at)}</span></span>
+              <span className="num text-xs text-dim">{v.volume_ml.toFixed(1)} mL</span>
+              {!readOnly && v.version !== s.version && <button type="button" className="text-xs text-accent hover:underline" onClick={() => void (async () => { await saveMasks(); try { putSegmentation(await api.segmentations.revert(s.id, v.version)); setVersions(await api.segmentations.versions(s.id)); } catch (err) { toast.error('The version was not restored', err); } })()}>Restore</button>}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </Section>
+  );
+}
+
+// ------------------------------------------------------- settings and actions
+
+function BrushSettings() {
+  const tool = useView((s) => s.tool);
+  const seriesId = useView((s) => s.seriesId);
+  const { brush, grow } = useOptions(useShallow((s) => ({ brush: s.brush, grow: s.grow })));
+  const series = findSeries(seriesId);
+  // The range starts as the visible window of the image.
+  useEffect(() => {
+    if (series && brush.low === 0 && brush.high === 0) setOptions('brush', { low: series.intensity.p50, high: series.intensity.p99 });
+  }, [series, brush.low, brush.high]);
+  if (!['brush', 'eraser', 'contour', 'polygon', 'grow'].includes(tool)) return null;
+  const painting = tool === 'brush' || tool === 'eraser';
+  return (
+    <Section title={{ brush: 'Brush', eraser: 'Eraser', contour: 'Freehand contour', polygon: 'Polygon', grow: 'Region growing' }[tool]!} id="ws-brush">
+      <div className="space-y-3">
+        {painting && <Slider label="Diameter" value={brush.diameterMm} min={0.5} max={60} step={0.5} format={(v) => `${v.toFixed(1)} mm`} onChange={(v) => setOptions('brush', { diameterMm: v })} />}
+        {painting && <Segmented size="sm" ariaLabel="Brush shape" value={brush.shape} onChange={(shape) => setOptions('brush', { shape })} options={[{ value: 'disc', label: 'This slice', tooltip: 'Disc', description: 'Paints only on the slice you see.' }, { value: 'ball', label: 'Across slices', tooltip: 'Ball', description: 'Paints a sphere through neighboring slices.' }]} />}
+        {tool === 'grow' ? (
+          <>
+            <Slider label="Tolerance" value={grow.tolerance} min={0.01} max={0.5} step={0.01} format={(v) => `± ${Math.round(v * 100)} %`} onChange={(v) => setOptions('grow', { tolerance: v })} />
+            <Slider label="Stay within" value={grow.radiusMm} min={2} max={150} step={1} format={(v) => `${v} mm`} onChange={(v) => setOptions('grow', { radiusMm: v })} />
+            <Switch label="Only this slice" checked={grow.flat} onChange={(flat) => setOptions('grow', { flat })} />
+          </>
+        ) : tool !== 'eraser' ? (
+          <>
+            <Switch label="Only values in a range" checked={brush.limit} onChange={(limit) => setOptions('brush', { limit })} />
+            {brush.limit && series && (
+              <div className="flex items-center gap-2 text-[13px]">
+                <NumberField value={brush.low} min={series.intensity.min} max={brush.high} step={1} decimals={0} ariaLabel="Lowest value" onChange={(low) => setOptions('brush', { low })} />
+                <span className="text-dim">to</span>
+                <NumberField value={brush.high} min={brush.low} max={series.intensity.max} step={1} decimals={0} ariaLabel="Highest value" onChange={(high) => setOptions('brush', { high })} />
+                {series.unit === 'HU' && <span className="text-dim">HU</span>}
+              </div>
+            )}
+            <Switch label="Leave other masks untouched" checked={brush.protect} onChange={(protect) => setOptions('brush', { protect })} />
+          </>
+        ) : null}
+      </div>
+    </Section>
+  );
+}
+
+function Operations({ segmentation, all }: { segmentation: Segmentation; all: Segmentation[] }) {
+  const series = findSeries(segmentation.series_id);
+  const [mm, setMm] = useState(1);
+  const [sigma, setSigma] = useState(1);
+  const [low, setLow] = useState<number | null>(null);
+  const [high, setHigh] = useState<number | null>(null);
+  const [parts, setParts] = useState(1);
+  const [plane, setPlane] = useState<'axial' | 'coronal' | 'sagittal'>('axial');
+  const [other, setOther] = useState('');
+  if (!series) return null;
+  const partners = all.filter((s) => s.series_id === segmentation.series_id && s.id !== segmentation.id);
+  const row = 'flex items-center gap-2 text-[13px]';
+  const label = 'min-w-0 flex-1 text-dim';
+  const lo = low ?? series.intensity.p50;
+  const hi = high ?? series.intensity.max;
+  return (
+    <Section title="Refine" id="ws-mask-ops">
+      <div className="space-y-3">
+        <div>
+          <p className="mb-1.5 text-[13px] text-dim">Threshold {series.unit === 'HU' ? '(HU)' : ''}</p>
+          <div className={row}>
+            <NumberField value={lo} step={1} decimals={0} ariaLabel="From" onChange={setLow} />
+            <span className="text-dim">to</span>
+            <NumberField value={hi} step={1} decimals={0} ariaLabel="To" onChange={setHigh} />
+          </div>
+          <div className="mt-1.5 flex gap-1.5">
+            <Button size="sm" onClick={() => thresholdMask(segmentation, lo, hi, 'replace')}>Replace</Button>
+            <Button size="sm" onClick={() => thresholdMask(segmentation, lo, hi, 'within')}>Keep only in range</Button>
+          </div>
+        </div>
+        <div className={row}><span className={label}>Grow or shrink</span><NumberField value={mm} min={0.2} max={30} step={0.5} decimals={1} unit="mm" ariaLabel="Distance" onChange={setMm} />
+          <Button size="sm" onClick={() => void runMaskOperation('Grow', { kind: 'dilate', mm })}>Grow</Button><Button size="sm" onClick={() => void runMaskOperation('Shrink', { kind: 'erode', mm })}>Shrink</Button></div>
+        <div className={row}><span className={label}>Smooth, same volume</span><NumberField value={sigma} min={0.3} max={5} step={0.25} decimals={2} unit="mm" ariaLabel="Smoothing width" onChange={setSigma} /><Button size="sm" onClick={() => void runMaskOperation('Smooth', { kind: 'smooth', sigmaMm: sigma })}>Smooth</Button></div>
+        <div className={row}><span className={label}>Keep largest parts</span><NumberField value={parts} min={1} max={20} step={1} decimals={0} ariaLabel="Number of parts" onChange={(v) => setParts(Math.round(v))} /><Button size="sm" onClick={() => void runMaskOperation('Keep largest parts', { kind: 'largest', count: parts })}>Keep</Button></div>
+        <div className={row}><span className={label}>Fill enclosed holes</span><Button size="sm" onClick={() => void runMaskOperation('Fill holes', { kind: 'fill-holes', axis: null })}>Fill</Button></div>
+        <div className={row}>
+          <span className={label}><Tooltip title="Interpolate between slices" description="Outline a structure on every few slices, then fill the slices in between."><span className="underline decoration-line-strong decoration-dotted underline-offset-2">Interpolate slices</span></Tooltip></span>
+          <SelectField small ariaLabel="Direction" value={plane} onChange={(v) => setPlane(v as typeof plane)} options={[{ value: 'axial', label: 'Axial' }, { value: 'coronal', label: 'Coronal' }, { value: 'sagittal', label: 'Sagittal' }]} />
+          <Button size="sm" onClick={() => void runMaskOperation('Interpolate', { kind: 'interpolate', axis: gridAxis(series, plane) })}>Fill</Button>
+        </div>
+        {partners.length > 0 && (
+          <div>
+            <p className="mb-1.5 text-[13px] text-dim">Combine with another mask</p>
+            <SelectField small ariaLabel="Other mask" placeholder="Choose a mask" value={other} onChange={setOther} options={partners.map((s) => ({ value: s.id, label: s.name }))} />
+            <div className="mt-1.5 flex gap-1.5">
+              {([['union', 'Add'], ['subtract', 'Subtract'], ['intersect', 'Overlap only']] as const).map(([kind, text]) => (
+                <Button key={kind} size="sm" disabled={!partners.some((s) => s.id === other)} onClick={() => void combineWith(other, kind, text)}>{text}</Button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+/** Voxel axis that runs closest to the normal of an anatomical plane. */
+export function gridAxis(series: Series, plane: 'axial' | 'coronal' | 'sagittal'): Axis {
+  const world = { sagittal: 0, coronal: 1, axial: 2 }[plane];
+  const row = [0, 1, 2].map((c) => Math.abs([0, 1, 2].reduce((sum, r) => sum + series.to_world[world][r] * series.affine[r][c], 0)) / series.spacing[c]);
+  return row.indexOf(Math.max(...row)) as Axis;
+}
+async function combineWith(otherId: string, kind: 'union' | 'subtract' | 'intersect', label: string): Promise<void> {
+  const volume = [...session().masks.volumes.values()].find((v) => v.has(otherId));
+  if (!volume) return void toast.info('Show the other mask first, so that it is loaded.');
+  await runMaskOperation(label, { kind, other: volume.read(otherId) });
+}
+function thresholdMask(target: Segmentation, low: number, high: number, how: 'replace' | 'within'): void {
+  const image = session().images.peek(target.series_id, 0);
+  if (!image || !maskReady(target.id)) return toast.info('The image or the mask is still loading.');
+  const volume = session().masks.volumes.get(target.series_id)!;
+  const mask = threshold(image.volume.data, low, high, how === 'within' ? volume.read(target.id) : undefined);
+  replaceMask(target.id, how === 'within' ? 'Keep range' : 'Threshold', mask);
+}
+
+// ------------------------------------------------------------------ dialogs
+
+function NewDialog({ series, onClose }: { series: Series; onClose: () => void }) {
+  const structures = useCase((s) => s.structures);
+  const spinal = useCase((s) => s.case?.region?.startsWith('spine') ?? false);
+  const list = structures.filter((s) => s.region === 'any' || (s.region === 'spinal') === spinal);
+  const [structure, setStructure] = useState(spinal ? 'spinal_tumor' : 'tumor');
+  const info = list.find((s) => s.key === structure);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const create = async () => {
+    setBusy(true);
+    try {
+      const made = await api.segmentations.create(caseId(), { series_id: series.id, structure, name: name.trim() || info?.label || 'Segmentation' });
+      putSegmentation(made);
+      setView({ selectedSegmentation: made.id });
+      onClose();
+    } catch (error) {
+      toast.error('The segmentation was not created', error);
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open onOpenChange={onClose} title="New segmentation" description={`An empty mask on “${series.description}”, to paint by hand.`} size="sm" footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" loading={busy} onClick={() => void create()}>Create</Button></>}>
+      <div className="space-y-4">
+        <SelectField label="Structure" value={structure} onChange={setStructure} options={list.map((s) => ({ value: s.key, label: s.label, description: s.group }))} />
+        <TextField label="Name" value={name} placeholder={info?.label} onChange={(e) => setName(e.target.value)} />
+      </div>
+    </Dialog>
+  );
+}
+
+const KIND_TEXT: Record<SegmentationCapability['kind'], string> = { classical: 'Image processing', atlas: 'Atlas', ai_model: 'Trained model', manual: 'By hand' };
+function AutoDialog({ series, onClose }: { series: Series; onClose: () => void }) {
+  const [list, setList] = useState<SegmentationCapability[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [showAll, setShowAll] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const spinal = useCase((s) => s.case?.region?.startsWith('spine') ?? false);
+  const structures = useCase((s) => s.structures);
+  useEffect(() => {
+    let open = true;
+    api.series.capabilities(series.id).then(
+      (all) => {
+        if (!open) return;
+        setList(all);
+        setChosen(new Set(all.filter((c) => c.supported && !/_lobe_|hemisphere_/.test(c.structure)).map((c) => c.structure)));
+      },
+      (e: unknown) => open && setError(e instanceof Error ? e.message : 'The list could not be loaded.'),
+    );
+    return () => {
+      open = false;
+    };
+  }, [series.id]);
+  const groups = useMemo(() => {
+    const region = new Map(structures.map((s) => [s.key, s.region]));
+    const out = new Map<string, SegmentationCapability[]>();
+    for (const c of list ?? []) {
+      const r = region.get(c.structure);
+      if (!c.supported && r !== 'any' && (r === 'spinal') !== spinal) continue;
+      if (!c.supported && !showAll) continue;
+      out.set(c.group, [...(out.get(c.group) ?? []), c]);
+    }
+    return [...out];
+  }, [list, showAll, spinal, structures]);
+  const start = async () => {
+    setBusy(true);
+    try {
+      const job = await api.segmentations.auto(caseId(), series.id, [...chosen]);
+      void track(job).then((done) => {
+        if (done.status === 'failed') toast.error('Automatic segmentation failed', new Error(done.error ?? ''));
+        else if (done.status === 'done') toast.success('Automatic segmentation is ready', { description: 'Compare every structure with the images before you use it.' });
+      });
+      onClose();
+    } catch (e) {
+      toast.error('Automatic segmentation did not start', e);
+      setBusy(false);
+    }
+  };
+  const supported = list?.filter((c) => c.supported).length ?? 0;
+  return (
+    <Dialog open onOpenChange={onClose} size="lg" title="Automatic segmentation" description={`On “${series.description}”. Results are drafts: review each one against the images.`}
+      footer={<><span className="mr-auto text-[13px] text-dim">{plural(chosen.size, 'structure')} selected</span><Button onClick={onClose}>Cancel</Button><Button variant="primary" loading={busy} disabled={!chosen.size} onClick={() => void start()}>Start</Button></>}>
+      {error && <Banner tone="danger">{error}</Banner>}
+      {!list && !error && <div className="flex items-center gap-2 py-8 text-dim"><Spinner size={16} /> Checking what this image supports</div>}
+      {list && supported === 0 && <Banner tone="info" title="Nothing can be segmented automatically on this image">Use the drawing tools, or choose another series. The reasons are listed below.</Banner>}
+      <div className="space-y-4">
+        {groups.map(([group, items]) => (
+          <fieldset key={group}>
+            <legend className="mb-1 text-xs font-medium text-dim">{group}</legend>
+            <div className="divide-y divide-line rounded-md border border-line">
+              {items.map((c) => (
+                <div key={c.structure} className="flex items-start gap-3 px-3 py-2">
+                  <div className="w-56 shrink-0 pt-0.5">
+                    <Checkbox label={c.label} checked={chosen.has(c.structure)} disabled={!c.supported} onChange={(on) => setChosen((s) => { const next = new Set(s); if (on) next.add(c.structure); else next.delete(c.structure); return next; })} />
+                  </div>
+                  <div className="min-w-0 flex-1 text-[13px]">
+                    {c.supported ? <span className="mr-2 inline-flex gap-1.5"><Badge tone={c.yields === 'estimated' ? 'warn' : 'auto'}>{c.yields === 'estimated' ? 'Estimated' : 'Automated'}</Badge><Badge tone="neutral">{KIND_TEXT[c.kind]}</Badge></span> : <span className="mr-2"><Badge tone="neutral">Not available</Badge></span>}
+                    <span className="text-dim">{c.reason}</span>
+                    {!c.supported && c.requires.length > 0 && <span className="block text-xs text-faint">Needs: {c.requires.join(', ')}</span>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </fieldset>
+        ))}
+      </div>
+      {list && <button type="button" className="mt-3 text-[13px] text-accent hover:underline" onClick={() => setShowAll(!showAll)}>{showAll ? 'Hide unavailable structures' : 'Show structures that are not available, and why'}</button>}
+    </Dialog>
+  );
+}

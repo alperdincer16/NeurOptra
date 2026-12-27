@@ -3,6 +3,7 @@ import { MoreVertical } from 'lucide-react';
 import { useState } from 'react';
 import { Loaded } from '@/components/case/parts';
 import { DevelopmentMail } from '@/components/auth/development-mail';
+import { DialogActions } from '@/components/shell/dialog-actions';
 import { SettingsBlock } from '@/components/shell/section-page';
 import { Badge, Banner, Button, confirm, Dialog, IconButton, Menu, SelectField, TextField, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
@@ -25,7 +26,7 @@ export function Members() {
       <SettingsBlock title="Members" description="Administrators manage accounts and policy. They cannot open the cases of others unless a case is shared with them.">
         <Loaded resource={members} what="members">
           {(list) => (
-            <div className="overflow-x-auto border-y border-line">
+            <div className="overflow-x-auto border-t border-line">
               <table className="w-full min-w-[46rem] text-[13px]">
                 <thead className="border-b border-line text-left text-faint">
                   <tr>
@@ -94,9 +95,10 @@ function MemberRow({ member, onTransfer }: { member: Member; onTransfer: () => v
       <td className="max-w-0 py-2 pr-4 [width:36%]">
         <p className="truncate font-medium">{member.full_name}{me && <span className="font-normal text-dim"> (you)</span>}{member.disabled && <Badge tone="danger" className="ml-2">Disabled</Badge>}</p>
         <p className="truncate text-dim">{member.email}</p>
+        {!member.email_verified && <p className="text-xs text-warn">Address not confirmed</p>}
       </td>
       <td className="py-2 pr-4"><SelectField small ariaLabel={`Role of ${member.full_name}`} value={member.role} disabled={saving} onChange={(value) => void changeRole(value as Role)} options={roleOptions} /></td>
-      <td className="py-2 pr-4">{member.mfa_enabled ? <Badge tone="ok">On</Badge> : <Badge>Off</Badge>}{!member.email_verified && <Badge tone="warn" className="ml-1.5">Email not confirmed</Badge>}</td>
+      <td className="py-2 pr-4">{member.mfa_enabled ? <Badge tone="ok">On</Badge> : <Badge>Off</Badge>}</td>
       <td className="num py-2 pr-4 text-right text-xs">{member.case_count}</td>
       <td className="whitespace-nowrap py-2 pr-4 text-dim">{member.last_login_at ? formatRelative(member.last_login_at) : 'Never'}</td>
       <td className="py-2 text-right">
@@ -138,13 +140,15 @@ function TransferForm({ member, members, onDone }: { member: Member; members: Me
       {candidates.length ? (
         <SelectField label="New owner" value={to} onChange={setTo} placeholder="Choose a member" error={fieldError('to_user_id')} options={candidates.map((entry) => ({ value: entry.id, label: entry.full_name, description: `${entry.email}, ${roleInfo[entry.role].label.toLowerCase()}` }))} />
       ) : <p className="text-dim">No other active member can take over cases. Invite somebody first.</p>}
-      <div className="flex justify-end gap-2">
+      <DialogActions>
         <Button onClick={onDone}>Cancel</Button>
         <Button type="submit" variant="primary" loading={pending} disabled={!candidates.length}>Transfer cases</Button>
-      </div>
+      </DialogActions>
     </form>
   );
 }
+
+const hasExpired = (invitation: Invitation) => Date.parse(invitation.expires_at) <= Date.now();
 
 function Invitations() {
   const invitations = useResource(queries.invitations());
@@ -161,7 +165,7 @@ function Invitations() {
     try {
       await api.institution.revokeInvitation(invitation.id);
       setResource<Invitation[]>(invitationsKey, (list) => list.filter((entry) => entry.id !== invitation.id));
-      toast.success('Invitation withdrawn', { description: invitation.email });
+      toast.success(hasExpired(invitation) ? 'Invitation removed' : 'Invitation withdrawn', { description: invitation.email });
     } catch (cause) {
       toast.error('The invitation was not withdrawn', cause);
     }
@@ -182,9 +186,11 @@ function Invitations() {
                 <li key={invitation.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line py-2.5">
                   <div className="min-w-0">
                     <p className="truncate font-medium">{invitation.email}</p>
-                    <p className="text-[13px] text-dim">{roleInfo[invitation.role].label}, sent {formatRelative(invitation.created_at)}, valid until {formatDate(invitation.expires_at)}</p>
+                    <p className="text-[13px] text-dim">
+                      {roleInfo[invitation.role].label}, sent {formatRelative(invitation.created_at)}, {hasExpired(invitation) ? <span className="text-warn">expired on {formatDate(invitation.expires_at)}. Send a new one.</span> : `valid until ${formatDate(invitation.expires_at)}`}
+                    </p>
                   </div>
-                  <Button size="sm" onClick={() => void withdraw(invitation)}>Withdraw</Button>
+                  <Button size="sm" onClick={() => void withdraw(invitation)}>{hasExpired(invitation) ? 'Remove' : 'Withdraw'}</Button>
                 </li>
               ))}
             </ul>

@@ -35,6 +35,7 @@ export function SegmentationTab(props: CaseTabProps) {
   const list = segmentations.data ?? [];
   const chosen = list.filter((entry) => selected.has(entry.id));
   const waiting = list.filter((entry) => entry.review_status === 'unreviewed').length;
+  const severalSeries = new Set(list.map((entry) => entry.series_id)).size > 1;
 
   return (
     <div>
@@ -63,6 +64,7 @@ export function SegmentationTab(props: CaseTabProps) {
                   key={entry.id}
                   segmentation={entry}
                   series={series.data?.find((candidate) => candidate.id === entry.series_id)}
+                  nameSeries={severalSeries}
                   mayEdit={mayEdit}
                   selected={selected.has(entry.id)}
                   onSelect={(on) => setSelected((current) => { const next = new Set(current); if (on) next.add(entry.id); else next.delete(entry.id); return next; })}
@@ -84,7 +86,7 @@ export function SegmentationTab(props: CaseTabProps) {
   );
 }
 
-function Row({ segmentation, series, mayEdit, selected, onSelect, onExport }: { segmentation: Segmentation; series: Series | undefined; mayEdit: boolean; selected: boolean; onSelect: (on: boolean) => void; onExport: () => void }) {
+function Row({ segmentation, series, nameSeries, mayEdit, selected, onSelect, onExport }: { segmentation: Segmentation; series: Series | undefined; nameSeries: boolean; mayEdit: boolean; selected: boolean; onSelect: (on: boolean) => void; onExport: () => void }) {
   const { label } = useStructures();
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -148,7 +150,7 @@ function Row({ segmentation, series, mayEdit, selected, onSelect, onExport }: { 
       <div className="flex items-center gap-3">
         <Checkbox checked={selected} onChange={onSelect} label={<span className="sr-only">Select {segmentation.name}</span>} />
         <Swatch color={segmentation.color} />
-        <div className="grid min-w-0 flex-1 items-center gap-x-6 gap-y-1 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_auto]">
+        <div className={clsx('grid min-w-0 flex-1 items-center gap-x-6 gap-y-1', mayEdit ? 'md:grid-cols-[minmax(0,1fr)_15.5rem_11.5rem]' : 'md:grid-cols-[minmax(0,1fr)_15.5rem]')}>
           <div className="min-w-0">
             <button type="button" aria-expanded={open} className="flex max-w-full items-center gap-1 text-left font-medium hover:underline" onClick={() => setOpen(!open)}>
               <ChevronRight size={14} aria-hidden className={clsx('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
@@ -158,7 +160,7 @@ function Row({ segmentation, series, mayEdit, selected, onSelect, onExport }: { 
               {structure !== segmentation.name && `${structure}, `}
               {segmentation.voxel_count ? <span className="num text-xs">{formatMeasure(segmentation.volume_ml, 'mL')}</span> : 'empty'}
               {`, version ${segmentation.version}`}
-              {series && `, on ${describeSeries(series)}`}
+              {nameSeries && series && `, on ${describeSeries(series)}`}
             </p>
           </div>
           <div className="flex flex-wrap gap-1.5 max-md:pl-[18px]">
@@ -167,7 +169,7 @@ function Row({ segmentation, series, mayEdit, selected, onSelect, onExport }: { 
             {segmentation.mesh_outdated && <Badge tone="warn">Model outdated</Badge>}
           </div>
           {mayEdit && segmentation.review_status === 'unreviewed' && (
-            <div className="flex gap-1 max-md:pl-[14px]">
+            <div className="flex gap-1 max-md:pl-[8px] md:justify-end">
               <Button size="sm" variant="ghost" icon={<Check size={14} aria-hidden />} onClick={() => void review('approved')} aria-label={`Approve ${segmentation.name}`}>Approve</Button>
               <Button size="sm" variant="ghost" icon={<X size={14} aria-hidden />} onClick={() => void review('rejected')} aria-label={`Reject ${segmentation.name}`}>Reject</Button>
             </div>
@@ -175,7 +177,7 @@ function Row({ segmentation, series, mayEdit, selected, onSelect, onExport }: { 
         </div>
         <Menu align="end" trigger={<IconButton label={`Actions for ${segmentation.name}`}><MoreVertical size={16} aria-hidden /></IconButton>} items={items} />
       </div>
-      {open && <Details segmentation={segmentation} mayEdit={mayEdit} />}
+      {open && <Details segmentation={segmentation} series={series} mayEdit={mayEdit} />}
       <NameDialog
         open={renaming}
         onOpenChange={setRenaming}
@@ -187,12 +189,13 @@ function Row({ segmentation, series, mayEdit, selected, onSelect, onExport }: { 
   );
 }
 
-function Details({ segmentation, mayEdit }: { segmentation: Segmentation; mayEdit: boolean }) {
+function Details({ segmentation, series, mayEdit }: { segmentation: Segmentation; series: Series | undefined; mayEdit: boolean }) {
   const { algorithm, confidence, quality, limitations } = segmentation;
   return (
     <div className="mt-3 grid gap-x-10 gap-y-5 pb-2 md:pl-[3.7rem] xl:grid-cols-2">
       <div className="space-y-3">
         <dl className="grid grid-cols-2 gap-x-6 gap-y-2.5 sm:grid-cols-3">
+          {series && <Fact label="Images">{describeSeries(series)}</Fact>}
           {algorithm && <Fact label="Method">{algorithm.name} <span className="num text-xs text-dim">{algorithm.version}</span></Fact>}
           {algorithm && <Fact label="Kind of method">{algorithmKindLabel[algorithm.kind]}</Fact>}
           {segmentation.edited_fraction !== null && <Fact label="Changed by hand">{formatPercent(segmentation.edited_fraction)}</Fact>}

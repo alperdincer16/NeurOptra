@@ -118,11 +118,12 @@ class Duplicate:
         for document in self._documents.values():
             needed |= plans.version_references(document)
         # Simulated geometry and deleted meshes come along only where a copied plan needs them
+        meshes = rows(Mesh, Mesh.created_at)
         surfaces = rows(MeshVersion, MeshVersion.mesh_id, MeshVersion.number)
         needed_meshes = {item.mesh_id for item in surfaces if item.id in needed}
         self._meshes = [
             mesh
-            for mesh in rows(Mesh, Mesh.created_at)
+            for mesh in meshes
             if mesh.id in needed_meshes or (mesh.plan_id is None and mesh.deleted_at is None)
         ]
         kept = {mesh.id for mesh in self._meshes}

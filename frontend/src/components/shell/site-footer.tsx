@@ -1,9 +1,10 @@
 import clsx from 'clsx';
 import Link from 'next/link';
 import { Logo, ResearchNotice } from '@/components/brand';
+import { AccountLinks, FooterLinks, type FooterGroup } from './footer-links';
 import { pageWidth } from './page-width';
 
-const groups: { title: string; links: { href: string; label: string }[] }[] = [
+const groups: FooterGroup[] = [
   {
     title: 'Product',
     links: [
@@ -11,14 +12,6 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
       { href: '/#capabilities', label: 'Capabilities' },
       { href: '/help', label: 'User guide' },
       { href: '/help/limitations', label: 'Known limitations' },
-    ],
-  },
-  {
-    title: 'Account',
-    links: [
-      { href: '/login', label: 'Sign in' },
-      { href: '/register', label: 'Create account' },
-      { href: '/forgot-password', label: 'Reset password' },
     ],
   },
   {
@@ -41,16 +34,9 @@ export function SiteFooter() {
           <p className="mt-2 text-dim">From scan to surgical strategy.</p>
           <ResearchNotice className="mt-4 max-w-md" />
         </div>
-        {groups.map((group) => (
-          <nav key={group.title} aria-label={group.title}>
-            <p className="text-sm font-medium">{group.title}</p>
-            <ul className="mt-2 space-y-1.5">
-              {group.links.map((link) => (
-                <li key={link.href}><Link href={link.href} className="text-dim hover:text-text hover:underline">{link.label}</Link></li>
-              ))}
-            </ul>
-          </nav>
-        ))}
+        <FooterLinks {...groups[0]} />
+        <AccountLinks />
+        <FooterLinks {...groups[1]} />
       </div>
     </footer>
   );

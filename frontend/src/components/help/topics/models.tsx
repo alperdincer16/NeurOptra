@@ -36,7 +36,7 @@ export const models: HelpTopic = {
     {
       id: 'outdated',
       title: 'Outdated models',
-      body: <p>When a segmentation changes, its model no longer matches. It is marked as outdated until you choose <strong>Update model</strong> on the Segmentation tab. Existing plans keep the surface they were made with.</p>,
+      body: <p>When a segmentation changes, its model no longer matches. It is marked as outdated until you choose <strong>Rebuild 3D model</strong> on the Segmentation tab. Existing plans keep the surface they were made with.</p>,
     },
     {
       id: 'import',

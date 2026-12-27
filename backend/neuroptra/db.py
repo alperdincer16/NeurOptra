@@ -128,8 +128,9 @@ def _run(hook: Hook) -> None:
 
 def lock_row(db: OrmSession, model: type[M], key: Any) -> M | None:
     """Reads the current state of a row and holds it until the transaction ends."""
-    # "of" leaves joined tables alone; PostgreSQL cannot lock the optional side of a join
-    return db.get(model, key, populate_existing=True, with_for_update={"of": model})
+    # "of" leaves joined tables alone; PostgreSQL cannot lock the optional side of a join. With
+    # "key_share" others can still add rows that refer to this one.
+    return db.get(model, key, populate_existing=True, with_for_update={"of": model, "key_share": True})
 
 
 def insert_if_absent(db: OrmSession, model: type[Base], **values: Any) -> None:
@@ -201,6 +202,14 @@ class Database:
     def read(self) -> AbstractContextManager[Session]:
         """``with db.read() as session`` for queries."""
         return self._unit(write=False)
+
+    @contextmanager
+    def snapshot(self) -> Iterator[Session]:
+        """Like ``read``, but all queries see the database as it was at the first one."""
+        with self.read() as session:
+            if not self.is_sqlite:  # where every transaction works like this
+                session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            yield session
 
     def write(self) -> AbstractContextManager[Session]:
         """``with db.write() as session``: commits at the end, rolls back on any exception."""

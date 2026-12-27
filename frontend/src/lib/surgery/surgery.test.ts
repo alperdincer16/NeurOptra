@@ -1,0 +1,263 @@
+import { describe, expect, it } from 'vitest';
+import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
+import { enclosedVolume, surfaceArea } from '@/lib/geometry/measure';
+import { mergeMeshes } from '@/lib/geometry/parts';
+import { box, icosphere } from '@/lib/geometry/testing/shapes';
+import { solidProblems } from '@/lib/geometry/testing/inspect';
+import { subtractTools } from '@/lib/geometry/cut';
+import { add, along, cross, dist, dot, normalize, scale, sub } from '@/lib/vec';
+import { chartFor, directionAt, fromChart, solidIntervals, toChart } from './chart';
+import { corridorSolids, nearestOnPath, retractTissue } from './corridor';
+import { visibleArea, workingAngles } from './exposure';
+import { foldFlap, foldFor } from './flap';
+import { detachAbove, foldOf, openLayer, type LayerCut } from './open';
+import { cruciateArms, openingOutline } from './presets';
+import { debulk } from './resect';
+import { sightPrism } from './sight';
+
+const flipped = (m: MeshData): MeshData => ({ positions: m.positions, indices: m.indices.map((_, i, a) => a[i - (i % 3) + [0, 2, 1][i % 3]]) });
+const shell = (outer: number, inner: number, n = 40): MeshData => mergeMeshes([icosphere(outer, n), flipped(icosphere(inner, n))]);
+/** Points of a flat outline laid on a sphere around `axis`. */
+function onSphere(points: [number, number][], radius: number, axis: Vec3): { points: Vec3[]; normals: Vec3[] } {
+  const x = normalize(cross([0, 0, 1], axis));
+  const y = cross(axis, x);
+  const normals = points.map(([u, v]) => {
+    const l = Math.hypot(u, v) || 1;
+    const lateral = add(scale(x, u / l), scale(y, v / l));
+    return normalize(add(scale(axis, Math.cos(l / radius)), scale(lateral, Math.sin(l / radius))));
+  });
+  return { points: normals.map((n) => scale(n, radius)), normals };
+}
+const side: Vec3 = normalize([1, 0.2, 0.4]);
+const capArea = (radius: number, angle: number) => 2 * Math.PI * radius * radius * (1 - Math.cos(angle));
+const layer = { gapMm: 3, maxDepthMm: 25 };
+const closed = (m: MeshData) => expect(solidProblems(m)).toEqual([]);
+
+describe('chart', () => {
+  it('finds the center of a sphere from an outline on it', () => {
+    const { points, normals } = onSphere(openingOutline('circle', 60, 60), 85, side);
+    const chart = chartFor(points, normals);
+    expect(Math.hypot(...chart.apex)).toBeLessThan(0.01);
+    expect(chart.radius).toBeCloseTo(85, 3);
+    const p = scale(normalize([0.9, 0.5, 0.2]), 85);
+    const { u, v, r } = toChart(chart, p);
+    expect(dist(fromChart(chart, u, v, r), p)).toBeLessThan(1e-9);
+  });
+  it('measures layers along a ray, also from inside', () => {
+    const mesh = shell(85, 79);
+    const [first] = solidIntervals(mesh, [0, 0, 0], side);
+    expect(first[0]).toBeCloseTo(79, 0);
+    expect(first[1]).toBeCloseTo(85, 0);
+    expect(solidIntervals(icosphere(10, 8), [0, 0, 0], [0, 0, 1])).toHaveLength(1);
+    expect(solidIntervals(mesh, [0, 0, 0], directionAt(chartFor(onSphere([[1, 0], [0, 1], [-1, -1]], 85, side).points, onSphere([[1, 0], [0, 1], [-1, -1]], 85, side).normals), 0, 0))).toHaveLength(1);
+  });
+});
+
+describe('opening a layer', () => {
+  const skull = shell(85, 79);
+  const total = enclosedVolume(skull)!;
+
+  it('cuts a bone flap with the kerf of the craniotome and burr holes', async () => {
+    const outline = onSphere(openingOutline('circle', 60, 60), 85, side);
+    const cut: LayerCut = { ...outline, slits: [{ points: outline.points, closed: true, widthMm: 2 }], panels: [{ line: outline.points, hinged: false }], burrHoles: [], ...layer };
+    const { rest, pieces, lostMm3, areaMm2, innerAreaMm2, lengthMm, widthMm, thicknessMm } = await openLayer(skull, cut);
+    closed(rest);
+    expect(pieces).toHaveLength(1);
+    closed(pieces[0].mesh);
+    // Conservation: nothing appears or disappears.
+    expect(enclosedVolume(rest)! + pieces[0].volumeMm3 + lostMm3).toBeCloseTo(total, 0);
+    const cone = (angle: number) => (2 * Math.PI * (1 - Math.cos(angle)) * (85 ** 3 - 79 ** 3)) / 3;
+    expect(pieces[0].volumeMm3 / cone(29 / 85)).toBeGreaterThan(0.985);
+    expect(pieces[0].volumeMm3 / cone(29 / 85)).toBeLessThan(1.015);
+    expect(lostMm3 / (cone(31 / 85) - cone(29 / 85))).toBeCloseTo(1, 1);
+    expect(areaMm2 / capArea(85, 30 / 85)).toBeCloseTo(1, 1);
+    expect(innerAreaMm2 / capArea(79, 30 / 85)).toBeCloseTo(1, 1);
+    expect(lengthMm).toBeCloseTo(60, 0);
+    expect(widthMm).toBeCloseTo(60, 0);
+    expect(thicknessMm).toBeCloseTo(6, 0);
+
+    const holes = [outline.points[0], outline.points[24]].map((center, i) => ({ center, normal: outline.normals[i * 24], radiusMm: 6 }));
+    const withHoles = await openLayer(skull, { ...cut, burrHoles: holes });
+    closed(withHoles.rest);
+    expect(withHoles.lostMm3 - lostMm3).toBeGreaterThan(2 * Math.PI * 36 * 6 * 0.6);
+    expect(withHoles.lostMm3 - lostMm3).toBeLessThan(2 * Math.PI * 36 * 6);
+  });
+
+  it('takes the layer under the outline, not another one further out', async () => {
+    // A bar outside the vault, as the zygomatic arch.
+    const bar = box([6, 60, 6], 4, [0, 0, 0]);
+    const at = scale(side, 97);
+    const arch: MeshData = { positions: bar.positions.map((v, i) => v + at[i % 3]), indices: bar.indices };
+    const both = mergeMeshes([skull, arch]);
+    const outline = onSphere(openingOutline('rounded', 50, 40), 85, side);
+    const { rest, pieces } = await openLayer(both, { ...outline, slits: [{ points: outline.points, closed: true, widthMm: 1 }], panels: [{ line: outline.points, hinged: false }], burrHoles: [], ...layer });
+    expect(enclosedVolume(rest)! + pieces[0].volumeMm3).toBeLessThan(enclosedVolume(both)!);
+    // The bar stays whole and with the rest.
+    const reach = Math.max(...Array.from({ length: pieces[0].mesh.positions.length / 3 }, (_, i) => Math.hypot(...pieces[0].mesh.positions.subarray(i * 3, i * 3 + 3))));
+    expect(reach).toBeLessThan(85.5);
+  });
+
+  it('keeps a flap attached at its base and folds it without stretching', async () => {
+    const scalp = shell(92, 86);
+    const flat = Array.from({ length: 30 }, (_, i): [number, number] => { const a = ((-50 + (280 * i) / 29) * Math.PI) / 180; return [Math.cos(a) * 40, Math.sin(a) * 40]; });
+    const line = onSphere(flat, 92, side);
+    const { rest, pieces, lostMm3 } = await openLayer(scalp, { ...line, slits: [{ points: line.points, closed: false, widthMm: 1 }], panels: [{ line: line.points, hinged: true }], burrHoles: [], ...layer });
+    closed(rest);
+    closed(pieces[0].mesh);
+    expect(enclosedVolume(rest)! + pieces[0].volumeMm3 + lostMm3).toBeCloseTo(enclosedVolume(scalp)!, 0);
+    const hinge = pieces[0].fold!;
+    const fold = foldOf(hinge, 120, 14);
+    const flap = foldFlap(pieces[0].mesh, fold);
+    closed(flap);
+    expect(surfaceArea(flap) / surfaceArea(pieces[0].mesh)).toBeGreaterThan(0.97);
+    expect(surfaceArea(flap) / surfaceArea(pieces[0].mesh)).toBeLessThan(1.03);
+    // The free edge has moved away from the head, the base has not.
+    const tip = line.points[15];
+    let nearest = 0;
+    let base = 0;
+    const { positions } = pieces[0].mesh;
+    for (let i = 0; i < positions.length; i += 3) {
+      if (dist([positions[i], positions[i + 1], positions[i + 2]], tip) < dist([positions[nearest], positions[nearest + 1], positions[nearest + 2]], tip)) nearest = i;
+      const s = dot(sub([positions[i], positions[i + 1], positions[i + 2]], hinge.hinge[0]), fold.direction);
+      if (s < 0) base = Math.max(base, dist([flap.positions[i], flap.positions[i + 1], flap.positions[i + 2]], [positions[i], positions[i + 1], positions[i + 2]]));
+    }
+    expect(base).toBeLessThan(1e-3);
+    expect(Math.hypot(...flap.positions.subarray(nearest, nearest + 3))).toBeGreaterThan(105);
+    // No fold is the identity.
+    const same = foldFlap(pieces[0].mesh, { ...fold, angle_deg: 0 });
+    expect(Math.max(...same.positions.map((v, i) => Math.abs(v - positions[i])))).toBeLessThan(1e-4);
+  });
+
+  it('opens thin dura with crossing incisions into four flaps', async () => {
+    const dura = shell(78, 77.2, 50);
+    const ends = onSphere(cruciateArms(36), 78, side).points;
+    const middle = scale(side, 78);
+    const frame = onSphere([[0, 0], ...cruciateArms(36), ...cruciateArms(18)], 78, side);
+    const slits = [[ends[0], middle, ends[2]], [ends[1], middle, ends[3]]].map((points) => ({ points, closed: false, widthMm: 0.4 }));
+    const panels = ends.map((end, i) => ({ line: [end, middle, ends[(i + 1) % 4]], hinged: true }));
+    const { rest, pieces } = await openLayer(dura, { ...frame, slits, panels, burrHoles: [], ...layer, crumbMm3: 1 });
+    closed(rest);
+    expect(pieces).toHaveLength(4);
+    for (const piece of pieces) {
+      closed(piece.mesh);
+      // A quarter of the square, less half the width of the incisions.
+      expect(Math.abs(piece.volumeMm3 - ((36 * 36 * 0.8) / 8 - 2 * 18 * 0.2 * 0.8))).toBeLessThan(3);
+      closed(foldFlap(piece.mesh, foldOf(piece.fold!, 150, 2)));
+    }
+  });
+
+  it('says when the line misses the structure', async () => {
+    const outline = onSphere(openingOutline('circle', 30, 30), 150, side);
+    await expect(openLayer(skull, { ...outline, slits: [], panels: [{ line: outline.points, hinged: false }], burrHoles: [], ...layer }, 'Skull')).rejects.toThrow(/Skull/);
+  });
+});
+
+describe('flaps with a drawn base', () => {
+  const muscle = box([10, 60, 70], 12);
+  it('detaches everything above the base', async () => {
+    const { rest, flap, volumeMm3, fold } = await detachAbove(muscle, { hinge: [[5, -30, -10], [5, 30, -10]], outward: [1, 0, 0], free: [0, 0, 1] });
+    closed(rest);
+    closed(flap);
+    expect(volumeMm3).toBeCloseTo(10 * 60 * 45, 0);
+    const down = foldFlap(flap, foldFor(fold.hinge, fold.outward, fold.towards, 180, 12));
+    // Folded by half a turn the top points down, outside of its former place.
+    expect(Math.min(...down.positions.filter((_, i) => i % 3 === 2))).toBeLessThan(-10);
+    expect(Math.max(...down.positions.filter((_, i) => i % 3 === 0))).toBeGreaterThan(20);
+  });
+  it('separates a superficial layer', async () => {
+    const { rest, flap, volumeMm3 } = await detachAbove(muscle, { hinge: [[5, -30, -10], [5, 30, -10]], outward: [1, 0, 0], free: [0, 0, 1], layerMm: 3 });
+    closed(flap);
+    expect(volumeMm3 / (3 * 60 * 45)).toBeGreaterThan(0.96);
+    // Rays that leave through the side walls of the box count these as outer surface, which adds a rim of about 4 %.
+    expect(volumeMm3 / (3 * 60 * 45)).toBeLessThan(1.06);
+    expect(enclosedVolume(rest)! + volumeMm3).toBeCloseTo(10 * 60 * 70, -1);
+  });
+});
+
+describe('corridors', () => {
+  const brain = icosphere(78, 40);
+  const entry = scale(side, 78);
+  const target = scale(side, 38);
+
+  it('removes a cylinder or cone along the path', async () => {
+    const { removedMm3 } = await subtractTools(brain, corridorSolids({ path: [entry, target], entryRadiusMm: 9, targetRadiusMm: 9 }));
+    expect(removedMm3 / (Math.PI * 81 * 40)).toBeCloseTo(1, 1);
+    const cone = await subtractTools(brain, corridorSolids({ path: [entry, target], entryRadiusMm: 12, targetRadiusMm: 6 }));
+    expect(cone.removedMm3 / ((Math.PI * 40 * (144 + 72 + 36)) / 3)).toBeCloseTo(1, 1);
+  });
+  it('follows a bent path without gaps', async () => {
+    const bend: Vec3 = add(scale(side, 58), [0, 6, 0]);
+    const { mesh } = await subtractTools(brain, corridorSolids({ path: [entry, bend, target], entryRadiusMm: 6, targetRadiusMm: 6 }));
+    closed(mesh);
+    for (const p of [entry, bend, target, scale(add(entry, bend), 0.5), scale(add(bend, target), 0.5)]) {
+      expect(nearestOnPath([entry, bend, target], p).distance).toBeLessThan(1e-6);
+    }
+  });
+  it('pushes tissue aside instead of removing it', async () => {
+    const spec = { path: [entry, target], entryRadiusMm: 10, targetRadiusMm: 7, channelMm: 2, influence: 3, cut: true };
+    const { mesh, maxShiftMm, channelMm3 } = await retractTissue(brain, spec);
+    closed(mesh);
+    expect(maxShiftMm).toBeCloseTo(9, 0);
+    // Only the thin channel is lost.
+    expect(channelMm3).toBeLessThan(200);
+    // The corridor is free along its whole length.
+    const { positions } = mesh;
+    let closest = Infinity;
+    for (let i = 0; i < positions.length; i += 3) {
+      const near = nearestOnPath([entry, target], [positions[i], positions[i + 1], positions[i + 2]]);
+      const radius = 10 - (3 * near.along) / 40;
+      closest = Math.min(closest, near.distance - radius);
+    }
+    expect(closest).toBeGreaterThan(-0.4);
+    // Far tissue stays where it was.
+    expect(Math.max(...positions.map(Math.abs))).toBeLessThan(78.01);
+  });
+});
+
+describe('resection', () => {
+  it('leaves a rim of the chosen thickness', async () => {
+    const tumor = icosphere(20, 20);
+    const { mesh, removedMm3, core } = await debulk(tumor, 4);
+    closed(mesh);
+    expect(removedMm3 / ((4 / 3) * Math.PI * 16 ** 3)).toBeGreaterThan(0.97);
+    expect(removedMm3 / ((4 / 3) * Math.PI * 16 ** 3)).toBeLessThan(1.02);
+    const radii = Array.from({ length: core.positions.length / 3 }, (_, i) => Math.hypot(...core.positions.subarray(i * 3, i * 3 + 3)));
+    expect(Math.max(...radii)).toBeLessThan(16.3);
+    expect(Math.min(...radii)).toBeGreaterThan(15.7);
+    await expect(debulk(icosphere(3, 6), 4)).rejects.toThrow(/thicker/);
+  });
+});
+
+describe('exposure', () => {
+  it('sees through an opening only what lies behind it', async () => {
+    const skull = shell(85, 79);
+    const outline = onSphere(openingOutline('circle', 50, 50), 85, side);
+    const { rest } = await openLayer(skull, { ...outline, slits: [], panels: [{ line: outline.points, hinged: false }], burrHoles: [], ...layer });
+    const brain = icosphere(78, 30);
+    const closedSkull = visibleArea(brain, [skull], { eye: scale(side, 400) });
+    const open = visibleArea(brain, [rest], { eye: scale(side, 400) });
+    expect(closedSkull.visibleMm2).toBe(0);
+    expect(open.visibleMm2 / capArea(78, 24 / 85)).toBeGreaterThan(0.85);
+    expect(open.visibleMm2 / capArea(78, 25 / 85)).toBeLessThan(1.05);
+    expect(open.totalMm2).toBeCloseTo(surfaceArea(brain), 0);
+    // Straight up from the middle of the opening's floor there is room on all sides.
+    const angles = workingAngles(scale(side, 60), side, [rest]);
+    const expected = (Math.atan((79 * Math.sin(25 / 85)) / (79 * Math.cos(25 / 85) - 60)) * 180) / Math.PI;
+    expect(angles.widestDeg / 2 / expected).toBeCloseTo(1, 0);
+    expect(angles.narrowestDeg).toBeGreaterThan(angles.widestDeg * 0.8);
+    expect(workingAngles(scale(side, 60), scale(side, -1), [rest]).widestDeg).toBe(0);
+  });
+});
+
+describe('cutting along the line of sight', () => {
+  it('builds a prism for parallel and for perspective views', async () => {
+    const parallel = await sightPrism([[0, 0], [20, 0], [20, 10], [0, 10]], { origin: [[0, 0, 0], [1, 0, 0], [0, -1, 0]], direction: [[0, 0, -1], [0, 0, 0], [0, 0, 0]] }, 10, 40);
+    closed(parallel);
+    expect(enclosedVolume(parallel)).toBeCloseTo(20 * 10 * 30, 0);
+    const fan = await sightPrism([[-50, -50], [50, -50], [50, 50], [-50, 50]], { origin: [[0, 0, 0], [0, 0, 0], [0, 0, 0]], direction: [[0, 0, -1], [0.01, 0, 0], [0, -0.01, 0]] }, 10, 40);
+    closed(fan);
+    // A pyramid with a base of one square unit per unit of depth squared.
+    expect(enclosedVolume(fan)).toBeCloseTo((40 ** 3 - 10 ** 3) / 3, -1);
+    expect(along([0, 0, 0], [0, 0, 1], 1)).toEqual([0, 0, 1]);
+  });
+});

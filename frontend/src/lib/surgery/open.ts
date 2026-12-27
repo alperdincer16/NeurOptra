@@ -1,0 +1,264 @@
+/** Opening a tissue layer along lines drawn on it: incisions, flaps, bone flaps and burr holes. */
+import { GeometryError } from '@/lib/geometry/contract';
+import { fromManifold, withManifold, type Manifold, type ManifoldScope } from '@/lib/geometry/manifold';
+import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
+import { mergeMeshes } from '@/lib/geometry/parts';
+import { add, along, centroid, cross, dist, dot, lerp, norm, normalize, scale, sub } from '@/lib/vec';
+import { chartFor, fromChart, measureLayer, openingArea, sampleLayer, solidIntervals, toChart, type LayerMap, type Point2 } from './chart';
+import { flatten, layerCutter, region, track } from './cutter';
+import { foldFor, type FlapFold } from './flap';
+
+export interface LayerCut {
+  /** Points on the surface with outward normals; they define which layer is meant and how it curves */
+  points: Vec3[];
+  normals: Vec3[];
+  slits: { points: Vec3[]; closed: boolean; widthMm: number }[];
+  /** Closed loops that come free. With a hinge the piece stays attached between the last point of `line` and its first one, by way of `closing` */
+  panels: { line: Vec3[]; closing?: Vec3[]; hinged: boolean }[];
+  burrHoles: { center: Vec3; normal: Vec3; radiusMm: number }[];
+  /** Gaps inside the layer (air cells, diploe) that the cut passes through */
+  gapMm: number;
+  maxDepthMm: number;
+  thicknessMm?: number;
+  floor?: MeshData;
+  /** Loose bits smaller than this are taken away with the cut */
+  crumbMm3?: number;
+}
+export interface LayerOpening {
+  rest: MeshData;
+  pieces: { mesh: MeshData; volumeMm3: number; fold: Hinge | null }[];
+  /** Removed by the blade, drill and burr holes, loose bits included */
+  lostMm3: number;
+  crumbs: number;
+  /** Of the opening, on the outer and on the inner surface of the layer */
+  areaMm2: number;
+  innerAreaMm2: number;
+  /** Longest extent and the one across it, along the surface */
+  lengthMm: number;
+  widthMm: number;
+  /** Mean thickness of the layer in the opening */
+  thicknessMm: number;
+}
+/** What is needed to fold a flap; the angle and bend are chosen later. */
+export interface Hinge { hinge: [Vec3, Vec3]; outward: Vec3; towards: Vec3; minBendMm: number }
+
+export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This structure'): Promise<LayerOpening> {
+  return withManifold((scope) => {
+    const { keep, wasm } = scope;
+    const chart = chartFor(cut.points, cut.normals);
+    const layer = measureLayer(mesh, chart, cut.points, cut);
+    if (layer.coverage < 0.05) throw new GeometryError('empty_result', `The line does not lie on ${name}.`);
+    const target = scope.solid(mesh, name);
+    const before = target.volume();
+
+    const blades: Manifold[] = cut.slits.map((slit) => layerCutter(scope, layer, track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm)));
+    for (const hole of cut.burrHoles) blades.push(burrHole(scope, mesh, hole, cut));
+    let rest = blades.length ? keep(target.subtract(blades.length > 1 ? keep(wasm.Manifold.union(blades)) : blades[0])) : target;
+    if (blades.length && before - rest.volume() < 1e-3) throw new GeometryError('empty_result', `The cut does not reach ${name}.`);
+    let lostMm3 = before - rest.volume();
+
+    const regions = cut.panels.map((panel) => region(scope, flatten(chart, [...panel.line, ...(panel.closing ?? [])])));
+    const pieces: LayerOpening['pieces'] = [];
+    let crumbs = 0;
+    for (const [i, panel] of cut.panels.entries()) {
+      const [inside, outside] = rest.split(layerCutter(scope, layer, regions[i])).map(keep);
+      if (inside.isEmpty()) throw new GeometryError('empty_result', `The outline does not reach ${name}.`);
+      const tidy = withoutCrumbs(inside, Math.max(cut.crumbMm3 ?? 20, inside.volume() * 0.01));
+      crumbs += tidy.count;
+      lostMm3 += tidy.mm3;
+      pieces.push({ mesh: tidy.mesh, volumeMm3: inside.volume() - tidy.mm3, fold: panel.hinged ? hingeOf(layer, panel.line, panel.closing ?? []) : null });
+      rest = outside;
+    }
+    if (rest.isEmpty()) throw new GeometryError('empty_result', `Nothing would be left of ${name}.`);
+    // Splinters at the edge of the opening; parts elsewhere are left alone.
+    const tidy = withoutCrumbs(rest, cut.crumbMm3 ?? 20, boxOf(layer));
+    lostMm3 += tidy.mm3;
+    crumbs += tidy.count;
+
+    const open = regions.length ? regions : cut.slits.map((slit) => track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm));
+    const areas = open.map((polygons) => [openingArea(layer, polygons), openingArea(layer, polygons, 'inner')]);
+    const sum = (k: 0 | 1) => areas.reduce((total, a) => total + a[k], 0);
+    return { rest: tidy.mesh, pieces, lostMm3, crumbs, areaMm2: sum(0), innerAreaMm2: sum(1), ...extent(open.flat(2) as Point2[]), thicknessMm: meanThickness(layer, open) };
+  });
+}
+
+function burrHole(scope: ManifoldScope, mesh: MeshData, hole: LayerCut['burrHoles'][number], limits: Pick<LayerCut, 'gapMm' | 'maxDepthMm'>): Manifold {
+  const above = 12;
+  const start = along(hole.center, hole.normal, above);
+  const down = scale(hole.normal, -1);
+  // Depth of the layer over the whole width of the bit, so that the floor is opened everywhere.
+  const u = normalize(cross(hole.normal, Math.abs(hole.normal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
+  const v = cross(hole.normal, u);
+  let depth = 0;
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const offset = i === 8 ? ([0, 0, 0] as Vec3) : add(scale(u, Math.cos(a) * hole.radiusMm * 0.9), scale(v, Math.sin(a) * hole.radiusMm * 0.9));
+    const intervals = solidIntervals(mesh, add(start, offset), down, above + limits.maxDepthMm + 20).filter(([from]) => from < above + limits.maxDepthMm);
+    if (!intervals.length || intervals[0][0] > above + 8) continue;
+    let end = intervals[0][1];
+    for (const [from, to] of intervals.slice(1)) if (from - end <= limits.gapMm) end = to;
+    depth = Math.max(depth, Math.min(end - above, limits.maxDepthMm));
+  }
+  if (depth <= 0) throw new GeometryError('empty_result', 'A burr hole does not meet the bone. Move the outline or change the number of holes.');
+  return scope.tool({ kind: 'frustum', a: along(hole.center, hole.normal, 5), b: along(hole.center, down, depth + 0.6), radiusA: hole.radiusMm, radiusB: hole.radiusMm });
+}
+
+/** Drops tiny separate solids. Cavities (inner shells) count negative and always stay. */
+function withoutCrumbs(solid: Manifold, below: number, within?: { min: Vec3; max: Vec3 }): { mesh: MeshData; count: number; mm3: number } {
+  const parts = solid.decompose();
+  try {
+    if (parts.length > 1) {
+      const kept: Manifold[] = [];
+      let mm3 = 0;
+      for (const part of parts) {
+        const volume = part.volume();
+        const box = within && part.boundingBox();
+        const near = !box || [0, 1, 2].every((c) => box.min[c] <= within!.max[c] && box.max[c] >= within!.min[c]);
+        if (volume > 0 && volume < below && near) mm3 += volume;
+        else kept.push(part);
+      }
+      if (kept.length && kept.length < parts.length) return { mesh: kept.length === 1 ? fromManifold(kept[0]) : mergeMeshes(kept.map(fromManifold)), count: parts.length - kept.length, mm3 };
+    }
+    return { mesh: fromManifold(solid), count: 0, mm3: 0 };
+  } finally {
+    parts.forEach((part) => part.delete());
+  }
+}
+
+function boxOf(layer: LayerMap): { min: Vec3; max: Vec3 } {
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (let j = 0; j < layer.nv; j += 2)
+    for (let i = 0; i < layer.nu; i += 2)
+      for (const field of [layer.outer, layer.inner]) {
+        const p = fromChart(layer.chart, layer.u0 + i * layer.step, layer.v0 + j * layer.step, field[i + j * layer.nu]);
+        for (let c = 0; c < 3; c++) {
+          min[c] = Math.min(min[c], p[c]);
+          max[c] = Math.max(max[c], p[c]);
+        }
+      }
+  return { min, max };
+}
+
+/** The base of a flap as a straight line at the mean height of the tissue along it. */
+function hingeOf(layer: LayerMap, line: Vec3[], closing: Vec3[]): Hinge {
+  const { chart } = layer;
+  const flat = flatten(chart, closing.length >= 2 ? [closing[closing.length - 1], closing[0]] : [line[0], line[line.length - 1]]);
+  const path: Vec3[] = [];
+  for (let i = 0; i <= 24; i++) {
+    const [u, v] = [flat[0][0] + ((flat[1][0] - flat[0][0]) * i) / 24, flat[0][1] + ((flat[1][1] - flat[0][1]) * i) / 24];
+    path.push(fromChart(chart, u, v, sampleLayer(layer, layer.outer, u, v)));
+  }
+  const [a, b] = [path[0], path[24]];
+  const direction = normalize(sub(b, a));
+  const middle = lerp(a, b, 0.5);
+  const radial = sub(path[12], chart.apex);
+  const outward = normalize(sub(radial, scale(direction, dot(radial, direction))));
+  const heights = path.map((p) => dot(sub(p, middle), outward));
+  const thickness = path.reduce((sum, p) => { const { u, v } = toChart(chart, p); return sum + sampleLayer(layer, layer.outer, u, v) - sampleLayer(layer, layer.inner, u, v); }, 0) / path.length;
+  // The line runs in the middle of the tissue: bending shortens the outside as much as it stretches the inside.
+  const level = heights.reduce((x, y) => x + y, 0) / heights.length - Math.min(thickness, 12) / 2;
+  return {
+    hinge: [along(a, outward, level), along(b, outward, level)], outward, towards: centroid(line),
+    // The bend must clear the highest part of the base.
+    minBendMm: (Math.max(...heights) - level) * 1.2 + 1,
+  };
+}
+
+function extent(points: Point2[]): { lengthMm: number; widthMm: number } {
+  let best = { lengthMm: 0, widthMm: 0 };
+  for (let i = 0; i < 90; i++) {
+    const a = (i / 90) * Math.PI;
+    const [c, s] = [Math.cos(a), Math.sin(a)];
+    let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity];
+    for (const [x, y] of points) {
+      const p = x * c + y * s;
+      const q = y * c - x * s;
+      x0 = Math.min(x0, p); x1 = Math.max(x1, p); y0 = Math.min(y0, q); y1 = Math.max(y1, q);
+    }
+    if (x1 - x0 > best.lengthMm) best = { lengthMm: x1 - x0, widthMm: y1 - y0 };
+  }
+  return best;
+}
+function meanThickness(layer: LayerMap, regions: Point2[][][]): number {
+  const points = regions.flat(2) as Point2[];
+  let sum = 0;
+  let count = 0;
+  const [cu, cv] = [points.reduce((s, p) => s + p[0], 0) / points.length, points.reduce((s, p) => s + p[1], 0) / points.length];
+  for (const [u, v] of points)
+    for (const t of [0.3, 0.6, 0.9]) {
+      const [x, y] = [cu + (u - cu) * t, cv + (v - cv) * t];
+      sum += sampleLayer(layer, layer.outer, x, y) - sampleLayer(layer, layer.inner, x, y);
+      count++;
+    }
+  return count ? sum / count : 0;
+}
+
+// ----------------------------------------------------- flaps with a drawn base
+
+export interface AcrossCut {
+  /** Base of the flap, on the surface */
+  hinge: [Vec3, Vec3];
+  /** Outward surface normal at the base */
+  outward: Vec3;
+  /** Points to the side that is detached */
+  free: Vec3;
+  /** Only the superficial layer of this thickness is taken; the rest stays in place */
+  layerMm?: number;
+}
+
+/** Detaches everything on one side of a line drawn across a structure, e.g. the temporalis above its base. */
+export async function detachAbove(mesh: MeshData, cut: AcrossCut, name = 'This structure'): Promise<{ rest: MeshData; flap: MeshData; volumeMm3: number; fold: Hinge }> {
+  return withManifold((scope) => {
+    const { keep } = scope;
+    const direction = normalize(sub(cut.hinge[1], cut.hinge[0]));
+    let normal = normalize(cross(direction, cut.outward));
+    if (dot(normal, cut.free) < 0) normal = scale(normal, -1);
+    const target = scope.solid(mesh, name);
+    const [front, back] = target.splitByPlane(normal, dot(normal, cut.hinge[0])).map(keep);
+    if (front.isEmpty()) throw new GeometryError('empty_result', `Nothing of ${name} lies on that side of the line.`);
+    let flap = front;
+    let rest = back;
+    if (cut.layerMm) {
+      const surface = fromManifold(front);
+      const samples = outwardSamples(surface, cut.outward);
+      if (samples.points.length < 8) throw new GeometryError('invalid_input', 'The outer surface could not be told from the inner one. Draw the line on the outer side.');
+      const chart = chartFor(samples.points, samples.normals);
+      const layer = measureLayer(surface, chart, samples.points, { gapMm: 0.5, maxDepthMm: 60, thicknessMm: cut.layerMm, stepMm: 1.5 });
+      const [u1, v1] = [layer.u0 + (layer.nu - 1) * layer.step, layer.v0 + (layer.nv - 1) * layer.step];
+      const cutter = layerCutter(scope, layer, [[[layer.u0, layer.v0], [u1, layer.v0], [u1, v1], [layer.u0, v1]]], { overMm: 8, exact: true });
+      const [upper, lower] = front.split(cutter).map(keep);
+      if (upper.isEmpty()) throw new GeometryError('empty_result', 'No layer of that thickness could be separated.');
+      flap = upper;
+      rest = keep(back.add(lower));
+    }
+    if (rest.isEmpty()) throw new GeometryError('empty_result', `The line would detach ${name} completely. Move it further up.`);
+    const { mesh: result, mm3 } = withoutCrumbs(flap, flap.volume() * 0.01);
+    return {
+      rest: fromManifold(rest), flap: result, volumeMm3: flap.volume() - mm3,
+      fold: { hinge: cut.hinge, outward: normalize(sub(cut.outward, scale(direction, dot(cut.outward, direction)))), towards: along(lerp(cut.hinge[0], cut.hinge[1], 0.5), normal, 30), minBendMm: 3 },
+    };
+  });
+}
+function outwardSamples({ positions: p, indices: t }: MeshData, outward: Vec3): { points: Vec3[]; normals: Vec3[] } {
+  const points: Vec3[] = [];
+  const normals: Vec3[] = [];
+  const step = Math.max(1, Math.floor(t.length / 3 / 1500));
+  for (let f = 0; f < t.length / 3; f += step) {
+    const [a, b, c] = [0, 1, 2].map((k): Vec3 => { const i = t[f * 3 + k] * 3; return [p[i], p[i + 1], p[i + 2]]; });
+    const n = cross(sub(b, a), sub(c, a));
+    const l = norm(n);
+    if (l < 1e-9 || dot(n, outward) / l < 0.35) continue;
+    points.push(centroid([a, b, c]));
+    normals.push(scale(n, 1 / l));
+  }
+  return { points, normals };
+}
+
+export const foldOf = (hinge: Hinge, angleDeg: number, bendMm: number): FlapFold => foldFor(hinge.hinge, hinge.outward, hinge.towards, angleDeg, Math.max(bendMm, hinge.minBendMm));
+
+/** Outline of a layer as seen from outside; used to show what a cut would open. */
+export const chartOf = (points: Vec3[], normals: Vec3[]) => {
+  const chart = chartFor(points, normals);
+  return { chart, flat: points.map((p) => toChart(chart, p)), reach: Math.max(...points.map((p) => dist(p, points[0]))) };
+};

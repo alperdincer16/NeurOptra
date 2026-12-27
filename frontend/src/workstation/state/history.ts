@@ -1,5 +1,6 @@
 /** Undo and redo act on what the user is working on: masks while segmenting, the plan otherwise. */
 import { create } from 'zustand';
+import { pending } from './operations';
 import { redo, undo, usePlan } from './plan';
 import { useView, view } from './view';
 
@@ -9,7 +10,9 @@ export const maskHistory = { undo: (): void => undefined, redo: (): void => unde
 
 const onMasks = () => view().mode === 'segment';
 export function undoStep(): void {
-  if (onMasks()) maskHistory.undo();
+  if (onMasks()) return maskHistory.undo();
+  // Strokes that are not stored yet are the latest thing the user did.
+  if (pending.current) pending.current.drop();
   else undo();
 }
 export function redoStep(): void {

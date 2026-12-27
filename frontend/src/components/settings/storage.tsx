@@ -19,7 +19,7 @@ export function StorageSettings() {
         return (
           <>
             <SettingsBlock title="Storage" description="Counts the cases you own: original files, images, segmentations, models and plans.">
-              <p className="mb-2"><span className="num text-lg font-medium">{formatBytes(usage.used_bytes)}</span> <span className="text-dim">of {formatBytes(usage.quota_bytes)} used ({formatPercent(share)})</span></p>
+              <p className="mb-2"><span className="text-xl font-medium">{formatBytes(usage.used_bytes)}</span> <span className="text-dim">of {formatBytes(usage.quota_bytes)} used ({formatPercent(share)})</span></p>
               <Progress value={share} label="Storage used" tone={share > 0.95 ? 'danger' : share > 0.8 ? 'warn' : 'accent'} />
               {share > 0.8 && <p className="mt-2 text-[13px] text-warn">Uploads are refused once the storage is full. Delete cases you no longer need. Archiving does not free space.</p>}
             </SettingsBlock>

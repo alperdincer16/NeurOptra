@@ -17,7 +17,7 @@ function FieldFrame({ id, label, hint, error, required, className, children }: F
       )}
       {children}
       {error ? (
-        <p id={`${id}-note`} className="mt-1 text-[13px] text-danger">{error}</p>
+        <p id={`${id}-note`} role="alert" className="mt-1 text-[13px] text-danger">{error}</p>
       ) : hint ? (
         <p id={`${id}-note`} className="mt-1 text-[13px] text-faint">{hint}</p>
       ) : null}

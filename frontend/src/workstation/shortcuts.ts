@@ -4,13 +4,12 @@ import { useEffect } from 'react';
 import { STANDARD_VIEWS, setProjection, type StandardView } from './engine/camera';
 import { currentStage, changeStage, planData } from './state/plan';
 import { redoStep, undoStep } from './state/history';
-import { save } from './state/sync';
 import { useUi } from './state/ui';
 import { setView, view, type SliceKind } from './state/view';
 import { TOOLS } from './tools/catalog';
 import { chooseMode, chooseTool } from './tools/choose';
 import { toolById } from './tools/types';
-import { toggleFullscreen } from './panels/top-bar';
+import { saveAll, toggleFullscreen } from './panels/top-bar';
 import { mainScene, slicePanes } from './views/panes';
 import { player } from './timeline/player';
 import { setObject, setVisible, toggleIsolate } from './state/objects';
@@ -35,7 +34,7 @@ let beforeSingle: 'quad' | 'main3d' | 'slices' = 'quad';
 export const SHORTCUTS: Shortcut[] = [
   { keys: 'Ctrl+Z', label: 'Undo', group: 'General', match: key('z', { ctrl: true, shift: false }), run: undoStep },
   { keys: 'Ctrl+Shift+Z', label: 'Redo', group: 'General', match: (e) => key('z', { ctrl: true, shift: true })(e) || key('y', { ctrl: true })(e), run: redoStep },
-  { keys: 'Ctrl+S', label: 'Save now', group: 'General', match: key('s', { ctrl: true }), run: () => void save() },
+  { keys: 'Ctrl+S', label: 'Save now', group: 'General', match: key('s', { ctrl: true }), run: () => void saveAll() },
   { keys: '?', label: 'Help and shortcuts', group: 'General', match: (e) => e.key === '?', run: () => useUi.setState({ dialog: 'help' }) },
   ...(['review', 'segment', 'edit', 'surgery'] as const).map((mode, i) => ({ keys: `Alt+${i + 1}`, label: `${{ review: 'Review', segment: 'Segment', edit: 'Edit model', surgery: 'Surgery' }[mode]} mode`, group: 'General', match: (e: KeyboardEvent) => e.altKey && e.code === `Digit${i + 1}`, run: () => chooseMode(mode) })),
 

@@ -164,6 +164,11 @@ _NAME_RULES: tuple[tuple[str, str], ...] = (
     (r"vertebra\w*|\bspine\b", "vertebrae"),
     (r"\bbrain\b|cerebr(um|al)|parenchyma", "brain"),
 )
+# Something that is not the structure although it is named after it, such as "excision of brain"
+_ABSENT = re.compile(
+    r"\b(excisions?|resect\w*|cavit(y|ies)|cysts?|defects?|removed|minus|without|not|margins?|distance|"
+    r"burr|craniotomy|implants?|electrodes?|screws?|h(a?)ematoma\w*|non(?! enhanc))\b"
+)
 _LOBE = re.compile(r"(frontal|parietal|temporal|occipital|insula)(?:r|ry)?\b")
 _LEVEL = re.compile(r"(?:^|\b)(c[1-7]|t(?:1[0-2]|[1-9])|l[1-5]|s1)(?:\b|$)")
 _SIDE = re.compile(r"\b(left|right|lh|rh|l|r)\b")
@@ -177,6 +182,8 @@ def _side(text: str) -> str | None:
 def structure_from_name(name: str) -> str:
     """Best guess of the structure behind a file or segment name; ``custom`` when unsure."""
     text = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
+    if _ABSENT.search(text):
+        return "custom"
     for pattern, key in _NAME_RULES[:3]:
         if re.search(pattern, text):
             return key

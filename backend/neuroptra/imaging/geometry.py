@@ -16,6 +16,13 @@ from neuroptra.imaging.types import Affine
 Plane = Literal["axial", "coronal", "sagittal", "oblique", "isotropic"]
 
 LPS_TO_RAS = np.diag([-1.0, -1.0, 1.0, 1.0])
+# glTF is defined as meters with +Y up and the front facing +Z, which puts the patient's right at -X
+GLTF_TO_RAS = np.array(
+    [[-1000.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1000.0, 0.0], [0.0, 1000.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+)
+RAS_TO_GLTF = np.array(
+    [[-0.001, 0.0, 0.0, 0.0], [0.0, 0.0, 0.001, 0.0], [0.0, 0.001, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+)
 _PLANES: tuple[Plane, Plane, Plane] = ("sagittal", "coronal", "axial")
 
 

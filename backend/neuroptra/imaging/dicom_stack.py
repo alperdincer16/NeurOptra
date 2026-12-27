@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 import numpy as np
 import numpy.typing as npt
@@ -185,7 +186,7 @@ def blocks(along: npt.NDArray[np.float64], numbers: npt.NDArray[np.float64]) -> 
     consecutive = np.abs(np.diff(numbers)) <= 1
     cuts = np.flatnonzero(((gaps > 3.5 * nominal) & consecutive) | (gaps > max(15 * nominal, 40.0)))
     edges = [0, *(cuts + 1).tolist(), along.size]
-    return [slice(a, b) for a, b in zip(edges[:-1], edges[1:], strict=True)]
+    return [slice(a, b) for a, b in pairwise(edges)]
 
 
 def layout(along: npt.NDArray[np.float64], thickness: float | None) -> Layout:

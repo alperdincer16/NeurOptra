@@ -1,4 +1,6 @@
 'use client';
+import clsx from 'clsx';
+import { ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import { trackJob } from '@/components/cases/jobs';
 import { Badge, Banner, Button, Checkbox, SelectField, toast } from '@/components/ui';
@@ -96,11 +98,12 @@ function ByHand({ entries }: { entries: SegmentationCapability[] }) {
   for (const entry of entries) byReason.set(entry.reason, [...(byReason.get(entry.reason) ?? []), entry]);
   return (
     <div className="mt-6 border-t border-line pt-3">
-      <button type="button" aria-expanded={open} className="text-sm font-medium hover:underline" onClick={() => setOpen(!open)}>
-        {open ? 'Hide' : 'Show'} {plural(entries.length, 'structure')} that must be drawn by hand here, and why
+      <button type="button" aria-expanded={open} className="flex items-center gap-1.5 text-left text-sm font-medium hover:underline" onClick={() => setOpen(!open)}>
+        <ChevronRight size={14} aria-hidden className={clsx('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
+        {plural(entries.length, 'structure')} that must be drawn by hand here, and why
       </button>
       {open && (
-        <dl className="mt-3 space-y-3 text-[13px]">
+        <dl className="mt-3 space-y-3 pl-5 text-[13px]">
           {[...byReason].map(([reason, group]) => (
             <div key={reason} className="grid gap-x-10 gap-y-0.5 lg:grid-cols-2">
               <dt className="text-dim">{reason}{group[0].requires.length > 0 && ` Needs: ${group[0].requires.join(', ')}.`}</dt>

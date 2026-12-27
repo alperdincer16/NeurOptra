@@ -98,6 +98,7 @@ class LabelMap:
     dims: tuple[int, int, int]
     pieces: list[Piece]
     warnings: list[DataWarning] = field(default_factory=list)
+    series_uid: str | None = None  # the series it was drawn on, if the file names it
 
 
 _EXTENSIONS = re.compile(
@@ -115,9 +116,13 @@ def display_name(name: str, structure: str, deidentify: bool, fallback: str) -> 
     """A name to show. When de-identifying, nothing of a free file name survives but known words."""
     if not deidentify:
         return re.sub(r"[_\s]+", " ", name).strip()[:120] or fallback
-    if structure != "custom":
-        return BY_KEY[structure].label
-    return clean_description(name) or fallback
+    if structure == "custom":
+        return clean_description(name) or fallback
+    label = BY_KEY[structure].label
+    side = re.search(r"(?<![a-z])(left|right)(?![a-z])", name, re.IGNORECASE)
+    if side and side.group(1).lower() not in label.lower():
+        return f"{label}, {side.group(1).lower()}"
+    return label
 
 
 def is_mask(raw: RawImage, kind: str) -> bool:
@@ -279,6 +284,16 @@ def _shifted(affine: Affine, shift: npt.NDArray[np.int64]) -> Affine:
     return moved
 
 
+@dataclass(slots=True, eq=False)
+class _Target:
+    """A grid that a mask may belong to: a known series or an image of the same upload."""
+
+    reference: int | None
+    upload: int | None
+    dims: tuple[int, int, int]
+    affine: Affine
+
+
 def fit(
     label_map: LabelMap,
     references: list[GridReference],
@@ -291,31 +306,35 @@ def fit(
         probe = np.clip(np.sum([piece.data for piece in label_map.pieces], axis=0), 0, 1).astype(np.uint8)
     order = [n for n in [preferred] if n is not None and 0 <= n < len(references)]
     order += [n for n in range(len(references)) if n not in order]
-    grids: list[tuple[int | None, int | None, tuple[int, int, int], Affine]] = [
-        (n, None, references[n].dims, references[n].affine) for n in order
+    grids: list[_Target] = [_Target(n, None, references[n].dims, references[n].affine) for n in order]
+    grids += [_Target(None, n, volume.dims, volume.affine) for n, volume in enumerate(volumes)]
+    named = [
+        grid
+        for grid in grids
+        if grid.upload is not None
+        and label_map.series_uid
+        and volumes[grid.upload].series_uid == label_map.series_uid
     ]
-    grids += [(None, n, volume.dims, volume.affine) for n, volume in enumerate(volumes)]
+    exact = [grid for grid in grids if same_grid(label_map.dims, label_map.affine, grid.dims, grid.affine)]
 
-    def exact(dims: tuple[int, int, int], affine: Affine) -> bool:
-        return same_grid(label_map.dims, label_map.affine, dims, affine)
-
-    chosen = next((grid for grid in grids if exact(grid[2], grid[3])), None)
-    if preferred is not None and order and not exact(grids[0][2], grids[0][3]):
+    chosen: _Target | None = None
+    if preferred is not None and order:
         chosen = grids[0]  # the user named the series
-        if coverage(probe, label_map.affine, chosen[2], chosen[3]) == 0.0:
+        if chosen not in exact and coverage(probe, label_map.affine, chosen.dims, chosen.affine) == 0.0:
             raise ImagingError(
                 "no_overlap", "The mask lies outside the chosen series. It probably belongs to another scan."
             )
-    if chosen is None:
-        overlapping = [
-            (coverage(probe, label_map.affine, dims, affine), index)
-            for index, (_, _, dims, affine) in enumerate(grids)
-        ]
-        inside = [index for share, index in overlapping if share > 0.98]
-        chosen = grids[inside[0]] if inside else None
+    elif candidates := [grid for grid in exact if grid in named] or exact or named:
+        chosen = candidates[0]
+    else:
+        inside = [grid for grid in grids if coverage(probe, label_map.affine, grid.dims, grid.affine) > 0.98]
+        if inside:
+            # The series with the most similar voxels is the one it was most likely drawn on
+            size = abs(np.linalg.det(label_map.affine[:3, :3]))
+            chosen = min(inside, key=lambda g: abs(np.log(abs(np.linalg.det(g.affine[:3, :3])) / size)))
     warnings = label_map.warnings
     if chosen is None:
-        same_size = any(tuple(grid[2]) == label_map.dims for grid in grids)
+        same_size = any(tuple(grid.dims) == label_map.dims for grid in grids)
         reason = (
             "It has the same matrix as a series of this case but a different position, so its orientation "
             "data may have been lost."
@@ -328,7 +347,7 @@ def fit(
         )
         return [_imported(label_map, item, item.data, carrier, None, None, []) for item in label_map.pieces]
 
-    reference, upload, dims, target = chosen
+    reference, upload, dims, target = chosen.reference, chosen.upload, chosen.dims, chosen.affine
     result = []
     for piece in label_map.pieces:
         data, resampled = place(piece.data, label_map.affine, dims, target)
