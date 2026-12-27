@@ -39,11 +39,14 @@ export function RegisterDialog({ moving, series, referenceId, onClose }: { movin
 }
 
 function RegisterForm({ moving, series, referenceId, onClose }: { moving: Series; series: Series[]; referenceId: string | null; onClose: () => void }) {
-  const [movingId, setMovingId] = useState(moving.id);
+  const [mode, setMode] = useState<Registration['mode']>('rigid');
+  // The reference series defines the coordinates of the case, so it can be warped into a copy but never moved.
+  const movable = mode === 'deformable' ? series : series.filter((entry) => entry.id !== referenceId);
+  const [wanted, setWanted] = useState(moving.id);
+  const movingId = movable.some((entry) => entry.id === wanted) ? wanted : movable[0]?.id ?? wanted;
   const others = series.filter((entry) => entry.id !== movingId);
   const [chosen, setChosen] = useState(referenceId);
   const fixedId = others.some((entry) => entry.id === chosen) ? chosen : (others.find((entry) => entry.id === referenceId) ?? others[0])?.id ?? null;
-  const [mode, setMode] = useState<Registration['mode']>('rigid');
   const { pending, message, submit } = useSubmit();
   const options = (list: Series[]) => list.map((entry) => ({ value: entry.id, label: `${describeSeries(entry)}${entry.id === referenceId ? ' (reference)' : ''}` }));
   return (
@@ -60,7 +63,7 @@ function RegisterForm({ moving, series, referenceId, onClose }: { moving: Series
       }}
     >
       {message && <Banner tone="danger">{message}</Banner>}
-      <SelectField label="Move this series" value={movingId} onChange={setMovingId} options={options(series)} />
+      <SelectField label="Move this series" value={movingId} onChange={setWanted} options={options(movable)} />
       <SelectField label="Onto this series" hint="It stays where it is. Usually the reference series." value={fixedId} onChange={setChosen} options={options(others)} />
       <SelectField label="Transformation" value={mode} onChange={(value) => setMode(value as Registration['mode'])} options={registrationModes} />
       <DialogActions>
@@ -102,7 +105,7 @@ function RegistrationRow({ registration, series, mayEdit }: { registration: Regi
   };
   const { metric } = registration;
   return (
-    <li className="grid gap-x-10 gap-y-3 border-b border-line py-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
+    <li className="grid grid-cols-1 gap-x-10 gap-y-3 border-b border-line py-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
       <div className="min-w-0">
         <p><span className="font-medium">{name(registration.moving_series_id)}</span> <span className="text-dim">onto</span> <span className="font-medium">{name(registration.fixed_series_id)}</span></p>
         <p className="mt-0.5 text-[13px] text-dim">{registrationModes.find((mode) => mode.value === registration.mode)?.label} registration, {formatRelative(registration.created_at)}</p>

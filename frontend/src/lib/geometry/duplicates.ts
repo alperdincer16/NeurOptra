@@ -1,5 +1,7 @@
 /** Triangles that occur more than once. */
-import { buildEdgeTable, DisjointSets, NONE } from './connectivity';
+import { buildEdgeTable, DisjointSets, findComponents, NONE } from './connectivity';
+import type { MeshData } from './mesh';
+import { mergeEqualVertices } from './weld';
 
 /**
  * Flags the triangles that must go so that no three points are joined twice. Of equal triangles
@@ -65,6 +67,29 @@ export function findDuplicates(indices: Uint32Array, vertices: number): { remove
     if (touches[wall] && !continues[wall]) drop(t);
   });
   return { remove, count };
+}
+
+/** Flags the triangles of parts that are exact copies of an earlier part at the same place; null when there are none */
+export function findRepeatedParts({ positions, indices }: MeshData): Uint8Array | null {
+  const vertices = positions.length / 3;
+  const merge = mergeEqualVertices(positions);
+  if (merge.count === vertices) return null;
+  const { count, ofTriangle } = findComponents(indices, vertices);
+  if (count < 2) return null;
+  const places = indices.map((v) => merge.remap[v]);
+  const { first } = groupBySameVertices(places);
+  const size = new Uint32Array(count);
+  const matched = new Uint32Array(count);
+  const twin = new Uint32Array(count).fill(NONE);
+  for (let t = 0; t < ofTriangle.length; t++) {
+    const part = ofTriangle[t];
+    size[part]++;
+    if (first[t] === t || ofTriangle[first[t]] === part || !runsAlike(places, first[t], t)) continue;
+    if (twin[part] === NONE) twin[part] = ofTriangle[first[t]];
+    if (twin[part] === ofTriangle[first[t]]) matched[part]++;
+  }
+  const isCopy = size.map((triangles, part) => (matched[part] === triangles && size[twin[part]] === triangles ? 1 : 0));
+  return isCopy.includes(1) ? Uint8Array.from(ofTriangle, (part) => isCopy[part]) : null;
 }
 
 /** Chains the triangles that use the same three vertices, in ascending order */

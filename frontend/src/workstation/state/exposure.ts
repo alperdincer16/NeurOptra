@@ -22,6 +22,7 @@ export interface Exposure {
   angles: { widestDeg: number; narrowestDeg: number } | null;
 }
 export const useExposure = create<{ result: Exposure | null; running: boolean }>(() => ({ result: null, running: false }));
+export const resetExposure = (): void => useExposure.setState({ result: null, running: false });
 export const exposureKey = (targetId: string): string => JSON.stringify([targetId, currentStage().objects.filter((o) => o.visible).map((o) => [o.version_id, o.transform.join()])]);
 
 /** From the position the user looks from now: the surgeon's eye or microscope. */

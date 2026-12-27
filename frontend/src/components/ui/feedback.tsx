@@ -40,7 +40,7 @@ export function Badge({ tone = 'neutral', icon, children, className }: { tone?: 
 export function Progress({ value, label, tone = 'accent' }: { value: number; label?: string; tone?: 'accent' | 'warn' | 'danger' }) {
   const percent = Math.round(Math.min(Math.max(value, 0), 1) * 100);
   return (
-    <div role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label={label} className="h-1.5 w-full overflow-hidden rounded-full bg-raised">
+    <div role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label={label} className="h-1.5 w-full overflow-hidden rounded-full bg-line">
       <div
         className={clsx('h-full rounded-full transition-[width] duration-300', tone === 'accent' && 'bg-accent', tone === 'warn' && 'bg-warn', tone === 'danger' && 'bg-danger')}
         style={{ width: `${percent}%` }}

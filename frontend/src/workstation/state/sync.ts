@@ -56,6 +56,17 @@ export async function save(): Promise<void> {
   await running;
 }
 
+/** For everything the server does with a plan: it must know the plan exactly as it is shown. */
+export async function ensureStored(): Promise<string> {
+  // A new plan without changes has never been stored.
+  if (!usePlan.getState().meta.id && !useCase.getState().readOnly) usePlan.setState({ status: 'dirty' });
+  // Something may change while saving.
+  for (let i = 0; i < 3 && (i === 0 || usePlan.getState().status === 'dirty'); i++) await save();
+  const { meta, saveError } = usePlan.getState();
+  if (!meta.id || hasUnsaved()) throw new Error(saveError ?? (useCase.getState().readOnly ? 'This case has no saved plan yet, and you can only view it.' : 'The plan could not be saved.'));
+  return meta.id;
+}
+
 async function run(): Promise<void> {
   const { document, meta } = usePlan.getState();
   usePlan.setState({ status: 'saving', saveError: null });

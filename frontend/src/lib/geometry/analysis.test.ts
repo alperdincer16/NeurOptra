@@ -106,7 +106,7 @@ describe('surfaceDeviation', () => {
     expect(less.p95Mm).toBeLessThan(1e-9);
   });
   it('explains empty input', () => {
-    expect(() => surfaceDeviation(icosphere(1, 1), emptyMesh())).toThrow('The reference has no surface.');
+    expect(() => surfaceDeviation(icosphere(1, 1), emptyMesh())).toThrow('The reference is empty.');
   });
 });
 

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
+import { boundsOf, transformMesh, type MeshData, type Vec3 } from '@/lib/geometry/mesh';
 import { enclosedVolume, surfaceArea } from '@/lib/geometry/measure';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
 import { solidProblems } from '@/lib/geometry/testing/inspect';
 import { subtractTools } from '@/lib/geometry/cut';
-import { add, along, cross, dist, dot, normalize, scale, sub } from '@/lib/vec';
+import { add, along, cross, dist, dot, normalize, scale, sub, translation } from '@/lib/vec';
 import { chartFor, directionAt, fromChart, solidIntervals, toChart } from './chart';
 import { corridorSolids, nearestOnPath, retractTissue } from './corridor';
 import { visibleArea, workingAngles } from './exposure';
@@ -163,6 +163,14 @@ describe('flaps with a drawn base', () => {
     // Folded by half a turn the top points down, outside of its former place.
     expect(Math.min(...down.positions.filter((_, i) => i % 3 === 2))).toBeLessThan(-10);
     expect(Math.max(...down.positions.filter((_, i) => i % 3 === 0))).toBeGreaterThan(20);
+  });
+  it('leaves the same muscle of the other side alone', async () => {
+    const other = transformMesh(muscle, translation([-120, 0, 0]));
+    const { rest, flap, volumeMm3 } = await detachAbove(mergeMeshes([muscle, other]), { hinge: [[5, -30, -10], [5, 30, -10]], outward: [1, 0, 0], free: [0, 0, 1] });
+    closed(rest);
+    expect(volumeMm3).toBeCloseTo(10 * 60 * 45, 0);
+    expect(boundsOf(flap).min[0]).toBeGreaterThan(-6);
+    expect(enclosedVolume(rest)!).toBeCloseTo(10 * 60 * 70 * 2 - volumeMm3, 0);
   });
   it('separates a superficial layer', async () => {
     const { rest, flap, volumeMm3 } = await detachAbove(muscle, { hinge: [[5, -30, -10], [5, 30, -10]], outward: [1, 0, 0], free: [0, 0, 1], layerMm: 3 });

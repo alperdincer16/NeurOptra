@@ -36,7 +36,7 @@ export const administration: HelpTopic = {
           <ul>
             <li><strong>Second factor</strong>: members without one must set it up before they can go on.</li>
             <li><strong>Sign out after inactivity</strong>: between 5 and 240 minutes.</li>
-            <li><strong>Sharing outside the institution</strong>: turning it off ends existing external access at once.</li>
+            <li><strong>Sharing outside the institution</strong>: turning it off blocks existing external access at once. Shares that have not expired come back when it is turned on again, so end them on the case if they should stay closed.</li>
             <li><strong>Longest duration of a share</strong>: applies to new and changed shares.</li>
             <li><strong>De-identification</strong>: members can no longer turn it off. Files that are already stored stay as they are.</li>
             <li><strong>Retention</strong>: archived cases are deleted after the number of days you set.</li>

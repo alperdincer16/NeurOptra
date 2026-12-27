@@ -6,7 +6,7 @@ import { checkSolidity } from './audit';
 import { CarveSessions } from './carve';
 import { surfaceClearance } from './clearance';
 import { decodeMesh, encodeMesh } from './codec';
-import { GeometryError, type GeometryApi } from './contract';
+import type { GeometryApi } from './contract';
 import { booleanMeshes, splitByPlane, splitBySolid, subtractTools, toolMesh } from './cut';
 import { surfaceDeviation } from './deviation';
 import { extrudeFaces, thickenSurface } from './extrude';
@@ -25,9 +25,7 @@ import { smoothMesh } from './smooth';
 import { subdivideMesh } from './subdivide';
 import { assertMesh } from './validate';
 import { maskFromMesh, meshFromMask } from './voxel';
-
-const pending = (): Promise<never> =>
-  Promise.reject(new GeometryError('internal', 'This operation is not available yet.'));
+import { makeWatertight } from './watertight';
 
 export function createGeometryEngine(): GeometryApi {
   const sessions = new CarveSessions();
@@ -70,6 +68,7 @@ export function createGeometryEngine(): GeometryApi {
       return pathInside(path, mesh);
     },
     async section(mesh, plane) {
+      assertMesh(mesh);
       return sectionMesh(mesh, plane);
     },
 
@@ -88,7 +87,9 @@ export function createGeometryEngine(): GeometryApi {
     async repair(mesh, options) {
       return repairMesh(mesh, options);
     },
-    makeWatertight: pending,
+    async makeWatertight(mesh, options) {
+      return makeWatertight(mesh, options);
+    },
     async fillHoles(mesh, options) {
       return fillHoles(mesh, options);
     },
@@ -108,6 +109,7 @@ export function createGeometryEngine(): GeometryApi {
       return separateParts(mesh);
     },
     async merge(meshes) {
+      for (const mesh of meshes) assertMesh(mesh);
       return mergeMeshes(meshes);
     },
 
@@ -119,6 +121,7 @@ export function createGeometryEngine(): GeometryApi {
     },
 
     async encode(mesh) {
+      assertMesh(mesh);
       return encodeMesh(mesh);
     },
     async decode(npmg) {

@@ -200,14 +200,15 @@ export function drawSceneMarks(ctx: CanvasRenderingContext2D, pane: ScenePane, p
       if (p.visible) drawPlate(ctx, trajectory.preferred ? `${trajectory.name} · preferred` : trajectory.name, p.x, p.y - 16, trajectory.color, trajectory.id === state.selectedTrajectory);
     }
   }
-  drawClearances(ctx, projection);
+  drawClearances(ctx, projection, stage);
   if (state.crosshair && !pane.source) drawCursor(ctx, projection, state.cursor);
 }
 
 /** Shortest distances from the selected path to the structures marked as critical. */
-function drawClearances(ctx: CanvasRenderingContext2D, projection: ViewProjection): void {
+function drawClearances(ctx: CanvasRenderingContext2D, projection: ViewProjection, stage: PlanStage): void {
   const { selectedTrajectory } = view();
-  const analysis = selectedTrajectory ? useAnalysis.getState().results[selectedTrajectory] : null;
+  // Another step may not have the path at all.
+  const analysis = stage.trajectories.some((t) => t.id === selectedTrajectory && t.visible) ? useAnalysis.getState().results[selectedTrajectory!] : null;
   if (!analysis) return;
   for (const c of analysis.structures.filter((s) => s.critical).slice(0, 6)) {
     const a = projection.project(c.onPath);

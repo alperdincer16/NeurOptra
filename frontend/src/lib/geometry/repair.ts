@@ -3,9 +3,9 @@ import { buildEdgeTable, isCollapsed, NONE, nextCorner, previousCorner, type Edg
 import { GeometryError, type RepairOptions, type RepairReport } from './contract';
 import { separateFans } from './cutting';
 import { removeDegenerates } from './degenerate';
-import { findDuplicates } from './duplicates';
+import { findDuplicates, findRepeatedParts } from './duplicates';
 import { closeLoops, findHoles } from './fill';
-import { resolveSeams } from './junctions';
+import { resolveSeams, type Seams } from './junctions';
 import { vertexCount, type MeshData } from './mesh';
 import { findInsideOut, largestVolume, measureParts } from './outward';
 import { compactMesh, subsetMesh } from './parts';
@@ -15,8 +15,8 @@ import { mergeCloseVertices } from './weld';
 
 /**
  * Repairs in this order: open edges are joined where their points coincide, repeated triangles
- * removed, triangles turned the same way and outwards, surfaces separated where more than two
- * triangles meet, triangles without area removed, small parts dropped, holes closed.
+ * and parts removed, triangles turned the same way and outwards, surfaces separated where more
+ * than two triangles meet, triangles without area removed, small parts dropped, holes closed.
  *
  * Points move by no more than the weld tolerance. The report compares the result with the input
  * and not with steps in between, so repairing a repaired surface again reports nothing.
@@ -83,11 +83,19 @@ function repairConnections(mesh: MeshData, tolerance: number, fixOrientation: bo
     const seams = resolveSeams(state.positions, state.indices, table, fixOrientation);
     if (splitNonManifold) {
       if (round === 0) report.resolvedNonManifoldEdges = countCrowdedEdges(state, table);
-      state = separate(state, seams.partner);
+      state = separate(state, seams);
+    } else {
+      state = turnOver(state, seams.flip);
     }
-    state = turnOver(state, seams.flip);
     const isSettled = !table.edgeUse.some((use) => use > 2) && duplicates.count === 0;
     if (isSettled || !splitNonManifold || isSame(before, state)) break;
+  }
+
+  const repeated = findRepeatedParts(state);
+  if (repeated) {
+    const triangles = state.flip.length;
+    state = keepTriangles(state, (t) => !repeated[t]);
+    report.removedDuplicateTriangles += triangles - state.flip.length;
   }
 
   const net = compareVertices(state.original, state.indices, vertexCount(mesh));
@@ -157,11 +165,11 @@ function isSame(before: Triangles, after: Triangles): boolean {
 }
 
 /**
- * Gives surfaces that are not connected through `partner` vertices of their own. Where the same
- * two vertices are still joined by several edges, as in a surface that passes them twice, the
- * further edges get a point in their middle.
+ * Gives surfaces that are not connected through `partner` vertices of their own, and turns
+ * triangles over. Where the same two vertices are still joined by several edges, as in a surface
+ * that passes them twice, the further edges get a point in their middle.
  */
-function separate(state: Triangles, partner: Uint32Array): Triangles {
+function separate(state: Triangles, { partner, flip }: Seams): Triangles {
   const vertices = vertexCount(state);
   const { indices, source } = separateFans(state.indices, partner, vertices);
   const points: number[] = [];
@@ -169,7 +177,8 @@ function separate(state: Triangles, partner: Uint32Array): Triangles {
   const { edgeUse, cornerEdges } = buildEdgeTable(indices, source.length);
   const added: number[] = [];
   const addedOriginal: number[] = [];
-  const addedFlip: number[] = [];
+  /** The triangle that each added one was cut from */
+  const parent: number[] = [];
   const original = state.original.slice();
   if (edgeUse.some((use) => use > 2)) {
     const first = new Uint32Array(edgeUse.length).fill(NONE);
@@ -184,7 +193,7 @@ function separate(state: Triangles, partner: Uint32Array): Triangles {
       }
       const sides = d === NONE ? [c] : [c, d];
       if (sides.some((side) => isDivided[Math.floor(side / 3)])) continue; // left for the next round
-      const middle = source.length + points.length / 3 - (source.length - vertices);
+      const middle = vertices + points.length / 3;
       const [a, b] = [indices[c], indices[nextCorner(c)]].map((v) => 3 * source[v]);
       for (let k = 0; k < 3; k++) points.push((state.positions[a + k] + state.positions[b + k]) / 2);
       for (const side of sides) {
@@ -193,26 +202,27 @@ function separate(state: Triangles, partner: Uint32Array): Triangles {
         const [next, previous] = [nextCorner(side), previousCorner(side)];
         added.push(middle, indices[next], indices[previous]);
         addedOriginal.push(NONE, original[next], original[previous]);
-        addedFlip.push(state.flip[t]);
+        parent.push(t);
         indices[next] = middle;
         original[next] = NONE;
       }
     }
   }
-  if (points.length === 0) return { ...state, indices };
+  if (points.length === 0) return turnOver({ ...state, indices }, flip);
   const positions = new Float32Array(state.positions.length + points.length);
   positions.set(state.positions);
   positions.set(points, state.positions.length);
-  return {
-    positions,
-    indices: joinArrays(indices, added),
-    original: joinArrays(original, addedOriginal),
-    flip: Uint8Array.from([...state.flip, ...addedFlip]),
+  const withParts = (flags: Uint8Array): Uint8Array => {
+    const all = new Uint8Array(flags.length + parent.length);
+    all.set(flags);
+    all.set(parent.map((t) => flags[t]), flags.length);
+    return all;
   };
+  const divided = { positions, indices: joinArrays(indices, added), original: joinArrays(original, addedOriginal), flip: withParts(state.flip) };
+  return turnOver(divided, withParts(flip));
 }
 
 function joinArrays(a: Uint32Array, b: number[]): Uint32Array {
-  if (b.length === 0) return a;
   const joined = new Uint32Array(a.length + b.length);
   joined.set(a);
   joined.set(b, a.length);
@@ -246,7 +256,7 @@ function joinOpenVertices({ positions, indices }: MeshData, tolerance: number): 
   return indices.map((v) => target[v]);
 }
 
-/** Edges with more than two triangles, except those that the original vertices already kept apart */
+/** Edges with more than two triangles, except where the original vertices kept the surfaces apart: pairs of triangles and at most one rim */
 function countCrowdedEdges({ indices, original }: Triangles, { cornerEdges, edgeUse }: EdgeTable): number {
   const uses = new Map<number, Map<number, number>>();
   const span = 2 ** 26;
@@ -260,7 +270,10 @@ function countCrowdedEdges({ indices, original }: Triangles, { cornerEdges, edge
     pairs.set(key, (pairs.get(key) ?? 0) + 1);
   }
   let count = 0;
-  for (const pairs of uses.values()) if ([...pairs.values()].some((triangles) => triangles !== 2)) count++;
+  for (const pairs of uses.values()) {
+    const numbers = [...pairs.values()];
+    if (numbers.some((triangles) => triangles > 2) || numbers.filter((triangles) => triangles === 1).length > 1) count++;
+  }
   return count;
 }
 

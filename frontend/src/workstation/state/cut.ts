@@ -11,7 +11,8 @@ import { session } from '../session';
 import { findMesh } from './case';
 import { commitEdit } from './edit';
 import { busy, commit } from './operations';
-import { stageObjectOf } from './plan';
+import { onFinalIds, stageObjectOf } from './plan';
+import { remapIds } from './plan-data';
 import { options } from './tool-options';
 import { transformMesh } from '@/lib/geometry/mesh';
 
@@ -22,6 +23,7 @@ interface CutState {
   shape: { meshId: string; matrix: Matrix4Elements } | null;
 }
 export const useCut = create<CutState>(() => ({ pending: null, shape: null }));
+onFinalIds((map) => useCut.setState((s) => remapIds({ pending: s.pending, shape: s.shape }, map)));
 
 const ghost = (mesh: MeshData, matrix: number[], color: string, opacity: number): THREE.Object3D => {
   const object = new THREE.Mesh(shadedGeometry(mesh), solidMaterial(color, { opacity, material: 'matte' }));

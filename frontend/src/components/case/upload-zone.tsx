@@ -68,7 +68,7 @@ export function ChooseFiles({ onFiles, primary }: { onFiles: (selection: Selecti
 }
 
 /** Takes files, shows what was found and how it will be read, then starts the upload. */
-export function UploadZone({ item, series }: { item: Case; series: Series[] }) {
+export function UploadZone({ item, series, busy }: { item: Case; series: Series[]; /** Files are on their way already */ busy: boolean }) {
   const [selection, setSelection] = useState<Selection | null>(null);
   const add = (found: Selection) => {
     if (!found.files.length) {
@@ -84,7 +84,7 @@ export function UploadZone({ item, series }: { item: Case; series: Series[] }) {
   const over = useFileDrop(add);
 
   if (selection) return <Review item={item} series={series} selection={selection} onAdd={add} onDone={() => setSelection(null)} over={over} />;
-  const first = series.length === 0;
+  const first = series.length === 0 && !busy;
   return (
     <div className={clsx('rounded-lg border border-dashed px-5 transition-colors', first ? 'py-10' : 'py-4', over ? 'border-accent bg-accent-soft' : 'border-line-strong')}>
       <div className={clsx('flex flex-wrap items-center gap-x-6 gap-y-4', first && 'flex-col text-center')}>
@@ -137,16 +137,16 @@ function Review({ item, series, selection, onAdd, onDone, over }: { item: Case; 
         <div className="flex gap-2"><ChooseFiles onFiles={onAdd} /></div>
       </div>
 
-      <div className="mt-4 grid gap-x-10 gap-y-5 border-t border-line pt-4 lg:grid-cols-2">
+      <div className="mt-4 grid grid-cols-1 gap-x-10 gap-y-5 border-t border-line pt-4 lg:grid-cols-2">
         <Switch
           checked={deidentify}
           onChange={setDeidentify}
           label="Remove identifying header fields"
           description={deidentify
-            ? 'Name, date of birth, hospital numbers and similar DICOM fields are blanked during the import. Text burned into the images stays, and so does a face that can be reconstructed from the scan.'
+            ? 'Only technical fields are kept. Names, dates, hospital numbers and free text are removed from DICOM headers during the import. Text burned into the images stays, and so does a face that can be reconstructed from the scan.'
             : 'The files are stored as they are, with everything their headers say about the patient.'}
         />
-        <div className="grid content-start gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 content-start gap-4 sm:grid-cols-2">
           <SelectField
             label="Read as"
             value={kind}

@@ -16,12 +16,13 @@ export function DevelopmentMail({ to }: { to?: string }) {
 
   useEffect(() => {
     let timer = 0;
-    let stopped = false;
+    const leaving = new AbortController();
     const look = async () => {
       try {
-        const response = await request('/dev/outbox', { background: true });
-        if (stopped) return;
-        setMails((await response.json()) as OutboxEmail[]);
+        const response = await request('/dev/outbox', { background: true, signal: leaving.signal });
+        const list = (await response.json()) as OutboxEmail[];
+        if (leaving.signal.aborted) return;
+        setMails(list);
         timer = window.setTimeout(look, 3000);
       } catch {
         // Not a development server, or not reachable: do not ask again.
@@ -29,7 +30,7 @@ export function DevelopmentMail({ to }: { to?: string }) {
     };
     void look();
     return () => {
-      stopped = true;
+      leaving.abort();
       window.clearTimeout(timer);
     };
   }, []);

@@ -47,12 +47,15 @@ export function blendStages(a: PlanStage, b: PlanStage, t: number, fallback: Cam
   return { objects: objects.filter((o) => o.opacity > 0.01), camera: ca && cb ? interpolateCamera(ca, cb, t) : null, meshes: new Map() };
 }
 
+/** Steps without a view of their own are seen as the first step that has one. */
+export const openingCamera = (stages: PlanStage[]): CameraState | null => stages.find((s) => s.camera)?.camera ?? null;
+
 /** Shows the plan at a position without changing it. */
 export function showPosition(position: number): void {
   const { stages } = planData();
   const at = Math.min(stages.length - 1, Math.max(0, position));
   const i = Math.min(stages.length - 2, Math.floor(at));
-  live.playback = stages.length < 2 ? null : blendStages(stages[i], stages[i + 1], ease(at - i), view().camera);
+  live.playback = stages.length < 2 ? null : blendStages(stages[i], stages[i + 1], ease(at - i), openingCamera(stages) ?? view().camera);
   usePlayer.setState({ position: at });
   redrawScenes();
 }

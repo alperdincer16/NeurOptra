@@ -27,7 +27,7 @@ export function UploadIndicator() {
   const share = importing ? (first.job?.progress ?? 0) : first.totalBytes ? first.sentBytes / first.totalBytes : 0;
   const troubled = first.state === 'failed' || first.state === 'waiting';
   const label = {
-    failed: 'Upload stopped',
+    failed: first.job ? 'Import failed' : 'Upload stopped',
     waiting: 'Connection lost',
     paused: 'Upload paused',
     uploading: 'Uploading',

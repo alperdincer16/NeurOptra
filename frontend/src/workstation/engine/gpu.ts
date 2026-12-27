@@ -7,6 +7,9 @@
  */
 import * as THREE from 'three';
 
+/** The shaders write display values themselves, so a clear color must not be converted to linear light. */
+export const asShown = (color: THREE.ColorRepresentation): THREE.Color => new THREE.Color(color).convertLinearToSRGB();
+
 export class Gpu {
   readonly renderer: THREE.WebGLRenderer;
   readonly gl: WebGL2RenderingContext;
@@ -50,7 +53,7 @@ export class Gpu {
     this.renderer.setViewport(0, 0, width, height);
     this.renderer.setScissor(0, 0, width, height);
     this.renderer.setScissorTest(true);
-    this.renderer.setClearColor(clear, 1);
+    this.renderer.setClearColor(asShown(clear), 1);
     this.renderer.clear();
   }
 
@@ -60,6 +63,11 @@ export class Gpu {
     target.imageSmoothingEnabled = width !== targetWidth;
     target.drawImage(this.canvas, 0, this.canvas.height - height, width, height, 0, 0, targetWidth, targetHeight);
     target.globalCompositeOperation = 'source-over';
+  }
+
+  /** Gives the memory of a large picture back; the next pane sizes the buffer as it needs. */
+  trim(): void {
+    this.renderer.setSize(16, 16, false);
   }
 
   dispose(): void {

@@ -18,7 +18,7 @@ export interface LiveObject {
 }
 
 /** Deviation or thickness shown as colors on one surface version. */
-export interface HeatMap { versionId: string; values: Float32Array; range: [number, number]; title: string }
+export interface HeatMap { versionId: string; values: Float32Array; /** Full color from here on, and pale colors below */ range: [number, number]; title: string }
 
 export const live = {
   objects: new Map<string, LiveObject>(),
@@ -35,6 +35,13 @@ export const live = {
   playback: null as { objects: StageObject[]; camera: CameraState | null; meshes: Map<string, GpuMesh> } | null,
 };
 
+/** Structures got their final ids. */
+export function renameLive(map: ReadonlyMap<string, string>): void {
+  const name = (id: string) => map.get(id) ?? id;
+  live.objects = new Map([...live.objects].map(([id, object]) => [name(id), object]));
+  live.faded = new Set([...live.faded].map(name));
+  live.raised = new Set([...live.raised].map(name));
+}
 /** While a tool aims at a layer, that layer is solid and those above it are translucent. */
 export function aimAt(targets: string[], above: string[]): void {
   live.raised = new Set(targets);

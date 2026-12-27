@@ -19,7 +19,7 @@ export function StorageSettings() {
         return (
           <>
             <SettingsBlock title="Storage" description="Counts the cases you own: original files, images, segmentations, models and plans.">
-              <p className="mb-2"><span className="text-xl font-medium">{formatBytes(usage.used_bytes)}</span> <span className="text-dim">of {formatBytes(usage.quota_bytes)} used ({formatPercent(share)})</span></p>
+              <p className="mb-2"><span className="text-xl font-medium">{formatBytes(usage.used_bytes)}</span> <span className="text-dim">of {formatBytes(usage.quota_bytes)} used{share >= 0.01 && ` (${formatPercent(share)})`}</span></p>
               <Progress value={share} label="Storage used" tone={share > 0.95 ? 'danger' : share > 0.8 ? 'warn' : 'accent'} />
               {share > 0.8 && <p className="mt-2 text-[13px] text-warn">Uploads are refused once the storage is full. Delete cases you no longer need. Archiving does not free space.</p>}
             </SettingsBlock>
@@ -27,9 +27,9 @@ export function StorageSettings() {
               {cases.length ? (
                 <ul className="border-t border-line">
                   {cases.map((entry) => (
-                    <li key={entry.case_id} className="grid items-center gap-x-6 gap-y-1 border-b border-line py-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,12rem)_5rem]">
+                    <li key={entry.case_id} className="grid grid-cols-1 items-center gap-x-6 gap-y-1 border-b border-line py-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,12rem)_5rem]">
                       <Link href={casePath(entry.case_id)} className="truncate font-medium hover:underline">{entry.name}</Link>
-                      <span aria-hidden className="h-1.5 rounded-full bg-accent max-sm:hidden" style={{ width: `${Math.max(1, (entry.bytes / largest) * 100)}%` }} />
+                      <span aria-hidden className="h-1.5 rounded-full bg-accent max-sm:hidden" style={{ width: entry.bytes ? `${Math.max(1, (entry.bytes / largest) * 100)}%` : 0 }} />
                       <span className="num text-xs text-dim sm:text-right">{formatBytes(entry.bytes)}</span>
                     </li>
                   ))}

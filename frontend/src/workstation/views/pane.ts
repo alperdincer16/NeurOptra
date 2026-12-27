@@ -197,6 +197,15 @@ export abstract class Pane {
 export const SANS = "'IBM Plex Sans Variable', 'IBM Plex Sans', system-ui, sans-serif";
 export const MONO = "'IBM Plex Mono', ui-monospace, monospace";
 
+/** Pictures for print have a light background; plain lettering is dark on them. */
+const onPaper = new WeakSet<HTMLCanvasElement>();
+export function setPaper(canvas: HTMLCanvasElement, background: string): void {
+  const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(background.slice(i, i + 2), 16));
+  if (0.3 * r + 0.59 * g + 0.11 * b > 140) onPaper.add(canvas);
+  else onPaper.delete(canvas);
+}
+const PLAIN = /^#(ffffff|e6ecf5)$/;
+
 /** Text that stays readable on bright and dark parts of an image. */
 export function drawText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, options: { color?: string; font?: string; align?: CanvasTextAlign; baseline?: CanvasTextBaseline } = {}): void {
   ctx.font = options.font ?? `11px ${MONO}`;
@@ -204,9 +213,11 @@ export function drawText(ctx: CanvasRenderingContext2D, text: string, x: number,
   ctx.textBaseline = options.baseline ?? 'alphabetic';
   ctx.lineJoin = 'round';
   ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(5, 9, 16, 0.85)';
+  const color = options.color ?? '#e6ecf5';
+  const paper = onPaper.has(ctx.canvas);
+  ctx.strokeStyle = paper ? 'rgba(255, 255, 255, 0.9)' : 'rgba(5, 9, 16, 0.85)';
   ctx.strokeText(text, x, y);
-  ctx.fillStyle = options.color ?? '#e6ecf5';
+  ctx.fillStyle = paper && PLAIN.test(color) ? '#1b2536' : color;
   ctx.fillText(text, x, y);
 }
 
@@ -256,7 +267,7 @@ export function strokeLine(ctx: CanvasRenderingContext2D, points: { x: number; y
   trace();
   ctx.setLineDash([]);
   ctx.lineWidth = width + 2;
-  ctx.strokeStyle = 'rgba(5, 9, 16, 0.55)';
+  ctx.strokeStyle = onPaper.has(ctx.canvas) ? 'rgba(255, 255, 255, 0.7)' : 'rgba(5, 9, 16, 0.55)';
   ctx.stroke();
   ctx.setLineDash(options.dash ?? []);
   ctx.lineWidth = width;

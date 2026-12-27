@@ -2,9 +2,10 @@
  * The surface between the inside and the outside of a voxel grid, by marching cubes.
  *
  * The result is always closed and manifold. The cases are not taken from the classic table but
- * derived here from one rule per cube face, which two neighboring cubes apply alike: diagonal
- * inside corners are separated. In addition, no triangle has a diagonal inside a cube face,
- * where the neighboring cube could use the same one.
+ * derived here from one rule per cube face, which two neighboring cubes apply alike: inside
+ * corners that lie diagonally across a face are connected, so that a thin vessel does not fall
+ * apart where it steps from one row of voxels to the next. In addition, no triangle has a
+ * diagonal inside a cube face, where the neighboring cube could use the same one.
  */
 import { GrowingIndices, GrowingPoints } from './buffers';
 import type { Vec3 } from './mesh';
@@ -31,16 +32,16 @@ const shareFace = (a: number, b: number): boolean => EDGE_FACES[a].some((face) =
 
 /** Triangles of each of the 256 cases as triples of cube edges */
 const CASES: readonly Uint8Array[] = Array.from({ length: 256 }, (_, inside) => {
-  // On every face, each run of inside corners is cut off by a line from the edge where the walk
-  // around the face enters the run to the edge where it leaves. Together the lines form loops.
+  // On every face, each run of outside corners is cut off by a line from the edge where the walk
+  // around the face leaves the run to the edge where it entered. Together the lines form loops.
   const next = new Map<number, number>();
   for (const face of FACES) {
     for (let i = 0; i < 4; i++) {
       const isInside = (k: number): boolean => ((inside >> face[(k + 8) % 4]) & 1) === 1;
-      if (!isInside(i) || isInside(i - 1)) continue;
+      if (isInside(i) || !isInside(i - 1)) continue;
       let end = i;
-      while (isInside(end + 1)) end++;
-      next.set(edgeBetween(face[(i + 3) % 4], face[i]), edgeBetween(face[end % 4], face[(end + 1) % 4]));
+      while (!isInside(end + 1)) end++;
+      next.set(edgeBetween(face[end % 4], face[(end + 1) % 4]), edgeBetween(face[(i + 3) % 4], face[i]));
     }
   }
   const triangles: number[] = [];
@@ -73,13 +74,16 @@ function triangulate(loop: number[]): number[] | null {
   return null;
 }
 
+/** Where the surface crosses the grid edge that runs from the point (x, y, z) along an axis, 0 to 1 */
+export type PlaceVertex = (x: number, y: number, z: number, axis: number) => number;
+
 /**
  * Extracts the surface around the grid points with a nonzero `inside` byte, in grid coordinates,
- * oriented outwards. Everything beyond the grid is outside. With `distance` (any field that
- * changes sign between inside and outside points) the vertices are placed by interpolation,
- * otherwise halfway. They keep a small distance from the grid points so that no triangle degenerates.
+ * oriented outwards. Everything beyond the grid is outside. `place` is asked once for every
+ * vertex, in their order; without it they lie halfway between the grid points. They always keep a
+ * small distance from the grid points so that no triangle degenerates.
  */
-export function extractSurface(inside: Uint8Array, dims: Vec3, distance?: Float32Array): { points: GrowingPoints; indices: Uint32Array } {
+export function extractSurface(inside: Uint8Array, dims: Vec3, place?: PlaceVertex): { points: GrowingPoints; indices: Uint32Array } {
   const [nx, ny, nz] = dims;
   // A frame of outside points around the grid saves all border checks
   const width = nx + 2;
@@ -107,21 +111,14 @@ export function extractSurface(inside: Uint8Array, dims: Vec3, distance?: Float3
   const stores = [xBelow, xBelow, xAbove, xAbove, yBelow, yBelow, yAbove, yAbove, zBetween, zBetween, zBetween, zBetween];
   const offsets = EDGE_CORNERS.map(([corner]) => (corner & 1) + width * ((corner >> 1) & 1));
 
-  const fieldAt = (i: number, j: number, k: number): number =>
-    i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz ? NaN : distance![i + nx * (j + ny * k)];
   const vertexOn = (edge: number, i: number, j: number, k: number): number => {
-    const [a, b] = EDGE_CORNERS[edge];
-    const x = i + (a & 1);
-    const y = j + ((a >> 1) & 1);
-    const z = k + (a >> 2);
-    let at = 0.5;
-    if (distance) {
-      const from = fieldAt(x, y, z);
-      const to = fieldAt(i + (b & 1), j + ((b >> 1) & 1), k + (b >> 2));
-      const crossing = from / (from - to);
-      if (crossing >= 0 && crossing <= 1) at = Math.min(0.98, Math.max(0.02, crossing));
-    }
-    return points.push(x + (edge < 4 ? at : 0), y + (edge >= 4 && edge < 8 ? at : 0), z + (edge >= 8 ? at : 0));
+    const [corner] = EDGE_CORNERS[edge];
+    const x = i + (corner & 1);
+    const y = j + ((corner >> 1) & 1);
+    const z = k + (corner >> 2);
+    const axis = edge >> 2;
+    const at = place ? Math.min(0.98, Math.max(0.02, place(x, y, z, axis))) : 0.5;
+    return points.push(x + (axis === 0 ? at : 0), y + (axis === 1 ? at : 0), z + (axis === 2 ? at : 0));
   };
 
   const vertex = new Uint32Array(12);

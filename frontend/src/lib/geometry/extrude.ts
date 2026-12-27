@@ -3,6 +3,7 @@ import { auditEdges } from './audit';
 import { NearestPoint, TriangleTree } from './bvh';
 import { findComponents, NONE } from './connectivity';
 import { GeometryError } from './contract';
+import { removeDegenerates } from './degenerate';
 import { countSelfIntersections } from './intersections';
 import { triangleCount, vertexCount, type MeshData, type Vec3 } from './mesh';
 import { compactMesh } from './parts';
@@ -39,7 +40,7 @@ export function extrudeFaces(mesh: MeshData, { faces, distanceMm, direction }: E
     offsets = region.unitOffsets().map((value) => value * distanceMm);
   }
   const { mesh: result } = region.sweep(offsets, wholeOpenPieces(region));
-  return compactMesh(result.positions, result.indices);
+  return removeDegenerates(compactMesh(result.positions, result.indices)).mesh;
 }
 
 /** Whether the connected piece of a triangle is open and completely selected */
@@ -90,7 +91,9 @@ export function thickenSurface(mesh: MeshData, { thicknessMm }: { thicknessMm: n
       for (const triangle of [s, t]) for (let c = 3 * triangle; c < 3 * triangle + 3; c++) affected.add(pointOfVertex[sheet.indices[c]]);
     });
     affected.delete(NONE);
-    if (meetings <= tolerated || affected.size === 0 || round === MAX_CORRECTIONS) return compactMesh(sheet.positions, sheet.indices);
+    if (meetings <= tolerated || affected.size === 0 || round === MAX_CORRECTIONS) {
+      return removeDegenerates(compactMesh(sheet.positions, sheet.indices)).mesh;
+    }
     for (const point of affected) depth[point] *= 0.7;
   }
 }

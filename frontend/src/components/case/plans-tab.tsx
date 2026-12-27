@@ -116,7 +116,7 @@ function Row({ item, mayEdit, plan, depth }: CaseTabProps & { plan: Plan; depth:
 
   return (
     <li className="flex items-start gap-3 border-b border-line py-3" aria-level={depth + 1}>
-      <div className="grid min-w-0 flex-1 gap-x-6 gap-y-1 md:grid-cols-[minmax(0,1fr)_15rem]">
+      <div className="grid grid-cols-1 min-w-0 flex-1 gap-x-6 gap-y-1 md:grid-cols-[minmax(0,1fr)_15rem]">
         <div className="relative min-w-0" style={{ paddingLeft: indent }}>
           {depth > 0 && <svg aria-hidden width="18" height="22" viewBox="0 0 18 22" fill="none" stroke="currentColor" className="absolute top-0 text-line-strong" style={{ left: indent - 26 }}><path d="M5 0v9a4 4 0 0 0 4 4h8" /></svg>}
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1">

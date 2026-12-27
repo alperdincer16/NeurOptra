@@ -1,6 +1,8 @@
 /** Accounts, one-time codes and synthetic images for the end-to-end tests. */
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { createHmac, randomBytes } = require('node:crypto');
+const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { gzipSync } = require('node:zlib');
 const { expect } = require('playwright/test');
 
@@ -243,4 +245,121 @@ async function createCase(page, { name, identifier, region, pathology }) {
   return new URL(page.url()).pathname;
 }
 
-module.exports = { run, person, mailLink, createAccount, signIn, openCases, signOut, oneTimeCode, headNifti, headCt, createCase };
+/** Clicks what starts a download and returns the name and the content of the file. */
+async function downloadFrom(page, start) {
+  const waiting = page.waitForEvent('download');
+  await start();
+  const download = await waiting;
+  return { name: download.suggestedFilename(), content: readFileSync(await download.path()) };
+}
+
+/** Writes an examination of one CT series into a folder and returns the folder. */
+function ctFolder(directory) {
+  const folder = join(directory, 'examination');
+  mkdirSync(folder, { recursive: true });
+  for (const { name, buffer } of headCt()) writeFileSync(join(folder, name), buffer);
+  return folder;
+}
+
+// ------------------------------------------------------------------- what the workstation does
+
+/** Requests with the session of a page, for things that are otherwise made in the workstation. */
+async function connect(page) {
+  const { csrf_token: token } = await (await page.request.get('/api/auth/session')).json();
+  return async (method, path, options = {}) => {
+    const answer = await page.request.fetch(`/api${path}`, { method, ...options, headers: { 'X-CSRF-Token': token, ...options.headers } });
+    expect(answer.ok(), `${method} ${path}: ${answer.status()}`).toBe(true);
+    return answer.status() === 204 ? null : answer.json();
+  };
+}
+
+/** Creates a case with one imported T1 series and returns its address and the series. */
+async function createCaseWithImages(page, details) {
+  const address = await createCase(page, details);
+  await page.getByTestId('upload-files').setInputFiles([headNifti()]);
+  await page.getByRole('button', { name: 'Start upload' }).click();
+  await expect(page.getByText('Imported 1 series')).toBeVisible({ timeout: 90_000 });
+  const call = await connect(page);
+  const [series] = await call('GET', `${address}/series`);
+  return { address, series, call };
+}
+
+/** Saves a ball as the mask of a new segmentation. Center and radius are in voxels. */
+async function drawBall(call, address, series, { name, structure, center, radius }) {
+  const created = await call('POST', `${address}/segmentations`, { data: { series_id: series.id, name, structure } });
+  return paintBall(call, series, created, { center, radius, note: 'Drawn by hand' });
+}
+
+/** Replaces the mask of a segmentation by a ball, as its next version. */
+async function paintBall(call, series, segmentation, { center, radius, note }) {
+  const [nx, ny, nz] = series.dims;
+  const mask = Buffer.alloc(nx * ny * nz);
+  for (let k = 0; k < nz; k += 1) for (let j = 0; j < ny; j += 1) for (let i = 0; i < nx; i += 1) {
+    if (Math.hypot(i - center[0], j - center[1], k - center[2]) <= radius) mask[i + nx * (j + ny * k)] = 1;
+  }
+  return call('PUT', `/segmentations/${segmentation.id}/mask`, {
+    data: mask,
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Base-Version': String(segmentation.version), 'X-Edit-Note': note },
+  });
+}
+
+/** Waits for a job and returns it. */
+async function finished(call, job) {
+  let last = job;
+  await expect.poll(async () => (last = await call('GET', `/jobs/${job.id}`)).status, { timeout: 60_000 }).toBe('done');
+  return last;
+}
+
+/** A box between two corners as a surface in the binary format of the API (docs/API.md, section 2). */
+function boxSurface([x0, y0, z0], [x1, y1, z1]) {
+  const corners = [0, 1, 2, 3, 4, 5, 6, 7].map((n) => [n & 1 ? x1 : x0, n & 2 ? y1 : y0, n & 4 ? z1 : z0]);
+  const triangles = [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5];
+  // Differences to the previous value, with all lowest bytes first
+  const planes = (values) => Buffer.concat([0, 8, 16, 24].map((shift) => Buffer.from(values.map((value) => (value >>> shift) & 255))));
+  const differences = (values) => values.map((value, index) => (index ? (value - values[index - 1]) >>> 0 : value >>> 0));
+  const bits = (value) => {
+    const buffer = Buffer.alloc(4);
+    buffer.writeFloatLE(value);
+    return buffer.readUInt32LE();
+  };
+  const head = Buffer.alloc(16);
+  head.write('NPMG', 'latin1');
+  [1, corners.length, triangles.length / 3].forEach((value, index) => head.writeUInt32LE(value, 4 + index * 4));
+  return Buffer.concat([
+    head,
+    ...[0, 1, 2].map((axis) => planes(differences(corners.map((corner) => bits(corner[axis]))))),
+    planes(differences(triangles).map((value) => ((value << 1) ^ (value >> 31)) >>> 0)),
+  ]);
+}
+
+/** A plan with one stage per name; every stage shows the given models. */
+function planData(meshes, stages) {
+  const now = new Date().toISOString();
+  return {
+    schema: 1,
+    active_stage_id: 'stage-1',
+    viewpoints: [],
+    critical_mesh_ids: [],
+    stages: stages.map(({ name, kind, measurements = [] }, index) => ({
+      id: `stage-${index + 1}`,
+      name,
+      kind,
+      notes: '',
+      created_at: now,
+      updated_at: now,
+      based_on: index ? { stage_id: `stage-${index}`, updated_at: now } : null,
+      objects: meshes.map((mesh) => ({ mesh_id: mesh.id, version_id: mesh.current_version.id, visible: true, opacity: 1, color: mesh.color, wireframe: false, locked: false, transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], flap: null })),
+      camera: null,
+      clips: [],
+      measurements: measurements.map((entry, number) => ({ id: `measure-${index}-${number}`, points: [], source: 'model', mesh_version_ids: [], created_at: now, ...entry })),
+      annotations: [],
+      trajectories: [],
+      operations: [],
+    })),
+  };
+}
+
+module.exports = {
+  run, person, mailLink, createAccount, signIn, openCases, signOut, oneTimeCode, headNifti, headCt, createCase, downloadFrom, ctFolder,
+  connect, createCaseWithImages, drawBall, paintBall, finished, boxSurface, planData,
+};

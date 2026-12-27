@@ -35,19 +35,24 @@ export function trackJob(job: Job): void {
   setResource<Job[]>(queries.activeJobs(job.case_id).key, (jobs) => [job, ...jobs.filter((other) => other.id !== job.id)]);
 }
 
-export function JobProgress({ job, compact, onCancelled }: { job: Job; compact?: boolean; onCancelled?: () => void }) {
+export function CancelJob({ job, onCancelled, variant }: { job: Job; onCancelled?: () => void; variant?: 'ghost' }) {
   const [cancelling, setCancelling] = useState(false);
-  const stage = job.status === 'queued' ? 'Waiting for a free worker' : job.stage || jobLabel[job.kind];
   const cancel = async () => {
     setCancelling(true);
     try {
       await api.jobs.cancel(job.id);
       onCancelled?.();
     } catch (cause) {
-      toast.error('The job could not be cancelled', cause);
+      toast.error('The job could not be canceled', cause);
       setCancelling(false);
     }
   };
+  return <Button size="sm" variant={variant} loading={cancelling} onClick={() => void cancel()}>Cancel</Button>;
+}
+
+/** `compact` leaves out what kind of job it is and the button, for places that show both themselves. */
+export function JobProgress({ job, compact, onCancelled }: { job: Job; compact?: boolean; onCancelled?: () => void }) {
+  const stage = job.status === 'queued' ? 'Waiting for a free worker' : job.stage || jobLabel[job.kind];
   return (
     <div className="min-w-0" aria-live="off">
       <div className="mb-1.5 flex items-baseline justify-between gap-3 text-[13px]">
@@ -56,7 +61,7 @@ export function JobProgress({ job, compact, onCancelled }: { job: Job; compact?:
       </div>
       <div className="flex items-center gap-3">
         <Progress value={job.progress} label={`${jobLabel[job.kind]}, ${stage}`} />
-        {!compact && <Button size="sm" variant="ghost" loading={cancelling} onClick={() => void cancel()}>Cancel</Button>}
+        {!compact && <CancelJob job={job} variant="ghost" onCancelled={onCancelled} />}
       </div>
     </div>
   );

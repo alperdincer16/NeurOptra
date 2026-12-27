@@ -62,7 +62,7 @@ export const models: HelpTopic = {
               ['GLB', 'Yes', 'Presentations, web and mobile viewers'],
             ]}
           />
-          <p>Coordinates are millimetres in the space of the reference series. Choose <strong>RAS</strong> for research software and <strong>LPS</strong> for software that follows DICOM. The format GLB prescribes metres, and NeurOptra writes it that way.</p>
+          <p>Coordinates are millimeters in the space of the reference series. Choose <strong>RAS</strong> for research software and <strong>LPS</strong> for software that follows DICOM. The format GLB prescribes metres, and NeurOptra writes it that way.</p>
           <p>Surfaces with simulated steps are exported from the workstation. Before you upload an exported model anywhere, remember that the shape of a head can identify a person. See <Link href="/help/limitations">Known limitations</Link>.</p>
         </>
       ),

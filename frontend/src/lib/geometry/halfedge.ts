@@ -155,8 +155,7 @@ export class HalfedgeMesh {
     const b = this.to(h);
     const g = this.twin[h];
     if (g === NONE) {
-      // a triangle attached by one edge or less would disappear together with its rim
-      if (this.twin[next(h)] === NONE || this.twin[previous(h)] === NONE) return false;
+      if (this.twin[next(h)] === NONE && this.twin[previous(h)] === NONE) return false; // a triangle of its own
     } else if (this.isRim(a) && this.isRim(b)) {
       return false;
     }

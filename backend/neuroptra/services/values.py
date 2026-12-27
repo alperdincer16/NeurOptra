@@ -17,6 +17,7 @@ ITEM_BYTES = {"int16": 2, "uint8": 1, "float32": 4}
 IDENTITY = [[float(row == column) for column in range(4)] for row in range(4)]
 
 _UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]+")
+_LINE_ENDS = re.compile(r"\r\n?|[\x0b\x0c\x85\u2028\u2029]")  # as other programs write them
 _MAX_ITEMS = 500
 
 
@@ -43,6 +44,12 @@ def one_line(value: str, limit: int) -> str:
     """Text from a file header, fit for a column and a label."""
     text = " ".join(_UNPRINTABLE.sub(" ", value).split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def several_lines(value: str, limit: int) -> str:
+    """Text that somebody wrote, with nothing but its line breaks."""
+    text = _LINE_ENDS.sub("\n", value).replace("\t", " ")
+    return "\n".join(_UNPRINTABLE.sub("", line).rstrip() for line in text.split("\n")).strip()[:limit]
 
 
 def plain_json(value: Any, depth: int = 0) -> Any:

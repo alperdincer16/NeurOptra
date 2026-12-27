@@ -38,7 +38,7 @@ export function assertMesh(mesh: MeshData, what = 'This surface'): void {
 }
 
 export function assertNotEmpty(mesh: MeshData, what = 'This object'): void {
-  if (mesh.indices.length === 0) throw new GeometryError('invalid_input', `${what} has no surface.`);
+  if (mesh.indices.length === 0) throw new GeometryError('invalid_input', `${what} is empty.`);
 }
 
 /** Checks a face selection and returns one flag per triangle */

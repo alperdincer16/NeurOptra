@@ -65,7 +65,7 @@ const sections: ArticleSection[] = [
     title: 'What is stored in your browser',
     body: (
       <>
-        <p>One cookie, <code>np_session</code>, keeps you signed in. It is strictly necessary, cannot be read by scripts and is removed when the session ends. The browser’s local storage holds your color theme and, while an upload is unfinished, its random identifier so that you can resume it. Images and case details are never written to disk by the browser application.</p>
+        <p>One cookie, <code>np_session</code>, keeps you signed in. It is strictly necessary, cannot be read by scripts and is removed when the session ends. The browser’s local storage holds your color theme, the arrangement of the workstation’s panels and, while an upload is unfinished, its random identifiers so that you can resume it. Images and case details are never written to disk by the browser application.</p>
         <p>There are no analytics, no advertising, no fonts or scripts from other servers, and no calls to external services.</p>
       </>
     ),

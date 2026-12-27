@@ -4,7 +4,7 @@ import { ArrowRight, ChevronRight, MoreVertical, Pencil } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { setArchived, useCaseActions } from '@/components/cases/case-actions';
+import { deleteCase, setArchived, useCaseActions } from '@/components/cases/case-actions';
 import { CaseBadges, caseSubject, hasContent, workstationPath } from '@/components/cases/case-parts';
 import { JobProgress, useCaseJobs } from '@/components/cases/jobs';
 import { pageWidth } from '@/components/shell/page-width';
@@ -92,6 +92,8 @@ function CaseView({ item }: { item: Case }) {
   const props: CaseTabProps = { item, mayEdit: isEditor && !archived, isOwner };
   const ready = hasContent(item);
   const preparing = jobs.filter((job) => job.kind === 'sample');
+  const { data: history } = useResource(queries.jobs(item.id));
+  const notPrepared = !ready && !preparing.length ? history?.find((job) => job.kind === 'sample' && job.status === 'failed') : undefined;
 
   return (
     <main id="content" className={clsx(pageWidth, 'pb-14 pt-5')}>
@@ -131,7 +133,18 @@ function CaseView({ item }: { item: Case }) {
         </div>
       ))}
 
-      <div className="mt-5 grid gap-x-10 xl:grid-cols-[minmax(0,1fr)_17rem]">
+      {notPrepared && (
+        <Banner
+          tone="danger"
+          className="mt-4"
+          title="The sample case could not be prepared"
+          action={isOwner && <Button size="sm" onClick={() => void deleteCase(item).then((gone) => gone && router.replace('/cases'))}>Delete this case</Button>}
+        >
+          {notPrepared.error ?? 'The server gave no reason.'}
+        </Banner>
+      )}
+
+      <div className="mt-5 grid grid-cols-1 gap-x-10 xl:grid-cols-[minmax(0,1fr)_17rem]">
         <Details item={item} onEdit={isEditor ? edit : undefined} />
         <Tabs value={tab} onChange={(next) => url.set({ tab: next === 'imaging' ? null : next })} tabs={tabs} className="min-w-0 xl:order-1">
           <TabPanel value="imaging"><ImagingTab {...props} /></TabPanel>

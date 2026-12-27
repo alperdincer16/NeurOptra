@@ -52,6 +52,8 @@ export interface UploadView {
   recovery: 'retry' | 'choose_again' | null;
   job: Job | null;
   result: IngestResult | null;
+  /** The user wanted to keep identifying fields, but the policy of an institution does not allow it */
+  mustDeidentify: boolean;
 }
 
 export const useUploads = create<{ uploads: UploadView[] }>(() => ({ uploads: [] }));
@@ -422,6 +424,7 @@ class Transfer {
       recovery: this.recovery,
       job: this.job,
       result: this.result,
+      mustDeidentify: !this.options.deidentify && (this.server?.options.deidentify ?? false),
     };
     useUploads.setState(({ uploads }) => ({
       uploads: uploads.some((other) => other.key === this.key) ? uploads.map((other) => (other.key === this.key ? view : other)) : [...uploads, view],

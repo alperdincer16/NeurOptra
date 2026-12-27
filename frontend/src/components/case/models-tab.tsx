@@ -6,13 +6,13 @@ import { Badge, Button, Checkbox, confirm, Dialog, EmptyState, IconButton, KindB
 import { api } from '@/lib/api/client';
 import type { Mesh, MeshVersion, Tractogram } from '@/lib/api/types';
 import { formatCount, formatMeasure, formatMm, formatRelative, plural } from '@/lib/format';
-import { humanize, originLabel } from '@/lib/labels';
+import { originLabel } from '@/lib/labels';
 import { queries } from '@/lib/queries';
 import { refreshResources, setResource, useResource, type Query } from '@/lib/resource';
 import { useStructures } from '@/lib/structures';
 import { useDownload } from '@/lib/use-download';
 import { NameDialog } from './name-dialog';
-import { Block, Fact, Loaded, PhiReminder, Swatch, type CaseTabProps } from './parts';
+import { Block, Loaded, PhiReminder, Swatch, type CaseTabProps } from './parts';
 
 const replace = (saved: Mesh) => setResource<Mesh[]>(queries.meshes(saved.case_id).key, (list) => list.map((entry) => (entry.id === saved.id ? saved : entry)));
 
@@ -102,7 +102,7 @@ function Row({ mesh, mayEdit, isOwner, selected, onSelect, onExport }: CaseTabPr
       <div className="flex items-center gap-3">
         <Checkbox checked={selected} onChange={onSelect} label={<span className="sr-only">Select {mesh.name}</span>} />
         <Swatch color={mesh.color} />
-        <div className="grid min-w-0 flex-1 items-center gap-x-6 gap-y-1 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 min-w-0 flex-1 items-center gap-x-6 gap-y-1 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)]">
           <div className="min-w-0">
             <button type="button" aria-expanded={open} className="flex max-w-full items-center gap-1 text-left font-medium hover:underline" onClick={() => setOpen(!open)}>
               <ChevronRight size={14} aria-hidden className={clsx('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
@@ -130,7 +130,7 @@ function Row({ mesh, mayEdit, isOwner, selected, onSelect, onExport }: CaseTabPr
 function Details({ mesh, mayEdit }: { mesh: Mesh; mayEdit: boolean }) {
   const { original_version: original, current_version: current } = mesh;
   const changed = original.id !== current.id;
-  const rows: { label: string; read: (version: MeshVersion) => string }[] = [
+  const all: { label: string; read: (version: MeshVersion) => string }[] = [
     { label: 'Volume', read: volumeOf },
     { label: 'Surface area', read: (version) => formatMeasure(version.area_cm2, 'cm²') },
     { label: 'Triangles', read: (version) => formatCount(version.triangle_count) },
@@ -139,9 +139,12 @@ function Details({ mesh, mayEdit }: { mesh: Mesh; mayEdit: boolean }) {
     { label: 'Size', read: (version) => version.bounds[1].map((high, axis) => (high - version.bounds[0][axis]).toFixed(0)).join(' × ') + ' mm' },
     { label: 'Largest deviation', read: (version) => (version.deviation ? formatMm(version.deviation.max_mm) : '–') },
     { label: 'Mean deviation', read: (version) => (version.deviation ? formatMm(version.deviation.mean_mm) : '–') },
+    { label: 'Separate parts', read: (version) => numberIn(version, 'components', formatCount) },
+    { label: 'Volume against the voxels', read: (version) => numberIn(version, 'volume_difference_percent', (percent) => (Math.abs(percent) < 0.05 ? 'equal' : `${percent > 0 ? '+' : '−'}${Math.abs(percent).toFixed(1)}%`)) },
   ];
+  const rows = all.filter((row) => row.read(original) !== '–' || row.read(current) !== '–');
   return (
-    <div className="mt-3 grid gap-x-10 gap-y-5 pb-2 md:pl-[3.7rem] xl:grid-cols-2">
+    <div className="mt-3 grid grid-cols-1 gap-x-10 gap-y-5 pb-2 md:pl-[3.7rem] xl:grid-cols-2">
       <div>
         <table className="w-full max-w-lg text-[13px]">
           <thead>
@@ -166,21 +169,39 @@ function Details({ mesh, mayEdit }: { mesh: Mesh; mayEdit: boolean }) {
           {changed && 'The current version was compared with the original.'}
           {mesh.outdated && ' The segmentation has changed since this model was built; rebuild it on the Segmentation tab.'}
         </p>
-        <Quality quality={current.quality} />
+        <Findings version={current} />
       </div>
       <Versions mesh={mesh} mayEdit={mayEdit} />
     </div>
   );
 }
 
-/** Further findings of the server, as far as they are simple values. */
-function Quality({ quality }: { quality: Record<string, unknown> }) {
-  const facts = Object.entries(quality).filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value) && value !== '');
-  if (!facts.length) return null;
+const numberIn = (version: MeshVersion, key: string, format: (value: number) => string): string => {
+  const value = version.quality[key];
+  return typeof value === 'number' ? format(value) : '–';
+};
+
+const defects: Record<string, [one: string, many: string]> = {
+  boundary_edges: ['open edge', 'open edges'],
+  non_manifold_edges: ['edge shared by more than two triangles', 'edges shared by more than two triangles'],
+  misoriented_edges: ['edge between triangles that face different ways', 'edges between triangles that face different ways'],
+  degenerate_triangles: ['collapsed triangle', 'collapsed triangles'],
+  genus: ['tunnel through the surface', 'tunnels through the surface'],
+};
+
+/** What the server noticed about a surface, only where there is something to say. */
+function Findings({ version }: { version: MeshVersion }) {
+  const { notes } = version.quality;
+  const found = Object.entries(defects)
+    .map(([key, [one, many]]) => [version.quality[key], one, many] as const)
+    .flatMap(([count, one, many]) => (typeof count === 'number' && count > 0 ? [plural(count, one, many)] : []));
+  const lines = [...(Array.isArray(notes) ? notes.map(String) : []), ...(found.length ? [`Found in the surface: ${found.join(', ')}.`] : [])];
+  if (!lines.length) return null;
   return (
-    <dl className="mt-3 flex flex-wrap gap-x-8 gap-y-2">
-      {facts.map(([key, value]) => <Fact key={key} label={humanize(key)}><span className="num text-xs">{typeof value === 'number' ? (Number.isInteger(value) ? formatCount(value) : value.toFixed(3)) : typeof value === 'boolean' ? (value ? 'yes' : 'no') : String(value)}</span></Fact>)}
-    </dl>
+    <div className="mt-3 text-[13px]">
+      <p className="font-medium">Know before you use it</p>
+      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-dim">{lines.map((line) => <li key={line}>{line}</li>)}</ul>
+    </div>
   );
 }
 
@@ -275,8 +296,8 @@ function Tractograms({ item, mayEdit, list }: CaseTabProps & { list: Tractogram[
 
 const formats = [
   { value: 'stl', label: 'STL', description: 'For 3D printing. Shape only, no colors.' },
-  { value: 'obj', label: 'OBJ', description: 'For most 3D programs' },
-  { value: 'ply', label: 'PLY', description: 'For mesh processing software' },
+  { value: 'obj', label: 'OBJ', description: 'For most 3D programs, with colors in a second file' },
+  { value: 'ply', label: 'PLY', description: 'For mesh processing software, with colors' },
   { value: 'glb', label: 'GLB', description: 'For presentations and viewers, with colors' },
 ] as const;
 type Format = (typeof formats)[number]['value'];
@@ -330,7 +351,7 @@ function ExportDialog({ item, items, onClose }: CaseTabProps & { items: Mesh[] |
             <Segmented ariaLabel="Version" value={version} onChange={setVersion} options={[{ value: 'current', label: 'Current, with corrections' }, { value: 'original', label: 'Original reconstruction' }]} />
           </div>
         )}
-        {list.length > 1 && <Switch checked={combined} onChange={setCombined} label="One file with all models" description={combined ? undefined : 'Each model becomes a file of its own in a ZIP archive with a list of contents.'} />}
+        {list.length > 1 && <Switch checked={combined} onChange={setCombined} label="One file with all models" description={!combined ? 'Each model becomes a file of its own in a ZIP archive with a list of contents.' : format === 'stl' || format === 'ply' ? `${format.toUpperCase()} holds one surface, so the models are merged and can no longer be told apart.` : 'The models stay separate objects within the file.'} />}
         {format === 'stl' && open > 0 && <p className="text-[13px] text-warn">{plural(open, 'model is', 'models are')} not closed and may not be printable.</p>}
       </div>
     </Dialog>

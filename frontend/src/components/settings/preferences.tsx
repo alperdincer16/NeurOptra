@@ -27,7 +27,7 @@ export function PreferenceSettings() {
         <Segmented ariaLabel="Appearance" value={theme} onChange={chooseTheme} options={[{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }]} />
       </SettingsBlock>
       <SettingsBlock title="Workstation layout" description="How a case is arranged when you open it for the first time. After that, each case remembers how you left it.">
-        <RadioGroup.Root aria-label="Workstation layout" value={preferences?.default_layout ?? 'quad'} onValueChange={(value) => void save({ default_layout: value as DefaultLayout })} className="grid gap-3 sm:grid-cols-3">
+        <RadioGroup.Root aria-label="Workstation layout" value={preferences?.default_layout ?? 'quad'} onValueChange={(value) => void save({ default_layout: value as DefaultLayout })} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {layouts.map((layout) => (
             <RadioGroup.Item key={layout.value} value={layout.value} className={clsx('rounded-lg border border-line bg-surface p-3 text-left transition-colors hover:border-line-strong data-[state=checked]:border-accent')}>
               <svg viewBox="0 0 72 46" aria-hidden className="w-full max-w-36">{layout.picture}</svg>

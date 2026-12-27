@@ -71,7 +71,7 @@ export function CaseProcessing({ caseId, className }: { caseId: string; classNam
 export function CaseStatusText({ item }: { item: Case }) {
   switch (item.processing_status) {
     case 'processing': return <CaseProcessing caseId={item.id} className="min-w-36" />;
-    case 'error': return <span className="inline-flex items-center gap-1.5 text-danger"><TriangleAlert size={14} aria-hidden />Last job failed</span>;
+    case 'error': return <span className="inline-flex items-center gap-1.5 text-danger"><TriangleAlert size={14} aria-hidden />{item.is_sample ? 'Preparation failed' : 'Import failed'}</span>;
     case 'empty': return <span className="text-faint">Waiting for imaging</span>;
     case 'ready': return <span className="text-dim">Ready</span>;
   }

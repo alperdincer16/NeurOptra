@@ -92,7 +92,11 @@ def configure(settings: Settings) -> None:
     access = logging.getLogger("uvicorn.access")
     access.handlers.clear()
     access.propagate = False
-    for name in ("botocore", "boto3", "s3transfer", "urllib3", "fontTools", "PIL", "nibabel", "trimesh"):
+    # Talkative libraries. Those that send requests log full addresses.
+    for name in (
+        *("botocore", "boto3", "s3transfer", "urllib3", "httpx", "httpx2", "httpcore"),
+        *("fontTools", "PIL", "nibabel", "trimesh"),
+    ):
         logging.getLogger(name).setLevel(logging.WARNING)
     # Its messages can quote patient names from malformed headers
     logging.getLogger("pydicom").setLevel(logging.CRITICAL)

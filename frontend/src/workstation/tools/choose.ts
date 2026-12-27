@@ -14,6 +14,9 @@ export function chooseTool(id: string): void {
   toolById(next)?.activate?.();
 }
 
+/** After a setting that changes what the active tool does or tells. */
+export const refreshTool = (): void => void toolById(view().tool)?.activate?.();
+
 export function chooseMode(mode: Mode): void {
   if (view().mode === mode) return;
   const { tool } = view();

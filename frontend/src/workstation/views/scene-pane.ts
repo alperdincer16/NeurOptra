@@ -17,8 +17,15 @@ import { redrawScenes, scenePanes } from './panes';
 export const SCENE_BACKGROUND = '#0b1220';
 type Gesture = 'tool' | 'orbit' | 'pan' | 'widget' | null;
 
-/** A step to show instead of the active one, for comparisons. */
-export interface SceneSource { label: string; stage: PlanStage }
+/** What to show instead of the active step: another one beside it, or a picture that is never on screen. */
+export interface SceneSource {
+  label: string;
+  stage: PlanStage;
+  /** A view of its own instead of the shared one */
+  camera?: CameraState | null;
+  /** Shown exactly like this, e.g. halfway from one step to the next */
+  objects?: StageObject[];
+}
 
 const WIDGET = { size: 34, margin: 46 };
 
@@ -54,6 +61,7 @@ export class ScenePane extends Pane {
     return this.source?.stage ?? currentStage();
   }
   objects(): StageObject[] {
+    if (this.source?.objects) return this.source.objects.filter((object) => object.visible);
     const { isolated } = view();
     const objects = this.playing?.objects ?? this.stage.objects;
     return objects.filter((object) => object.visible && (!isolated || isolated.includes(object.mesh_id)));
@@ -134,7 +142,7 @@ export class ScenePane extends Pane {
   }
 
   camera(): CameraState {
-    return this.playing?.camera ?? view().camera ?? this.framed('anterior');
+    return this.source?.camera ?? this.playing?.camera ?? view().camera ?? this.framed('anterior');
   }
   private framed(name: StandardView): CameraState {
     const { from, up } = STANDARD_VIEWS[name];
@@ -163,8 +171,8 @@ export class ScenePane extends Pane {
     gpu.present(this.imageContext, w, h, width, height);
   }
 
-  /** Draws into the shared canvas; also used for high-resolution images and videos. */
-  render(width: number, height: number, options: { background?: string; planes?: boolean } = {}): void {
+  /** Draws into the shared canvas. */
+  render(width: number, height: number, options: { background?: string; coarse?: boolean } = {}): void {
     const background = options.background ?? SCENE_BACKGROUND;
     session().gpu.begin(width, height, background);
     const items = this.items();
@@ -176,10 +184,10 @@ export class ScenePane extends Pane {
       items,
       solids: [...solids, ...(ghosts?.solids.values() ?? []), ...(ghosts?.selection ? [ghosts.selection] : [])],
       glass: [...glass, ...(ghosts?.glass.values() ?? [])],
-      planes: options.planes === false ? [] : this.slicePlanes(),
+      planes: this.slicePlanes(),
       volume: this.volumeRendering(),
       cutImage: this.cutImage(),
-      moving: this.moving,
+      moving: this.moving || !!options.coarse,
     }, width, height);
   }
 
@@ -235,8 +243,8 @@ export class ScenePane extends Pane {
     drawSceneMarks(ctx, this, projection);
     if (!this.source) toolById(view().tool)?.drawScene?.(ctx, this);
     this.drawWidget(ctx, projection);
-    if (this.source) drawText(ctx, this.source.label, 12, 20, { font: `600 12px ${SANS}` });
-    else if (scenePanes.size > 1) drawText(ctx, this.stage.name, 12, 20, { font: `600 12px ${SANS}` });
+    if (this.source?.label) drawText(ctx, this.source.label, 12, 20, { font: `600 12px ${SANS}` });
+    else if (!this.source && scenePanes.size > 1) drawText(ctx, this.stage.name, 12, 20, { font: `600 12px ${SANS}` });
   }
 
   // ---------------------------------------------------------------- widget

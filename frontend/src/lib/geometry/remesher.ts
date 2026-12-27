@@ -72,11 +72,6 @@ export class Remesher {
     this.improveAngles();
   }
 
-  /** The wanted length per vertex, new vertices included, when it was given per vertex */
-  get sizePerVertex(): Float64Array | null {
-    return this.sizes;
-  }
-
   // ---- classification ---------------------------------------------------------------
 
   private isCrease(h: number): boolean {

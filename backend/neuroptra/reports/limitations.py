@@ -1,0 +1,52 @@
+"""What a report cannot tell. The words follow the page "Known limitations" of the application."""
+
+from __future__ import annotations
+
+USE = (
+    "NeurOptra is not a medical device. It has no regulatory clearance and no clinical validation. "
+    "This document must not be used to diagnose a patient, or to decide on, plan or guide a treatment."
+)
+IMAGES = (
+    "Nothing smaller than a voxel can be resolved. Thin structures such as the dura, small vessels and "
+    "the orbital roof appear thickened, broken or not at all."
+)
+SEGMENTATION = (
+    "Automatic results are proposals and can be wrong without any warning, most of all near lesions, "
+    "after earlier operations, and in children. Estimated structures come from an average anatomy. "
+    "Cranial nerves, small perforating arteries and nerve roots are usually not visible; that they are "
+    "missing here does not mean that they are absent. The visible border of a tumor is not the border "
+    "of its infiltration."
+)
+REGISTRATION = (
+    "A good value for the image similarity does not guarantee alignment at a particular point. Between "
+    "scans the brain shifts, tumors grow and the spine bends."
+)
+SIMULATION = (
+    "The simulation changes geometry. Tissue does not deform when it is touched, retracted or relieved. "
+    "Brain shift, swelling, bleeding, perfusion and function are not simulated. A path that is free in "
+    "the model is not known to be safe in the patient: structures that were not segmented are not taken "
+    "into account."
+)
+IMPLANTS = "Implants are simplified shapes. Bone quality and screw hold are not assessed."
+MEASUREMENTS = (
+    "Values are computed exactly from the geometry, but the geometry is uncertain by at least the size "
+    "of a voxel. Values on simulated anatomy describe the model, not an expected outcome."
+)
+PRIVACY = (
+    "This file is no longer protected by NeurOptra. A face can be reconstructed from a head scan, and "
+    "pictures may show text that is part of the images."
+)
+
+
+def listed(*, coarsest_mm: float | None, registered: bool, implants: bool) -> list[tuple[str, str]]:
+    """The paragraphs that apply to a report, each with its heading."""
+    images = IMAGES
+    if coarsest_mm is not None:
+        images += f" The largest voxel spacing in this case is {coarsest_mm:.2g} mm."
+    found = [("Use", USE), ("Images", images), ("Segmentation", SEGMENTATION)]
+    if registered:
+        found.append(("Registration", REGISTRATION))
+    found.append(("Simulation", SIMULATION))
+    if implants:
+        found.append(("Implants", IMPLANTS))
+    return [*found, ("Measurements", MEASUREMENTS), ("Privacy", PRIVACY)]

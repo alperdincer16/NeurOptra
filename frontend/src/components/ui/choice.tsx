@@ -1,7 +1,7 @@
 'use client';
 import clsx from 'clsx';
 import { Tabs as RadixTabs, ToggleGroup } from 'radix-ui';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { Tooltip } from './tooltip';
 
 export interface Choice<V extends string> { value: V; label: ReactNode; icon?: ReactNode; tooltip?: string; description?: string; disabled?: boolean }
@@ -35,13 +35,22 @@ export function Segmented<V extends string>({ value, onChange, options, ariaLabe
 }
 
 export function Tabs<V extends string>({ value, onChange, tabs, children, className }: { value: V; onChange: (value: V) => void; tabs: { value: V; label: ReactNode; count?: number }[]; children: ReactNode; className?: string }) {
+  const strip = useRef<HTMLDivElement>(null);
+  // On a narrow screen the strip scrolls. The chosen tab must be in sight, also when an address leads to it.
+  useEffect(() => {
+    const list = strip.current;
+    const active = list?.querySelector<HTMLElement>('[data-state=active]');
+    if (!list || !active) return;
+    const { offsetLeft: start, offsetWidth: width } = active;
+    if (start < list.scrollLeft || start + width > list.scrollLeft + list.clientWidth) list.scrollLeft = start - (list.clientWidth - width) / 2;
+  }, [value]);
   return (
     <RadixTabs.Root value={value} onValueChange={(next) => onChange(next as V)} className={className}>
-      <RadixTabs.List className="flex gap-5 overflow-x-auto border-b border-line">
+      <RadixTabs.List ref={strip} className="relative flex gap-5 overflow-x-auto border-b border-line">
         {tabs.map((tab) => (
           <RadixTabs.Trigger key={tab.value} value={tab.value} className="-mb-px whitespace-nowrap border-b-2 border-transparent pb-2 pt-1 text-sm font-medium text-dim transition-colors hover:text-text data-[state=active]:border-accent data-[state=active]:text-text">
             {tab.label}
-            {tab.count !== undefined && <span className="num ml-1.5 text-xs text-faint">{tab.count}</span>}
+            {tab.count !== undefined && <>{' '}<span className="num ml-1 text-xs text-faint">{tab.count}</span></>}
           </RadixTabs.Trigger>
         ))}
       </RadixTabs.List>

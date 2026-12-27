@@ -8,6 +8,7 @@ import logging
 import re
 import time
 import zlib
+from collections.abc import Mapping
 from uuid import uuid4
 
 from starlette.datastructures import Headers, MutableHeaders
@@ -38,8 +39,11 @@ SECURITY_HEADERS = {
 class RequestMiddleware:
     """Request id, security headers, access log and the answer to unexpected errors."""
 
-    def __init__(self, app: ASGIApp, *, strict_transport: bool) -> None:
+    def __init__(self, app: ASGIApp, *, paths: Mapping[int, str], strict_transport: bool) -> None:
+        """``paths`` has the full path of every route by its id. A route that belongs to an
+        included router only knows its own part of it."""
         self._app = app
+        self._paths = paths
         self._headers = dict(SECURITY_HEADERS)
         if strict_transport:
             self._headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
@@ -87,11 +91,10 @@ class RequestMiddleware:
                 f"request number {request_id} to your administrator.",
             )
         finally:
-            route = scope.get("route")
             log.info(
                 "%s %s",
                 scope["method"],
-                getattr(route, "path", "(no route)"),
+                self._paths.get(id(scope.get("route")), "(no route)"),
                 extra={
                     "status": status or 500,
                     "ms": round((time.perf_counter() - started) * 1000, 1),

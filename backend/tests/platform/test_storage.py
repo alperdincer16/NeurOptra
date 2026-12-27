@@ -229,8 +229,7 @@ def test_files_cannot_be_moved_between_cases(alice, rt):
     root = rt.settings.local_storage_dir / "cases"
     (root / second / blobs[second]).write_bytes((root / first / blobs[first]).read_bytes())
     alice.get(f"/series/{a['id']}/volume")
-    with pytest.raises(CorruptBlobError):
-        alice.get(f"/series/{b['id']}/volume")
+    assert "damaged" in alice.get(f"/series/{b['id']}/volume", 500).json()["detail"]
 
 
 def test_a_destroyed_key_makes_everything_unreadable(alice, rt):

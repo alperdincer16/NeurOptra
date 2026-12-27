@@ -72,7 +72,7 @@ function CaseDate({ item, sort }: { item: Case; sort: string }) {
 export function CaseTable({ items }: { items: Case[] }) {
   const head = 'px-3 py-2 text-left font-medium text-faint';
   return (
-    <div className="overflow-x-auto border-y border-line">
+    <div className="relative overflow-x-auto border-y border-line">
       <table className="w-full border-collapse text-[13px]">
         <thead className="border-b border-line">
           <tr>
@@ -105,6 +105,7 @@ function CaseRow({ item }: { item: Case }) {
           <div className="min-w-0">
             <Link href={casePath(item.id)} className="block truncate text-sm font-medium hover:underline" title={item.name}>{item.name}</Link>
             <div className="mt-px flex items-center gap-1.5"><span className="num truncate text-xs text-faint">{item.case_identifier}</span><CaseBadges item={item} /></div>
+            {(item.processing_status === 'processing' || item.processing_status === 'error') && <div className="mt-1 text-xs lg:hidden"><CaseStatusText item={item} /></div>}
           </div>
         </div>
       </td>

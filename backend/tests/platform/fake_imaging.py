@@ -156,7 +156,7 @@ def thumbnail_png(volume: Volume, size: int = 256) -> bytes:
 
     out = io.BytesIO()
     middle = volume.data.reshape(*volume.dims, -1)[:, :, volume.dims[2] // 2, 0]
-    Image.fromarray((middle % 256).astype(np.uint8)).save(out, "PNG")
+    Image.fromarray(np.uint8(np.int64(middle) % 256)).save(out, "PNG")
     return out.getvalue()
 
 

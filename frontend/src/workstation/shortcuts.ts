@@ -38,7 +38,7 @@ export const SHORTCUTS: Shortcut[] = [
   { keys: '?', label: 'Help and shortcuts', group: 'General', match: (e) => e.key === '?', run: () => useUi.setState({ dialog: 'help' }) },
   ...(['review', 'segment', 'edit', 'surgery'] as const).map((mode, i) => ({ keys: `Alt+${i + 1}`, label: `${{ review: 'Review', segment: 'Segment', edit: 'Edit model', surgery: 'Surgery' }[mode]} mode`, group: 'General', match: (e: KeyboardEvent) => e.altKey && e.code === `Digit${i + 1}`, run: () => chooseMode(mode) })),
 
-  { keys: 'Tab', label: 'Enlarge the active pane, or show all panes again', group: 'Layout', match: key('Tab', { shift: false }), run: () => {
+  { keys: 'Z', label: 'Enlarge the active pane, or show all panes again', group: 'Layout', match: key('z'), run: () => {
     const { layout, activePane } = view();
     if (layout === 'single') setView({ layout: beforeSingle });
     else {
@@ -106,8 +106,8 @@ export function useShortcuts(): void {
         event.preventDefault();
         return stepStage(event.key === 'ArrowRight' ? 1 : -1);
       }
-      // A focused button reacts to the space bar itself; Tab must leave form controls.
-      if ((event.key === ' ' || event.key === 'Tab') && target?.closest('button, a, input, [role=slider], [role=separator], [tabindex]')) return;
+      // A focused button reacts to the space bar itself.
+      if (event.key === ' ' && target?.closest('button, a, input, [role=slider], [role=separator], [tabindex]')) return;
       const shortcut = SHORTCUTS.find((s) => s.match(event) && !s.keys.includes('↑') && !s.keys.includes('←'));
       if (shortcut) {
         event.preventDefault();
@@ -121,7 +121,16 @@ export function useShortcuts(): void {
         chooseTool(chosen.id);
       }
     };
+    // After a mouse click the keys belong to the workspace again, not to the button. Keyboard users keep their focus.
+    const onClick = (event: MouseEvent) => {
+      const button = (event.target as HTMLElement | null)?.closest<HTMLElement>('button');
+      if (event.detail > 0 && button && !button.closest('[role=dialog]') && !button.getAttribute('aria-haspopup')) button.blur();
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('click', onClick);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('click', onClick);
+    };
   }, []);
 }

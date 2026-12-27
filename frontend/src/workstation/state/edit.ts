@@ -13,12 +13,14 @@ import { hasSession, session } from '../session';
 import { redrawScenes } from '../views/panes';
 import { findMesh, useCase } from './case';
 import { canCorrect, commit, commitCorrection } from './operations';
-import { stageObjectOf, usePlan } from './plan';
+import { onFinalIds, stageObjectOf, usePlan, withFinalIds } from './plan';
+import { remapIds } from './plan-data';
 import { options } from './tool-options';
 import { useView, view } from './view';
 
 interface EditState { meshId: string | null; versionId: string | null; selection: Selection | null }
 export const useEdit = create<EditState>(() => ({ meshId: null, versionId: null, selection: null }));
+onFinalIds((map) => useEdit.setState((s) => ({ meshId: remapIds(s.meshId, map), versionId: remapIds(s.versionId, map) })));
 
 /** The selected structure if it may be edited; otherwise says why not. */
 export function editable(quiet = false): { object: StageObject; data: MeshData } | null {
@@ -137,7 +139,8 @@ export function watchSelection(): () => void {
  * Stores an edited surface (in the object's own coordinates): as a correction of the
  * reconstruction while the structure is still untouched by surgery, as a simulated change after that.
  */
-export async function commitEdit(meshId: string, mesh: MeshData, label: string, type = 'edit', keepSelection = false): Promise<void> {
+export async function commitEdit(id: string, mesh: MeshData, label: string, type = 'edit', keepSelection = false): Promise<void> {
+  const meshId = withFinalIds(id);
   const object = stageObjectOf(meshId);
   if (!object) return;
   const before = keepSelection ? useEdit.getState().selection : null;

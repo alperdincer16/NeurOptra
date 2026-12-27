@@ -87,14 +87,14 @@ function Invite({ item }: Pick<CaseTabProps, 'item'>) {
       <div className="space-y-3">
         <PhiReminder item={item} action="share it" />
         {message && <Banner tone="danger">{message}</Banner>}
-        <form noValidate className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.6fr)_10rem_10rem_auto]" onSubmit={(event) => { event.preventDefault(); void share(); }}>
+        <form noValidate className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.6fr)_10rem_10rem_auto]" onSubmit={(event) => { event.preventDefault(); void share(); }}>
           <TextField label="Email" type="email" autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} error={fieldError('email')} />
           <SelectField label="Permission" value={permission} onChange={(value) => setPermission(value as typeof permission)} options={permissions} />
           <div>
             <SelectField label="Access ends" value={expiry} onChange={(value) => setExpiry(value as Expiry)} options={expiries} error={expiry === 'date' ? undefined : fieldError('expires_at')} />
             {expiry === 'date' && <TextField className="mt-2" type="date" aria-label="Last day of access" value={date} onChange={(event) => setDate(event.target.value)} error={fieldError('expires_at')} />}
           </div>
-          <Button type="submit" variant="primary" className="lg:mt-[1.45rem]" loading={pending}>Share case</Button>
+          <Button type="submit" variant="primary" className="sm:mt-[1.45rem]" loading={pending}>Share case</Button>
         </form>
       </div>
     </Block>

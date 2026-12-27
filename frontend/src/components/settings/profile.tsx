@@ -29,7 +29,7 @@ export function ProfileSettings({ user }: { user: User }) {
   return (
     <>
       <SettingsBlock title="Profile" description="Your name appears next to your plans, comments and reviews, and in reports.">
-        <form noValidate className="grid max-w-xl gap-4 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <form noValidate className="grid grid-cols-1 max-w-xl gap-4 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
           {message && <Banner tone="danger" className="sm:col-span-2">{message}</Banner>}
           <TextField className="sm:col-span-2" label="Full name" autoComplete="name" maxLength={200} value={name} onChange={(event) => setName(event.target.value)} error={fieldError('full_name')} />
           <TextField label="Title" required={false} maxLength={100} placeholder="MD, PhD" value={title} onChange={(event) => setTitle(event.target.value)} error={fieldError('title')} />
@@ -38,7 +38,7 @@ export function ProfileSettings({ user }: { user: User }) {
         </form>
       </SettingsBlock>
       <SettingsBlock title="Account">
-        <dl className="grid max-w-xl gap-x-8 gap-y-3 sm:grid-cols-2">
+        <dl className="grid grid-cols-1 max-w-xl gap-x-8 gap-y-3 sm:grid-cols-2">
           <Fact label="Email">{user.email}</Fact>
           <Fact label="Role">{roleInfo[user.role].label}. {roleInfo[user.role].description}</Fact>
           <Fact label="Institution">{user.institution?.name ?? 'None, individual account'}</Fact>

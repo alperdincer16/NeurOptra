@@ -1,4 +1,5 @@
 /** Analytic and anatomy-like meshes for the tests. */
+import { extractSurface } from '../isosurface';
 import type { MeshData, Vec3 } from '../mesh';
 
 /** Small seeded random generator (mulberry32), so that every failure can be reproduced */
@@ -187,6 +188,25 @@ export function brainlike(radius: number, n: number, seed = 1, depth = 0.06): Me
     const scale = 1 + depth * height;
     return [x * scale, y * scale, z * scale];
   });
+}
+
+/** A ball cut out of a gyroid wall, a maze of thin sheets with many handles; `n` grid points per side */
+export function gyroid(radius: number, n: number, periods = 2, wall = 0.5): MeshData {
+  const step = (2 * radius) / (n - 3);
+  const wave = (2 * Math.PI * periods) / (2 * radius);
+  const field = (i: number, j: number, k: number): number => {
+    const [x, y, z] = [i, j, k].map((index) => (index - (n - 1) / 2) * step);
+    const [a, b, c] = [wave * x + 0.3, wave * y + 0.7, wave * z + 1.1];
+    const sheet = Math.abs(Math.sin(a) * Math.cos(b) + Math.sin(b) * Math.cos(c) + Math.sin(c) * Math.cos(a)) - wall;
+    return Math.max(sheet / wave, Math.hypot(x, y, z) - radius);
+  };
+  const inside = new Uint8Array(n * n * n);
+  for (let i = 0; i < inside.length; i++) inside[i] = field(i % n, Math.floor(i / n) % n, Math.floor(i / n / n)) < 0 ? 1 : 0;
+  const { points, indices } = extractSurface(inside, [n, n, n], (x, y, z, axis) => {
+    const from = field(x, y, z);
+    return from / (from - field(x + (axis === 0 ? 1 : 0), y + (axis === 1 ? 1 : 0), z + (axis === 2 ? 1 : 0)));
+  });
+  return { positions: points.finish().map((value) => (value - (n - 1) / 2) * step), indices };
 }
 
 /** The same mesh as a triangle soup: every triangle has its own three vertices */

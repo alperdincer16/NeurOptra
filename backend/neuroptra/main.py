@@ -10,6 +10,7 @@ from typing import Any
 from anyio import to_thread
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
+from fastapi.routing import iter_route_contexts
 from pydantic.json_schema import models_json_schema
 
 from neuroptra import __version__, logs, migrations
@@ -89,7 +90,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     errors.install(app)
     protection.verify(app)
     app.add_middleware(BodyMiddleware)
-    app.add_middleware(RequestMiddleware, strict_transport=settings.secure_cookies)  # the outermost
+    paths = {id(route.original_route): route.path for route in iter_route_contexts(app.routes)}
+    app.add_middleware(RequestMiddleware, paths=paths, strict_transport=settings.secure_cookies)  # outermost
     return app
 
 

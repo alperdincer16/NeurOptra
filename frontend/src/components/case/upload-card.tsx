@@ -2,10 +2,10 @@
 import clsx from 'clsx';
 import { CircleAlert, CircleCheck, FileX2, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { JobProgress } from '@/components/cases/jobs';
+import { CancelJob, JobProgress } from '@/components/cases/jobs';
 import { Banner, Button, confirm, Progress } from '@/components/ui';
 import type { IngestResult, Upload } from '@/lib/api/types';
-import { formatBytes, plural } from '@/lib/format';
+import { formatBytes, formatDateTime, plural } from '@/lib/format';
 import { baseName, type PickedFile, type Selection } from '@/lib/files';
 import { detachUpload, discardInterrupted, findInterrupted, isTransferring, matchFiles, pauseUpload, removeUpload, resumeInterrupted, resumeUpload, type UploadView } from '@/lib/uploads';
 import { FileList } from './file-list';
@@ -41,7 +41,7 @@ const outcomeIcon = {
 };
 
 /** How an upload or import ended, with room for the details below. */
-function Outcome({ tone, title, text, action, children }: { tone: keyof typeof outcomeIcon; title: string; text?: ReactNode; action?: ReactNode; children?: ReactNode }) {
+export function Outcome({ tone, title, text, action, children }: { tone: keyof typeof outcomeIcon; title: string; text?: ReactNode; action?: ReactNode; children?: ReactNode }) {
   return (
     <section role={tone === 'danger' ? 'alert' : undefined} aria-label={title} className="rounded-lg border border-line bg-surface p-4">
       <div className="flex items-start gap-2.5">
@@ -74,7 +74,7 @@ export function UploadCard({ view, onInterrupted }: { view: UploadView; onInterr
       <Outcome
         tone="danger"
         title={view.job ? 'The files could not be imported' : 'The upload stopped'}
-        text={<>{view.error} <span className="whitespace-nowrap">{count}, {formatBytes(view.sentBytes)} of {formatBytes(view.totalBytes)} arrived.</span></>}
+        text={<>{view.error}{!view.job && <> <span className="whitespace-nowrap">{count}, {formatBytes(view.sentBytes)} of {formatBytes(view.totalBytes)} arrived.</span></>}</>}
         action={(
           <>
             <Button size="sm" onClick={() => void removeUpload(view.key)}>{view.recovery ? 'Discard' : 'Dismiss'}</Button>
@@ -106,12 +106,13 @@ export function UploadCard({ view, onInterrupted }: { view: UploadView; onInterr
           {(view.state === 'uploading' || view.state === 'waiting') && <Button size="sm" onClick={() => pauseUpload(view.key)}>Pause</Button>}
           {view.state === 'paused' && <Button size="sm" variant="primary" onClick={() => resumeUpload(view.key)}>Resume</Button>}
           {isTransferring(view) && view.state !== 'finishing' && <Button size="sm" onClick={() => void cancel()}>Cancel</Button>}
+          {view.state === 'processing' && view.job && <CancelJob job={view.job} />}
         </div>
       </div>
 
       {view.state === 'processing' && view.job ? (
         <div className="mt-3">
-          <JobProgress job={view.job} />
+          <JobProgress job={view.job} compact />
           <p className="mt-2 text-[13px] text-dim">Everything has arrived. You can leave this page; the import goes on.</p>
         </div>
       ) : (
@@ -124,6 +125,7 @@ export function UploadCard({ view, onInterrupted }: { view: UploadView; onInterr
         </div>
       )}
 
+      {view.mustDeidentify && <p className="mt-2 text-[13px] text-warn">Identifying header fields are removed after all, because the institution this case belongs to requires it.</p>}
       {view.state === 'waiting' && (
         <Banner tone="warn" className="mt-3" action={<Button size="sm" onClick={() => resumeUpload(view.key)}>Try now</Button>}>
           {view.error} {wait > 0 ? `The next attempt is in ${wait} s.` : 'Trying again.'} Nothing that has arrived is sent twice.
@@ -162,7 +164,7 @@ export function ImportReport({ result, onDismiss, title }: { result: IngestResul
               <p className="flex items-center gap-2 font-medium"><FileX2 size={14} aria-hidden className="text-dim" />{plural(result.rejected.length, 'file')} not imported</p>
               <ul className="mt-1">
                 {rejected.map((item, index) => (
-                  <li key={`${item.file}-${index}`} className="grid gap-x-4 border-t border-line py-1.5 sm:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
+                  <li key={`${item.file}-${index}`} className="grid grid-cols-1 gap-x-4 border-t border-line py-1.5 sm:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
                     <span className="truncate" title={item.file} dir="auto">{baseName(item.file)}</span>
                     <span className="text-dim">{item.reason}</span>
                   </li>
@@ -221,7 +223,7 @@ export function InterruptedUpload({ upload, onGone }: { upload: Upload; onGone: 
         <div className="min-w-0 max-w-2xl">
           <h3 className="font-medium">An upload was interrupted</h3>
           <p className="mt-0.5 text-[13px] text-dim">
-            {filesDone} of {plural(upload.files.length, 'file')} arrived. Choose the same files or the same folder again to continue; only what is missing is sent.
+            {filesDone} of {plural(upload.files.length, 'file')} arrived. Choose the same files or the same folder again to continue; only what is missing is sent. What has arrived is kept until {formatDateTime(upload.expires_at)}.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">

@@ -62,10 +62,11 @@ export function insertStage(data: PlanData, afterId: string, name: string, kind:
   return { ...data, stages: data.stages.toSpliced(at + 1, 0, stage), active_stage_id: stage.id };
 }
 
+/** The copy starts where its source ends: nothing has been done in it yet, so no operation counts twice. */
 export function duplicateStage(data: PlanData, id: string): PlanData {
   const at = stageIndex(data, id);
   const source = data.stages[at];
-  const copy: PlanStage = { ...source, id: newId(), name: `${source.name} (copy)`, created_at: now(), updated_at: now() };
+  const copy: PlanStage = { ...createStage(`${source.name} (copy)`, source.kind === 'initial' ? 'custom' : source.kind, source), notes: source.notes };
   return { ...data, stages: data.stages.toSpliced(at + 1, 0, copy), active_stage_id: copy.id };
 }
 
@@ -73,7 +74,11 @@ export function duplicateStage(data: PlanData, id: string): PlanData {
 export function removeStage(data: PlanData, id: string): PlanData {
   const at = stageIndex(data, id);
   if (at <= 0) return data;
-  const stages = data.stages.toSpliced(at, 1);
+  const gone = data.stages[at];
+  // A stage in which nothing was done leaves no trace: those built on it continue from its base.
+  const relink = (stage: PlanStage): PlanStage =>
+    !gone.operations.length && stage.based_on?.stage_id === id && stage.based_on.updated_at === gone.updated_at ? { ...stage, based_on: gone.based_on } : stage;
+  const stages = data.stages.toSpliced(at, 1).map(relink);
   return { ...data, stages, active_stage_id: data.active_stage_id === id ? stages[at - 1].id : data.active_stage_id };
 }
 
@@ -85,11 +90,16 @@ export function moveStage(data: PlanData, id: string, to: number): PlanData {
   return { ...data, stages };
 }
 
-/** The stage was built on another one that has changed, moved behind it or disappeared since. */
+/**
+ * The stage does not show what the one before it leads to: its base has changed, moved behind it
+ * or disappeared, or another operation has been put in between.
+ */
 export function isOutdated(data: PlanData, stage: PlanStage): boolean {
   if (!stage.based_on) return false;
-  const at = stageIndex(data, stage.based_on.stage_id);
-  return at < 0 || at > stageIndex(data, stage.id) || data.stages[at].updated_at !== stage.based_on.updated_at;
+  const own = stageIndex(data, stage.id);
+  const base = stageIndex(data, stage.based_on.stage_id);
+  if (base < 0 || base > own || data.stages[base].updated_at !== stage.based_on.updated_at) return true;
+  return data.stages.slice(base + 1, own).some((between) => between.operations.length > 0);
 }
 
 /** State of the stage's objects before its first operation; the starting point of a replay. */
@@ -135,6 +145,7 @@ export function adoptMeshes(data: PlanData, meshes: Mesh[], previous: Mesh[] = [
 /** Replaces ids wherever they occur. Ids are unique strings, so a value can only match on purpose. */
 export function remapIds<T>(value: T, map: ReadonlyMap<string, string>): T {
   if (typeof value === 'string') return (map.get(value) ?? value) as T;
+  if (ArrayBuffer.isView(value)) return value;
   if (Array.isArray(value)) {
     if (typeof value[0] === 'number') return value;
     let changed = false;

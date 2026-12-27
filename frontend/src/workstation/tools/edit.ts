@@ -562,7 +562,7 @@ registerTool({
 let moving: { drag: GizmoDrag; object: StageObject; text: string; matrix: Matrix4Elements; vertices: Uint32Array | null; data: MeshData } | null = null;
 let over: Handle | null = null;
 
-function transformFrame(): GizmoFrame | null {
+export function transformFrame(): GizmoFrame | null {
   const target = editable(true);
   if (!target) return null;
   const { pivot, space, target: what } = options().transform;

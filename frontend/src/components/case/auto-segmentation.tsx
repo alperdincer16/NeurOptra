@@ -50,13 +50,16 @@ function Choice({ caseId, seriesId, capabilities, busy }: { caseId: string; seri
     toast.info('Segmentation started', { description: 'You can leave this page; it goes on in the background.' });
   });
 
+  const possible = automated.length + estimated.length > 0;
   return (
     <div>
-      <div className="grid gap-x-10 gap-y-6 lg:grid-cols-2">
-        <Group title="Can be found in these images" badge={<Badge tone="auto">Automated</Badge>} entries={automated} empty="Nothing can be found automatically in this series." selected={selected} onToggle={toggle} />
-        <Group title="Can only be estimated" badge={<Badge tone="warn">Estimated</Badge>} entries={estimated} empty="Nothing can be estimated from this series." selected={selected} onToggle={toggle} />
-      </div>
-      {automated.length + estimated.length > 0 && (
+      {possible ? (
+        <div className="grid grid-cols-1 gap-x-10 gap-y-6 lg:grid-cols-2">
+          <Group title="Can be found in these images" badge={<Badge tone="auto">Automated</Badge>} entries={automated} empty="Nothing can be found automatically in this series." selected={selected} onToggle={toggle} />
+          <Group title="Can only be estimated" badge={<Badge tone="warn">Estimated</Badge>} entries={estimated} empty="Nothing can be estimated from this series." selected={selected} onToggle={toggle} />
+        </div>
+      ) : <p className="text-dim">No structure can be segmented automatically in this series. Choose other images, or draw in the workstation.</p>}
+      {possible && (
         <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-line pt-4">
           <Button variant="primary" disabled={!selected.size || busy} loading={pending} onClick={() => void start()}>{selected.size ? `Segment ${plural(selected.size, 'structure')}` : 'Segment structures'}</Button>
           <Checkbox checked={models} onChange={setModels} label="Build 3D models from the result" />
@@ -105,7 +108,7 @@ function ByHand({ entries }: { entries: SegmentationCapability[] }) {
       {open && (
         <dl className="mt-3 space-y-3 pl-5 text-[13px]">
           {[...byReason].map(([reason, group]) => (
-            <div key={reason} className="grid gap-x-10 gap-y-0.5 lg:grid-cols-2">
+            <div key={reason} className="grid grid-cols-1 gap-x-10 gap-y-0.5 lg:grid-cols-2">
               <dt className="text-dim">{reason}{group[0].requires.length > 0 && ` Needs: ${group[0].requires.join(', ')}.`}</dt>
               <dd>{group.map((entry) => entry.label).join(', ')}</dd>
             </div>
@@ -121,7 +124,7 @@ export function SegmentationReport({ job, onDismiss }: { job: Job; onDismiss: ()
   const { label } = useStructures();
   const dismiss = <Button size="sm" onClick={onDismiss}>Dismiss</Button>;
   if (job.status === 'failed') return <Banner tone="danger" title="The segmentation failed" action={dismiss}>{job.error ?? 'The server gave no reason.'}</Banner>;
-  if (job.status === 'cancelled') return <Banner title="The segmentation was cancelled" action={dismiss}>Nothing was added to the case.</Banner>;
+  if (job.status === 'cancelled') return <Banner title="The segmentation was canceled" action={dismiss}>Nothing was added to the case.</Banner>;
   const made = Array.isArray(job.result?.segmentation_ids) ? job.result.segmentation_ids.length : 0;
   const skipped = (Array.isArray(job.result?.skipped) ? job.result.skipped : []) as { structure: string; reason: string }[];
   return (

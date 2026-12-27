@@ -64,7 +64,7 @@ function CaseForm({ existing, onCancel, onSaved }: { existing?: Case; onCancel: 
   return (
     <form noValidate onSubmit={(event) => { event.preventDefault(); void save(); }}>
       {message && <Banner tone="danger" className="mb-4">{message}</Banner>}
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <TextField className="sm:col-span-2" label="Case name" autoFocus maxLength={200} placeholder="Left frontal convexity lesion" value={name} onChange={(event) => setName(event.target.value)} error={fieldError('name')} />
         <TextField
           label="Case identifier"

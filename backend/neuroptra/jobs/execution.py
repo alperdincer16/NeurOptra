@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from sqlalchemy import case as either
 from sqlalchemy import update
 
 from neuroptra import clock, logs
@@ -83,16 +84,18 @@ class JobProgress:
         self._stop = stop
         self._lock = threading.Lock()
         self._fraction = 0.0
+        self._unwritten: dict[str, Any] = {}
         self._written = 0.0
         self._ending: type[Cancelled] | None = None
         self.deadline = time.monotonic() + rt.settings.job_max_minutes * 60
 
     def report(self, fraction: float, stage: str) -> None:
-        self._fraction = max(self._fraction, min(max(fraction, 0.0), 1.0))
         with self._lock:
+            self._fraction = max(self._fraction, min(max(fraction, 0.0), 1.0))
+            self._unwritten = {"progress": round(self._fraction, 4), "stage": stage[:200]}
             due = time.monotonic() - self._written >= WRITE_INTERVAL
         if due:
-            self.beat(progress=round(self._fraction, 4), stage=stage[:200])
+            self.beat()
         self.check()
 
     def check(self) -> None:
@@ -104,20 +107,26 @@ class JobProgress:
         if self._ending is not None:
             raise self._ending
 
-    def beat(self, **values: Any) -> None:
-        """Shows that the job is alive and looks whether somebody cancelled it."""
+    def beat(self) -> None:
+        """Shows that the job is alive and how far it is, and looks whether somebody cancelled it."""
         now = clock.utcnow()
         with self._lock:
-            self._written = time.monotonic()
+            values = dict(self._unwritten)
+            if values:
+                self._written = time.monotonic()
+                values["updated_at"] = now
+                # "Stopping" stays on display until the job has stopped
+                values["stage"] = either((Job.cancel_requested, Job.stage), else_=values["stage"])
             statement = (
                 update(Job)
                 .where(Job.id == self._claim.id, Job.worker == self._claim.worker, Job.status == "running")
-                .values(heartbeat_at=now, **(values | {"updated_at": now} if values else {}))
+                .values(heartbeat_at=now, **values)
                 .returning(Job.cancel_requested)
                 .execution_options(synchronize_session=False)
             )
             with self._rt.db.write() as db:
                 cancel_requested = db.execute(statement).scalar_one_or_none()
+            self._unwritten = {}
         if self._ending is None:
             if cancel_requested is None:
                 self._ending = Interrupted

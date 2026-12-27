@@ -81,7 +81,7 @@ export function SegmentationTab(props: CaseTabProps) {
       </Block>
 
       {mayEdit && !!series.data?.length && <AutoSegmentation {...props} series={series.data} busy={active.some((job) => job.kind === 'segment')} />}
-      <ExportDialog {...props} items={exporting} onClose={() => setExporting(null)} />
+      <ExportDialog {...props} items={exporting} series={series.data ?? []} onClose={() => setExporting(null)} />
     </div>
   );
 }
@@ -156,7 +156,7 @@ function Row({ segmentation, series, nameSeries, mayEdit, selected, onSelect, on
               <ChevronRight size={14} aria-hidden className={clsx('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
               <span className="truncate">{segmentation.name}</span>
             </button>
-            <p className="truncate pl-[18px] text-[13px] text-dim">
+            <p className="pl-[18px] text-[13px] text-dim">
               {structure !== segmentation.name && `${structure}, `}
               {segmentation.voxel_count ? <span className="num text-xs">{formatMeasure(segmentation.volume_ml, 'mL')}</span> : 'empty'}
               {`, version ${segmentation.version}`}
@@ -177,7 +177,7 @@ function Row({ segmentation, series, nameSeries, mayEdit, selected, onSelect, on
         </div>
         <Menu align="end" trigger={<IconButton label={`Actions for ${segmentation.name}`}><MoreVertical size={16} aria-hidden /></IconButton>} items={items} />
       </div>
-      {open && <Details segmentation={segmentation} series={series} mayEdit={mayEdit} />}
+      {open && <Details segmentation={segmentation} series={series} mayEdit={mayEdit} onRebuild={segmentation.mesh_outdated && mayEdit ? () => void buildModel() : undefined} />}
       <NameDialog
         open={renaming}
         onOpenChange={setRenaming}
@@ -189,11 +189,17 @@ function Row({ segmentation, series, nameSeries, mayEdit, selected, onSelect, on
   );
 }
 
-function Details({ segmentation, series, mayEdit }: { segmentation: Segmentation; series: Series | undefined; mayEdit: boolean }) {
+function Details({ segmentation, series, mayEdit, onRebuild }: { segmentation: Segmentation; series: Series | undefined; mayEdit: boolean; onRebuild?: () => void }) {
   const { algorithm, confidence, quality, limitations } = segmentation;
   return (
-    <div className="mt-3 grid gap-x-10 gap-y-5 pb-2 md:pl-[3.7rem] xl:grid-cols-2">
+    <div className="mt-3 grid grid-cols-1 gap-x-10 gap-y-5 pb-2 md:pl-[3.7rem] xl:grid-cols-2">
       <div className="space-y-3">
+        {onRebuild && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
+            <p>The 3D model was built from an earlier version.</p>
+            <Button size="sm" icon={<Box size={14} aria-hidden />} onClick={onRebuild}>Rebuild 3D model</Button>
+          </div>
+        )}
         <dl className="grid grid-cols-2 gap-x-6 gap-y-2.5 sm:grid-cols-3">
           {series && <Fact label="Images">{describeSeries(series)}</Fact>}
           {algorithm && <Fact label="Method">{algorithm.name} <span className="num text-xs text-dim">{algorithm.version}</span></Fact>}
@@ -246,7 +252,7 @@ function Versions({ segmentation, mayEdit }: { segmentation: Segmentation; mayEd
               <li key={entry.version} className="flex items-center gap-3 border-t border-line py-1.5 first:border-t-0">
                 <span className="num w-6 shrink-0 text-xs text-faint">{entry.version}</span>
                 <span className="min-w-0 flex-1">
-                  <span className="num text-xs">{formatMeasure(entry.volume_ml, 'mL')}</span>
+                  {entry.voxel_count ? <span className="num text-xs">{formatMeasure(entry.volume_ml, 'mL')}</span> : 'empty'}
                   <span className="text-dim">{entry.note && `, ${entry.note}`}, {entry.created_by?.full_name ?? 'automatic'}, {formatRelative(entry.created_at)}</span>
                 </span>
                 {entry.version === segmentation.version ? <Badge>Current</Badge> : mayEdit && <Button size="sm" variant="ghost" loading={restoring === entry.version} disabled={restoring !== null} onClick={() => void restore(entry.version)}>Restore</Button>}
@@ -265,11 +271,14 @@ const formats = [
   { value: 'dicom-seg', label: 'DICOM segmentation', description: 'For archives and viewers that read DICOM SEG' },
 ] as const;
 
-function ExportDialog({ item, items, onClose }: CaseTabProps & { items: Segmentation[] | null; onClose: () => void }) {
-  const [format, setFormat] = useState<(typeof formats)[number]['value']>('nifti');
+function ExportDialog({ item, items, series, onClose }: CaseTabProps & { items: Segmentation[] | null; series: Series[]; onClose: () => void }) {
+  const [wanted, setFormat] = useState<(typeof formats)[number]['value']>('nifti');
   const [combined, setCombined] = useState(false);
   const { busy, run } = useDownload();
   const list = items ?? [];
+  // A DICOM segmentation refers to the images it was drawn on, so those have to be DICOM as well.
+  const onDicom = list.every((entry) => series.find((candidate) => candidate.id === entry.series_id)?.source_format === 'dicom');
+  const format = wanted === 'dicom-seg' && !onDicom ? 'nifti' : wanted;
   const unreviewed = list.filter((entry) => entry.review_status !== 'approved').length;
   const start = async () => {
     const done = await run('export', () => api.exports.segmentations(item.id, { segmentation_ids: list.map((entry) => entry.id), format, combined: combined && list.length > 1 }));
@@ -284,7 +293,7 @@ function ExportDialog({ item, items, onClose }: CaseTabProps & { items: Segmenta
     >
       <div className="space-y-4">
         <PhiReminder item={item} action="export it" />
-        <SelectField label="Format" value={format} onChange={(value) => setFormat(value as typeof format)} options={formats.map((entry) => ({ ...entry }))} />
+        <SelectField label="Format" value={format} onChange={(value) => setFormat(value as typeof format)} options={formats.map((entry) => (entry.value === 'dicom-seg' && !onDicom ? { ...entry, description: 'Only for structures that were drawn on DICOM images', disabled: true } : { ...entry }))} />
         {list.length > 1 && <Switch checked={combined} onChange={setCombined} label="One file with all structures" description={combined ? 'Where structures overlap, only one of them can keep the voxel in a label map.' : 'Each structure becomes a file of its own in a ZIP archive.'} />}
         {unreviewed > 0 && <p className="text-[13px] text-warn">{unreviewed === list.length ? 'None of these segmentations has been approved.' : `${unreviewed} of these segmentations ${unreviewed === 1 ? 'has' : 'have'} not been approved.`}</p>}
       </div>

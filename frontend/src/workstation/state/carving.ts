@@ -4,7 +4,7 @@
  */
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
-import type { Vec3 } from '@/lib/api/types';
+import type { StageKind, Vec3 } from '@/lib/api/types';
 import type { ToolSolid } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { live, setLive } from '../engine/live';
@@ -14,7 +14,7 @@ import { redrawScenes } from '../views/panes';
 import { worldMesh } from './analysis';
 import { findMesh } from './case';
 import { commit, pending, type MeshChange } from './operations';
-import { currentStage, stageObjectOf } from './plan';
+import { currentStage, onFinalIds, stageObjectOf } from './plan';
 import { packTools, type CarveParams } from './surgery';
 
 /** Structures above this size are shown through a block around the tool while it moves */
@@ -36,13 +36,23 @@ interface Target {
   focus: { min: Vec3; max: Vec3 } | null;
   shown: GpuMesh | null;
 }
-interface Job { stageId: string; label: string; targets: Map<string, Target>; strokes: ToolSolid[] }
+interface Job { stageId: string; label: string; step: StageKind; targets: Map<string, Target>; strokes: ToolSolid[] }
 let job: Job | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let finishing: Promise<void> | null = null;
 
 /** Whether strokes are waiting to be stored, and what the last ones removed. */
 export const useCarving = create<{ active: boolean; writing: boolean; lastRemovedMl: number | null }>(() => ({ active: false, writing: false, lastRemovedMl: null }));
+
+onFinalIds((map) => {
+  if (!job) return;
+  const targets = [...job.targets.values()];
+  for (const target of targets) {
+    target.meshId = map.get(target.meshId) ?? target.meshId;
+    target.versionId = map.get(target.versionId) ?? target.versionId;
+  }
+  job.targets = new Map(targets.map((target) => [target.meshId, target]));
+});
 
 const capsuleOf = (t: ToolSolid): Capsule[] => (t.kind === 'capsule' || t.kind === 'matchhead' ? [{ a: t.a, b: t.b, radius: t.radius }] : t.kind === 'frustum' ? [{ a: t.a, b: t.b, radius: Math.min(t.radiusA, t.radiusB) }] : []);
 
@@ -64,11 +74,11 @@ function open(meshId: string): Target | null {
 }
 
 /** Adds one movement of the tool to the structures it touches. */
-export function carve(meshIds: string[], tool: ToolSolid, label: string): void {
+export function carve(meshIds: string[], tool: ToolSolid, label: string, step: StageKind): void {
   const stage = currentStage();
   if (finishing) return;
   if (job && (job.stageId !== stage.id || job.label !== label)) return void finish();
-  job ??= { stageId: stage.id, label, targets: new Map(), strokes: [] };
+  job ??= { stageId: stage.id, label, step, targets: new Map(), strokes: [] };
   pending.current = { finish, drop };
   clearTimeout(timer);
   useCarving.setState({ active: true });
@@ -168,7 +178,7 @@ export function finish(): Promise<void> {
       const params: CarveParams = { targets: [...done.targets.keys()], label: done.label, strokes: packTools(done.strokes) };
       if (changes.length) {
         await commit('carve', {
-          label: done.label, changes, params: { ...params },
+          label: done.label, step: done.step, changes, params: { ...params },
           metrics: [{ key: 'removed', label: 'Volume removed', value: removed / 1000, unit: 'mL', basis: 'simulated' }],
         }, done.stageId);
         useCarving.setState({ lastRemovedMl: removed / 1000 });

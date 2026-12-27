@@ -60,7 +60,7 @@ function PolicyForm({ settings }: { settings: InstitutionSettings }) {
         </SettingsBlock>
         <SettingsBlock title="Sharing">
           <div className="max-w-2xl space-y-5">
-            <Switch checked={value.allow_external_sharing} onChange={(allow_external_sharing) => set({ allow_external_sharing })} label="Allow sharing outside the institution" description="Members can then share cases with any NeurOptra user of this installation. Turning it off ends existing external access at once." />
+            <Switch checked={value.allow_external_sharing} onChange={(allow_external_sharing) => set({ allow_external_sharing })} label="Allow sharing outside the institution" description="Members can then share cases with any NeurOptra user of this installation. Turning it off blocks existing external access at once; turning it on again restores the shares that have not expired." />
             <OptionalDays label="Limit how long shares last" description="New shares cannot be granted for longer than this." unitHint="Days a share can last" value={value.max_share_days} fallback={90} max={3650} onChange={(max_share_days) => set({ max_share_days })} />
           </div>
         </SettingsBlock>

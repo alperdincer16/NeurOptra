@@ -11,7 +11,7 @@ Mutual information always finds *some* best pose, even for images of different b
 reported quality therefore rests on evidence beyond the metric: a second, independent
 registration with swapped roles must lead to the same transform, the heads must cover each
 other, the optimum must be distinct, and the transform must be anatomically plausible.
-Everything is deterministic: the same images give the same result.
+Everything is seeded: the same images give the same result (up to rounding in the threads).
 """
 
 from __future__ import annotations
@@ -208,14 +208,20 @@ class _Judge:
 
     @classmethod
     def of(cls, fixed: _Scan, moving: _Scan, count: int, offset: float = 0.5) -> _Judge:
-        """Takes about ``count`` samples, evenly spread over the patient and a margin around it."""
+        """Takes about ``count`` samples, evenly spread over the patient and a margin around it.
+
+        They lie between the voxel centers. Otherwise a pose that puts both voxel grids on top of
+        each other would look better than it is, because nothing is blurred by interpolation.
+        """
         zone = sitk.GetArrayViewFromImage(fixed.zone).transpose(2, 1, 0) > 0
         stride = max(1, round((np.count_nonzero(zone) / count) ** (1 / 3)))
         start = int(offset * stride) % stride
         chosen = np.zeros_like(zone)
         chosen[start::stride, start::stride, start::stride] = True
-        index = np.argwhere(zone & chosen)
-        return cls(fixed, moving, apply_affine(fixed.affine, index), fixed.values[tuple(index.T)])
+        index = np.argwhere(zone & chosen).astype(np.float64)
+        index += np.random.default_rng(20_240).uniform(-0.5, 0.5, index.shape)
+        points = apply_affine(fixed.affine, index)
+        return cls(fixed, moving, points, fixed.sample(points)[0])
 
     def __call__(self, matrix: Affine) -> tuple[float, float]:
         """Mutual information where both images exist, and the share of samples that has both."""
@@ -270,20 +276,18 @@ def _search(small: _Scan, large: _Scan, second: bool) -> Affine:
                 parameters = np.concatenate([turn, [0.0, 0.0, lift]])
                 starts.append((cost(parameters, base), parameters, base))
     starts.sort(key=lambda item: item[0])
-    best: tuple[float, npt.NDArray[np.float64], Points] | None = None
-    for _, parameters, base in starts[:8]:
-        simplex = np.vstack([parameters, parameters + np.diag([8.0, 8, 8, 10, 10, 10])])
-        found = optimize.minimize(
-            cost,
-            parameters,
-            args=(base,),
-            method="Nelder-Mead",
-            options={"initial_simplex": simplex, "maxfev": 240, "xatol": 0.2, "fatol": 1e-4},
-        )
-        if best is None or found.fun < best[0]:
-            best = (float(found.fun), found.x, base)
-    assert best is not None
-    return _pose(best[1], center, best[2])
+
+    def improve(start: npt.NDArray[np.float64], base: Points, size: float, steps: int) -> Any:
+        simplex = np.vstack([start, start + size * np.diag([8.0, 8, 8, 10, 10, 10])])
+        options = {"initial_simplex": simplex, "maxfev": steps, "xatol": 0.2, "fatol": 1e-4}
+        return optimize.minimize(cost, start, args=(base,), method="Nelder-Mead", options=options)
+
+    # Many candidates get a short run, the best of them a long one
+    short = [(improve(parameters, base, 1.0, 80), base) for _, parameters, base in starts[:8]]
+    short.sort(key=lambda item: float(item[0].fun))
+    long = [(improve(found.x, base, 0.5, 180), base) for found, base in short[:3]]
+    found, base = min(long, key=lambda item: float(item[0].fun))
+    return _pose(found.x, center, base)
 
 
 def _cut_out(scan: _Scan, points: Points, margin: float) -> _Scan:
@@ -306,9 +310,9 @@ def _cut_out(scan: _Scan, points: Points, margin: float) -> _Scan:
 # ---------------------------------------------------------------------------------- refinement
 
 
-def _method(fixed: _Scan, shrink: int) -> sitk.ImageRegistrationMethod:
+def _method(fixed: _Scan, shrink: int, samples: int = _SAMPLES) -> sitk.ImageRegistrationMethod:
     voxels = np.count_nonzero(sitk.GetArrayViewFromImage(fixed.zone)) / shrink**3
-    share = float(np.clip(_SAMPLES / voxels, 0.02, 0.6))
+    share = float(np.clip(samples / voxels, 0.02, 0.6))
     method = sitk.ImageRegistrationMethod()
     method.SetNumberOfThreads(_THREADS)
     method.SetMetricAsMattesMutualInformation(48)
@@ -405,18 +409,19 @@ def _deform(
     mesh = [int(n) for n in np.maximum(np.rint(extent / 60.0), 2)]
     spline = sitk.BSplineTransformInitializer(fixed.image, mesh, 3)
     affine: Any = _as_itk(matrix, fixed.points.mean(axis=0), rigid=False)
-    method = _method(fixed, 1)
+    # Finer images would cost ten times as much and gain nothing at this distance of control points
+    method = _method(fixed, 2, 20_000)
     method.SetMovingInitialTransform(affine)
     method.SetInitialTransformAsBSpline(spline, inPlace=True, scaleFactors=[1, 2])
-    method.SetShrinkFactorsPerLevel([2, 1])
-    method.SetSmoothingSigmasPerLevel([1.5, 0.0])
+    method.SetShrinkFactorsPerLevel([2, 2])
+    method.SetSmoothingSigmasPerLevel([2.0, 0.0])
     method.SmoothingSigmasAreSpecifiedInPhysicalUnitsOn()
-    method.SetOptimizerAsLBFGS2(numberOfIterations=30, solutionAccuracy=1e-5, deltaConvergenceTolerance=1e-4)
+    method.SetOptimizerAsLBFGS2(numberOfIterations=12, solutionAccuracy=1e-4, deltaConvergenceTolerance=1e-4)
     steps = [0]
 
     def tick() -> None:
         steps[0] += 1
-        report(min(0.95, steps[0] / 60))
+        report(min(0.95, steps[0] / 24))
 
     method.AddCommand(sitk.sitkIterationEvent, tick)
     method.Execute(fixed.image, moving.image)
@@ -498,7 +503,7 @@ class _Verdict:
         """Checks a value where more is better if the first limit is the larger one."""
         good, usable = limits
         sign = 1.0 if good >= usable else -1.0
-        self.checks.append((name, sign * value >= sign * good, detail))
+        self.checks.append((name, bool(sign * value >= sign * good), detail))
         self.failed |= not sign * value >= sign * usable
 
     @property
@@ -540,12 +545,13 @@ def _judge_result(
             "A second registration in the opposite direction with other starting positions ends "
             f"{evidence.consistency:.1f} mm away on average.",
         )
-    improved = evidence.after >= evidence.before - 0.01
     verdict.checks.append(
         (
             "Similarity",
-            improved,
-            f"The mutual information went from {evidence.before:.2f} to {evidence.after:.2f}.",
+            bool(evidence.after >= evidence.before),
+            f"The mutual information went from {evidence.before:.2f} to {evidence.after:.2f}."
+            if evidence.after != evidence.before
+            else "The images were aligned already. No position with a higher similarity was found.",
         )
     )
     rotation = matrix[:3, :3]
@@ -568,7 +574,7 @@ def _judge_result(
         verdict.checks.append(
             (
                 "Same examination",
-                shift <= _SAME_FRAME,
+                bool(shift <= _SAME_FRAME),
                 f"Both series share a coordinate system and were already aligned by the scanner. This "
                 f"registration moves the patient by {shift:.1f} mm.",
             )
@@ -630,14 +636,17 @@ def register(fixed: Volume, moving: Volume, mode: Mode, progress: Progress) -> R
     consistency = float(
         np.linalg.norm(apply_affine(results[0], points) - apply_affine(results[1], points), axis=1).mean()
     )
-    pose = results[0]
-    if consistency < _CONSISTENCY[1]:
-        pose = _mean_pose(results[0], results[1], center, mode == "rigid")
-    near = _cut_out(large, apply_affine(pose, points), 30.0)
+    near = _cut_out(large, apply_affine(results[0], points), 30.0)
     judge = _Judge.of(small, near, 40_000)
-    evidence = _Evidence(
-        judge(np.eye(4))[0], judge(pose)[0], 0.0, 0.0, _contrast(judge, pose, center), consistency
-    )
+    # Judging in the full image: the placement at the start may lie outside the cut-out
+    before = _Judge(small, large, judge.points, judge.values)(np.eye(4))[0]
+    if consistency < _CONSISTENCY[1]:
+        results.append(_mean_pose(results[0], results[1], center, mode == "rigid"))
+    pose = max(results, key=lambda candidate: judge(candidate)[0])
+    if before >= judge(pose)[0]:  # the images were aligned already, and nothing better was found
+        pose = np.eye(4)
+    after = max(before, judge(pose)[0])
+    evidence = _Evidence(before, after, 0.0, 0.0, _contrast(judge, pose, center), consistency)
     evidence.overlap, evidence.outline = _agreement(small, near, _Warp(pose))
     to_moving = np.linalg.inv(pose) if swapped else pose
     middle = apply_affine(pose, center) if swapped else center
@@ -686,6 +695,7 @@ def _deformable(
     distance = np.linalg.norm(warps[1](there[inside]) - points[inside], axis=1)
     evidence.consistency = float(distance.mean())
     judge = _Judge.of(a, b, 40_000)
+    linear = judge(matrix)[0]
     evidence.after = judge.mapped(warps[0](judge.points))[0]
     size = np.linalg.norm(warps[0].displacement(points), axis=1)
     ratio = _volume_ratio(warps[0], points)
@@ -698,11 +708,14 @@ def _deformable(
         "Deforming the images onto each other in the opposite direction ends "
         f"{evidence.consistency:.1f} mm away on average.",
     )
+    better = evidence.after > linear
     verdict.checks.append(
         (
             "Similarity",
-            evidence.after >= evidence.before - 0.01,
-            f"The mutual information went from {evidence.before:.2f} to {evidence.after:.2f}.",
+            bool(better),
+            f"The mutual information went from {evidence.before:.2f} to {linear:.2f} with the affine "
+            f"alignment and to {evidence.after:.2f} with the deformation."
+            + ("" if better else " The deformation does not help here; use the affine alignment."),
         )
     )
     verdict.add(

@@ -12,7 +12,7 @@ import { redrawOverlays } from '../views/panes';
 import { tissueOf, type Tissue } from './anatomy';
 import { findMesh } from './case';
 import { runOperation } from './operations';
-import { currentStage, isSimulated, planData, stageObjectOf } from './plan';
+import { onFinalIds, currentStage, isSimulated, planData, stageObjectOf } from './plan';
 import { craniotomy, detachMuscle, incise, objectsOf, openDura, type IncisionParams } from './surgery';
 import { options } from './tool-options';
 import { setView } from './view';
@@ -34,6 +34,7 @@ export interface OutlineDraft {
   free: Vec3;
 }
 export const useOutline = create<{ draft: OutlineDraft | null }>(() => ({ draft: null }));
+onFinalIds((map) => useOutline.setState((s) => ({ draft: s.draft && { ...s.draft, meshId: map.get(s.draft.meshId) ?? s.draft.meshId } })));
 export const outlineDraft = (): OutlineDraft | null => useOutline.getState().draft;
 export const setDraft = (draft: OutlineDraft | null): void => {
   useOutline.setState({ draft });
@@ -248,7 +249,7 @@ export async function reflectLastIncision(): Promise<void> {
   const params = lastIncision();
   if (!params) return;
   const { angleDeg, bendRadiusMm } = options().incision;
-  await runOperation(incise, { ...params, flap: true, angleDeg, bendMm: bendRadiusMm }, 'Reflecting the flap');
+  await runOperation(incise, { ...params, flap: true, angleDeg, bendMm: bendRadiusMm }, 'Reflecting the flap', 'scalp_reflection');
 }
 export const tissueNames: Record<OutlineTool, string> = { incision: 'skin', muscle: 'muscle', craniotomy: 'bone', dura: 'dura' };
 export const isLayer = (tool: OutlineTool, structure: string): boolean => tissueOf(structure) === LAYER_OF[tool];

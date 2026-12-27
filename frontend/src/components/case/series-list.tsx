@@ -6,7 +6,8 @@ import { Badge, Button, confirm, IconButton, Menu, SelectField, Spinner, TextFie
 import { api, ApiError } from '@/lib/api/client';
 import type { Case, Segmentation, Sequence, Series } from '@/lib/api/types';
 import { formatBytes, formatCount, formatDateTime, plural } from '@/lib/format';
-import { humanize, modalityLabel, planeLabel, sequenceLabel, sequenceOptions, sourceFormatLabel } from '@/lib/labels';
+import { modalityLabel, planeLabel, sequenceLabel, sequenceOptions, sourceFormatLabel } from '@/lib/labels';
+import { describeMetadata } from '@/lib/metadata';
 import { queries } from '@/lib/queries';
 import { peekResource, refreshResources, setResource } from '@/lib/resource';
 import { useDownload } from '@/lib/use-download';
@@ -29,7 +30,8 @@ function SeriesRow({ item, series, mayEdit, several, onRegister }: { item: Case;
   const [open, setOpen] = useState(false);
   const { busy, run } = useDownload();
   const isReference = item.reference_series_id === series.id;
-  const notes = series.warnings.filter((warning) => warning.severity !== 'info').length;
+  const unaligned = series.warnings.find((warning) => warning.code === 'unregistered');
+  const notes = series.warnings.filter((warning) => warning.severity !== 'info' && warning !== unaligned).length;
   const name = describeSeries(series);
 
   const makeReference = async () => {
@@ -45,7 +47,7 @@ function SeriesRow({ item, series, mayEdit, several, onRegister }: { item: Case;
 
   const items: MenuItem[] = [
     { label: 'Use as reference', icon: <LocateFixed size={15} aria-hidden />, disabled: !mayEdit || isReference, onSelect: () => void makeReference() },
-    { label: 'Register to another series', icon: <Spline size={15} aria-hidden />, disabled: !mayEdit || !several, onSelect: onRegister },
+    { label: isReference ? 'Register another series to this one' : 'Register to another series', icon: <Spline size={15} aria-hidden />, disabled: !mayEdit || !several, onSelect: onRegister },
     { kind: 'separator' },
     { kind: 'label', label: 'Download' },
     { label: 'NIfTI volume', icon: <Download size={15} aria-hidden />, onSelect: () => void run('nifti', () => api.series.download(series.id, 'nifti')) },
@@ -74,7 +76,12 @@ function SeriesRow({ item, series, mayEdit, several, onRegister }: { item: Case;
             </h3>
             <p className="truncate pl-[18px] text-[13px] text-dim" title={series.description}>{series.description || 'No description'}</p>
             {series.sequence_source === 'inferred' && !open && (
-              <button type="button" className="pl-[18px] text-[13px] text-warn hover:underline" onClick={() => setOpen(true)}>Sequence was guessed from the image. Check it.</button>
+              <button type="button" className="block pl-[18px] text-left text-[13px] text-warn hover:underline" onClick={() => setOpen(true)}>Sequence was guessed from the image. Check it.</button>
+            )}
+            {unaligned && !open && (
+              <button type="button" className="block pl-[18px] text-left text-[13px] text-warn hover:underline" onClick={() => setOpen(true)}>
+                {unaligned.severity === 'info' ? 'Alignment with the reference series is unknown.' : 'Not aligned with the reference series.'}
+              </button>
             )}
           </div>
           <div className="text-[13px] text-dim max-md:mt-1 max-md:pl-[18px]">
@@ -85,7 +92,7 @@ function SeriesRow({ item, series, mayEdit, several, onRegister }: { item: Case;
         </div>
         {busy ? <span className="flex size-8 items-center justify-center text-dim"><Spinner label="Preparing the download" /></span> : <Menu align="end" trigger={<IconButton label={`Actions for ${name}`}><MoreVertical size={16} aria-hidden /></IconButton>} items={items} />}
       </div>
-      {open && <SeriesDetails key={series.id} series={series} mayEdit={mayEdit} />}
+      {open && <SeriesDetails key={series.id} series={series} mayEdit={mayEdit} onRegister={unaligned && mayEdit && several ? onRegister : undefined} />}
     </li>
   );
 }
@@ -96,7 +103,7 @@ const sourceText: Record<Series['sequence_source'], string> = {
   user: 'Set by hand.',
 };
 
-function SeriesDetails({ series, mayEdit }: { series: Series; mayEdit: boolean }) {
+function SeriesDetails({ series, mayEdit, onRegister }: { series: Series; mayEdit: boolean; onRegister?: () => void }) {
   const [description, setDescription] = useState(series.description);
   const [saving, setSaving] = useState(false);
   const save = async (change: { sequence?: Sequence; description?: string }) => {
@@ -111,12 +118,12 @@ function SeriesDetails({ series, mayEdit }: { series: Series; mayEdit: boolean }
       setSaving(false);
     }
   };
-  const metadata = Object.entries(series.metadata).filter(([, value]) => value !== null && value !== '' && !(Array.isArray(value) && !value.length));
   return (
-    <div className="mt-3 grid gap-x-6 gap-y-5 md:pl-[5.5rem] md:pr-12 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+    <div className="mt-3 grid grid-cols-1 gap-x-6 gap-y-5 md:pl-[5.5rem] md:pr-12 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
       <div className="space-y-4">
         {series.warnings.length > 0 && <WarningList warnings={series.warnings} />}
-        <div className="grid gap-4 sm:grid-cols-2">
+        {onRegister && <Button size="sm" onClick={onRegister}>Register this series</Button>}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <SelectField label="Sequence" value={series.sequence} disabled={!mayEdit || saving} onChange={(value) => void save({ sequence: value as Sequence })} options={sequenceOptions} hint={sourceText[series.sequence_source]} />
           <form onSubmit={(event) => { event.preventDefault(); void save({ description: description.trim() }); }}>
             <TextField label="Description" value={description} disabled={!mayEdit} maxLength={200} onChange={(event) => setDescription(event.target.value)} />
@@ -129,15 +136,10 @@ function SeriesDetails({ series, mayEdit }: { series: Series; mayEdit: boolean }
         <Fact label="Stored as"><span className="num text-xs">{series.dtype}</span></Fact>
         <Fact label="Identifying fields">{series.deidentified ? 'Removed' : 'Not removed'}</Fact>
         <Fact label="Imported">{formatDateTime(series.created_at)}</Fact>
-        {metadata.map(([key, value]) => <Fact key={key} label={humanize(key)}><Value value={value} /></Fact>)}
+        {describeMetadata(series.metadata).map(({ key, label, text }) => <Fact key={key} label={label}><span className="line-clamp-3" title={text}>{text}</span></Fact>)}
       </dl>
     </div>
   );
-}
-
-function Value({ value }: { value: unknown }) {
-  const text = Array.isArray(value) ? value.map(String).join(', ') : typeof value === 'object' ? JSON.stringify(value) : typeof value === 'boolean' ? (value ? 'Yes' : 'No') : String(value);
-  return <span className="line-clamp-3" title={text}>{text}</span>;
 }
 
 async function deleteSeries(series: Series): Promise<void> {

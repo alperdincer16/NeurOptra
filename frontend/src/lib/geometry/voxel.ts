@@ -2,7 +2,7 @@
 import { requireClosed } from './audit';
 import { GeometryError, type VoxelGrid } from './contract';
 import { extractSurface } from './isosurface';
-import { emptyMesh, type MeshData } from './mesh';
+import { emptyMesh, type MeshData, type Vec3 } from './mesh';
 import { smoothMesh } from './smooth';
 import { assertMesh } from './validate';
 
@@ -57,18 +57,13 @@ export function meshFromMask(mask: Uint8Array, grid: VoxelGrid, smoothIterations
   return { positions, indices };
 }
 
-/**
- * Marks the voxels whose centers lie inside a closed surface; parts of the surface may overlap.
- * Works slice by slice: along each row of voxels, every triangle crossed changes the number of
- * solids around the voxels behind it.
- */
+/** Marks the voxels whose centers lie inside a closed surface; parts of the surface may overlap */
 export function maskFromMesh(mesh: MeshData, grid: VoxelGrid): Uint8Array {
   assertMesh(mesh, 'This object');
   const { m, determinant, voxels } = gridTransform(grid);
   const mask = new Uint8Array(voxels);
   if (mesh.indices.length === 0) return mask;
   const { positions, indices } = requireClosed(mesh, 'This object');
-  const [nx, ny, nz] = grid.dims;
 
   // Voxel coordinates of the vertices, by the inverse matrix
   const cofactor = (r: number, c: number): number => {
@@ -84,6 +79,18 @@ export function maskFromMesh(mesh: MeshData, grid: VoxelGrid): Uint8Array {
     for (let k = 0; k < 3; k++) points[v + k] = inverse[k][0] * x + inverse[k][1] * y + inverse[k][2] * z;
   }
 
+  const winding = windingOnGrid(points, indices, grid.dims);
+  for (let i = 0; i < voxels; i++) if (winding[i] !== 0) mask[i] = 1;
+  return mask;
+}
+
+/**
+ * How often a closed surface winds around each grid point, up to 127 times: 1 inside, 2 where
+ * parts overlap, negative inside parts that are inside out. Works slice by slice: along each row
+ * of points, every triangle crossed changes the number of solids around the points behind it.
+ */
+export function windingOnGrid(points: Float32Array | Float64Array, indices: Uint32Array, [nx, ny, nz]: Vec3): Int8Array {
+  const winding = new Int8Array(nx * ny * nz);
   // Triangles crossing each slice
   const start = new Uint32Array(nz + 1);
   const range = new Int32Array(2 * (indices.length / 3));
@@ -112,16 +119,16 @@ export function maskFromMesh(mesh: MeshData, grid: VoxelGrid): Uint8Array {
       for (let i = 0; i < nx; i++, at++) {
         around += change[at];
         change[at] = 0;
-        if (around !== 0) mask[at + nx * ny * k] = 1;
+        if (around !== 0) winding[at + nx * ny * k] = around > 127 ? 127 : around < -127 ? -127 : around;
       }
     }
   }
-  return mask;
+  return winding;
 }
 
 /** Notes, for every row of slice k that passes through the triangle, a step at the first voxel behind it */
 function addTriangle(
-  p: Float64Array, a: number, b: number, c: number,
+  p: Float32Array | Float64Array, a: number, b: number, c: number,
   k: number, nx: number, ny: number, change: Int32Array,
 ): void {
   const from = Math.max(0, Math.ceil(Math.min(p[a + 1], p[b + 1], p[c + 1])));
@@ -130,7 +137,8 @@ function addTriangle(
     const ab = rowSide(p, a, b, j, k);
     const bc = rowSide(p, b, c, j, k);
     const ca = rowSide(p, c, a, j, k);
-    const passes = ab > 0 && bc > 0 && ca > 0 ? 1 : ab < 0 && bc < 0 && ca < 0 ? -1 : 0;
+    // the row runs along x: it enters through triangles whose front faces -x
+    const passes = ab > 0 && bc > 0 && ca > 0 ? -1 : ab < 0 && bc < 0 && ca < 0 ? 1 : 0;
     if (passes === 0) continue;
     // the products are proportional to the weights of the opposite corners
     const [wa, wb, wc] = [Math.abs(bc), Math.abs(ca), Math.abs(ab)];
@@ -147,7 +155,7 @@ const TINY = Number.MIN_VALUE;
  * the edge, not on the triangle asking, and rows that hit it exactly are pushed to one side
  * consistently, so a row can neither slip through between two triangles nor count twice.
  */
-function rowSide(points: Float64Array, p: number, q: number, j: number, k: number): number {
+function rowSide(points: Float32Array | Float64Array, p: number, q: number, j: number, k: number): number {
   if (p > q) return -rowSide(points, q, p, j, k);
   const py = points[p + 1] - j;
   const pz = points[p + 2] - k;

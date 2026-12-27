@@ -15,9 +15,9 @@ export default function HelpPage() {
       </p>
       <div className="mt-10 border-b border-line lg:mt-12">
         {helpGroups.map((group) => (
-          <section key={group.title} aria-labelledby={`${group.topics[0].slug}-group`} className="grid gap-x-12 gap-y-4 border-t border-line py-7 lg:grid-cols-[15rem_minmax(0,1fr)]">
+          <section key={group.title} aria-labelledby={`${group.topics[0].slug}-group`} className="grid grid-cols-1 gap-x-12 gap-y-4 border-t border-line py-7 lg:grid-cols-[15rem_minmax(0,1fr)]">
             <h2 id={`${group.topics[0].slug}-group`} className="text-base font-medium">{group.title}</h2>
-            <ul className="grid gap-x-10 gap-y-5 sm:grid-cols-2">
+            <ul className="grid grid-cols-1 gap-x-10 gap-y-5 sm:grid-cols-2">
               {group.topics.map((topic) => (
                 <li key={topic.slug}>
                   <Link href={`/help/${topic.slug}`} className="text-base font-medium text-accent hover:underline">{topic.title}</Link>

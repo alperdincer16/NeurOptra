@@ -6,12 +6,13 @@ import { useMemo } from 'react';
 import { Banner, Button, IconButton, NumberField, Section, SelectField, Slider, Spinner, TextArea, Tooltip } from '@/components/ui';
 import type { Implant, Trajectory, Vec3 } from '@/lib/api/types';
 import { formatMm } from '@/lib/format';
-import { centroid, dist, formatPoint } from '@/lib/vec';
+import { dist, formatPoint } from '@/lib/vec';
 import { useAnalysis, type Clearance } from '../state/analysis';
 import { tissueOf } from '../state/anatomy';
 import { useCase, findMesh } from '../state/case';
 import { currentStage, usePlan } from '../state/plan';
 import { removeTrajectory, updateTrajectory } from '../state/objects';
+import { acpcCoordinates, formatAcPc, type AcPc } from '../state/stereotaxy';
 import { options, setOptions, useOptions } from '../state/tool-options';
 import { setView, useView, view } from '../state/view';
 import { addBend, fitImplant, straighten } from '../tools/trajectory';
@@ -216,25 +217,6 @@ function Scopes({ trajectory: t }: { trajectory: Trajectory }) {
 }
 
 /** Position relative to the middle of the line between anterior and posterior commissure. */
-function AcPcCoordinates({ point, acpc }: { point: Vec3; acpc: { ac: Vec3; pc: Vec3; midline: Vec3 } }) {
-  const c = acpcCoordinates(point, acpc);
-  return (
-    <p className="mt-3 text-[13px] text-dim">
-      Target from the midcommissural point:{' '}
-      <span className="num text-text">{Math.abs(c.lateral).toFixed(1)} {c.lateral > 0 ? 'R' : 'L'}, {Math.abs(c.anterior).toFixed(1)} {c.anterior > 0 ? 'A' : 'P'}, {Math.abs(c.superior).toFixed(1)} {c.superior > 0 ? 'S' : 'I'}</span>
-    </p>
-  );
-}
-export function acpcCoordinates(point: Vec3, { ac, pc, midline }: { ac: Vec3; pc: Vec3; midline: Vec3 }): { lateral: number; anterior: number; superior: number } {
-  const unit = (v: Vec3): Vec3 => { const l = Math.hypot(...v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
-  const minus = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-  const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-  const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  const anterior = unit(minus(ac, pc));
-  // World axes are right, anterior, superior: the normal of the midsagittal plane points to the right.
-  let right = unit(cross(anterior, minus(midline, pc)));
-  if (right[0] < 0) right = [-right[0], -right[1], -right[2]];
-  const superior = cross(right, anterior);
-  const d = minus(point, centroid([ac, pc]));
-  return { lateral: dot(d, right), anterior: dot(d, anterior), superior: dot(d, superior) };
+function AcPcCoordinates({ point, acpc }: { point: Vec3; acpc: AcPc }) {
+  return <p className="mt-3 text-[13px] text-dim">Target from the midcommissural point: <span className="num text-text">{formatAcPc(acpcCoordinates(point, acpc))}</span></p>;
 }

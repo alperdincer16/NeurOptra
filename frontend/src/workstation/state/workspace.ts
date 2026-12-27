@@ -13,6 +13,8 @@ import { adoptMeshes } from './plan-data';
 import { watchSelection } from './edit';
 import { resetMaskEdits, saveMasks, hasUnsavedMasks } from './masks';
 import { save, startAutosave } from './sync';
+import { resetExposure } from './exposure';
+import { resetMeasures } from './measures';
 import { resetTracts, useTracts } from './tracts';
 import { resetView, restoreView, savedView, setView, SLICE_KINDS, useView, view, type LayoutKey, type ViewState } from './view';
 
@@ -75,6 +77,8 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
       stop.forEach((f) => f());
       clearLive();
       resetAnalysis();
+      resetMeasures();
+      resetExposure();
       resetTracts();
       localVersions.clear();
       resetMaskEdits();
@@ -102,6 +106,8 @@ export async function switchPlan(planId: string | null, stageId?: string): Promi
   await save();
   const plan = planId ? await api.plans.get(planId) : null;
   clearLive();
+  resetMeasures();
+  resetExposure();
   const meshes = await planMeshes(plan);
   openPlan(plan, meshes, `Plan ${useCase.getState().plans.length + 1}`);
   changePlan('', (d) => ({ ...d, data: { ...adoptMeshes(d.data, meshes), ...(stageId ? { active_stage_id: stageId } : {}) } }), { undoable: false });

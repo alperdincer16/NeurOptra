@@ -76,7 +76,7 @@ function Entries({ filter, people }: { filter: { action?: string; user_id?: stri
     <Loaded resource={first} what="audit log">
       {(page) => entries.length ? (
         <>
-          <AuditTable entries={entries} people={people} institution />
+          <AuditTable entries={entries} names={people} institution />
           <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-dim">
             {!end && page.items.length === PAGE && <Button loading={loading} onClick={() => void more()}>Show older entries</Button>}
             <span>{formatCount(entries.length)} of {formatCount(page.total)} entries shown</span>

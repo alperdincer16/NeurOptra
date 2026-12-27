@@ -1,0 +1,231 @@
+"""What holds for every request: headers, limits on bodies, errors and the log."""
+
+from __future__ import annotations
+
+import gzip
+import io
+import json
+import logging
+import zlib
+
+import pytest
+from fake_imaging import image_file
+from support import Browser, wire
+
+from neuroptra import engine, logs
+from neuroptra.middleware import SECURITY_HEADERS
+
+MB = 1024 * 1024
+
+
+@pytest.fixture
+def lines(settings, monkeypatch):
+    """The log as it is written in production, one JSON object per line."""
+    root, stream = logging.getLogger(), io.StringIO()
+    before = (list(root.handlers), root.level)
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logs.JsonFormatter())
+    root.handlers[:] = [handler]
+    root.setLevel(logging.INFO)
+    monkeypatch.setattr(logging.getLogger("httpx2"), "disabled", True)  # the client of the tests
+    yield lambda: [json.loads(line) for line in stream.getvalue().splitlines()]
+    root.handlers[:], root.level = before
+
+
+# --------------------------------------------------------------------------------- headers
+
+
+def test_every_answer_has_the_security_headers(alice, app):
+    case = alice.case()
+    answers = [
+        alice.get("/health"),
+        alice.get(f"/cases/{case}"),
+        alice.get("/cases/unknown", 404),
+        alice.get("/no-such-page", 404),
+        alice.request("PUT", "/health", 405),
+        Browser(app).get("/cases", 401),
+        alice.post("/cases", {}, 422),
+        alice.post("/cases", content=b"x" * 2 * MB, headers={"Content-Type": "application/json"}, status=413),
+        alice.post("/cases", {}, 403, headers={"Sec-Fetch-Site": "cross-site"}),
+        alice.get("/openapi.json"),
+    ]
+    for answer in answers:
+        for name, value in SECURITY_HEADERS.items():
+            assert answer.headers[name] == value, answer.url
+        assert answer.headers["strict-transport-security"].startswith("max-age=")
+        assert answer.headers["cache-control"] == "private, no-store"
+        assert len(answer.headers["x-request-id"]) == 32
+        assert "server" not in answer.headers
+        if answer.status_code >= 400:
+            assert set(answer.json()) >= {"detail", "code"}
+
+
+def test_request_ids(alice):
+    given = "0b1f6a52-6c0e-4c1e-9d55-0a4a2e1c2f3d"
+    assert alice.get("/health", headers={"X-Request-ID": given}).headers["x-request-id"] == given
+    for wrong in ("short", "x" * 65, "with space and\ttab", "<script>alert(1)</script>"):
+        answer = alice.get("/health", headers={"X-Request-ID": wrong})
+        assert answer.headers["x-request-id"] != wrong
+
+
+def test_no_answer_allows_other_websites(alice):
+    answer = alice.get("/health", headers={"Origin": "https://evil.example"})
+    assert not [name for name in answer.headers if name.startswith("access-control")]
+    options = {"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"}
+    assert alice.request("OPTIONS", "/cases", headers=options).status_code == 405
+
+
+# ---------------------------------------------------------------------------------- bodies
+
+
+def bomb(size: int) -> bytes:
+    compressor = zlib.compressobj(9, zlib.DEFLATED, 31)
+    parts = [compressor.compress(bytes(MB)) for _ in range(size // MB)]
+    return b"".join([*parts, compressor.flush()])
+
+
+def test_a_small_request_cannot_expand(alice, monkeypatch):
+    """200 MB of zeros arrive as 200 KB. Unpacking stops where the limit is."""
+    unpacked = 0
+    original = zlib.decompressobj
+
+    class Counting:
+        def __init__(self, bits):
+            self.inner = original(bits)
+
+        def decompress(self, data, limit):
+            nonlocal unpacked
+            piece = self.inner.decompress(data, limit)
+            unpacked += len(piece)
+            return piece
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    monkeypatch.setattr(zlib, "decompressobj", Counting)
+    content = bomb(200 * MB)
+    assert len(content) < MB
+    headers = {"Content-Type": "application/json", "Content-Encoding": "gzip"}
+    refusal = alice.post("/cases", content=content, headers=headers, status=413).json()
+    assert refusal["code"] == "payload_too_large" and "1 MB" in refusal["detail"]
+    assert 0 < unpacked <= MB + 256 * 1024
+
+    unpacked = 0
+    case = alice.case()
+    segmentation = alice.segmentation(case, alice.series(case, dims=(30, 30, 30))["id"])
+    headers = {"Content-Encoding": "gzip", "X-Base-Version": "1"}
+    path, small = f"/segmentations/{segmentation['id']}/mask", bomb(8 * MB)  # 8 KB for 27,000 voxels
+    alice.put(path, content=small, headers=headers, status=413)
+    assert 0 < unpacked <= 256 * 1024
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"not gzip at all",
+        gzip.compress(b"{}")[:-6],
+        gzip.compress(b"{}") + b"more",
+        gzip.compress(b"{}") + gzip.compress(b"{}"),
+        b"",
+    ],
+)
+def test_damaged_compression(alice, content):
+    headers = {"Content-Type": "application/json", "Content-Encoding": "gzip"}
+    assert alice.post("/cases", content=content, headers=headers).status_code in (400, 422)
+
+
+def test_other_encodings_are_refused(alice):
+    for encoding in ("br", "deflate", "gzip, gzip", "zstd"):
+        headers = {"Content-Type": "application/json", "Content-Encoding": encoding}
+        assert alice.post("/cases", content=b"{}", headers=headers, status=415).json()["code"]
+
+
+def test_the_limit_holds_without_an_announced_length(alice):
+    def stream():
+        for _ in range(8):
+            yield b" " * (MB // 4)
+
+    headers = {"Content-Type": "application/json"}
+    alice.post("/cases", content=stream(), headers=headers, status=413)
+
+
+def test_a_larger_limit_only_for_those_who_may(alice, bob, app):
+    """The limit of a mask or a plan is raised after the check of who is asking."""
+    case = alice.case()
+    plan = alice.plan(case)
+    body = json.dumps({"revision": 1, "data": {"schema": 1, "stages": [], "x": "y" * 3 * MB}})
+    headers = {"Content-Type": "application/json"}
+    for browser, status in ((Browser(app), 401), (bob, 404), (alice, 200)):
+        browser.put(f"/plans/{plan['id']}", content=body, headers=headers, status=status)
+
+
+def test_names_with_unusual_characters(alice):
+    """Every text the database cannot hold is refused, everything else comes back unchanged."""
+    for name in ("a\x00b", "\u2028", "\ud800"):
+        body = json.dumps({"case_identifier": "1", "name": name}).encode()
+        alice.post("/cases", content=body, headers={"Content-Type": "application/json"}, status=422)
+    for name in ("Ødegård 🧠 – 頭", "<b>&amp;</b>", "'; DROP TABLE cases; --"):
+        case = alice.case(name=name)
+        assert alice.get(f"/cases/{case}").json()["name"] == name
+
+
+# ---------------------------------------------------------------------------------- errors
+
+
+def test_an_unexpected_error_reveals_nothing(app, alice, lines, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("secret detail of the server")
+
+    monkeypatch.setattr(engine, "structures", broken)
+    answer = alice.get("/system/structures", 500)
+    body = answer.json()
+    assert body["code"] == "internal_error" and answer.headers["x-request-id"] in body["detail"]
+    assert "secret" not in answer.text and answer.headers["x-content-type-options"] == "nosniff"
+    [entry] = [line for line in lines() if line["level"] == "error"]
+    assert "secret detail" in entry["traceback"] and entry["request_id"] == answer.headers["x-request-id"]
+
+
+def test_unknown_methods_and_paths(alice):
+    assert alice.get("/cases/", 404).json()["code"] == "not_found"  # no redirect to another address
+    refusal = alice.request("DELETE", "/cases", 405)
+    assert refusal.json()["code"] == "method_not_allowed" and refusal.headers["allow"]
+
+
+# ------------------------------------------------------------------------------------- log
+
+
+def test_the_log_contains_no_patient_data(alice, lines):
+    names = ("Mustermann", "Erika", "MRN-778", "geheim")
+    case = alice.case(name="Erika Mustermann", case_identifier="MRN-778", tags=["geheim"])
+    alice.get("/cases?q=Mustermann&tag=geheim")
+    alice.get("/cases/Mustermann", 404)
+    alice.get("/Mustermann", 404)
+    files = {"Mustermann_Erika/T1.npz": image_file("T1"), "Mustermann_Erika/broken.dcm": b"MRN-778" * 40}
+    upload = alice.start_upload(case, files)
+    alice.post(f"/uploads/{upload['id']}/complete", status=202)
+    alice.patch(f"/cases/{case}", {"description": "Mustermann", "pathology": 7}, 422)
+    alice.post("/auth/login", {"email": "erika@mustermann.example", "password": "geheim"}, 401)
+    [series] = alice.get(f"/cases/{case}/series").json()
+    segmentation = alice.segmentation(case, series["id"], name="Mustermann")
+    alice.put(f"/segmentations/{segmentation['id']}/mask", content=wire(b"")[:0] or b"Erika", status=422)
+    text = json.dumps(lines(), ensure_ascii=False).lower()
+    assert "/api/cases/{case_id}" in text and "(no route)" in text
+    for name in names:
+        assert name.lower() not in text
+
+    entry = lines()[0]
+    assert entry["message"] == "POST /api/cases" and entry["status"] == 201 and entry["ms"] >= 0
+    assert entry["user_id"] == alice.user["id"] and len(entry["request_id"]) == 32
+
+
+def test_file_names_are_removed_from_tracebacks(alice, lines, monkeypatch):
+    def crash(paths, *_):
+        raise OSError(f"cannot read {paths[0]}")
+
+    monkeypatch.setitem(engine.overrides, "imaging.ingest:ingest_files", crash)
+    case = alice.case()
+    job = alice.upload(case, {"Mustermann^Erika.dcm": b"content"}, status="failed")
+    assert "Mustermann" not in job["error"]
+    errors = [line for line in lines() if "traceback" in line]
+    assert errors and all("Mustermann" not in json.dumps(line) for line in lines())
+    assert "[file]" in errors[0]["traceback"] and errors[0]["job_id"] == job["id"]

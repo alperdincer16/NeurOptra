@@ -11,7 +11,6 @@ import { dispose, live, setGhost } from '../engine/live';
 import { solidMaterial } from '../engine/scene-renderer';
 import { joinMeshes, shadedGeometry } from '../engine/shapes';
 import { session } from '../session';
-import { tissueOf } from './anatomy';
 import { findMesh } from './case';
 import { findTrajectory } from './objects';
 import { runOperation } from './operations';
@@ -45,8 +44,7 @@ export function showCorridor(): void {
 }
 /** What a corridor goes through: brain and lesion margins, but never vessels or nerves by itself. */
 export function corridorTargets(): { cut: StageObject[]; follow: StageObject[] } {
-  const cut = objectsOf(['brain', 'edema', 'dura']).filter((o) => findMesh(o.mesh_id)?.structure !== 'dura' || !o.flap);
-  return { cut: cut.filter((o) => tissueOf(findMesh(o.mesh_id)!.structure) !== 'dura'), follow: objectsOf(['vessel', 'nerve', 'fluid']).filter((o) => findMesh(o.mesh_id)?.structure !== 'cavity') };
+  return { cut: objectsOf(['brain', 'edema']), follow: objectsOf(['vessel', 'nerve', 'fluid']).filter((o) => findMesh(o.mesh_id)?.structure !== 'cavity') };
 }
 export async function applyCorridor(): Promise<void> {
   const corridor = currentCorridor();
@@ -62,7 +60,7 @@ export async function applyCorridor(): Promise<void> {
 export const useSpineBox = create<{ box: SpineBox | null }>(() => ({ box: null }));
 
 /** Direction of the spinal canal and its middle at a height, from the canal or the cord. */
-function canalAt(z: number): { center: Vec3; up: Vec3 } | null {
+export function canalAt(z: number): { center: Vec3; up: Vec3 } | null {
   const object = currentStage().objects.find((o) => findMesh(o.mesh_id)?.structure === 'spinal_canal') ?? currentStage().objects.find((o) => findMesh(o.mesh_id)?.structure === 'spinal_cord');
   const mesh = object && session().meshes.exact(object.version_id);
   if (!object || !mesh) return null;

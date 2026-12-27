@@ -4,7 +4,7 @@
  * Operations whose parameters fully describe them can be run again on changed anatomy.
  */
 import { create } from 'zustand';
-import type { FlapPose, Matrix4Elements, OperationMetric, PlanStage, StageObject } from '@/lib/api/types';
+import type { FlapPose, Matrix4Elements, OperationMetric, PlanStage, StageKind, StageObject } from '@/lib/api/types';
 import { toast } from '@/components/ui';
 import { GeometryError } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
@@ -14,8 +14,11 @@ import { clearLive } from '../engine/live';
 import { session } from '../session';
 import { worldMesh } from './analysis';
 import { findMesh, useCase } from './case';
-import { addMesh, addVersion, changePlan, currentStage, planData, usePlan, type NewMesh, type PlanDocument } from './plan';
-import { activeStage, newId, now, stageIndex, updateStage } from './plan-data';
+import { addMesh, addVersion, changePlan, currentStage, planData, usePlan, type NewMesh, type PlanDocument, withFinalIds } from './plan';
+import { activeStage, createStage, newId, now, STAGE_KINDS, stageIndex, updateStage } from './plan-data';
+import { useUi } from './ui';
+import { view } from './view';
+import { mainScene } from '../views/panes';
 
 export interface MeshChange {
   meshId: string;
@@ -44,6 +47,8 @@ export interface OperationResult {
   metrics?: OperationMetric[];
   /** Notes for the user, e.g. small loose fragments that were removed */
   notes?: string[];
+  /** Step of a surgery it belongs to; without one it changes the step it is made in */
+  step?: StageKind;
 }
 
 /** What an operation can read: the step as it is at that moment. */
@@ -58,6 +63,7 @@ export interface OperationType<P = Record<string, unknown>> {
   type: string;
   /** False when the result depends on hand movements that parameters do not capture */
   replayable: boolean;
+  step?: StageKind;
   run(context: OperationContext, params: P): Promise<OperationResult>;
 }
 const registry = new Map<string, OperationType>();
@@ -121,12 +127,12 @@ export function contextFor(objects: StageObject[]): OperationContext {
 }
 
 /** Runs an operation on the active step and commits it. Returns false when nothing changed. */
-export async function runOperation<P extends object>(operation: OperationType<P>, params: P, busyLabel: string): Promise<OperationResult | null> {
+export async function runOperation<P extends object>(operation: OperationType<P>, params: P, busyLabel: string, step = operation.step): Promise<OperationResult | null> {
   const stage = currentStage();
   return busy(busyLabel, async () => {
     const result = await operation.run(contextFor(stage.objects), params);
     if (currentStage().id !== stage.id) throw new Error('The step was changed while the operation was running. Try again.');
-    await commit(operation.type, { ...result, params: { ...(params as Record<string, unknown>), ...result.params } });
+    await commit(operation.type, { step, ...result, params: { ...(params as Record<string, unknown>), ...result.params } });
     result.notes?.forEach((note) => toast.info(note));
     return result;
   });
@@ -181,11 +187,32 @@ async function blankObject(meshId: string): Promise<StageObject> {
   };
 }
 
+/**
+ * The first step keeps the anatomy as reconstructed, so surgery starts in a step of its own; and
+ * each kind of work gets one, unless the user prefers to arrange the steps by hand.
+ */
+function startsStep(stage: PlanStage, step: StageKind | undefined): step is StageKind {
+  if (!step) return false;
+  if (stageIndex(planData(), stage.id) === 0) return true;
+  return useUi.getState().autoSteps && stage.operations.length > 0 && stage.kind !== step && stage.kind !== 'custom';
+}
+
 /** `stageId`: the step the result belongs to, when work was finished after another one was chosen. */
-export async function commit(type: string, result: OperationResult, stageId = currentStage().id): Promise<void> {
+export async function commit(type: string, outcome: OperationResult, stageId = currentStage().id): Promise<void> {
+  const result = withFinalIds(outcome);
   if (!result.changes?.length && !result.created?.length && !result.removed?.length) return;
   const before = planData().stages.find((s) => s.id === stageId);
   if (!before) throw new Error('The step this belongs to has been deleted.');
+  const { step } = result;
+  if (startsStep(before, step)) {
+    const stage = await applyResult({ ...createStage(STAGE_KINDS[step].label, step, before), camera: mainScene()?.camera() ?? view().camera }, type, result);
+    if (currentStage().id === stageId) clearLive();
+    changePlan(result.label, (document) => {
+      const { data } = document;
+      return { ...document, data: { ...data, stages: data.stages.toSpliced(stageIndex(data, stageId) + 1, 0, stage), active_stage_id: data.active_stage_id === stageId ? stage.id : data.active_stage_id } };
+    });
+    return;
+  }
   const stage = await applyResult(before, type, result);
   if (currentStage().id === stageId) clearLive();
   changePlan(result.label, (document) => ({ ...document, data: updateStage(document.data, stage.id, (now_) => ({ ...now_, objects: stage.objects, operations: stage.operations, updated_at: stage.updated_at })) }));
@@ -223,7 +250,12 @@ export function canCorrect(object: StageObject): boolean {
 export async function commitCorrection(meshId: string, mesh: MeshData, label: string): Promise<void> {
   const before = baseVersion(meshId);
   if (!before) return;
-  const versionId = await addVersion(meshId, mesh, { kind: 'edited', label, parent: before });
+  replaceReconstruction(meshId, await addVersion(meshId, mesh, { kind: 'edited', label, parent: before }), label);
+}
+/** Makes another version of a structure its reconstruction, wherever the current one is shown unchanged. */
+export function replaceReconstruction(meshId: string, versionId: string, label: string): void {
+  const before = baseVersion(meshId);
+  if (!before || before === versionId) return;
   clearLive();
   changePlan(label, (document) => {
     const at = now();
@@ -232,7 +264,7 @@ export async function commitCorrection(meshId: string, mesh: MeshData, label: st
       if (!stage.objects.some((o) => o.mesh_id === meshId && o.version_id === before)) return stage;
       touched.add(stage.id);
       const base = stage.based_on && touched.has(stage.based_on.stage_id) ? { ...stage.based_on, updated_at: at } : stage.based_on;
-      return { ...stage, based_on: base, updated_at: at, objects: stage.objects.map((o) => (o.mesh_id === meshId ? { ...o, version_id: versionId } : o)) };
+      return { ...stage, based_on: base, updated_at: at, objects: stage.objects.map((o) => (o.mesh_id === meshId && o.version_id === before ? { ...o, version_id: versionId } : o)) };
     });
     return { corrected: { ...document.corrected, [meshId]: versionId }, data: { ...document.data, stages } };
   });

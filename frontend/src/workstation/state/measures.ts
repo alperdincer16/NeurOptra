@@ -5,13 +5,14 @@ import { toast } from '@/components/ui';
 import type { MeshVersion, PlanData, PlanStage, StageObject } from '@/lib/api/types';
 import type { MeshQuality } from '@/lib/geometry/contract';
 import { transformMesh } from '@/lib/geometry/mesh';
+import { IDENTITY } from '@/lib/vec';
 import { live, type HeatMap } from '../engine/live';
 import { hasSession, session } from '../session';
 import { redrawScenes } from '../views/panes';
 import { tissueOf } from './anatomy';
 import { findMesh, useCase } from './case';
 import { baseVersion } from './operations';
-import { planData, stageObjectOf } from './plan';
+import { onFinalIds, planData, stageObjectOf } from './plan';
 
 export interface Size { areaMm2: number; volumeMm3: number | null }
 export interface DeviationResult { versionId: string; referenceId: string; maxMm: number; meanMm: number; p95Mm: number; perVertex: Float32Array }
@@ -26,6 +27,12 @@ export const resetMeasures = (): void => {
   running.clear();
   useMeasures.setState({ sizes: {}, quality: {}, deviation: null, heat: false }, true);
 };
+
+onFinalIds((map) => {
+  const keys = <T,>(record: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(record).map(([key, value]) => { const [id, ...rest] = key.split('|'); return [[map.get(id) ?? id, ...rest].join('|'), value]; }));
+  useMeasures.setState((s) => ({ sizes: keys(s.sizes), quality: keys(s.quality), deviation: s.deviation && { ...s.deviation, versionId: map.get(s.deviation.versionId) ?? s.deviation.versionId, referenceId: map.get(s.deviation.referenceId) ?? s.deviation.referenceId } }));
+  if (live.heat) showHeat();
+});
 
 const running = new Set<string>();
 /** Rigid movements keep the size; scaled objects are measured as they are shown. */
@@ -104,7 +111,8 @@ export function resections(data: PlanData, stage: PlanStage, sizes: Record<strin
     const family = new Set([mesh.id]);
     for (const m of meshes) if (m.origin === 'simulation' && m.parent_mesh_id && family.has(m.parent_mesh_id) && tissueOf(m.structure) === 'tumor') family.add(m.id);
     const parts = stage.objects.filter((o) => family.has(o.mesh_id) && (o.visible || o.mesh_id === mesh.id));
-    const originalMm3 = volume(first);
+    // The reconstruction, also when the first step has been changed.
+    const originalMm3 = volume({ version_id: baseVersion(mesh.id) ?? first.version_id, transform: IDENTITY });
     const volumes = parts.map(volume);
     const residualMm3 = volumes.some((v) => v === null) ? null : volumes.reduce<number>((sum, v) => sum + v!, 0);
     const extent = originalMm3 && residualMm3 !== null ? Math.min(1, Math.max(0, 1 - residualMm3 / originalMm3)) : null;
@@ -139,11 +147,13 @@ export async function compareWith(meshId: string, referenceId: string): Promise<
 }
 /** Tolerance above which a change counts as clinically relevant and is pointed out. */
 export const TOLERANCE_MM = 1;
+/** Distance at which the colors are full. */
+export const heatScale = ({ p95Mm }: Pick<DeviationResult, 'p95Mm'>): number => Math.max(TOLERANCE_MM, p95Mm * 1.5);
 export function showHeat(on = useMeasures.getState().heat): void {
   const { deviation } = useMeasures.getState();
   useMeasures.setState({ heat: on });
   const map: HeatMap | null = on && deviation
-    ? { versionId: deviation.versionId, values: deviation.perVertex, range: [-Math.max(TOLERANCE_MM, deviation.p95Mm * 1.5), Math.max(TOLERANCE_MM, deviation.p95Mm * 1.5)], title: 'Distance to the reference in mm' }
+    ? { versionId: deviation.versionId, values: deviation.perVertex, range: [heatScale(deviation), TOLERANCE_MM], title: 'Distance to the reference in mm' }
     : null;
   live.heat = map;
   redrawScenes();

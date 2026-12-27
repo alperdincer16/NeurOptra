@@ -215,8 +215,10 @@ export async function detachAbove(mesh: MeshData, cut: AcrossCut, name = 'This s
     let normal = normalize(cross(direction, cut.outward));
     if (dot(normal, cut.free) < 0) normal = scale(normal, -1);
     const target = scope.solid(mesh, name);
-    const [front, back] = target.splitByPlane(normal, dot(normal, cut.hinge[0])).map(keep);
-    if (front.isEmpty()) throw new GeometryError('empty_result', `Nothing of ${name} lies on that side of the line.`);
+    const [above, below] = target.splitByPlane(normal, dot(normal, cut.hinge[0])).map(keep);
+    if (above.isEmpty()) throw new GeometryError('empty_result', `Nothing of ${name} lies on that side of the line.`);
+    const [front, elsewhere] = nearBase(scope, above, lerp(cut.hinge[0], cut.hinge[1], 0.5));
+    const back = elsewhere ? keep(below.add(elsewhere)) : below;
     let flap = front;
     let rest = back;
     if (cut.layerMm) {
@@ -239,6 +241,25 @@ export async function detachAbove(mesh: MeshData, cut: AcrossCut, name = 'This s
       fold: { hinge: cut.hinge, outward: normalize(sub(cut.outward, scale(direction, dot(cut.outward, direction)))), towards: along(lerp(cut.hinge[0], cut.hinge[1], 0.5), normal, 30), minBendMm: 3 },
     };
   });
+}
+/**
+ * The piece at the base with everything around it, and the rest. The plane of the cut has no end:
+ * of a structure present on both sides of the head it also reaches the other side, which must stay.
+ */
+function nearBase(scope: ManifoldScope, solid: Manifold, base: Vec3): [Manifold, Manifold | null] {
+  const parts = solid.decompose().map(scope.keep);
+  if (parts.length < 2) return [solid, null];
+  const boxes = parts.map((part) => part.boundingBox());
+  const away = boxes.map(({ min, max }) => Math.hypot(...[0, 1, 2].map((c) => Math.max(0, min[c] - base[c], base[c] - max[c]))));
+  const enough = solid.volume() * 0.01;
+  const main = parts.map((_, i) => i).filter((i) => parts[i].volume() > enough).sort((i, j) => away[i] - away[j] || parts[j].volume() - parts[i].volume())[0] ?? 0;
+  const margin = 5;
+  const close = (i: number) => [0, 1, 2].every((c) => boxes[i].min[c] - margin <= boxes[main].max[c] && boxes[i].max[c] + margin >= boxes[main].min[c]);
+  const others = parts.filter((_, i) => !close(i));
+  if (!others.length) return [solid, null];
+  // Cavities are parts of their own, turned inside out. Meshes can simply be put together again; a union would fill them.
+  const join = (list: Manifold[]) => scope.solid(mergeMeshes(list.map(fromManifold)));
+  return [join(parts.filter((_, i) => close(i))), join(others)];
 }
 function outwardSamples({ positions: p, indices: t }: MeshData, outward: Vec3): { points: Vec3[]; normals: Vec3[] } {
   const points: Vec3[] = [];

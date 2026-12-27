@@ -11,7 +11,7 @@ import { useUploads } from '@/lib/uploads';
 import { Block, Loaded, type CaseTabProps } from './parts';
 import { RegisterDialog, RegistrationList } from './registration';
 import { SeriesList } from './series-list';
-import { ImportReport, InterruptedUpload, UploadCard, useInterruptedUploads } from './upload-card';
+import { ImportReport, InterruptedUpload, Outcome, UploadCard, useInterruptedUploads } from './upload-card';
 import { UploadZone } from './upload-zone';
 
 export function ImagingTab(props: CaseTabProps) {
@@ -30,7 +30,8 @@ export function ImagingTab(props: CaseTabProps) {
   // The upload area already says that there is nothing yet.
   const showList = list.length > 0 || !series.data || !mayAdd;
   const lastImport = jobs?.find((job) => job.kind === 'ingest');
-  const report = lastImport && lastImport.id !== dismissed && !uploads.length ? reportOf(lastImport) : null;
+  const old = lastImport && lastImport.id !== dismissed && !uploads.length ? lastImport : null;
+  const report = old && reportOf(old);
 
   return (
     <div>
@@ -38,8 +39,11 @@ export function ImagingTab(props: CaseTabProps) {
         {interrupted.uploads.map((upload) => <InterruptedUpload key={upload.id} upload={upload} onGone={() => interrupted.drop(upload.id)} />)}
         {uploads.map((view) => <UploadCard key={view.key} view={view} onInterrupted={interrupted.look} />)}
         {active.map((job) => <div key={job.id} className="rounded-lg border border-line bg-surface p-4"><JobProgress job={job} /></div>)}
-        {report && lastImport && <ImportReport title={`Import of ${formatDateTime(lastImport.created_at)}`} result={report} onDismiss={() => setDismissed(lastImport.id)} />}
-        {mayAdd && series.data && <UploadZone item={item} series={list} />}
+        {report && <ImportReport title={`Import of ${formatDateTime(old.created_at)}`} result={report} onDismiss={() => setDismissed(old.id)} />}
+        {old?.status === 'failed' && (
+          <Outcome tone="danger" title={`The import of ${formatDateTime(old.created_at)} failed`} text={old.error ?? 'The server gave no reason.'} action={<Button size="sm" onClick={() => setDismissed(old.id)}>Dismiss</Button>} />
+        )}
+        {mayAdd && series.data && <UploadZone item={item} series={list} busy={active.length > 0 || uploads.some((view) => view.state !== 'done' && view.state !== 'failed')} />}
       </div>
 
       {showList && (

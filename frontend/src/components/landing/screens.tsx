@@ -6,7 +6,7 @@ export interface Screen { name: string; title: string; text: string; alt: string
 /** One large screenshot at a time, because the interface is too dense to be read in a thumbnail. */
 export function Screens({ screens }: { screens: Screen[] }) {
   return (
-    <Tabs.Root defaultValue={screens[0].name} orientation="vertical" className="grid gap-6 lg:grid-cols-[17rem_minmax(0,1fr)] lg:gap-10">
+    <Tabs.Root defaultValue={screens[0].name} orientation="vertical" className="grid grid-cols-1 gap-6 lg:grid-cols-[17rem_minmax(0,1fr)] lg:gap-10">
       <Tabs.List aria-label="Screenshots" className="scroll-slim flex gap-x-6 overflow-x-auto border-b border-line lg:flex-col lg:gap-0 lg:overflow-visible lg:border-b-0">
         {screens.map((screen) => (
           <Tabs.Trigger

@@ -11,7 +11,7 @@ import type { Vec3 } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { dot, perpendicular } from '@/lib/vec';
 import type { Sphere, ViewProjection } from './camera';
-import { screenQuad, type Gpu } from './gpu';
+import { asShown, screenQuad, type Gpu } from './gpu';
 import { bufferGeometryOf, bvhOf, type PreparedMesh } from './mesh-prep';
 import {
   capFragment, compositeFragment, compositeVertex, flatFragment, flatVertex, MATERIALS, planeFragment, planeVertex, stencilFragment, surfaceFragment, surfaceVertex, volumeFragment,
@@ -331,7 +331,7 @@ export class SceneRenderer {
     } else {
       const [main, layer] = this.targets(width, height);
       renderer.setRenderTarget(main);
-      renderer.setClearColor(frame.background, 1);
+      renderer.setClearColor(asShown(frame.background), 1);
       renderer.clear();
       renderer.render(this.root, camera);
       for (const item of cut) if (item.opacity >= 0.995) this.drawCaps(item, frame, width, height);

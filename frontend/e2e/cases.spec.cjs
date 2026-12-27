@@ -1,8 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
-const { mkdirSync, writeFileSync } = require('node:fs');
-const { join } = require('node:path');
 const { expect, test } = require('playwright/test');
-const { createAccount, createCase, headCt, headNifti, openCases, person, run } = require('./support.cjs');
+const { createAccount, createCase, ctFolder, downloadFrom, headNifti, openCases, person, run } = require('./support.cjs');
 
 test('a case is created, found, changed, duplicated, archived and deleted', async ({ page, request }) => {
   const user = await createAccount(request, person('Finn Abel'));
@@ -99,11 +97,7 @@ test('a folder of DICOM files is de-identified during the import', async ({ page
   const user = await createAccount(request, person('Hugo Prat'));
   await openCases(page, user);
   await createCase(page, { name: `Head CT ${run}`, region: 'Cranial' });
-  const folder = join(testInfo.outputDir, 'examination');
-  mkdirSync(folder, { recursive: true });
-  for (const { name, buffer } of headCt()) writeFileSync(join(folder, name), buffer);
-
-  await page.getByTestId('upload-folder').setInputFiles(folder);
+  await page.getByTestId('upload-folder').setInputFiles(ctFolder(testInfo.outputDir));
   await expect(page.getByRole('heading', { name: /^24 files/ })).toBeVisible();
   await page.getByRole('button', { name: 'Start upload' }).click();
   await expect(page.getByText('Imported 1 series')).toBeVisible({ timeout: 90_000 });
@@ -116,4 +110,57 @@ test('a folder of DICOM files is de-identified during the import', async ({ page
   const original = await (await page.request.get(`/api/series/${series.id}/download?format=original`)).body();
   expect(original.includes(Buffer.from('DOE^JANE'))).toBe(false);
   expect(original.includes(Buffer.from('MRN-0815'))).toBe(false);
+});
+
+test('series are corrected, registered, downloaded and deleted', async ({ page, request }, testInfo) => {
+  const user = await createAccount(request, person('Ines Moor'));
+  await openCases(page, user);
+  await createCase(page, { name: `Two examinations ${run}`, region: 'Cranial' });
+  await page.getByTestId('upload-files').setInputFiles([headNifti()]);
+  await page.getByTestId('upload-folder').setInputFiles(ctFolder(testInfo.outputDir));
+  await expect(page.getByRole('heading', { name: /^25 files/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Start upload' }).click();
+  await expect(page.getByText('Imported 2 series')).toBeVisible({ timeout: 90_000 });
+
+  const row = (name) => page.getByRole('listitem').filter({ has: page.getByRole('button', { name, exact: true }) });
+  await expect(row('T1').getByText('Reference', { exact: true })).toBeVisible();
+
+  // The files do not say how the two examinations relate, so the CT has to be aligned.
+  const unknown = page.getByRole('button', { name: 'Alignment with the reference series is unknown.' });
+  await unknown.click();
+  await row('CT').getByRole('button', { name: 'Register this series' }).click();
+  await page.getByRole('dialog', { name: 'Register two series' }).getByRole('button', { name: 'Start registration' }).click();
+  await expect(page.getByText('Waiting for your decision')).toBeVisible({ timeout: 90_000 });
+  await page.getByRole('button', { name: 'Accept' }).click();
+  await expect(page.getByText('Registration accepted')).toBeVisible();
+  await expect(row('CT').getByText(/aligned with the reference series/)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Reject' }).click();
+  await expect(page.getByText('Registration rejected')).toBeVisible();
+  await expect(row('CT').getByText(/aligned with the reference series/)).toBeVisible();
+
+  // The sequence was guessed from the image; a person knows better.
+  await row('T1').getByRole('button', { name: 'Sequence was guessed from the image. Check it.' }).click();
+  await row('T1').getByLabel('Sequence').click();
+  await page.getByRole('option', { name: 'T1 with contrast' }).click();
+  await expect(page.getByText('Sequence corrected')).toBeVisible();
+  const corrected = row('T1 with contrast');
+  await expect(corrected.getByText('Set by hand.')).toBeVisible();
+
+  const actions = async (name, item) => {
+    await page.getByRole('button', { name: new RegExp(`^Actions for ${name}`) }).click();
+    await page.getByRole('menuitem', { name: item }).click();
+  };
+  const volume = await downloadFrom(page, () => actions('CT', 'NIfTI volume'));
+  expect(volume.name).toMatch(/\.nii\.gz$/);
+  const original = await downloadFrom(page, () => actions('CT', 'Original files (ZIP)'));
+  expect(original.content.subarray(0, 2).toString('latin1')).toBe('PK');
+
+  await actions('CT', 'Use as reference');
+  await expect(page.getByText('Reference series changed')).toBeVisible();
+  await expect(row('CT').getByText('Reference', { exact: true })).toBeVisible();
+  await actions('T1 with contrast', 'Delete series');
+  await page.getByRole('dialog', { name: 'Delete this series?' }).getByRole('button', { name: 'Delete series' }).click();
+  await expect(page.getByText('Series deleted')).toBeVisible();
+  await expect(corrected).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'Imaging 1' })).toBeVisible();
 });

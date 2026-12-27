@@ -1,5 +1,10 @@
-/** Independent, deliberately simple checks of meshes. Shares no code with the engine it verifies. */
+/**
+ * Independent, deliberately simple checks of meshes. Apart from the search tree in
+ * `sampledDistance`, which has its own test, they share no code with the engine they verify.
+ */
+import { NearestPoint, TriangleTree } from '../bvh';
 import type { MeshData, Vec3 } from '../mesh';
+import { randomizer } from './shapes';
 
 export interface Inspection {
   boundaryEdges: number;
@@ -109,6 +114,30 @@ export function bruteDistance(mesh: MeshData, p: ArrayLike<number>): number {
     best = Math.min(best, pointTriangleDistance([p[0], p[1], p[2]], corners[0], corners[1], corners[2]));
   }
   return best;
+}
+
+/** Largest distance of the corners and of random points on the triangles of one surface from the other */
+export function sampledDistance(from: MeshData, to: MeshData, perTriangle = 4): number {
+  const tree = new TriangleTree(to);
+  const nearest = new NearestPoint();
+  const random = randomizer(from.indices.length);
+  let largest = 0;
+  const check = (x: number, y: number, z: number): void => {
+    largest = Math.max(largest, tree.nearest(x, y, z, nearest, Infinity, nearest.triangle).squaredDistance);
+  };
+  const { positions: p, indices } = from;
+  for (let c = 0; c < indices.length; c += 3) {
+    const [i, j, k] = [3 * indices[c], 3 * indices[c + 1], 3 * indices[c + 2]];
+    check(p[i], p[i + 1], p[i + 2]);
+    for (let n = 0; n < perTriangle; n++) {
+      let u = random();
+      let v = random();
+      if (u + v > 1) [u, v] = [1 - u, 1 - v];
+      const w = 1 - u - v;
+      check(w * p[i] + u * p[j] + v * p[k], w * p[i + 1] + u * p[j + 1] + v * p[k + 1], w * p[i + 2] + u * p[j + 2] + v * p[k + 2]);
+    }
+  }
+  return Math.sqrt(largest);
 }
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];

@@ -39,6 +39,8 @@ _TYPES = {
     ".dcm": "application/dicom",
     ".zip": "application/zip",
     ".csv": "text/csv; charset=utf-8",
+    ".pdf": "application/pdf",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
 
 
@@ -389,7 +391,7 @@ def mesh_names(db: Session, case_id: str) -> dict[str, str]:
 
 def measurements_csv(db: Session, plan: Plan) -> Download:
     names = mesh_names(db, plan.case_id)
-    content = plan_content.read(plans.unpack(plans.current(db, plan).data), names)
+    content = plan_content.read(plans.unpack(plans.current(db, plan).data))
     wanted = {version_id for value in content.measurements for version_id in value.mesh_version_ids}
     owners: dict[str, str] = {}
     if wanted:

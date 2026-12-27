@@ -7,7 +7,7 @@ import { GeometryError, type ToolSolid } from '@/lib/geometry/contract';
 import { boundsOf, type MeshData } from '@/lib/geometry/mesh';
 import { corridorSolids, type Corridor } from '@/lib/surgery/corridor';
 import { foldOf, type Hinge, type LayerCut } from '@/lib/surgery/open';
-import { along, frameMatrix, multiply, normalize, pathLength, rotationAbout, scale, sub, translation } from '@/lib/vec';
+import { add, along, frameMatrix, multiply, normalize, pathLength, perpendicular, rotationAbout, scale, sub, translation } from '@/lib/vec';
 import { session } from '../session';
 import { tissueOf, type Tissue } from './anatomy';
 import { findMesh } from './case';
@@ -57,6 +57,7 @@ export interface IncisionParams extends Outline {
 }
 export const incise = defineOperation<IncisionParams>({
   type: 'incision',
+  step: 'scalp_incision',
   replayable: true,
   async run(context, p) {
     const changes: MeshChange[] = [];
@@ -101,6 +102,7 @@ export const incise = defineOperation<IncisionParams>({
 export interface MuscleParams { meshId: string; hinge: [Vec3, Vec3]; outward: Vec3; free: Vec3; technique: 'submuscular' | 'subfascial' | 'interfascial'; layerMm: number; angleDeg: number; bendMm: number }
 export const detachMuscle = defineOperation<MuscleParams>({
   type: 'muscle',
+  step: 'muscle_dissection',
   replayable: true,
   async run(context, p) {
     const name = context.name(p.meshId);
@@ -126,8 +128,11 @@ export interface CraniotomyParams extends Outline {
   flap: 'lift' | 'remove' | 'in-place';
   liftMm: number;
 }
+/** Off the skull and past the edge of the opening, towards the top of the head, so that the view into it stays free. */
+const aside = (outward: Vec3, liftMm: number, widthMm: number): Vec3 => add(scale(outward, liftMm), scale(perpendicular(outward, Math.abs(outward[2]) > 0.8 ? [0, -1, 0] : [0, 0, 1]), widthMm * 0.9));
 export const craniotomy = defineOperation<CraniotomyParams>({
   type: 'craniotomy',
+  step: 'craniotomy',
   replayable: true,
   async run(context, p) {
     const name = context.name(p.meshId);
@@ -144,7 +149,7 @@ export const craniotomy = defineOperation<CraniotomyParams>({
       label: outline ? 'Craniotomy' : `Burr hole${p.burrHoles.length > 1 ? 's' : ''}`,
       changes: [{ meshId: p.meshId, mesh: opening.rest, solid: true }],
       created: piece
-        ? [{ name: 'Bone flap', structure: 'bone_flap', group: 'Flaps', parentMeshId: p.meshId, label: 'Bone flap', mesh: piece.mesh, ...look(context, p.meshId), hidden: p.flap === 'remove', transform: p.flap === 'lift' ? translation(scale(outward, p.liftMm)) : undefined }]
+        ? [{ name: 'Bone flap', structure: 'bone_flap', group: 'Flaps', parentMeshId: p.meshId, label: 'Bone flap', mesh: piece.mesh, ...look(context, p.meshId), hidden: p.flap === 'remove', transform: p.flap === 'lift' ? translation(aside(outward, p.liftMm, opening.widthMm)) : undefined }]
         : [],
       metrics: [
         ...(outline ? [
@@ -169,6 +174,7 @@ export interface DuraParams extends Outline {
 }
 export const openDura = defineOperation<DuraParams>({
   type: 'dura',
+  step: 'dural_opening',
   replayable: true,
   async run(context, p) {
     const name = context.name(p.meshId);
@@ -205,6 +211,7 @@ export interface CorridorParams extends Corridor {
 }
 export const makeCorridor = defineOperation<CorridorParams>({
   type: 'corridor',
+  step: 'corridor',
   replayable: true,
   async run(context, p) {
     const { geometry } = session();
@@ -264,6 +271,7 @@ async function hollow(context: OperationContext, shape: MeshData, around: string
 export interface ResectParams { meshId: string; method: 'complete' | 'debulk' | 'exposed'; rimMm: number; corridor: Corridor | null; around: string[] }
 export const resect = defineOperation<ResectParams>({
   type: 'resection',
+  step: 'resection',
   replayable: true,
   async run(context, p): Promise<OperationResult> {
     const { geometry } = session();
@@ -341,6 +349,7 @@ export interface LaminectomyParams { targets: string[]; kind: 'laminectomy' | 'h
 export const SPINE_LABELS: Record<LaminectomyParams['kind'], string> = { laminectomy: 'Laminectomy', hemilaminectomy: 'Hemilaminectomy', laminotomy: 'Laminotomy', laminoplasty: 'Laminoplasty', facetectomy: 'Facetectomy' };
 export const laminectomy = defineOperation<LaminectomyParams>({
   type: 'laminectomy',
+  step: 'bone_removal',
   replayable: true,
   async run(context, p) {
     const { geometry } = session();

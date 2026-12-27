@@ -17,7 +17,7 @@ export const limitations: HelpTopic = {
       title: 'Images',
       body: (
         <ul>
-          <li>Nothing smaller than a voxel can be resolved. With 5 mm slices, a position across the slices is uncertain by millimetres.</li>
+          <li>Nothing smaller than a voxel can be resolved. With 5 mm slices, a position across the slices is uncertain by millimeters.</li>
           <li>Voxels at a border contain two tissues. Thin structures such as the dura, small vessels and the orbital roof appear thickened, broken or not at all.</li>
           <li>Motion, metal, and distortion of the scanner carry over into every model. NeurOptra does not correct them.</li>
           <li>The display is not a diagnostic workstation: brightness and contrast depend on your monitor.</li>

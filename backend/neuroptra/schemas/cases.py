@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
 from neuroptra.schemas.accounts import Email
 from neuroptra.schemas.common import (
@@ -198,7 +198,10 @@ class CommentAnchor(Model):
     point: Vec3 | None = None
 
 
-CommentBody = Annotated[CleanText, StringConstraints(min_length=1, max_length=10_000, strip_whitespace=True)]
+# The blanks have to go before the length is checked, or a comment could consist of them
+CommentBody = Annotated[
+    CleanText, AfterValidator(str.strip), StringConstraints(min_length=1, max_length=10_000)
+]
 
 
 class CommentIn(Model):

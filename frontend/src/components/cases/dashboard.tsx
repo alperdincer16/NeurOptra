@@ -4,6 +4,7 @@ import { ArrowRight, ChevronDown, LayoutGrid, ListFilter, Plus, Search, Table2, 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import { SliceStack } from '@/components/landing/slice-stack';
 import { pageWidth } from '@/components/shell/page-width';
 import { Banner, Button, buttonClass, Dialog, EmptyState, Menu, Segmented, SelectField, Spinner, TextField } from '@/components/ui';
 import type { Case, CaseQuery, Page } from '@/lib/api/types';
@@ -79,16 +80,14 @@ export function Dashboard() {
     <main id="content" className={clsx(pageWidth, 'pb-12 pt-6')}>
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <h1 className="text-[26px] font-medium leading-tight tracking-[-0.022em] [font-stretch:86%]">Cases</h1>
-        {mayCreate && (
+        {mayCreate && !isNew && (
           <div className="flex gap-2">
-            {!isNew && (
-              <Menu
-                align="end"
-                trigger={<Button loading={samples.pending !== null}>Sample cases<ChevronDown size={14} aria-hidden /></Button>}
-                items={(Object.keys(sampleInfo) as Sample[]).map((sample) => ({ label: sampleInfo[sample].action, onSelect: () => void samples.open(sample) }))}
-              />
-            )}
-            <Button variant={isNew ? 'secondary' : 'primary'} icon={<Plus size={16} aria-hidden />} onClick={() => setCreating(true)}>New case</Button>
+            <Menu
+              align="end"
+              trigger={<Button loading={samples.pending !== null}>Sample cases<ChevronDown size={14} aria-hidden /></Button>}
+              items={(Object.keys(sampleInfo) as Sample[]).map((sample) => ({ label: sampleInfo[sample].action, onSelect: () => void samples.open(sample) }))}
+            />
+            <Button variant="primary" icon={<Plus size={16} aria-hidden />} onClick={() => setCreating(true)}>New case</Button>
           </div>
         )}
       </div>
@@ -224,7 +223,7 @@ function Continue({ items }: { items: Case[] }) {
   if (!first) return null;
   const ready = hasContent(first);
   return (
-    <section aria-label="Recently opened" className="mt-5 grid gap-x-8 gap-y-4 border-y border-line py-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+    <section aria-label="Recently opened" className="mt-5 grid grid-cols-1 gap-x-8 gap-y-4 border-y border-line py-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
       <div className="flex min-w-0 items-center gap-4">
         <CaseThumbnail item={first} className="aspect-[16/10] w-28 shrink-0 rounded-md sm:w-40" />
         <div className="min-w-0">
@@ -237,7 +236,7 @@ function Continue({ items }: { items: Case[] }) {
       {rest.length > 0 && (
         <div className="min-w-0 max-lg:border-t max-lg:border-line max-lg:pt-4 lg:border-l lg:border-line lg:pl-8">
           <h2 className="mb-1.5 text-[13px] text-dim">Opened before</h2>
-          <ul className="grid gap-x-6 sm:grid-cols-2">
+          <ul className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
             {rest.slice(0, 4).map((item) => (
               <li key={item.id} className="min-w-0">
                 <Link href={casePath(item.id)} className="group flex items-center gap-2.5 py-1">
@@ -266,21 +265,29 @@ function Welcome({ mayCreate, samples, onCreate }: { mayCreate: boolean; samples
     );
   }
   return (
-    <div className="mt-8 grid max-w-4xl gap-x-12 gap-y-10 border-t border-line pt-8 md:grid-cols-2">
-      <section>
-        <h2 className="text-base font-semibold">Start with a sample case</h2>
-        <p className="mt-1 text-dim">The quickest way to get to know the workstation. It comes with imaging, segmented structures and 3D models, and contains no patient data.</p>
-        <div className="mt-4 flex flex-col items-start gap-2">
-          <SampleButton sample="cranial" state={samples} variant="primary" />
-          <SampleButton sample="spine" state={samples} />
-        </div>
-      </section>
-      <section>
-        <h2 className="text-base font-semibold">Or bring your own imaging</h2>
-        <p className="mt-1 text-dim">Create a case, then drop DICOM folders, ZIP archives, NIfTI or NRRD volumes. Identifying header fields are removed during the import unless you choose otherwise.</p>
-        <Button className="mt-4" icon={<Plus size={16} aria-hidden />} onClick={onCreate}>New case</Button>
-        <p className="mt-4 text-[13px] text-dim">How it works, step by step: <Link href="/help" className="font-medium text-accent hover:underline">user guide</Link></p>
-      </section>
+    <div className="mt-5 grid grid-cols-1 gap-x-20 border-t border-line pt-8 xl:grid-cols-[minmax(0,38rem)_minmax(0,1fr)]">
+      <div className="max-w-[38rem] divide-y divide-line">
+        <section className="pb-8">
+          <h2 className="text-lg font-semibold">Start with a sample case</h2>
+          <p className="mt-1 text-dim">The quickest way to get to know the workstation. It comes with imaging, segmented structures and 3D models, and contains no patient data.</p>
+          <ul className="mt-5 space-y-4">
+            {(Object.keys(sampleInfo) as Sample[]).map((sample, index) => (
+              <li key={sample} className="grid grid-cols-1 items-center gap-x-5 gap-y-1.5 sm:grid-cols-[14.5rem_minmax(0,1fr)]">
+                <SampleButton sample={sample} state={samples} variant={index ? 'secondary' : 'primary'} className="w-full" />
+                <p className="text-[13px] text-dim">{sampleInfo[sample].description}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section className="py-8">
+          <h2 className="text-lg font-semibold">Or bring your own imaging</h2>
+          <p className="mt-1 text-dim">Create a case, then drop DICOM folders, ZIP archives, NIfTI or NRRD volumes. Identifying header fields are removed during the import unless you choose otherwise.</p>
+          <Button className="mt-5" icon={<Plus size={16} aria-hidden />} onClick={onCreate}>New case</Button>
+        </section>
+        <p className="pt-5 text-[13px] text-dim">From the first upload to the exported plan, step by step: <Link href="/help" className="font-medium text-accent hover:underline">user guide</Link></p>
+      </div>
+      {/* The path comes in at the line above and is cut off there. */}
+      <div className="-mt-8 flex justify-center overflow-hidden pt-14 max-xl:hidden"><SliceStack className="h-[36rem] !w-auto" /></div>
     </div>
   );
 }

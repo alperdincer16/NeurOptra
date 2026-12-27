@@ -26,7 +26,7 @@ export function Members() {
       <SettingsBlock title="Members" description="Administrators manage accounts and policy. They cannot open the cases of others unless a case is shared with them.">
         <Loaded resource={members} what="members">
           {(list) => (
-            <div className="overflow-x-auto border-t border-line">
+            <div className="relative overflow-x-auto border-t border-line">
               <table className="w-full min-w-[46rem] text-[13px]">
                 <thead className="border-b border-line text-left text-faint">
                   <tr>
@@ -173,7 +173,7 @@ function Invitations() {
   return (
     <SettingsBlock title="Invitations" description="Only invited people can join. The link in the email works once and is tied to the address.">
       {message && <Banner tone="danger" className="mb-3">{message}</Banner>}
-      <form noValidate className="grid max-w-3xl items-start gap-3 sm:grid-cols-[minmax(0,1fr)_12rem_auto]" onSubmit={(event) => { event.preventDefault(); void invite(); }}>
+      <form noValidate className="grid grid-cols-1 max-w-3xl items-start gap-3 sm:grid-cols-[minmax(0,1fr)_12rem_auto]" onSubmit={(event) => { event.preventDefault(); void invite(); }}>
         <TextField label="Email" type="email" autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} error={fieldError('email')} />
         <SelectField label="Role" value={role} onChange={(value) => setRole(value as Role)} options={roleOptions} />
         <Button type="submit" variant="primary" className="sm:mt-[1.45rem]" loading={pending}>Send invitation</Button>

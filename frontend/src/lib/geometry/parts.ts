@@ -1,6 +1,8 @@
 /** Taking meshes apart and putting them together: compaction, face subsets, merging. */
 import { NONE } from './connectivity';
+import { GeometryError } from './contract';
 import type { MeshData } from './mesh';
+import { formatCount, MAX_TRIANGLES } from './validate';
 
 /** Drops unused vertices and keeps the order of the others. Always returns new arrays. */
 export function compactMesh(positions: Float32Array, indices: Uint32Array): MeshData {
@@ -62,6 +64,12 @@ export function mergeMeshes(meshes: readonly MeshData[]): MeshData {
   for (const mesh of meshes) {
     floats += mesh.positions.length;
     corners += mesh.indices.length;
+  }
+  if (corners > 3 * MAX_TRIANGLES) {
+    throw new GeometryError(
+      'too_large',
+      `Together these surfaces have ${formatCount(corners / 3)} triangles, which is too many to edit here. Simplify them first.`,
+    );
   }
   const positions = new Float32Array(floats);
   const indices = new Uint32Array(corners);

@@ -11,7 +11,7 @@ export const metadata: Metadata = { robots: { index: false } };
 /** Account pages: the form on the left, a quiet figure on the right where there is room for it. */
 export default function AuthLayout({ children }: { children: ReactNode }) {
   return (
-    <div className="grid min-h-dvh lg:grid-cols-[minmax(30rem,46%)_minmax(0,1fr)]">
+    <div className="grid grid-cols-1 min-h-dvh lg:grid-cols-[minmax(30rem,46%)_minmax(0,1fr)]">
       <SkipLink />
       <div className="flex flex-col px-5 sm:px-10 lg:px-14">
         <header className="flex h-16 items-center justify-between">

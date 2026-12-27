@@ -74,7 +74,7 @@ function PaneFrame({ kind, children, controls }: { kind: PaneKind; children: Rea
             size="sm"
             tooltipSide="left"
             label={single ? 'Back to all panes' : 'Enlarge this pane'}
-            shortcut="Tab"
+            shortcut="Z"
             onClick={() => {
               const { layout } = view();
               if (layout === 'single') setView({ layout: before.current });

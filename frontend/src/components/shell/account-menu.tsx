@@ -31,9 +31,10 @@ export function AccountMenu({ user }: { user: User }) {
     <Menu
       align="end"
       trigger={
-        <button type="button" aria-label={`Account of ${user.full_name}`} className="flex h-9 items-center gap-2 rounded-md px-1.5 text-dim transition-colors hover:bg-raised hover:text-text">
+        <button type="button" className="flex h-9 items-center gap-2 rounded-md px-1.5 text-dim transition-colors hover:bg-raised hover:text-text">
           <span aria-hidden className="flex size-6 items-center justify-center rounded-sm bg-accent-soft text-[11px] font-semibold text-accent">{initials(user.full_name)}</span>
-          <span className="hidden max-w-44 truncate text-sm font-medium lg:block">{user.full_name}</span>
+          <span className="sr-only">Account of {user.full_name}</span>
+          <span aria-hidden className="hidden max-w-44 truncate text-sm font-medium lg:block">{user.full_name}</span>
           <ChevronDown size={14} aria-hidden />
         </button>
       }

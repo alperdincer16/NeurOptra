@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Button, toast, type ButtonProps } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import { casePath, refreshCaseLists } from './case-parts';
+import { trackJob } from './jobs';
 
 export type Sample = 'cranial' | 'spine';
 export const sampleInfo: Record<Sample, { action: string; description: string }> = {
@@ -18,7 +19,8 @@ export function useSampleCase() {
   const open = async (sample: Sample) => {
     setPending(sample);
     try {
-      const { case: created } = await api.cases.createSample(sample);
+      const { case: created, job } = await api.cases.createSample(sample);
+      trackJob(job); // so that its page knows of it from the first moment
       refreshCaseLists();
       router.push(casePath(created.id));
     } catch (cause) {

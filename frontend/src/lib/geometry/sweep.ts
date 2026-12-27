@@ -102,7 +102,7 @@ export class Region {
     return normals;
   }
 
-  /** Mean length of the region's outline, or of all its edges when it has none */
+  /** Mean length of the edges in the region's outline, or of all its edges when it has no outline of any length */
   private outlineStep(): number {
     const { edges } = this.table;
     let sum = 0;
@@ -113,9 +113,9 @@ export class Region {
         sum += Math.sqrt(squaredLength(this.mesh.positions, 3 * edges[2 * e], this.mesh.positions, 3 * edges[2 * e + 1]));
         count++;
       }
-      if (count > 0) break;
+      if (sum > 0) break;
     }
-    return count > 0 ? sum / count : 1;
+    return sum > 0 ? sum / count : 1;
   }
 
   /**

@@ -29,7 +29,7 @@ export function SegmentPanel() {
   const elsewhere = segmentations.filter((s) => s.series_id !== seriesId);
   const current = segmentations.find((s) => s.id === selected);
   return (
-    <div className="scroll-slim h-full overflow-y-auto bg-surface">
+    <>
       <BrushSettings />
       <Section title="Segmentations" id="ws-masks" actions={
         !readOnly && series ? (
@@ -48,7 +48,7 @@ export function SegmentPanel() {
       {current && !readOnly && <Operations segmentation={current} all={segmentations} />}
       {dialog === 'auto' && series && <AutoDialog series={series} onClose={() => setDialog(null)} />}
       {dialog === 'new' && series && <NewDialog series={series} onClose={() => setDialog(null)} />}
-    </div>
+    </>
   );
 }
 

@@ -1,6 +1,6 @@
 /** Words for the audit log. Unknown actions are shown as the server names them. */
 import type { AuditEntry } from './api/types';
-import { formatBytes, formatDate } from './format';
+import { formatBytes, formatDate, plural } from './format';
 import { humanize } from './labels';
 
 /** Grouped by the part before the dot, which the server also accepts as a filter for the whole group. */
@@ -56,7 +56,7 @@ const groups: Record<string, { label: string; actions: Record<string, string> }>
   },
   upload: {
     label: 'Uploads',
-    actions: { started: 'Upload started', completed: 'Upload completed', imported: 'Files imported', aborted: 'Upload cancelled' },
+    actions: { started: 'Upload started', completed: 'Upload completed', imported: 'Files imported', aborted: 'Upload canceled' },
   },
   series: { label: 'Imaging', actions: { updated: 'Series changed', deleted: 'Series deleted' } },
   registration: {
@@ -135,26 +135,99 @@ export const actionChoices = Object.entries(groups).flatMap(([group, { label, ac
 /** The first part of an identifier is enough to recognize it; the whole one is in the title and the CSV file. */
 export const shortId = (id: string): string => (id.length > 12 ? id.slice(0, 8) : id);
 
+/** Names of people and, for the owner of a case, of the things in it, by identifier. */
+export type Names = ReadonlyMap<string, string>;
+
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}/.test(value);
 
-function describeValue(key: string, value: unknown, people: Map<string, string>): string {
-  if (Array.isArray(value)) return value.map((entry) => describeValue(key, entry, people)).join(', ');
+function describeValue(value: unknown, names: Names): string {
+  if (Array.isArray(value)) return value.map((entry) => describeValue(entry, names)).join(', ');
   if (typeof value === 'boolean') return value ? 'yes' : 'no';
-  if (key === 'bytes' && typeof value === 'number') return formatBytes(value);
-  if (isId(value)) return people.get(value) ?? shortId(value);
+  if (isId(value)) return names.get(value) ?? shortId(value);
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value)) return formatDate(value);
   if (typeof value === 'object') return JSON.stringify(value);
   return typeof value === 'string' && /^[a-z]+(_[a-z]+)*$/.test(value) ? value.replaceAll('_', ' ') : String(value);
 }
 
+const counted = (one: string, many: string) => (value: unknown) => (typeof value === 'number' ? value > 0 && plural(value, one, many) : null);
+const either = (yes: string, no: string | false) => (value: unknown) => (typeof value === 'boolean' ? (value ? yes : no) : null);
+const formats: Record<string, string> = { nifti: 'NIfTI', 'dicom-seg': 'DICOM SEG', webp: 'WebP', webm: 'WebM' };
+
+/** How a detail reads. False leaves it out; null means that the value was not what was expected. */
+const phrases: Record<string, (value: unknown, text: string) => string | false | null> = {
+  account: (_, text) => `${text} account`,
+  author_id: (_, text) => `written by ${text}`,
+  bytes: (value) => (typeof value === 'number' ? formatBytes(value) : null),
+  combined: either('one file', 'separate files'),
+  coordinates: (_, text) => `${text} coordinates`,
+  copy: () => false, // the copy has a log of its own
+  copy_of: (_, text) => `copy of ${text}`,
+  deidentified: either('identifying fields removed', 'identifying fields kept'),
+  deidentify: either('identifying fields to be removed', 'identifying fields to be kept'),
+  edited: counted('edited', 'edited'),
+  expires_at: (_, text) => `until ${text}`,
+  fields: (_, text) => text,
+  files: counted('file', 'files'),
+  format: (value, text) => formats[String(value)] ?? text.toUpperCase(),
+  from: (_, text) => `from ${text}`,
+  from_plan: (_, text) => `from ${text}`,
+  from_stage: () => false,
+  from_user_id: (_, text) => `from ${text}`,
+  images: counted('picture', 'pictures'),
+  meshes: counted('model', 'models'),
+  method: (value, text) => (value === 'app' ? 'authenticator app' : text),
+  mode: (_, text) => text,
+  models: counted('model', 'models'),
+  origin: (_, text) => text,
+  original: counted('original', 'original'),
+  permission: (value) => (value === 'edit' ? 'can edit' : value === 'view' ? 'can view' : null),
+  preferred: either('preferred plan', false),
+  quality: (value) => ({ good: 'checks passed', review: 'needs a close look', failed: 'checks failed' })[String(value)] ?? null,
+  rejected_files: counted('file rejected', 'files rejected'),
+  restored_revision: (_, text) => `version ${text} restored`,
+  restored_version: (_, text) => `version ${text} restored`,
+  revision: (_, text) => `version ${text}`,
+  revisions: counted('version', 'versions'),
+  role: (_, text) => text,
+  sample: (_, text) => `${text} sample`,
+  second_factor: (_, text) => `second factor ${text}`,
+  segmentation_id: (_, text) => `from ${text}`,
+  segmentation_version: (_, text) => `segmentation version ${text}`,
+  segmentations: counted('segmentation', 'segmentations'),
+  series: counted('series', 'series'),
+  sessions_ended: counted('session ended', 'sessions ended'),
+  simulated: counted('simulated', 'simulated'),
+  skipped: (_, text) => `not found: ${text}`,
+  structure: (_, text) => text,
+  structures: (_, text) => text,
+  to: (_, text) => `to ${text}`,
+  to_user_id: (_, text) => `to ${text}`,
+  tractograms: counted('tract file', 'tract files'),
+  user_id: (_, text) => text,
+  version: (_, text) => `version ${text}`,
+  versions: counted('version', 'versions'),
+  with_plans: either('with plans', 'without plans'),
+};
+
+/** The order in which details are read, where the alphabet would be confusing. */
+const first = ['user_id', 'from', 'from_user_id', 'to', 'to_user_id', 'from_plan', 'segmentation_id', 'structure', 'files', 'format', 'models', 'mode', 'series'];
+const rank = (key: string) => (first.indexOf(key) + 1 || first.length + 1);
+
 /**
- * The details of an entry as short pairs, e.g. "Format: stl". Identifiers of members become their
- * names, and an administrator's action on somebody else's account says whose it was.
+ * The details of an entry in words, after what it is about where that has a name. Details without
+ * a phrase are shown as pairs, e.g. "Idle minutes: 30".
  */
-export function describeDetail(entry: AuditEntry, people: Map<string, string> = new Map()): string {
-  const concerned = entry.resource_type === 'user' && entry.resource_id && entry.resource_id !== entry.user?.id ? people.get(entry.resource_id) : undefined;
-  const pairs = Object.entries(entry.detail)
+export function describeDetail(entry: AuditEntry, names: Names = new Map()): { subject: string | null; details: string } {
+  const subject = entry.resource_id && entry.resource_id !== entry.user?.id ? names.get(entry.resource_id) : undefined;
+  const details = Object.entries(entry.detail)
     .filter(([, value]) => value !== null && value !== '' && !(Array.isArray(value) && !value.length))
-    .map(([key, value]) => `${humanize(key.replace(/(_user)?_id$/, ''))}: ${describeValue(key, value, people)}`);
-  return [...(concerned ? [concerned] : []), ...pairs].join('; ');
+    .sort(([a], [b]) => rank(a) - rank(b))
+    .map(([key, value]) => {
+      const text = describeValue(value, names);
+      if (text.toLowerCase() === subject?.toLowerCase()) return false; // a model named like its segmentation
+      const phrase = phrases[key]?.(value, text) ?? null;
+      return phrase ?? `${humanize(key.replace(/_id$/, ''))}: ${text}`;
+    })
+    .filter((phrase) => phrase !== false);
+  return { subject: subject ?? null, details: details.join(', ') };
 }

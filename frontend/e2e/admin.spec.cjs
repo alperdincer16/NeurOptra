@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { readFileSync } = require('node:fs');
 const { expect, test } = require('playwright/test');
-const { createAccount, createCase, mailLink, oneTimeCode, openCases, person, run, signIn } = require('./support.cjs');
+const { createAccount, createCase, ctFolder, mailLink, oneTimeCode, openCases, person, run, signIn } = require('./support.cjs');
 
 const status = (page, text) => page.getByRole('status').filter({ hasText: text }).first();
 
@@ -96,13 +96,14 @@ test('an institution is registered, staffed and administered', async ({ page, re
 
   // The audit log knows all of it and is intact.
   await page.goto('/admin?section=audit');
-  const log = page.getByRole('table');
-  await expect(log.getByRole('row').filter({ hasText: 'Account disabled' })).toContainText(resident.name);
-  await expect(log.getByRole('row').filter({ hasText: 'Case transferred' })).toContainText(admin.name);
+  const entry = (action) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: action, exact: true }) });
+  await expect(entry('Account disabled')).toContainText(resident.name);
+  await expect(entry('Case transferred')).toContainText(`to ${admin.name}`);
+  await expect(entry('Sign-in refused')).toContainText('account disabled');
   await page.getByRole('combobox', { name: 'Action' }).click();
   await page.getByRole('option', { name: 'Institution and members: all' }).click();
-  await expect(log.getByRole('row').filter({ hasText: 'Case transferred' })).toHaveCount(0);
-  await expect(log.getByRole('row').filter({ hasText: 'Member invited' })).toHaveCount(1);
+  await expect(entry('Case transferred')).toHaveCount(0);
+  await expect(entry('Member invited')).toHaveCount(1);
   await page.getByRole('button', { name: 'Check integrity' }).click();
   await expect(page.getByText('The log is intact')).toBeVisible();
   const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download all as CSV' }).click()]);
@@ -135,4 +136,26 @@ test('a required second factor has to be set up before going on', async ({ page,
   await off.getByLabel(/recovery code/).fill(oneTimeCode(secret, 1));
   await off.getByRole('button', { name: 'Turn off' }).click();
   await expect(off.getByRole('alert')).toContainText(/institution/i);
+});
+
+test('an institution can insist on removing identifying fields', async ({ page, request }, testInfo) => {
+  const admin = await createAccount(request, person('Tilda Bergh'), { institution: `Teaching Hospital ${run}` });
+  await openCases(page, admin);
+  await page.goto('/admin?section=policy');
+  await page.getByRole('switch', { name: 'Always remove identifying header fields' }).click();
+  await page.getByRole('button', { name: 'Save policy' }).click();
+  await expect(status(page, 'Policy saved')).toBeVisible();
+
+  await page.goto('/cases');
+  const address = await createCase(page, { name: `Outside examination ${run}`, region: 'Cranial' });
+  await page.getByTestId('upload-folder').setInputFiles(ctFolder(testInfo.outputDir));
+  await page.getByRole('switch', { name: 'Remove identifying header fields' }).click();
+  await expect(page.getByText('The files are stored as they are')).toBeVisible();
+  // The parts are held back for a moment, because the notice belongs to the running upload.
+  await page.route('**/chunks/*', async (route) => { await new Promise((resolve) => { setTimeout(resolve, 300); }); await route.continue(); });
+  await page.getByRole('button', { name: 'Start upload' }).click();
+  await expect(page.getByText(/Identifying header fields are removed after all/)).toBeVisible();
+  await expect(page.getByText('Imported 1 series')).toBeVisible({ timeout: 90_000 });
+  const [series] = await (await page.request.get(`/api${address}/series`)).json();
+  expect(series.deidentified).toBe(true);
 });

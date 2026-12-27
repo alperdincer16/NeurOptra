@@ -31,7 +31,7 @@ export function simplifyMesh(mesh: MeshData, { targetTriangles, toleranceMm }: S
   }
   if (targetTriangles !== undefined) assertPositive(targetTriangles, 'The number of triangles');
   if (toleranceMm !== undefined) assertPositive(toleranceMm, 'The largest deviation');
-  const target = Math.max(4, Math.round(targetTriangles ?? 0));
+  const target = Math.max(1, Math.round(targetTriangles ?? 0));
   if (triangleCount(mesh) <= target) return { mesh: compactMesh(mesh.positions, mesh.indices), errorMm: 0 };
 
   const originalTree = new TriangleTree(mesh);
@@ -52,6 +52,8 @@ export function simplifyMesh(mesh: MeshData, { targetTriangles, toleranceMm }: S
 const RIM_WEIGHT = 10;
 /** Pulls vertices towards the middle of their edge where the shape itself hardly cares */
 const REGULARITY = 3e-4;
+/** Weight of keeping the volume, relative to staying close to the surface */
+const VOLUME_WEIGHT = 10;
 const MAX_PASSES = 100;
 /** Cost classes per factor of two; edges of one class count as equally good */
 const CLASSES_PER_OCTAVE = 8;
@@ -281,22 +283,39 @@ function placeMerged(surface: HalfedgeMesh, quadrics: Float64Array, locked: Uint
     const mz = (p[3 * a + 2] + p[3 * b + 2]) / 2;
     const pull = REGULARITY * (xx + yy + zz) + 1e-30;
     // Solve (A + pull) v = pull m - b by the adjugate of the symmetric matrix
-    const [sxx, syy, szz] = [xx + pull, yy + pull, zz + pull];
-    const cxx = syy * szz - yz * yz;
-    const cxy = xz * yz - xy * szz;
-    const cxz = xy * yz - xz * syy;
-    const determinant = sxx * cxx + xy * cxy + xz * cxz;
+    let [sxx, sxy, sxz, syy, syz, szz] = [xx + pull, xy, xz, yy + pull, yz, zz + pull];
+    let [bx, by, bz] = [x1, y1, z1];
+    if (isInner && volumePlane(surface, h, mx, my, mz)) {
+      const [nx, ny, nz, d] = plane;
+      const weight = VOLUME_WEIGHT * (xx + yy + zz);
+      sxx += weight * nx * nx;
+      sxy += weight * nx * ny;
+      sxz += weight * nx * nz;
+      syy += weight * ny * ny;
+      syz += weight * ny * nz;
+      szz += weight * nz * nz;
+      bx += weight * nx * d;
+      by += weight * ny * d;
+      bz += weight * nz * d;
+    }
+    const cxx = syy * szz - syz * syz;
+    const cxy = sxz * syz - sxy * szz;
+    const cxz = sxy * syz - sxz * syy;
+    const cyy = sxx * szz - sxz * sxz;
+    const cyz = sxy * sxz - sxx * syz;
+    const czz = sxx * syy - sxy * sxy;
+    const determinant = sxx * cxx + sxy * cxy + sxz * cxz;
     x = mx;
     y = my;
     z = mz;
     // Repeating the step from its result removes the pull where the shape decides, as at corners
     for (let step = 0; step < 3; step++) {
-      const rx = pull * x - x1;
-      const ry = pull * y - y1;
-      const rz = pull * z - z1;
+      const rx = pull * x - bx;
+      const ry = pull * y - by;
+      const rz = pull * z - bz;
       x = (cxx * rx + cxy * ry + cxz * rz) / determinant;
-      y = (cxy * rx + (sxx * szz - xz * xz) * ry + (xy * xz - sxx * yz) * rz) / determinant;
-      z = (cxz * rx + (xy * xz - sxx * yz) * ry + (sxx * syy - xy * xy) * rz) / determinant;
+      y = (cxy * rx + cyy * ry + cyz * rz) / determinant;
+      z = (cxz * rx + cyz * ry + czz * rz) / determinant;
     }
     const reach = 2 * ((p[3 * a] - mx) ** 2 + (p[3 * a + 1] - my) ** 2 + (p[3 * a + 2] - mz) ** 2) * 4;
     if (!((x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2 <= reach)) {
@@ -313,6 +332,61 @@ function placeMerged(surface: HalfedgeMesh, quadrics: Float64Array, locked: Uint
   // Among edges of equal cost, short ones first
   const length = (p[3 * a] - p[3 * b]) ** 2 + (p[3 * a + 1] - p[3 * b + 1]) ** 2 + (p[3 * a + 2] - p[3 * b + 2]) ** 2;
   return Math.max(0, cost) + 1e-9 * length * length;
+}
+
+const plane = new Float64Array(4);
+
+/**
+ * Finds the plane on which the merged vertex of an inner edge must lie so that the volume behind
+ * the surface stays the same (Lindstrom and Turk 1998): normal and offset in `plane`. The point
+ * m near the edge keeps the numbers small.
+ */
+function volumePlane(surface: HalfedgeMesh, h: number, mx: number, my: number, mz: number): boolean {
+  const { from, positions: p } = surface;
+  let gx = 0;
+  let gy = 0;
+  let gz = 0;
+  let volume = 0;
+  const g = surface.twin[h];
+  for (const start of [h, g]) {
+    const center = 3 * from[start];
+    const cx = p[center] - mx;
+    const cy = p[center + 1] - my;
+    const cz = p[center + 2] - mz;
+    // the fans of both ends share the triangles of h and g, which vanish; each counts once
+    const other = from[start === h ? g : h];
+    let i = start;
+    do {
+      const v = 3 * surface.to(i);
+      const w = 3 * surface.apex(i);
+      const ux = p[v] - mx;
+      const uy = p[v + 1] - my;
+      const uz = p[v + 2] - mz;
+      const wx = p[w] - mx;
+      const wy = p[w + 1] - my;
+      const wz = p[w + 2] - mz;
+      const nx = uy * wz - uz * wy;
+      const ny = uz * wx - ux * wz;
+      const nz = ux * wy - uy * wx;
+      if (v === 3 * other) {
+        volume += cx * nx + cy * ny + cz * nz;
+      } else if (w !== 3 * other) {
+        volume += cx * nx + cy * ny + cz * nz;
+        gx += nx;
+        gy += ny;
+        gz += nz;
+      }
+      i = surface.turn(i);
+      if (i === NONE) return false;
+    } while (i !== start);
+  }
+  const length = Math.sqrt(gx * gx + gy * gy + gz * gz);
+  if (!(length > 0)) return false;
+  plane[0] = gx / length;
+  plane[1] = gy / length;
+  plane[2] = gz / length;
+  plane[3] = -(volume + gx * mx + gy * my + gz * mz) / length;
+  return true;
 }
 
 /** Smallest cosine between the old and the new normal of a triangle */

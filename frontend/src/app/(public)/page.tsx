@@ -160,7 +160,7 @@ export default function LandingPage() {
   return (
     <main id="content">
       <section aria-labelledby="hero-title" className="overflow-hidden">
-        <div className="grid lg:min-h-[min(calc(100dvh-3.25rem),56rem)] lg:grid-cols-[minmax(23rem,38%)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 lg:min-h-[min(calc(100dvh-3.25rem),56rem)] lg:grid-cols-[minmax(23rem,38%)_minmax(0,1fr)]">
           <div className="flex flex-col justify-center px-4 py-12 sm:px-6 lg:py-16 lg:pl-[max(2rem,calc((100vw-1720px)/2+2rem))] lg:pr-6">
             <h1 id="hero-title" className={clsx(display, 'text-[clamp(2.75rem,6.6vw,3.5rem)] leading-[0.98] lg:text-[clamp(3rem,5vw,5.5rem)]')}>
               From scan to surgical strategy.
@@ -199,9 +199,9 @@ export default function LandingPage() {
       <Section id="capabilities" title="What you can do with a case">
         <dl className="border-b border-line">
           {capabilities.map((group) => (
-            <div key={group.title} className="grid gap-x-10 gap-y-2 border-t border-line py-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
+            <div key={group.title} className="grid grid-cols-1 gap-x-10 gap-y-2 border-t border-line py-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
               <dt className="text-base font-medium">{group.title}</dt>
-              <dd className="grid gap-x-10 gap-y-2 md:grid-cols-2">
+              <dd className="grid grid-cols-1 gap-x-10 gap-y-2 md:grid-cols-2">
                 {group.points.map((point) => <p key={point} className="text-[15px] text-dim">{point}</p>)}
               </dd>
             </div>
@@ -214,7 +214,7 @@ export default function LandingPage() {
         intro="A smooth surface looks equally convincing whether it was measured or guessed. NeurOptra therefore labels each one, in the workstation, in reports and in exported files."
         className="bg-surface"
       >
-        <dl className="grid gap-x-10 gap-y-6 sm:grid-cols-2 lg:grid-cols-5">
+        <dl className="grid grid-cols-1 gap-x-10 gap-y-6 sm:grid-cols-2 lg:grid-cols-5">
           {origins.map((origin) => (
             <div key={origin.label}>
               <dt><Badge tone={origin.tone} className="px-2 py-0.5 text-sm">{origin.label}</Badge></dt>
@@ -225,14 +225,14 @@ export default function LandingPage() {
       </Section>
 
       <Section title="In the department and in the classroom">
-        <div className="grid gap-x-16 gap-y-12 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-x-16 gap-y-12 lg:grid-cols-2">
           {uses.map((use) => (
             <div key={use.title}>
               <h3 className="text-xl font-medium">{use.title}</h3>
               <p className="mt-2 max-w-xl text-dim">{use.intro}</p>
               <dl className="mt-6">
                 {use.items.map((item) => (
-                  <div key={item.title} className="grid gap-x-6 gap-y-1 border-t border-line py-4 sm:grid-cols-[11rem_minmax(0,1fr)]">
+                  <div key={item.title} className="grid grid-cols-1 gap-x-6 gap-y-1 border-t border-line py-4 sm:grid-cols-[11rem_minmax(0,1fr)]">
                     <dt className="font-medium">{item.title}</dt>
                     <dd className="text-dim">{item.text}</dd>
                   </div>
@@ -256,7 +256,7 @@ export default function LandingPage() {
             <span role="columnheader">What your institution must establish</span>
           </div>
           {duties.map((duty) => (
-            <div role="row" key={duty.topic} className="grid gap-x-10 gap-y-2 border-t border-line py-5 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,2fr)]">
+            <div role="row" key={duty.topic} className="grid grid-cols-1 gap-x-10 gap-y-2 border-t border-line py-5 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,2fr)]">
               <span role="rowheader" className="text-base font-medium">{duty.topic}</span>
               <span role="cell" className="text-dim"><span className="block text-[13px] text-faint md:hidden">The software provides</span>{duty.software}</span>
               <span role="cell" className="text-dim"><span className="block text-[13px] text-faint md:hidden">Your institution must establish</span>{duty.institution}</span>

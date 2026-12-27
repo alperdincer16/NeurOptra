@@ -1,9 +1,11 @@
 /** The open plan: its document, undo history and saving state. Saving itself is in sync.ts. */
 import { create } from 'zustand';
 import type { Mesh, MeshVersion, Plan, PlanData, PlanStage, StageObject } from '@/lib/api/types';
+import { renameLive } from '../engine/live';
 import { session } from '../session';
 import { stageObject } from './anatomy';
 import { findMesh, useCase } from './case';
+import { setView, view } from './view';
 import { activeStage, initialPlanData, newId, now, remapIds, updateObject, updateStage } from './plan-data';
 
 export interface PlanMeta {
@@ -163,9 +165,17 @@ export async function addMesh(spec: NewMesh, mesh: Parameters<ReturnType<typeof 
   return stageObject(record);
 }
 
+const finalIds = new Map<string, string>();
+/** Work that was started before saving refers to ids that have been replaced since. */
+export const withFinalIds = <T>(value: T): T => (finalIds.size ? remapIds(value, finalIds) : value);
+const followers = new Set<(map: ReadonlyMap<string, string>) => void>();
+/** For state outside the plan that refers to structures or their versions. */
+export const onFinalIds = (follow: (map: ReadonlyMap<string, string>) => void): void => void followers.add(follow);
+
 /** Stored objects got their final ids: replace the local ones everywhere, history included. */
 export function applyIds(map: ReadonlyMap<string, string>): void {
   if (!map.size) return;
+  map.forEach((to, from) => finalIds.set(from, to));
   usePlan.setState((state) => {
     const entry = (e: HistoryEntry): HistoryEntry => ({ ...e, before: remapIds(e.before, map) });
     return { document: remapIds(state.document, map), past: state.past.map(entry), future: state.future.map(entry) };
@@ -177,6 +187,10 @@ export function applyIds(map: ReadonlyMap<string, string>): void {
   for (const [id, info] of localVersions) if (map.has(info.mesh_id) || (info.parent && map.has(info.parent))) {
     localVersions.set(id, { ...info, mesh_id: map.get(info.mesh_id) ?? info.mesh_id, parent: info.parent ? (map.get(info.parent) ?? info.parent) : null });
   }
+  const { selectedMesh, hoveredMesh, isolated } = view();
+  setView(remapIds({ selectedMesh, hoveredMesh, isolated }, map));
+  renameLive(map);
+  followers.forEach((follow) => follow(map));
 }
 
 /** Whether what is shown of a mesh differs from its reconstruction because of a surgical step. */

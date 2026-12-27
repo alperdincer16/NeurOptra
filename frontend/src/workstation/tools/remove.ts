@@ -104,7 +104,7 @@ function bite(tool: Handpiece): void {
     axis = p.pane.projection().rayAt(p.x, p.y).direction;
   }
   const joined = held.last && dist(held.last, center) < radius * 3 ? held.last : null;
-  carve(targets, tool.shape(center, joined, axis), tool.label());
+  carve(targets, tool.shape(center, joined, axis), tool.label(), tool.id === 'resect' ? 'resection' : useCase.getState().case?.region?.startsWith('spine') ? 'bone_removal' : 'skull_base_drilling');
   held.last = center;
 }
 

@@ -21,6 +21,10 @@ export function surfaceChange(before: MeshData, after: MeshData): number {
 const MAX_DIVISIONS = 7;
 /** Parts examined per surface before the bounds found so far have to do */
 const MAX_PARTS = 100_000;
+/** The same when a single triangle is checked */
+const MAX_PARTS_OF_ONE = 100;
+/** Triangles are drawn in by up to this many millimeters where they do not fit onto the surface, which adds as much to the bound */
+const DRAWN_IN = 1e-4;
 /** Lines this close to the border of the view, in parts of its size, do not lead to the neighbor */
 const BORDER = 1e-9;
 
@@ -39,6 +43,7 @@ export class DistanceBound {
 
   // View of the current triangle: weights of its second and third corner and the height, as linear functions
   private readonly view = new Float64Array(9);
+  private readonly inner = new Float64Array(9);
   /** Corners of a piece: weight of the second and third corner of the triangle, and gap */
   private piece = new Float64Array(3 * 9);
   private clipped = new Float64Array(3 * 9);
@@ -80,6 +85,7 @@ export class DistanceBound {
     const bound = this.byOverlay(corners, false);
     if (bound <= enough) return bound;
     if (this.nearest.squaredDistance > enough * enough) return Infinity;
+    this.parts = MAX_PARTS - MAX_PARTS_OF_ONE;
     return this.byDivision(corners, bound, enough, MAX_DIVISIONS - 2);
   }
 
@@ -99,7 +105,14 @@ export class DistanceBound {
     const vx = t[6] - t[0];
     const vy = t[7] - t[1];
     const vz = t[8] - t[2];
-    const own = this.overlayAlong(t, start, uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    let own = this.overlayAlong(t, start, nx, ny, nz);
+    if (own === Infinity || bothViews) {
+      const shift = this.drawIn(t);
+      own = Math.min(own, shift + this.overlayAlong(this.inner, start, nx, ny, nz));
+    }
     if (own < Infinity && !bothViews) return own;
     const { positions, indices } = this.target;
     const a = 3 * indices[3 * start];
@@ -112,6 +125,24 @@ export class DistanceBound {
     const qy = positions[c + 1] - positions[a + 1];
     const qz = positions[c + 2] - positions[a + 2];
     return Math.min(own, this.overlayAlong(t, start, py * qz - pz * qy, pz * qx - px * qz, px * qy - py * qx));
+  }
+
+  /**
+   * Stores a slightly smaller copy of the triangle in `inner` and returns how far its corners
+   * moved. A triangle that ends at a crease or rim can stick out over it by a rounding error,
+   * where nothing lies below it, or only the far end of a steep wall; the copy does not.
+   */
+  private drawIn(t: Float64Array): number {
+    const { inner } = this;
+    const longest = Math.sqrt(Math.max(edgeSquared(t, 0, 3), edgeSquared(t, 3, 6), edgeSquared(t, 6, 0)));
+    const share = Math.min(0.1, DRAWN_IN / longest);
+    let shift = 0;
+    for (let k = 0; k < 3; k++) {
+      const middle = (t[k] + t[3 + k] + t[6 + k]) / 3;
+      for (let i = k; i < 9; i += 3) inner[i] = t[i] + share * (middle - t[i]);
+    }
+    for (let i = 0; i < 9; i += 3) shift = Math.max(shift, Math.hypot(inner[i] - t[i], inner[i + 1] - t[i + 1], inner[i + 2] - t[i + 2]));
+    return shift;
   }
 
   private overlayAlong(t: Float64Array, start: number, nx: number, ny: number, nz: number): number {

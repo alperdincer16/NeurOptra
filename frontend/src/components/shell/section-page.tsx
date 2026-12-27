@@ -20,7 +20,7 @@ export function SectionPage({ title, subtitle, sections }: { title: string; subt
     <main id="content" className={clsx(pageWidth, 'pb-14 pt-6')}>
       <h1 className="text-[26px] font-medium leading-tight tracking-[-0.022em] [font-stretch:86%]">{title}</h1>
       {subtitle && <div className="mt-1 text-dim">{subtitle}</div>}
-      <div className="mt-6 grid gap-x-12 gap-y-6 lg:grid-cols-[12rem_minmax(0,1fr)]">
+      <div className="mt-6 grid grid-cols-1 gap-x-12 gap-y-6 lg:grid-cols-[12rem_minmax(0,1fr)]">
         <nav aria-label={title} className="border-b border-line lg:border-b-0">
           <ul className="-mb-px flex gap-5 overflow-x-auto lg:sticky lg:top-18 lg:mb-0 lg:-ml-2 lg:flex-col lg:gap-0.5">
             {sections.map((section) => {
