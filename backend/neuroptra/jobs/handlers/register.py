@@ -59,7 +59,9 @@ def run(context: JobContext) -> Finish:
         created_by=context.user_id,
     )
     resampled = None
-    if found.resampled is not None:
+    # A deformation that failed its checks is not kept. Its copy would lie on the grid of the fixed
+    # series and so count as aligned with it, although the result cannot be accepted.
+    if found.resampled is not None and found.quality != "failed":
         progress.report(0.92, "Saving the deformed images")
         resampled = images.store(vault, found.resampled, created_by=context.user_id)
         resampled.row.derived_from = moving.id

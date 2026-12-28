@@ -237,6 +237,9 @@ def _dicom(masks: list[Item], affine: Affine, source_dicom: list[Path], number: 
         "device_serial_number": "0",
         "content_label": "SEGMENTATION",
         "omit_empty_frames": True,
+        # UTF-8. The character set of the source images would be taken otherwise, and every character
+        # of a segment name that it lacks would be written as a question mark
+        "specific_character_set": "ISO_IR 192",
     }
     aligned = _on_source_slices(images, data, affine)
     if aligned is not None:

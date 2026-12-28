@@ -200,6 +200,8 @@ def review_registration(body: RegistrationPatch, ctx: RegistrationEdit) -> Regis
 
 
 def _check_still_there(db: Session, registration: Registration) -> None:
+    if registration.quality == "failed":
+        return  # no deformed images are kept for it; accepting is refused for what the checks found
     if registration.mode == "deformable" and registration.resampled_series_id is None:
         raise conflict(
             "result_deleted",

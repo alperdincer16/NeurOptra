@@ -22,12 +22,15 @@ from neuroptra.models import Blob, Mesh, Segmentation, SegmentationVersion, Seri
 from neuroptra.schemas.common import PersonRef
 from neuroptra.schemas.imaging import SegmentationOut
 from neuroptra.services.images import voxel_volume_mm3
-from neuroptra.services.values import one_line, plain_json, same_matrix
+from neuroptra.services.values import matrix, one_line, plain_json, same_matrix
+from neuroptra.services.wording import amount
 from neuroptra.storage.vault import CaseVault
 
 # What an algorithm or a file delivered, as opposed to what a person changed
 UNEDITED = ("automated", "estimated", "imported")
 FALLBACK_COLOR = "#8fb8de"
+# Volumes of a series may differ by this share between the case and the scan before a note says so
+RESIZED = 0.005
 
 
 @dataclass(slots=True)
@@ -37,7 +40,7 @@ class StoredMask:
     blob: Blob
     sha256: str
     voxel_count: int
-    volume_ml: float
+    volume_ml: float  # on the grid of the scan itself; :func:`world_volume_ml` is what people read
     quality: dict[str, Any] | None
 
 
@@ -75,13 +78,17 @@ def _quality(mask: MaskArray, count: int) -> dict[str, Any] | None:
 
 
 def _wire(mask: MaskArray) -> memoryview:
-    return memoryview(np.asfortranarray(mask).ravel(order="K")).cast("B")
+    """Zeros and ones in wire order, where the first index runs fastest. The one copy that is made."""
+    wire = np.empty(mask.shape, dtype=np.uint8, order="F")
+    for k in range(mask.shape[2]):  # one plane after the other, as they follow each other on the wire
+        np.not_equal(mask[:, :, k], 0, out=wire[:, :, k])
+    return memoryview(wire.ravel(order="K")).cast("B")
 
 
 def store_array(vault: CaseVault, mask: MaskArray, series: Series) -> StoredMask:
     if mask.shape != series.dims:
         raise ValueError("The mask does not have the dimensions of its series")
-    return store(vault, _wire((mask != 0).astype(np.uint8)), series)
+    return store(vault, _wire(mask), series)
 
 
 def store_empty(vault: CaseVault, series: Series) -> StoredMask:
@@ -236,6 +243,38 @@ def changed_share(before: MaskArray, after: MaskArray) -> float:
 # --------------------------------------------------------------------------------- response
 
 
+def _resize(series: Series) -> float:
+    """By what factor the volumes of a series are larger in case world than in the scan itself."""
+    factor = float(abs(np.linalg.det(matrix(series.to_world)[:3, :3])))
+    return 1.0 if abs(factor - 1.0) < 1e-9 else factor  # a rigid placement changes no size
+
+
+def world_volume_ml(voxel_count: int, series: Series) -> float:
+    """What that many voxels of a series measure in case world (docs/API.md section 1).
+
+    Models and all other measurements are taken in case world, where an affine registration can
+    have changed the size of a series. A version keeps the volume on the grid of its scan, which
+    never changes. This one is worked out when it is shown, because a series can be placed anew.
+    """
+    return voxel_count * voxel_volume_mm3(series) * _resize(series) / 1000.0
+
+
+def size_note(voxel_count: int, series: Series) -> str | None:
+    """Says that the volumes of a series differ between the case and the scan, and by how much."""
+    factor = _resize(series)
+    if abs(factor - 1.0) <= RESIZED:
+        return None
+    note = (
+        "An affine registration changed the size of this series. Volumes are measured in the coordinates "
+        f"of the case, where they are {100.0 * abs(factor - 1.0):.1f}% "
+        f"{'larger' if factor > 1.0 else 'smaller'} than in the scan itself."
+    )
+    if voxel_count:
+        in_scan = voxel_count * voxel_volume_mm3(series) / 1000.0
+        note += f" In the scan this segmentation measures {amount(in_scan, 'mL')}."
+    return note
+
+
 def is_outdated(mesh: Mesh, version: SegmentationVersion, series: Series) -> bool:
     """Whether a surface no longer shows what its segmentation shows, or not at the same place."""
     return mesh.source_mask_sha256 != version.sha256 or not same_matrix(mesh.source_to_world, series.to_world)
@@ -266,7 +305,8 @@ def present(db: Session, segmentations: Sequence[Segmentation]) -> list[Segmenta
     }
     result = []
     for item in segmentations:
-        version, surface = versions[item.id], meshes.get(item.id)
+        version, surface, series = versions[item.id], meshes.get(item.id), places[item.series_id]
+        note = size_note(version.voxel_count, series)
         result.append(
             SegmentationOut(
                 id=item.id,
@@ -279,16 +319,16 @@ def present(db: Session, segmentations: Sequence[Segmentation]) -> list[Segmenta
                 review_status=item.review_status,  # type: ignore[arg-type]
                 version=item.version,
                 voxel_count=version.voxel_count,
-                volume_ml=version.volume_ml,
+                volume_ml=world_volume_ml(version.voxel_count, series),
                 algorithm=item.algorithm,  # type: ignore[arg-type]
                 confidence=item.confidence,  # type: ignore[arg-type]
-                limitations=item.limitations,
+                limitations=[*item.limitations, note] if note else item.limitations,
                 quality=version.quality,  # type: ignore[arg-type]
                 edited_fraction=version.edited_fraction,
                 reviewed_by=person(item.reviewer),
                 reviewed_at=item.reviewed_at,
                 mesh_id=surface.id if surface else None,
-                mesh_outdated=bool(surface and is_outdated(surface, version, places[item.series_id])),
+                mesh_outdated=bool(surface and is_outdated(surface, version, series)),
                 created_at=item.created_at,
                 updated_at=item.updated_at,
             )

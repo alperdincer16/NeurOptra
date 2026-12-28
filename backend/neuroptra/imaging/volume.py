@@ -148,7 +148,11 @@ def nifti_bytes(data: npt.NDArray[Any], affine: Affine, *, label: bool = False) 
 def nrrd_bytes(
     data: npt.NDArray[Any], affine: Affine, extra: dict[str, Any] | None = None, vector_axis: bool = False
 ) -> bytes:
-    """NRRD in LPS space, as 3D Slicer writes it. ``vector_axis`` marks a leading list axis."""
+    """NRRD in LPS space, as 3D Slicer writes it. ``vector_axis`` marks a leading list axis.
+
+    ``extra`` holds key/value pairs for the header. Their texts are written as UTF-8, which is what
+    3D Slicer writes and expects there.
+    """
     array = np.asarray(data)
     lps = np.diag([-1.0, -1.0, 1.0, 1.0]) @ affine
     directions = [lps[:3, axis].tolist() for axis in range(3)]
@@ -167,6 +171,20 @@ def nrrd_bytes(
         directions = [*directions, [np.nan] * 3]
     header["space directions"] = np.array(directions, dtype=float)
     header.update(extra or {})
+    # pynrrd writes a header in ASCII only. A text that needs more goes through it as a question
+    # mark and takes its place in the finished header afterwards.
+    texts = {key: value for key, value in header.items() if isinstance(value, str) and not value.isascii()}
+    header.update(dict.fromkeys(texts, "?"))
     buffer = io.BytesIO()
     nrrd.write(buffer, array, header, index_order="F", compression_level=6)
-    return buffer.getvalue()
+    content = buffer.getvalue()
+    if not texts:
+        return content
+    end = content.index(b"\n\n") + 1  # an empty line ends the header
+    head = content[:end]
+    for key, value in texts.items():
+        start = f"\n{key}:=".encode("ascii")
+        if head.count(start + b"?\n") != 1:
+            raise ValueError(f"The NRRD header has no key/value pair '{key}'")
+        head = head.replace(start + b"?\n", start + value.encode("utf-8", "replace") + b"\n")
+    return head + content[end:]
