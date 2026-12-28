@@ -1,4 +1,29 @@
-/** GLSL shared by everything drawn in 3D. Colors are display values; light moves with the camera. */
+/** GLSL shared by everything drawn in 3D. Colors are display values; the light moves with the camera unless the user fixes it above the patient. */
+
+/** How the surfaces are lit. A choice of the view: it changes the picture, never a shape or a number. */
+export interface Light {
+  /** Of all light together; 1 is the usual light */
+  brightness: number;
+  /** The main light moves with the camera, or it stays above the patient's head (superior) */
+  from: 'camera' | 'above';
+}
+export const DEFAULT_LIGHT: Light = { brightness: 1, from: 'camera' };
+export const BRIGHTNESS = { min: 0.5, max: 1.5 };
+/** A remembered setting can be anything; what is not understood is the usual light. */
+export function lightOf(value: unknown): Light {
+  const { brightness, from } = (value ?? {}) as Partial<Record<keyof Light, unknown>>;
+  return {
+    brightness: typeof brightness === 'number' && Number.isFinite(brightness) ? Math.min(BRIGHTNESS.max, Math.max(BRIGHTNESS.min, brightness)) : DEFAULT_LIGHT.brightness,
+    from: from === 'above' ? 'above' : 'camera',
+  };
+}
+/** `uLight` of the lit shaders: brightness above the usual one, and 1 when the light stays above the patient. The usual light is 0, 0, which is also what a shader has that was never told. */
+export const lightUniform = (light: Light): [number, number] => [light.brightness - 1, light.from === 'above' ? 1 : 0];
+/** One uniform for all lit materials, so that a change reaches every surface at the next drawing. */
+export const LIGHT: { value: [number, number] } = { value: lightUniform(DEFAULT_LIGHT) };
+export const setLight = (value: unknown): void => {
+  LIGHT.value = lightUniform(lightOf(value));
+};
 
 export type MaterialKey = 'tissue' | 'bone' | 'matte' | 'glossy';
 /** wrap, specular strength, specular exponent, crease contrast */
@@ -9,16 +34,19 @@ export const MATERIALS: Record<MaterialKey, { label: string; values: [number, nu
   glossy: { label: 'Wet', values: [0.18, 0.42, 60, 0.5] },
 };
 
+/** N and V are in view space. Needs the `viewMatrix` that three.js declares in every fragment shader. */
 export const lightingChunk = /* glsl */ `
+uniform vec2 uLight; // x: brightness above the usual one, y: 1 when the main light stays above the patient
 vec3 shade(vec3 base, vec3 N, vec3 V, float crease, vec4 mat) {
-  const vec3 key = vec3(-0.3578, 0.5367, 0.7641);
+  // Up and to the left of the camera, or where the superior axis of the world (column 2) points in this view.
+  vec3 key = uLight.y > 0.5 ? normalize(viewMatrix[2].xyz) : vec3(-0.3578, 0.5367, 0.7641);
   const vec3 fill = vec3(0.8340, -0.1042, 0.5419);
   float k = max((dot(N, key) + mat.x) / (1.0 + mat.x), 0.0);
   float f = max((dot(N, fill) + mat.x) / (1.0 + mat.x), 0.0);
   vec3 light = mix(vec3(0.24, 0.26, 0.30), vec3(0.36, 0.37, 0.38), N.y * 0.5 + 0.5) + vec3(0.66, 0.65, 0.63) * k + vec3(0.15, 0.17, 0.20) * f;
   float relief = 1.0 + (crease < 0.0 ? crease * mat.w : crease * mat.w * 0.35);
   float s = mat.y * pow(max(dot(N, normalize(key + V)), 0.0), mat.z) * k;
-  return base * light * relief + vec3(s);
+  return (base * light * relief + vec3(s)) * (1.0 + uLight.x);
 }`;
 
 export const clipChunk = /* glsl */ `

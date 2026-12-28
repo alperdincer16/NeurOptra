@@ -1,10 +1,12 @@
 /** Looking around and measuring. */
-import type { Measurement, MeasurementType, MeasurementUnit, Vec3 } from '@/lib/api/types';
+import type { Measurement, MeasurementType, MeasurementUnit, StageObject, Vec3 } from '@/lib/api/types';
+import { toast } from '@/components/ui';
 import { formatMeasure } from '@/lib/format';
 import { angleAt, dist, formatPoint, pathLength } from '@/lib/vec';
 import { gridOf } from '../engine/volume';
 import { session } from '../session';
 import { findMesh, findSeries, useCase } from '../state/case';
+import { finalId } from '../state/ids';
 import { changeStage, isSimulated, stageObjectOf } from '../state/plan';
 import { newId, now } from '../state/plan-data';
 import { setView, setWindow, view, windowOf } from '../state/view';
@@ -88,8 +90,20 @@ registerTool({
 
 // ------------------------------------------------------------- measurements
 
-/** Points of the measurement being placed. `pane` keeps it in the kind of view where it was started. */
-let draft: { tool: string; points: Vec3[]; on: 'slice' | '3d'; mesh: string | null; hover: Vec3 | null } | null = null;
+/** What a point in 3D was set on: a structure in the shape and place the step showed at that moment. */
+interface Under { mesh: string; version: string; transform: readonly number[] }
+const underOf = (object: StageObject): Under => ({ mesh: object.mesh_id, version: object.version_id, transform: object.transform });
+/** The structure as the step shows it now, if that is still what the point was set on. */
+function stillUnder(under: Under): StageObject | null {
+  const object = stageObjectOf(under.mesh);
+  const same = !!object && finalId(object.version_id) === finalId(under.version) && object.transform.every((value, i) => value === under.transform[i]);
+  return same ? object : null;
+}
+/**
+ * Points of the measurement being placed. `on` keeps it in the kind of view where it was started,
+ * `under` says for every point set in 3D what it lies on, and `mesh` is the structure a path or an outline stays on.
+ */
+let draft: { tool: string; points: Vec3[]; under: Under[]; on: 'slice' | '3d'; mesh: string | null; hover: Vec3 | null } | null = null;
 export const cancelDraft = (): boolean => {
   if (!draft) return false;
   draft = null;
@@ -97,10 +111,29 @@ export const cancelDraft = (): boolean => {
   return true;
 };
 
-function provenance(mesh: string | null, on: 'slice' | '3d'): Pick<Measurement, 'basis' | 'source' | 'mesh_version_ids'> {
-  const object = mesh ? stageObjectOf(mesh) : undefined;
-  if (on === 'slice' || !object) return { basis: 'original', source: 'image', mesh_version_ids: [] };
-  return { basis: isSimulated(object) ? 'simulated' : 'original', source: 'model', mesh_version_ids: [object.version_id] };
+/** The point under the pointer and, in 3D, what it lies on. Null where the step has nothing to measure on. */
+function spot(p: ToolPointer): { at: Vec3; under: Under | null } | null {
+  const at = pointOf(p);
+  if (!at) return null;
+  if (p.on === 'slice') return { at, under: null };
+  const object = p.hit ? stageObjectOf(p.hit.id) : undefined;
+  return object ? { at, under: underOf(object) } : null;
+}
+function place({ at, under }: NonNullable<ReturnType<typeof spot>>): void {
+  if (!draft) return;
+  draft.points.push(at);
+  if (under) draft.under.push(under);
+}
+/** The ends of a line may lie on different structures; a path and an outline stay on the one they were started on. */
+const strays = (p: ToolPointer): boolean => p.on === '3d' && !!draft?.mesh && NEED[draft.tool] === Infinity && (!p.hit || finalId(p.hit.id) !== finalId(draft.mesh));
+
+/**
+ * Where a measurement comes from. In 3D it names the shape of every structure one of its points
+ * lies on, and it describes the simulation as soon as one of them was changed by a simulated step.
+ */
+function provenance(on: 'slice' | '3d', touched: StageObject[]): Pick<Measurement, 'basis' | 'source' | 'mesh_version_ids'> {
+  if (on === 'slice') return { basis: 'original', source: 'image', mesh_version_ids: [] };
+  return { basis: touched.some(isSimulated) ? 'simulated' : 'original', source: 'model', mesh_version_ids: [...new Set(touched.map((object) => object.version_id))] };
 }
 export function addMeasurement(type: MeasurementType, value: number, unit: MeasurementUnit, points: Vec3[], options: Pick<Measurement, 'basis' | 'source' | 'mesh_version_ids'> & { label?: string }): void {
   const { label = '', ...rest } = options;
@@ -129,8 +162,15 @@ const HINTS: Record<string, string> = {
 
 function finish(): void {
   if (!draft) return;
-  const { tool, points, on, mesh } = draft;
-  const p = provenance(mesh, on);
+  const { tool, points, on, mesh, under } = draft;
+  const touched = under.map(stillUnder);
+  // An undo or another step in between: a number from points on a shape that is no longer shown would describe nothing.
+  if (touched.includes(null)) {
+    draft = null;
+    redrawOverlays();
+    return void toast.info('Nothing was measured', { description: 'A structure changed while the points were being set. Set them again.' });
+  }
+  const p = provenance(on, touched as StageObject[]);
   if (tool === 'distance' && points.length === 2) addMeasurement('distance', dist(points[0], points[1]), 'mm', points, p);
   else if (tool === 'angle' && points.length === 3) addMeasurement('angle', angleAt(points[0], points[1], points[2]), '°', points, p);
   else if (tool === 'path' && points.length > 1) {
@@ -170,31 +210,31 @@ for (const id of ['distance', 'angle', 'path', 'area']) {
     activate: () => setView({ hint: HINTS[id] }),
     deactivate: () => void cancelDraft(),
     down(p) {
-      const at = pointOf(p);
-      if (!at) return false;
-      if (!draft || draft.on !== p.on || draft.tool !== id) draft = { tool: id, points: [], on: p.on, mesh: p.on === '3d' ? (p.hit?.id ?? null) : null, hover: null };
+      const found = spot(p);
+      if (!found) return false;
+      if (!draft || draft.on !== p.on || draft.tool !== id) draft = { tool: id, points: [], under: [], on: p.on, mesh: p.on === '3d' ? (p.hit?.id ?? null) : null, hover: null };
       // Picking the second point on another structure is fine for lines, but a path stays on one surface.
-      if (p.on === '3d' && NEED[id] === Infinity && draft.mesh && p.hit?.id !== draft.mesh) return true;
+      if (strays(p)) return true;
       if (p.clicks > 1 && NEED[id] === Infinity) return finish();
-      draft.points.push(at);
+      place(found);
       draft.hover = null;
       if (draft.points.length >= NEED[id]) finish();
       redrawOverlays();
     },
     move(p) {
-      const at = pointOf(p);
-      if (!draft || !at) return;
+      const found = spot(p);
+      if (!draft || !found) return;
       // Dragging draws freehand for outlines, and stretches the line for distances.
       if (id === 'area' || id === 'path') {
-        const spacing = p.on === 'slice' ? (p.pane.plane()?.mmPerPixel ?? 1) * 4 : p.pane.projection().mmPerPixel(at) * 6;
-        if (dist(at, draft.points[draft.points.length - 1]) > spacing) draft.points.push(at);
-      } else draft.hover = at;
+        const spacing = p.on === 'slice' ? (p.pane.plane()?.mmPerPixel ?? 1) * 4 : p.pane.projection().mmPerPixel(found.at) * 6;
+        if (!strays(p) && dist(found.at, draft.points[draft.points.length - 1]) > spacing) place(found);
+      } else draft.hover = found.at;
       redrawOverlays();
     },
     up(p) {
-      const at = pointOf(p);
-      if (draft && id === 'distance' && draft.points.length === 1 && at && draft.hover && dist(at, draft.points[0]) > 1) {
-        draft.points.push(at);
+      const found = spot(p);
+      if (draft && id === 'distance' && draft.points.length === 1 && found && draft.hover && dist(found.at, draft.points[0]) > 1) {
+        place(found);
         finish();
       } else if (draft && id === 'area' && draft.points.length > 14) finish();
     },
@@ -207,6 +247,7 @@ for (const id of ['distance', 'angle', 'path', 'area']) {
       if (event.key === 'Enter') return finish(), true;
       if (event.key === 'Backspace' && draft) {
         draft.points.pop();
+        draft.under.pop();
         if (!draft.points.length) draft = null;
         redrawOverlays();
         return true;

@@ -16,7 +16,7 @@ import type { Sphere, ViewProjection } from './camera';
 import { asShown, screenQuad, type Gpu } from './gpu';
 import { bufferGeometryOf, bvhOf, withSides, type PreparedMesh } from './mesh-prep';
 import {
-  capFragment, collectFragment, compositeFragment, compositeVertex, flatFragment, flatVertex, MATERIALS, planeFragment, planeVertex, stencilFragment, surfaceFragment, surfaceVertex, volumeFragment,
+  capFragment, collectFragment, compositeFragment, compositeVertex, flatFragment, flatVertex, LIGHT, MATERIALS, planeFragment, planeVertex, stencilFragment, surfaceFragment, surfaceVertex, volumeFragment,
   type MaterialKey,
 } from './shading';
 import type { VolumeTexture } from './volume';
@@ -221,7 +221,7 @@ function surfaceMaterial(cut: boolean, heat: boolean): THREE.ShaderMaterial {
       ...clipUniforms(),
       uColor: { value: new THREE.Color() }, uAccent: { value: ACCENT }, uMaterial: { value: new THREE.Vector4() }, uHighlight: { value: 0 }, uOpacity: { value: 1 },
       uDesaturate: { value: 0 }, uShell: { value: false }, uBehind: { value: false }, uOpaqueDepth: { value: null }, uViewport: { value: new THREE.Vector2(1, 1) },
-      uPerspective: { value: true }, uHeatRange: { value: new THREE.Vector2(1, 0) },
+      uPerspective: { value: true }, uHeatRange: { value: new THREE.Vector2(1, 0) }, uLight: LIGHT,
     },
   });
 }
@@ -284,7 +284,7 @@ export class SceneRenderer {
       uniforms: {
         ...clipUniforms(), uSize: { value: 1 }, uColor: { value: new THREE.Color() }, uAccent: { value: ACCENT }, uFacing: { value: new THREE.Vector3() }, uOpacity: { value: 1 }, uDesaturate: { value: 0 },
         uHighlight: { value: 0 }, uImage: { value: null }, uImageFromWorld: { value: new THREE.Matrix4() }, uImageWindow: { value: new THREE.Vector2() }, uViewport: { value: new THREE.Vector2() },
-        uImageOn: { value: false }, uBehind: { value: false }, uTie: { value: 0 }, uOpaqueDepth: { value: null },
+        uImageOn: { value: false }, uBehind: { value: false }, uTie: { value: 0 }, uOpaqueDepth: { value: null }, uLight: LIGHT,
       },
     }));
     this.cap.matrixAutoUpdate = false;

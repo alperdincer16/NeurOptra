@@ -8,13 +8,13 @@ import { formatPoint } from '@/lib/vec';
 import { useCase } from '../state/case';
 import { changeStage, stageObjectOf } from '../state/plan';
 import { setView } from '../state/view';
+import { measuredOn } from '../tools/measured';
 
 export function MeasurementPanel({ measurement: m }: { measurement: Measurement }) {
   const readOnly = useCase((s) => s.readOnly);
   const meshes = useCase((s) => s.meshes);
-  const names = m.mesh_version_ids.flatMap((id) => meshes.filter((mesh) => mesh.current_version.id === id || mesh.original_version.id === id || stageObjectOf(mesh.id)?.version_id === id).map((mesh) => mesh.name));
-  // Shape of the structure when it was measured
-  const changed = m.mesh_version_ids.length > 0 && !names.length;
+  // The shapes below its points when it was taken, compared with what this step shows now
+  const { names, changed } = measuredOn(m.mesh_version_ids, meshes, (meshId) => stageObjectOf(meshId)?.version_id);
   return (
     <Section title="Measurement" id="ws-measurement" actions={!readOnly && <IconButton size="sm" label="Delete measurement" onClick={() => { changeStage('Delete measurement', (s) => ({ ...s, measurements: s.measurements.filter((x) => x.id !== m.id) })); setView({ selectedMeasurement: null }); }}><Trash2 size={14} /></IconButton>}>
       <p className="num text-xl font-semibold">{formatMeasure(m.value, m.unit)}</p>
@@ -24,8 +24,8 @@ export function MeasurementPanel({ measurement: m }: { measurement: Measurement 
       </div>
       <TextField small aria-label="Name" placeholder="Name" disabled={readOnly} value={m.label} onChange={(e) => changeStage('Rename measurement', (s) => ({ ...s, measurements: s.measurements.map((x) => (x.id === m.id ? { ...x, label: e.target.value } : x)) }), { merge: `measure:${m.id}` })} />
       <div className="mt-2">
-        {names.length > 0 && <Datum label="Structure">{[...new Set(names)].join(', ')}</Datum>}
-        {changed && <p className="text-xs text-warn">The structure has changed since it was measured.</p>}
+        {names.length > 0 && <Datum label={names.length > 1 ? 'Structures' : 'Structure'}>{names.join(', ')}</Datum>}
+        {changed && <p className="text-xs text-warn">{m.mesh_version_ids.length > 1 ? 'A structure has changed since it was measured.' : 'The structure has changed since it was measured.'}</p>}
         {m.points.length > 0 && m.points.length <= 3 && m.points.map((p, i) => <Datum key={i} label={`Point ${i + 1}`}><button type="button" className="hover:text-accent" onClick={() => setView({ cursor: p })}>{formatPoint(p)}</button></Datum>)}
         <Datum label="Taken">{formatDateTime(m.created_at)}</Datum>
       </div>

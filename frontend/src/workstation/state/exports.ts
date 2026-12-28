@@ -1,6 +1,6 @@
 /** Files made from the case. Models, masks and reports come from the server; pictures and videos are made here and reported to its audit log. */
 import { api, saveFile } from '@/lib/api/client';
-import type { CameraState, PlanStage, ReportRequest } from '@/lib/api/types';
+import type { CameraState, MeshVersion, PlanStage, ReportRequest, StageObject } from '@/lib/api/types';
 import { isIdentity } from '@/lib/vec';
 import { openingCamera, preloadStages } from '../timeline/player';
 import { drawCaption, recordVideo, showsSimulation, type VideoSpec } from '../timeline/recorder';
@@ -8,7 +8,8 @@ import { mainScene, scenePanes, slicePanes } from '../views/panes';
 import { SCENE_BACKGROUND } from '../views/scene-pane';
 import { releaseStills, stillCanvas } from '../views/still';
 import { caseId, findMesh, useCase } from './case';
-import { currentStage, isSimulated, planData, usePlan } from './plan';
+import { baseVersion } from './operations';
+import { currentStage, isSimulated, localVersions, planData, usePlan } from './plan';
 import { ensureStored } from './sync';
 import { SLICE_KINDS, view } from './view';
 
@@ -18,25 +19,36 @@ const fileName = (what: string, extension: string) => `${slug(useCase.getState()
 export type ModelFormat = 'stl' | 'obj' | 'ply' | 'glb';
 export interface ModelExport { source: 'step' | 'original'; meshIds: string[]; format: ModelFormat; space: 'RAS' | 'LPS'; combined: boolean }
 
-/** Structures that can be exported: as this step shows them, or as they were reconstructed. */
-export function exportable(source: ModelExport['source'], stage: PlanStage): { id: string; name: string; color: string; simulated: boolean; visible: boolean }[] {
-  return stage.objects.flatMap((object) => {
-    const mesh = findMesh(object.mesh_id);
-    if (!mesh || (source === 'original' && mesh.origin === 'simulation')) return [];
-    return [{ id: mesh.id, name: mesh.name, color: object.color, simulated: source === 'step' && isSimulated(object), visible: object.visible }];
-  });
+/** A structure of an export: the shape that goes into the file, and what kind of shape that is. */
+export interface ExportItem { id: string; name: string; color: string; visible: boolean; version: string; kind: MeshVersion['kind'] }
+/**
+ * "As reconstructed" is the reconstruction the plan works with: the one its first step shows and
+ * its volumes are measured on, corrections by a person included. The first surface of a structure
+ * is kept as well; the case page exports it.
+ */
+function exportItem(source: ModelExport['source'], object: StageObject): ExportItem | null {
+  const mesh = findMesh(object.mesh_id);
+  if (!mesh || (source === 'original' && mesh.origin === 'simulation')) return null;
+  const version = source === 'step' ? object.version_id : (baseVersion(mesh.id) ?? mesh.current_version.id);
+  const kind = source === 'step' && isSimulated(object) ? 'simulated' : version === mesh.original_version.id ? 'original' : 'edited';
+  return { id: mesh.id, name: mesh.name, color: object.color, visible: object.visible, version, kind };
 }
+/** Structures that can be exported: as this step shows them, or as they were reconstructed. */
+export const exportable = (source: ModelExport['source'], stage: PlanStage): ExportItem[] => stage.objects.flatMap((object) => exportItem(source, object) ?? []);
+
 export async function exportModels(spec: ModelExport): Promise<void> {
   // Ids of new structures change when they are stored.
   const wanted = spec.meshIds.map((id) => currentStage().objects.findIndex((o) => o.mesh_id === id)).filter((i) => i >= 0);
-  if (spec.source === 'step') await ensureStored();
+  // The server has to know every shape it is asked for: the step as it is shown, or a correction made since the last save.
+  const unsaved = wanted.some((i) => localVersions.has(exportItem(spec.source, currentStage().objects[i])?.version ?? ''));
+  if (spec.source === 'step' || unsaved) await ensureStored();
   const { objects } = currentStage();
   const items = wanted.flatMap((i) => {
     const object = objects[i];
-    const mesh = findMesh(object.mesh_id);
-    if (!mesh) return [];
+    const item = exportItem(spec.source, object);
+    if (!item) return [];
     return [{
-      mesh_version_id: spec.source === 'original' ? mesh.original_version.id : object.version_id, name: mesh.name, color: object.color,
+      mesh_version_id: item.version, name: item.name, color: item.color,
       ...(spec.source === 'step' && !isIdentity(object.transform) ? { transform: object.transform } : {}),
     }];
   });
@@ -51,6 +63,22 @@ export async function exportMasks(ids: string[], format: 'nifti' | 'nrrd' | 'dic
 const toBlob = (canvas: HTMLCanvasElement): Promise<Blob> =>
   new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The picture is too large for this browser.'))), 'image/png'));
 
+type ExportRecord = NonNullable<Parameters<typeof api.exports.log>[2]>;
+/**
+ * What the audit trail learns about a picture or a video made in this browser: what it shows, its
+ * size, and the plan and step it was made from. Names are free text and stay here.
+ */
+function exportRecord(content: ExportRecord['content'], size: { width: number; height: number }, stages: PlanStage[]): ExportRecord {
+  // A plan that was never saved is not known to the server.
+  const planId = usePlan.getState().meta.id;
+  return {
+    content, width: size.width, height: size.height,
+    ...(planId ? { plan_id: planId } : {}),
+    // A video of the plan runs through all of its steps; everything else shows one.
+    ...(content === 'plan' ? { steps: stages.length } : { stage_id: stages[0].id }),
+  };
+}
+
 export interface PictureSpec { what: '3d' | 'panes'; width: number; height: number; background: string; marks: boolean }
 export async function exportPicture(spec: PictureSpec): Promise<void> {
   const stage = currentStage();
@@ -58,7 +86,7 @@ export async function exportPicture(spec: PictureSpec): Promise<void> {
   drawCaption(canvas.getContext('2d')!, canvas.width, canvas.height, '', showsSimulation(stage));
   const blob = await toBlob(canvas);
   // What cannot be logged is not handed out.
-  await api.exports.log(caseId(), 'screenshot', { step: stage.name, width: canvas.width, height: canvas.height, content: spec.what });
+  await api.exports.log(caseId(), 'screenshot', exportRecord(spec.what, canvas, [stage]));
   saveFile({ blob, filename: fileName(stage.name, 'png') });
 }
 async function scenePicture(spec: PictureSpec, stage: PlanStage): Promise<HTMLCanvasElement> {
@@ -98,7 +126,7 @@ export async function exportVideo(spec: Omit<VideoSpec, 'stages' | 'camera'>, on
   signal.throwIfAborted();
   const { blob, extension } = await recordVideo({ ...spec, stages, camera: mainScene()?.camera() ?? view().camera }, onProgress, signal);
   const name = spec.kind === 'turn' ? currentStage().name : usePlan.getState().meta.name;
-  await api.exports.log(caseId(), 'video', { content: spec.kind, width: spec.width, height: spec.height, steps: stages.length });
+  await api.exports.log(caseId(), 'video', exportRecord(spec.kind, spec, stages));
   saveFile({ blob, filename: fileName(name, extension) });
 }
 

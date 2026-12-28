@@ -1,5 +1,5 @@
 'use client';
-/** How images and the scene are shown: window, fusion, slabs, outlines, clip planes, images in 3D. */
+/** How images and the scene are shown: window, fusion, slabs, outlines, clip planes, images in 3D, light and units. */
 import clsx from 'clsx';
 import { ArrowLeftRight, Plus, Trash2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
@@ -7,12 +7,15 @@ import { Button, IconButton, Menu, NumberField, revealSection, Section, SelectFi
 import type { ClipPlane, Series } from '@/lib/api/types';
 import { formatMm } from '@/lib/format';
 import { LUTS, lutGradient, type LutKey } from '../engine/luts';
+import { BRIGHTNESS, lightOf } from '../engine/shading';
 import type { SlabMode } from '../engine/slice-renderer';
+import '../state/appearance';
 import { findMesh, findSeries, useCase } from '../state/case';
 import { addClip, changeClip, CLIP_LIMIT, clipRange, flipClip, removeClip } from '../state/clips';
 import { useStage } from '../state/plan';
 import { isOblique, setView, setWindow, straightenSlices, useView, windowOf } from '../state/view';
 import { windowPresets } from '../state/windows';
+import { compareSeries } from '../views/slice-pane';
 import { ImageIn3d } from '../views/viewport';
 import { Note, Pair } from './tool-settings';
 
@@ -52,7 +55,7 @@ export function ImageSettings() {
                 {!overlay.registration_id && !series.registration_id && <Note>These series were not registered to each other here. They are aligned by their own coordinates.</Note>}
               </>
             )}
-            {v.layout === 'images' && <SelectField small label={<span className="font-normal text-dim">Second pane</span>} value={v.compareSeriesId ?? all.find((s) => s.id !== series.id)!.id} onChange={(compareSeriesId) => setView({ compareSeriesId })} options={all.map((s) => ({ value: s.id, label: seriesName(s), description: s.description }))} />}
+            {v.layout === 'images' && <SelectField small label={<span className="font-normal text-dim">Second pane</span>} value={compareSeries(v, all)?.id} onChange={(compareSeriesId) => setView({ compareSeriesId })} options={all.map((s) => ({ value: s.id, label: seriesName(s), description: s.description }))} />}
           </div>
         )}
 
@@ -112,4 +115,36 @@ function ClipRow({ clip }: { clip: ClipPlane }) {
   );
 }
 
-export const Images3dSection = () => <Section title="Image in 3D" id="ws-image3d" defaultOpen={false}><ImageIn3d /></Section>;
+/** The light on the surfaces in 3D. It changes the picture only. */
+function LightSettings() {
+  const brightness = useView((s) => lightOf(s.light).brightness);
+  const from = useView((s) => lightOf(s.light).from);
+  const volume = useView((s) => s.volume.enabled);
+  return (
+    <div className="space-y-2.5">
+      <Slider label="Brightness" value={brightness} min={BRIGHTNESS.min} max={BRIGHTNESS.max} step={0.05} format={(x) => `${Math.round(x * 100)}%`} onChange={(next) => setView({ light: { brightness: next, from } })} />
+      <Pair label="Light from" tip="The camera: the light moves with the view, so what faces you is lit. Above: it stays over the patient’s head when the view turns, which shows the relief.">
+        <Segmented size="sm" ariaLabel="Light from" value={from} onChange={(next) => setView({ light: { brightness, from: next } })} options={[{ value: 'camera', label: 'The camera' }, { value: 'above', label: 'Above' }]} />
+      </Pair>
+      {volume && <Note>Volume rendering has its own light.</Note>}
+    </div>
+  );
+}
+/** 1 mL is exactly 1 cm³: only the unit that is written changes. */
+function UnitSettings() {
+  const unit = useView((s) => (s.volumeUnit === 'cm³' ? 'cm³' : 'mL'));
+  return (
+    <Pair label="Volumes" tip="The number is the same: 1 mL is exactly 1 cm³. Reports and exported tables are always in mL.">
+      <Segmented size="sm" ariaLabel="Unit of volumes" value={unit} onChange={(volumeUnit) => setView({ volumeUnit })} options={[{ value: 'mL', label: 'mL' }, { value: 'cm³', label: 'cm³' }]} />
+    </Pair>
+  );
+}
+
+/** The last sections of the panel: the image in 3D, the light on the surfaces, and the unit of volumes. */
+export const Images3dSection = () => (
+  <>
+    <Section title="Image in 3D" id="ws-image3d" defaultOpen={false}><ImageIn3d /></Section>
+    <Section title="Light" id="ws-light" defaultOpen={false}><LightSettings /></Section>
+    <Section title="Units" id="ws-units" defaultOpen={false}><UnitSettings /></Section>
+  </>
+);

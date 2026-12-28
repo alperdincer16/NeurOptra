@@ -1,0 +1,101 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { api, saveFile } from '@/lib/api/client';
+import type { Case, Mesh } from '@/lib/api/types';
+import { useCase } from './case';
+import { exportable, exportModels, exportPicture, exportVideo } from './exports';
+import { changeData, changeStage, currentStage, localVersions, openPlan, planData, usePlan } from './plan';
+import { createStage } from './plan-data';
+import { ensureStored } from './sync';
+
+// Nothing is drawn, stored or downloaded here: the tests look at what is asked of the server.
+const canvas = vi.hoisted(() => ({ width: 1920, height: 1080, getContext: () => ({}), toBlob: (done: (blob: Blob) => void) => done(new Blob(['picture'])) }));
+vi.mock('@/lib/api/client', async (original) => ({ ...(await original<typeof import('@/lib/api/client')>()), saveFile: vi.fn() }));
+vi.mock('./sync', async (original) => ({ ...(await original<typeof import('./sync')>()), ensureStored: vi.fn() }));
+vi.mock('../timeline/player', async (original) => ({ ...(await original<typeof import('../timeline/player')>()), preloadStages: vi.fn(async () => undefined) }));
+vi.mock('../timeline/recorder', async (original) => ({ ...(await original<typeof import('../timeline/recorder')>()), drawCaption: vi.fn(), recordVideo: vi.fn(async () => ({ blob: new Blob(['video']), extension: 'mp4' })) }));
+vi.mock('../views/still', async (original) => ({ ...(await original<typeof import('../views/still')>()), releaseStills: vi.fn(), stillCanvas: vi.fn(() => canvas) }));
+
+const mesh = (id: string, current: string, more: Partial<Mesh> = {}): Mesh =>
+  ({ id, name: id[0].toUpperCase() + id.slice(1), structure: id, plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: current }, original_version: { id: `${id}-v1` }, ...more }) as unknown as Mesh;
+/** The tumor was corrected after its first reconstruction; the skull is as first reconstructed. */
+const MESHES = [mesh('skull', 'skull-v1'), mesh('tumor', 'tumor-v2')];
+const sent = () => vi.mocked(api.exports.models).mock.calls.at(-1)![1];
+const logged = () => vi.mocked(api.exports.log).mock.calls.at(-1)!;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  localVersions.clear();
+  vi.spyOn(api.exports, 'models').mockResolvedValue({ blob: new Blob(['model']), filename: 'models.zip' });
+  vi.spyOn(api.exports, 'log').mockResolvedValue(undefined);
+  vi.mocked(ensureStored).mockResolvedValue('plan1');
+  useCase.setState({ case: { id: 'case1', case_identifier: 'NP-0042' } as Case, meshes: MESHES });
+  openPlan(null, MESHES);
+  // A later step in which the tumor is partly resected.
+  changeData('Add step', (data) => {
+    const step = createStage('Resection', 'resection', data.stages[0]);
+    return { ...data, stages: [...data.stages, step], active_stage_id: step.id };
+  });
+  changeStage('Resect', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, version_id: 'tumor-resected' } : o)) }));
+});
+
+describe('models as reconstructed', () => {
+  it('are the reconstructions the plan works with, corrections included', async () => {
+    expect(currentStage().objects.find((o) => o.mesh_id === 'tumor')!.version_id).toBe('tumor-resected');
+    await exportModels({ source: 'original', meshIds: ['skull', 'tumor'], format: 'stl', space: 'RAS', combined: false });
+    expect(sent().items).toEqual([{ mesh_version_id: 'skull-v1', name: 'Skull', color: '#ffffff' }, { mesh_version_id: 'tumor-v2', name: 'Tumor', color: '#ffffff' }]);
+    expect(ensureStored).not.toHaveBeenCalled();
+  });
+
+  it('say for every structure whether its shape is the first reconstruction, an edited one or simulated', () => {
+    expect(exportable('original', currentStage()).map((i) => [i.name, i.kind])).toEqual([['Skull', 'original'], ['Tumor', 'edited']]);
+    expect(exportable('step', currentStage()).map((i) => [i.name, i.kind])).toEqual([['Skull', 'original'], ['Tumor', 'simulated']]);
+    expect(exportable('step', planData().stages[0]).map((i) => [i.name, i.kind])).toEqual([['Skull', 'original'], ['Tumor', 'edited']]);
+  });
+
+  it('store a correction of this session first and then send what was stored', async () => {
+    localVersions.set('local-fix', { mesh_id: 'tumor', kind: 'edited', label: 'Smooth', parent: 'tumor-v2' });
+    usePlan.setState((s) => ({ document: { ...s.document, corrected: { tumor: 'local-fix' } } }));
+    vi.mocked(ensureStored).mockImplementation(async () => {
+      localVersions.delete('local-fix');
+      usePlan.setState((s) => ({ document: { ...s.document, corrected: { tumor: 'tumor-v3' } } }));
+      return 'plan1';
+    });
+    await exportModels({ source: 'original', meshIds: ['tumor'], format: 'stl', space: 'RAS', combined: false });
+    expect(ensureStored).toHaveBeenCalledTimes(1);
+    expect(sent().items).toEqual([{ mesh_version_id: 'tumor-v3', name: 'Tumor', color: '#ffffff' }]);
+  });
+
+  it('leave the step as it is shown when that is asked for', async () => {
+    await exportModels({ source: 'step', meshIds: ['tumor'], format: 'glb', space: 'RAS', combined: true });
+    expect(ensureStored).toHaveBeenCalledTimes(1);
+    expect(sent()).toEqual({ items: [{ mesh_version_id: 'tumor-resected', name: 'Tumor', color: '#ffffff' }], format: 'glb', space: 'RAS', combined: true });
+    expect(saveFile).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the audit entry of a picture or a video', () => {
+  const size = { width: 1280, height: 720 };
+  const video = { ...size, seconds: 10, speed: 1, marks: true, background: '#000000' };
+  const never = new AbortController().signal;
+
+  it('says what a picture shows and which step of which plan it was made from', async () => {
+    usePlan.setState((s) => ({ meta: { ...s.meta, id: 'plan1' } }));
+    await exportPicture({ what: '3d', width: 1920, height: 1080, background: '#000000', marks: true });
+    expect(logged()).toEqual(['case1', 'screenshot', { content: '3d', width: 1920, height: 1080, plan_id: 'plan1', stage_id: currentStage().id }]);
+    expect(saveFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells a turn of one step from a video of the whole plan', async () => {
+    usePlan.setState((s) => ({ meta: { ...s.meta, id: 'plan1' } }));
+    await exportVideo({ kind: 'turn', ...video }, () => undefined, never);
+    expect(logged()).toEqual(['case1', 'video', { content: 'turn', ...size, plan_id: 'plan1', stage_id: currentStage().id }]);
+    await exportVideo({ kind: 'plan', ...video }, () => undefined, never);
+    expect(logged()).toEqual(['case1', 'video', { content: 'plan', ...size, plan_id: 'plan1', steps: 2 }]);
+  });
+
+  it('names no plan while the plan is not stored, and never a free text', async () => {
+    await exportVideo({ kind: 'turn', ...video }, () => undefined, never);
+    expect(logged()[2]).toEqual({ content: 'turn', ...size, stage_id: currentStage().id });
+    for (const [, , detail] of vi.mocked(api.exports.log).mock.calls) expect(JSON.stringify(detail)).not.toContain('Resection');
+  });
+});

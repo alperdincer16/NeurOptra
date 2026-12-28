@@ -160,8 +160,9 @@ function Models(props: TabProps) {
           { value: 'step', label: `As in “${stage.name.length > 24 ? `${stage.name.slice(0, 23)}…` : stage.name}”` },
           { value: 'original', label: 'As reconstructed' },
         ]} />
+        {source === 'original' && items.some((i) => i.kind === 'edited') && <p className="mt-1.5 text-[13px] text-dim">Edited structures are exported with their edits. The original reconstruction is available on the case page.</p>}
       </Row>
-      <Choose label="Structures" items={items.map((i) => ({ id: i.id, name: i.name, color: i.color, note: i.simulated ? 'simulated' : undefined }))} chosen={chosen} onChange={setChosen} />
+      <Choose label="Structures" items={items.map((i) => ({ id: i.id, name: i.name, color: i.color, note: i.kind === 'original' ? undefined : i.kind }))} chosen={chosen} onChange={setChosen} />
       <div className="grid grid-cols-2 gap-4 max-sm:grid-cols-1">
         <SelectField label="Format" value={format} onChange={(v) => setFormat(v as ModelFormat)} options={FORMATS} />
         <SelectField label="Coordinates" value={space} disabled={format === 'glb'} onChange={(v) => setSpace(v as ModelExport['space'])} options={[{ value: 'RAS', label: 'RAS (3D Slicer, FreeSurfer)' }, { value: 'LPS', label: 'LPS (DICOM, ITK)' }]} hint={format === 'glb' ? 'Set by the format: meters, with Y up' : undefined} />

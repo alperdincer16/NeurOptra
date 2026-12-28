@@ -1,8 +1,10 @@
 /** How the case is shown: layout, slices, image display and the active tool. Not part of the plan. */
 import { create } from 'zustand';
 import type { CameraState, Series, Vec3 } from '@/lib/api/types';
+import type { VolumeUnit } from '@/lib/format';
 import { cross, dot, normalize, rotate } from '@/lib/vec';
 import type { LutKey } from '../engine/luts';
+import type { Light } from '../engine/shading';
 import type { SlabMode } from '../engine/slice-renderer';
 import type { TransferKey } from '../engine/transfer';
 
@@ -68,6 +70,10 @@ export interface ViewState {
   imageOnCuts: boolean;
   volume: { enabled: boolean; transfer: TransferKey; density: number };
   labels: boolean;
+  /** Light on the surfaces in 3D */
+  light: Light;
+  /** Unit that volumes are written in; the numbers are the same */
+  volumeUnit: VolumeUnit;
 
   tool: string;
   selectedMesh: string | null;
@@ -88,6 +94,7 @@ const INITIAL: ViewState = {
   fusion: { seriesId: null, opacity: 0.5, lut: 'hot', threshold: null }, slab: { mode: 'none', thicknessMm: 10 },
   masks: { visible: true, fill: 0.14, outline: 0.9 }, hiddenMasks: {}, contours: 'selected', crosshair: true, overlayText: true,
   camera: null, planesIn3d: { axial: false, coronal: false, sagittal: false }, imageOnCuts: true, volume: { enabled: false, transfer: 'auto', density: 1 }, labels: true,
+  light: { brightness: 1, from: 'camera' }, volumeUnit: 'mL',
   tool: 'navigate', selectedMesh: null, hoveredMesh: null, selectedSegmentation: null, selectedTrajectory: null, selectedMeasurement: null, isolated: null, hint: null,
 };
 
@@ -123,7 +130,7 @@ export const straightenSlices = (): void => setView({ axes: STRAIGHT });
 
 // ------------------------------------------------------- remembered layout
 
-const PERSISTED = ['layout', 'focused', 'neurological', 'seriesId', 'smooth', 'windows', 'luts', 'masks', 'hiddenMasks', 'contours', 'crosshair', 'overlayText', 'cursor', 'camera', 'planesIn3d', 'imageOnCuts', 'volume', 'labels', 'mode', 'slab', 'fusion'] as const;
+const PERSISTED = ['layout', 'focused', 'neurological', 'seriesId', 'compareSeriesId', 'smooth', 'windows', 'luts', 'masks', 'hiddenMasks', 'contours', 'crosshair', 'overlayText', 'cursor', 'camera', 'planesIn3d', 'imageOnCuts', 'volume', 'labels', 'light', 'volumeUnit', 'mode', 'slab', 'fusion'] as const;
 export type SavedView = Partial<Pick<ViewState, (typeof PERSISTED)[number]>>;
 export function savedView(): SavedView {
   const state = view();
