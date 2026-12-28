@@ -234,15 +234,26 @@ class Messages:
             f"If this was not you, change your password at once:\n{self._origin}/forgot-password",
         )
 
-    def invitation(self, to: str, institution: str, token: str, days: int) -> Email:
+    def cases_transferred(self, to: str, count: int) -> Email:
+        return self._email(
+            to,
+            "Your NeurOptra cases were transferred",
+            f"An administrator of your institution transferred {count} of your cases to another member.\n\n"
+            "If you did not expect this, ask the administrators of your institution.",
+        )
+
+    def invitation(self, to: str, token: str, days: int) -> Email:
+        """Names no institution: its name was typed in by whoever registered it, and the person who
+        gets the email may not know them."""
         link = self._link("/accept-invite", "token", token)
         return self._email(
             to,
-            f"Invitation to join {institution} on NeurOptra",
-            f"You are invited to join {institution} on NeurOptra.\n\n"
+            "Invitation to join an institution on NeurOptra",
+            "You are invited to join an institution on NeurOptra. The page behind the link names it and "
+            "your role.\n\n"
             f"Accept the invitation here:\n{link}\n\n"
             f"The link expires after {days} days. If you already have an individual NeurOptra account "
-            "with this address, open the link and enter your current password to move the account to "
-            f"{institution}.",
+            "with this address, open the link and enter your current password, and a code if the account "
+            "has a second factor, to move the account there.",
             link,
         )

@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from neuroptra import clock
 from neuroptra.db import Session, new_id
+from neuroptra.errors import conflict, not_found
 from neuroptra.models import (
     Blob,
     Case,
@@ -31,7 +32,16 @@ from neuroptra.models import (
 from neuroptra.runtime import Runtime
 from neuroptra.services import plans
 from neuroptra.services.plans import clone
-from neuroptra.storage.vault import new_case_key, open_vault, read_uid_salt
+from neuroptra.storage.backends import BlobMissingError
+from neuroptra.storage.vault import (
+    CaseKeyDestroyedError,
+    CaseVault,
+    new_case_key,
+    open_vault,
+    read_uid_salt,
+)
+
+_ATTEMPTS = 3
 
 
 class Duplicate:
@@ -48,22 +58,20 @@ class Duplicate:
         case_identifier: str,
         include_plans: bool,
     ) -> None:
+        self._rt = rt
         self._ids: dict[str, str] = {}  # old id -> new id, for everything that is copied
-        with rt.db.read() as db:
-            self._read(db, source, include_plans)
-            old = open_vault(db, rt.store, rt.master_keys, source.id)
-            uid_salt = read_uid_salt(db, rt.master_keys, source.id)
+        try:
+            with rt.db.read() as db:
+                old = open_vault(db, rt.store, rt.master_keys, source.id)
+                uid_salt = read_uid_salt(db, rt.master_keys, source.id)
+        except CaseKeyDestroyedError:
+            raise not_found("case") from None
 
         now, case_id = clock.utcnow(), new_id()
         # The same salt: UIDs of later uploads of this patient keep matching the copied series
         self._key, self._vault = new_case_key(rt.store, rt.master_keys, case_id, uid_salt=uid_salt)
-        self._copies: list[Blob] = []
         try:
-            for blob in self._blobs:
-                copy = self._vault.write(blob.kind, old.open(blob.id))
-                copy.encoding = blob.encoding
-                self._ids[blob.id] = copy.id
-                self._copies.append(copy)
+            source = self._copy_files(source.id, old, include_plans)
         except BaseException:
             self.discard()
             raise
@@ -97,9 +105,46 @@ class Duplicate:
     def keep(self) -> None:
         self._vault.keep()
 
+    # ---------------------------------------------------------------------------- files
+
+    def _copy_files(self, source_id: str, old: CaseVault, include_plans: bool) -> Case:
+        """Copies every file of the case and returns the case as it was when they were listed.
+
+        Nothing holds the case meanwhile, so a file can be gone by the time it is read, for example
+        the picture of the case, which every open workstation replaces. The list is read again then.
+        Files never change, so those that were copied already do not have to be copied again.
+        """
+        copies: dict[str, Blob] = {}
+        for _ in range(_ATTEMPTS):
+            with self._rt.db.snapshot() as db:
+                source = self._read(db, source_id, include_plans)
+            try:
+                for blob in self._blobs:
+                    if blob.id not in copies:
+                        copies[blob.id] = self._vault.write(blob.kind, old.open(blob.id))
+                        copies[blob.id].encoding = blob.encoding
+            except BlobMissingError:
+                if not self._was_deleted(blob):
+                    raise  # the storage is damaged
+                continue
+            self._ids.update({blob.id: copies[blob.id].id for blob in self._blobs})
+            self._copies = [copies.pop(blob.id) for blob in self._blobs]
+            self._outdated = [copy.id for copy in copies.values()]
+            return source
+        raise conflict("conflict", "The case was changed while it was copied. Try again.")
+
+    def _was_deleted(self, blob: Blob) -> bool:
+        with self._rt.db.read() as db:
+            case = db.get(Case, blob.case_id)
+            return case is None or case.deleted_at is not None or db.get(Blob, blob.id) is None
+
     # -------------------------------------------------------------------------- reading
 
-    def _read(self, db: Session, source: Case, include_plans: bool) -> None:
+    def _read(self, db: Session, source_id: str, include_plans: bool) -> Case:
+        source = db.get(Case, source_id)
+        if source is None or source.deleted_at is not None:
+            raise not_found("case")
+
         def rows(model: Any, *order: Any) -> Any:
             return db.scalars(select(model).where(model.case_id == source.id).order_by(*order)).all()
 
@@ -142,7 +187,8 @@ class Duplicate:
             used.update((item.originals_blob_id, item.thumbnail_blob_id))
         for item in self._surfaces:
             used.update((item.geometry_blob_id, item.preview_blob_id))
-        self._blobs = [blob for blob in rows(Blob) if blob.id in used]
+        self._blobs: list[Blob] = [blob for blob in rows(Blob) if blob.id in used]
+        return source
 
     # -------------------------------------------------------------------------- writing
 
@@ -161,6 +207,7 @@ class Duplicate:
         db.flush()
         db.add_all([self._key, *self._copies])
         db.flush()
+        self._vault.remove(db, self._outdated)  # copies of files that were deleted a moment later
 
         # Rows of one table that refer to each other are linked once all of them exist
         links: tuple[str, ...] = ("registration_id", "originals_blob_id", "thumbnail_blob_id")

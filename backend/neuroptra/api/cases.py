@@ -11,13 +11,14 @@ from PIL import Image
 from sqlalchemy import select
 
 from neuroptra import clock
-from neuroptra.access import refuse_read_only_role
+from neuroptra.access import refuse_archived, refuse_read_only_role
 from neuroptra.api import bodies
 from neuroptra.api.responses import immutable
 from neuroptra.deps import (
     CaseContext,
     CaseContribute,
     CaseEdit,
+    CaseFields,
     CaseListed,
     CaseOwner,
     CaseView,
@@ -45,7 +46,7 @@ from neuroptra.services import cases, journal
 from neuroptra.services.cases import CaseFilter
 from neuroptra.services.duplicates import Duplicate
 from neuroptra.services.placement import Placement
-from neuroptra.services.quota import check_quota
+from neuroptra.services.quota import check_quota, require_room
 
 router = APIRouter(prefix="/cases", tags=["Cases"])
 
@@ -123,12 +124,15 @@ def read_case(ctx: CaseView, request: Request) -> CaseOut:
 
 
 @router.patch("/{case_id}")
-def update_case(body: CasePatch, ctx: CaseEdit) -> CaseOut:
+def update_case(body: CasePatch, ctx: CaseFields) -> CaseOut:
+    """The status is the only thing that can be changed while the case is archived."""
     never_empty = ("case_identifier", "name", "contains_phi", "tags", "status", "reference_series_id")
     values = cases.cleaned(bodies.sent(body, required=never_empty))
     if "status" in values:
         ctx.require("owner")
     case = ctx.lock_case()
+    if values.keys() != {"status"}:
+        refuse_archived(case)
     status, reference_id = values.pop("status", case.status), values.pop("reference_series_id", None)
     fields = sorted(name for name, value in values.items() if getattr(case, name) != value)
     for name in fields:
@@ -143,6 +147,8 @@ def update_case(body: CasePatch, ctx: CaseEdit) -> CaseOut:
         ctx.audit("case.updated", "case", case.id, {"fields": fields})
         ctx.touch()
     if status != case.status:
+        if status == "archived":
+            cases.refuse_unfinished_jobs(ctx.db, case.id)
         case.status = status
         case.archived_at = clock.utcnow() if status == "archived" else None
         ctx.audit("case.archived" if status == "archived" else "case.reactivated", "case", case.id)
@@ -175,6 +181,7 @@ def duplicate_case(body: CaseDuplicateIn, ctx: CaseContribute) -> CaseOut:
     ctx.db.after_rollback(copy.discard)
     ctx.db.after_commit(copy.keep)
     case = copy.insert(ctx.db)
+    require_room(ctx.db, ctx.rt.settings, ctx.user.id)  # another copy may have been made meanwhile
     ctx.audit("case.duplicated", "case", ctx.case.id, {"copy": case.id, "with_plans": body.include_plans})
     created = CaseContext(ctx.rt, ctx.db, ctx.principal, case, "owner")
     created.audit("case.created", "case", case.id, {"copy_of": ctx.case.id})
@@ -226,6 +233,7 @@ def save_thumbnail(ctx: CaseEdit, content: Annotated[bytes, Depends(_picture)]) 
     case.thumbnail_blob_id, case.thumbnail_type = blob.id, media_type
     ctx.touch()
     ctx.vault.remove(ctx.db, [previous])
+    require_room(ctx.db, ctx.rt.settings, case.owner_id)
 
 
 # ------------------------------------------------------------------------------- workspace

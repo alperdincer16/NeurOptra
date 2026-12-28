@@ -13,7 +13,7 @@ from sqlalchemy import ColumnElement, Select, Text, and_, cast, delete, func, or
 from neuroptra import clock
 from neuroptra.access import permission_of, visible_cases
 from neuroptra.db import Base, Session, lock_row, new_id
-from neuroptra.errors import invalid
+from neuroptra.errors import conflict, invalid
 from neuroptra.models import (
     Blob,
     Case,
@@ -262,6 +262,18 @@ def cleaned(values: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
+def refuse_unfinished_jobs(db: Session, case_id: str) -> None:
+    """Before a locked case is archived. What a job is still working on would arrive in it later, and in
+    an archived case nobody could cancel it. A job that was asked to stop adds nothing any more."""
+    query = select(Job.id).where(Job.case_id == case_id, Job.status.in_(ACTIVE_JOBS))
+    if db.scalar(query.where(Job.cancel_requested.is_(False)).limit(1)) is not None:
+        raise conflict(
+            "jobs_running",
+            "Something is still being imported or calculated in this case. Wait until it has finished, or "
+            "cancel it, and then archive the case.",
+        )
+
+
 def used_bytes(db: Session, owner_id: str) -> int:
     """What the files of all cases of a person occupy, including unfinished uploads."""
     owned = select(Case.id).where(Case.owner_id == owner_id)
@@ -271,7 +283,15 @@ def used_bytes(db: Session, owner_id: str) -> int:
 # ---------------------------------------------------------------------------------- deletion
 
 
-def destroy(rt: Runtime, case_id: str, *, user: User | None, ip: str | None, reason: str) -> bool:
+def destroy(
+    rt: Runtime,
+    case_id: str,
+    *,
+    user: User | None,
+    ip: str | None,
+    reason: str,
+    only_expired: bool = False,
+) -> bool:
     """Deletes a case for good.
 
     First its key, which makes every file unreadable at once, together with the mark that hides
@@ -282,6 +302,8 @@ def destroy(rt: Runtime, case_id: str, *, user: User | None, ip: str | None, rea
         case = lock_row(db, Case, case_id)
         if case is None or case.deleted_at is not None:
             return False
+        if only_expired and not _is_expired(case):
+            return False  # its owner moved it back to active after the list was made
         db.execute(delete(CaseKey).where(CaseKey.case_id == case_id))
         case.deleted_at = clock.utcnow()
         db.execute(
@@ -331,9 +353,16 @@ def finish_deletions(rt: Runtime) -> int:
 # --------------------------------------------------------------------------------- retention
 
 
+def _is_expired(case: Case) -> bool:
+    institution = case.owner.institution
+    days = institution.archived_retention_days if institution else None
+    if case.status != "archived" or case.archived_at is None or days is None:
+        return False
+    return case.archived_at <= clock.utcnow() - timedelta(days=days)
+
+
 def expired(db: Session) -> list[tuple[Case, int]]:
     """Archived cases past the retention period of their owner's institution."""
-    now = clock.utcnow()
     query = (
         select(Case, Institution.archived_retention_days)
         .join(User, User.id == Case.owner_id)
@@ -346,9 +375,7 @@ def expired(db: Session) -> list[tuple[Case, int]]:
         )
         .order_by(Case.archived_at)
     )
-    return [
-        (row[0], row[1]) for row in db.execute(query) if row[0].archived_at <= now - timedelta(days=row[1])
-    ]
+    return [(row[0], row[1]) for row in db.execute(query) if _is_expired(row[0])]
 
 
 def confirm_identifier(case: Case, given: str | None) -> None:

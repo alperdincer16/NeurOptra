@@ -28,9 +28,6 @@ SETTINGS = tuple(InstitutionSettings.model_fields)
 # What one institution may send within an hour. An address gets at most accounts.MAILS_PER_HOUR
 # of them, whoever sends them.
 INVITATIONS_PER_HOUR = 50
-# The email names no institution. The name is typed in by whoever registered the institution, and
-# the person who gets the email may not know them. The page behind the link shows name and role.
-_AN_INSTITUTION = "an institution"
 
 
 # --------------------------------------------------------------------------------- responses
@@ -167,7 +164,7 @@ def transfer_cases(
 
     Only for a disabled account: an administrator must not be able to take the cases of a
     colleague who still works with them. Each case gets an entry in the audit trail of the
-    institution that names who moved it, from whom and to whom.
+    institution that names who moved it, from whom and to whom. The member gets an email.
     """
     assert admin.institution_id is not None
     # Whoever enables or disables a member holds this row, so the answer below stays true
@@ -211,6 +208,8 @@ def transfer_cases(
             ip=ip,
             detail={"from_user_id": member.id, "to_user_id": target.id},
         )
+    if ids and rt.mailer.available:
+        rt.send_after_commit(db, rt.messages.cases_transferred(member.email, len(ids)))
     return len(ids)
 
 
@@ -296,7 +295,7 @@ def invite(rt: Runtime, db: Session, admin: User, email: str, role: str, ip: str
         ip=ip,
         detail={"role": role},
     )
-    rt.send_after_commit(db, rt.messages.invitation(email, _AN_INSTITUTION, token, accounts.INVITATION_DAYS))
+    rt.send_after_commit(db, rt.messages.invitation(email, token, accounts.INVITATION_DAYS))
     return invitation
 
 

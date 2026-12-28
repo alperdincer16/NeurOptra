@@ -524,7 +524,7 @@ class Mesh(Base):
     created_by: Mapped[str | None] = _user_fk()
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=clock.utcnow)
-    # Originals exist as long as the case, so deleting a mesh only takes it out of use
+    # Out of use, but there for the plans that show it. The cleanup removes it once none does.
     deleted_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
 
@@ -633,7 +633,10 @@ class PlanVersion(Base):
 
 
 class PlanGeometry(Base):
-    """Which geometry a plan refers to in any of its revisions. Such geometry is never deleted."""
+    """Which geometry a plan refers to in any of its revisions. Such geometry is never deleted.
+
+    A row can outlive the revision it was written for; services/removal.py takes care of that.
+    """
 
     __tablename__ = "plan_geometry"
 

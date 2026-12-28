@@ -56,7 +56,8 @@ def list_shares(ctx: CaseView) -> list[ShareOut]:
 
 @router.post("/cases/{case_id}/shares", status_code=201, tags=["Sharing"])
 def share_case(body: ShareIn, ctx: CaseOwner) -> ShareOut:
-    share = sharing.grant(ctx.db, ctx.lock_case(), ctx.user, body)
+    person_id = sharing.find_grantee(ctx.rt, ctx.case, body, ctx.ip)
+    share = sharing.grant(ctx.db, ctx.lock_case(), ctx.user, person_id, body)
     ctx.audit("share.created", "share", share.id, _terms(share))
     return sharing.present(share)
 
@@ -67,6 +68,7 @@ def update_share(body: SharePatch, ctx: ShareOwner) -> ShareOut:
     share = ctx.lock()
     if "permission" in values:
         share.permission = values["permission"]
+        sharing.limit_end(share, ctx.case)
     if "expires_at" in values:
         sharing.change_end(share, ctx.case, values["expires_at"])
     ctx.audit("share.updated", "share", share.id, _terms(share))

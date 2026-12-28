@@ -18,7 +18,7 @@ from neuroptra.jobs.execution import WAITING
 from neuroptra.jobs.runner import HAND_OVER_AGAIN
 from neuroptra.models import Blob, Job, Upload
 from neuroptra.runtime import Runtime
-from neuroptra.services import accounts, cases, plans, uploads
+from neuroptra.services import accounts, cases, plans, removal, uploads
 
 log = logging.getLogger(__name__)
 
@@ -76,11 +76,19 @@ def recover(rt: Runtime) -> int:
 
 
 def cleanup(rt: Runtime) -> list[str]:
-    """Removes expired uploads, sessions and links, and files that belong to nothing.
+    """Removes expired uploads, sessions and links, deleted models, and files that belong to nothing.
 
     One problem does not keep the other steps from running. Returns the steps that failed.
     """
-    steps = [_expired_uploads, _accounts, _deletions, _plan_history, _orphan_files, _work_area]
+    steps = [
+        _expired_uploads,
+        _accounts,
+        _deletions,
+        _plan_history,
+        _deleted_models,
+        _orphan_files,
+        _work_area,
+    ]
     if rt.settings.retention_automatic:
         steps.append(_retention)
     failed = []
@@ -123,6 +131,12 @@ def _deletions(rt: Runtime) -> None:
 def _plan_history(rt: Runtime) -> None:
     with rt.db.write() as db:
         plans.thin_history(db)
+    removal.forget_dropped_revisions(rt)
+
+
+def _deleted_models(rt: Runtime) -> None:
+    if count := removal.leftover_meshes(rt):
+        log.info("Removed %d deleted models that no plan shows any more", count)
 
 
 def _orphan_files(rt: Runtime) -> None:
@@ -159,13 +173,17 @@ def _retention(rt: Runtime) -> None:
 
 
 def retention(rt: Runtime, *, dry_run: bool) -> list[tuple[str, str, int]]:
-    """Deletes archived cases past the period their institution has set."""
+    """Deletes archived cases past the period their institution has set, and returns them."""
     with rt.db.read() as db:
         due = [(case.id, case.case_identifier, days) for case, days in cases.expired(db)]
-    if not dry_run:
-        for case_id, _, days in due:
-            cases.destroy(rt, case_id, user=None, ip=None, reason=f"retention period of {days} days")
-    return due
+    if dry_run:
+        return due
+
+    def destroy(case_id: str, days: int) -> bool:
+        reason = f"retention period of {days} days"
+        return cases.destroy(rt, case_id, user=None, ip=None, reason=reason, only_expired=True)
+
+    return [item for item in due if destroy(item[0], item[2])]
 
 
 # ----------------------------------------------------------------------------------- thread

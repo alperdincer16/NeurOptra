@@ -161,4 +161,5 @@ def invitation(token: str, db: DbSession) -> InvitationInfo:
         institution_name=found.institution.name,
         role=found.role,  # type: ignore[arg-type]
         expires_at=found.expires_at,
+        archived_retention_days=found.institution.archived_retention_days,
     )

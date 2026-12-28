@@ -66,6 +66,8 @@ class AuthState(Model):
     csrf_token: str | None
     idle_timeout_seconds: int
     expires_at: datetime | None
+    # Whether anybody can create an account here, for the pages that offer it
+    registration: Literal["open", "invitation"]
 
 
 class RegisterIn(Model):
@@ -106,6 +108,8 @@ class InvitationInfo(Model):
     institution_name: str
     role: Role
     expires_at: datetime
+    # After how many days the institution deletes archived cases, also those that somebody brings along
+    archived_retention_days: int | None
 
 
 class AccountPatch(Model):

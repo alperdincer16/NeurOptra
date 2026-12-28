@@ -5,6 +5,7 @@
   owner's institution permits sharing with that person.
 * The role ``viewer`` never changes anything, whatever else applies.
 * The role ``admin`` gives no access to cases at all.
+* An archived case stays as it is for everybody, until its owner makes it active again.
 """
 
 from __future__ import annotations
@@ -93,6 +94,13 @@ def check_permission(user: User, permission: Permission, need: Need) -> None:
         "This case is shared with you for viewing only. Ask its owner for permission to edit.",
         "view_only",
     )
+
+
+def refuse_archived(case: Case) -> None:
+    """For everything that needs the right to edit and changes the case."""
+    if case.status == "archived":
+        # 403 and not 409: the workstation takes every 409 for a change that somebody else has saved
+        raise forbidden("This case is archived. Move it back to active to change it.", "case_archived")
 
 
 def refuse_read_only_role(user: User) -> None:

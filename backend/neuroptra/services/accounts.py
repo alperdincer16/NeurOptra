@@ -20,7 +20,7 @@ from sqlalchemy import delete, func, select, update
 from neuroptra import audit, clock
 from neuroptra.db import Session, insert_if_absent, lock_row, new_id
 from neuroptra.errors import ApiError, conflict, forbidden, invalid
-from neuroptra.models import EmailToken, Institution, Invitation, User, UserSession
+from neuroptra.models import Case, EmailToken, Institution, Invitation, User, UserSession
 from neuroptra.runtime import Runtime
 from neuroptra.schemas.accounts import AuthState, InstitutionRef, RegisterIn, UserOut
 from neuroptra.security import totp
@@ -73,6 +73,7 @@ def anonymous(rt: Runtime) -> AuthState:
         csrf_token=None,
         idle_timeout_seconds=int(rt.sessions.idle_timeout(None).total_seconds()),
         expires_at=None,
+        registration=rt.settings.registration,
     )
 
 
@@ -85,6 +86,7 @@ def auth_state(rt: Runtime, user: User, session: UserSession, token: str) -> Aut
         csrf_token=rt.sessions.csrf_token(token),
         idle_timeout_seconds=int(rt.sessions.idle_timeout(user).total_seconds()),
         expires_at=session.expires_at,
+        registration=rt.settings.registration,
     )
 
 
@@ -345,6 +347,8 @@ def accept_invitation(rt: Runtime, db: Session, body: RegisterIn, ip: str | None
         password_hash = rt.passwords.hash(body.password)
 
     invitation = find_invitation(db, body.invite_token, lock=True)
+    if known is not None:
+        _restart_retention(db, known.id)  # before the account is locked: a case always comes first
     insert_if_absent(
         db,
         User,
@@ -384,6 +388,18 @@ def accept_invitation(rt: Runtime, db: Session, body: RegisterIn, ip: str | None
         detail={"role": user.role},
     )
     return message
+
+
+def _restart_retention(db: Session, user_id: str) -> None:
+    """The institution may delete archived cases after some days. For the cases that somebody brings
+    along, these days begin when they join: what they archived long ago would be gone within the hour,
+    before they know of the rule."""
+    db.execute(
+        update(Case)
+        .where(Case.owner_id == user_id, Case.status == "archived", Case.deleted_at.is_(None))
+        .values(archived_at=clock.utcnow())
+        .execution_options(synchronize_session=False)
+    )
 
 
 def _check_can_move(user: User, invitation: Invitation) -> None:

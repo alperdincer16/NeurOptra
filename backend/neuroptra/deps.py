@@ -25,7 +25,7 @@ from fastapi import Depends, Path, Request
 from sqlalchemy import select
 
 from neuroptra import clock
-from neuroptra.access import Need, Permission, check_permission, find_case
+from neuroptra.access import Need, Permission, check_permission, find_case, refuse_archived
 from neuroptra.db import Base, Session, insert_if_absent, lock_row
 from neuroptra.errors import ApiError, forbidden, not_found
 from neuroptra.models import (
@@ -54,6 +54,7 @@ from neuroptra.storage.vault import CaseKeyDestroyedError, CaseVault, open_vault
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # Opening a case is written to the audit trail once per person and period, not per request
 ACCESS_LOG_INTERVAL = timedelta(minutes=15)
+_LAST_CHECK = "neuroptra.last_check"  # in Session.info
 
 
 # --------------------------------------------------------------------- process and database
@@ -73,6 +74,9 @@ def get_db(request: Request, rt: RuntimeDep) -> Iterator[Session]:
     session = rt.db.session(write=request.method not in SAFE_METHODS)
     try:
         yield session
+        if (last_check := session.info.pop(_LAST_CHECK, None)) is not None:
+            session.flush()
+            last_check()
         session.commit()
     except BaseException:
         session.rollback()
@@ -215,8 +219,16 @@ class CaseContext:
     """One request's access to one case. Services take it instead of an id."""
 
     def __init__(
-        self, rt: Runtime, db: Session, principal: Principal, case: Case, permission: Permission
+        self,
+        rt: Runtime,
+        db: Session,
+        principal: Principal,
+        case: Case,
+        permission: Permission,
+        *,
+        active: bool = False,
     ) -> None:
+        """``active``: the request is only carried out if the case is not archived."""
         self.rt = rt
         self.db = db
         self.principal = principal
@@ -224,6 +236,11 @@ class CaseContext:
         self.ip = principal.ip
         self.case = case
         self.permission = permission
+        self._active = active
+        if active:
+            # The case can be archived while the request is being handled, and a route that only starts
+            # a job does not lock it. So it is looked at once more at the very end.
+            db.info[_LAST_CHECK] = self.lock_case
 
     def require(self, need: Need) -> None:
         check_permission(self.user, self.permission, need)
@@ -237,6 +254,8 @@ class CaseContext:
         case = lock_row(self.db, Case, self.case.id)
         if case is None or case.deleted_at is not None:
             raise not_found("case")
+        if self._active:
+            refuse_archived(case)
         return case
 
     @cached_property
@@ -355,7 +374,15 @@ def _log_access(rt: Runtime, principal: Principal, case: Case) -> None:
 
 
 def _open_case(
-    rt: Runtime, db: Session, principal: Principal, case_id: str, need: Need, what: str, *, log: bool = True
+    rt: Runtime,
+    db: Session,
+    principal: Principal,
+    case_id: str,
+    need: Need,
+    what: str,
+    *,
+    active: bool = False,
+    log: bool = True,
 ) -> tuple[Case, Permission]:
     found = find_case(db, principal.user, case_id)
     db.commit()
@@ -363,46 +390,62 @@ def _open_case(
         raise not_found(what)
     case, permission = found
     check_permission(principal.user, permission, need)
+    if active:
+        refuse_archived(case)
     if log:
         _log_access(rt, principal, case)
     return case, permission
 
 
-def _with_signature(guard: Callable[..., Any], param: str) -> Callable[..., Any]:
-    """Gives a guard the path parameter it checks, for FastAPI and for the protection check."""
+def _with_signature(guard: Callable[..., Any], param: str, **more: Any) -> Callable[..., Any]:
+    """Gives a guard the path parameter it checks, for FastAPI and for the protection check.
+    ``more`` is what else it needs to know about the request."""
+    wanted = {"rt": RuntimeDep, "db": DbSession, "principal": SignedIn, **more}
+    wanted[param] = Annotated[str, Path()]
     guard.__signature__ = Signature(  # type: ignore[attr-defined]
-        [
-            Parameter("rt", Parameter.KEYWORD_ONLY, annotation=RuntimeDep),
-            Parameter("db", Parameter.KEYWORD_ONLY, annotation=DbSession),
-            Parameter("principal", Parameter.KEYWORD_ONLY, annotation=SignedIn),
-            Parameter(param, Parameter.KEYWORD_ONLY, annotation=Annotated[str, Path()]),
-        ]
+        [Parameter(name, Parameter.KEYWORD_ONLY, annotation=kind) for name, kind in wanted.items()]
     )
     guard.guards = param  # type: ignore[attr-defined]
     return guard
 
 
-def _case(need: Need, *, log: bool = True) -> Any:
-    def guard(rt: Runtime, db: Session, principal: Principal, case_id: str) -> CaseContext:
-        case, permission = _open_case(rt, db, principal, case_id, need, "case", log=log)
-        return CaseContext(rt, db, principal, case, permission)
-
-    return Depends(_with_signature(guard, "case_id"))
+def _changes_case(request: Request, need: Need) -> bool:
+    """Some requests need the right to edit but only read, such as the list of unfinished uploads."""
+    return need == "edit" and request.method not in SAFE_METHODS
 
 
-def _item(model: type[M], param: str, need: Need, what: str) -> Any:
-    """A guard for something that belongs to a case, addressed by its own id."""
+def _case(need: Need, *, log: bool = True, archived: bool = False) -> Any:
+    """``archived``: the route decides itself what it does with an archived case."""
 
-    def guard(rt: Runtime, db: Session, principal: Principal, **path: str) -> ItemContext[M]:
+    def guard(request: Request, rt: Runtime, db: Session, principal: Principal, case_id: str) -> CaseContext:
+        active = _changes_case(request, need) and not archived
+        case, permission = _open_case(rt, db, principal, case_id, need, "case", active=active, log=log)
+        return CaseContext(rt, db, principal, case, permission, active=active)
+
+    return Depends(_with_signature(guard, "case_id", request=Request))
+
+
+def _item(
+    model: type[M], param: str, need: Need, what: str, *, archived: frozenset[str] = frozenset()
+) -> Any:
+    """A guard for something that belongs to a case, addressed by its own id.
+
+    ``archived``: the methods that an archived case allows as well.
+    """
+
+    def guard(
+        request: Request, rt: Runtime, db: Session, principal: Principal, **path: str
+    ) -> ItemContext[M]:
         item: Any = db.get(model, path[param])
         if item is None or getattr(item, "deleted_at", None) is not None:
             raise not_found(what)
-        case, permission = _open_case(rt, db, principal, item.case_id, need, what)
-        context: ItemContext[M] = ItemContext(rt, db, principal, case, permission)
+        active = _changes_case(request, need) and request.method not in archived
+        case, permission = _open_case(rt, db, principal, item.case_id, need, what, active=active)
+        context: ItemContext[M] = ItemContext(rt, db, principal, case, permission, active=active)
         context.item, context.what = item, what
         return context
 
-    return Depends(_with_signature(guard, param))
+    return Depends(_with_signature(guard, param, request=Request))
 
 
 CaseView = Annotated[CaseContext, _case("view")]
@@ -410,10 +453,16 @@ CaseView = Annotated[CaseContext, _case("view")]
 # the audit trail must not say so
 CaseListed = Annotated[CaseContext, _case("view", log=False)]
 CaseContribute = Annotated[CaseContext, _case("contribute")]
+# Everything that needs the right to edit and is not just a read is refused while a case is archived
 CaseEdit = Annotated[CaseContext, _case("edit")]
+# Except its own fields, because its status is one of them
+CaseFields = Annotated[CaseContext, _case("edit", archived=True)]
 CaseOwner = Annotated[CaseContext, _case("owner")]
 
-UploadEdit = Annotated[ItemContext[Upload], _item(Upload, "upload_id", "edit", "upload")]
+# Canceling an upload adds nothing to the case, and its parts would take up storage for another day
+UploadEdit = Annotated[
+    ItemContext[Upload], _item(Upload, "upload_id", "edit", "upload", archived=frozenset({"DELETE"}))
+]
 JobView = Annotated[ItemContext[Job], _item(Job, "job_id", "view", "job")]
 JobEdit = Annotated[ItemContext[Job], _item(Job, "job_id", "edit", "job")]
 
