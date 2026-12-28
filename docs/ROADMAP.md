@@ -4,6 +4,10 @@ The state of each phase of the plan, and what would come next. "Done" means: imp
 automated tests, and tried in a browser. It never means clinically validated; `docs/VALIDATION.md`
 says what was checked, how, and on which data.
 
+Work on the spine is on hold: the cranial workflow comes first. What exists for the spine was built
+and tried on the computed sample case only, and it did not take part in the independent review of the
+cranial workflow.
+
 ## Phase 1: Infrastructure and imaging
 
 | Item | State |
@@ -28,11 +32,11 @@ says what was checked, how, and on which data.
 | Review states, versions, origin labels (original, automatic, edited, estimated, simulated) | Done |
 | Automatic segmentation from CT of the head: skin, bone and what the images support | Done; see `docs/validation/segmentation.md` |
 | Automatic segmentation from MR of the head: brain, ventricles; hemispheres, lobes, cerebellum and brainstem as estimates from an average head | Done; see `docs/validation/segmentation.md` |
-| Scalp and an estimated skull from MR | In work |
+| Scalp and an estimated skull (without its base) from a T1 with slices of 3 mm or less | Done; refused on thicker slices and where the bone is not seen on both sides; see `docs/validation/segmentation.md` |
 | Tumor and edema | Manual tools, or a trained model that you install; no classical method yet |
 | Vessels from CTA, MRA and MRV | Thresholds and region growing by hand; no automatic method |
 | Cranial nerves, dura, dural sinuses | By hand or by import |
-| Spine from CT: vertebrae, levels, canal | Not yet automatic; the spinal sample case brings its own masks |
+| Spine from CT: vertebrae, levels, canal | On hold. Not automatic; the spinal sample case brings its own masks |
 | Trained models (nnU-Net, MONAI) | Adapter done and tried with real model runs; no weights are shipped |
 
 ## Phase 3: Mesh editing
@@ -61,8 +65,8 @@ says what was checked, how, and on which data.
 | Corridors (cylinder, cone), geometric retraction, corticectomy | Done |
 | Resection: partial, complete, cavity, residual volume, extent of resection | Done |
 | Trajectories and electrodes: length, angles, corridor, what they cross, margins to critical structures, microscope and endoscope views | Done |
-| Spine: laminectomy, hemilaminectomy, laminotomy, laminoplasty, facetectomy, durotomy, canal measures | Done on the sample case |
-| Pedicle screws with dimensions, breach check and grade | Done |
+| Spine: laminectomy, hemilaminectomy, laminotomy, laminoplasty, facetectomy, durotomy, canal measures | Done on the sample case; further work on hold |
+| Pedicle screws with dimensions, breach check and grade | Done on the sample case; further work on hold |
 | Tractography and activation maps: import, display, distance to tumor and cavity | Done for imported results |
 | Timeline of non-destructive steps, branches, comparison, playback | Done |
 
@@ -83,9 +87,9 @@ None of this is done. In an order that seems sensible:
 1. **Validation.** A reader study of the automatic segmentations and of the measurements against a
    reference workstation, on data of more than one scanner vendor. Nothing else on this list matters
    for patients before that.
-2. **More automatic methods**: scalp and skull from MR, tumor and edema from multi-sequence MR,
-   vessels from angiography, vertebrae and levels from CT. Where a public model with a suitable
-   license exists, an installer instead of new training.
+2. **More automatic methods**: tumor and edema from multi-sequence MR, vessels from angiography,
+   scalp and skull from MR with thick slices, vertebrae and levels from CT. Where a public model with
+   a suitable license exists, an installer instead of new training.
 3. **Diffusion and fMRI processing** from raw data (tensor fit, tractography, activation maps),
    instead of import only.
 4. **Registration**: landmark-based checks, more robust deformable registration, registration of
