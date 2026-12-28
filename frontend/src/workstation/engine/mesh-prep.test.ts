@@ -65,4 +65,30 @@ describe('prepareMesh', () => {
     expect(ridge).toBeGreaterThan(0);
     expect(groove).toBeLessThan(0);
   });
+  it('gives every side of a sharp edge its own normal', () => {
+    const g = new THREE.BoxGeometry(10, 10, 10, 3, 3, 3);
+    const mesh = weld(new Float32Array(g.getAttribute('position').array), new Uint32Array(g.getIndex()!.array));
+    const { edges, shading } = prepareMesh(mesh);
+    const total = mesh.positions.length / 3;
+    const place = (v: number) => (v < total ? v : edges!.source[v - total]);
+    const normal = (v: number) => (v < total ? new THREE.Vector3().fromArray(shading, v * 4) : new THREE.Vector3().fromArray(edges!.shading, (v - total) * 4)).divideScalar(32767);
+    expect(edges!.indices).toHaveLength(mesh.indices.length);
+    // 8 corners with three sides, and two vertices on each of 12 edges with two sides
+    expect(edges!.source).toHaveLength(8 * 2 + 24);
+    for (let i = 0; i < mesh.indices.length; i += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => new THREE.Vector3().fromArray(mesh.positions, mesh.indices[i + k] * 3));
+      const flat = new THREE.Triangle(a, b, c).getNormal(new THREE.Vector3());
+      for (let k = 0; k < 3; k++) {
+        expect(place(edges!.indices[i + k])).toBe(mesh.indices[i + k]);
+        expect(normal(edges!.indices[i + k]).dot(flat)).toBeGreaterThan(0.999);
+      }
+    }
+  });
+  it('leaves round surfaces alone, however coarse', () => {
+    for (const detail of [6, 24]) {
+      const g = new THREE.SphereGeometry(10, detail * 2, detail);
+      const round = weld(new Float32Array(g.getAttribute('position').array), new Uint32Array(g.getIndex()!.array));
+      expect(prepareMesh(round).edges).toBeNull();
+    }
+  });
 });

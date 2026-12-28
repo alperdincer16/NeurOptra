@@ -8,7 +8,8 @@ import { cruciateArms, incisionPreset, openingOutline, place2 } from '@/lib/surg
 import { add, along, centroid, cross, dist, dot, invertAffine, normalize, norm, pathLength, resample, scale, spline, sub, transformDirection, transformPoint } from '@/lib/vec';
 import { bvhOf } from '../engine/mesh-prep';
 import { session } from '../session';
-import { redrawOverlays } from '../views/panes';
+import { raycast } from '../engine/scene-renderer';
+import { mainScene, redrawOverlays } from '../views/panes';
 import { tissueOf, type Tissue } from './anatomy';
 import { findMesh } from './case';
 import { runOperation } from './operations';
@@ -49,6 +50,24 @@ export const layerObjects = (tool: OutlineTool): StageObject[] => objectsOf([LAY
 export function layersAbove(tissue: Tissue): string[] {
   const at = OUTSIDE.indexOf(tissue);
   return objectsOf(OUTSIDE.slice(0, at < 0 ? OUTSIDE.length : at)).filter((o) => !isSimulated(o)).map((o) => o.mesh_id);
+}
+
+export interface Cover { meshId: string; name: string; /** Of the outline, 0 to 1 */ share: number; /** No step has opened it yet */ closed: boolean }
+/** Shown layers and flaps that lie over the outline, looking at it straight from outside. */
+export function coveredBy({ tool, line, normals, burrHoles }: OutlineDraft): Cover[] {
+  const above = OUTSIDE.slice(0, OUTSIDE.indexOf(LAYER_OF[tool]));
+  const items = mainScene()?.items().filter((item) => above.includes(tissueOf(findMesh(item.id)?.structure ?? ''))) ?? [];
+  const points = line.length ? line.map((center, i) => ({ center, normal: normals[i] })) : burrHoles;
+  const step = Math.max(1, Math.floor(points.length / 60));
+  const samples = points.filter((p, i) => i % step === 0 && p.normal);
+  const closed = new Set(layersAbove(LAYER_OF[tool]));
+  return items
+    .map((item) => ({
+      meshId: item.id, name: findMesh(item.id)?.name ?? 'Structure', closed: closed.has(item.id),
+      share: samples.filter(({ center, normal }) => raycast([item], along(center, normal, 0.5), normal).some((hit) => hit.distance < 80)).length / Math.max(1, samples.length),
+    }))
+    .filter((cover) => cover.share > 0.02)
+    .sort((a, b) => b.share - a.share);
 }
 
 // ------------------------------------------------------------- the surface

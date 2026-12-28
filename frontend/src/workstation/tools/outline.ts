@@ -1,6 +1,7 @@
 /** Incision, muscle, craniotomy and dura: one way to place, draw and adjust a line on a surface. */
 import { toast } from '@/components/ui';
 import type { Vec3 } from '@/lib/api/types';
+import { incisionPreset } from '@/lib/surgery/presets';
 import { add, cross, dist, dot, lerp, normalize, pathLength, perpendicular, resample, scale, sub } from '@/lib/vec';
 import { aimAt } from '../engine/live';
 import { useCase } from '../state/case';
@@ -17,8 +18,7 @@ let stroke: { meshId: string; points: Vec3[] } | null = null;
 let dragging: number | null = null;
 let hovered: number | null = null;
 
-const PLACE: Record<OutlineTool, string> = {
-  incision: 'Click on the skin to place the incision, then drag its points. Enter cuts.',
+const PLACE: Record<Exclude<OutlineTool, 'incision'>, string> = {
   muscle: 'Draw the base of the flap across the muscle. Everything above it is detached. Enter cuts.',
   craniotomy: 'Click on the bone to place the outline, then drag its points. Enter cuts.',
   dura: 'Click on the dura to place the opening, then drag its points. Enter cuts.',
@@ -31,7 +31,8 @@ const DRAW: Record<OutlineTool, string> = {
 };
 export function showHint(tool: OutlineTool): void {
   const burr = tool === 'craniotomy' && options().craniotomy.shape === 'burr';
-  setView({ hint: burr ? 'Click on the bone for every burr hole. Enter drills them.' : usesPreset(tool) ? PLACE[tool] : DRAW[tool] });
+  const place = tool === 'incision' ? `${incisionPreset(options().incision.preset)?.place} Then drag its points. Enter cuts.` : PLACE[tool];
+  setView({ hint: burr ? 'Click on the bone for every burr hole. Enter drills them.' : usesPreset(tool) ? place : DRAW[tool] });
 }
 /** Corners that can be dragged: of a drawn line, or of a placed shape. */
 function controlAt(p: ToolPointer): number | null {

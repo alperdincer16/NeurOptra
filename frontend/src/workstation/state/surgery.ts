@@ -95,7 +95,7 @@ export const incise = defineOperation<IncisionParams>({
         if (p.flap) metrics.push(metric('flap_area', 'Flap area', cm2(opening.areaMm2), 'cm²'));
       }
     }
-    return { label: p.flap ? 'Reflect flap' : 'Incision', changes, created, metrics, notes };
+    return { label: p.flap ? 'Reflect flap' : 'Incision', changes, created, metrics, notes, uncovers: ['muscle', 'bone'] };
   },
 });
 
@@ -112,6 +112,7 @@ export const detachMuscle = defineOperation<MuscleParams>({
       label: { submuscular: 'Submuscular dissection', subfascial: 'Subfascial dissection', interfascial: 'Interfascial dissection' }[p.technique],
       changes: [{ meshId: p.meshId, mesh: rest, solid: true }],
       created: [{ name: superficial ? `${name}, superficial layer` : `${name} flap`, structure: context.structure(p.meshId), group: 'Flaps', parentMeshId: p.meshId, label: 'Reflected', mesh: flap, ...look(context, p.meshId), fold: foldOf(fold, p.angleDeg, p.bendMm) }],
+      uncovers: superficial ? [] : ['bone'],
       metrics: [metric('reflected_volume', 'Reflected volume', ml(volumeMm3), 'mL'), metric('muscle_base', 'Width of the base', pathLength(p.hinge), 'mm')],
       notes: superficial ? [`Fascia is not visible in the images. The layer has a constant thickness of ${p.layerMm} mm and only approximates the ${p.technique} plane.`] : [],
     };
@@ -148,6 +149,8 @@ export const craniotomy = defineOperation<CraniotomyParams>({
     return {
       label: outline ? 'Craniotomy' : `Burr hole${p.burrHoles.length > 1 ? 's' : ''}`,
       changes: [{ meshId: p.meshId, mesh: opening.rest, solid: true }],
+      // The dura is often not segmented; then the brain is what appears.
+      uncovers: objectsOf(['dura'], { objects: context.objects }).length ? ['dura'] : ['brain'],
       created: piece
         ? [{ name: 'Bone flap', structure: 'bone_flap', group: 'Flaps', parentMeshId: p.meshId, label: 'Bone flap', mesh: piece.mesh, ...look(context, p.meshId), hidden: p.flap === 'remove', transform: p.flap === 'lift' ? translation(aside(outward, p.liftMm, opening.widthMm)) : undefined }]
         : [],
@@ -189,6 +192,7 @@ export const openDura = defineOperation<DuraParams>({
     return {
       label: { flap: 'Dural flap', cruciate: 'Cruciate dural opening', remove: 'Dural excision' }[p.kind],
       changes: [{ meshId: p.meshId, mesh: opening.rest, solid: true }],
+      uncovers: ['brain'],
       created: opening.pieces.map((piece, i) => ({
         name: crossing ? `Dural flap ${i + 1}` : p.kind === 'flap' ? 'Dural flap' : 'Dura, removed part', structure: 'dura', group: 'Flaps', parentMeshId: p.meshId, label: 'Dural flap', mesh: piece.mesh, ...look(context, p.meshId),
         fold: piece.fold ? foldOf(piece.fold, p.angleDeg, p.bendMm) : null, hidden: p.kind === 'remove',

@@ -1,0 +1,29 @@
+SPDX-License-Identifier: LicenseRef-HPND-MNI
+
+Copyright (C) 1993-2004 Louis Collins, McConnell Brain
+Imaging Centre, Montreal Neurological Institute, McGill University.
+Permission to use, copy, modify, and distribute this software and
+its documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appear in all copies.  The
+authors and McGill University make no representations about the
+suitability of this software for any purpose.  It is provided "as
+is" without express or implied warranty.  The authors are not
+responsible for any data loss, equipment damage, property loss, or
+injury to subjects or patients resulting from the use or misuse of
+this software package.
+
+----------------------------------------------------------------------------------------------------
+The files in the folders "icbm152" and "cranial" are derived from the ICBM 152 nonlinear asymmetric
+average head, version 2009c, distributed by TemplateFlow as tpl-MNI152NLin2009cAsym.
+
+Changes: intensities were divided by the median of the brain, air was cleared and the values were
+stored with 8 bits. The brain labels combine FreeSurfer labels of the template into lobes and larger
+parts. The head model adds structures that the template does not contain: see scripts/build_assets.py.
+
+References
+V. Fonov, A. C. Evans, K. Botteron, C. R. Almli, R. C. McKinstry, D. L. Collins and the Brain
+  Development Cooperative Group: Unbiased average age-appropriate atlases for pediatric studies.
+  NeuroImage 54 (2011) 313-327. https://doi.org/10.1016/j.neuroimage.2010.07.033
+V. S. Fonov, A. C. Evans, R. C. McKinstry, C. R. Almli, D. L. Collins: Unbiased nonlinear average
+  age-appropriate brain templates from birth to adulthood. NeuroImage 47 (2009) S102.
+  https://doi.org/10.1016/S1053-8119(09)70884-5

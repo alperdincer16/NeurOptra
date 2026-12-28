@@ -1,10 +1,10 @@
 'use client';
 /** Settings of the active tool, at the top of the right panel. */
 import clsx from 'clsx';
-import { useState, type ComponentType, type ReactNode } from 'react';
+import { useMemo, useState, type ComponentType, type ReactNode } from 'react';
 import { Banner, Button, NumberField, Section, SelectField, Segmented, Slider, Switch, Tooltip } from '@/components/ui';
 import type { SculptBrush, SelectionMode } from '@/lib/geometry/contract';
-import { formatCount, formatMeasure, formatVolume } from '@/lib/format';
+import { formatCount, formatMeasure, formatPercent, formatVolume } from '@/lib/format';
 import { incisionPreset, INCISIONS } from '@/lib/surgery/presets';
 import { isIdentity, pathLength, rotationAbout, scale, translation } from '@/lib/vec';
 import { applyBox, applyCorridor, clearAccess, corridorPath, currentCorridor, placeBox, setBox, showCorridor, useSpineBox } from '../state/access';
@@ -12,7 +12,7 @@ import { useCarving } from '../state/carving';
 import { useCase } from '../state/case';
 import { applyCut, cancelCut, showCut, useCut } from '../state/cut';
 import { changeSelection, setSelection, useEdit } from '../state/edit';
-import { applyOutline, lastIncision, reflectLastIncision, refreshOutline, setDraft, useOutline, usesPreset, type OutlineTool } from '../state/outline';
+import { applyOutline, coveredBy, lastIncision, reflectLastIncision, refreshOutline, setDraft, useOutline, usesPreset, type OutlineTool } from '../state/outline';
 import { runOperation, useBusy } from '../state/operations';
 import { usePlan, useStage } from '../state/plan';
 import { objectsOf, resect, SPINE_LABELS } from '../state/surgery';
@@ -230,8 +230,15 @@ function OutlineActions({ tool, label, idle, closed }: { tool: OutlineTool; labe
   const working = useBusy((s) => !!s.label);
   const mine = draft?.tool === tool ? draft : null;
   const ready = !!mine && (mine.line.length > 1 || mine.burrHoles.length > 0);
+  const stage = useStage();
+  const covers = useMemo(() => (mine && stage ? coveredBy(mine) : []), [mine, stage]);
   return (
     <div className="border-t border-line pt-3">
+      {covers.length > 0 && (
+        <Banner tone={covers.every((c) => c.closed) ? 'info' : 'warn'} title="Not exposed yet" className="mb-3">
+          {covers.map((c) => <p key={c.meshId}>{c.name} covers {formatPercent(c.share)} of the outline{c.closed ? ' and is still closed' : ''}.</p>)}
+        </Banner>
+      )}
       {mine && mine.line.length > 1 && !(tool === 'dura' && mine.line.length < 12) && <Pair label={closed ? 'Circumference' : 'Length on the surface'}><span className="num text-xs">{formatMeasure(pathLength(closed ? [...mine.line, mine.line[0]] : mine.line), 'mm')}</span></Pair>}
       <div className="mt-1 flex gap-1.5">
         <Button size="sm" variant="primary" className="flex-1" disabled={!ready || working} onClick={() => void applyOutline()}>{label}</Button>

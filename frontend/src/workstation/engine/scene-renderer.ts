@@ -31,10 +31,19 @@ export class GpuMesh {
   lod: THREE.BufferGeometry | null = null;
   readonly sphere: Sphere;
   constructor(readonly data: MeshData, readonly prepared: PreparedMesh) {
-    this.geometry = bufferGeometryOf(data);
-    this.geometry.setAttribute('aShade', new THREE.BufferAttribute(prepared.shading, 4, true));
+    const { edges } = prepared;
+    this.geometry = bufferGeometryOf(edges ? { positions: this.withEdges(data.positions, 3), indices: edges.indices } : data);
+    this.geometry.setAttribute('aShade', new THREE.BufferAttribute(edges ? joined(prepared.shading, edges.shading) : prepared.shading, 4, true));
     this.sphere = boundingSphere(data.positions);
     this.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(...this.sphere.center), this.sphere.radius);
+  }
+  /** Values of the vertices, followed by those of the ones that sharp edges add. */
+  withEdges(values: Float32Array, size: number): Float32Array {
+    const { edges } = this.prepared;
+    if (!edges) return values;
+    const more = new Float32Array(edges.source.length * size);
+    edges.source.forEach((v, i) => more.set(values.subarray(v * size, (v + 1) * size), i * size));
+    return joined(values, more);
   }
   setLod(indices: Uint32Array): void {
     this.lod?.dispose();
@@ -44,12 +53,19 @@ export class GpuMesh {
     this.lod.boundingSphere = this.geometry.boundingSphere;
   }
   get bytes(): number {
-    return this.data.positions.byteLength * 1.7 + this.data.indices.byteLength * 2;
+    return this.data.positions.byteLength * 1.7 + this.data.indices.byteLength * 2 + (this.prepared.edges ? this.data.positions.byteLength * 1.7 + this.data.indices.byteLength : 0);
   }
   dispose(): void {
     this.geometry.dispose();
     this.lod?.dispose();
   }
+}
+
+function joined<T extends Float32Array | Int16Array>(a: T, b: T): T {
+  const out = new (a.constructor as new (length: number) => T)(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
 }
 
 export function boundingSphere(positions: ArrayLike<number>): Sphere {
@@ -452,7 +468,7 @@ export class SceneRenderer {
       if (heat) {
         node.heatGeometry = new THREE.BufferGeometry();
         for (const [name, attribute] of Object.entries(item.mesh.geometry.attributes)) node.heatGeometry.setAttribute(name, attribute);
-        node.heatGeometry.setAttribute('aHeat', new THREE.BufferAttribute(heat.values, 1));
+        node.heatGeometry.setAttribute('aHeat', new THREE.BufferAttribute(item.mesh.withEdges(heat.values, 1), 1));
         node.heatGeometry.setIndex(item.mesh.geometry.getIndex());
         node.heatGeometry.boundingSphere = item.mesh.geometry.boundingSphere;
       }

@@ -2,6 +2,7 @@
 import { api } from '@/lib/api/client';
 import type { Plan, Segmentation } from '@/lib/api/types';
 import { usePreferences } from '@/lib/preferences';
+import { incisionPreset, usualIncision } from '@/lib/surgery/presets';
 import { clearLive } from '../engine/live';
 import { gridCenter, gridOf } from '../engine/volume';
 import { closeSession, hasSession, openSession, session, type Session } from '../session';
@@ -16,6 +17,7 @@ import { save, startAutosave } from './sync';
 import { resetExposure } from './exposure';
 import { resetAcPc } from './stereotaxy';
 import { resetMeasures } from './measures';
+import { DEFAULTS, setOptions } from './tool-options';
 import { resetTracts, useTracts } from './tracts';
 import { resetView, restoreView, savedView, setView, SLICE_KINDS, useView, view, type LayoutKey, type ViewState } from './view';
 
@@ -59,10 +61,13 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     restoreView(saved.view);
     if (!findSeries(view().seriesId)) setView({ seriesId: first?.id ?? null });
     if (view().fusion.seriesId && !findSeries(view().fusion.seriesId)) setView({ fusion: { ...view().fusion, seriesId: null } });
-    if (typeof saved.stageId === 'string' && plan?.data?.stages.some((s) => s.id === saved.stageId)) {
+    // The plan itself knows its last step, too; this one counts if it was noted for the same plan.
+    if (typeof saved.stageId === 'string' && remembered === plan?.id && plan?.data?.stages.some((s) => s.id === saved.stageId)) {
       changePlan('', (d) => ({ ...d, data: { ...d.data, active_stage_id: saved.stageId as string } }), { undoable: false });
       usePlan.setState({ status: 'saved' });
     }
+    const incision = usualIncision(record?.region);
+    setOptions('incision', { ...DEFAULTS.incision, preset: incision, sizeMm: incisionPreset(incision)!.sizeMm });
     stop.push(connect(current), startAutosave(), startReleasing(), watchSelection(), rememberWorkspace(caseId));
     loadMasks();
     ready = true;
@@ -230,9 +235,12 @@ export function loadMasks(): void {
 
 function rememberWorkspace(caseId: string): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let since = 0;
   let last = '';
   const content = () => ({ view: savedView(), planId: usePlan.getState().meta.id, stageId: usePlan.getState().document.data.active_stage_id });
   const store = () => {
+    clearTimeout(timer);
+    since = 0;
     const body = content();
     const text = JSON.stringify(body);
     if (text === last) return;
@@ -242,14 +250,18 @@ function rememberWorkspace(caseId: string): () => void {
   };
   last = JSON.stringify(content());
   const later = () => {
+    // The pointer alone changes the view all the time, so waiting for a quiet moment has an end.
+    since ||= Date.now();
     clearTimeout(timer);
-    timer = setTimeout(store, 4000);
+    timer = setTimeout(store, Math.max(0, Math.min(4000, since + 10_000 - Date.now())));
   };
-  const stops = [useView.subscribe(later), usePlan.subscribe((s, b) => s.document.data.active_stage_id !== b.document.data.active_stage_id && later())];
+  const hidden = () => document.visibilityState === 'hidden' && store();
+  document.addEventListener('visibilitychange', hidden);
+  const stops = [useView.subscribe(later), usePlan.subscribe((s, b) => (s.document.data.active_stage_id !== b.document.data.active_stage_id || s.meta.id !== b.meta.id) && later())];
   const thumbnail = setTimeout(() => void storeThumbnail(caseId), 12_000);
   return () => {
-    clearTimeout(timer);
     clearTimeout(thumbnail);
+    document.removeEventListener('visibilitychange', hidden);
     stops.forEach((f) => f());
     store();
   };

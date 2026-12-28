@@ -13,6 +13,7 @@ import { IDENTITY } from '@/lib/vec';
 import { clearLive } from '../engine/live';
 import { session } from '../session';
 import { worldMesh } from './analysis';
+import { tissueOf, type Tissue } from './anatomy';
 import { findMesh, useCase } from './case';
 import { addMesh, addVersion, changePlan, currentStage, planData, usePlan, type NewMesh, type PlanDocument, withFinalIds } from './plan';
 import { activeStage, createStage, newId, now, STAGE_KINDS, stageIndex, updateStage } from './plan-data';
@@ -45,6 +46,8 @@ export interface OperationResult {
   /** Objects that no longer exist after this step */
   removed?: string[];
   metrics?: OperationMetric[];
+  /** Layers that an opening lays bare. They are shown solid from now on, unless the user chose an opacity */
+  uncovers?: Tissue[];
   /** Notes for the user, e.g. small loose fragments that were removed */
   notes?: string[];
   /** Step of a surgery it belongs to; without one it changes the step it is made in */
@@ -167,6 +170,10 @@ export async function applyResult(stage: PlanStage, type: string, result: Operat
     changes.push({ mesh_id: object.mesh_id, before_version_id: null, after_version_id: object.version_id });
     objects = [...objects.filter((o) => o.mesh_id !== object.mesh_id), object];
   }
+  objects = objects.map((o) => {
+    const mesh = findMesh(o.mesh_id);
+    return mesh && o.opacity === mesh.opacity && result.uncovers?.includes(tissueOf(mesh.structure)) ? { ...o, opacity: 1 } : o;
+  });
   for (const id of result.removed ?? []) {
     const object = objects.find((o) => o.mesh_id === id);
     if (!object) continue;

@@ -50,6 +50,8 @@ export interface RequestOptions {
   signal?: AbortSignal;
   /** Polling: must not keep an unattended session alive. */
   background?: boolean;
+  /** Finishes even if the page is closed meanwhile; the browser allows 64 KB for this */
+  keepalive?: boolean;
 }
 
 async function toApiError(response: Response): Promise<ApiError> {
@@ -82,7 +84,7 @@ export async function request(path: string, options: RequestOptions = {}): Promi
 
   let response: Response;
   try {
-    response = await fetch(`/api${path}`, { method, headers, body, signal: options.signal, credentials: 'same-origin', cache: 'no-store' });
+    response = await fetch(`/api${path}`, { method, headers, body, signal: options.signal, keepalive: options.keepalive, credentials: 'same-origin', cache: 'no-store' });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     throw new ApiError(0, 'network_error', 'The server cannot be reached. Check the connection.');
@@ -229,7 +231,7 @@ export const api = {
       json<void>(`/cases/${id}/thumbnail`, { method: 'PUT', body: image, headers: { 'Content-Type': image.type } }),
     workspace: (id: string) => json<Record<string, unknown>>(`/cases/${id}/workspace`),
     saveWorkspace: (id: string, body: Record<string, unknown>) =>
-      json<unknown>(`/cases/${id}/workspace`, { method: 'PUT', json: body, background: true }),
+      json<unknown>(`/cases/${id}/workspace`, { method: 'PUT', json: body, background: true, keepalive: JSON.stringify(body).length < 30_000 }),
     jobs: (id: string, active = false) => json<T.Job[]>(`/cases/${id}/jobs${query({ active: active || undefined })}`, { background: true }),
     audit: (id: string, q: { before?: string; limit?: number } = {}) => json<T.Page<T.AuditEntry>>(`/cases/${id}/audit${query(q)}`),
   },

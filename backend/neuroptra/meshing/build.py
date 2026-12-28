@@ -573,19 +573,15 @@ def mask_from_mesh(geometry: MeshGeometry, dims: Sequence[int], affine: Affine) 
 
 
 def mesh_deviation(a: MeshGeometry, b: MeshGeometry, tolerance_mm: float) -> Deviation:
-    """Symmetric surface distance between two meshes.
+    """Surface distance between two meshes, measured in both directions.
 
-    Measured from the vertices and from evenly spread points of each surface to the exact
-    closest point of the other one. The mean is weighted by area.
+    Measured from the vertices and from evenly spread points of each surface to the closest point of
+    the other one. The largest distance is never too small and at most 0.1 % plus 0.001 mm too large.
+    The mean is weighted by area.
     """
     if len(a.faces) == 0 or len(b.faces) == 0:
         raise ImagingError("empty_mesh", "Both meshes need at least one triangle to be compared.")
-    surfaces = SurfaceDistance(a.vertices, a.faces), SurfaceDistance(b.vertices, b.faces)
-    largest, means = 0.0, []
-    for this, other, mesh in ((surfaces[0], surfaces[1], a), (surfaces[1], surfaces[0], b)):
-        samples, weights = this.samples()
-        distance = other(samples)
-        used = np.unique(mesh.faces.reshape(-1))
-        largest = max(largest, float(distance.max()), float(other(mesh.vertices[used]).max()))
-        means.append(float(np.average(distance, weights=np.maximum(weights, 1e-30))))
-    return Deviation(largest, sum(means) / 2.0, float(tolerance_mm))
+    first, second = SurfaceDistance(a.vertices, a.faces), SurfaceDistance(b.vertices, b.faces)
+    largest, mean = first.deviation_from(second)
+    largest, back = second.deviation_from(first, largest)
+    return Deviation(largest, (mean + back) / 2.0, float(tolerance_mm))

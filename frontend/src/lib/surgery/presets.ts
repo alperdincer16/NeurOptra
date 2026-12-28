@@ -32,7 +32,7 @@ export const INCISIONS: OutlinePreset[] = [
   { key: 'linear', label: 'Linear', description: 'Straight incision.', place: 'Click the middle of the incision.', region: 'any', sizeMm: 80, points: [[-40, 0], [0, 0], [40, 0]], slit: true },
   { key: 'curvilinear', label: 'Curvilinear', description: 'Gently curved incision.', place: 'Click the middle of the incision.', region: 'any', sizeMm: 90, points: [[-42, -8], [-22, 2], [0, 6], [22, 2], [42, -8]], slit: true },
   { key: 's-shape', label: 'S-shaped', description: 'Lazy S, lengthens the scar line and lowers tension.', place: 'Click the middle of the incision.', region: 'any', sizeMm: 90, points: [[-42, 0], [-28, 8], [-14, 6], [0, 0], [14, -6], [28, -8], [42, 0]], slit: true },
-  { key: 'c-shape', label: 'Horseshoe', description: 'Flap with its base below, for convexity approaches.', place: 'Click the middle of the area to expose.', region: 'any', sizeMm: 80, points: arc(40, -50, 230, 13).map(([x, y]): Point2 => [x, y * 1.05]) },
+  { key: 'c-shape', label: 'Horseshoe', description: 'Flap with its base below, for convexity approaches.', place: 'Click the middle of the area to expose.', region: 'any', sizeMm: 100, points: arc(50, -50, 230, 13).map(([x, y]): Point2 => [x, y * 1.05]) },
   {
     key: 'pterional', label: 'Pterional', description: 'From the root of the zygoma in front of the ear, behind the hairline, towards the midline.', place: 'Click just in front of the ear, at the root of the zygoma.', region: 'cranial', sizeMm: 130,
     points: [[0, 0], [-2, 22], [3, 48], [16, 74], [36, 96], [60, 110]],
@@ -52,6 +52,8 @@ export const INCISIONS: OutlinePreset[] = [
   { key: 'midline', label: 'Midline', description: 'Straight midline incision for suboccipital and spinal approaches.', place: 'Click the middle of the incision, in the midline of the back.', region: 'any', sizeMm: 100, points: [[0, 50], [0, 25], [0, 0], [0, -25], [0, -50]], slit: true },
 ];
 export const incisionPreset = (key: string): OutlinePreset | undefined => INCISIONS.find((p) => p.key === key);
+/** A first shape that is placed by clicking on the middle of the area of interest. */
+export const usualIncision = (region: string | null | undefined): 'midline' | 'c-shape' => (region?.startsWith('spine') || region === 'posterior_fossa' ? 'midline' : 'c-shape');
 
 /** Closed outline of a bone or dural opening. */
 export function openingOutline(shape: 'circle' | 'ellipse' | 'rounded', widthMm: number, heightMm: number, n = 48): Point2[] {
