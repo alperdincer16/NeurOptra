@@ -1,8 +1,8 @@
 """The encrypted files of one case.
 
 Each case has its own random data key. The database stores it wrapped by the master key and
-nothing else can decrypt the files, so removing that one row makes every copy of them, backups
-included, unreadable.
+nothing else can decrypt the files, so removing that one row makes every copy of them unreadable,
+also those in backups. Only an older backup of the database still contains the row.
 
 A vault writes files before the rows that refer to them are committed. It remembers what it
 wrote; whoever uses it calls :meth:`CaseVault.discard` when those rows never arrive.

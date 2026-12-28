@@ -7,7 +7,7 @@ import secrets
 import socket
 from typing import TYPE_CHECKING, Any
 
-from neuroptra import audit
+from neuroptra import audit, engine
 from neuroptra.config import Settings
 from neuroptra.db import Database, Session
 from neuroptra.mailer import Email, Messages, create_mailer
@@ -50,6 +50,7 @@ class Runtime:
         self.mailer = create_mailer(settings, self.db)
         self.messages = Messages(settings.public_origin)
         self._runner: JobRunner | None = None
+        engine.configure(settings)
 
     @property
     def runner(self) -> JobRunner:

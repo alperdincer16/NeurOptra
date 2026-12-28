@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, cast
 
 from fastapi import FastAPI, Request
-from fastapi.exceptions import RequestValidationError
+from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from sqlalchemy.exc import DataError, IntegrityError, OperationalError
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
@@ -106,6 +106,12 @@ async def _validation_error(_: Request, exc: RequestValidationError) -> Response
     return validation_response(exc.errors())
 
 
+async def _wrong_answer(_: Request, exc: ResponseValidationError) -> Response:
+    """A mistake in this program. The original message would repeat the data in the log."""
+    places = sorted({f"{'.'.join(map(str, error['loc']))} ({error['type']})" for error in exc.errors()})
+    raise TypeError(f"The answer does not match its schema: {', '.join(places[:20])}") from None
+
+
 # ----------------------------------------------------------------------------------- services
 
 
@@ -136,8 +142,9 @@ async def _integrity_error(_: Request, exc: IntegrityError) -> Response:
 
 
 async def _data_error(_: Request, exc: DataError) -> Response:
-    """The schemas should have refused this value already. The log does not contain it."""
-    log.warning("The database refused a value: %s", type(exc.orig).__name__, exc_info=exc)
+    """The schemas should have refused this value already. The message of the driver may quote it,
+    so only the kind of error goes to the log."""
+    log.warning("The database refused a value: %s", type(exc.orig).__name__)
     return _respond(422, "invalid_value", "The request contains a value that NeurOptra cannot process.")
 
 
@@ -161,6 +168,7 @@ def install(app: FastAPI) -> None:
         (ImagingError, _imaging_error),
         (IntegrityError, _integrity_error),
         (DataError, _data_error),
+        (ResponseValidationError, _wrong_answer),
         (OperationalError, _database_error),
     ]
     handlers += [

@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from neuroptra.db import Session
 from neuroptra.errors import conflict
+from neuroptra.imaging.types import Affine
 from neuroptra.models import Case, Mesh, Plan, Registration, Series, Tractogram
 from neuroptra.schemas.imaging import SeriesOut
 from neuroptra.services import images
@@ -82,6 +83,22 @@ class Placement:
                 _same_frame(a, b) or _same_grid(a, b) or self._registered(a, b) or self._registered(b, a)
             ),
         )
+
+    def companions(self, series: Series) -> list[tuple[Series, Affine]]:
+        """The other series whose place relative to this one is known.
+
+        Each comes with the affine that leads from its voxels to the coordinates of this one,
+        so that an algorithm can compare them position by position.
+        """
+        known = self.aligned()
+        if series.id not in known:  # images of one examination fit together, wherever they are
+            known = self._reach([series], lambda a, b: _same_frame(a, b) or _same_grid(a, b))
+        back = np.linalg.inv(matrix(series.to_world))
+        return [
+            (item, back @ matrix(item.to_world) @ matrix(item.affine))
+            for item in self.series.values()
+            if item.id in known and item.id != series.id
+        ]
 
     def present(self, chosen: Iterable[Series] | None = None) -> list[SeriesOut]:
         known, reference = self.aligned(), self.reference

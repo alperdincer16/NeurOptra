@@ -16,10 +16,10 @@ import secrets
 from functools import cached_property
 from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, ValidationError
+from pydantic import BeforeValidator, Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -39,6 +39,13 @@ class ConfigurationError(Exception):
     """The process must not start with this configuration. The message says what to change."""
 
 
+# Container tools pass a variable that nobody set as an empty text. As a path that would be the
+# current directory, where the files of a container are lost when it is replaced.
+_EMPTY_IS_UNSET = BeforeValidator(lambda value: None if value == "" else value)
+OptionalPath = Annotated[Path | None, _EMPTY_IS_UNSET]
+OptionalText = Annotated[str | None, _EMPTY_IS_UNSET]
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="NEUROPTRA_", extra="ignore", frozen=True)
 
@@ -53,14 +60,14 @@ class Settings(BaseSettings):
     # ---- locations
     public_url: str = ""
     database_url: SecretStr = SecretStr("")
-    var_dir: Path = DEFAULT_VAR_DIR
+    var_dir: Annotated[Path, BeforeValidator(lambda value: value or DEFAULT_VAR_DIR)] = DEFAULT_VAR_DIR
     storage_backend: Literal["local", "s3"] = "local"
-    storage_dir: Path | None = None
-    work_dir: Path | None = None
+    storage_dir: OptionalPath = None
+    work_dir: OptionalPath = None
     s3_bucket: str = ""
     s3_prefix: str = ""
-    s3_region: str | None = None
-    s3_endpoint_url: str | None = None
+    s3_region: OptionalText = None
+    s3_endpoint_url: OptionalText = None
     s3_access_key_id: SecretStr = SecretStr("")
     s3_secret_access_key: SecretStr = SecretStr("")
 
@@ -72,6 +79,10 @@ class Settings(BaseSettings):
     job_stale_seconds: float = Field(default=90, gt=0)
     job_max_attempts: int = Field(default=2, ge=1)
     job_max_minutes: float = Field(default=180, gt=0)
+
+    # ---- AI models. Read by the imaging library, see engine.configure
+    models_dir: OptionalPath = None
+    models_python: OptionalPath = None  # None: the interpreter this process runs with
 
     # ---- email
     smtp_host: str = ""
@@ -313,12 +324,20 @@ def _production_problems(settings: Settings) -> list[str]:
     return [problem for problem in problems if problem]
 
 
-def _general_problems(settings: Settings) -> list[str]:
+def _general_problems(settings: Settings, *, runs_jobs: bool) -> list[str]:
     problems: list[str] = []
     if settings.storage_backend == "s3" and not settings.s3_bucket:
         problems.append("NEUROPTRA_S3_BUCKET is not set although NEUROPTRA_STORAGE_BACKEND=s3.")
     if settings.job_backend == "celery" and not settings.redis_url.get_secret_value():
         problems.append("NEUROPTRA_REDIS_URL is not set although NEUROPTRA_JOB_BACKEND=celery.")
+    if settings.models_dir is not None and not settings.models_dir.is_dir():
+        problems.append(f"NEUROPTRA_MODELS_DIR: There is no directory {settings.models_dir}.")
+    python = settings.models_python if runs_jobs else None
+    if python is not None and not (python.is_file() and os.access(python, os.X_OK)):
+        problems.append(
+            f"NEUROPTRA_MODELS_PYTHON: {python} cannot be executed. Give the full path of a Python "
+            "interpreter, such as /opt/models/venv/bin/python."
+        )
     if settings.job_stale_seconds < 3 * settings.job_heartbeat_seconds:
         problems.append(
             "NEUROPTRA_JOB_STALE_SECONDS must be at least three times NEUROPTRA_JOB_HEARTBEAT_SECONDS."
@@ -344,8 +363,11 @@ def _env_files() -> tuple[Path, ...]:
     return (BACKEND_DIR.parent / ".env", BACKEND_DIR / ".env")
 
 
-def load_settings(**overrides: Any) -> Settings:
-    """Reads and checks the configuration. ``overrides`` take precedence; tests use them."""
+def load_settings(*, worker: bool = False, **overrides: Any) -> Settings:
+    """Reads and checks the configuration. ``overrides`` take precedence; tests use them.
+
+    ``worker``: this process runs jobs for others. What only jobs need may be missing elsewhere.
+    """
     env_files = () if overrides.get("env") == "test" else _env_files()
     try:
         settings = Settings(_env_file=env_files, **overrides)  # type: ignore[call-arg]
@@ -356,7 +378,7 @@ def load_settings(**overrides: Any) -> Settings:
         ]
         raise ConfigurationError(_report(lines)) from None
 
-    problems = _general_problems(settings)
+    problems = _general_problems(settings, runs_jobs=worker or settings.job_backend != "celery")
     if settings.is_production:
         problems = _production_problems(settings) + problems
     else:

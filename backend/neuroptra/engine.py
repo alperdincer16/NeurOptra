@@ -10,6 +10,7 @@ The functions and their contracts are documented at the end of ``neuroptra/imagi
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Sequence
 from importlib import import_module
 from pathlib import Path
@@ -18,9 +19,11 @@ from typing import Any, Literal, cast
 import numpy as np
 import numpy.typing as npt
 
+from neuroptra.config import Settings
 from neuroptra.imaging.types import (
     Affine,
     Capability,
+    Companion,
     Deviation,
     EntryPoint,
     GridReference,
@@ -62,6 +65,21 @@ def _entry(target: str) -> EntryPoint:
     except (ImportError, AttributeError) as exc:
         log.error("Imaging function %s is not available: %s", target, exc)
         raise EngineUnavailableError(target) from exc
+
+
+def configure(settings: Settings) -> None:
+    """Tells the library what it needs to know to run AI models.
+
+    It looks in the environment of the process, which lacks what was set in a configuration file.
+    The paths become absolute, because a model runs in another process and directory, but links
+    stay links: the interpreter of a virtual environment is one.
+    """
+    for name in ("models_dir", "models_python", "job_backend"):
+        value, variable = getattr(settings, name), f"NEUROPTRA_{name.upper()}"
+        if value is None:
+            os.environ.pop(variable, None)
+        else:
+            os.environ[variable] = str(value.absolute() if isinstance(value, Path) else value)
 
 
 def available(*targets: str) -> bool:
@@ -140,8 +158,14 @@ def capabilities(volume: Volume, others: list[Volume]) -> list[Capability]:
     return _entry("segmentation.auto:capabilities")(volume, others)
 
 
-def segment(volume: Volume, structures: list[str], progress: Progress) -> SegmentationOutcome:
-    return _entry("segmentation.auto:segment")(volume, structures, progress)
+def segment(
+    volume: Volume,
+    structures: list[str],
+    progress: Progress,
+    companions: Sequence[Companion] = (),
+    workdir: Path | None = None,
+) -> SegmentationOutcome:
+    return _entry("segmentation.auto:segment")(volume, structures, progress, companions, workdir)
 
 
 def mask_quality(mask: MaskArray) -> dict[str, Any]:

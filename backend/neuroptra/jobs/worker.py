@@ -13,7 +13,7 @@ from celery import Celery
 from celery.signals import setup_logging, worker_process_init, worker_process_shutdown, worker_ready
 
 from neuroptra import logs
-from neuroptra.config import Settings, load_settings
+from neuroptra.config import ConfigurationError, Settings, load_settings
 from neuroptra.runtime import Runtime
 
 log = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ def _run_job(job_id: str) -> None:
 
 
 def _create_worker_app() -> Celery:
-    application = create_app(load_settings())
+    application = create_app(load_settings(worker=True))
     application.task(name=TASK)(_run_job)
     return application
 
@@ -102,7 +102,10 @@ def _create_worker_app() -> Celery:
 def __getattr__(name: str) -> Any:
     """``app`` is what the celery command looks for. The API imports this module as well and must
     not read the configuration of a worker while doing so."""
-    if name in ("app", "celery"):
+    if name not in ("app", "celery"):
+        raise AttributeError(name)
+    try:
         application = globals()["app"] = _create_worker_app()
-        return application
-    raise AttributeError(name)
+    except ConfigurationError as exc:
+        raise SystemExit(str(exc)) from None
+    return application

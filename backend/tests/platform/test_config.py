@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 
@@ -10,12 +11,14 @@ import pytest
 
 from neuroptra.config import (
     BACKEND_DIR,
+    DEFAULT_VAR_DIR,
     ConfigurationError,
     Settings,
     generate_master_key,
     generate_secret_key,
     load_settings,
 )
+from neuroptra.runtime import Runtime
 
 
 def production(tmp_path, **changes):
@@ -58,6 +61,9 @@ def test_production_starts_with_everything_it_needs(tmp_path):
         ({"job_backend": "inline"}, "inline runs imaging jobs inside web requests"),
         ({"job_backend": "celery"}, "NEUROPTRA_REDIS_URL is not set"),
         ({"trusted_proxies": "proxy"}, "NEUROPTRA_TRUSTED_PROXIES"),
+        ({"models_dir": "/nowhere"}, "NEUROPTRA_MODELS_DIR: There is no directory /nowhere"),
+        ({"models_python": "/etc/hostname"}, "NEUROPTRA_MODELS_PYTHON: /etc/hostname cannot be executed"),
+        ({"models_python": "python3"}, "Give the full path of a Python interpreter"),
         ({"master_key_previous": "x"}, "NEUROPTRA_MASTER_KEY_PREVIOUS"),
         ({"session_idle_minutes": 500}, "NEUROPTRA_SESSION_IDLE_MINUTES"),
     ],
@@ -106,15 +112,24 @@ def test_the_outbox_exists_only_without_a_mail_server_and_outside_production(tmp
     assert not load_settings(env="development", var_dir=tmp_path, smtp_host="mail").dev_outbox_enabled
 
 
-def test_the_real_server_process_stops_with_a_clear_message(tmp_path):
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("-c", "import neuroptra.main; neuroptra.main.app"),
+        ("-m", "celery", "-A", "neuroptra.jobs.worker", "worker"),
+    ],
+    ids=("api", "worker"),
+)
+def test_the_real_processes_stop_with_a_clear_message(tmp_path, command):
     environment = {"PATH": "/usr/bin", "NEUROPTRA_ENV": "production", "NEUROPTRA_ENV_FILE": ""}
     environment["NEUROPTRA_VAR_DIR"] = str(tmp_path)
     done = subprocess.run(
-        [sys.executable, "-c", "import neuroptra.main; neuroptra.main.app"],
+        [sys.executable, *command],
         env=environment | {"PYTHONPATH": str(BACKEND_DIR)},
         capture_output=True,
         text=True,
         check=False,
+        timeout=60,
     )
     assert done.returncode != 0
     assert "NEUROPTRA_MASTER_KEY is not set" in done.stderr and "Traceback" not in done.stderr
@@ -129,6 +144,60 @@ def test_production_has_neither_an_outbox_nor_a_public_description(tmp_path):
     paths = {endpoint.path for endpoint in endpoints(app)}
     assert "/api/auth/login" in paths
     assert "/api/dev/outbox" not in paths and app.openapi_url is None and app.docs_url is None
+
+
+def test_only_the_workers_need_what_runs_models(tmp_path):
+    values = {"job_backend": "celery", "redis_url": "redis://queue", "models_python": "/nowhere/python"}
+    assert production(tmp_path, **values).models_python is not None
+    with pytest.raises(ConfigurationError, match="NEUROPTRA_MODELS_PYTHON"):
+        production(tmp_path, worker=True, **values)
+
+
+def test_an_empty_variable_is_no_path(tmp_path, monkeypatch):
+    """Container tools pass empty texts. Files must not end up in the current directory because of it."""
+    paths = (
+        "STORAGE_DIR",
+        "WORK_DIR",
+        "VAR_DIR",
+        "MODELS_DIR",
+        "MODELS_PYTHON",
+        "S3_REGION",
+        "S3_ENDPOINT_URL",
+    )
+    for name in paths:
+        monkeypatch.setenv(f"NEUROPTRA_{name}", "")
+    settings = Settings()
+    assert settings.var_dir == DEFAULT_VAR_DIR
+    for name in paths:
+        assert name == "VAR_DIR" or getattr(settings, name.lower()) is None
+    with pytest.raises(ConfigurationError, match="NEUROPTRA_STORAGE_DIR is not set"):
+        production(tmp_path, storage_dir=None)
+
+
+def test_the_library_learns_about_models(tmp_path, monkeypatch):
+    """It reads the environment, but a configuration file does not change the environment."""
+    names = ("NEUROPTRA_MODELS_DIR", "NEUROPTRA_MODELS_PYTHON", "NEUROPTRA_JOB_BACKEND")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "python").symlink_to(sys.executable)  # as in a virtual environment
+    file = tmp_path / "settings.env"
+    lines = (f"{names[0]}=models", f"{names[1]}={tmp_path / 'python'}", f"{names[2]}=celery")
+    file.write_text("\n".join((*lines, "NEUROPTRA_REDIS_URL=redis://localhost")))
+    monkeypatch.setenv("NEUROPTRA_ENV_FILE", str(file))
+    monkeypatch.chdir(tmp_path)
+    settings = load_settings(var_dir=tmp_path / "var")
+    assert not any(name in os.environ for name in names)
+    Runtime(settings).close()
+    assert [os.environ[name] for name in names] == [
+        str(tmp_path / "models"),
+        str(tmp_path / "python"),
+        "celery",
+    ]
+    for name in names[:2]:
+        monkeypatch.setenv(name, "")
+    Runtime(load_settings(var_dir=tmp_path / "var", models_dir=None, job_backend="thread")).close()
+    assert not any(name in os.environ for name in names[:2]) and os.environ[names[2]] == "thread"
 
 
 def test_the_example_lists_every_variable():

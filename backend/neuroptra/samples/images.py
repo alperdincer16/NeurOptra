@@ -48,6 +48,9 @@ def sampled(image: Image, home: Affine, dims: Sequence[int], affine: Affine, fil
     )
 
 
+BODY_PARTS = {"cranial": "HEAD", "spine": "LSPINE"}
+
+
 def volume(
     case: str, data: npt.NDArray[Any], affine: Affine, name: str, sequence: Sequence_, visit: str, **more: Any
 ) -> Volume:
@@ -64,7 +67,7 @@ def volume(
         frame_of_reference_uid=uid(f"{case}/{visit}"),
         study_uid=uid(f"{case}/study/{visit}"),
         series_uid=uid(f"{case}/series/{name}"),
-        metadata={"synthetic": True},
+        metadata={"synthetic": True, "body_part": BODY_PARTS[case]},
         warnings=[
             DataWarning(
                 "synthetic_image",

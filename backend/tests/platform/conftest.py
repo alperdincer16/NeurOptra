@@ -5,19 +5,17 @@ from __future__ import annotations
 import os
 import shutil
 from collections.abc import Iterator
+from unittest.mock import patch
 
 import fake_imaging
 import pytest
 from sqlalchemy import create_engine, make_url, text
-from support import Browser, World
+from support import POSTGRES, Browser, World, test_settings
 
 from neuroptra import clock, engine, migrations
-from neuroptra.config import Settings, generate_master_key, generate_secret_key, load_settings
+from neuroptra.config import Settings
 from neuroptra.db import Base, Database
 from neuroptra.runtime import Runtime
-
-POSTGRES = os.environ.get("NEUROPTRA_TEST_DATABASE_URL")
-SECRETS = {"secret_key": generate_secret_key(), "master_key": generate_master_key()}
 
 
 def _postgres(address: str) -> str:
@@ -67,33 +65,12 @@ def settings(database_url, tmp_path) -> Settings:
     return test_settings(database_url, tmp_path)
 
 
-def test_settings(database_url: str, directory, **values) -> Settings:
-    return load_settings(
-        **{
-            "env": "test",
-            "var_dir": directory / "var",
-            "database_url": database_url,
-            "public_url": "https://testserver",
-            "job_backend": "inline",
-            "auth_floor_ms": 0,
-            "argon2_time_cost": 1,
-            "argon2_memory_kib": 8,
-            "argon2_parallelism": 1,
-            "log_level": "WARNING",
-            **SECRETS,
-            **values,
-        }
-    )
-
-
-test_settings.__test__ = False  # not a test, whatever its name says
-
-
 @pytest.fixture(scope="session")
 def _application(_migrated, tmp_path_factory):
     from neuroptra.main import create_app
 
-    return create_app(test_settings(_migrated, tmp_path_factory.mktemp("application")))
+    with patch.dict(os.environ):  # see _environment
+        return create_app(test_settings(_migrated, tmp_path_factory.mktemp("application")))
 
 
 @pytest.fixture
@@ -123,6 +100,13 @@ def alice(world) -> Browser:
 @pytest.fixture
 def bob(world) -> Browser:
     return world.person("bob")
+
+
+@pytest.fixture(autouse=True)
+def _environment():
+    """A runtime passes some of its settings on to the imaging library through the environment."""
+    with patch.dict(os.environ):
+        yield
 
 
 @pytest.fixture(autouse=True)

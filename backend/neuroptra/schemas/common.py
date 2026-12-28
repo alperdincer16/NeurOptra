@@ -76,7 +76,8 @@ Smoothing = Literal["none", "light", "standard"]
 
 
 class Model(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    # Error messages of pydantic quote the value, which has no place in a log
+    model_config = ConfigDict(from_attributes=True, hide_input_in_errors=True)
 
 
 class Page(BaseModel, Generic[T]):

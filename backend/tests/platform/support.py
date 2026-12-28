@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
 from datetime import timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -17,14 +18,39 @@ from sqlalchemy import select, text
 from starlette.testclient import TestClient
 
 from neuroptra import clock
+from neuroptra.config import Settings, generate_master_key, generate_secret_key, load_settings
 from neuroptra.db import new_id
 from neuroptra.meshing.codec import encode_npmg
 from neuroptra.models import Institution, OutboxEmail, User
 from neuroptra.runtime import Runtime
 from neuroptra.schemas.plans import PlanIn
 
+POSTGRES = os.environ.get("NEUROPTRA_TEST_DATABASE_URL")
+SECRETS = {"secret_key": generate_secret_key(), "master_key": generate_master_key()}
 PASSWORD = "correct horse battery staple"
 EMPTY_PLAN = {"schema": 1, "stages": [], "active_stage_id": None, "viewpoints": [], "critical_mesh_ids": []}
+
+
+def test_settings(database_url: str, directory, **values) -> Settings:
+    return load_settings(
+        **{
+            "env": "test",
+            "var_dir": directory / "var",
+            "database_url": database_url,
+            "public_url": "https://testserver",
+            "job_backend": "inline",
+            "auth_floor_ms": 0,
+            "argon2_time_cost": 1,
+            "argon2_memory_kib": 8,
+            "argon2_parallelism": 1,
+            "log_level": "WARNING",
+            **SECRETS,
+            **values,
+        }
+    )
+
+
+test_settings.__test__ = False  # not a test, whatever its name says
 
 
 class Browser:

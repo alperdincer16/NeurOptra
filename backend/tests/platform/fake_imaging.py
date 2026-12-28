@@ -186,7 +186,9 @@ def capabilities(volume_header: Volume, others: list[Volume]) -> list[Capability
     return [Capability("tumor", "Tumor", "Lesion", contrast, kind, yields, reason, ["T1C"])]
 
 
-def segment(volume: Volume, structures: list[str], progress) -> SegmentationOutcome:
+def segment(
+    volume: Volume, structures: list[str], progress, companions=(), workdir: Path | None = None
+) -> SegmentationOutcome:
     outcome = SegmentationOutcome([], [])
     for number, key in enumerate(structures):
         progress.report(number / len(structures), "Finding the structures")

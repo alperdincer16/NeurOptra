@@ -15,6 +15,7 @@ from neuroptra.meshing import topology
 from neuroptra.meshing.build import (
     DEFAULT_TOLERANCE_VOXELS,
     PREVIEW_TRIANGLES,
+    _insert,
     mask_from_mesh,
     mesh_deviation,
     mesh_from_mask,
@@ -22,6 +23,7 @@ from neuroptra.meshing.build import (
     preview_mesh,
 )
 from neuroptra.meshing.codec import decode_npmg, decode_npst, encode_npmg, encode_npst
+from neuroptra.meshing.raster import winding_at_voxels
 
 QUIET = NullProgress()
 
@@ -108,6 +110,60 @@ def test_a_membrane_of_one_voxel_stays_closed() -> None:
     assert build.metrics.extra["volume_difference_percent"] == pytest.approx(0, abs=3)
     # An outer and an inner wall
     assert build.metrics.components == 2
+
+
+def _rough_block() -> np.ndarray:
+    """A solid body with ridges and grooves that are one voxel wide, like the crowns of narrow gyri."""
+    mask = np.zeros((64, 60, 44), dtype=np.uint8)
+    mask[8:56, 8:52, 8:30] = 1
+    mask[12:52:5, 12:48, 30:34] = 1  # ridges on the upper side
+    mask[14:52:5, 12:48, 8:12] = 0  # grooves in the lower side
+    mask[8:10, 12:48:6, 12:26:5] = 0  # pits in one flank
+    mask[56:59, 12:48:6, 12:26:5] = 1  # thorns on the other
+    return mask
+
+
+def test_narrow_ridges_and_grooves_are_kept() -> None:
+    mask, affine = _rough_block(), np.eye(4)
+    build = checked(mask, affine)
+    assert build.metrics.extra["algorithm"]["smoothing"] == "standard" and not build.notes
+    assert build.deviation.max_mm <= build.deviation.tolerance_mm
+    again = mask_from_mesh(build.geometry, mask.shape, affine)
+    assert dice(again, mask) > 0.98
+    assert again[12, 20:40, 32].all()  # a ridge
+    assert not again[14, 20:40, 9].any()  # a groove
+
+
+def test_a_surface_never_passes_through_itself() -> None:
+    dims, affine = (48, 48, 48), np.eye(4)
+    distance = np.linalg.norm(world(dims, affine) - 24, axis=-1)
+    membrane = ((distance > 17.5) & (distance <= 18.7)).astype(np.uint8)
+    for mask in (membrane, _rough_block()):
+        geometry = mesh_from_mask(mask, affine, progress=QUIET).geometry
+        fine = tuple(3 * n for n in mask.shape)
+        winding = winding_at_voxels(3.0 * geometry.vertices.astype(np.float64) + 0.137, geometry.faces, fine)
+        assert set(np.unique(winding)) == {0, 1}
+
+
+def test_details_get_their_own_vertices() -> None:
+    cube = manifold3d.Manifold.cube((6.0, 6.0, 6.0))
+    vertices, faces = topology.from_manifold(cube)
+    top = np.flatnonzero((vertices[faces][:, :, 2] == 6.0).all(axis=1))
+    # The middle of one triangle of the upper side goes up by 3: a pyramid on half of the side
+    weights = np.full((1, 3), 1 / 3)
+    new_vertices, new_faces, moved = _insert(vertices, faces, top[:1], weights, np.array([[0.0, 0.0, 3.0]]))
+    assert (len(new_vertices), len(new_faces), int(moved.sum())) == (9, 14, 1)
+    raised = topology.to_manifold(new_vertices, new_faces)
+    assert raised is not None and raised.volume() == pytest.approx(216 + 18 * 3 / 3)
+    # The middle of the diagonal is on two triangles: a pyramid on the whole side
+    corners = vertices[faces[top[0]]]
+    lengths = [np.linalg.norm(corners[(k + 1) % 3] - corners[(k + 2) % 3]) for k in range(3)]
+    weights = np.full((1, 3), 0.5)
+    weights[0, int(np.argmax(lengths))] = 0.0
+    new_vertices, new_faces, moved = _insert(vertices, faces, top[:1], weights, np.array([[0.0, 0.0, 3.0]]))
+    assert (len(new_vertices), len(new_faces), int(moved.sum())) == (9, 14, 1)
+    raised = topology.to_manifold(new_vertices, new_faces)
+    assert raised is not None and raised.volume() == pytest.approx(216 + 36 * 3 / 3)
 
 
 def test_thick_slices_are_interpolated() -> None:

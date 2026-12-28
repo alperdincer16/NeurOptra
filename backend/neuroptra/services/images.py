@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from neuroptra import engine
 from neuroptra.db import Database, Session, new_id
-from neuroptra.imaging.types import Affine, DataWarning, Volume, from_wire
+from neuroptra.imaging.types import Affine, DataWarning, ImagingError, Volume, from_wire
 from neuroptra.models import Blob, Series, SeriesFrame
 from neuroptra.schemas.imaging import SeriesOut
 from neuroptra.services.values import (
@@ -27,6 +27,7 @@ from neuroptra.services.values import (
     plain_json,
     rows,
 )
+from neuroptra.storage.backends import BlobMissingError
 from neuroptra.storage.vault import CaseVault
 
 _COPY_BYTES = 1024 * 1024
@@ -44,14 +45,17 @@ def voxel_volume_mm3(series: Series) -> float:
 # ---------------------------------------------------------------------------------- reading
 
 
-def header(series: Series, data: npt.NDArray[Any] | None = None) -> Volume:
-    """The volume of a series. Without voxels its data is an empty array of the right shape."""
+def header(series: Series, data: npt.NDArray[Any] | None = None, *, affine: Affine | None = None) -> Volume:
+    """The volume of a series. Without voxels its data is an empty array of the right shape.
+
+    ``affine`` places it in other coordinates than its own.
+    """
     if data is None:
         shape = series.dims if series.frames == 1 else (*series.dims, series.frames)
         data = np.broadcast_to(np.zeros((), dtype=series.dtype), shape)
     return Volume(
         data=data,
-        affine=matrix(series.affine),
+        affine=matrix(series.affine) if affine is None else affine.copy(),
         modality=series.modality,  # type: ignore[arg-type]
         sequence=series.sequence,  # type: ignore[arg-type]
         sequence_source=series.sequence_source,  # type: ignore[arg-type]
@@ -74,18 +78,31 @@ def frame_blobs(db: Session, series_id: str) -> list[Blob]:
     return list(db.scalars(query.where(SeriesFrame.series_id == series_id).order_by(SeriesFrame.frame)))
 
 
-def load(database: Database, vault: CaseVault, series: Series) -> Volume:
-    """Reads a series with all its frames into memory."""
+def _stored_frames(database: Database, series: Series) -> list[Blob]:
     with database.read() as db:
         blobs = frame_blobs(db, series.id)
+    if len(blobs) != series.frames:
+        raise ImagingError(
+            "series_deleted", "A series of this case was deleted while it was needed. Try again."
+        )
+    return blobs
+
+
+def load(database: Database, vault: CaseVault, series: Series, *, affine: Affine | None = None) -> Volume:
+    """Reads a series with all its frames into memory. ``affine`` as in :func:`header`."""
+    blobs = _stored_frames(database, series)
     size = series.voxels * ITEM_BYTES[series.dtype]
     raw = bytearray(size * len(blobs))
     view = memoryview(raw)
     for index, blob in enumerate(blobs):
-        view[index * size : (index + 1) * size] = vault.read(blob, size=size)
+        try:
+            view[index * size : (index + 1) * size] = vault.read(blob, size=size)
+        except BlobMissingError:
+            _stored_frames(database, series)  # not a damaged storage when somebody just deleted it
+            raise
     # Frames lie one after the other in memory, which is exactly what "frames last, i fastest" means
     dims = series.dims if series.frames == 1 else (*series.dims, series.frames)
-    return header(series, from_wire(raw, dims, series.dtype))  # type: ignore[arg-type]
+    return header(series, from_wire(raw, dims, series.dtype), affine=affine)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------------- writing

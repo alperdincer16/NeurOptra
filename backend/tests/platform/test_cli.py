@@ -10,12 +10,11 @@ import sys
 from datetime import timedelta
 
 import pytest
-from conftest import SECRETS, test_settings
 from fake_smtp import mail_server
 from sqlalchemy import text
-from support import PASSWORD, Browser, code_of, tamper, turn_on_mfa
+from support import PASSWORD, SECRETS, Browser, code_of, tamper, test_settings, turn_on_mfa
 
-from neuroptra import audit, cli, clock
+from neuroptra import audit, cli, clock, engine
 from neuroptra.config import BACKEND_DIR, generate_master_key
 from neuroptra.models import Institution, User
 from neuroptra.runtime import Runtime
@@ -196,6 +195,44 @@ def test_the_state_of_the_server(run):
     assert "geheim" not in output + problem and "Traceback" not in problem
     status, _, problem = run("verify-audit", database_url=away)
     assert status == 1 and "The database refused:" in problem and "Traceback" not in problem
+
+
+def test_installed_models(run, tmp_path, monkeypatch):
+    model = {
+        "id": "a",
+        "name": "Tumor regions",
+        "version": "1.2",
+        "structures": ["tumor"],
+        "required_sequences": ["T1C", "FLAIR"],
+        "available": True,
+        "reason": "",
+        "license": "Apache-2.0",
+        "intended_use": "Research",
+    }
+    other = model | {"id": "b", "name": "Vessels", "version": "", "available": False, "reason": "No torch."}
+
+    def check(models, **changes):
+        monkeypatch.setitem(engine.overrides, "segmentation.auto:model_registry", models)
+        status, output, problem = run("check-config", **changes)
+        assert status == 0  # everything else works without them
+        return output, problem
+
+    output, problem = check(lambda: [model, other])
+    assert "\nAI models        Tumor regions 1.2  [ok]\n" in output
+    assert "\n                 Vessels  [not usable]  No torch.\n" in output
+    assert "Warning: 1 of 2 AI models cannot be used." in problem
+    output, problem = check(lambda: [model])
+    assert "Tumor regions 1.2  [ok]" in output and not problem
+    output, problem = check(lambda: [])
+    assert "\nAI models        none installed\n" in output and not problem
+
+    def missing():
+        raise engine.EngineUnavailableError("segmentation.auto:model_registry")
+
+    output, problem = check(missing)
+    assert "\nAI models        unknown\n" in output and "Warning: The AI models cannot be listed" in problem
+    output, problem = check(lambda: [], models_dir=tmp_path)
+    assert f"\nAI models        none in {tmp_path}\n" in output and not problem
 
 
 def test_an_empty_database(run, tmp_path):

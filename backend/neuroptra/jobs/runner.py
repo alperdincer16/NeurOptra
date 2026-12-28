@@ -15,11 +15,11 @@ from collections.abc import Iterable
 from datetime import timedelta
 from typing import Any, Protocol
 
-from sqlalchemy import update
+from sqlalchemy.exc import SQLAlchemyError
 
 from neuroptra import clock
 from neuroptra.db import Session, new_id
-from neuroptra.jobs.execution import WAITING, execute
+from neuroptra.jobs.execution import WAITING, execute, release
 from neuroptra.models import Job
 from neuroptra.runtime import Runtime
 
@@ -121,6 +121,13 @@ class ThreadBackend:
             thread.join(max(0.0, deadline - time.monotonic()))
         if any(thread.is_alive() for thread in self._threads):
             log.warning("A job did not stop in time. It will be started again later.")
+        with self._lock:
+            waiting = list(self._waiting)
+        if waiting:
+            try:
+                release(self._rt, waiting)
+            except SQLAlchemyError as exc:
+                log.warning("Waiting jobs could not be released: %s", type(exc).__name__)
 
 
 class CeleryBackend:
@@ -196,18 +203,7 @@ class JobRunner:
                 self.backend.dispatch(job_id)
             except Exception:
                 log.exception("Job %s could not be handed to the %s backend", job_id, self.backend.name)
-                self._not_handed_over(job_id)
-
-    def _not_handed_over(self, job_id: str) -> None:
-        """Makes the next recovery run try again instead of waiting for a message that never left."""
-        long_ago = clock.utcnow() - HAND_OVER_AGAIN - timedelta(minutes=1)
-        with self._rt.db.write() as db:
-            db.execute(
-                update(Job)
-                .where(Job.id == job_id, Job.status == "queued")
-                .values(heartbeat_at=long_ago)
-                .execution_options(synchronize_session=False)
-            )
+                release(self._rt, [job_id])
 
     def start(self) -> None:
         self.backend.start()

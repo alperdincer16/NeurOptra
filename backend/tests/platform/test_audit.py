@@ -8,10 +8,9 @@ from itertools import pairwise
 from threading import Thread
 
 import pytest
-from conftest import POSTGRES
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
-from support import tamper
+from support import POSTGRES, tamper
 
 from neuroptra import audit
 from neuroptra.models import AuditEntry

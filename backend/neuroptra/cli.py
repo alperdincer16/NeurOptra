@@ -22,7 +22,7 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import make_url
 from sqlalchemy.exc import DBAPIError
 
-from neuroptra import __version__, audit, logs, migrations
+from neuroptra import __version__, audit, engine, logs, migrations
 from neuroptra.config import (
     ConfigurationError,
     Settings,
@@ -31,12 +31,14 @@ from neuroptra.config import (
     load_settings,
 )
 from neuroptra.errors import ApiError
+from neuroptra.imaging.types import ImagingError
 from neuroptra.jobs import maintenance
 from neuroptra.mailer import SmtpMailer
 from neuroptra.readiness import OK, PENDING, check_services
 from neuroptra.runtime import Runtime
 from neuroptra.schemas.accounts import Email
 from neuroptra.schemas.common import Name, PersonName
+from neuroptra.schemas.plans import ModelInfo
 from neuroptra.security.keys import SealError, UnknownKeyError
 from neuroptra.security.rotation import rotate_master_key
 from neuroptra.services import accounts
@@ -124,6 +126,25 @@ def _places(settings: Settings) -> dict[str, str]:
     }
 
 
+def _list_models(settings: Settings, rows: list[tuple[str, str, str]]) -> str | None:
+    """Adds the installed AI models to the list. Returns a warning when some of them do not work."""
+    try:
+        models = [ModelInfo.model_validate(entry) for entry in engine.model_registry()]
+    except ImagingError:
+        rows.append(("AI models", "unknown", ""))
+        return "The AI models cannot be listed, because a part of NeurOptra is missing."
+    if not models:
+        place = f"none in {settings.models_dir}" if settings.models_dir else "none installed"
+        rows.append(("AI models", place, ""))
+    for number, model in enumerate(models):
+        name = f"{model.name} {model.version}".rstrip()  # a damaged description has no version
+        state = "ok" if model.available else "not usable"
+        rows.append(("" if number else "AI models", f"{name}  [{state}]  {model.reason}".rstrip(), ""))
+    if unusable := sum(not model.available for model in models):
+        return f"{unusable} of {len(models)} AI models cannot be used. The list above says why."
+    return None
+
+
 def _check_config(_: argparse.Namespace) -> int:
     with _runtime(current=False) as rt:
         settings, states = rt.settings, check_services(rt)
@@ -141,6 +162,7 @@ def _check_config(_: argparse.Namespace) -> int:
         rows.append(("Master key", rt.master_keys.current_id, ""))
         if settings.trusted_proxies:
             rows.append(("Trusted proxies", settings.trusted_proxies, ""))
+        warning = _list_models(settings, rows)
     for title, value, word in rows:
         print(f"{title:<17}{value}{f'  [{word}]' if word else ''}")
     for name, state in states.items():
@@ -148,6 +170,8 @@ def _check_config(_: argparse.Namespace) -> int:
             print(f"\nThe {titles[name].lower()} cannot be used: {_reason(state.error)}", file=sys.stderr)
     if states["database"].word == PENDING:
         print(f"\n{_MIGRATE}", file=sys.stderr)
+    if warning is not None:  # everything else works without them, so the exit status stays the same
+        print(f"\nWarning: {warning}", file=sys.stderr)
     return 0 if all(state.word == OK for state in states.values()) else 1
 
 

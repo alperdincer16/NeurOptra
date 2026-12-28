@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from conftest import POSTGRES
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import DBAPIError
+from support import POSTGRES
 
 from neuroptra import clock, migrations
 from neuroptra.db import Base, Database

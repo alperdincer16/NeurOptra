@@ -12,8 +12,9 @@ import logging
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -304,6 +305,23 @@ def _conclude(rt: Runtime, claim: Claim, exc: Exception) -> str:
     return status
 
 
+def _long_ago() -> datetime:
+    """As ``heartbeat_at`` of a waiting job: it is in nobody's queue, so the next recovery takes it."""
+    return clock.utcnow() - timedelta(days=1)
+
+
+def release(rt: Runtime, job_ids: Iterable[str]) -> None:
+    """For waiting jobs that no process is going to start. Otherwise the recovery would leave them
+    alone for a while, because they could still be in the queue of a process that is busy."""
+    with rt.db.write() as db:
+        db.execute(
+            update(Job)
+            .where(Job.id.in_(list(job_ids)), Job.status == "queued")
+            .values(heartbeat_at=_long_ago())
+            .execution_options(synchronize_session=False)
+        )
+
+
 def requeue(rt: Runtime, claim: Claim) -> None:
     """Gives a job back that this process cannot finish. It does not count as an attempt."""
     with rt.db.write() as db:
@@ -316,7 +334,7 @@ def requeue(rt: Runtime, claim: Claim) -> None:
                 attempts=Job.attempts - 1,
                 progress=0.0,
                 stage=WAITING,
-                heartbeat_at=clock.utcnow(),
+                heartbeat_at=_long_ago(),
                 updated_at=clock.utcnow(),
             )
             .execution_options(synchronize_session=False)

@@ -9,9 +9,9 @@ from datetime import timedelta
 
 import fake_imaging
 import pytest
-from conftest import test_settings
 from fake_imaging import image_file
 from sqlalchemy import func, select
+from support import test_settings
 
 from neuroptra import clock, engine
 from neuroptra.imaging.types import ImagingError
@@ -201,19 +201,20 @@ def test_deleting_a_case_stops_its_jobs(alice, threads):
 
 
 def test_a_stopping_server_gives_its_jobs_back(alice, threads, app, database_url, tmp_path):
-    gate, case = Gate(), alice.case()
-    job = begin(alice, case)
-    assert gate.started.wait(5)
+    """Running and waiting ones. The next process takes them as soon as it starts."""
+    gate = Gate()
+    jobs = [begin(alice, alice.case()) for _ in range(threads.settings.job_threads + 2)]
+    until(lambda: gate.calls == threads.settings.job_threads)
     threads.close()
     with threads.db.read() as db:
-        row = db.get_one(Job, job["id"])
-        assert (row.status, row.worker, row.attempts) == ("queued", None, 0)
+        rows = [db.get_one(Job, job["id"]) for job in jobs]
+        assert {(row.status, row.worker, row.attempts) for row in rows} == {("queued", None, 0)}
     gate.open.set()
-    clock.shift(timedelta(seconds=20))
     successor = Runtime(test_settings(database_url, tmp_path, job_backend="thread"))
     app.state.runtime = successor
-    assert maintenance.recover(successor) == 1
-    status(alice, job, "done")
+    assert maintenance.recover(successor) == len(jobs)
+    for job in jobs:
+        status(alice, job, "done")
     successor.close()
 
 

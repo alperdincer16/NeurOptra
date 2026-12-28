@@ -163,7 +163,7 @@ def test_unknown_accounts_cost_the_same_work(world, rt, monkeypatch):
 
 
 def test_answers_take_a_fixed_time(app, world, tmp_path, database_url):
-    from conftest import test_settings
+    from support import test_settings
 
     from neuroptra.runtime import Runtime
 

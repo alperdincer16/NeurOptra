@@ -15,6 +15,7 @@ from support import Browser, plan_with, wire
 
 from neuroptra import engine, logs
 from neuroptra.middleware import SECURITY_HEADERS
+from neuroptra.services import cases
 
 MB = 1024 * 1024
 
@@ -120,19 +121,11 @@ def test_a_small_request_cannot_expand(alice, monkeypatch):
     assert 0 < unpacked <= 256 * 1024
 
 
-@pytest.mark.parametrize(
-    "content",
-    [
-        b"not gzip at all",
-        gzip.compress(b"{}")[:-6],
-        gzip.compress(b"{}") + b"more",
-        gzip.compress(b"{}") + gzip.compress(b"{}"),
-        b"",
-    ],
-)
-def test_damaged_compression(alice, content):
+def test_damaged_compression(alice):
+    good = gzip.compress(b"{}")
     headers = {"Content-Type": "application/json", "Content-Encoding": "gzip"}
-    assert alice.post("/cases", content=content, headers=headers).status_code in (400, 422)
+    for content in (b"not gzip at all", good[:-6], good + b"more", good + good, b""):
+        assert alice.post("/cases", content=content, headers=headers).status_code in (400, 422), content
 
 
 def test_other_encodings_are_refused(alice):
@@ -196,14 +189,30 @@ def test_the_character_that_postgresql_refuses(alice, bob, app):
 
 def test_a_value_that_only_the_database_refuses(alice, monkeypatch, lines):
     def broken(*args, **kwargs):
-        raise DataError("SELECT 1", {}, ValueError("a name"))
+        raise DataError("SELECT 1", {}, ValueError("Mustermann"))
 
     monkeypatch.setattr(engine, "structures", broken)
     assert alice.get("/system/structures", 422).json()["code"] == "invalid_value"
     assert any("refused a value" in line["message"] for line in lines())
+    assert "Mustermann" not in json.dumps(lines())
 
 
 # ---------------------------------------------------------------------------------- errors
+
+
+def test_mistakes_in_answers_do_not_bring_names_into_the_log(alice, monkeypatch, lines):
+    """What pydantic and FastAPI say about a wrong value contains the value."""
+    case = alice.case(name="Mustermann")
+    monkeypatch.setattr(engine, "structures", lambda: [{"key": ["Mustermann"]}])
+    alice.get("/system/structures", 500)
+    wrong = [{"id": case, "name": ["Mustermann"]}]
+    monkeypatch.setattr(cases, "present", lambda *args, **kwargs: wrong)
+    alice.get(f"/cases/{case}", 500)
+    errors = [line for line in lines() if line["level"] == "error"]
+    assert len(errors) == 2 and "StructureOut" in errors[0]["traceback"]
+    assert "does not match its schema: response.case_identifier (missing)" in errors[1]["traceback"]
+    assert "response.name (string_type)" in errors[1]["traceback"]
+    assert "Mustermann" not in json.dumps(lines())
 
 
 def test_an_unexpected_error_reveals_nothing(app, alice, lines, monkeypatch):

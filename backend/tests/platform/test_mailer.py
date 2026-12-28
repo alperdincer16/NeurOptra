@@ -6,8 +6,8 @@ import smtplib
 import ssl
 
 import pytest
-from conftest import test_settings
 from fake_smtp import certificate, mail_server
+from support import test_settings
 
 from neuroptra import mailer
 from neuroptra.db import Database

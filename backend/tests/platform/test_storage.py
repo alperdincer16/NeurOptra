@@ -8,8 +8,8 @@ import subprocess
 import sys
 
 import pytest
-from conftest import SECRETS, test_settings
 from sqlalchemy import select
+from support import SECRETS, test_settings
 
 from neuroptra.config import BACKEND_DIR, generate_master_key
 from neuroptra.db import new_id

@@ -7,9 +7,9 @@ import os
 from datetime import datetime, timedelta
 
 import pytest
-from conftest import test_settings
 from fake_imaging import image_file, mask_file, tract_file
 from sqlalchemy import func, select
+from support import test_settings
 
 from neuroptra import clock
 from neuroptra.jobs import maintenance

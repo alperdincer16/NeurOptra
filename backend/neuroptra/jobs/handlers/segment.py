@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 from neuroptra import engine
 from neuroptra.db import Session
-from neuroptra.imaging.types import ImagingError, ScaledProgress
+from neuroptra.imaging.types import Companion, ImagingError, ScaledProgress
 from neuroptra.jobs.execution import Finish, JobContext, JobFailed
 from neuroptra.models import Case, Series
 from neuroptra.services import building, images, masks
 from neuroptra.services.masks import NewSegmentation
+from neuroptra.services.placement import Placement
 from neuroptra.services.surfaces import NewMesh
 
 SERIES_GONE = "The series was deleted in the meantime."
@@ -19,13 +21,25 @@ SERIES_GONE = "The series was deleted in the meantime."
 def run(context: JobContext) -> Finish:
     rt, vault, progress, params = context.rt, context.vault, context.progress, context.params
     with rt.db.read() as db:
-        series = db.get(Series, params["series_id"])
-    if series is None:
-        raise JobFailed(SERIES_GONE)
+        series, case = db.get(Series, params["series_id"]), db.get(Case, context.claim.case_id)
+        if series is None or case is None:
+            raise JobFailed(SERIES_GONE)
+        others = Placement(db, case).companions(series)
+    companions = [
+        # Read when the algorithm asks for it: most need one image, and each may take gigabytes
+        Companion(
+            images.header(other, affine=affine), partial(images.load, rt.db, vault, other, affine=affine)
+        )
+        for other, affine in others
+    ]
     progress.report(0.02, "Loading the images")
     volume = images.load(rt.db, vault, series)
     end = 0.6 if params["build_meshes"] else 0.95
-    outcome = engine.segment(volume, params["structures"], ScaledProgress(progress, 0.05, end))
+    # A directory of its own, so that plain files are gone before the models are built
+    with rt.work.directory("segment") as workdir:
+        outcome = engine.segment(
+            volume, params["structures"], ScaledProgress(progress, 0.05, end), companions, workdir
+        )
     del volume
 
     skipped = [{"structure": key, "reason": reason} for key, reason in outcome.skipped]

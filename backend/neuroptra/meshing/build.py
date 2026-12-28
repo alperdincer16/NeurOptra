@@ -11,10 +11,11 @@
    volume to the volume of the voxels.
 4. Simplification by edge collapse.
 5. A second smoothing on the simplified surface. Its longer edges reach across the wide, flat
-   steps that voxels leave on gently curved surfaces such as the scalp or the skull.
+   steps that voxels leave on gently curved surfaces such as the scalp or the skull. Then the
+   surface is simplified once more, because a smooth surface needs far fewer triangles.
 6. Verification: the result must be an oriented 2-manifold, and the deviation from the voxel
-   surface is measured in both directions. Where it exceeds the tolerance step 5 is undone; if
-   that is not enough the surface is rebuilt with less smoothing.
+   surface is measured in both directions. The few places beyond the tolerance are corrected
+   one by one; if that is not enough the surface is rebuilt with less smoothing.
 
 Small and thin components are processed on a grid twice as fine, and thick slices are first
 interpolated between the outlines of neighboring slices.
@@ -33,6 +34,7 @@ import numpy.typing as npt
 from scipy import ndimage, sparse
 from scipy.spatial import cKDTree
 from skimage.measure import marching_cubes
+from trimesh.triangles import closest_point, points_to_barycentric
 
 from neuroptra.imaging.geometry import apply_affine, bounding_box, spacing_of
 from neuroptra.imaging.types import (
@@ -50,7 +52,7 @@ from neuroptra.meshing import topology
 from neuroptra.meshing.distance import SurfaceDistance, VoxelSurfaceDistance
 from neuroptra.meshing.raster import winding_at_voxels
 
-ALGORITHM = {"name": "Constrained voxel surface", "version": "1.1"}
+ALGORITHM = {"name": "Constrained voxel surface", "version": "1.2"}
 PREVIEW_TRIANGLES = 20_000
 TARGET_TRIANGLES = 150_000
 
@@ -79,6 +81,7 @@ _PLANS: dict[str, tuple[tuple[str, _Settings], ...]] = {
     "none": (("none", _RAW),),
 }
 DEFAULT_TOLERANCE_VOXELS = 0.6
+_COARSEN = (0.15, 0.2, 0.25)  # tolerance of the last simplification, in voxels
 
 
 @dataclass(slots=True)
@@ -259,12 +262,20 @@ def _match_volume(vertices: Array, faces: Array, target: float, anchors: Array, 
 
 
 _TERRACE_REACH = 0.28  # how far the second smoothing may move a vertex, in voxels
+_TERRACE_LIMIT = 0.45  # and how far it may be from its voxel face afterwards
 
 
 def _level_terraces(
     vertices: Array, faces: Array, reference: VoxelSurfaceDistance, target: float, voxel: float
 ) -> Array:
-    """Smooths the simplified surface along its normals, never beyond half a voxel from the voxels."""
+    """Smooths the simplified surface along its normals.
+
+    No vertex ends up farther than ``_TERRACE_LIMIT`` above or below its nearest voxel face:
+    otherwise narrow ridges and grooves would melt away.
+    """
+    upright = topology.vertex_normals(vertices, faces)
+    _, nearest = cKDTree(reference.centers).query(vertices)
+    height = np.einsum("ij,ij->i", vertices - reference.centers[nearest], upright)
     average = _averaging(len(vertices), faces)
     anchors = vertices.astype(np.float32)
     moved = anchors.copy()
@@ -284,12 +295,10 @@ def _level_terraces(
     reach = np.full((len(anchors), 3), _TERRACE_REACH * voxel, dtype=np.float32)
     moved = _pull_back(moved - drift[:, None] * normals, anchors, reach)
     moved = _match_volume(moved, faces, target, anchors, 1.2 * reach)
-    for _ in range(3):
-        off = reference(moved) > 0.5 * voxel
-        if not off.any():
-            break
-        moved[off] = 0.5 * (moved[off] + vertices[off])
-    return moved
+    lift = np.einsum("ij,ij->i", moved - vertices, upright)
+    limit = _TERRACE_LIMIT * voxel
+    lift = np.clip(lift, np.minimum(-limit - height, 0.0), np.maximum(limit - height, 0.0))
+    return vertices + lift[:, None] * upright
 
 
 def _surface(
@@ -335,6 +344,23 @@ def _simplify(vertices: Array, faces: Array, tolerance: float) -> tuple[Array, A
     if simpler.is_empty() or simpler.volume() <= 0:
         return vertices, faces
     return topology.from_manifold(simpler)
+
+
+def _coarsen(vertices: Array, faces: Array, voxel: float, target: float) -> tuple[Array, Array]:
+    """Removes vertices that a smooth surface does not need. Large meshes are simplified more."""
+    solid = topology.to_manifold(vertices, faces)
+    if solid is None:
+        return vertices, faces
+    for share in _COARSEN:
+        simpler = solid.simplify(share * voxel)
+        if simpler.num_tri() <= TARGET_TRIANGLES:
+            break
+    if simpler.is_empty() or simpler.volume() <= 0:
+        return vertices, faces
+    vertices, faces = topology.from_manifold(simpler)
+    missing = target - topology.signed_volume(vertices, faces)
+    offset = float(np.clip(missing / topology.surface_area(vertices, faces), -0.05 * voxel, 0.05 * voxel))
+    return vertices + offset * topology.vertex_normals(vertices, faces), faces
 
 
 def _decimate(vertices: Array, faces: Array, target: int) -> tuple[Array, Array]:
@@ -388,60 +414,175 @@ class _Check:
     def __init__(
         self, vertices: Array, faces: Array, reference: VoxelSurfaceDistance, tolerance: float
     ) -> None:
-        self._faces, self._reference, self._tolerance = faces, reference, tolerance
-        self._points = np.concatenate([vertices, vertices[faces].mean(axis=1)])
-        surface = SurfaceDistance(vertices, faces)
-        self._from_voxels = surface(reference.centers, exact_above=0.6 * tolerance)
-        self._from_mesh = reference(self._points)
+        self.vertices, self.faces, self.tolerance = vertices, faces, tolerance
+        self.centers = reference.centers  # of the voxel faces
+        self._reference = reference
+        self.from_voxels = SurfaceDistance(vertices, faces)(self.centers, exact_above=0.6 * tolerance)
+        self.from_corners = reference(vertices)
+        self.from_triangles = reference(vertices[faces].mean(axis=1))
 
-    def update(self, vertices: Array, moved: npt.NDArray[np.bool_]) -> None:
-        """Measures again where vertices were moved."""
-        touched = moved[self._faces].any(axis=1)
-        changed = np.concatenate([moved, touched])
-        corners = vertices[self._faces[touched]]
-        centers = corners.mean(axis=1)
-        self._points[changed] = np.concatenate([vertices[moved], centers])
-        self._from_mesh[changed] = self._reference(self._points[changed])
-        reach = float(np.linalg.norm(corners - centers[:, None], axis=2).max()) + 2.0 * self._tolerance
-        near, _ = cKDTree(centers).query(self._reference.centers, distance_upper_bound=reach)
+    def replace(self, vertices: Array, faces: Array, moved: npt.NDArray[np.bool_]) -> None:
+        """Measures again around ``moved`` vertices. New vertices and triangles are at the ends."""
+        touched = moved[faces].any(axis=1)
+        middle = vertices[faces].mean(axis=1)
+        radius = np.linalg.norm(vertices[faces] - middle[:, None], axis=2).max(axis=1)
+        self.from_corners = np.resize(self.from_corners, len(vertices))
+        self.from_triangles = np.resize(self.from_triangles, len(faces))
+        self.from_corners[moved] = self._reference(vertices[moved])
+        self.from_triangles[touched] = self._reference(middle[touched])
+        # Voxel faces whose closest point can have changed, and all triangles that can be closest now
+        changed = cKDTree(middle[touched])
+        reach = float(radius[touched].max()) + 2.0 * self.tolerance
+        near, _ = changed.query(self.centers, distance_upper_bound=reach)
         again = np.isfinite(near)
-        surface = SurfaceDistance(vertices, self._faces)
-        self._from_voxels[again] = surface(self._reference.centers[again], exact_above=0.6 * self._tolerance)
+        around, _ = changed.query(middle, distance_upper_bound=2.0 * reach + float(radius.max()))
+        nearby = around <= 2.0 * reach + radius
+        self.from_voxels[again] = SurfaceDistance(vertices, faces[nearby])(
+            self.centers[again], exact_above=0.6 * self.tolerance
+        )
+        self.vertices, self.faces = vertices, faces
 
     @property
     def largest(self) -> float:
-        return float(max(self._from_voxels.max(), self._from_mesh.max()))
+        return float(max(part.max() for part in (self.from_voxels, self.from_corners, self.from_triangles)))
 
     @property
     def mean(self) -> float:
-        return float((self._from_voxels.mean() + self._from_mesh.mean()) / 2.0)
+        points = np.concatenate([self.from_corners, self.from_triangles])
+        return float((self.from_voxels.mean() + points.mean()) / 2.0)
 
     @property
     def off(self) -> Array:
         """Positions where the deviation is too large."""
+        middle = self.vertices[self.faces].mean(axis=1)
         return np.concatenate(
             [
-                self._reference.centers[self._from_voxels > self._tolerance],
-                self._points[self._from_mesh > self._tolerance],
+                self.centers[self.from_voxels > self.tolerance],
+                self.vertices[self.from_corners > self.tolerance],
+                middle[self.from_triangles > self.tolerance],
             ]
         )
 
+    def errors(self) -> tuple[Array, Array, Array, Array]:
+        """The places that are too far away: triangle, weights of its corners, the way to go, and
+        whether it leads to a voxel face that the surface has missed (or else back to any)."""
+        vertices, faces = self.vertices, self.faces
+        middle = vertices[faces].mean(axis=1)
+        # Voxel faces that are too far from the surface: from the closest point of the surface
+        goals = self.centers[self.from_voxels > self.tolerance]
+        count = min(48, len(faces))
+        _, near = cKDTree(middle).query(goals, k=count)
+        near = near.reshape(len(goals), count)
+        candidates = vertices[faces[near]].reshape(-1, 3, 3)
+        closest = closest_point(candidates, np.repeat(goals, count, axis=0)).reshape(-1, count, 3)
+        best = np.linalg.norm(closest - goals[:, None], axis=2).argmin(axis=1)
+        row = np.arange(len(goals))
+        triangle, point = near[row, best], closest[row, best]
+        weights = np.clip(points_to_barycentric(vertices[faces[triangle]], point), 0.0, 1.0)
+        # Parts of the surface that are too far from any voxel face: to the closest one
+        corners = np.flatnonzero(self.from_corners > self.tolerance)
+        inner = np.flatnonzero(self.from_triangles > self.tolerance)
+        owner = np.zeros(len(vertices), dtype=np.int64)
+        owner[faces] = np.arange(len(faces))[:, None]
+        starts = np.concatenate([vertices[corners], middle[inner]])
+        apart = np.concatenate([self.from_corners[corners], self.from_triangles[inner]])
+        _, nearest = cKDTree(self.centers).query(starts)
+        way = self.centers[nearest] - starts
+        way *= (apart / np.maximum(np.linalg.norm(way, axis=1), 1e-9))[:, None]
+        single = (faces[owner[corners]] == corners[:, None]).astype(np.float64)
+        return (
+            np.concatenate([triangle, owner[corners], inner]),
+            np.concatenate([weights, single, np.full((len(inner), 3), 1.0 / 3.0)]),
+            np.concatenate([goals - point, way]),
+            np.arange(len(goals) + len(way)) < len(goals),
+        )
 
-def _undo_where_off(vertices: Array, before: Array, check: _Check, reach: float) -> Array:
-    """Takes the second smoothing back around the places where it went too far."""
-    undone = np.zeros(len(vertices), dtype=bool)
-    for _ in range(3):
-        off = check.off
-        if not len(off):
+
+def _pull(vertices: Array, corners: Array, weights: Array, step: Array) -> tuple[Array, Array]:
+    """Moves points of triangles by ``step``, with the least movement of the corners."""
+    part = weights / (weights**2).sum(axis=1, keepdims=True)
+    total = np.bincount(corners.ravel(), part.ravel(), len(vertices))
+    moved = total > 0
+    result = vertices.copy()
+    for axis in range(3):
+        shift = np.bincount(corners.ravel(), (part**2 * step[:, axis, None]).ravel(), len(vertices))
+        result[moved, axis] += shift[moved] / total[moved]
+    return result, moved
+
+
+def _insert(
+    vertices: Array, faces: Array, triangle: Array, weights: Array, step: Array
+) -> tuple[Array, Array, Array]:
+    """Moves single points of the surface, which become vertices unless they are one already."""
+    count = len(vertices)
+    start = faces.reshape(-1) * count + faces[:, [1, 2, 0]].reshape(-1)
+    order = np.argsort(start)
+    used: set[int] = set()
+    vertices, moved = vertices.copy(), np.zeros(count + len(triangle), dtype=bool)
+    changed, added, new_vertices = {}, [], []
+    for t, share, way in zip(triangle.tolist(), weights, step, strict=True):
+        big, small = int(share.argmax()), int(share.argmin())
+        if share[big] > 0.85:
+            corner = int(faces[t, big])
+            if not moved[corner]:
+                vertices[corner] += way
+                moved[corner] = True
+            continue
+        a, b, c = (int(faces[t, (small + 1 + k) % 3]) for k in range(3))  # c has the least weight
+        split = [t]
+        if share[small] < 0.1:  # on the edge from a to b, which a second triangle shares
+            other = int(order[np.searchsorted(start, b * count + a, sorter=order)])
+            split.append(other // 3)
+        if used.intersection(split):
+            continue
+        used.update(split)
+        new = count + len(new_vertices)
+        new_vertices.append(share @ vertices[faces[t]] + way)
+        moved[new] = True
+        if len(split) == 2:
+            across = int(faces[other // 3, (other + 2) % 3])
+            changed[t], changed[split[1]] = (a, new, c), (b, new, across)
+            added += [(new, b, c), (new, a, across)]
+        else:
+            changed[t] = (a, b, new)
+            added += [(b, c, new), (c, a, new)]
+    if new_vertices:
+        vertices = np.concatenate([vertices, np.array(new_vertices)])
+        faces = np.concatenate([faces, np.array(added, dtype=faces.dtype)])
+        faces[list(changed)] = np.array(list(changed.values()), dtype=faces.dtype)
+    return vertices, faces, moved[: len(vertices)]
+
+
+def _bring_back(check: _Check, voxel: float) -> None:
+    """Corrects the surface at the places where it is beyond the tolerance.
+
+    First its vertices are pulled. What remains are details that have no vertex left, such as
+    ridges one voxel wide. They get one again, the largest errors first.
+    """
+    for attempt in range(16):
+        if check.largest <= check.tolerance:
             break
-        distance, _ = cKDTree(off).query(vertices, distance_upper_bound=reach)
-        near = np.isfinite(distance) & ~undone
-        if not near.any():
-            break  # the surface was off before the second smoothing already
-        vertices = np.where(near[:, None], before, vertices)
-        check.update(vertices, near)
-        undone |= near
-    return vertices
+        vertices, faces = check.vertices, check.faces
+        triangle, weights, way, to_voxel = check.errors()
+        distance = np.maximum(np.linalg.norm(way, axis=1), 1e-9)
+        if attempt < 2:
+            step = way * np.maximum(1.0 - 0.96 * check.tolerance / distance, 0.0)[:, None]
+            vertices, moved = _pull(vertices, faces[triangle], weights, step)
+        else:
+            goals = np.einsum("ij,ijk->ik", weights, vertices[faces[triangle]]) + way
+            neighbors = cKDTree(goals).query_ball_point(goals, 1.5 * voxel)
+            chosen = np.zeros(len(goals), dtype=bool)
+            waiting = ~chosen
+            for index in np.argsort(-distance):
+                if waiting[index]:
+                    chosen[index] = True
+                    waiting[neighbors[index]] = False
+            step = way * np.maximum(1.0 - 0.5 * check.tolerance / distance, 0.0)[:, None]
+            lost, stray = chosen & to_voxel, chosen & ~to_voxel
+            vertices, pulled = _pull(vertices, faces[triangle[stray]], weights[stray], step[stray])
+            vertices, faces, moved = _insert(vertices, faces, triangle[lost], weights[lost], step[lost])
+            moved[: len(pulled)] |= pulled
+        check.replace(vertices, faces, moved)
 
 
 def mesh_from_mask(
@@ -497,18 +638,18 @@ def mesh_from_mask(
         faces = np.concatenate([part[1] for part in parts])
         progress.report(start + 0.08, "Simplifying the surface")
         vertices, faces = _simplify(vertices, faces, settings.simplify * float(spacing.min()))
-        before = vertices
         if settings.rounds:
             progress.report(start + 0.11, "Smoothing the surface")
-            vertices = _level_terraces(before, faces, reference, target_volume, float(spacing.min()))
+            vertices = _level_terraces(vertices, faces, reference, target_volume, float(spacing.min()))
+            vertices, faces = _coarsen(vertices, faces, float(spacing.min()), target_volume)
         progress.report(start + 0.14, "Checking the surface")
         check = _Check(vertices, faces, reference, tolerance)
         if settings.rounds:
-            vertices = _undo_where_off(vertices, before, check, 3.0 * float(spacing.max()))
+            _bring_back(check, float(spacing.max()))
         tight = check.off
         largest, mean = check.largest, check.mean
         if best is None or largest < best[0]:
-            best = (largest, mean, vertices, faces, preset, refined)
+            best = (largest, mean, check.vertices, check.faces, preset, refined)
         if largest <= tolerance:
             break
     assert best is not None

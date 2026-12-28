@@ -213,8 +213,8 @@ def _check_still_there(db: Session, registration: Registration) -> None:
 @router.get("/series/{series_id}/segmentation-capabilities")
 def list_capabilities(ctx: SeriesView) -> list[CapabilityOut]:
     """What can be segmented automatically here, and why the rest cannot."""
-    query = select(Series).where(Series.case_id == ctx.case.id, Series.id != ctx.item.id)
-    others = [images.header(series) for series in ctx.db.scalars(query)]
+    companions = Placement(ctx.db, ctx.case).companions(ctx.item)
     ctx.db.commit()
+    others = [images.header(series, affine=affine) for series, affine in companions]
     found = engine.capabilities(images.header(ctx.item), others)
     return [CapabilityOut.model_validate(item) for item in found]
