@@ -320,7 +320,7 @@ def present(series: Series, *, aligned: bool, contradicts: bool) -> SeriesOut:
 
 
 _ANATOMICAL = ("T1C", "T1", "CTA", "CT", "T2", "FLAIR", "MRA", "MRV", "PD", "SWI", "OTHER")
-_CALCULATED_ROLES = ("reformat", "projection", "map", "phase")
+_CALCULATED_ROLES = ("reformat", "projection", "map", "average", "phase")
 
 
 def choose_reference(candidates: Sequence[Series]) -> Series:

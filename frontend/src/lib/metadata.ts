@@ -25,6 +25,7 @@ const words: Record<string, Record<string, string>> = {
     reformat: 'Reformat of another series',
     projection: 'Projection through thick slabs',
     map: 'Calculated map',
+    average: 'Mean of several images',
     phase: 'Phase image',
   },
 };
