@@ -19,8 +19,8 @@ from scipy.interpolate import BSpline
 from scipy.special import ndtr
 from skimage.segmentation import watershed
 
-from neuroptra.imaging.geometry import Affine, apply_affine, bounding_box
-from neuroptra.imaging.types import Progress
+from neuroptra.imaging.geometry import Affine, apply_affine, bounding_box, spacing_of
+from neuroptra.imaging.types import Companion, Progress, Volume
 from neuroptra.segmentation import atlas as template
 from neuroptra.segmentation.atlas import Placement, atlas, cavity_shape
 from neuroptra.segmentation.collect import Algorithm, Collector
@@ -47,14 +47,15 @@ from neuroptra.segmentation.fields import (
     signed_distance,
     touching,
 )
-from neuroptra.segmentation.vault import Vault
+from neuroptra.segmentation.vault import ANGLE, DARK_FAT, MOVED, THINNEST, Vault
 
 COARSE = 3.0  # voxel size for laying the average head over the scan
 DOUBTFUL = 0.5  # below this agreement other directions of the head are tried
 LAYERED = ("T1", "T1C")  # sequences that show bone as a dark layer under bright fat
 THICK = 3.0  # mm; thicker slices do not show the tables of the skull
-DARK_FAT = 1.3  # below this brightness fat was suppressed; in a T1 image it is two to three
+THICK_OTHER = 7.0  # mm; the same for other images that only show where the scalp ends
 CUT_OFF = 0.1  # share of the vault that may lie outside of the image
+SHOWN = 0.7  # share of the vault where the borders of the bone must be visible
 
 Part = tuple[Box, Bits]
 Rule = Callable[..., Bits]
@@ -298,10 +299,11 @@ def _waves(places: npt.NDArray[np.float64], low: float, high: float, gap: float)
 
 
 class Layers:
-    """The structures of a head in one MR image."""
+    """The structures of a head in one MR image. Other aligned images help where it shows too little."""
 
-    def __init__(self, head: Head) -> None:
-        self.head = head
+    def __init__(self, head: Head, others: Sequence[Companion] = ()) -> None:
+        self.head, self.others = head, others
+        self.borrowed: list[str] = []  # names of those that the outside of the bone comes from
         self.work, self.step = head.work, head.work.step
         self.smooth = blur(head.values, 0.8, self.step)
 
@@ -398,7 +400,11 @@ class Layers:
         """Skin and surfaces of the skull, in images that show them."""
         if self.head.scan.volume.sequence not in LAYERED:
             return None
-        return Vault(self.head, self._matter | self.fluid)
+        vault = Vault(self.head, self._matter | self.fluid)
+        if vault.brightness_of_fat() < DARK_FAT:
+            # Read one after the other, since each may take much memory
+            self.borrowed = vault.borrow(item.load() for item in self.others if _may_show_fat(item.header))
+        return vault
 
     @cached_property
     def no_vault(self) -> str | None:
@@ -406,12 +412,24 @@ class Layers:
 
         One answer for all structures: where scalp or skull are shown, the brain ends at the bone too.
         """
-        if self.vault is None or self.vault.brightness_of_fat() < DARK_FAT:
-            return NO_FAT
-        missing = self.vault.missing()
+        if self.vault is None:
+            return "Scalp and bone can only be told apart in T1 images."
+        missing, clear = self.vault.missing(), self.vault.bounded()
         if missing > CUT_OFF:
             return f"The image ends before the skin over about {missing:.0%} of the vault."
-        return None
+        if clear >= SHOWN:
+            return None
+        reason = f"The border between scalp and bone is clear over only {_below(clear)} of the vault"
+        needed = f"At least {SHOWN:.0%} are needed."
+        if self.vault.brightness_of_fat() >= DARK_FAT:
+            return f"{reason}. {needed}"
+        reason += ", because the scalp is dark in this image (fat suppression or little fat)"
+        if self.borrowed:
+            return f"{reason}, even with the help of other images: {', '.join(self.borrowed)}. {needed}"
+        return (
+            f"{reason}. {needed} A T1 image without fat suppression in the same case, aligned with this one, "
+            "can show the rest."
+        )
 
     @cached_property
     def bone_side(self) -> Field:
@@ -572,6 +590,17 @@ class Layers:
         return float(inside.mean())
 
 
+def _below(share: float) -> str:
+    """A share that was too small, never rounded up to what is needed."""
+    return f"{int(100 * share)}%"
+
+
+def _may_show_fat(image: Volume) -> bool:
+    """Whether another image of the head can say where the scalp ends."""
+    thick = float(spacing_of(image.affine).max())
+    return image.sequence in LAYERED and image.frames == 1 and thick <= THICK_OTHER and min(image.dims) >= 10
+
+
 @lru_cache(maxsize=1)
 def _classes() -> tuple[Field, Field, Field]:
     """How likely fluid, gray and white matter are at every place of the average head."""
@@ -585,11 +614,11 @@ def _classes() -> tuple[Field, Field, Field]:
 
 # ------------------------------------------------------------------------------------ the masks
 
-BRAIN_ALGORITHM = Algorithm("Brain from relative brightness", "classical", "1.2")
+BRAIN_ALGORITHM = Algorithm("Brain from relative brightness", "classical", "1.3")
 FLUID_ALGORITHM = Algorithm("Pools of fluid in the brain", "classical", "1.1")
-PARTS_ALGORITHM = Algorithm("Brain divided by an average head", "atlas", "1.2")
-SCALP_ALGORITHM = Algorithm("Bright layer between air and bone", "classical")
-SKULL_ALGORITHM = Algorithm("Dark layer between scalp and brain", "classical")
+PARTS_ALGORITHM = Algorithm("Brain divided by an average head", "atlas", "1.3")
+SCALP_ALGORITHM = Algorithm("Bright layer between air and bone", "classical", "1.1")
+SKULL_ALGORITHM = Algorithm("Dark layer between scalp and brain", "classical", "1.1")
 
 PARTS: dict[str, tuple[int, ...]] = {
     "hemisphere_left": (1, 3, 5, 7, 9, 11),
@@ -607,7 +636,9 @@ NO_HEAD = (
 )
 
 
-def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
+def segment_head(
+    scan: Scan, collector: Collector, progress: Progress, others: Sequence[Companion] = ()
+) -> None:
     """Fills in what was asked for of :data:`STRUCTURES`."""
     asked = collector.open(*STRUCTURES)
     if not asked:
@@ -618,7 +649,7 @@ def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
         for key in asked:
             collector.skip(key, NO_HEAD)
         return
-    layers = Layers(head)
+    layers = Layers(head, others)
     covered = layers.covered()
     if covered < 0.6:
         for key in asked:
@@ -639,9 +670,13 @@ def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
         "brightness": {"fluid": fluid, "gray_matter": gray, "white_matter": white},
     }
 
-    if collector.open("scalp", "skull"):
+    around = params
+    if collector.open("scalp", "skull", "brain", *PARTS):
         progress.report(0.45, "Tracing skin and bone")
-        _outer_layers(layers, collector, params, notes)
+        if not layers.no_vault and layers.borrowed:
+            around = params | {"scalp_and_bone_told_apart_with": layers.borrowed}
+    if collector.open("scalp", "skull"):
+        _outer_layers(layers, collector, around, notes)
     progress.report(0.6, "Separating brain and fluid")
     if collector.open("ventricles"):
         clear = layers.separation()
@@ -675,7 +710,7 @@ def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
         collector.add(
             "brain",
             whole,
-            BRAIN_ALGORITHM.describe(**params),
+            BRAIN_ALGORITHM.describe(**around),
             name="Brain with cerebellum and brainstem",
             confidence=(
                 layers.outlined(),
@@ -700,7 +735,7 @@ def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
         collector.add(
             key,
             (box, bits & np.isin(labels, PARTS[key])),
-            PARTS_ALGORITHM.describe(template="ICBM 152 2009c", **params),
+            PARTS_ALGORITHM.describe(template="ICBM 152 2009c", **around),
             method="estimated",
             confidence=fits,
             limitations=[
@@ -718,23 +753,34 @@ def _outer_layers(layers: Layers, collector: Collector, params: dict[str, Any], 
     asked = collector.open("scalp", "skull")
     if vault is None or layers.no_vault:
         for key in asked:
-            collector.skip(key, layers.no_vault or NO_FAT)
+            collector.skip(key, layers.no_vault or "The skin was not found.")
         return
-    missing = vault.missing()
+    missing, fat = vault.missing(), vault.brightness_of_fat()
     notes = [note for note in notes if "whole brain" not in note]
     if missing > 0.005:
         notes.append(
             f"The image ends before the skin over about {missing:.0%} of the vault. It is open there."
         )
-    params = params | {"ray_distance_degrees": 2.0, "brightness_of_fat": round(vault.brightness_of_fat(), 2)}
+    if layers.borrowed:
+        notes.append(
+            "The scalp is dark in this image. Where that left the border to the bone open, other images "
+            f"decided: {', '.join(layers.borrowed)}. They show the skin within {MOVED:.0f} mm of its place "
+            "here in nine of ten places."
+        )
+    elif fat < DARK_FAT:
+        notes.append(
+            "The scalp is dark in this image. Where that left the border to the bone open, the thickness of "
+            "the bone around it decided. Another T1 image without fat suppression would show it."
+        )
+    params = params | {"ray_distance_degrees": ANGLE, "brightness_of_fat": round(fat, 2)}
     if "scalp" in asked:
         collector.add(
             "scalp",
             layers.scalp(),
             SCALP_ALGORITHM.describe(depth_below_vault_mm=8, **params),
             confidence=(
-                1.0 - missing,
-                "Share of the vault over which the image shows the skin.",
+                vault.bounded(),
+                "Share of the vault where the images show the skin and the border between scalp and bone.",
             ),
             limitations=[
                 "Contains skin, fat and muscle down to the bone of the vault. On face and neck only the "
@@ -755,22 +801,28 @@ def _outer_layers(layers: Layers, collector: Collector, params: dict[str, Any], 
             f"Slices of {thick:.1f} mm are too thick to estimate the skull from MR. At most {THICK:.0f} mm "
             "are possible. For work on the bone use a CT.",
         )
-    elif shown < 0.6:
+    elif shown < SHOWN:
         collector.skip(
             "skull",
-            f"The dark layer of the bone stands out over only {shown:.0%} of the vault. For work on the bone "
-            "use a CT.",
+            f"Both sides of the bone are visible over only {_below(shown)} of the vault. At least "
+            f"{SHOWN:.0%} are needed for an estimate. For work on the bone use a CT.",
         )
     else:
+        deep = vault.unusually_thick()
+        if deep > 0.02:
+            notes.append(
+                f"The dark layer is thicker than bone usually is over {deep:.0%} of the vault. Air, a plate "
+                "or blood under the bone may be included there."
+            )
         collector.add(
             "skull",
             layers.skull(),
-            SKULL_ALGORITHM.describe(at_least_mm=round(vault.thinnest, 1), **params),
+            SKULL_ALGORITHM.describe(at_least_mm=THINNEST, **params),
             method="estimated",
             name="Vault of the skull, estimated from MR",
             confidence=(
                 shown,
-                "Share of the vault where the image shows a change of brightness on both sides of the bone. "
+                "Share of the vault where the images show a change of brightness on both sides of the bone. "
                 "Elsewhere its surroundings and the usual thickness decided.",
             ),
             limitations=[
@@ -786,9 +838,3 @@ def _outer_layers(layers: Layers, collector: Collector, params: dict[str, Any], 
                 *notes,
             ],
         )
-
-
-NO_FAT = (
-    "The fat under the skin is not bright in this image, so scalp and bone cannot be told apart. A T1 image "
-    "without fat suppression is needed."
-)

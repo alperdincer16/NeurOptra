@@ -18,7 +18,7 @@ from scipy import ndimage
 from scipy.spatial.transform import Rotation
 
 from neuroptra.imaging.geometry import apply_affine
-from neuroptra.imaging.types import NullProgress, SegmentationOutcome, Volume
+from neuroptra.imaging.types import Companion, NullProgress, SegmentationOutcome, Volume
 from neuroptra.segmentation import atlas as template
 from neuroptra.segmentation import auto, mr
 from neuroptra.segmentation.atlas import atlas, cavity_shape
@@ -33,6 +33,7 @@ LOBES = {
 PARTS = [*LOBES, "hemisphere_left", "hemisphere_right", "cerebellum", "brainstem"]
 LAYERS = ["scalp", "skull", "brain", "ventricles"]
 BONE, SCALP = 7.0, 8.0  # thickness on the template in mm, about a tenth less in the patient
+DARK_FAT = ((3.0, 0.9), (3.0, 0.15), (2.0, 0.9))  # suppressed fat between galea and skin
 BRIGHT = 159.0  # the brain in the image of the average head
 
 
@@ -44,8 +45,16 @@ class Truth:
     scalp: np.ndarray
 
 
-def head(step: Sequence[float], axes: np.ndarray, fat: float = 2.4) -> tuple[Volume, Truth]:
-    """A T1 image of a patient made from the average head, and what is where on the same grid."""
+def head(
+    step: Sequence[float],
+    axes: np.ndarray,
+    scalp_layers: Sequence[tuple[float, float]] = ((SCALP, 2.4),),
+    moved: Sequence[float] = (0, 0, 0),
+) -> tuple[Volume, Truth]:
+    """A T1 image of a patient made from the average head, and what is where on the same grid.
+
+    The layers of the scalp are given as thickness and brightness from the bone to the skin.
+    """
     turn = Rotation.from_euler("xyz", [14, -5, 7], degrees=True).as_matrix()
     to_template = np.eye(4)
     to_template[:3, :3] = np.diag([1.12, 1.06, 1.1]) @ turn
@@ -56,7 +65,7 @@ def head(step: Sequence[float], axes: np.ndarray, fat: float = 2.4) -> tuple[Vol
     middle = apply_affine(np.linalg.inv(to_template), np.array([[0.0, -18.0, 4.0]]))[0]
     affine[:3, 3] = middle - affine[:3, :3] @ ((np.array(dims) - 1) / 2)
 
-    places = apply_affine(to_template, world(dims, affine))
+    places = apply_affine(to_template, world(dims, affine) - np.array(moved))
 
     def carry(values: np.ndarray, source: np.ndarray, order: int = 1, fill: float = 0) -> np.ndarray:
         index = np.moveaxis(apply_affine(np.linalg.inv(source), places), -1, 0)
@@ -70,7 +79,10 @@ def head(step: Sequence[float], axes: np.ndarray, fat: float = 2.4) -> tuple[Vol
     skull, scalp = vault & (depth > 0) & (depth < BONE), vault & (depth >= BONE) & (depth < BONE + SCALP)
     values[vault & (depth > 0)] = 0
     values[skull & (depth > 2.4) & (depth < 4.6)] = 0.75 * BRIGHT  # marrow between the two tables
-    values[scalp] = fat * BRIGHT
+    start = BONE
+    for thickness, brightness in scalp_layers:
+        values[scalp & (depth >= start)] = brightness * BRIGHT
+        start += thickness
     y = world(dims, affine)[..., 1]
     values = values * np.exp(-0.004 * (y - middle[1]))  # the coils show the back of the head brighter
     values += np.random.default_rng(3).normal(0, 0.03 * BRIGHT, values.shape)
@@ -110,16 +122,29 @@ def sagittal() -> Case:
     return Case(volume, truth, outcome, placed[0])
 
 
-def with_other_voxels(case: Case, volume: Volume, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+def with_other_voxels(
+    case: Case, volume: Volume, monkeypatch: pytest.MonkeyPatch, companions: Sequence[Companion] = ()
+) -> SegmentationOutcome:
     """Segments another image of the same head without laying the average head over it again."""
     before, scan = case.placed, Scan(volume)
     values = before.work.sample(scan.data, scan.affine, fill=0.0) / before.shading
     seen = before.work.within(scan.affine, scan.dims)
     changed = dataclasses.replace(before, scan=scan, values=values, seen=seen)
     monkeypatch.setattr(mr, "analyze", lambda *_: changed)
-    outcome = run(volume, ["scalp", "skull", "brain"])
+    return auto.segment(volume, ["scalp", "skull", "brain"], NullProgress(), companions)
+
+
+def reasons(outcome: SegmentationOutcome) -> list[str]:
+    """Why there is neither scalp nor skull. The brain must be there."""
     assert [mask.structure for mask in outcome.masks] == ["brain"]
-    return dict(outcome.skipped)
+    assert [key for key, _ in outcome.skipped] == ["scalp", "skull"]
+    return [reason for _, reason in outcome.skipped]
+
+
+def companion(volume: Volume) -> Companion:
+    return Companion(
+        dataclasses.replace(volume, data=np.broadcast_to(np.int16(0), volume.dims)), lambda: volume
+    )
 
 
 def test_parts_of_the_brain_come_back_where_they_were(sagittal):
@@ -172,11 +197,50 @@ def test_parts_do_not_overlap(sagittal):
     np.testing.assert_array_equal(sides, masks["brain"])
 
 
-def test_no_scalp_or_skull_without_bright_fat(sagittal, monkeypatch):
-    dark, _ = head(STEP, AXES, fat=0.9)
-    skipped = with_other_voxels(sagittal, dark, monkeypatch)
-    assert set(skipped) == {"scalp", "skull"}
-    assert all("without fat suppression" in reason for reason in skipped.values())
+def test_no_scalp_or_skull_when_dark_fat_looks_like_bone(sagittal, monkeypatch):
+    dark, _ = head(STEP, AXES, DARK_FAT)
+    outcome = with_other_voxels(sagittal, dark, monkeypatch)
+    assert all("without fat suppression" in reason for reason in reasons(outcome))
+
+
+def test_a_scalp_without_fat_is_no_obstacle(sagittal, monkeypatch):
+    lean, truth = head(STEP, AXES, ((SCALP, 0.9),))
+    outcome = with_other_voxels(sagittal, lean, monkeypatch)
+    masks, vault = {mask.structure: mask for mask in outcome.masks}, truth.height > 6
+    assert set(masks) == {"scalp", "skull", "brain"}, outcome.skipped
+    for key, layer in (("scalp", truth.scalp), ("skull", truth.skull)):
+        assert dice(masks[key].data & vault, layer & vault) > 0.85, key
+        assert any("scalp is dark in this image" in text for text in masks[key].limitations)
+
+
+def test_another_image_shows_where_a_dark_scalp_ends(sagittal, monkeypatch):
+    """A T1 with contrast often has dark fat. The plain T1 of the same examination has thick slices."""
+    dark, truth = head(STEP, AXES, DARK_FAT)
+    plain, _ = head((1.0, 1.0, 5.0), np.eye(3), moved=(1, -1, 0))
+    plain.description = "Ax T1"
+    outcome = with_other_voxels(sagittal, dark, monkeypatch, [companion(plain)])
+    masks, vault = {mask.structure: mask for mask in outcome.masks}, truth.height > 6
+    assert set(masks) == {"scalp", "skull", "brain"}, outcome.skipped
+    for mask in outcome.masks:
+        assert mask.algorithm["params"]["scalp_and_bone_told_apart_with"] == ["Ax T1"]
+    for key, layer in (("scalp", truth.scalp), ("skull", truth.skull)):
+        assert dice(masks[key].data & vault, layer & vault) > 0.8, key
+        assert any("other images decided: Ax T1" in text for text in masks[key].limitations)
+    assert sum(mask.data.astype(int) for mask in outcome.masks).max() == 1
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"moved": (4, 4, 0)},  # the head has moved between the images
+        {"scalp_layers": DARK_FAT},  # fat is dark there too
+    ],
+)
+def test_other_images_that_do_not_help(sagittal, monkeypatch, other):
+    dark, _ = head(STEP, AXES, DARK_FAT)
+    plain, _ = head((1.0, 1.0, 5.0), np.eye(3), **other)
+    outcome = with_other_voxels(sagittal, dark, monkeypatch, [companion(plain)])
+    assert all("aligned with this one" in reason for reason in reasons(outcome))
 
 
 def test_no_scalp_or_skull_when_the_top_of_the_head_is_cut_off(sagittal, monkeypatch):
@@ -184,9 +248,8 @@ def test_no_scalp_or_skull_when_the_top_of_the_head_is_cut_off(sagittal, monkeyp
     affine = volume.affine.copy()
     affine[:3, 3] += affine[:3, 1] * rows
     cropped = Volume(volume.data[:, rows:], affine, "MR", "T1", "user", description="Head")
-    skipped = with_other_voxels(sagittal, cropped, monkeypatch)
-    assert set(skipped) == {"scalp", "skull"}
-    assert all("ends before the skin" in reason for reason in skipped.values())
+    outcome = with_other_voxels(sagittal, cropped, monkeypatch)
+    assert all("ends before the skin" in reason for reason in reasons(outcome))
 
 
 @pytest.mark.parametrize(

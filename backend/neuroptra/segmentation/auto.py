@@ -115,7 +115,7 @@ def _own(
     if volume.modality == "CT":
         stages.append((ct.STRUCTURES, lambda part: ct.segment_head(scan, collector, part)))
     else:
-        stages.append((mr.STRUCTURES, lambda part: mr.segment_head(scan, collector, part)))
+        stages.append((mr.STRUCTURES, lambda part: mr.segment_head(scan, collector, part, companions)))
     stages = [stage for stage in stages if collector.open(*stage[0])]
     for number, (keys, work) in enumerate(stages):
         part = ScaledProgress(progress, number / len(stages), (number + 1) / len(stages))
