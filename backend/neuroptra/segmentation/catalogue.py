@@ -165,7 +165,7 @@ _NAME_RULES: tuple[tuple[str, str], ...] = (
     (r"cortico\s?spinal|\bcst\b|tracts?\b|fascicul\w*|arcuate|corona radiata", "white_matter_tracts"),
     (r"temporalis", "temporalis_muscle"),
     (r"subcutan\w*|\bfat\b", "subcutaneous_tissue"),
-    (r"scalp|\bskin\b|\bhead\b", "scalp"),
+    (r"scalp|\bskin\b", "scalp"),  # not "head": a whole head, a femoral head, the head of a nucleus
     (r"skull base", "skull_base"),
     (r"skull|crani(um|al bone)|calvari\w*", "skull"),
     (r"\bdura\w*|mening(es|eal)", "dura"),
@@ -181,7 +181,15 @@ _ABSENT = re.compile(
     r"\b(excisions?|resect\w*|cavit(y|ies)|cysts?|defects?|removed|minus|without|not|margins?|distance|"
     r"burr|craniotomy|implants?|electrodes?|screws?|h(a?)ematoma\w*|non(?! enhanc))\b"
 )
-_LOBE = re.compile(r"(frontal|parietal|temporal|occipital|insula)(?:r|ry)?\b")
+_LOBE = re.compile(r"frontal|parietal|temporal|occipital|insula")
+_LOBE_NAMES = {name: name for name in ("frontal", "parietal", "temporal", "occipital")} | {
+    "insula": "insular",
+    "insular": "insular",
+}
+# Words that may stand next to a lobe and its side. Every other word names something that lies at the
+# lobe or in it: "temporal bone left", "frontal sinus right", "superior temporal gyrus left"
+_LOBE_WORDS = frozenset({"lobe", "hemisphere", "mask", "seg", "segmentation", "label"})
+_INSULA_WORDS = frozenset({"cortex", "ctx"})  # the insula is cortex; the other lobes are more than theirs
 _LEVEL = re.compile(r"(?:^|\b)(c[1-7]|t(?:1[0-2]|[1-9])|l[1-5]|s1)(?:\b|$)")
 _SIDE = re.compile(r"\b(left|right|lh|rh|l|r)\b")
 
@@ -189,6 +197,23 @@ _SIDE = re.compile(r"\b(left|right|lh|rh|l|r)\b")
 def _side(text: str) -> str | None:
     found = _SIDE.search(text)
     return None if found is None else ("left" if found.group(1).startswith("l") else "right")
+
+
+def _lobe(text: str) -> str | None:
+    """The lobe of one side, when a name consists of nothing but that."""
+    lobes, sides, others = set(), set(), set()
+    for word in text.split():
+        if word in _LOBE_NAMES:
+            lobes.add(_LOBE_NAMES[word])
+        elif side := _side(word):
+            sides.add(side)
+        else:
+            others.add(word)
+    if len(lobes) != 1 or len(sides) != 1:
+        return None
+    [lobe], [side] = lobes, sides
+    allowed = _LOBE_WORDS | _INSULA_WORDS if lobe == "insular" else _LOBE_WORDS
+    return f"{lobe}_lobe_{side}" if others <= allowed else None
 
 
 def _first_match(rules: tuple[tuple[str, str], ...], text: str) -> str | None:
@@ -202,9 +227,11 @@ def structure_from_name(name: str) -> str:
         return "custom"
     if found := _first_match(_FINDINGS, text):
         return found
-    if (lobe := _LOBE.search(text)) and (side := _side(text)):
-        return f"{'insular' if lobe.group(1) == 'insula' else lobe.group(1)}_lobe_{side}"
-    if "hemisphere" in text and "cerebell" not in text and (side := _side(text)):
+    if _LOBE.search(text):
+        # The lobe itself, or something named after it that the other rules may know: never a hemisphere
+        if found := _lobe(text):
+            return found
+    elif "hemisphere" in text and "cerebell" not in text and (side := _side(text)):
         return f"hemisphere_{side}"
     if found := _first_match(_SPINAL_PARTS, text):
         return found

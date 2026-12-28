@@ -16,6 +16,7 @@ from neuroptra.imaging.types import (
     Cancelled,
     Capability,
     Companion,
+    ImagingError,
     Progress,
     ScaledProgress,
     SegmentationOutcome,
@@ -77,7 +78,18 @@ def segment(
     share = 0.8 * len([key for key in wanted if key in offered]) / max(len(wanted), 1)
     for number, (model, keys) in enumerate(by_model.items()):
         part = ScaledProgress(progress, share * number / len(by_model), share * (number + 1) / len(by_model))
-        found = models.run(model, volume, keys, part, companions, workdir)
+        try:
+            found = models.run(model, volume, keys, part, companions, workdir)
+        except Cancelled:
+            raise
+        except ImagingError as problem:  # a model that fails must not cost what the others can do
+            log.warning("Model %s gave no result: %s", model, problem.code)
+            outcome.skipped += [(key, problem.message) for key in keys]
+            continue
+        except Exception:
+            log.exception("An installed model failed")
+            outcome.skipped += [(key, FAILED) for key in keys]
+            continue
         outcome.masks += found.masks
         outcome.skipped += found.skipped
 

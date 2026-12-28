@@ -348,23 +348,33 @@ def fits(about: Description, volume: Volume) -> bool:
     )
 
 
-def partners(about: Description, others: Iterable[Volume]) -> list[int] | None:
-    """Which of the other images serve as the further inputs; None when one is missing.
+def choices(about: Description, others: Iterable[Volume]) -> list[tuple[int, int]] | None:
+    """For every further input the image that serves as it, and how many of its kind there were.
 
-    The order of ``sequences`` is an order of preference. Among equals the finer image wins.
+    None when an input has no image. The order of ``sequences`` is an order of preference. Among
+    equals the finer image wins, and nothing in the images says that this is the one the user means:
+    two series of one sequence can be two examinations. So the number is kept and told.
     """
     images = [(index, item) for index, item in enumerate(others) if item.frames == 1]
-    chosen: list[int] = []
+    chosen: list[tuple[int, int]] = []
     for channel in about.inputs[1:]:
+        taken = {index for index, _ in chosen}
         suitable = [
             (channel.sequences.index(item.sequence), item.voxel_volume_mm3, index)
             for index, item in images
-            if item.sequence in channel.sequences and index not in chosen
+            if item.sequence in channel.sequences and index not in taken
         ]
         if not suitable:
             return None
-        chosen.append(min(suitable)[2])
+        best = min(suitable)
+        chosen.append((best[2], sum(1 for rank, _, _ in suitable if rank == best[0])))
     return chosen
+
+
+def partners(about: Description, others: Iterable[Volume]) -> list[int] | None:
+    """Which of the other images serve as the further inputs; None when one is missing."""
+    found = choices(about, others)
+    return None if found is None else [index for index, _ in found]
 
 
 def offers(volume: Volume, others: Sequence[Volume] = ()) -> dict[str, str]:
@@ -401,20 +411,59 @@ def _sha256(path: Path) -> str:
     return _hashes[key]
 
 
+def _all_files(folder: Path) -> list[str]:
+    """Every file below the folder of a model, without hidden ones and what Python keeps of its runs."""
+    found: list[str] = []
+    seen: set[Path] = set()
+    for root, folders, files in os.walk(folder, followlinks=True):
+        here = Path(root)
+        place = here.resolve()
+        if place in seen:  # a link that leads back to where the search has been
+            folders.clear()
+            continue
+        seen.add(place)
+        folders[:] = [name for name in folders if not name.startswith(".") and name != "__pycache__"]
+        found += [
+            (here / name).relative_to(folder).as_posix()
+            for name in files
+            if not name.startswith(".") and (here / name).is_file()
+        ]
+    return found
+
+
+def checked_files(model: Model) -> list[str]:
+    """The files that the checksum of a model covers.
+
+    A result must tell with which weights it was made. nnU-Net names its weights. A MONAI bundle
+    names them inside its configuration and a command reads what it likes, so when the description
+    lists no ``files`` for them, every file of the folder counts.
+    """
+    names = {DESCRIPTION, *model.needed_files()}
+    if not model.about.files and model.about.format != "nnunet":
+        names.update(_all_files(model.folder))
+    return sorted(names)
+
+
 def check_files(model: Model) -> str:
     """Compares the files with the description. Returns one checksum that identifies them all."""
     total = hashlib.sha256()
-    # The description belongs to it: it says how the model is started and what its labels mean.
-    for name in sorted({DESCRIPTION, *model.needed_files()}):
-        found = _sha256(model.folder / name)
-        if model.about.files.get(name, found) != found:
-            log.error("Model %s: the file %s differs from its checksum", model.about.id, name)
-            raise ImagingError(
-                "model_changed",
-                "The files of this model were changed after it was installed. "
-                "Ask your administrator to check it.",
-            )
-        total.update(f"{name}:{found}\n".encode())
+    try:
+        # The description belongs to it: it says how the model is started and what its labels mean.
+        for name in checked_files(model):
+            found = _sha256(model.folder / name)
+            if model.about.files.get(name, found) != found:
+                log.error("Model %s: the file %s differs from its checksum", model.about.id, name)
+                raise ImagingError(
+                    "model_changed",
+                    "The files of this model were changed after it was installed. "
+                    "Ask your administrator to check it.",
+                )
+            total.update(f"{name}:{found}\n".encode())
+    except OSError:
+        log.error("Model %s: one of its files cannot be read", model.about.id)
+        raise ImagingError(
+            "model_unavailable", "This model cannot be used. One of its files cannot be read."
+        ) from None
     return total.hexdigest()
 
 
@@ -435,7 +484,7 @@ def run(
     model = _find(model_id)
     if not fits(model.about, volume):
         raise ImagingError("model_unsuitable", "This model is not made for images of this kind.")
-    chosen = partners(model.about, [item.header for item in companions])
+    chosen = choices(model.about, [item.header for item in companions])
     if chosen is None:
         needed = ", ".join(" or ".join(item.sequences) for item in model.about.inputs)
         raise ImagingError(
@@ -446,5 +495,12 @@ def run(
     progress.report(0.0, "Checking the model")
     checksum = check_files(model)
     return execute(
-        model, checksum, volume, [companions[index] for index in chosen], structures, progress, workdir
+        model,
+        checksum,
+        volume,
+        [companions[index] for index, _ in chosen],
+        structures,
+        progress,
+        workdir,
+        [count for _, count in chosen],
     )

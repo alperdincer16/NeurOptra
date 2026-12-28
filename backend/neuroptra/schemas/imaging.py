@@ -194,6 +194,7 @@ class SegmentationPatch(Model):
     structure: Slug | None = None
     color: Color | None = None
     review_status: ReviewStatus | None = None
+    reviewed_version: Counter | None = None  # the version the reviewer looked at
 
 
 class SegmentationVersionOut(Model):

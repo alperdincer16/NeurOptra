@@ -12,14 +12,16 @@ import numpy.typing as npt
 from scipy import ndimage
 from scipy.special import ndtr
 
-from neuroptra.imaging.types import Progress
+from neuroptra.imaging.geometry import bounding_box
+from neuroptra.imaging.naming import mentions_contrast
+from neuroptra.imaging.types import Progress, Volume
+from neuroptra.segmentation import orientation
 from neuroptra.segmentation.atlas import (
     VENTRICLES,
     Fit,
     below_foramen,
     distance_to,
     distance_to_cisterns,
-    fit_cavity,
     lay_over,
 )
 from neuroptra.segmentation.collect import Algorithm, Collector
@@ -48,6 +50,7 @@ from neuroptra.segmentation.fields import (
 
 AIR = -1000.0
 BONE = 200.0  # a voxel of 3 mm that holds a thin layer of bone still reaches this
+COMPACT = 900.0  # compact bone of some thickness reaches this, contrast agent in a vessel does not
 _ONE = np.ones((3, 3, 3), dtype=bool)
 
 
@@ -163,10 +166,20 @@ class Head:
     fit: Fit
     openings: Bits = field(repr=False)  # border of the inside where bone is missing
     opening_mm2: float = 0.0  # the largest one above the skull base
+    turned: float = 0.0  # degrees between the directions that the image names and those of the head
+    contrast: bool = False  # whether the header or the description say that contrast agent was given
 
     def template(self) -> tuple[Field, Field, Field]:
         """Position of every voxel on the template."""
         return self.work.coordinates(self.fit.to_template)
+
+
+def with_contrast(volume: Volume) -> bool:
+    """Whether the header or the description of a CT say that contrast agent was given."""
+    if volume.sequence == "CTA":
+        return True
+    known = volume.metadata.get("contrast_agent")
+    return known if isinstance(known, bool) else mentions_contrast(volume.description) is True
 
 
 def base_height(y: Field) -> Field:
@@ -236,8 +249,10 @@ def analyze(scan: Scan, step: float | None = None) -> Head | None:
         return None
     distance = signed_distance(inside, step)
     unseen = signed_distance(np.pad(~known, 1, constant_values=True), step)[1:-1, 1:-1, 1:-1]
-    fit = fit_cavity(work, distance, unseen, center)
+    fit = orientation.match(work, distance, unseen, center)
     head = Head(scan, work, values, known, bone, inside, fit, np.zeros_like(inside))
+    head.turned = orientation.turned_by(fit.to_template)
+    head.contrast = with_contrast(scan.volume)
     x, y, z = head.template()
     below = below_foramen(y, z)
     rim = inside & (distance > -1.01 * step)
@@ -294,11 +309,39 @@ class Layers:
         return touching(under, (side < 32) & (y > -100) & (y < -15))
 
     @cached_property
-    def bone(self) -> Bits:
-        """Bone of the head."""
+    def dense(self) -> Bits:
+        """Everything in the head that is as dense as bone and hangs together with the skull."""
         bone = self.head.bone & self.body & ~self.spine
         # Calcifications and vessels in the brain have no connection to the skull
-        bone &= ~((self.inner < -3) & ~touching(bone & (self.inner < 0), bone & (self.inner >= 0)))
+        return bone & ~((self.inner < -3) & ~touching(bone & (self.inner < 0), bone & (self.inner >= 0)))
+
+    @cached_property
+    def reaching(self) -> Bits:
+        """Dense parts that reach from the skull more than 3 mm into its inside.
+
+        Vessels filled with contrast agent do, and so do a catheter and thin bone such as the tip of a
+        clinoid process. Density alone does not tell them apart. Only what is as dense as compact bone,
+        or lies right next to it, is certainly bone.
+        """
+        found = np.zeros_like(self.head.inside)
+        box = bounding_box(self.head.inside, margin=int(np.ceil(6 / self.step)))
+        if box is None:
+            return found
+        # Closed over everything thinner than 8 mm, the inside ends at the wall and not around a vessel
+        closed = fill_holes(close_gaps(self.head.inside[box], 4.0, self.step))
+        thin = ndimage.maximum_filter(self.head.values[box], size=3) < COMPACT
+        found[box] = self.dense[box] & (signed_distance(closed, self.step) < -3) & thin
+        return found
+
+    @cached_property
+    def vessels(self) -> Bits:
+        """What was as dense as bone and is left out, because the series was made with contrast agent."""
+        return self.reaching if self.head.contrast else np.zeros_like(self.head.inside)
+
+    @cached_property
+    def bone(self) -> Bits:
+        """Bone of the head."""
+        bone = self.dense & ~self.vessels
         x, y, z = self.position
         away = (below_foramen(y, z) < -3) | (np.abs(x) > 40) | (y > -15)  # not a rest of the first vertebra
         return at_least(touching(bone, away, corners=True), 500 / self.step**3, corners=True)
@@ -306,7 +349,8 @@ class Layers:
     @cached_property
     def solid(self) -> Bits:
         """Bone with the marrow between its tables, which may be no denser than soft tissue."""
-        outside = ~self.head.inside  # a skull without an opening encloses the brain as well
+        # A skull without an opening encloses the brain as well, and the vessels that were left out
+        outside = ~(self.head.inside | self.vessels)
         gaps = close_gaps(self.bone, 2.0, self.step) & outside
         return self.bone | (fill_holes(self.bone | gaps) & outside & (self.head.values > -120))
 
@@ -514,10 +558,32 @@ STRUCTURES = (
     "dura",
 )
 OPEN_MM2 = 500.0  # a burr hole has 150 mm², a small bone flap 1000 mm²
+TURNED = 45.0  # degrees; beyond half a quarter turn, other names for the directions would fit the head better
 NO_SKULL = (
     "No closed skull was found in this CT. The image must show a large part of the inside of the skull, "
     "surrounded by bone."
 )
+# The skull base is marked as estimated for this border. The rest of the skull shares it and must say so
+VAULT_ENDS = (
+    "The bone was found in this patient. Where this part ends and the skull base begins was taken from an "
+    "average head."
+)
+WITH_CONTRAST = "This series was made with contrast agent, which makes vessels as dense as bone."
+LEFT_OUT = (
+    "Dense parts that reach more than 3 mm into the inside of the skull were left out as vessels (about "
+    "{} mL). Thin bone there may be missing too, such as the tip of a clinoid process."
+)
+NOT_TOLD_APART = (
+    "Vessels that run in the bone or along it cannot be told apart from it and are part of this mask: the "
+    "carotid arteries in the skull base and below it, venous sinuses on the inner table. Compare the mask "
+    "with the images before you use it."
+)
+MAY_BE_VESSELS = (
+    "Dense parts reach from the bone into the inside of the skull (about {} mL) and are part of this mask. "
+    "They may be vessels with contrast agent, a catheter or thin bone. If this series was made with "
+    "contrast agent, set its sequence to CT angiography and segment again."
+)
+NOTABLE_ML = 1.0  # tips of thin bone alone stay below this
 
 
 def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
@@ -534,24 +600,31 @@ def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
     layers = Layers(head)
     thick = float(scan.spacing.max())
     notes = _notes(head, thick)
-    params = {
+    params: dict[str, Any] = {
         "working_grid_mm": round(head.work.step, 2),
         "distance_to_template_mm": round(head.fit.error, 2),
     }
+    if head.turned > TURNED:
+        params["head_turned_deg"] = round(head.turned)
     is_open = head.opening_mm2 > OPEN_MM2
     missing = f"A part of the skull is missing (about {head.opening_mm2 / 100:.0f} cm²)"
 
     progress.report(0.3, "Separating bone")
     seen = (layers.lined(), "Share of the inner surface of the skull where the image shows bone.")
     base_too = "skull_base" in asked
+    doubts, left_out = _vessels(layers) if base_too or "skull" in asked else ([], {})
+    # Where vessels may be as dense as bone, the method has no measure of how much of the mask is bone
+    bone_seen = None if doubts else seen
     if "skull" in asked:
         collector.add(
             "skull",
             layers.skull(without_base=base_too),
-            BONE_ALGORITHM.describe(border_hu=[130, 300], **params),
+            BONE_ALGORITHM.describe(border_hu=[130, 300], **left_out, **params),
             name="Skull without its base" if base_too else None,
-            confidence=seen,
+            confidence=bone_seen,
             limitations=[
+                *doubts,
+                *([VAULT_ENDS] if base_too else []),
                 "The jaw is included as far as the image shows it.",
                 "The cervical spine was cut off along a plane taken from an average head. A part of the "
                 "first vertebra may remain.",
@@ -565,10 +638,11 @@ def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
         collector.add(
             "skull_base",
             layers.skull_base(),
-            BONE_ALGORITHM.describe(border_hu=[130, 300], **params),
+            BONE_ALGORITHM.describe(border_hu=[130, 300], **left_out, **params),
             method="estimated",
-            confidence=seen,
+            confidence=bone_seen,
             limitations=[
+                *doubts,
                 "The bone was found in this patient. Where the base ends and the vault begins was taken "
                 "from an average head.",
                 "A skull that is made on its own contains this part too.",
@@ -696,8 +770,25 @@ def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
 _SOFT = ("temporalis_muscle", "subcutaneous_tissue")
 
 
+def _vessels(layers: Layers) -> tuple[list[str], dict[str, Any]]:
+    """What a mask of bone must say when vessels with contrast agent may be part of it, and what was
+    left out of it as a vessel. Nothing when the image gives no reason."""
+    volume = float(layers.reaching.sum()) * layers.step**3 / 1000
+    amount = f"{volume:.1f}" if volume < 10 else f"{volume:.0f}"
+    if layers.head.contrast:
+        said = WITH_CONTRAST + (f" {LEFT_OUT.format(amount)}" if volume >= 0.1 else "")
+        return [said, NOT_TOLD_APART], {"left_out_as_vessels_ml": round(volume, 1)}
+    return ([MAY_BE_VESSELS.format(amount)] if volume >= NOTABLE_ML else []), {}
+
+
 def _notes(head: Head, thick: float) -> list[str]:
     notes = []
+    if head.turned > TURNED:
+        notes.append(
+            f"In this image the head lies turned by about {5 * round(head.turned / 5)} degrees against the "
+            "directions that the image names. Where its parts lie was taken from the shape of the skull. "
+            "Check left and right, front and back."
+        )
     edge = head.inside & ~ndimage.binary_erosion(head.known, border_value=0)
     if edge.sum() * head.work.step**2 > 300:
         notes.append("The image does not cover the whole head. The mask ends where the image ends.")

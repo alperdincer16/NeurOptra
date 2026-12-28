@@ -87,10 +87,13 @@ def execute(
     structures: Sequence[str],
     progress: Progress,
     workdir: Path | None,
+    alike: Sequence[int] = (),
 ) -> SegmentationOutcome:
+    """``alike`` says for every companion how many series of its sequence could have served."""
     with _directory(workdir) as work:
         progress.report(0.02, "Preparing the images")
         images, notes = _write_images(model.about, volume, companions, work)
+        notes = [*_origin(companions, alike), *notes]
         output = work / "output"
         output.mkdir()
         _run(_command(model, images, output, work), model, work, progress)
@@ -120,6 +123,45 @@ def _directory(given: Path | None) -> Iterator[Path]:
 
 
 # ------------------------------------------------------------------------------------- images
+
+
+def _identity(image: Volume) -> dict[str, Any]:
+    """What tells one series of a case from another, without anything that names the patient."""
+    found = {
+        "sequence": image.sequence,
+        "description": image.description,
+        # Given by whoever knows the database; the files themselves have no such number
+        "series_id": image.metadata.get("series_id"),
+        "series_number": image.metadata.get("series_number"),
+        "dims": [int(size) for size in image.dims],
+        "spacing_mm": [round(float(size), 3) for size in image.spacing],
+    }
+    return {key: value for key, value in found.items() if value not in (None, "")}
+
+
+def _called(image: Volume) -> str:
+    """A series in the words by which a person finds it in the case."""
+    parts = [f"{image.sequence} “{image.description}”" if image.description else str(image.sequence)]
+    number = image.metadata.get("series_number")
+    if isinstance(number, int | float):
+        parts.append(f"series {number:g}")
+    parts.append(" × ".join(f"{size:.3g}" for size in image.spacing) + " mm")
+    return ", ".join(parts)
+
+
+def _origin(companions: Sequence[Companion], alike: Sequence[int]) -> list[str]:
+    """Says which other series a result rests on, and where the model had a choice nobody made."""
+    notes = []
+    for number, companion in enumerate(companions):
+        image = companion.header
+        note = f"The model also read another series of this case: {_called(image)}."
+        if number < len(alike) and alike[number] > 1:
+            note += (
+                f" The case has {alike[number]} {image.sequence} series that fit. "
+                "Check that this one is from the examination you mean."
+            )
+        notes.append(note)
+    return notes
 
 
 def _oriented(data: npt.NDArray[Any], affine: Affine, axes: str) -> tuple[npt.NDArray[Any], Affine]:
@@ -390,6 +432,7 @@ def _mask(
             "params": {
                 "model": about.id,
                 "images": [volume.sequence, *(item.header.sequence for item in companions)],
+                "inputs": [_identity(volume), *(_identity(item.header) for item in companions)],
                 "files_sha256": checksum,
                 **source,
             },

@@ -14,7 +14,7 @@ from neuroptra import clock, engine
 from neuroptra.api import bodies
 from neuroptra.api.responses import immutable
 from neuroptra.api.series import series_of_case
-from neuroptra.db import new_id
+from neuroptra.db import Session, new_id
 from neuroptra.deps import CaseEdit, CaseView, ItemContext, SegmentationEdit, SegmentationView
 from neuroptra.errors import conflict, invalid
 from neuroptra.models import Blob, Segmentation, SegmentationVersion, Series
@@ -90,8 +90,17 @@ def read_segmentation(ctx: SegmentationView) -> SegmentationOut:
 
 @router.patch("/segmentations/{segmentation_id}")
 def update_segmentation(body: SegmentationPatch, ctx: SegmentationEdit) -> SegmentationOut:
-    values = bodies.sent(body, required=("name", "structure", "color", "review_status"))
+    values = bodies.sent(body, required=("name", "structure", "color", "review_status", "reviewed_version"))
     segmentation = ctx.lock()
+    seen = values.pop("reviewed_version", None)
+    if seen is not None and seen != segmentation.version:
+        # A review is a statement about voxels: it must not land on voxels the reviewer has not seen
+        raise conflict(
+            "version_conflict",
+            "This segmentation was changed in the meantime. Look at its current version before you "
+            "review it.",
+            current_version=segmentation.version,
+        )
     changed = {name: value for name, value in values.items() if getattr(segmentation, name) != value}
     review = changed.pop("review_status", None)
     for name, value in changed.items():
@@ -160,11 +169,25 @@ def _refuse_stale(current: int, base: int) -> None:
         )
 
 
+def _baseline(db: Session, segmentation_id: str) -> SegmentationVersion | None:
+    """The last version no person has touched. Edits are measured against it.
+
+    The method alone does not tell which one that is: an estimate that a person corrects is still
+    called an estimate (see :func:`_provenance`). Only an untouched version has no edited share.
+    """
+    query = select(SegmentationVersion).where(
+        SegmentationVersion.segmentation_id == segmentation_id,
+        SegmentationVersion.method.in_(masks.UNEDITED),
+        SegmentationVersion.edited_fraction.is_(None),
+    )
+    return db.scalars(query.order_by(SegmentationVersion.version.desc()).limit(1)).first()
+
+
 def _canvas(ctx: SegmentationEdit, x_base_version: Annotated[int, Header(ge=1, le=2**31 - 1)]) -> _Canvas:
     db = ctx.db
     series = db.get_one(Series, ctx.item.series_id)
     current = masks.version_of(db, ctx.item)
-    baseline = masks.baseline_of(db, ctx.item.id)
+    baseline = _baseline(db, ctx.item.id)
     blob = db.get(Blob, baseline.blob_id) if baseline else None
     db.commit()
     _refuse_stale(current.version, x_base_version)
@@ -178,14 +201,20 @@ async def _voxels(request: Request, canvas: Annotated[_Canvas, Depends(_canvas)]
 def _provenance(
     ctx: ItemContext[Segmentation], canvas: _Canvas, raw: bytearray, stored: StoredMask
 ) -> tuple[str, float | None]:
-    """The method of the new version and how much of it a person changed."""
+    """The method of the new version and how much of it a person changed.
+
+    What was estimated from an average anatomy stays ``estimated`` when a person corrects it: the
+    rest of it was still not seen in the images, and the models and reports made from it must go
+    on saying so. The changed share tells that a person worked on it, and how much.
+    """
     baseline = canvas.baseline
     if baseline is None or canvas.baseline_blob is None:
         return canvas.current.method, canvas.current.edited_fraction
     if baseline.sha256 == stored.sha256:
         return baseline.method, None  # every change was taken back
     before = masks.to_array(ctx.vault.read(canvas.baseline_blob, size=canvas.series.voxels), canvas.series)
-    return "edited", masks.changed_share(before, masks.to_array(raw, canvas.series))
+    share = masks.changed_share(before, masks.to_array(raw, canvas.series))
+    return ("estimated" if baseline.method == "estimated" else "edited"), share
 
 
 @router.put(
@@ -276,7 +305,7 @@ def duplicate(ctx: SegmentationEdit) -> SegmentationOut:
     """An independent copy of the current state. When a person has edited it, the copy starts with
     the unedited version, so that it still says how much of it was changed."""
     db, source = ctx.db, ctx.item
-    current, baseline = masks.version_of(db, source), masks.baseline_of(db, source.id)
+    current, baseline = masks.version_of(db, source), _baseline(db, source.id)
     kept = [current] if baseline is None or baseline.version == current.version else [baseline, current]
     originals = [db.get_one(Blob, version.blob_id) for version in kept]
     db.commit()
