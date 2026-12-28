@@ -1,0 +1,217 @@
+# Developer guide
+
+How to set up NeurOptra for development, how the code is organized, how it is tested and how to extend
+it. `docs/ARCHITECTURE.md` gives the overview and the rules that hold everywhere; read it first.
+
+## Setup
+
+Requirements: Python 3.11 or newer (developed with 3.13), Node.js 20.9 or newer. PostgreSQL and Redis
+are only needed for the tests that are marked `services` and for a production-like run.
+
+```bash
+cd backend
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev]"
+python3 -m neuroptra.cli migrate
+python3 -m uvicorn neuroptra.main:app --port 8000 --reload
+```
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+The web application runs on http://localhost:3000 and forwards `/api` to the API on port 8000
+(`NEUROPTRA_API_URL` changes that), so the browser sees one origin; the session cookie depends on it.
+
+Without any configuration the API runs as a development server: it creates its keys, an SQLite
+database and the encrypted file storage in `backend/var`, runs background jobs in threads, and keeps
+outgoing mail in an outbox that the sign-up pages link to. Delete `backend/var` to start from nothing.
+All settings are listed in `.env.example` and in `docs/DEPLOYMENT.md`;
+`python3 -m neuroptra.cli check-config` shows what is in effect.
+
+The frontend is written for Next.js 16 and React 19. Next.js 16 differs from earlier versions in
+places; its own documentation is in `frontend/node_modules/next/dist/docs/`, and `frontend/AGENTS.md`
+(written by Next.js) says the same for coding assistants.
+
+## Where things are
+
+### Backend (`backend/neuroptra`)
+
+| Path | Content |
+|---|---|
+| `api/` | One router per resource. Routers check access, call a service and shape the answer. |
+| `services/` | What the routers do: cases, images, masks, meshes, plans, exports, sharing, retention. |
+| `models.py`, `migrations/` | Database schema (SQLAlchemy 2) and Alembic migrations. |
+| `security/`, `access.py`, `audit.py` | Passwords, sessions, second factor, roles, the hash-chained audit trail. |
+| `storage/` | Blob stores (directory or S3) and the vault that encrypts every case with its own key. |
+| `jobs/` | Job runner (inline, threads or Celery) and the handlers: ingest, register, segment, mesh, export. |
+| `reports/` | PDF and PowerPoint. |
+| `engine.py` | The only door between the platform and the imaging library. |
+| `imaging/` | Reading DICOM, NIfTI, NRRD, masks and surfaces; orientation; de-identification; registration; resampling. |
+| `segmentation/` | The catalogue of structures, the automatic methods, and the adapter for trained models. |
+| `meshing/` | Masks to surfaces and back, surface checks, the binary mesh format. |
+| `samples/` | The two demonstration cases. |
+
+`imaging/`, `segmentation/`, `meshing/` and `samples/` form a library that knows nothing about users,
+cases or the database. It may not import from the rest of the package; the platform reaches it only
+through `engine.py`. The platform tests replace that door with a small stand-in
+(`tests/platform/fake_imaging.py`), which is why they are fast.
+
+### Frontend (`frontend/src`)
+
+| Path | Content |
+|---|---|
+| `app/` | Routes: public pages, sign-in, dashboard, case pages, administration, help, the workstation. |
+| `components/ui/` | The UI kit. Every control in the application comes from here. |
+| `components/` (others) | Page components: shell, cases, case, auth, admin, help, landing. |
+| `lib/api/` | Typed API client and the types of `docs/API.md`. |
+| `lib/geometry/` | Mesh algorithms. They run in a Web Worker and are tested without a browser. |
+| `lib/surgery/` | Surgical geometry: flaps, bone flaps, corridors, trajectories, implants, the screw check. |
+| `lib/masks/` | Voxel operations for manual segmentation. |
+| `workstation/engine/` | WebGL2 renderer: slices, volume, meshes, overlays, one context for all panes. |
+| `workstation/state/` | Stores: the plan document, view, selection, analysis, saving. |
+| `workstation/tools/` | Pointer tools; `catalog.ts` lists them with their modes and shortcuts. |
+| `workstation/panels/`, `timeline/`, `views/` | The panels around the viewport. |
+
+## Rules of the code
+
+- **One coordinate system.** Everything geometric is in case-world RAS millimeters. Voxel to world is
+  `to_world · affine`; masks share the grid of their series. See `docs/API.md`, section 1.
+- **Originals are immutable.** A change makes a new version: mesh versions (`original`, `edited`,
+  `simulated`), segmentation versions, plan revisions. Geometry made in the browser has a `local-…` id
+  until it is stored (`workstation/state/ids.ts`, `sync.ts`).
+- **Corrections and simulations are different things**, in the data model, the labels and the reports.
+- **No invented anatomy.** A method that cannot support a structure from the images says so with a
+  reason. What is derived from an average head is `estimated`.
+- **The plan is a document.** `workstation/state/plan-data.ts` holds pure functions on it; undo is a
+  snapshot of the document. Mask edits have their own history.
+- **Heavy geometry never runs on the main thread.** Use the worker client in `lib/geometry`; results
+  are transferred, so do not keep a reference to arrays you sent.
+- **No patient data in browser storage.** Nothing goes to `localStorage` or IndexedDB except
+  preferences of the interface.
+- **Words.** American English, plain words, the same term for the same thing (`services/wording.py`
+  and `lib/labels.ts` hold the labels shared by reports and screens).
+- Python: `ruff` with a line length of 110, type hints everywhere. TypeScript: strict, ESLint 9 with
+  the React hooks rules.
+
+## Tests
+
+### Backend
+
+```bash
+cd backend
+ruff check . && ruff format --check .
+python3 -m pytest -n 3
+```
+
+| Marker | Meaning | How to run |
+|---|---|---|
+| (none) | Default suite | `python3 -m pytest -n 3` |
+| `slow` | More than about ten seconds, for example whole sample cases and registration of real data | `python3 -m pytest -m slow` |
+| `network` | Downloads public de-identified data first | `python3 scripts/fetch_public_data.py`, then `python3 -m pytest -m network` |
+| `services` | Needs PostgreSQL or Redis | set `NEUROPTRA_TEST_DATABASE_URL` to an empty PostgreSQL database that may be wiped |
+| `real_library` | Runs the platform with the real imaging library instead of the stand-in | `python3 -m pytest -m real_library` |
+
+`tests/platform` covers the HTTP interface, access rules, sessions, encryption, the audit trail, jobs,
+exports and retention, including the security tests named in `docs/SECURITY.md`. `tests/imaging`
+covers the library with synthetic images whose true answer is known.
+
+`scripts/validate_imaging.py` measures the library on public data and writes the figures quoted in
+`docs/validation/`.
+
+### Frontend
+
+```bash
+cd frontend
+npm run typecheck && npm run lint && npm test
+```
+
+`npm test` runs Vitest: the geometry engine, surgical geometry, mask operations, stores and helpers.
+Vitest swallows `console.log`; write to a file when you need output from a test.
+
+### Browser tests
+
+`frontend/e2e` drives the application in Chromium against a running installation. Nothing is mocked,
+so start the API (development mode, no mail server) and the web application first. Playwright is not
+a dependency of the project; install it once with `npm install -g playwright` and
+`playwright install chromium`.
+
+```bash
+cd frontend
+NODE_PATH=$(npm root -g) NEUROPTRA_E2E_URL=http://localhost:3000 playwright test -c e2e
+```
+
+Use a production build (`npm run build && npm start`) rather than `npm run dev` for these tests: the
+development server recompiles pages while they run. The run takes several minutes.
+
+## Extending
+
+### A structure
+
+Add it to `segmentation/catalogue.py` (key, label, group, color, default opacity). The key becomes
+available in the API, the interface and the exports. If a method can find it, register the method in
+`segmentation/offers.py` with the images it needs and with what it yields: `automated` or `estimated`.
+A structure without a method can still be drawn, imported or produced by a trained model.
+
+### An automatic method
+
+A method takes volumes and returns masks with notes; it never touches files or the database. State
+when it refuses and why (`offers.py`), give it an algorithm name and version (they are stored with
+every result), test it with synthetic images in `tests/imaging`, and add its figures to
+`docs/validation/segmentation.md`.
+
+### A trained model
+
+No code is needed. A model is a folder with a `neuroptra-model.json` in `NEUROPTRA_MODELS_DIR`; it runs
+in its own process and its own Python environment. `docs/AI_MODELS.md` has the format.
+
+### A tool in the workstation
+
+Declare it in `workstation/tools/catalog.ts`, implement the pointer handling next to the similar tools
+(`tools/*.ts`), keep its options in `state/tool-options.ts` and its panel in `panels/tool-settings.tsx`.
+A tool that changes anatomy records an operation in the active step of the plan
+(`state/surgery.ts`, `state/operations.ts`); the geometry itself belongs in `lib/surgery` or
+`lib/geometry`, with tests.
+
+### A geometry operation
+
+Add it to `lib/geometry` with tests, expose it through the worker (`geometry.worker.ts`, `client.ts`), and
+document its limits in the comment of its function: `docs/VALIDATION.md` quotes them.
+
+### An API route
+
+Add the route to its router in `api/`, the logic to a service, types to `schemas/`, the description to
+`docs/API.md` and the TypeScript types to `frontend/src/lib/api/types.ts`. Every route that reads a case
+must go through the access dependencies in `deps.py`; what a user cannot see answers 404. Routes that
+change something write an audit entry.
+
+### A database change
+
+Change `models.py`, then create a migration:
+
+```bash
+cd backend
+python3 -m alembic revision --autogenerate -m "what changes"
+python3 -m neuroptra.cli migrate
+```
+
+Check the generated file by hand; the tests run the migrations on SQLite and, with `services`, on
+PostgreSQL.
+
+## Generated files
+
+| File | Made by | When to rebuild |
+|---|---|---|
+| `backend/neuroptra/assets/*` | `backend/scripts/build_assets.py` from the public ICBM 152 template | When the atlas or its labels change |
+| `frontend/public/demo/head.{json,bin}` | `backend/scripts/build_demo.py` from the cranial sample case | When the sample case changes |
+| `frontend/public/screens/*.webp` | Screenshots of the cranial sample case, 3200 × 2000 | When the workstation looks different |
+| `frontend/public/manifold.wasm` | `frontend/scripts/copy-wasm.mjs` after `npm install`; not committed | Never by hand |
+
+## Data
+
+Never commit patient images. Use the sample cases, the synthetic images of the tests, or the public
+collections of `scripts/fetch_public_data.py`, which stay outside the repository. If you test with
+clinical images on your own responsibility, de-identify them first and keep them, and every screenshot
+of them, out of the repository and out of issue trackers.
