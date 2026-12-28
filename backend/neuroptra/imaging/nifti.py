@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import math
 import struct
 import zlib
 from dataclasses import dataclass, field
@@ -15,7 +16,7 @@ import nibabel as nib
 import numpy as np
 import numpy.typing as npt
 
-from neuroptra.imaging.archive import InputFile
+from neuroptra.imaging.archive import InputFile, inflated
 from neuroptra.imaging.geometry import grid_distance_mm, shear_degrees, spacing_of
 from neuroptra.imaging.sniff import read_head
 from neuroptra.imaging.types import Affine, DataWarning, ImagingError
@@ -23,6 +24,8 @@ from neuroptra.imaging.values import to_supported
 
 _STATISTICS = {2: "correlation", 3: "t", 4: "f", 5: "z", 6: "chi2", 22: "p"}
 _LABEL_INTENT = 1002
+MAX_IMAGE_BYTES = 6 << 30  # the voxels of one image as they are stored
+_MAX_BEFORE_VOXELS = 256 << 20  # header and extensions: what a file holds before its voxels
 
 
 @dataclass(slots=True)
@@ -131,23 +134,44 @@ def _orientation(header: Any, dims: tuple[int, ...]) -> tuple[Affine, list[DataW
     return candidates[used], warnings, used
 
 
+def _is_single(head: bytes) -> bool:
+    """Whether a header is that of a file with its voxels, not of a pair of header and data file."""
+    return head[344:347] == b"n+1" or head[4:7] == b"n+2"
+
+
+def _image_class(head: bytes, single: bool) -> Any:
+    second = 540 in (int.from_bytes(head[:4], "little"), int.from_bytes(head[:4], "big"))
+    if single:
+        return nib.Nifti2Image if second else nib.Nifti1Image
+    return nib.Nifti2Pair if second else nib.Nifti1Pair if head[344:347] == b"ni1" else nib.AnalyzeImage
+
+
+def _announced(head: bytes, single: bool) -> tuple[int, int]:
+    """Where the voxels begin in their file and how many bytes they take, as the header says."""
+    try:
+        kind = _image_class(head, single).header_class
+        # The fixed part only: extensions follow it, and they may be longer than what has been unpacked
+        header = kind.from_fileobj(io.BytesIO(head[: kind.template_dtype.itemsize]))
+        size = header.get_data_dtype().itemsize * math.prod(int(n) for n in header.get_data_shape())
+        offset = max(int(header.get_data_offset()), 0)
+    except Exception as problem:  # nibabel raises many types for damaged headers
+        raise ImagingError("damaged_file", "The NIfTI header is damaged and could not be read.") from problem
+    if size > MAX_IMAGE_BYTES or offset > _MAX_BEFORE_VOXELS:
+        raise ImagingError("too_large", "The image is too large to be opened here.")
+    return offset, size
+
+
 def _load(path: Path, voxels: Path | None) -> Any:
     raw = plain_bytes(path)
-    second = 540 in (int.from_bytes(raw[:4], "little"), int.from_bytes(raw[:4], "big"))
     try:
+        kind = _image_class(raw, voxels is None)
         if voxels is None:
-            return (nib.Nifti2Image if second else nib.Nifti1Image).from_bytes(raw)
-        content = plain_bytes(voxels)
+            return kind.from_bytes(raw)
         files = {
             "header": nib.FileHolder(fileobj=io.BytesIO(raw)),
-            "image": nib.FileHolder(fileobj=io.BytesIO(content)),
+            "image": nib.FileHolder(fileobj=io.BytesIO(voxel_bytes(raw, voxels))),
         }
-        kind = nib.Nifti2Pair if second else nib.Nifti1Pair if raw[344:347] == b"ni1" else nib.AnalyzeImage
-        image = kind.from_file_map(files)
-        size = image.header.get_data_dtype().itemsize * int(np.prod(image.shape))
-        if len(content) > image.dataobj.offset + size:
-            raise foreign_voxels()
-        return image
+        return kind.from_file_map(files)
     except ImagingError:
         raise
     except Exception as problem:  # nibabel raises many types for damaged headers
@@ -175,17 +199,48 @@ def frames_in(path: Path) -> int:
     return 0
 
 
-def plain_bytes(path: Path) -> bytes:
-    """The content of a file that may be compressed."""
-    raw = path.read_bytes()
-    if raw[:2] != b"\x1f\x8b":
-        return raw
+def _unpacked(raw: bytes, most: int) -> bytes:
+    """Up to ``most`` bytes of compressed content, and one more if more would follow."""
     try:
-        return gzip.decompress(raw)
+        return inflated(raw, most)
     except (EOFError, zlib.error, OSError) as problem:
         raise ImagingError(
             "truncated_file", "The compressed file is incomplete. Copy or export it again."
         ) from problem
+
+
+def plain_bytes(path: Path) -> bytes:
+    """A NIfTI or Analyze file, or the header file of a pair, without its compression.
+
+    Of a compressed file only what its header announces is unpacked: the size of what comes out is
+    not that of what was uploaded. A file with its voxels ends with them; what follows is no part of
+    the image.
+    """
+    raw = path.read_bytes()
+    if raw[:2] != b"\x1f\x8b":
+        return raw
+    head = _unpacked(raw, 540)
+    if _is_single(head):
+        offset, size = _announced(head, single=True)
+        return _unpacked(raw, offset + size)[: offset + size]
+    content = _unpacked(raw, _MAX_BEFORE_VOXELS)
+    if len(content) > _MAX_BEFORE_VOXELS:
+        raise ImagingError("damaged_file", "The NIfTI header is damaged and could not be read.")
+    return content
+
+
+def voxel_bytes(header: bytes, path: Path) -> bytes:
+    """The data file of a pair without its compression, as far as ``header`` announces it.
+
+    A file that holds more does not belong to the header: reading on would show a part of another image.
+    """
+    offset, size = _announced(header, single=False)
+    raw = path.read_bytes()
+    if raw[:2] == b"\x1f\x8b":
+        raw = _unpacked(raw, offset + size)
+    if len(raw) > offset + size:
+        raise foreign_voxels()
+    return raw
 
 
 def read_nifti(item: InputFile, voxels: InputFile | None = None, *, statistic: bool = False) -> RawImage:
@@ -241,9 +296,12 @@ def read_nifti(item: InputFile, voxels: InputFile | None = None, *, statistic: b
 def scrub_nifti(path: Path, target: Path) -> None:
     """Copies a NIfTI or Analyze file without its free text and extensions.
 
-    Voxels, geometry and scaling stay bit for bit the same.
+    Voxels, geometry and scaling stay bit for bit the same. A file with its voxels ends with them.
     """
     raw = bytearray(plain_bytes(path))
+    if _is_single(raw):
+        begin, size = _announced(bytes(raw[:540]), single=True)
+        del raw[begin + size :]  # nothing says what follows the voxels, so it does not go into the copy
     order = "<" if struct.unpack_from("<i", raw)[0] in (348, 540) else ">"
     version2 = struct.unpack_from(order + "i", raw)[0] == 540
     if version2:
@@ -262,6 +320,13 @@ def scrub_nifti(path: Path, target: Path) -> None:
     end = max(offset, header_size) if single else len(raw)
     raw[header_size:end] = bytes(end - header_size)
     target.write_bytes(gzip.compress(bytes(raw), 6, mtime=0) if target.suffix == ".gz" else bytes(raw))
+
+
+def scrub_voxels(header: Path, voxels: Path, target: Path) -> None:
+    """Copies the data file of a pair without compression: its voxels, and zeros where they begin later."""
+    raw = plain_bytes(header)
+    begin, _ = _announced(raw, single=False)
+    target.write_bytes(bytes(begin) + voxel_bytes(raw, voxels)[begin:])
 
 
 def read_sidecar(path: Path) -> dict[str, Any]:

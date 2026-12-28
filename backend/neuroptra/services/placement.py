@@ -2,7 +2,8 @@
 
 The reference series defines the case world. Another series has a known place when it shares
 the scanner's frame of reference or the voxel grid with one whose place is known, or when a
-registration to such a series was accepted. ``Series.to_world`` holds the result.
+registration to such a series was accepted. ``Series.to_world`` holds the result. A voxel grid
+that scans of different frames of reference have tells nothing.
 
 When a series moves, everything whose place was derived from it moves along.
 """
@@ -73,14 +74,36 @@ class Placement:
             for registration in self._accepted
         )
 
+    def _sharing(self) -> Callable[[Series, Series], bool]:
+        """The test of whether two series share their voxels, as an image and what was made from it do.
+
+        The same grid means the same position only as long as nothing contradicts it. Scans that name
+        different frames of reference can have one grid, as a follow-up with the same protocol: the
+        scanner says that the patient lay differently. Such a grid belongs to no single examination,
+        so it does not place a file without a frame either, which may have been made from any of them.
+        """
+        by_matrix: dict[tuple[int, int, int], list[Series]] = {}
+        for item in self.series.values():
+            by_matrix.setdefault(item.dims, []).append(item)
+        disputed: set[str] = set()
+        for group in by_matrix.values():
+            scans = [item for item in group if item.frame_of_reference_uid]
+            if len({item.frame_of_reference_uid for item in scans}) > 1:
+                for item in group:
+                    frames = {scan.frame_of_reference_uid for scan in scans if _same_grid(item, scan)}
+                    if len(frames) > 1:
+                        disputed.add(item.id)
+        return lambda a, b: a.id not in disputed and b.id not in disputed and _same_grid(a, b)
+
     def aligned(self) -> set[str]:
         """The series whose place in the case world is known."""
         if self.reference is None:
             return set(self.series)
+        same_voxels = self._sharing()
         return self._reach(
             [self.reference],
             lambda a, b: (
-                _same_frame(a, b) or _same_grid(a, b) or self._registered(a, b) or self._registered(b, a)
+                _same_frame(a, b) or same_voxels(a, b) or self._registered(a, b) or self._registered(b, a)
             ),
         )
 
@@ -92,7 +115,8 @@ class Placement:
         """
         known = self.aligned()
         if series.id not in known:  # images of one examination fit together, wherever they are
-            known = self._reach([series], lambda a, b: _same_frame(a, b) or _same_grid(a, b))
+            same_voxels = self._sharing()
+            known = self._reach([series], lambda a, b: _same_frame(a, b) or same_voxels(a, b))
         back = np.linalg.inv(matrix(series.to_world))
         return [
             (item, back @ matrix(item.to_world) @ matrix(item.affine))
@@ -132,13 +156,14 @@ class Placement:
     def place_new(self, new: Iterable[Series]) -> None:
         """Gives series that were just added the place of what they share a frame or grid with."""
         placed = [item for item in self.series.values() if not same_matrix(item.to_world, IDENTITY)]
+        new = list(new)
+        self.series.update({item.id: item for item in new})
+        same_voxels, reference = self._sharing(), self.reference
         for item in new:
-            self.series[item.id] = item
-            reference = self.reference
             if reference is None or _same_frame(item, reference):
                 continue
-            partners = (other for other in placed if _same_frame(item, other) or _same_grid(item, other))
-            if not _same_grid(item, reference) and (partner := next(partners, None)) is not None:
+            partners = (other for other in placed if _same_frame(item, other) or same_voxels(item, other))
+            if not same_voxels(item, reference) and (partner := next(partners, None)) is not None:
                 item.to_world = partner.to_world
 
     def _move(self, moving: Series, to_world: list[list[float]], fixed: Series | None) -> None:
@@ -199,14 +224,17 @@ class Placement:
         """Makes another series the origin of the case world."""
         if series.id == self._case.reference_series_id:
             return
-        if not same_matrix(series.to_world, IDENTITY):
-            if self._has_geometry():
-                raise conflict(
-                    "reference_in_use",
-                    "Models, tracts or plans of this case are positioned relative to the current reference "
-                    "series. Another reference series would displace them. Duplicate the case without "
-                    "plans, or delete them first.",
-                )
+        # The world stays as it is only under a series that lies exactly where the reference does. One
+        # whose place is not known has not been moved either, but nothing says where it lies
+        moved = not same_matrix(series.to_world, IDENTITY)
+        if (moved or series.id not in self.aligned()) and self._has_geometry():
+            raise conflict(
+                "reference_in_use",
+                "Models, tracts or plans of this case are positioned relative to the current reference "
+                "series. Another reference series would displace them. Duplicate the case without "
+                "plans, or delete them first.",
+            )
+        if moved:
             change = np.linalg.inv(matrix(series.to_world))
             for item in self.series.values():
                 item.to_world = rows(change @ matrix(item.to_world))
@@ -243,6 +271,7 @@ class Placement:
 
     def remove(self, series: Series) -> None:
         """Takes a series out before it is deleted. All others stay where they are."""
+        known = self.aligned()  # before the series and its registrations are gone
         self.series.pop(series.id, None)
         involved = {
             item.id for item in self._accepted if series.id in (item.moving_series_id, item.fixed_series_id)
@@ -254,7 +283,9 @@ class Placement:
         if self._case.reference_series_id != series.id:
             return
         self._case.reference_series_id = None
-        unmoved = [item for item in self.series.values() if same_matrix(item.to_world, IDENTITY)]
+        unmoved = [
+            item for item in self.series.values() if item.id in known and same_matrix(item.to_world, IDENTITY)
+        ]
         if unmoved:  # lies exactly where the old one was, so nothing has to move
             self._case.reference_series_id = images.choose_reference(unmoved).id
         elif self.series and not self._has_geometry():

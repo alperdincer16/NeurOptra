@@ -318,7 +318,10 @@ def fit(
     exact = [grid for grid in grids if same_grid(label_map.dims, label_map.affine, grid.dims, grid.affine)]
 
     chosen: _Target | None = None
-    if preferred is not None and order:
+    unoriented = label_map.raw.metadata.get("orientation_source") == "none"
+    if unoriented:
+        chosen = _sharing_its_voxels(grids, exact, preferred is not None and bool(order), volumes)
+    elif preferred is not None and order:
         chosen = grids[0]  # the user named the series
         if chosen not in exact and coverage(probe, label_map.affine, chosen.dims, chosen.affine) == 0.0:
             raise ImagingError(
@@ -351,7 +354,7 @@ def fit(
     result, transferred = [], False
     for piece in label_map.pieces:
         data, resampled = place(piece.data, label_map.affine, dims, target)
-        notes = []
+        notes = [_SIDES_UNKNOWN] if unoriented else []
         if not data.any():
             text = f"'{piece.name}' lies outside the series and was left out."
             warnings.append(DataWarning("empty_mask", "warning", text))
@@ -377,6 +380,58 @@ def fit(
             )
         )
     return result
+
+
+_SIDES_UNKNOWN = (
+    "The mask file does not say how the patient lies in it. It was laid voxel by voxel onto this series, "
+    "which has the same voxel grid. Left and right, front and back may be swapped."
+)
+_NOT_PLACED = (
+    "The mask file does not say how the patient lies in it, so it was not placed: its position would be a "
+    "guess. "
+)
+
+
+def _sharing_its_voxels(
+    grids: list[_Target], exact: list[_Target], named: bool, volumes: list[Volume]
+) -> _Target:
+    """The image that a mask without orientation belongs to voxel by voxel. Refuses when there is none.
+
+    Nothing in such a file says where it lies in the patient, so it is never laid onto a series by its
+    coordinates: they are made up. It is not laid onto a series with the same matrix either, because
+    series are kept in another order of axes than their files, so that the mask could come out mirrored.
+    Only an image whose grid is exactly the one made up for the mask shares its voxels: it was read from
+    a file without orientation as well. Which image that is has to be certain: the series that the user
+    named, or the only image without orientation of the same upload.
+    """
+    if named:
+        if grids[0] in exact:
+            return grids[0]
+        raise ImagingError(
+            "no_orientation",
+            _NOT_PLACED + "Its voxel grid is not that of the chosen series. Export the mask again with its "
+            "orientation.",
+        )
+    own = [
+        grid
+        for grid in exact
+        if grid.upload is not None and volumes[grid.upload].metadata.get("orientation_source") == "none"
+    ]
+    if len(own) == 1:
+        return own[0]
+    if len(own) > 1:
+        advice = (
+            "Several images of this upload have its voxel grid, so it is not certain which one it belongs "
+            "to. Upload it with that image alone."
+        )
+    elif any(grid.reference is not None for grid in exact):
+        advice = (
+            "It has the voxel grid of a series of this case. If it was drawn on that series, upload it again "
+            "and choose the series."
+        )
+    else:
+        advice = "Export the mask again with its orientation."
+    raise ImagingError("no_orientation", _NOT_PLACED + advice)
 
 
 # Warnings about a file that a reader of the mask must know as well

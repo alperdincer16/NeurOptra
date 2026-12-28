@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from neuroptra import engine, logs
 from neuroptra.db import Session, lock_row
@@ -22,7 +23,7 @@ from neuroptra.imaging.types import (
     Volume,
 )
 from neuroptra.jobs.execution import Finish, JobContext, JobFailed
-from neuroptra.models import Case, Job, Series, Upload
+from neuroptra.models import Case, Job, Series, Upload, UploadFile
 from neuroptra.runtime import Runtime
 from neuroptra.schemas.cases import UploadOptions
 from neuroptra.services import images, masks, surfaces, tracts, uploads
@@ -35,6 +36,72 @@ from neuroptra.services.values import matrix, plain_json
 from neuroptra.storage.vault import read_uid_salt
 
 GIB = 1024**3
+
+# ----------------------------------------------------- what remains of the names of files
+#
+# Names of files and folders often hold the name of the patient or a date of birth ("MUSTERMANN_MAX_
+# 19620512/MRT_Kopf/IM0001"). When an upload is de-identified, neither the report of its import nor
+# its record keeps them. What may be told is how many files a line stands for and of which type they
+# are: the ending of a name if it is one of a known format. Any other ending may be a part of a name.
+_ENDING = re.compile(
+    r"\.(?:seg\.nrrd|(?:nii|hdr|img|raw|tar)\.gz|dcm|dicom|ima|nii|nrrd|nhdr|mh[ad]|mg[hz]|mi[fh]|mnc|img|hdr"
+    r"|par|rec|raw|stl|obj|ply|gltf|glb|vt[kpu]|tr[kx]|tck|gii|bvals?|bvecs?|json"
+    r"|pdf|docx?|rtf|csv|tsv|html?|xml|txt|jpe?g|png|bmp|gif|tiff?|zip|gz|tar|tgz|7z|rar)$",
+    re.IGNORECASE,
+)
+_NUMBER = r"([0-9][0-9,]{0,11})"
+_COUNTED = re.compile(_NUMBER + r" (\.\S+|picture|other) files")  # the library about many files at once
+_AND_MORE = re.compile(r"(.*) and " + _NUMBER + " more", re.DOTALL)
+
+
+def _ending(name: str) -> str:
+    found = _ENDING.search(name)
+    return found.group(0).lower() if found else ""
+
+
+def _number(text: str) -> int:
+    return int(text.replace(",", ""))
+
+
+def _meant(label: str) -> tuple[str, int, int]:
+    """What a line of the report stands for: a type of file, how many files of it, and how many others.
+
+    Of a group the library names the first file and counts the rest ("IM0001 and 40 more"), so only the
+    type of the first one is known.
+    """
+    more = 0
+    if group := _AND_MORE.fullmatch(label):
+        label, more = group.group(1), _number(group.group(2))
+    if counted := _COUNTED.fullmatch(label):
+        kind = counted.group(2).lower()
+        known = kind in ("picture", "other") or _ENDING.fullmatch(kind)
+        return (kind if known else ""), _number(counted.group(1)), more
+    return _ending(label), 1, more
+
+
+def without_names(rejected: list[dict[str, str]]) -> list[dict[str, str]]:
+    """The files that were not imported and why, without what they were called."""
+    sums: dict[tuple[str, str], tuple[int, int]] = {}
+    for item in rejected:
+        kind, count, more = _meant(item["file"])
+        if not kind:  # the type of none of them is known, so they are counted together
+            count, more = count + more, 0
+        before = sums.get((kind, item["reason"]), (0, 0))
+        sums[kind, item["reason"]] = before[0] + count, before[1] + more
+    found = []
+    for (kind, reason), (count, more) in sums.items():
+        files = "file" if count == 1 else "files"
+        if kind.startswith("."):
+            label = f"{count:,} {files} of type {kind}"
+        else:  # pictures and other files as the library sums them up, or files of no known type
+            label = f"{count:,} {kind} {files}" if kind else f"{count:,} {files}"
+        found.append({"file": f"{label} and {more:,} more" if more else label, "reason": reason})
+    return found
+
+
+def neutral_name(position: int, name: str) -> str:
+    """What the record of a de-identified upload calls a file once its data is gone."""
+    return f"file_{position + 1:04d}{_ending(name)}"
 
 
 def _library_options(options: UploadOptions, known: list[Series], salt: bytes) -> IngestOptions:
@@ -183,7 +250,7 @@ class _Import:
                 "segmentation_ids": [item.row.id for item in self.masks],
                 "mesh_ids": [item.row.id for item in self.meshes],
                 "tractogram_ids": [item.row.id for item in self.tractograms],
-                "rejected": self.rejected,
+                "rejected": without_names(self.rejected) if self.options.deidentify else self.rejected,
                 "warnings": [images.warning_json(warning) for warning in self.warnings],
             }
         )
@@ -299,3 +366,18 @@ def after_end(rt: Runtime, db: Session, job: Job, ending: str) -> None:
     upload.status = {"done": "done", "cancelled": "aborted"}.get(ending, "failed")
     if ending != "server_problem":
         uploads.discard_chunks(db, rt.store, upload)
+        if upload.options.get("deidentify", True):
+            _forget_names(db, upload)
+
+
+def _forget_names(db: Session, upload: Upload) -> None:
+    """The record of a de-identified upload stays, but not under the names of its files.
+
+    Until its data is gone the names are needed: another attempt reads the files by them.
+    """
+    files = select(UploadFile.id, UploadFile.position, UploadFile.name).where(
+        UploadFile.upload_id == upload.id
+    )
+    renamed = [{"id": id_, "name": neutral_name(position, name)} for id_, position, name in db.execute(files)]
+    if renamed:
+        db.execute(update(UploadFile), renamed)

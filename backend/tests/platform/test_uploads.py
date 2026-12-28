@@ -59,7 +59,8 @@ def test_an_interrupted_upload_goes_on(alice, rt):
     alice.chunk(upload["id"], notes["id"], 0, b"hello")
     job = alice.job(alice.post(f"/uploads/{upload['id']}/complete", status=202).json())
     assert len(job["result"]["series_ids"]) == 1
-    assert job["result"]["rejected"] == [{"file": "notes.txt", "reason": "This is not an image."}]
+    # The upload is de-identified, so the report tells the type of a file and not its name
+    assert job["result"]["rejected"] == [{"file": "1 file of type .txt", "reason": "This is not an image."}]
     # Completing again gives the same job, not a second import
     assert alice.post(f"/uploads/{upload['id']}/complete", status=202).json()["id"] == job["id"]
     assert alice.get(f"/cases/{case}").json()["counts"]["series"] == 1
@@ -239,7 +240,7 @@ def test_everything_an_import_can_bring(alice):
         0,
         1,
     ]
-    assert result["rejected"] == [{"file": "readme.txt", "reason": "This is not an image."}]
+    assert result["rejected"] == [{"file": "1 file of type .txt", "reason": "This is not an image."}]
     [warning] = alice.get(f"/series/{result['series_ids'][0]}").json()["warnings"]
     assert warning == {"code": "thick_slices", "severity": "info", "message": "The slices are 3 mm apart."}
     segmentation = alice.get(f"/segmentations/{result['segmentation_ids'][0]}").json()

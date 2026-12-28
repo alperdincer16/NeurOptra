@@ -2,12 +2,17 @@
 
 * Names from the archive are never used as paths: every member is written to a numbered
   directory under a sanitized base name.
-* Sizes are counted while writing, not taken from the headers.
+* Sizes are counted while writing, not taken from the headers. The limits on files and bytes are
+  those of the whole upload, however many archives it holds.
 * Overlapping members, absurd compression ratios, links and passwords are refused.
+* Compressed voxels of other files are unpacked only as far as the header of the file announces.
 """
 
 from __future__ import annotations
 
+import bz2
+import gzip
+import io
 import os
 import re
 import shutil
@@ -17,6 +22,7 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from neuroptra.imaging.sniff import sniff
 from neuroptra.imaging.types import Progress
@@ -53,22 +59,42 @@ class Unpacked:
 
 
 class _TooMuch(Exception):
-    pass
+    """An archive goes beyond a limit. ``shared``: the limit is that of all archives of the upload."""
+
+    def __init__(self, reason: str, shared: bool = True) -> None:
+        super().__init__(reason)
+        self.shared = shared
 
 
 @dataclass(slots=True)
 class _Budget:
+    """What the archives of one upload may unpack together, and what the open one has unpacked."""
+
     limits: Limits
-    packed: int
-    files: int = 0
+    packed: int = 0  # size of the uploaded archive that is open
+    own: int = 0  # bytes unpacked from it, with the archives inside it
+    files: int = 0  # of all archives of the upload
     written: int = 0
 
     def add(self, count: int) -> None:
         self.written += count
+        self.own += count
         if self.written > self.limits.total_bytes:
             raise _TooMuch("it holds more data than NeurOptra accepts in one upload")
-        if self.written > self.limits.ratio_from and self.written > self.limits.ratio * max(self.packed, 1):
-            raise _TooMuch("its compression ratio is implausible for medical images")
+        if self.own > self.limits.ratio_from and self.own > self.limits.ratio * max(self.packed, 1):
+            raise _TooMuch("its compression ratio is implausible for medical images", shared=False)
+
+
+def inflated(packed: bytes, most: int, encoding: Literal["gzip", "bzip2"] = "gzip") -> bytes:
+    """Compressed data without its compression: ``most`` bytes, and one more if more would follow.
+
+    How much comes out cannot be told from what goes in: a few kilobytes unpack to gigabytes. So the
+    caller says how much the header of its file announces, and nothing is unpacked beyond that.
+    Data that is damaged or ends early raises EOFError, OSError or zlib.error.
+    """
+    stream = io.BytesIO(packed)
+    with gzip.GzipFile(fileobj=stream) if encoding == "gzip" else bz2.BZ2File(stream) as source:
+        return source.read(most + 1)
 
 
 def safe_name(name: str) -> str:
@@ -167,8 +193,8 @@ def _as_uploaded(files: list[Path]) -> list[InputFile]:
 
 def unpack(files: list[Path], workdir: Path, progress: Progress, limits: Limits | None = None) -> Unpacked:
     """Replaces ZIP files by their members; other files pass through."""
-    limits = limits or Limits()
     out = Unpacked()
+    budget = _Budget(limits or Limits())  # one for all archives: many small ones add up like a large one
     for index, item in enumerate(_as_uploaded(files)):
         path = item.path
         if sniff(path) != "zip":
@@ -176,12 +202,17 @@ def unpack(files: list[Path], workdir: Path, progress: Progress, limits: Limits 
             continue
         progress.report(index / len(files), "Unpacking the archive")
         before = len(out.files)
-        budget = _Budget(limits, path.stat().st_size)
+        files_before, written_before = budget.files, budget.written
+        budget.packed, budget.own = path.stat().st_size, 0
         target = workdir / f"unpacked{index:03d}"
         try:
             _extract(item, f"{item.name}/" if len(files) > 1 else "", target, budget, 0, out)
         except _TooMuch as problem:
             shutil.rmtree(target, ignore_errors=True)
             del out.files[before:]
-            out.rejected.append((item.name, f"The archive was not opened: {problem}."))
+            # What was given up is gone from the disk and no longer counts
+            budget.files, budget.written = files_before, written_before
+            earlier = problem.shared and (files_before or written_before)
+            others = "with the archives before it, " if earlier else ""
+            out.rejected.append((item.name, f"The archive was not opened: {others}{problem}."))
     return out

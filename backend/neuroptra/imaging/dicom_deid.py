@@ -22,7 +22,7 @@ from pydicom.dataelem import DataElement
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.sequence import Sequence
 from pydicom.tag import BaseTag
-from pydicom.uid import UID
+from pydicom.uid import UID, ExplicitVRBigEndian, ExplicitVRLittleEndian, ImplicitVRLittleEndian
 
 from neuroptra.imaging.classify import agent_given, as_strings
 from neuroptra.imaging.dicom_tags import b_value_of, text_of
@@ -201,6 +201,21 @@ def _code(value: str, meaning: str) -> Dataset:
     return item
 
 
+def _transfer_syntax(dataset: Dataset) -> UID:
+    """The transfer syntax of a data set.
+
+    A file without the header of the file format, as older scanners and some archives write them, does
+    not name it. It is then the encoding in which the parser could read the file.
+    """
+    stated = getattr(dataset, "file_meta", None)
+    if stated is not None and stated.get("TransferSyntaxUID"):
+        return UID(str(stated.TransferSyntaxUID))
+    implicit, little = dataset.original_encoding
+    if implicit:
+        return ImplicitVRLittleEndian
+    return ExplicitVRBigEndian if little is False else ExplicitVRLittleEndian
+
+
 def deidentify(dataset: Dataset, salt: bytes) -> Dataset:
     """Cleans a complete DICOM file in place, keeping transfer syntax and pixel bytes."""
 
@@ -230,12 +245,11 @@ def deidentify(dataset: Dataset, salt: bytes) -> Dataset:
     )
     dataset.LongitudinalTemporalInformationModified = "REMOVED"
 
-    old = dataset.file_meta
     meta = FileMetaDataset()
     meta.FileMetaInformationVersion = b"\x00\x01"
     meta.MediaStorageSOPClassUID = UID(str(dataset.get("SOPClassUID", "")))
     meta.MediaStorageSOPInstanceUID = UID(str(dataset.get("SOPInstanceUID", "")))
-    meta.TransferSyntaxUID = old.TransferSyntaxUID
+    meta.TransferSyntaxUID = _transfer_syntax(dataset)
     meta.ImplementationClassUID = UID(IMPLEMENTATION_UID)
     meta.ImplementationVersionName = "NEUROPTRA_1"
     dataset.file_meta = meta

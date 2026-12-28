@@ -79,7 +79,7 @@ def test_a_problem_of_the_data_is_explained(alice, rt):
     assert counts(rt) == (0, 0)  # trying again would not help, so nothing is kept
     job = alice.upload(case, {"a.txt": b"x", "b.txt": b"x"}, "failed")
     assert job["error"] == "None of the files could be imported. This is not an image."
-    assert [item["file"] for item in job["result"]["rejected"]] == ["a.txt", "b.txt"]
+    assert [item["file"] for item in job["result"]["rejected"]] == ["2 files of type .txt"]  # de-identified
 
 
 @pytest.mark.parametrize(

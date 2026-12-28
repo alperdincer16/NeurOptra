@@ -6,19 +6,21 @@ data file. Only files of the same upload are ever opened.
 
 from __future__ import annotations
 
-import bz2
 import gzip
+import math
 import re
 import zlib
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
 
-from neuroptra.imaging.archive import InputFile
+from neuroptra.imaging.archive import InputFile, inflated
 from neuroptra.imaging.geometry import spacing_of
-from neuroptra.imaging.nifti import RawImage, check_grid, foreign_voxels
+from neuroptra.imaging.naming import clean_description
+from neuroptra.imaging.nifti import MAX_IMAGE_BYTES, RawImage, check_grid, foreign_voxels
 from neuroptra.imaging.partners import Partners
 from neuroptra.imaging.types import DataWarning, ImagingError
 from neuroptra.imaging.values import to_supported
@@ -46,6 +48,12 @@ _SPACES = {
 }
 _VECTOR = re.compile(r"\(([^)]*)\)|none", re.IGNORECASE)
 _MAX_HEADER = 4 << 20
+_PACKED: dict[str, Literal["gzip", "bzip2"]] = {
+    "gzip": "gzip",
+    "gz": "gzip",
+    "bzip2": "bzip2",
+    "bz2": "bzip2",
+}
 
 
 def _split_header(path: Path) -> tuple[list[str], bytes]:
@@ -91,24 +99,31 @@ def _vectors(text: str) -> list[npt.NDArray[np.float64] | None]:
 
 
 def _decode(raw: bytes, encoding: str, expected: int, skip: int, lines: int) -> bytes:
-    """The voxels and whatever follows them."""
+    """The voxels, and at least one byte more if something follows them.
+
+    Compressed data is unpacked only as far as the header announces voxels: what comes out of it
+    has no size that could be known before.
+    """
+    start = 0
     for _ in range(lines):
-        raw = raw[raw.index(b"\n") + 1 :]
-    encoding = encoding.lower()
+        start = raw.find(b"\n", start) + 1
+        if not start:
+            raise ImagingError("bad_header", "The NRRD header skips more lines than the file has.")
+    raw, encoding = raw[start:], encoding.lower()
     if encoding == "raw":
         return raw[-expected:] if skip == -1 else raw[skip:]
-    if skip > 0:
-        raw = raw[skip:]
+    if encoding not in _PACKED:
+        # Only a name of the format is repeated: anything else is text of the file, which is not shown
+        named = f"'{encoding}'" if encoding in ("txt", "text", "ascii", "hex") else "this"
+        raise ImagingError("unsupported_encoding", f"NRRD files with {named} encoding are not supported.")
+    if expected > MAX_IMAGE_BYTES:
+        raise ImagingError("too_large", "The image is too large to be opened here.")
     try:
-        if encoding in ("gzip", "gz"):
-            return gzip.decompress(raw)
-        if encoding in ("bzip2", "bz2"):
-            return bz2.decompress(raw)
+        return inflated(raw[skip:] if skip > 0 else raw, expected, _PACKED[encoding])
     except (EOFError, OSError, zlib.error, ValueError) as problem:
         raise ImagingError(
             "truncated_file", "The compressed voxel data is incomplete. Export the file again."
         ) from problem
-    raise ImagingError("unsupported_encoding", f"NRRD files with '{encoding}' encoding are not supported.")
 
 
 def _detached(item: InputFile, name: str, extra: list[str], partners: Partners) -> list[InputFile]:
@@ -158,10 +173,8 @@ def data_files(item: InputFile, partners: Partners) -> list[InputFile]:
         return []
 
 
-def read_nrrd(item: InputFile, partners: Partners) -> RawImage:
-    """Reads an attached or detached NRRD file."""
-    lines, rest = _split_header(item.path)
-    fields, custom, extra = _parse(lines)
+def _layout(fields: dict[str, str]) -> tuple[list[int], np.dtype[Any], str]:
+    """Sizes, type and encoding of the voxels as the header states them."""
     try:
         sizes = [int(part) for part in fields["sizes"].split()]
         dtype = np.dtype(_DTYPES[fields["type"].lower()])
@@ -170,29 +183,44 @@ def read_nrrd(item: InputFile, partners: Partners) -> RawImage:
         raise ImagingError("bad_header", "The NRRD header is incomplete or not supported.") from problem
     if dtype.itemsize > 1:
         dtype = dtype.newbyteorder(">" if fields.get("endian", "little").lower() == "big" else "<")
-    count = int(np.prod(sizes))
-    if min(sizes) < 1 or count * dtype.itemsize > 16 << 30:
+    if min(sizes) < 1 or math.prod(sizes) * dtype.itemsize > 16 << 30:
         raise ImagingError("bad_header", "The NRRD header states an impossible size.")
+    return sizes, dtype, encoding
+
+
+def _stored(fields: dict[str, str], rest: bytes, parts: list[Path]) -> bytes:
+    """The voxels as the file holds them, without what lies before or behind them.
+
+    ``rest`` follows the header in its own file; ``parts`` are the data files that the header names.
+    """
+    sizes, dtype, encoding = _layout(fields)
+    expected = math.prod(sizes) * dtype.itemsize
     skip = int(fields.get("byte skip", fields.get("byteskip", "0")))
     skip_lines = int(fields.get("line skip", fields.get("lineskip", "0")))
-    expected = count * dtype.itemsize
-    sources = [item.path]
-    name = fields.get("data file") or fields.get("datafile")
-    if name:
-        parts = _detached(item, name, extra, partners)
+    if parts:
         share = expected // len(parts)
-        pieces = [_decode(part.path.read_bytes(), encoding, share, skip, skip_lines) for part in parts]
+        pieces = [_decode(part.read_bytes(), encoding, share, skip, skip_lines) for part in parts]
         # A header that skips something describes a file of another kind, where more may follow
         if not skip and not skip_lines and any(len(piece) > share for piece in pieces):
             raise foreign_voxels()
         raw = b"".join(piece[:share] for piece in pieces)
-        sources += [part.path for part in parts]
     else:
-        raw = _decode(rest, encoding, expected, skip, skip_lines)
+        raw = _decode(rest, encoding, expected, skip, skip_lines)[:expected]
     if len(raw) < expected:
         raise ImagingError("truncated_file", "The file ends before all voxels were read. Export it again.")
-    data = np.frombuffer(raw, dtype=dtype, count=count).reshape(sizes, order="F")
-    return _assemble(item, data, fields, custom, sources)
+    return raw
+
+
+def read_nrrd(item: InputFile, partners: Partners) -> RawImage:
+    """Reads an attached or detached NRRD file."""
+    lines, rest = _split_header(item.path)
+    fields, custom, extra = _parse(lines)
+    sizes, dtype, _ = _layout(fields)
+    name = fields.get("data file") or fields.get("datafile")
+    parts = [part.path for part in _detached(item, name, extra, partners)] if name else []
+    raw = _stored(fields, rest, parts)
+    data = np.frombuffer(raw, dtype=dtype, count=math.prod(sizes)).reshape(sizes, order="F")
+    return _assemble(item, data, fields, custom, [item.path, *parts])
 
 
 def _assemble(
@@ -274,27 +302,123 @@ def _assemble(
     return result
 
 
-_KEEP_CUSTOM = re.compile(r"^(Segment\d+_|Segmentation_|DWMRI_|modality$)")
-_FREE_TEXT = {"content", "number", "sample units", "data file", "datafile"}
+# What a cleaned copy may say. A field or key that is not listed here is left out, and so is a value that
+# is not made of numbers and of words of the format: any other text may name the patient.
+_PLAIN_NUMBER = re.compile(r"[-+]?(?:(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?|nan|inf(?:inity)?)", re.IGNORECASE)
+_SPACE_NAMES = {f"{name}{time}" for name in _SPACES for time in ("", "-time", "t")} | {
+    f"{name}{time}" for name in ("scanner-xyz", "3d-right-handed", "3d-left-handed") for time in ("", "-time")
+}
+_KINDS = (
+    r"domain|space|time|list|point|vector|covariant-vector|normal|stub|scalar|complex|quaternion|none|\?\?\?"
+    r"|[234]-vector|3-gradient|3-normal|(?:3|rgb|hsv|xyz|4|rgba)-color|[23]d-(?:masked-)?(?:symmetric-)?matrix"
+)
+_UNITS = r'(?:"(?:mm|cm|m|um|sec|msec|usec|s|ms|us)?"\s*)+'
+_REPRESENTATIONS = r"(?:(?:Binary labelmap|Closed surface|Fractional labelmap|Planar contour)\|?)+"
+
+_Check = Callable[[str], str | None]  # the value to write, or None if the line is left out
+
+
+def _number(token: str) -> str | None:
+    if _PLAIN_NUMBER.fullmatch(token):
+        return token
+    try:  # what the reader took for a number although it is spelled in an unusual way
+        value = float(token)
+    except ValueError:
+        return None
+    return repr(int(value) if value.is_integer() else value)
+
+
+def _numbers(value: str) -> str | None:
+    found = [_number(token) for token in value.split()]
+    return " ".join(token for token in found if token) if found and all(found) else None
+
+
+def _vector_text(value: str) -> str | None:
+    """The vectors that the reader finds in a value, without what stands between them."""
+    found = []
+    for match in _VECTOR.finditer(value):
+        if match.group(1) is None:
+            found.append("none")
+            continue
+        parts = [_number(part.strip()) for part in match.group(1).split(",")]
+        if not all(parts):
+            return None
+        found.append(f"({','.join(part for part in parts if part)})")
+    return " ".join(found) or None
+
+
+def _matching(form: str) -> _Check:
+    return lambda value: value if re.fullmatch(form, value, re.IGNORECASE) else None
+
+
+def _each(form: str) -> _Check:
+    """Word by word; a word that the format does not know becomes its sign for an unknown one."""
+    return lambda value: " ".join(
+        word if re.fullmatch(form, word, re.IGNORECASE) else "???" for word in value.split()
+    )
+
+
+_Rules = tuple[tuple[str, _Check], ...]  # the form of a name, and the check of its value
+_FIELDS: _Rules = (
+    (r"type", lambda value: value if value.lower() in _DTYPES else None),
+    (r"endian", _matching("little|big")),
+    (r"space", lambda value: value if value.lower() in _SPACE_NAMES else None),
+    (r"kinds", _each(_KINDS)),
+    (r"centerings|centers", _each(r"cell|node|none|\?\?\?")),
+    (r"(?:space )?units", _matching(_UNITS)),
+    (r"space directions|space origin|measurement frame", _vector_text),
+    (r"(?:space )?dimension|sizes|spacings|thicknesses|axis ?m(?:in|ax)s|block ?size", _numbers),
+    (r"(?:old ?)?m(?:in|ax)", _numbers),
+)
+_KEYS: _Rules = (
+    (r"modality", _matching("DWMRI")),
+    (r"DWMRI_(?:b-value|gradient_\d+|NEX_\d+)", _numbers),
+    (r"Segment\d+_(?:LabelValue|Layer|Extent|Color|ColorAutoGenerated|NameAutoGenerated)", _numbers),
+    (r"Segment\d+_ID", _matching(r"Segment_\d+")),
+    (r"Segment\d+_Name", lambda value: clean_description(value) or None),
+    (r"Segmentation_(?:Master|Source)Representation", _matching(_REPRESENTATIONS)),
+    (r"Segmentation_ContainedRepresentationNames", _matching(_REPRESENTATIONS)),
+    (r"Segmentation_ReferenceImageExtentOffset", _numbers),
+)
+
+
+def _allowed(rules: _Rules, name: str, value: str) -> str | None:
+    """What a cleaned copy says under this name, or None if it says nothing."""
+    for form, check in rules:
+        if re.fullmatch(form, name):
+            return check(value)
+    return None
+
+
+def _cleaned(lines: list[str], encoding: str) -> list[str]:
+    """The header lines of a copy that holds its voxels right behind them."""
+    fields, custom, _ = _parse(lines)
+    kept = [lines[0][:8] if re.fullmatch(r"NRRD000\d", lines[0][:8]) else "NRRD0005"]
+    for name, value in fields.items():
+        if name == "encoding":
+            kept.append(f"encoding: {encoding}")
+        elif (clean := _allowed(_FIELDS, name, value)) is not None:
+            kept.append(f"{name}: {clean}")
+    kept += [
+        f"{key}:={clean}"
+        for key, value in custom.items()
+        if (clean := _allowed(_KEYS, key, value)) is not None
+    ]
+    return kept
 
 
 def scrub_nrrd(path: Path, data: list[Path], target: Path) -> None:
-    """Writes one attached NRRD without comments, free text or unknown key/value pairs.
+    """Writes one attached NRRD that holds what is needed to read its voxels, and the voxels.
 
-    Encoded voxels are copied byte for byte.
+    Nothing else of the file comes along: no comment, no free text, no field or key that is not known
+    here, and nothing that lies before or behind the voxels. The voxels stay bit for bit the same;
+    compressed ones are compressed anew.
     """
     lines, rest = _split_header(path)
     if len(data) > 1:
         raise ImagingError("unsupported_encoding", "The voxels are spread over several files.")
-    kept = [lines[0]]
-    for line in lines[1:]:
-        if line.startswith("#") or not line.strip():
-            continue
-        if ":=" in line and (": " not in line or line.index(":=") < line.index(": ")):
-            if _KEEP_CUSTOM.match(line):
-                kept.append(line)
-            continue
-        if line.split(":", 1)[0].strip().lower() not in _FREE_TEXT:
-            kept.append(line)
-    payload = data[0].read_bytes() if data else rest
-    target.write_bytes("\n".join(kept).encode("latin-1") + b"\n\n" + payload)
+    fields = _parse(lines)[0]
+    voxels = _stored(fields, rest, data)
+    plain = fields["encoding"].lower() == "raw"
+    header = "\n".join(_cleaned(lines, "raw" if plain else "gzip")).encode("latin-1") + b"\n\n"
+    target.write_bytes(header + (voxels if plain else gzip.compress(voxels, 6, mtime=0)))

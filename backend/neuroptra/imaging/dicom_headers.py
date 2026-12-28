@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import io
+import os
+import warnings
+import zlib
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -10,6 +14,9 @@ import numpy.typing as npt
 import pydicom
 from pydicom.dataset import Dataset
 from pydicom.errors import InvalidDicomError
+from pydicom.filebase import DicomBytesIO
+from pydicom.filereader import read_dataset
+from pydicom.tag import BaseTag
 
 from neuroptra.imaging.archive import InputFile
 from neuroptra.imaging.classify import as_strings
@@ -43,6 +50,16 @@ _OTHER_OBJECTS = (
     ("1.2.840.10008.5.1.4.38", "Hanging protocols hold no images."),
 )
 _CT_CLASSES = ("1.2.840.10008.5.1.4.1.1.2",)
+# Images in one file. Scanners stay far below; each image costs time and memory before a pixel is read.
+MOST_FRAMES = 200_000
+# A deflated data set may unpack to this much before its pixels (objects of many frames describe each
+# of them) and behind them (padding, signatures)
+_MOST_BEFORE_PIXELS = 256 << 20
+_BEHIND_PIXELS = 1 << 20
+_FIRST = 1 << 20  # what is unpacked to begin with: nearly every header ends within it
+_BLOCK = 1 << 20
+_PIXELS = (0x7FE00008, 0x7FE00009, 0x7FE00010)
+_UNDEFINED = 0xFFFFFFFF
 
 
 @dataclass(slots=True)
@@ -99,11 +116,120 @@ class Headers:
     study_dates: dict[str, str] = field(default_factory=dict)  # study -> date, for ordering only
 
 
+class _Unpacker:
+    """Unpacks deflated data piece by piece, so that no more is held than was asked for."""
+
+    def __init__(self, packed: bytes) -> None:
+        self._packed, self._next, self._waiting = memoryview(packed), 0, b""
+        self._stream = zlib.decompressobj(-zlib.MAX_WBITS)  # a data set is packed without head or checksum
+
+    @property
+    def complete(self) -> bool:
+        """Whether the data was unpacked to the end it marks itself."""
+        return self._stream.eof
+
+    def take(self, most: int) -> bytes:
+        """The next ``most`` bytes; fewer only where the data ends."""
+        pieces, size = [], 0
+        while size < most and not self._stream.eof:
+            if not self._waiting:
+                self._waiting = bytes(self._packed[self._next : self._next + _BLOCK])
+                self._next += _BLOCK
+            piece = self._stream.decompress(self._waiting, min(most - size, _BLOCK))
+            if not piece and not self._waiting:
+                break  # nothing was left to unpack: the data ends early
+            self._waiting = self._stream.unconsumed_tail
+            pieces.append(piece)
+            size += len(piece)
+        return b"".join(pieces)
+
+
+def _pixels(unpacked: bytes) -> tuple[int, int] | None:
+    """Where the pixels of an unpacked data set begin as an element, and where the header says they end."""
+    stream = DicomBytesIO(unpacked)
+    ends: list[int] = []
+
+    def at_pixels(tag: BaseTag, _: str | None, length: int) -> bool:
+        if tag in _PIXELS:
+            ends.append(stream.tell() + (0 if length == _UNDEFINED else length))
+        return bool(ends)
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # about a data set that ends early, as a part of one does
+            read_dataset(stream, False, True, stop_when=at_pixels)
+    except MemoryError:
+        raise
+    except Exception:  # the same data fails in the same way where the file is read
+        return None
+    return (stream.tell(), ends[0]) if ends else None
+
+
+def _up_to_pixels(packed: bytes) -> bytes:
+    """The deflated data set of a file without its pixels, packed again for pydicom.
+
+    pydicom unpacks a deflated data set whole, whatever is asked of it, and keeps it. Deflated data can
+    be a thousand times smaller than what it holds, so a small file could fill the memory. Here the data
+    is unpacked piece by piece and measured: it may hold what its own header announces, which is the
+    elements before the pixels, the pixels and a little behind them. A file that holds more is refused.
+    """
+    unpacker = _Unpacker(packed)
+    size = most = 0
+    try:
+        head = unpacker.take(_FIRST)
+        ended = len(head) < _FIRST
+        while (found := _pixels(head)) is None and not ended and len(head) < _MOST_BEFORE_PIXELS:
+            wanted = min(7 * len(head), _MOST_BEFORE_PIXELS - len(head))
+            more = unpacker.take(wanted)
+            head, ended = head + more, len(more) < wanted
+        if found is None and not ended:
+            raise ImagingError("too_large", "The DICOM header is too large to be opened here.")
+        if found is not None:
+            size, most = len(head), found[1] + _BEHIND_PIXELS
+            while not ended and size <= most:
+                piece = len(unpacker.take(_BLOCK))
+                size, ended = size + piece, piece < _BLOCK
+    except zlib.error:
+        return packed  # damaged: pydicom fails on it in the same way, and the file is refused for that
+    if size > most:
+        raise ImagingError(
+            "damaged_file",
+            "The compressed file holds more data than its header announces. Export it again without "
+            "compression.",
+        )
+    if not unpacker.complete:
+        raise ImagingError("truncated_file", "The compressed file is incomplete. Export it again.")
+    if found is None:
+        return packed  # no pixels, and all of it is known to be small
+    packer = zlib.compressobj(1, wbits=-zlib.MAX_WBITS)
+    return packer.compress(head[: found[0]]) + packer.flush()
+
+
+class _Measured(io.BufferedReader):
+    """A file as pydicom reads it, except for the one thing it reads to the end at once.
+
+    That is the data set of a file in the deflated transfer syntax, which pydicom then unpacks.
+    """
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        data = super().read(size)
+        return data if size is not None and size >= 0 else _up_to_pixels(data)
+
+
 def read_header(item: InputFile) -> DicomFile:
     """Parses one file up to its pixels."""
     try:
-        dataset = pydicom.dcmread(item.path, stop_before_pixels=True, force=True)
-    except (InvalidDicomError, EOFError, OSError, ValueError, KeyError, AttributeError) as problem:
+        with _Measured(io.FileIO(os.fspath(item.path))) as file:
+            dataset = pydicom.dcmread(file, stop_before_pixels=True, force=True)
+    except (
+        InvalidDicomError,
+        EOFError,
+        OSError,
+        ValueError,
+        KeyError,
+        AttributeError,
+        zlib.error,
+    ) as problem:
         raise ImagingError("damaged_file", "The DICOM header is damaged.") from problem
     sop_class = text_of(dataset, "SOPClassUID")
     if not sop_class and "PixelSpacing" not in dataset and "Rows" not in dataset:
@@ -234,9 +360,32 @@ def _frame(file: DicomFile, index: int | None) -> Frame | None:
     )
 
 
+def _announced(file: DicomFile) -> int:
+    """How many images a file says it holds, checked against what it tells about each of them.
+
+    The number is one the file states about itself, and work is done for every image it counts. So it
+    has to be covered by the descriptions of the single images, which take room in the file.
+    """
+    count = int(number_of(file.dataset, "NumberOfFrames") or 1)
+    if count == 1:
+        return count
+    if count < 1:
+        raise ImagingError("damaged_file", "The DICOM header is damaged.")
+    if count > MOST_FRAMES:
+        raise ImagingError("too_large", "The file holds too many images to be opened here.")
+    described = value_of(file.dataset, "PerFrameFunctionalGroupsSequence")
+    if described is None or not len(described):
+        raise ImagingError(
+            "no_position", "The file holds several images but does not say where each of them lies."
+        )
+    if count > len(described):
+        raise ImagingError("damaged_file", "The file announces more images than it describes.")
+    return count
+
+
 def frames_of(file: DicomFile) -> list[Frame]:
     """All slices of a file. Raises when they have no position in space."""
-    count = int(number_of(file.dataset, "NumberOfFrames") or 1)
+    count = _announced(file)
     multi = count > 1 or "PerFrameFunctionalGroupsSequence" in file.dataset
     found = [_frame(file, index if multi else None) for index in range(count)]
     frames = [frame for frame in found if frame is not None]

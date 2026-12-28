@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
@@ -28,13 +29,14 @@ from neuroptra.imaging.mesh_read import Kind as MeshKind
 from neuroptra.imaging.mesh_read import read_meshes, scrub_mesh
 from neuroptra.imaging.naming import clean_description, sequence_from_text
 from neuroptra.imaging.nifti import (
+    MAX_IMAGE_BYTES,
     RawImage,
     frames_in,
-    plain_bytes,
     read_gradients,
     read_nifti,
     read_sidecar,
     scrub_nifti,
+    scrub_voxels,
 )
 from neuroptra.imaging.nrrdfile import data_files, read_nrrd, scrub_nrrd
 from neuroptra.imaging.partners import VOXELS, Partners
@@ -56,7 +58,6 @@ from neuroptra.imaging.values import looks_like_hounsfield
 
 log = logging.getLogger(__name__)
 
-_MAX_BYTES = 6 << 30
 _REASONS: dict[Kind, str] = {
     "empty": "The file is empty.",
     "archive": "This archive format is not supported. Use ZIP or upload the files directly.",
@@ -238,7 +239,29 @@ def _read_dicom(job: _Job, progress: Progress) -> None:
     items = job.files.get("dicom", [])
     if not items:
         return
-    found = read_dicom(items, job.options, job.workdir, progress)
+    try:
+        found = read_dicom(items, job.options, job.workdir, progress)
+    except (Cancelled, ImagingError):
+        raise
+    except Exception as problem:
+        # The reader answers for each series by itself. What it did not foresee must still not cost the
+        # files of other formats, so the DICOM files are given up together and the import goes on
+        where = traceback.extract_tb(problem.__traceback__)[-1]
+        log.error(
+            "The DICOM files could not be read: %s in %s, line %s",
+            type(problem).__name__,
+            where.name,
+            where.lineno,
+        )
+        more = f" and {len(items) - 1:,} more" if len(items) > 1 else ""
+        reason = (
+            "The DICOM files are too large to be opened here."
+            if isinstance(problem, MemoryError)
+            else "The DICOM files could not be read: one of them is damaged or uses an unusual variant of "
+            "the format."
+        )
+        job.reject(f"{items[0].name}{more}", reason)
+        return
     job.result.volumes += found.volumes
     job.result.rejected += found.rejected
     job.result.warnings += found.warnings
@@ -267,7 +290,7 @@ def _read_images(job: _Job, progress: Progress) -> None:
                 raw = read_nifti(item, voxels, statistic=activation)
             else:
                 raw = read_nifti(item, statistic=activation)
-            if raw.data.nbytes > _MAX_BYTES:
+            if raw.data.nbytes > MAX_IMAGE_BYTES:
                 raise ImagingError("too_large", "The image is too large to be opened here.")
             if is_mask(raw, job.options.kind):
                 job.label_maps.append((item.name, partial(read_label_map, raw, job.options)))
@@ -474,7 +497,7 @@ def _preserve(job: _Job, raw: RawImage) -> list[Path]:
         header = job.copy_path(".hdr")
         scrub_nifti(first, header)
         voxels = header.with_suffix(".img")
-        voxels.write_bytes(plain_bytes(others[0]))
+        scrub_voxels(first, others[0], voxels)
         return [header, voxels]
     target = job.copy_path(".nii.gz" if compressed else ".nii")
     scrub_nifti(first, target)
