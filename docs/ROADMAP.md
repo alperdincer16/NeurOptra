@@ -20,6 +20,7 @@ cranial workflow.
 | Background jobs with progress (threads in development, Celery in production) | Done |
 | Linked axial, coronal, sagittal and 3D views, oblique planes, window presets, measurements | Done |
 | Fusion, MIP and MinIP slabs, volume rendering, clip planes, side-by-side comparison | Done |
+| Light on the surfaces (brightness; from the camera or from above), volumes in mL or cm³ | Done; volume rendering has a light of its own |
 | Rigid, affine and deformable registration with an error estimate and accept or reject | Done |
 | 4D series (diffusion, time series) | Shown frame by frame; no analysis |
 
@@ -63,11 +64,12 @@ cranial workflow.
 | Sphenoid wing, clinoid and skull base work | With the drill and cutting tools; no dedicated assistants |
 | Dural opening with flaps | Done |
 | Corridors (cylinder, cone), geometric retraction, corticectomy | Done |
-| Resection: partial, complete, cavity, residual volume, extent of resection | Done |
+| Resection: partial, complete, cavity, residual volume, extent of resection, distance to critical structures | Done |
 | Trajectories and electrodes: length, angles, corridor, what they cross, margins to critical structures, microscope and endoscope views | Done |
 | Spine: laminectomy, hemilaminectomy, laminotomy, laminoplasty, facetectomy, durotomy, canal measures | Done on the sample case; further work on hold |
 | Pedicle screws with dimensions, breach check and grade | Done on the sample case; further work on hold |
-| Tractography and activation maps: import, display, distance to tumor and cavity | Done for imported results |
+| Tractography: import, display, distance of the fibers to planned paths, tumor, residual tumor and cavity | Done for imported results |
+| Activation maps | Import and display on the images; no measurements |
 | Timeline of non-destructive steps, branches, comparison, playback | Done |
 
 ## Phase 5: Rehearsal and collaboration

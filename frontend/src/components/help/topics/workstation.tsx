@@ -26,7 +26,7 @@ export const workstation: HelpTopic = {
               ['At the bottom edge', 'What the active tool expects next, and work that is still running'],
             ]}
           />
-          <p>Choose <strong>Layout</strong> to arrange the views, or to hide a panel. <strong>Compare images</strong> shows two series in the same plane, <strong>Compare steps</strong> two steps or plans in 3D. Drag the lines between the areas to resize them. <Kbd>Z</Kbd> enlarges the view you clicked last, and brings the others back.</p>
+          <p>Choose <strong>Layout</strong> to arrange the views, or to hide a panel. <strong>Compare images</strong> shows two series in the same plane; choose the second one on the right, under <strong>Second pane</strong>. <strong>Compare steps</strong> shows two steps or plans in 3D. Drag the lines between the areas to resize them. <Kbd>Z</Kbd> enlarges the view you clicked last, and brings the others back.</p>
         </>
       ),
     },
@@ -59,7 +59,7 @@ export const workstation: HelpTopic = {
               ['Double-click with Navigate', 'Turn the model around this point from now on', ''],
               ['Right button, drag', 'Turn the model while a tool is active', 'Change contrast and brightness'],
               ['Middle button, or Shift and right button, drag', 'Move the view', 'Move the image'],
-              ['Wheel', 'Zoom', 'Scroll through the slices. With Ctrl: zoom'],
+              ['Wheel', 'Zoom', 'Scroll through the slices, one for each notch. With Ctrl: zoom'],
               ['Alt and wheel', 'Change the size of the brush, burr or outline', 'Change the size of the brush or burr'],
               ['Two fingers', 'Move, zoom and turn', 'Move and zoom'],
             ]}
@@ -113,6 +113,7 @@ export const workstation: HelpTopic = {
             <li><strong>See through the layers</strong>, in the menu of the list, makes skin, muscle, bone, dura and brain translucent. <strong>Solid layers</strong> leads back.</li>
             <li><strong>Clip planes</strong> on the right cut the scene open along a plane. The cut faces show the image. Nothing is removed from the structures.</li>
             <li><strong>Image in 3D</strong> on the right adds the slices to the 3D view, or shows the image itself as <strong>Volume rendering</strong>.</li>
+            <li><strong>Light</strong> on the right sets how bright the surfaces are lit, and whether the light comes from the camera or stays above the patient’s head.</li>
           </ul>
         </>
       ),
@@ -123,7 +124,8 @@ export const workstation: HelpTopic = {
       body: (
         <>
           <ToolTable groups={['measure']} />
-          <p>A measurement belongs to the step in which you take it. Click it to see its value on the right, whether it was taken on the original or on the simulated anatomy, and whether the structure has changed since. Volumes and surface areas need no tool: they are shown for the selected structure.</p>
+          <p>A measurement belongs to the step in which you take it. Click it to see its value on the right, whether it was taken on the original or on the simulated anatomy, and whether the structure has changed since. Between two structures it counts as simulated as soon as one of them was changed by a step.</p>
+          <p>Volumes and surface areas need no tool: they are shown for the selected structure. <strong>Units</strong> on the right shows volumes in mL or in cm³; the number is the same.</p>
         </>
       ),
     },
@@ -141,8 +143,9 @@ export const workstation: HelpTopic = {
         <>
           <ToolTable groups={['segment']} />
           <p>Choose a segmentation in the list on the right first, or create an empty one with <strong>New</strong>. <strong>Automatic</strong> starts an automatic segmentation of the images shown. The brush can paint across several slices at once, spare other masks, and take only voxels with values in a range.</p>
-          <p><strong>Refine</strong> changes the whole mask: threshold, grow or shrink, smooth, keep only the largest parts, fill enclosed holes, fill the slices between two that you drew, and combine it with another mask.</p>
+          <p><strong>Refine</strong> changes the whole mask: threshold, grow or shrink, smooth, keep only the largest parts, fill enclosed holes, fill the slices between two that you drew, and combine it with another mask. Smoothing removes thin and small parts and says so. To fill slices, the ones on screen have to show whole layers of the image; <strong>Align slices</strong> turns them that way.</p>
           <p>Changes are saved by themselves as a new version of the segmentation. The surface follows when you choose <strong>Update surface</strong>. With <strong>Smoothing</strong> you decide how far it may move away from the voxels. When you have compared the result with the images, choose <strong>Approve</strong> or <strong>Reject</strong>.</p>
+          <p>If the same segmentation was changed elsewhere while you edited it, nothing is overwritten. Your edits stay in the window until you choose <strong>Keep as new segmentation</strong> or <strong>Discard edits</strong>.</p>
         </>
       ),
     },
@@ -159,11 +162,11 @@ export const workstation: HelpTopic = {
             rows={[
               ['Selected region', 'Extrude, separate or delete the vertices, edges or faces you selected'],
               ['Repair and optimize', 'Check the surface, close holes, smooth, and change the number of triangles'],
-              ['Separate and combine', 'Split loose parts, unite, subtract or intersect two structures, or turn the surface into a mask'],
+              ['Separate and combine', 'Split loose parts; unite, subtract or intersect two structures, hidden ones too; merge solids that do not overlap; turn the surface into a mask where the step shows it'],
               ['Versions', 'Compare the shown version with another in colors, or use an earlier one'],
             ]}
           />
-          <p>An edit of a reconstruction applies to every step that shows the structure as reconstructed. The original stays in the list of versions. Every tool says how far the surface has moved, and warns when it is more than 1 mm.</p>
+          <p>An edit of a reconstruction applies to every step that shows the structure as reconstructed. The original stays in the list of versions. Every tool says how far the surface has moved, and warns when it is more than 1 mm. A long calculation offers <strong>Stop</strong>; stopping changes nothing.</p>
           <p>Moving a structure, dividing it, and merging it with another are different: they belong to the step in which you do them and count as simulated, because the anatomy of the patient does not look like that.</p>
         </>
       ),
@@ -173,7 +176,7 @@ export const workstation: HelpTopic = {
       title: 'Saving and resuming',
       body: (
         <>
-          <p>Your work is saved a few seconds after each change. The top bar shows <strong>Saved</strong>, or <strong>Not saved</strong> when the server cannot be reached. In that case your work stays in the window and is saved as soon as possible: leave the window open.</p>
+          <p>Your work is saved a few seconds after each change. The top bar shows <strong>Saved</strong>, or <strong>Not saved</strong> when the server cannot be reached. In that case your work stays in the window and is saved as soon as possible: leave the window open. A segmentation that was changed elsewhere is not saved by itself; it waits for your decision.</p>
           <p>When you open the case again, it shows the plan, the step and the views where you stopped. Undo covers the last 200 changes since you opened the plan. For anything older, the tab <strong>History</strong> lists the saved versions.</p>
           <p>If somebody else has changed the same plan, NeurOptra asks what to do: keep your version as a new plan, or discard it and open theirs.</p>
           <p>In a case that was shared with you for viewing you can look around and measure, but nothing is stored.</p>
@@ -190,7 +193,7 @@ export const workstation: HelpTopic = {
             head={['Export', 'What you get']}
             rows={[
               ['Report', 'A PDF or a presentation with pictures of the steps you choose, or the measurements as CSV'],
-              ['Models', 'Surfaces as STL, OBJ, PLY or GLB, as they are in a step or as reconstructed'],
+              ['Models', 'Surfaces as STL, OBJ, PLY or GLB, as they are in a step, or as reconstructed with your corrections'],
               ['Masks', 'Segmentations as NIfTI, NRRD or DICOM SEG'],
               ['Picture', 'The 3D view or all views as a PNG file, with a line that says whether the anatomy is simulated'],
               ['Video', 'All steps of the plan or one turn around the model. It is made in your browser; nothing is uploaded.'],

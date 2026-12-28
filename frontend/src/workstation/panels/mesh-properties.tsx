@@ -86,7 +86,7 @@ function Overview({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
           <SelectField small className="w-32" ariaLabel="Material" value={material} onChange={(v) => set({ material: v as StageObject['material'] }, 'Material')} options={[{ value: 'tissue', label: 'Tissue' }, { value: 'bone', label: 'Bone' }, { value: 'matte', label: 'Matte' }, { value: 'glossy', label: 'Glossy' }]} />
         </Pair>
         <Switch label="Wireframe" checked={object.wireframe} onChange={(wireframe) => set({ wireframe }, 'Wireframe')} />
-        <Switch label="Critical structure" description="Trajectories warn when they come close" checked={critical} disabled={readOnly} onChange={(on) => changeData(on ? 'Mark as critical' : 'Not critical', (data) => ({ ...data, critical_mesh_ids: on ? [...data.critical_mesh_ids, mesh.id] : data.critical_mesh_ids.filter((id) => id !== mesh.id) }))} />
+        <Switch label="Critical structure" description="Paths warn about it, and the distance of tumor and cavity to it is measured, also while it is hidden" checked={critical} disabled={readOnly} onChange={(on) => changeData(on ? 'Mark as critical' : 'Not critical', (data) => ({ ...data, critical_mesh_ids: on ? [...data.critical_mesh_ids, mesh.id] : data.critical_mesh_ids.filter((id) => id !== mesh.id) }))} />
       </div>
     </Section>
   );

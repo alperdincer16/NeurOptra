@@ -24,7 +24,7 @@ plans, accounts, the keys, and the record of who did what.
 
 | Who or what | What is done about it | What remains |
 |---|---|---|
-| A stranger who can reach the server | Every address needs a signed-in person, except those for signing in and the state of the server. Guessing passwords is limited and slow, and answers do not tell whether an account exists | Anybody with a mail address can register an account of their own |
+| A stranger who can reach the server | Every address needs a signed-in person, except those for signing in and the state of the server. Guessing passwords is limited and slow, and answers do not tell whether an account exists | Anybody with a mail address can register an account of their own, unless registration is limited to invitations |
 | Somebody with an account who wants the cases of others | One place decides about access, for every request. What a person may not see looks as if it did not exist. Institutions are separate, and their administrators see no cases they were not given | Mistakes in this code. A test tries every address as a stranger |
 | Somebody who was given access and does more | Viewing, editing and owning are separate rights. Access can end by itself, and ends at once when it is taken away | What has been downloaded cannot be taken back |
 | Another website that is open in the same browser | The cookie is not sent along, changes need a second code, pages cannot be embedded, and only scripts of NeurOptra run | Extensions of the browser and programs on the computer |
@@ -32,7 +32,7 @@ plans, accounts, the keys, and the record of who did what.
 | Files made to do harm | Limits for number, size and compression, names are never used as paths, contents decide what a file is, nothing from a file is run | A fault in one of the libraries that read images, see [Known gaps](#known-gaps) |
 | Somebody who wants to hide what they did | The audit trail cannot be changed by the program, and changes by others are noticed | Somebody who has both the database and the secret key |
 | Administrators of the server | | They have the keys and can read everything. Choose them accordingly |
-| Overload | Limits for the size of requests, uploads and storage, and for the time of a job; the reverse proxy limits what needs no account | Somebody with an account can keep the workers busy. Floods have to be stopped in the network |
+| Overload | Limits for the size of requests and uploads, for the storage of an account, and for the time of a job; the reverse proxy limits what needs no account | Somebody with an account can keep the workers busy. Floods have to be stopped in the network |
 
 ## Controls
 
@@ -49,13 +49,22 @@ Paths are relative to `backend/neuroptra/` unless they start with another direct
   `security/lockout.py`
 - **No hints about accounts.** Signing in, registering, a forgotten password and a repeated confirmation
   give the same answer, after the same work and the same time, whether or not the account exists. The
-  owner of an existing account gets an email instead. `api/auth.py`, `services/accounts.py`
+  owner of an existing account gets an email instead. An address that was never confirmed gets the answer
+  of a wrong password, and the page offers a new confirmation link with every refused sign-in. Two hints
+  remain: whoever holds the link of an invitation learns that the invited address has an account, and
+  somebody who is signed in learns it when they share a case with an address.
+  `api/auth.py`, `services/accounts.py`
 - **Links in emails** contain 256 random bits, work once and expire: confirming an address after 48 hours,
   a new password after 60 minutes, invitations after 7 days. The database has only their hash. An address
-  gets at most three messages of a kind per hour.
+  gets at most three messages of a kind per hour, invitations included, whoever sends them, and an
+  institution sends at most 50 invitations per hour. The email of an invitation does not carry the name of
+  the institution, because anybody can register one under any name. An invitation that is replaced or
+  withdrawn stops working at once.
 - **Second factor**: codes of an authenticator app (TOTP), each accepted once. The secret is encrypted
   with the master key. Ten recovery codes work once each and are stored as hashes. An institution can
-  demand it; open sessions then stop working until it is set up. `security/totp.py`
+  demand it; open sessions then stop working until it is set up. Turning it on takes the password, so that
+  an open session on an unattended screen is not enough to lock its owner out. The only exception is an
+  institution that demands it, within ten minutes after signing in. `security/totp.py`
 - Changing the password signs out all other devices. The owner gets an email about a new password, a
   second factor that was turned off, and a used recovery code.
 
@@ -83,14 +92,19 @@ Paths are relative to `backend/neuroptra/` unless they start with another direct
 | Role `viewer`, with any share or as the owner | yes | no | no | no |
 | Administrator of the institution, without a share | no | no | no | no |
 
-- **Institutions** are joined by invitation only. Sharing with people outside is off until an
+- **Institutions** are joined by invitation only. Moving an existing account into one takes its password
+  and, where it has one, its second factor. Sharing with people outside is off until an
   administrator allows it, and turning it off again ends it at once. Shares can expire; the institution
   can set the longest time.
 - What a person may not see answers 404, exactly like something that does not exist.
 - **Forgetting a check is hard**: every address with an identifier needs a guard that loads the object
   through its case. The server refuses to start if one has none. `deps.py`, `api/protection.py`
-- An administrator manages members, roles and rules, can move the cases of somebody who left to another
-  member, and reads the audit trail. Changes, moved cases and a downloaded trail leave an entry there.
+- An administrator manages members, roles and rules and reads the audit trail. Changes and a downloaded
+  trail leave an entry there.
+- **Cases of somebody who left**: an administrator can give them to another member, but only after the
+  account was disabled. Every case that moves leaves an entry that says who moved it, from whom and to
+  whom. This also means that an administrator can disable an account, move its cases to themselves and
+  enable it again. The trail shows it and the person is signed out, but no message is sent to them.
 
 ### Encryption
 
@@ -113,7 +127,8 @@ Paths are relative to `backend/neuroptra/` unless they start with another direct
 ### Uploads
 
 - Number, size and total of the files are limited, also for the pieces they come in, and each piece has a
-  checksum. Pieces are encrypted when they arrive. `services/uploads.py`
+  checksum. The storage of an account is checked when an upload is announced and again for every piece
+  that arrives. Pieces are encrypted when they arrive. `services/uploads.py`
 - ZIP archives are unpacked with limits for size, number, nesting and compression. Links, overlapping
   entries and passwords are refused. Names from outside are cleaned and never used as paths.
   `imaging/archive.py`, `storage/names.py`
@@ -173,6 +188,7 @@ They run with `python3 -m pytest tests/platform` in `backend/`, against SQLite o
 | `test_access.py` | Takes the list of all addresses from the application and tries each one as a stranger, as the administrator of another and of the same institution, and without signing in. Expired shares, viewers, the role `viewer`. A new address without a check stops the test and the server |
 | `test_accounts.py` | Registration, links, passwords, no hints about accounts in answer, work or time, cookies, rotation, CSRF, idle and absolute end, locks, second factor, recovery codes, password reset |
 | `test_institutions.py` | Joining by invitation only, administrators, the last administrator, rules for sharing, second factor and de-identification, retention |
+| `test_review_security.py` | What a review found: cases of active colleagues, moving an account with a second factor, floods of invitations, unconfirmed addresses, the password at the setup of the second factor, the storage limit while bytes arrive, registration by invitation only |
 | `test_collaboration.py` | Sharing, changing and ending access, comments |
 | `test_audit.py` | Ten ways to tamper with the trail, the triggers of the database, many writers at once, what is recorded and what is not |
 | `test_storage.py` | Encryption: every kind of tampering, moving files between cases, destroyed keys, replacing the master key, nothing readable on the disk. Names that try to leave the directory, work directories after a crash. Local files and a simulated S3 |
@@ -204,9 +220,10 @@ of each container, and that logs contain no codes and no names.
    the worker, which has the master key and access to the database. A fault in one of them could let a
    prepared file do harm. The containers keep it away from the internet and from the rest of the server,
    but not from the other cases. A process of its own without keys for this step would be better.
-3. **Registration is open.** There is no setting that allows only invited people. A new account sees
-   nothing of others, but can use up storage (`NEUROPTRA_STORAGE_QUOTA_GB` per account) and computing
-   time.
+3. **Registration is open by default.** A new account sees nothing of others, but can use up storage
+   (`NEUROPTRA_STORAGE_QUOTA_GB` per account) and computing time. `NEUROPTRA_REGISTRATION=invitation`
+   limits it to people who were invited by an institution; `neuroptra create-admin` then makes the first
+   administrator of each institution.
 4. **No fair share of the workers.** One person can start many jobs, and others wait. Signed-in people
    have no limit for the number of requests.
 5. **The keys are in the environment** of the API and the workers. Key management services and hardware

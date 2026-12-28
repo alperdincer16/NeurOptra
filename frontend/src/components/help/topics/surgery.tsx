@@ -59,7 +59,8 @@ export const surgery: HelpTopic = {
         <>
           <p>A <strong>Corridor</strong> follows a trajectory, so place that first. <strong>Corticectomy</strong> removes the brain inside the corridor. <strong>Retraction</strong> opens a narrow slit and pushes the tissue around it aside. Vessels and nerves inside the corridor are never cut.</p>
           <p><strong>Resect</strong> removes tumor in one of four ways: with an <strong>Aspirator</strong> that you hold, by <strong>Debulk from inside</strong> with a rim that remains, by taking <strong>What the corridor reaches</strong>, or with <strong>Remove completely</strong>. The border is the one that was segmented.</p>
-          <p><strong>Extent of resection</strong> compares the residual volume with the original one. It refers to the segmented tumor in this simulation.</p>
+          <p><strong>Extent of resection</strong> compares the residual volume with the original one. It refers to the segmented tumor in this simulation, and reads “&gt; 99%” as long as something is left.</p>
+          <p><strong>Distance to critical structures</strong> lists how far the tumor, what is left of it and the cavity are from each critical structure and from the fiber tracts that are shown. <strong>Keep in this step</strong> adds a distance to the measurements, and so to the report.</p>
         </>
       ),
     },
@@ -70,10 +71,11 @@ export const surgery: HelpTopic = {
         <>
           <ol>
             <li>Choose <strong>Trajectory</strong> and click the entry point, then the target. Slices are more exact than the 3D view.</li>
-            <li>Drag the points to adjust the path, or set them to the crosshair. <strong>Target tumor center</strong> moves the target into the middle of the tumor. <strong>Add bend</strong> makes a path that is not straight.</li>
+            <li>Drag the points to adjust the path, or set them to the crosshair. <strong>Target tumor center</strong> moves the target into the middle of the selected tumor, or of the nearest one. <strong>Add bend</strong> makes a path that is not straight.</li>
             <li>Under <strong>Corridor</strong>, give the path the width of a tube or of a cone for a microscope.</li>
           </ol>
-          <p><strong>Nearby structures</strong> lists the distance from the edge of the corridor to each visible surface, and which structures it crosses. It warns when the path cuts into a structure that is marked as critical. Vessels, ventricles, fiber tracts, the brainstem, nerves, and the spinal cord and canal are marked from the start; you can change this in the menu of each structure.</p>
+          <p><strong>Nearby structures</strong> lists the smallest gap between the corridor and each surface, taken with the width of the corridor at that depth, and which structures it crosses. It warns when the path cuts into a structure that is marked as critical. Vessels, ventricles, fiber tracts, the brainstem, nerves, and the spinal cord and canal are marked from the start; you can change this in the menu of each structure. Critical structures are compared also while they are hidden. What could not be compared is named under <strong>Not checked</strong>.</p>
+          <p>If a step has several trajectories, <strong>Compare trajectories</strong> shows their lengths, smallest margins and conflicts side by side.</p>
           <p><strong>Views along the path</strong> shows what a probe, a microscope or an endoscope would see from there.</p>
           <Caution><p>Only structures that exist as a model can be checked. Brain shift and the inaccuracy of images and registration are not included in the distances.</p></Caution>
         </>

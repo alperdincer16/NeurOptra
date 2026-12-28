@@ -311,7 +311,10 @@ needs a careful look.
 * Rigid and affine registration cannot follow what changes in the head: a growing lesion, an operation, or
   brain that shifts after the skull is opened.
 * A deformed scan is bent to fit. Its distances and volumes are no longer those of the patient, and the
-  series says so.
+  series says so. If the checks fail, no deformed scan is kept.
+* An affine registration can change the size of a scan: by up to 7 % along each axis within "good", which is
+  up to 22 % of a volume. The volumes of segmentations drawn on it are measured in the coordinates of the
+  case, like those of the surfaces, and each of them says by how much it differs from the scan.
 * Slices of 5 mm or more, scans that show only a part of the head, and motion during the scan make the
   result less certain.
 * **NeurOptra cannot tell whether two files belong to one person.** Most wrong pairs fail because they fit

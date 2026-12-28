@@ -263,6 +263,7 @@ test('the pages can be used with the keyboard alone', async ({ page, request }) 
   await expect(page.getByRole('heading', { name: 'Start with a sample case' })).toBeVisible();
 
   await page.reload();
+  await expect(page.getByRole('heading', { name: 'Start with a sample case' })).toBeVisible(); // until then there is nothing in the content to go to
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
   await page.keyboard.press('Enter');

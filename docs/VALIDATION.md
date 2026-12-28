@@ -59,6 +59,9 @@ cases.
   message instead of being cut wrongly.
 * An edited surface is compared with its original. The largest and the mean distance are stored with
   every version, and a version beyond the tolerance of the case is marked.
+* The tools of the workstation are tested on structures that were moved, turned and scaled by hand: every
+  length is in millimeters of the case. A calculation ends after 10 minutes, or when the user stops it,
+  and then changes nothing.
 
 Time for a surface of 200,000 triangles on one core of a shared computer, in milliseconds:
 
@@ -84,7 +87,8 @@ Time for a surface of 200,000 triangles on one core of a shared computer, in mil
 | Simplify | May keep more triangles than asked when fewer would change the shape. |
 | Extrude | Can cross itself in hollows. |
 | Thicken | Becomes thinner in tight grooves without saying so. |
-| Mask from a surface | Within 6 % of the volume for thin vessels at 1 mm voxels. |
+| Mask from a surface | Within 6 % of the volume for thin vessels at 1 mm voxels. The mask of a structure that was moved lies where the step shows it. |
+| Merge | Does not join surfaces. Solids that share more than 1 mm³ are refused, because the volume would count the shared part twice. A structure that was merged from overlapping solids before this rule still does. |
 
 These operations state their effect: the properties panel shows the deviation from the original and
 the change of volume after each of them.
@@ -105,7 +109,9 @@ What the figures mean:
 | Bone removed | Volume of the intersection of the bone with the tool, kerf and burr holes included. |
 | Opening area | Area of the opening on the outer and on the inner surface of the bone. |
 | Trajectory length, angles | Between entry and target, against the anatomical planes. |
-| Margin to a structure | Shortest distance between the corridor (or the line) and the surface of the structure. |
+| Margin to a structure | Smallest gap between the corridor (or the line) and the surface of the structure. Each point of the surface is compared with the width that the corridor has at that depth; the width changes evenly from the entry to the target, and the ends are rounded. For a fiber tract it is the gap to the nearest analyzed fiber. |
+| Distance to critical structures | Shortest distance between the surface of the tumor, of what is left of it or of the cavity, and that of the structure, as the step places them. 0 means that they touch or cross. If one lies inside the other, there is no distance, and the panel says "inside"; this is only decided for closed surfaces. |
+| Fibers of a tract | How many of the analyzed fibers pass through the corridor, the tumor or the cavity. Of a tract with more than 20,000 fibers, 20,000 spread evenly over the file are analyzed, and the panel says so. |
 | Pedicle screw breach | Largest distance by which the screw leaves the bone of the pedicle, graded A to E after Gertzbein and Robbins. |
 | Spinal canal | Diameters and area of the canal on the segmented surfaces, square to the canal. |
 
@@ -174,8 +180,10 @@ The computer had no graphics card; Chromium rendered in software. Under these co
 takes about 8 seconds, a resection 15 seconds, and a plan video of 21 seconds takes 3.5 minutes. With a
 graphics card the interaction is faster; this was not measured.
 
-Not tried: browsers other than Chromium, tablets with touch only, very large series (above about
-500 × 500 × 400 voxels), and several people working on one case at the same time.
+Not tried: browsers other than Chromium, tablets with touch only, and very large series (above about
+500 × 500 × 400 voxels). That a second person changes the same mask was tried once, with changes from two
+sides: the edits were kept, and could be stored as a segmentation of their own. More people working on one
+case at the same time were not tried.
 
 ## Traceability
 

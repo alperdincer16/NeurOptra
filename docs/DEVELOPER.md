@@ -88,7 +88,8 @@ through `engine.py`. The platform tests replace that door with a small stand-in
 - **The plan is a document.** `workstation/state/plan-data.ts` holds pure functions on it; undo is a
   snapshot of the document. Mask edits have their own history.
 - **Heavy geometry never runs on the main thread.** Use the worker client in `lib/geometry`; results
-  are transferred, so do not keep a reference to arrays you sent.
+  are transferred, so do not keep a reference to arrays you sent. A call ends after 10 minutes at the
+  latest (`rpc.ts`); wrap a long one in `stoppable()`, so that the user can end it earlier.
 - **No patient data in browser storage.** Nothing goes to `localStorage` or IndexedDB except
   preferences of the interface.
 - **Words.** American English, plain words, the same term for the same thing (`services/wording.py`
@@ -186,10 +187,17 @@ A tool that changes anatomy records an operation in the active step of the plan
 (`state/surgery.ts`, `state/operations.ts`); the geometry itself belongs in `lib/surgery` or
 `lib/geometry`, with tests.
 
+A tool that changes a surface gets it from `editable()` (`state/edit.ts`) and hands the start of the work
+to `commitEdit()`, which refuses the result if the structure changed in the meantime and writes it to the
+step in which the tool was started. It works on the surface as it lies in the case, so that every length is
+in millimeters also for a structure that was scaled.
+
 ### A geometry operation
 
 Add it to `lib/geometry` with tests, expose it through the worker (`geometry.worker.ts`, `client.ts`), and
-document its limits in the comment of its function: `docs/VALIDATION.md` quotes them.
+document its limits in the comment of its function: `docs/VALIDATION.md` quotes them. The worker serves
+three groups: the mesh engine (`engine.ts`), the surgical operations (`lib/surgery/worker-ops.ts`), and the
+measurements of a plan (`analysis.ts`: what a path crosses, margins, distances from tumor and cavity).
 
 ### An API route
 

@@ -101,6 +101,9 @@ If nothing arrives, look in the spam folder or choose **Send the link again**. A
 only set up to try NeurOptra out sends no mail. It shows the message on the page itself, under
 **Development mail**.
 
+Some servers create accounts by invitation only. The page says so when you choose **Create account**;
+ask the administrator of your institution to invite you.
+
 ### Join an institution
 
 You can only join an institution by invitation. An invitation is valid for seven days.
@@ -109,8 +112,10 @@ You can only join an institution by invitation. An invitation is valid for seven
 2. If you are new, enter your name and a password and choose **Create account**. You can sign in at
    once. No second email follows, because the invitation has already reached your address.
 3. If you already have a personal account with the invited address, choose **Move your account**,
-   enter your current password, and choose **Move my account**. Your cases move with you, and from
-   then on the rules of the institution apply to them.
+   enter your current password, and choose **Move my account**. If the account has a second factor,
+   the page then asks for a code from the app or a recovery code as well. Your cases move with you,
+   and from then on the rules of the institution apply to them. Its administrators can disable your
+   account and then give your cases to a colleague.
 
 ### Sign in
 
@@ -119,6 +124,9 @@ the next page asks for the six digits from your authenticator app.
 
 * If you forgot the password, choose **Forgot password?** and enter your email address. The link you
   receive is valid for one hour. A new password signs you out everywhere.
+* If you registered a short time ago, confirm your address first. Until then the page answers as it
+  does for a wrong password, because it does not tell strangers which addresses have an account.
+  Choose **Send a new link** there if the message is gone.
 * Five wrong attempts lock the account for a while. The page says how many minutes are left.
 
 ### Second factor
@@ -127,8 +135,8 @@ With a second factor, a stolen password alone does not open your account. Your i
 require it.
 
 1. Open the menu with your name at the top right and choose **Settings**, then **Security**.
-2. Choose **Set up second factor** and scan the code with an authenticator app on your phone. If you
-   cannot scan it, type in the key that is shown.
+2. Choose **Set up second factor**, enter your password, and choose **Continue**. Then scan the code
+   with an authenticator app on your phone. If you cannot scan it, type in the key that is shown.
 3. Enter the six digits from the app and choose **Confirm**.
 4. Save the ten recovery codes with **Copy codes** or **Download**. Each works once in place of the
    app: choose **Use a recovery code** when you sign in. Keep them somewhere else than on the phone.
@@ -371,7 +379,7 @@ from different days, have to be registered first.
    |---|---|
    | **Rigid** | Turns and shifts. Right for two scans of the same person. |
    | **Affine** | Also scales and shears, for example to make up for distortion by the scanner. |
-   | **Deformable** | Warps the image locally and stores a changed copy. It can invent anatomy that looks plausible and is wrong. |
+   | **Deformable** | Warps the image locally and stores a changed copy, unless its checks failed. It can invent anatomy that looks plausible and is wrong. |
 
 4. Choose **Start registration**. The result appears under **Registrations**.
 5. Read the result and choose **Accept** or **Reject**. Only an accepted registration changes the
@@ -386,6 +394,11 @@ from different days, have to be registered first.
 6. Compare both series in the workstation, with one of them as **Overlay** on the other: at the
    skull, the ventricles and the target. If they do not match, go back and choose **Reject**, and
    the series returns to its own position.
+
+An affine registration can change the size of a series. The volumes of its segmentations are
+measured in the coordinates of the case, like those of the surfaces, so they then differ from what
+the scan itself shows. A note under **Know before you use it** says by how much, and how large the
+segmentation is in the scan.
 
 One of the checks compares the scan with its own mirror image. If that fits as well or better, left
 and right may be swapped in one of the files.
@@ -428,8 +441,12 @@ The mode at the top of the screen decides which tools are offered.
 ### Arrange the views
 
 The menu **Layout** offers **Four panes**, **Large 3D**, **Slices only** and **One pane**. `Z`
-enlarges the view that you clicked last, and brings the others back. **Compare images** shows two
-series in the same plane. **Compare steps** shows two steps or two plans in 3D, seen from the same
+enlarges the view that you clicked last, and brings the others back.
+
+**Compare images** shows the main image and, in a second pane, another series in the same plane.
+Choose that series on the right, in **Images on the slices** under **Second pane**, or with **Compare
+side by side** in the menu of a series on the left. A case with one series has nothing to compare, and
+the second pane says so. **Compare steps** shows two steps or two plans in 3D, seen from the same
 direction.
 
 ### Mouse and touch
@@ -441,7 +458,7 @@ direction.
 | Double-click with **Navigate** | Turn the model around this point from now on | |
 | Right button, drag | Turn the model while a tool is active | Change contrast and brightness |
 | Middle button, or `Shift` and right button, drag | Move the view | Move the image |
-| Wheel | Zoom | Scroll through the slices. With `Ctrl`: zoom |
+| Wheel | Zoom | Scroll through the slices, one for each notch. With `Ctrl`: zoom |
 | `Alt` and wheel | Change the size of the brush, burr or outline | Change the size of the brush or burr |
 | Two fingers | Move, zoom and turn | Move and zoom |
 
@@ -463,8 +480,14 @@ the right says how it is drawn. These settings change the picture, never the dat
 | **Patient’s right** | On the left of the screen, as radiologists are used to, or on the right |
 | **Smooth between voxels** | Off shows each voxel as it is stored |
 
+A pane that is parallel to the slices of its series starts on a slice as it was acquired, and every
+notch of the wheel ends on one. A click in another pane can put the crosshair between two slices; the
+next notch leads to the next slice in that direction. For a series that lies at an angle to the pane
+there is no acquired slice to show: the steps are then one voxel long, and the picture is
+interpolated.
+
 To see oblique slices, choose **Navigate** and drag one of the circles on the crosshair.
-**Straighten oblique slices** leads back.
+**Straighten oblique slices** leads back. Oblique slices are always interpolated.
 
 ### The 3D view
 
@@ -493,6 +516,10 @@ on the right.
   The cut faces show the image. Nothing is removed from the structures.
 * **Image in 3D** on the right adds the slices to the 3D view, or shows the image itself as **Volume
   rendering**.
+* **Light** on the right sets how bright the surfaces are lit, and whether the light comes from the
+  camera or stays above the patient’s head. Volume rendering has a light of its own.
+* **Units** on the right shows volumes in mL or in cm³. The number is the same. Reports and tables are
+  always in mL.
 
 ## Segmentation
 
@@ -573,9 +600,13 @@ apart, or with several images over time. A CT needs Hounsfield units.
 4. Go through the slices in the other two planes and correct what you see there.
 5. Choose **Build surface** to see the structure in 3D.
 
-Two settings on the right save much work. **Across slices** lets the brush paint in depth. **Only
-values in a range** makes it take only voxels of a certain brightness, for example those that
-enhance. **Leave other masks untouched** keeps neighboring masks as they are.
+These settings on the right save much work. **Across slices** lets the brush paint in depth, while
+**This slice** paints the one layer of voxels nearest to the slice. **Only values in a range** makes
+it take only voxels of a certain brightness, for example those that enhance. **Leave other masks
+untouched** keeps neighboring masks as they are.
+
+At most 32 masks of one image are drawn at the same time. A mask marked **Not shown** appears when
+you hide another one.
 
 ### Change a whole mask
 
@@ -585,10 +616,10 @@ enhance. **Leave other masks untouched** keeps neighboring masks as they are.
 |---|---|
 | Threshold | **Replace** takes all voxels with values in the range. **Keep only in range** removes the others from the mask. |
 | **Grow**, **Shrink** | Moves the border outward or inward by the given distance |
-| Smooth surface | Evens out steps between the slices |
+| Smooth surface | Evens out steps between the slices. Everything thinner than about one and a half times the width disappears, and rounded surfaces lose a little, so the volume gets slightly smaller. The message says how much was added and removed, and whether a separate part is gone; undo brings it back. |
 | Largest parts | Keeps only the largest separate parts and removes specks |
 | Enclosed holes | Fills holes inside the mask |
-| Between slices | Outline a structure on every few slices, then let the slices in between be filled |
+| Between slices | Outline a structure on every few slices, then let the slices in between be filled. The slices on screen have to show whole layers of the image. If the image lies at an angle to them, choose **Align slices** first and outline on the aligned slices. |
 | Combine with another mask | **Add**, **Subtract** or **Overlap only** |
 
 ### Review every result
@@ -606,6 +637,16 @@ still be wrong.
 
 Masks are saved by themselves, and every saved change is a new version. Open **Versions** and choose
 **Restore** to return to an earlier one. It becomes the newest version, so nothing is lost.
+
+If somebody else changed the same mask while you edited it, or you did so in another window, your
+edits are not stored over that version. They stay in the window until you decide:
+
+* **Keep as new segmentation** makes a copy whose newest version is yours. The other version stays
+  where it is.
+* **Discard edits** drops yours and loads the stored version.
+
+**Approve**, **Reject**, **Restore**, **Build surface** and **Duplicate** wait until your edits are
+stored. An approval counts for the version that you see, and is refused if there is a newer one.
 
 ## Surfaces
 
@@ -657,10 +698,20 @@ More is in the panel on the right:
 |---|---|
 | **Selected region** | Extrude, separate or delete the part that you selected |
 | **Repair and optimize** | Check the surface, close holes, smooth, and change the number of triangles |
-| **Separate and combine** | Split loose parts; unite, subtract or intersect two structures; turn the surface into a mask |
+| **Separate and combine** | Split loose parts; unite, subtract or intersect two structures, hidden ones too; merge two structures without joining them; turn the surface into a mask |
 | **Versions** | Compare the shown version with another one, or go back to it |
 
-Every tool says how far the surface has moved, and warns when it is more than 1 mm.
+Every tool says how far the surface has moved, and warns when it is more than 1 mm. Sizes of brushes,
+distances and tolerances are millimeters in the case, also for a structure that you scaled.
+
+* A change is written to the step in which you started the tool. If the structure changed in the
+  meantime, the tool says so and changes nothing. Start it again.
+* A calculation that takes longer than a few seconds offers **Stop**. Stopping changes nothing. After
+  10 minutes without an answer the geometry engine is started again, and the tool says so.
+* **Merge** puts two structures into one without joining their surfaces. Solids that overlap are not
+  merged, because the volume would count the shared part twice. Use **Unite** for them.
+* A mask made from a structure that you moved lies where the step shows the structure. It is marked as
+  made from a simulated surface.
 
 ### Original, edited and simulated surfaces
 
@@ -787,7 +838,14 @@ nerves inside the corridor are never cut.
 | **Remove completely** | Removes the whole segmented tumor |
 
 The border of the tumor is the one that was segmented. **Extent of resection** compares the residual
-volume with the original one. It describes this simulation, not what can be achieved in a patient.
+volume with the original one. It reads “> 99%” as long as something is left, and “< 1%” when less than
+that was removed. It describes this simulation, not what can be achieved in a patient.
+
+**Distance to critical structures** on the right lists how far the tumor, what is left of it and the
+cavity are from each critical structure and each fiber tract that is shown, measured between the
+surfaces as the step shows them. “Touches” means that the surfaces touch or cross. For a tract, it
+says how many of its fibers pass through and how many come within 5 mm. Click a row to see the closest
+point. **Keep in this step** adds the distance to the measurements, and so to the report.
 
 ### Measure what is exposed
 
@@ -806,26 +864,31 @@ step** adds the numbers to the step.
 1. Choose **Trajectory** (`T`), click the entry point, then the target. Slices are more exact than
    the 3D view.
 2. Drag the points to adjust the path, or set them to the crosshair on the right. **Target tumor
-   center** moves the target into the middle of the tumor. **Add bend** makes a path that is not
-   straight.
+   center** moves the target into the middle of the selected tumor, or of the one nearest to the
+   present target, where the step shows it. **Add bend** makes a path that is not straight.
 3. Under **Corridor**, give the path the width of a tube, or of a cone for a microscope.
 
 The panel on the right then shows the length of the path and its angles to the sagittal, coronal and
 axial plane. **From outside** says what lies on the straight line in front of the entry point, and
 would block a microscope or a straight instrument.
 
-**Nearby structures** lists the distance from the edge of the corridor to each visible surface, and
-which structures the path crosses. It warns when the path cuts into a critical structure. Vessels,
-ventricles, fiber tracts, the brainstem, nerves, and the spinal cord and canal are marked as
-critical from the start; you can change this in the menu of each structure.
+**Nearby structures** lists the smallest gap between the corridor and each surface, taken with the
+width of the corridor at that depth, and which structures the path crosses. It warns when the path cuts
+into a critical structure. Vessels, ventricles, fiber tracts, the brainstem, nerves, and the spinal
+cord and canal are marked as critical from the start; you can change this in the menu of each
+structure. Critical structures are compared also while they are hidden. For a tract, the list says how
+many of its fibers pass through the corridor. Of a large tract at most 20,000 fibers are analyzed, and
+the panel says so. What could not be compared is named under **Not checked**: the margins then say
+nothing about it.
 
 **Views along the path** shows what a probe, a microscope or an endoscope would see from there.
 
 Only structures that exist as a model can be checked. Brain shift and the inaccuracy of the images
 and of the registration are not part of the distances.
 
-If a plan has several trajectories, mark one with the star, **Mark as preferred**. Its length then
-appears in the comparison of plans.
+If a step has several trajectories, **Compare trajectories** lists the length, the smallest margin and
+the conflicts of each. Mark the best one with the star, **Mark as preferred**. Its length then appears
+in the comparison of plans.
 
 ### Depth electrodes
 
@@ -957,9 +1020,11 @@ Volumes and surface areas need no tool: they are shown on the right when you sel
 
 A measurement belongs to the step in which you take it, and it is listed on the left under
 **Measurements and notes**. Click it to see on the right whether it was taken on the **original** or
-on the **simulated** anatomy, and whether the structure has changed since. The volume of a tumor
-before a resection is an original value; the residual volume is a simulated one. Reports and tables
-keep the two apart, and you should too when you quote them.
+on the **simulated** anatomy, and whether the structure has changed since. A measurement between two
+structures names both, and counts as simulated as soon as one of them was changed by a step. If a
+structure changes while you are setting the points, nothing is measured; set them again. The volume of
+a tumor before a resection is an original value; the residual volume is a simulated one. Reports and
+tables keep the two apart, and you should too when you quote them.
 
 A measurement cannot be more exact than the images. Nothing smaller than a voxel can be resolved,
 and additional decimals do not add accuracy.
@@ -972,7 +1037,7 @@ The workstation saves your work a few seconds after each change. The top bar say
 |---|---|
 | **Saved** | Everything is stored on the server. |
 | **Unsaved** | The last change will be saved in a few seconds. `Ctrl`+`S` saves it now. |
-| **Not saved** | The server cannot be reached. Your work stays in the window and is saved as soon as possible. Leave the window open. |
+| **Not saved** | The server cannot be reached. Your work stays in the window and is saved as soon as possible. Leave the window open. It is also shown when a segmentation was changed elsewhere while you edited it: your edits are then stored only when you decide what to do with them, see [Go back to an earlier version](#go-back-to-an-earlier-version). |
 | **Conflict** | Somebody else has changed the same plan. **Keep mine as a new plan** keeps both versions, **Discard mine, open theirs** drops yours. |
 | **View only: changes are not saved** | You may only view this case. You can look around and measure, but nothing is stored. |
 
@@ -987,21 +1052,23 @@ Everything that leaves the application starts with **Export** at the top of the 
 | Tab | What you get | What you can choose |
 |---|---|---|
 | **Report** | A PDF, or a presentation that you can edit | Which steps have a picture, which chapters it contains, notes at the end |
-| **Models** | Surfaces as STL, OBJ, PLY or GLB | As they are in this step or as reconstructed, the coordinates, one file or several |
+| **Models** | Surfaces as STL, OBJ, PLY or GLB | As in this step, or **As reconstructed**: without the simulated steps, but with your corrections. The coordinates, one file or several |
 | **Masks** | Segmentations as NIfTI, NRRD or DICOM SEG | Which ones, one file for each image series |
 | **Picture** | A PNG file of the 3D view or of all panes | Size up to 3840 × 2160, dark or white background |
 | **Video** | All steps of the plan, or one turn around the model | Speed or duration, size. It is made in your browser; nothing is uploaded. |
 
 **Measurements (CSV)**, on the tab **Report**, saves a table with one row for each measurement and
-each result of a step. A column tells original from simulated anatomy.
+each result of a step. Every row names the case, and a column tells original from simulated anatomy.
 
-A picture carries a line that says whether the anatomy is a reconstruction or simulated. The report
-has a chapter **Before you rely on this plan**, which names structures that nobody reviewed,
-estimates, and series that are not aligned.
+A picture carries a line that says whether the anatomy is a reconstruction or simulated. Every report
+and every presentation has a chapter **Before you rely on this plan**, whatever else you choose. It
+names structures that nobody reviewed or that were rejected, estimates, series that are not aligned,
+and steps that are out of date.
 
 You can also export without opening the workstation: masks on the tab **Segmentation** of the case,
 surfaces on the tab **Models**, and reports in the menu of a plan on the tab **Plans**. Reports made
-there have no pictures of the steps.
+there have no pictures of the steps. The first reconstruction of a surface, without any correction, is
+exported on the tab **Models** as well.
 
 ### Formats
 
@@ -1015,7 +1082,12 @@ there have no pictures of the steps.
 | DICOM SEG | Systems that expect masks as DICOM objects. It needs a series that was uploaded as DICOM. |
 
 For surfaces, choose the coordinates **RAS** for research software and **LPS** for software that
-follows DICOM. The file states the choice, and 3D Slicer reads it.
+follows DICOM. The file states the choice, and 3D Slicer reads it. Its name and its header also say
+when the surface was edited, simulated or estimated, and that it is for research only.
+
+Surfaces are exported in the coordinates of the reference series. Masks and images are exported on the
+grid and in the coordinates of their own series. If such a series was registered, you get a ZIP file:
+its `manifest.json` has the matrix that leads to the reference series, where the surfaces are.
 
 Exported files leave the protection of NeurOptra. The shape of a head can identify a person, so
 think of this before you pass on a surface or a picture.
@@ -1069,8 +1141,9 @@ Single items are deleted where they are listed: a series on the tab **Imaging**,
 **Segmentation**, a surface on the tab **Models**, a plan on the tab **Plans**. Deleting a plan also
 deletes the simulated surfaces that belong to it. Alternatives that were made from it stay.
 
-When your storage is full, uploads are refused until you delete something. **Settings**, **Storage**
-shows how much each case takes. Archived cases count as well.
+When your storage is full, uploads are refused until you delete something. An upload that is running
+stops as well and says why. **Settings**, **Storage** shows how much each case takes. Archived cases
+count as well.
 
 ## Administration
 
@@ -1081,11 +1154,15 @@ missing, and what your institution has to add.
 
 ### Members and roles
 
-Whoever registered the institution is its first administrator. Everybody else joins by invitation:
+Whoever registered the institution is its first administrator. Where a server creates accounts by
+invitation only, the person who runs it makes the first administrator. Everybody else joins by
+invitation:
 
 1. Open **Members**. Under **Invitations**, enter the email address and choose the **Role**.
 2. Choose **Send invitation**. The link works once, for this address only, until the date shown in
-   the list.
+   the list. Tell people that it comes: the email does not name your institution, because anybody can
+   register one under any name. An address gets at most three invitations per hour, and an institution
+   sends at most 50.
 
 | Role | What it is for |
 |---|---|
@@ -1097,8 +1174,9 @@ Whoever registered the institution is its first administrator. Everybody else jo
 
 1. In the menu of the member, choose **Disable account**. The person is signed out everywhere and
    loses all access at once. The account and its cases are kept.
-2. Choose **Transfer cases** and name the colleague who continues the work. Existing shares stay as
-   they are.
+2. Choose **Transfer cases** and name the colleague who continues the work. This works only after the
+   account was disabled, and every case that moves is recorded in the audit log. Existing shares stay
+   as they are.
 
 ### When somebody is locked out
 
@@ -1166,7 +1244,7 @@ and **Unreviewed**; a surface built from it is also **Original**.
 | Quantity | Unit |
 |---|---|
 | Distances, sizes, positions | Millimeters |
-| Volumes | Milliliters, equal to cubic centimeters |
+| Volumes | Milliliters, equal to cubic centimeters. The workstation can show cm³ instead, see **Units** on the right. |
 | Areas | Square centimeters |
 | Angles | Degrees |
 | Values of a CT | Hounsfield units (HU) |
@@ -1284,8 +1362,9 @@ adult measures. Muscles and organs appear in the images only.
 * *A tool does nothing.* It may need a structure that the case does not have: the panel on the right
   says so, for example **No dura in this case**. Tools also leave hidden and locked structures
   alone.
-* *It shows “Not saved”.* Leave the window open until the connection is back; see [Saving and
-  resuming](#saving-and-resuming).
+* *It shows “Not saved”.* Leave the window open until the connection is back. If the connection is
+  there, look for a segmentation with a warning sign: it was changed elsewhere, and you have to decide
+  about your edits. See [Saving and resuming](#saving-and-resuming).
 * *A slice says “shown at 1/2 resolution”.* The graphics card has too little memory for this series,
   so it is drawn more coarsely. Close other tabs, and reload the page.
 

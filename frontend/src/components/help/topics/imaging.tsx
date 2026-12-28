@@ -131,7 +131,7 @@ export const imaging: HelpTopic = {
           <p>Series from the same examination usually share their coordinates already. A CT and an MRI, or scans from different days, have to be registered first.</p>
           <ol>
             <li>Choose <strong>Register two series</strong>, then the series to move and the series that stays in place, normally the reference.</li>
-            <li>Choose the transformation. <strong>Rigid</strong> is right for two scans of the same head. <strong>Affine</strong> also scales. <strong>Deformable</strong> warps the image and stores a changed copy.</li>
+            <li>Choose the transformation. <strong>Rigid</strong> is right for two scans of the same head. <strong>Affine</strong> also scales. <strong>Deformable</strong> warps the image and stores a changed copy, unless its checks failed.</li>
             <li>When it has finished, read the checks and choose <strong>Accept</strong> or <strong>Reject</strong>. Only an accepted registration changes the position of the series.</li>
             <li>Compare both series in the workstation, with one of them as <strong>Overlay</strong>: at the skull, the ventricles and the target. If they do not match, choose <strong>Reject</strong> after all, and the series returns to its own position.</li>
           </ol>

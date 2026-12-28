@@ -51,9 +51,9 @@ export const plans: HelpTopic = {
         <HelpTable
           head={['Document', 'Content', 'Where']}
           rows={[
-            ['Report (PDF)', 'Case details, structures with their origin and review state, steps, measurements and trajectories', 'Plans tab, or the workstation, which adds images of the steps'],
+            ['Report (PDF)', 'What to settle before you rely on the plan, case details, structures with their origin and review state, steps, measurements and trajectories', 'Plans tab, or the workstation, which adds images of the steps'],
             ['Presentation (PPTX)', 'The same as slides that you can edit', 'Plans tab, or the workstation'],
-            ['Measurements (CSV)', 'One row per measurement and per result of a step, with a column that tells original from simulated anatomy', 'Plans tab, or the workstation'],
+            ['Measurements (CSV)', 'One row per measurement and per result of a step, with the case and with a column that tells original from simulated anatomy', 'Plans tab, or the workstation'],
             ['Picture (PNG)', 'The 3D view or all views as arranged, with a line that says whether the anatomy is original or simulated', 'Workstation'],
             ['Video (MP4 or WebM)', 'All steps of a plan, or one turn around the model', 'Workstation'],
           ]}

@@ -99,10 +99,10 @@ individual accounts with role `surgeon`.
 
 | Method | Path | Body → Response |
 |---|---|---|
-| POST | /auth/register | `{email, password, full_name, account_type: "individual"\|"institutional", institution_name?, invite_token?}` → 201 `{message}`. `institutional` creates a **new** institution whose admin is this user. An institution can only be joined with an `invite_token` (then account_type and institution_name are ignored). An already registered email gets the same 201 response, and the existing owner is notified by email. Refused passwords: 422 `weak_password` |
+| POST | /auth/register | `{email, password, full_name, account_type: "individual"\|"institutional", institution_name?, invite_token?, code?}` → 201 `{message}`. `institutional` creates a **new** institution whose admin is this user. An institution can only be joined with an `invite_token` (then account_type and institution_name are ignored). An already registered email gets the same 201 response, and the existing owner is notified by email. Refused passwords: 422 `weak_password`. Where `NEUROPTRA_REGISTRATION=invitation`, 403 `invitation_required` without an `invite_token` |
 | POST | /auth/verify-email | `{token}` → `{message}`. Used or expired: 400 `invalid_token`; a second click on the link that confirmed the address answers like the first |
 | POST | /auth/resend-verification | `{email}` → 202 `{message}`, whether or not there is such an account |
-| POST | /auth/login | `{email, password}` → `AuthState`. Wrong credentials 401 `invalid_credentials`; with the right password 403 `email_not_verified` or `account_disabled`; locked 429 `locked` with `Retry-After` |
+| POST | /auth/login | `{email, password}` → `AuthState`. Wrong credentials 401 `invalid_credentials`, and the same for an address that is not confirmed yet; with the right password of a disabled account 403 `account_disabled`; locked 429 `locked` with `Retry-After` |
 | POST | /auth/mfa | `{code}` (TOTP or recovery code) → `AuthState`. Wrong or already used: 422 `invalid_code`. 409 `no_code_needed` if the session does not wait for a code |
 | POST | /auth/logout | 204, also without a session |
 | GET | /auth/session | `AuthState` (always 200; `anonymous` when there is none) |
@@ -113,6 +113,8 @@ individual accounts with role `surgeon`.
 With an `invite_token`, `email` must be the invited address. If it already has an account, `password` is
 the current password of that account, which then moves to the institution: 409 `account_exists` if the
 password is wrong, `already_member` if it is there already, `other_institution` if it belongs to another one.
+If the account has a second factor, `code` takes a TOTP or recovery code; without one or with a wrong one the
+answer is 422 `invalid_code` for the field `code`. This counts as a sign-in for the lockout below.
 
 Without a mail server, register (except by invitation), resend-verification and forgot-password answer 503
 `email_unavailable`. All routes of this table except logout and session take at least a fixed time (350 ms
@@ -129,7 +131,7 @@ Argon2id.
 |---|---|---|
 | GET / PATCH | /account | `User`; PATCH `{full_name?, title?, specialty?}` |
 | POST | /account/password | `{current_password, new_password}` → `{message}`; revokes other sessions. 422 `invalid_password` if the current one is wrong, `weak_password` for the new one |
-| POST | /account/mfa/setup | `{secret, otpauth_uri, qr_svg}`. 409 `mfa_already_enabled`: another phone needs the second factor to be turned off first |
+| POST | /account/mfa/setup | `{password}` → `{secret, otpauth_uri, qr_svg}`. 422 `validation_error` for the field `password` without one, `invalid_password` if it is wrong. Not needed within ten minutes after signing in, when the session waits for a second factor that the institution requires. 409 `mfa_already_enabled`: another phone needs the second factor to be turned off first |
 | POST | /account/mfa/confirm | `{code}` → `{recovery_codes: string[10], auth: AuthState}`. 422 `invalid_code`, 409 `no_pending_setup` |
 | POST | /account/mfa/disable | `{password, code}` → `{message}`; 403 `mfa_required_by_institution` if policy forbids it, 409 `mfa_not_enabled`, 422 `invalid_password` or `invalid_code` |
 | POST | /account/mfa/recovery-codes | `{code}` → `{recovery_codes}`; the earlier ones no longer work. 409 `mfa_not_enabled`, 422 `invalid_code` |
@@ -153,9 +155,9 @@ Everybody else gets 403 `admin_only`.
 | GET | /institution/members | `[User & {disabled, last_login_at, case_count}]` |
 | PATCH | /institution/members/{user_id} | `{role?, disabled?}`; an institution always keeps one active admin (409 `last_admin`) |
 | POST | /institution/members/{user_id}/reset-mfa | `User & {…}` as above. Turns off the second factor of a member who lost it, ends all their sessions and sends them an email. 409 `own_account` for oneself, `mfa_not_enabled` |
-| POST | /institution/members/{user_id}/transfer-cases | `{to_user_id}` → `{transferred: n}`. The new owner is an active member who is not a `viewer` |
-| GET / POST | /institution/invitations | `[{id, email, role, expires_at, created_at}]`; POST `{email, role}` → 201, replaces an earlier invitation of this address. 409 `already_member`, 503 `email_unavailable` |
-| DELETE | /institution/invitations/{id} | 204 |
+| POST | /institution/members/{user_id}/transfer-cases | `{to_user_id}` → `{transferred: n}`. Only for a disabled member (409 `member_active`). The new owner is an active member who is not a `viewer`. Each case gets an entry in the audit trail |
+| GET / POST | /institution/invitations | `[{id, email, role, expires_at, created_at}]`; POST `{email, role}` → 201, replaces an earlier invitation of this address. 409 `already_member`, 503 `email_unavailable`, 429 `too_many_invitations` with `Retry-After`: three per hour for an address, whoever invites it, and 50 per hour for an institution |
+| DELETE | /institution/invitations/{id} | 204. 404 if it was accepted, replaced or withdrawn already |
 | GET | /institution/audit | query `action?, user_id?, before?, limit=100` → `Page<AuditEntry>` |
 | GET | /institution/audit/verify | `{ok, checked, first_broken_id}` verifies the hash chain |
 | GET | /institution/audit.csv | CSV |
@@ -215,7 +217,7 @@ Resumable and chunked. Chunks are encrypted at rest the moment they arrive. All 
 | POST | /cases/{id}/uploads | `{files: [{name, size}], options: UploadOptions}` → 201 `Upload` |
 | GET | /cases/{id}/uploads | Uploads of this case that were not finished, newest first: `[{id, status: "receiving"\|"failed", created_by, created_at, expires_at, file_count, total_bytes, received_bytes}]` |
 | GET | /uploads/{id} | `Upload` |
-| PUT | /uploads/{id}/files/{file_id}/chunks/{index} | raw bytes; optional `X-Chunk-SHA256` (mismatch 422 `checksum_mismatch`). Idempotent. 204 |
+| PUT | /uploads/{id}/files/{file_id}/chunks/{index} | raw bytes; optional `X-Chunk-SHA256` (mismatch 422 `checksum_mismatch`). Idempotent. 204. 413 `quota_exceeded` when the storage of the owner has filled up since the upload was announced |
 | POST | /uploads/{id}/complete | 202 `Job` (kind `ingest`). Asking again returns the same job. 409 `incomplete_upload` with `missing: [{file_id, name, chunks: int[]}]` |
 | DELETE | /uploads/{id} | 204. Also stops the import if it is running |
 
@@ -288,7 +290,7 @@ can choose another one (`PATCH /cases/{id}`).
 | GET / PATCH / DELETE | /series/{id} | PATCH `{sequence?, description?, window?}`; a new `sequence` makes `sequence_source` `user` and can change `modality` and `unit`. DELETE: 409 `in_use` with `segmentation_ids` if segmentations were drawn on it, unless `?cascade=true` (owner only if models were made from them); 409 `reference_in_use` for a reference series that models or plans need |
 | GET | /series/{id}/volume?frame=0 | Volume bytes. Immutable; `ETag` + `Cache-Control: private, no-store` |
 | GET | /series/{id}/thumbnail | PNG |
-| GET | /series/{id}/download?format=nifti\|nrrd\|original | `original` is a ZIP of the stored source files, byte-identical; with de-identification these are the cleaned copies. 409 `no_original` for a series that NeurOptra computed |
+| GET | /series/{id}/download?format=nifti\|nrrd\|original | `original` is a ZIP of the stored source files, byte-identical; with de-identification these are the cleaned copies. 409 `no_original` for a series that NeurOptra computed. `nifti` and `nrrd` keep the coordinates of the scan. For a series that a registration has moved they come in a ZIP with a `manifest.json`, whose `to_world_rows` leads to the case world |
 
 ### Registration
 
@@ -296,6 +298,9 @@ can choose another one (`PATCH /cases/{id}`).
 matrix (moving series RAS → fixed series RAS), metric: {name, before, after}, inverse_consistency_mm: number|null,
 overlap_fraction, quality: "good"|"review"|"failed", checks: [{name, passed, detail}],
 status: "unreviewed"|"accepted"|"rejected", resampled_series_id: string|null, created_at}`
+
+`resampled_series_id` is set for a `deformable` registration only, and not when its quality is `failed`: no
+images are kept from a result whose checks failed.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -335,6 +340,9 @@ mesh_outdated: bool, created_at, updated_at}`
 * `method`: `automated` (algorithm working on this patient's voxels), `estimated` (inferred from an atlas or
   a geometric rule, not directly seen in the image), `manual`, `edited` (automated, estimated or imported,
   then corrected by a person), `imported`.
+* `volume_ml` is measured in case world, like the volume of a model. It equals the volume in the scan unless
+  an accepted affine registration has changed the size of the series; then `limitations` ends with a sentence
+  that names the difference in percent and the volume in the scan.
 * `edited_fraction`: the voxels in which an edited mask differs from the last version that no person had
   edited, divided by all voxels in either of the two.
 * `review_status`: `unreviewed` | `approved` | `rejected`. Any voxel change and another `structure` reset it to
@@ -432,8 +440,10 @@ are allowed anywhere and stored as they are. The document may have up to 10 MB (
 `ReportRequest = {images: [{stage_id: string|null, caption, png: base64}], sections: string[], notes?: string}` — at most
 40 images, 40 MB in total (413 `payload_too_large`); PNG, JPEG or WebP, with or without a `data:` prefix
 (422 `bad_picture`). `sections` chooses from `summary`, `stages`, `trajectories`, `measurements`, `structures`,
-`imaging`, `notes` and `limitations`. An empty list means all, and the limitations are always included.
-Measurements, structures and operations are read from the stored plan, not from the request.
+`imaging`, `notes` and `limitations`. An empty list means all. The limitations are always included, and so is
+the list “Before you rely on this plan” right after the opening. A picture with a `stage_id` gets the words
+“Simulated surgical plan.” or “Reconstruction from medical images.” before its caption. Measurements,
+structures and operations are read from the stored plan, not from the request.
 
 **Revisions.** Every PUT is one, and the workstation saves by itself. Kept are the first and the current
 revision, all of the last 24 hours, the last of each hour for 30 days, and then the last of each day.
@@ -450,11 +460,23 @@ prescribes otherwise.
 |---|---|---|
 | POST | /cases/{id}/exports/models | `{items: [{mesh_version_id, name?, color?, transform?: number[16] column-major}], format: "stl"\|"obj"\|"ply"\|"glb", space: "RAS"\|"LPS", combined: bool}` → one file, or a ZIP with `manifest.json`. Too many triangles for one export: 422 `export_too_large` |
 | POST | /cases/{id}/exports/segmentations | `{segmentation_ids, format: "nifti"\|"nrrd"\|"dicom-seg", combined: bool}` → file or ZIP. `dicom-seg` needs a series that was imported from DICOM (422 `no_dicom_source`) |
-| GET | /plans/{id}/measurements.csv | CSV with a column telling original from simulated anatomy |
-| POST | /cases/{id}/exports/log | `{kind: "screenshot"\|"video", detail?}` → 204, audits exports produced in the browser |
+| GET | /plans/{id}/measurements.csv | CSV. The first column has the identifier of the case, and another one tells original from simulated anatomy |
+| POST | /cases/{id}/exports/log | `{kind: "screenshot"\|"video", detail?}` → 204, audits exports produced in the browser. Of `detail` it keeps `format`, `view`, `content` (`3d`, `panes`, `turn` or `plan`), the numbers `width`, `height`, `seconds`, `frames`, `count` and `steps`, and `plan_id` and `stage_id`. Everything else is dropped, free text above all |
 
-GLB is written in metres, +Y up, as the format requires, with a root node transform from RAS millimetres.
-STL, OBJ and PLY carry `SPACE=RAS` or `SPACE=LPS` in their header or comment.
+**Models** lie in case world, the coordinates of the reference series. GLB is written in metres, +Y up, as the
+format requires, with a root node transform from RAS millimetres. STL, OBJ and PLY say in their header or
+comment `NeurOptra, research only; SPACE=RAS; UNIT=mm; KIND=…; SOURCE=…`, with `SPACE=RAS` or `SPACE=LPS`.
+`KIND` is `original`, `edited` or `simulated`, and `SOURCE` how the structure was found; a file with several
+structures joins the words with `+`. The header of an STL file has 80 bytes and holds as many of these marks as
+fit. In a GLB file they are in the `extras` of each node. The name of a model that is not a plain
+reconstruction ends with `, estimated`, `, edited` or `, simulated`, in the name of the file and inside it.
+In `manifest.json`, a model that the plan has moved has `transform_rows` besides the `kind` of its stored
+version.
+
+**Masks** stay voxel for voxel on the grid of their series and in its coordinates. `manifest.json` names for each
+series `coordinates` (a sentence) and `to_world_rows`: the matrix from the series to case world, 4 × 4, row by
+row, or null if the series is not aligned. A single file of a series that a registration has moved comes in a
+ZIP with this list.
 
 ## 13. Collaboration
 
@@ -488,7 +510,7 @@ configured, and one that works in the background also not while no worker is run
 |---|---|
 | 400 | `bad_request`, `invalid_gzip`, `invalid_token` |
 | 401 | `not_authenticated`, `session_expired`, `invalid_credentials`, `mfa_required`, `mfa_enrollment_required` |
-| 403 | The case: `owner_only`, `view_only`, `read_only_role`, `not_the_author`, `external_sharing_disabled`. The account: `account_disabled`, `email_not_verified`, `invitation_required`, `admin_only`, `mfa_required_by_institution`. The request: `csrf_failed` |
+| 403 | The case: `owner_only`, `view_only`, `read_only_role`, `not_the_author`, `external_sharing_disabled`. The account: `account_disabled`, `invitation_required`, `admin_only`, `mfa_required_by_institution`. The request: `csrf_failed` |
 | 404 | `not_found`, `invalid_invitation`, `no_such_user` |
 | 405 | `method_not_allowed` |
 | 409 | Somebody else was faster: `revision_conflict`, `version_conflict`, `conflict` (what the request refers to was changed or deleted at the same moment). Images: `in_use`, `reference_in_use`, `reference_series`, `registration_failed`, `registration_cycle`, `result_deleted`, `no_original`. Models: `simulated_version`. Uploads: `incomplete_upload`, `upload_closed`. Accounts: `account_exists`, `already_member`, `other_institution`, `last_admin`, `own_account`, `member_active`, `mfa_already_enabled`, `mfa_not_enabled`, `no_pending_setup`, `no_code_needed` |

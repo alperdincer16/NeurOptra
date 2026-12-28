@@ -23,6 +23,7 @@ export const account: HelpTopic = {
             ]}
           />
           <p>NeurOptra then sends you an email. Open the link in it and choose <strong>Confirm email address</strong>; before that you cannot sign in. The link is valid for 48 hours. If nothing arrives, look in the spam folder or choose <strong>Send the link again</strong>.</p>
+          <p>Some installations create accounts by invitation only. The page then says so; ask the administrator of your institution to invite you.</p>
           <p>An installation that has no mail server shows its messages on the page itself, under <strong>Development mail</strong>.</p>
         </>
       ),
@@ -35,6 +36,7 @@ export const account: HelpTopic = {
           <p>A password needs at least 12 characters, must not contain your email name, and must not be a common one. A sentence of several unrelated words works well.</p>
           <p>If you forgot it, choose <Link href="/forgot-password">Forgot password?</Link> on the sign-in page. The link you receive is valid for one hour. A new password ends all your sessions.</p>
           <p>After five wrong attempts the account is locked for a while. Waiting is enough to unlock it.</p>
+          <p>As long as you have not confirmed your address, the page answers as it does for a wrong password, because it does not tell strangers who has an account. Choose <strong>Send a new link</strong> there if the message is gone.</p>
         </>
       ),
     },
@@ -43,7 +45,7 @@ export const account: HelpTopic = {
       title: 'Second factor',
       body: (
         <>
-          <p>With a second factor, signing in needs a six-digit code from an authenticator app on your phone, in addition to the password. Set it up under <Link href="/settings?section=security">Settings, Security</Link>. Your institution may require it.</p>
+          <p>With a second factor, signing in needs a six-digit code from an authenticator app on your phone, in addition to the password. Set it up under <Link href="/settings?section=security">Settings, Security</Link>; you need your password for this. Your institution may require it.</p>
           <p>You receive ten recovery codes. Each works once in place of the app. Print them or keep them in a password manager, not on the same phone. If you lose the phone and the codes, only the operator of your installation can help.</p>
         </>
       ),
@@ -62,7 +64,7 @@ export const account: HelpTopic = {
     {
       id: 'institution',
       title: 'Join an institution',
-      body: <p>An institution can only be joined by invitation. If you already have an individual account with the invited address, accept the invitation with your current password. Your cases move with you, and the policy of the institution applies to them from then on.</p>,
+      body: <p>An institution can only be joined by invitation. If you already have an individual account with the invited address, accept the invitation with your current password and, if the account has a second factor, with a code. Your cases move with you, and the policy of the institution applies to them from then on. Its administrators can disable your account and then give your cases to a colleague.</p>,
     },
   ],
 };

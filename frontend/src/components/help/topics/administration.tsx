@@ -13,7 +13,7 @@ export const administration: HelpTopic = {
       title: 'Members and roles',
       body: (
         <>
-          <p>Whoever registered the institution is its first administrator. Everybody else joins by invitation. Send one under <strong>Invitations</strong>: the link works once, for the invited address only, until the date shown in the list.</p>
+          <p>Whoever registered the institution is its first administrator. Everybody else joins by invitation. Send one under <strong>Invitations</strong>: the link works once, for the invited address only, until the date shown in the list. Tell people that it comes, because the email does not name your institution. An address gets at most three invitations per hour, and an institution sends at most 50.</p>
           <HelpTable head={['Role', 'What it is for']} rows={roleOptions.map((role) => [role.label, role.description])} />
           <p>Surgeon, Resident and Researcher have the same rights; the names only say what somebody does. An institution always keeps at least one active administrator.</p>
         </>
@@ -25,7 +25,7 @@ export const administration: HelpTopic = {
       body: (
         <ol>
           <li>Disable the account. The person is signed out everywhere and loses all access at once. The account and its cases are kept.</li>
-          <li>Transfer the cases to a colleague who continues the work. Existing shares stay as they are.</li>
+          <li>Transfer the cases to a colleague who continues the work. This works only after the account was disabled, and the audit log records every case that moves. Existing shares stay as they are.</li>
         </ol>
       ),
     },
