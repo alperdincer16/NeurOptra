@@ -1,4 +1,4 @@
-/** Imported fiber tracts: loading, drawing and distances. */
+/** Imported fiber tracts: loading and drawing. Their distances are computed in lib/geometry/analysis.ts. */
 import * as THREE from 'three';
 import { create } from 'zustand';
 import { api } from '@/lib/api/client';
@@ -6,6 +6,10 @@ import type { Tractogram, Vec3 } from '@/lib/api/types';
 import { flatMaterial } from '../engine/scene-renderer';
 import { redrawAll } from '../views/panes';
 
+/**
+ * The fibers of a tract as they are in memory. A file with more fibers than the server sends at
+ * once arrives thinned evenly: `Tractogram.streamline_count` is the number in the file.
+ */
 export interface Streamlines {
   /** First point of each streamline; one more entry than there are streamlines */
   offsets: Uint32Array;
@@ -22,7 +26,7 @@ export const DEFAULT_TRACT_VIEW: TractView = { visible: true, directional: false
 
 interface TractState { loaded: Record<string, Streamlines>; errors: Record<string, string>; views: Record<string, TractView> }
 export const useTracts = create<TractState>(() => ({ loaded: {}, errors: {}, views: {} }));
-const pending = new Set<string>();
+const pending = new Map<string, Promise<Streamlines>>();
 const objects = new Map<string, { key: string; object: THREE.LineSegments }>();
 
 export function decodeStreamlines(buffer: ArrayBuffer): Streamlines {
@@ -34,17 +38,35 @@ export function decodeStreamlines(buffer: ArrayBuffer): Streamlines {
   return { offsets: new Uint32Array(buffer, 16, count + 1), points: new Float32Array(buffer, 16 + (count + 1) * 4, total * 3) };
 }
 
+/**
+ * The fibers of a tract, loaded when they are not in memory: for drawing, and for the analyses,
+ * which must not skip a tract because no 3D view has asked for it yet. A loading that failed is
+ * tried again by the next call.
+ */
+export function tractLines(tract: Pick<Tractogram, 'id'>): Promise<Streamlines> {
+  const loaded = useTracts.getState().loaded[tract.id];
+  if (loaded) return Promise.resolve(loaded);
+  let loading = pending.get(tract.id);
+  if (!loading) {
+    loading = api.tractograms.geometry(tract.id).then(decodeStreamlines).then(
+      (lines) => {
+        useTracts.setState((s) => ({ loaded: { ...s.loaded, [tract.id]: lines }, errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== tract.id)) }));
+        redrawAll();
+        return lines;
+      },
+      (error: unknown) => {
+        useTracts.setState((s) => ({ errors: { ...s.errors, [tract.id]: error instanceof Error ? error.message : 'The tract could not be loaded.' } }));
+        throw error;
+      },
+    ).finally(() => pending.get(tract.id) === loading && pending.delete(tract.id));
+    pending.set(tract.id, loading);
+  }
+  return loading;
+}
+
 export function loadTract(tract: Tractogram): void {
-  if (useTracts.getState().loaded[tract.id] || pending.has(tract.id)) return;
-  pending.add(tract.id);
-  api.tractograms.geometry(tract.id).then(
-    (buffer) => {
-      const lines = decodeStreamlines(buffer);
-      useTracts.setState((s) => ({ loaded: { ...s.loaded, [tract.id]: lines } }));
-      redrawAll();
-    },
-    (error: unknown) => useTracts.setState((s) => ({ errors: { ...s.errors, [tract.id]: error instanceof Error ? error.message : 'The tract could not be loaded.' } })),
-  ).finally(() => pending.delete(tract.id));
+  // The error is shown where the tract is listed.
+  tractLines(tract).catch(() => undefined);
 }
 
 export const tractView = (id: string): TractView => useTracts.getState().views[id] ?? DEFAULT_TRACT_VIEW;
@@ -111,43 +133,6 @@ export function tractPoints(id: string, normal: Vec3, offset: number, reach: num
   if (out.length <= limit) return out;
   const step = out.length / limit;
   return Array.from({ length: limit }, (_, i) => out[Math.floor(i * step)]);
-}
-
-/** Shortest distance between a tract and a path, and the share of fibers that pass within `margin` of it. */
-export function tractToPath(id: string, path: Vec3[], margin: number): { distanceMm: number; pointA: Vec3; pointB: Vec3; crossing: number; total: number } | null {
-  const lines = useTracts.getState().loaded[id];
-  if (!lines || path.length < 2) return null;
-  const { offsets, points } = lines;
-  let best = Infinity;
-  let pointA: Vec3 = path[0];
-  let pointB: Vec3 = path[0];
-  let crossing = 0;
-  for (let s = 0; s + 1 < offsets.length; s++) {
-    let near = Infinity;
-    for (let i = offsets[s] * 3; i < offsets[s + 1] * 3; i += 3) {
-      const x = points[i];
-      const y = points[i + 1];
-      const z = points[i + 2];
-      for (let k = 0; k + 1 < path.length; k++) {
-        const [ax, ay, az] = path[k];
-        const bx = path[k + 1][0] - ax;
-        const by = path[k + 1][1] - ay;
-        const bz = path[k + 1][2] - az;
-        const t = Math.min(1, Math.max(0, ((x - ax) * bx + (y - ay) * by + (z - az) * bz) / (bx * bx + by * by + bz * bz || 1)));
-        const d = Math.hypot(x - ax - bx * t, y - ay - by * t, z - az - bz * t);
-        if (d < near) {
-          near = d;
-          if (d < best) {
-            best = d;
-            pointA = [ax + bx * t, ay + by * t, az + bz * t];
-            pointB = [x, y, z];
-          }
-        }
-      }
-    }
-    if (near <= margin) crossing += 1;
-  }
-  return { distanceMm: best, pointA, pointB, crossing, total: offsets.length - 1 };
 }
 
 export function resetTracts(): void {

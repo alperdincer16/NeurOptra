@@ -31,6 +31,13 @@ export function formatRelative(iso: string, now = Date.now()): string {
   return formatDate(iso);
 }
 
+/** How volumes are written. They are stored in mL, and 1 mL is exactly 1 cm³: the choice changes the unit shown, never the number. */
+export type VolumeUnit = 'mL' | 'cm³';
+let volumeUnit: VolumeUnit = 'mL';
+export const setVolumeUnit = (unit: unknown): void => {
+  volumeUnit = unit === 'cm³' ? 'cm³' : 'mL';
+};
+
 /** Decimals that reflect what the imaging can support, not what a float can hold. */
 export function formatMeasure(value: number, unit: MeasurementUnit): string {
   if (!Number.isFinite(value)) return '–';
@@ -38,7 +45,7 @@ export function formatMeasure(value: number, unit: MeasurementUnit): string {
     case 'mm': return `${value.toFixed(1)} mm`;
     case '°': return `${value.toFixed(1)}°`;
     case 'cm²': return `${value.toFixed(value < 10 ? 2 : 1)} cm²`;
-    case 'mL': return `${value.toFixed(value < 10 ? 2 : 1)} mL`;
+    case 'mL': return `${value.toFixed(value < 10 ? 2 : 1)} ${volumeUnit}`;
     case '%': return `${value.toFixed(1)}%`;
     case 'HU': return `${Math.round(value)} HU`;
   }
@@ -48,6 +55,14 @@ export const formatVolume = (mm3: number | null): string => (mm3 === null ? 'ope
 export const formatArea = (mm2: number): string => formatMeasure(mm2 / 100, 'cm²');
 export const formatCount = (n: number): string => n.toLocaleString('en-GB');
 export const formatPercent = (fraction: number): string => `${Math.round(fraction * 100)}%`;
+/** Extent of resection in whole percent, as in the report: "100%" only when no tumor is left, "0%" only when nothing was removed. */
+export function formatExtent(fraction: number, tumorLeft = fraction < 1): string {
+  const share = Math.min(1, Math.max(0, fraction));
+  const percent = Math.round(share * 100);
+  if (percent === 100 && tumorLeft) return '> 99%';
+  if (percent === 0 && share > 0) return '< 1%';
+  return `${percent}%`;
+}
 
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${formatCount(n)} ${n === 1 ? one : many}`;

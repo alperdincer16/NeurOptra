@@ -1,20 +1,22 @@
 'use client';
-/** What the simulated surgery achieved in this step: resection, exposure, canal, and every operation with its numbers. */
+/** What the simulated surgery achieved in this step: resection, distances to critical structures, exposure, canal, and every operation with its numbers. */
 import clsx from 'clsx';
-import { Crosshair, EyeOff } from 'lucide-react';
+import { Check, Crosshair, EyeOff, Pin } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Datum, IconButton, Section, SelectField, toast } from '@/components/ui';
-import { formatArea, formatMeasure, formatMm, formatPercent, formatVolume } from '@/lib/format';
+import { Banner, Button, Datum, IconButton, KindBadge, Section, SelectField, Spinner, toast } from '@/components/ui';
+import { formatArea, formatCount, formatExtent, formatMeasure, formatMm, formatPercent, formatVolume } from '@/lib/format';
 import { formatPoint } from '@/lib/vec';
 import { tissueOf } from '../state/anatomy';
 import { measureCanal, type CanalSection as Canal } from '../state/canal';
 import { findMesh, useCase } from '../state/case';
+import { distanceMeaning, distanceSetup, distanceText, distanceTone, fiberText, groupDistances, isKept, keepDistance, keptAs, measureDistances, useDistances, type StepDistance } from '../state/distances';
 import { exposureKey, keepExposure, measureExposure, useExposure } from '../state/exposure';
-import { measureObject, resections, useMeasures } from '../state/measures';
+import { measureObject, REPLACED_NOTICE, resections, useMeasures } from '../state/measures';
 import { meshOptions } from '../state/operations';
 import { setVisible } from '../state/objects';
 import { usePlan, useStage } from '../state/plan';
 import { acpcCoordinates, clearAcPc, formatAcPc, useAcPc } from '../state/stereotaxy';
+import { useTracts } from '../state/tracts';
 import { setView, useView } from '../state/view';
 import { ACPC_POINTS, startAcPc } from '../tools/acpc';
 import { Note } from './tool-settings';
@@ -31,8 +33,18 @@ export function SurgerySummary() {
   );
 }
 
-/** Original against residual volume of every tumor reconstructed from the images. */
+/** What a step leaves of the tumors, and how close that and the cavity come to critical structures. */
 export function ResectionSection() {
+  return (
+    <>
+      <ExtentSection />
+      <DistancesSection />
+    </>
+  );
+}
+
+/** Original against residual volume of every tumor reconstructed from the images. */
+function ExtentSection() {
   const data = usePlan((s) => s.document.data);
   const stage = useStage();
   const sizes = useMeasures((s) => s.sizes);
@@ -46,19 +58,112 @@ export function ResectionSection() {
   return (
     <Section title="Extent of resection" id="ws-resection">
       <div className="space-y-3">
-        {rows.map((r) => (
-          <div key={r.meshId} className="text-[13px]">
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="flex min-w-0 items-center gap-1.5"><span className="size-2 shrink-0 rounded-full" style={{ background: r.color }} /><span className="truncate font-medium">{r.name}</span></span>
-              <span className="num text-sm font-semibold">{r.extent === null ? (r.originalMm3 === null ? '–' : '…') : formatPercent(r.extent)}</span>
+        {rows.map((r) => {
+          // As in the report: "100%" only when no tumor is left, "0%" only when nothing was removed.
+          const extent = r.extent === null ? null : formatExtent(r.extent, (r.residualMm3 ?? 0) > 0);
+          return (
+            <div key={r.meshId} className="text-[13px]">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-1.5"><span className="size-2 shrink-0 rounded-full" style={{ background: r.color }} /><span className="truncate font-medium">{r.name}</span></span>
+                <span className="num text-sm font-semibold">{extent ?? (r.originalMm3 === null ? '–' : '…')}</span>
+              </div>
+              <div role="img" aria-label={extent === null ? 'Extent of resection unknown' : `${extent.replace('> ', 'More than ').replace('< ', 'Less than ')} resected`} className="mt-1 h-1.5 overflow-hidden rounded-full bg-sunken"><div className="h-full bg-sim" style={{ width: `${(r.extent ?? 0) * 100}%` }} /></div>
+              <div className="mt-1.5 flex justify-between text-xs text-dim"><span>Original <span className="num text-text">{r.originalMm3 === null ? 'open surface' : formatVolume(r.originalMm3)}</span></span><span className="text-sim">Residual <span className="num">{r.residualMm3 === null ? '–' : formatVolume(r.residualMm3)}</span></span></div>
+              {r.replaced && <p className="mt-1 text-xs text-warn">{REPLACED_NOTICE}</p>}
             </div>
-            <div role="img" aria-label={r.extent === null ? 'Extent of resection unknown' : `${formatPercent(r.extent)} resected`} className="mt-1 h-1.5 overflow-hidden rounded-full bg-sunken"><div className="h-full bg-sim" style={{ width: `${(r.extent ?? 0) * 100}%` }} /></div>
-            <div className="mt-1.5 flex justify-between text-xs text-dim"><span>Original <span className="num text-text">{r.originalMm3 === null ? 'open surface' : formatVolume(r.originalMm3)}</span></span><span className="text-sim">Residual <span className="num">{r.residualMm3 === null ? '–' : formatVolume(r.residualMm3)}</span></span></div>
-          </div>
-        ))}
+          );
+        })}
         <Note>Of the segmented tumor volume in this simulation. Not a prediction of the surgical result.</Note>
       </div>
     </Section>
+  );
+}
+
+const TONES = { danger: 'text-danger', warn: 'text-warn', ok: 'text-ok' };
+
+/**
+ * How close the tumor, what the step leaves of it, and the resection cavity come to the
+ * structures marked as critical and to the tracts that are shown, with the colors of the
+ * margins of a trajectory.
+ */
+function DistancesSection() {
+  const critical = usePlan((s) => s.document.data.critical_mesh_ids);
+  const stage = useStage();
+  const meshes = useCase((s) => s.meshes);
+  const tractograms = useCase((s) => s.tractograms);
+  const tractViews = useTracts((s) => s.views);
+  const readOnly = useCase((s) => s.readOnly);
+  const result = useDistances((s) => s.result);
+  const setup = useMemo(() => {
+    void meshes; // names and kinds of the structures come from the case,
+    void tractograms; // the tracts and whether they are shown from there
+    void tractViews;
+    return distanceSetup({ critical_mesh_ids: critical }, stage);
+  }, [critical, stage, meshes, tractograms, tractViews]);
+  const wanted = setup.sources.length > 0 && setup.targets.length + setup.tracts.length > 0;
+  useEffect(() => {
+    if (!wanted) return;
+    // Not at every step of a drag
+    const timer = setTimeout(() => measureDistances(setup), 350);
+    return () => clearTimeout(timer);
+  }, [setup, wanted]);
+  if (!wanted) return null;
+  // Rows of the geometry before stay, dimmed, until those of this one have arrived.
+  const current = result?.key === setup.key && result.status === 'ready';
+  const groups = groupDistances(result?.rows ?? []);
+  const unchecked = current && result ? result.unchecked : [];
+  const thinned = new Map(groups.flatMap((group) => group.rows).flatMap((row) => (row.fibers && row.fibers.inFile > row.fibers.total ? [[row.to.id, row] as const] : [])));
+  return (
+    <Section title="Distance to critical structures" id="ws-distances" actions={current ? undefined : <Spinner size={13} label="Calculating" />}>
+      <div className="space-y-3">
+        {unchecked.length > 0 && (
+          <Banner tone="warn" title={`Not measured: ${unchecked.map((u) => u.name).join(', ')}`} action={<Button size="sm" onClick={() => measureDistances(setup, true)}>Try again</Button>}>
+            {[...new Set(unchecked.map((u) => u.reason))].join(' ')}
+          </Banner>
+        )}
+        {groups.map((group) => (
+          <div key={group.from.meshId} className={clsx(!current && 'opacity-55')}>
+            <p className="mb-1 flex items-center gap-1.5 text-xs text-dim"><span className="truncate">From {group.from.name}</span>{group.from.simulated && <KindBadge kind="simulated" />}</p>
+            <table className="w-full text-[13px]">
+              <tbody>{group.rows.map((row) => <DistanceRow key={row.id} row={row} kept={isKept(row, stage)} keepable={current && !readOnly} />)}</tbody>
+            </table>
+          </div>
+        ))}
+        {current && !groups.length && !unchecked.length && <p className="text-[13px] text-dim">This step shows no surface of a tumor or cavity to measure from.</p>}
+        {groups.length > 0 && (
+          <p className="text-xs text-faint">
+            Values in mm. “Touches”: the surfaces touch or cross. “Crosses”: fibers pass through.
+            {[...thinned.values()].map((row) => <span key={row.to.id} className="block">{row.to.name}: {formatCount(row.fibers!.total)} of the {formatCount(row.fibers!.inFile)} fibers in the file were analyzed, thinned evenly.</span>)}
+          </p>
+        )}
+        <Note>Between the surfaces as this step shows them. Critical structures count also while they are hidden. Geometry of this simulation, not a prediction of the surgical result: brain shift and image accuracy are not included.</Note>
+      </div>
+    </Section>
+  );
+}
+
+function DistanceRow({ row, kept, keepable }: { row: StepDistance; kept: boolean; keepable: boolean }) {
+  return (
+    <tr className="border-t border-line hover:bg-raised">
+      <td className="w-full max-w-0 py-1 pr-2">
+        <button type="button" className="flex w-full items-center gap-1.5 text-left" onClick={() => setView({ cursor: row.onTo })} title={`${row.to.name}: show the closest point`}>
+          <span className="size-2 shrink-0 rounded-full" style={{ background: row.to.color }} />
+          <span className="truncate">{row.to.name}</span>
+          {row.basis === 'simulated' && !row.from.simulated && <span className="shrink-0 text-xs text-sim" title="This step shows the structure changed or moved, not as it was reconstructed.">simulated</span>}
+        </button>
+        {row.fibers && <p className="truncate pl-3.5 text-xs text-dim">{fiberText(row.fibers)}</p>}
+      </td>
+      <td className={clsx('num whitespace-nowrap py-1 text-right align-top', TONES[distanceTone(row)])} title={distanceMeaning(row)}>{distanceText(row)}</td>
+      {keepable && (
+        <td className="w-7 py-0.5 pl-1 align-top">
+          {keptAs(row) && (
+            <IconButton size="sm" label={kept ? 'Kept in this step' : 'Keep in this step'} description={kept ? undefined : 'Adds the distance to the measurements of this step, for the report and the exports.'} disabled={kept} onClick={() => keepDistance(row)}>
+              {kept ? <Check size={13} /> : <Pin size={13} />}
+            </IconButton>
+          )}
+        </td>
+      )}
+    </tr>
   );
 }
 

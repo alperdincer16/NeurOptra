@@ -5,14 +5,14 @@ import { Crosshair, Star, Trash2 } from 'lucide-react';
 import { useMemo } from 'react';
 import { Banner, Button, Datum, IconButton, NumberField, Section, SelectField, Slider, Spinner, TextArea, Tooltip } from '@/components/ui';
 import type { Implant, Trajectory, Vec3 } from '@/lib/api/types';
-import { formatMm, formatPercent } from '@/lib/format';
+import { formatCount, formatMm, formatPercent, plural } from '@/lib/format';
 import { breachGrade } from '@/lib/surgery/screw';
-import { along, dist, dot, formatPoint, normalize, scale, sub } from '@/lib/vec';
-import { canalAt } from '../state/access';
-import { useAnalysis, type Clearance } from '../state/analysis';
+import { along, dist, dot, formatPoint, normalize, pathLength, scale, sub } from '@/lib/vec';
+import { canalAt, withCorridor } from '../state/access';
+import { analyzeTrajectory, cutsInto, meetsLine, summarize, tumorTarget, useAnalysis, type Clearance } from '../state/analysis';
 import { tissueOf } from '../state/anatomy';
 import { useCase, findMesh } from '../state/case';
-import { currentStage, usePlan } from '../state/plan';
+import { currentStage, usePlan, useStage } from '../state/plan';
 import { removeTrajectory, updateTrajectory } from '../state/objects';
 import { acpcCoordinates, formatAcPc, type AcPc } from '../state/stereotaxy';
 import { options, setOptions, useOptions } from '../state/tool-options';
@@ -22,11 +22,17 @@ import { chooseTool } from '../tools/choose';
 import { session } from '../session';
 import { endoscope, lookAlong, microscope } from '../views/look';
 
-/** Middle of the tumor surface in this step, as a starting point for the target. */
-export function tumorCenter(): Vec3 | null {
-  const object = currentStage().objects.find((o) => tissueOf(findMesh(o.mesh_id)?.structure ?? '') === 'tumor');
-  const sphere = object && session().meshes.peek(object.version_id)?.gpu.sphere;
-  return sphere ? sphere.center : null;
+/**
+ * Middle of a tumor that this step shows, where the step shows it, as a starting point for the
+ * target: of the selected tumor, otherwise of the one nearest to the present target.
+ */
+export function tumorCenter(target: Vec3): Vec3 | null {
+  const { meshes } = session();
+  const tumors = currentStage().objects.flatMap((object) => {
+    const sphere = tissueOf(findMesh(object.mesh_id)?.structure ?? '') === 'tumor' ? meshes.peek(object.version_id)?.gpu.sphere : undefined;
+    return sphere ? [{ object, center: sphere.center }] : [];
+  });
+  return tumorTarget(tumors, view().selectedMesh, target);
 }
 
 export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
@@ -36,9 +42,10 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
   const tool = useView((s) => s.tool);
   const straight = t.points.length === 2;
   const setPoint = (index: number, point: Vec3) => updateTrajectory(t.id, { points: fitImplant({ points: t.points.with(index, point), implant: t.implant }) }, index ? 'Move target' : 'Move entry', false);
-  const center = tumorCenter();
+  const center = tumorCenter(t.points[t.points.length - 1]);
   const editing = ['trajectory', 'screw', 'electrode'].includes(tool);
-  const critical = analysis?.structures.filter((s) => s.critical && s.marginMm < 0) ?? [];
+  const critical = analysis?.structures.filter((s) => s.critical && cutsInto(s)) ?? [];
+  const unchecked = analysis?.unchecked ?? [];
   return (
     <>
       <Section title={t.name} id="ws-trajectory" actions={
@@ -83,11 +90,20 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
       {t.implant ? <ImplantSection trajectory={t} implant={t.implant} readOnly={readOnly} /> : tool === 'corridor' && !readOnly ? null : <CorridorSection trajectory={t} readOnly={readOnly} />}
 
       <Section title="Nearby structures" id="ws-clearance" actions={analysis?.status === 'running' ? <Spinner size={13} label="Calculating" /> : undefined}>
-        {critical.length > 0 && <div className="mb-2"><Banner tone="danger" title={`Conflict with ${critical.length === 1 ? critical[0].name.toLowerCase() : `${critical.length} critical structures`}`}>The path or its corridor cuts into a structure marked as critical.</Banner></div>}
+        {critical.length > 0 && <div className="mb-2"><Banner tone="danger" title={`Conflict with ${critical.length === 1 ? critical[0].name.toLowerCase() : `${critical.length} critical structures`}`}>{critical.some((s) => s.kind === 'tract') ? 'The path or its corridor cuts into a structure marked as critical, or fibers of a tract pass through it.' : 'The path or its corridor cuts into a structure marked as critical.'}</Banner></div>}
+        {unchecked.length > 0 && (
+          <div className="mb-2">
+            <Banner tone="warn" title={`Not checked: ${unchecked.map((u) => u.name).join(', ')}`} action={<Button size="sm" onClick={() => analyzeTrajectory(withCorridor(t, view().tool), currentStage(), true)}>Try again</Button>}>
+              {[...new Set(unchecked.map((u) => u.reason))].join(' ')} The margins below do not include {unchecked.length === 1 ? 'it' : 'them'}.
+            </Banner>
+          </div>
+        )}
         {analysis?.status === 'error' && <Banner tone="warn">{analysis.error}</Banner>}
-        {analysis?.structures.length ? <ClearanceTable rows={analysis.structures} /> : analysis?.status === 'ready' ? <p className="text-[13px] text-dim">No visible structures to compare with.</p> : null}
-        <p className="mt-2 text-xs text-faint">Shortest distance from the edge of the corridor to each surface. Geometry only: brain shift and image accuracy are not included.</p>
+        {analysis?.structures.length ? <ClearanceTable rows={analysis.structures} /> : analysis?.status === 'ready' && !unchecked.length ? <p className="text-[13px] text-dim">No structures to compare with.</p> : null}
+        <p className="mt-2 text-xs text-faint">Smallest gap between the corridor and each surface, taken with the width of the corridor at that depth. Critical structures are compared also while they are hidden. Geometry only: brain shift and image accuracy are not included.</p>
       </Section>
+
+      <CompareSection selected={t.id} />
 
       <Section title="Views along the path" id="ws-scopes"><Scopes trajectory={t} inFront={t.purpose === 'surgical' ? (analysis?.before ?? []) : []} /></Section>
       <Section title="Notes" id="ws-trajectory-notes" defaultOpen={!!t.notes}>
@@ -100,30 +116,82 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
 /** Without a minus sign in front of zero */
 const oneDecimal = (v: number) => (Math.abs(v) < 0.05 ? 0 : v).toFixed(1);
 
+/** The colors of a margin to a critical structure: red where the path meets it, amber below 5 mm. */
+const marginTone = (cuts: boolean, marginMm: number): string => (cuts ? 'text-danger' : marginMm < 5 ? 'text-warn' : 'text-ok');
+
 function ClearanceTable({ rows }: { rows: Clearance[] }) {
+  // The server sends a large tract thinned: the counts are of the fibers that were analyzed.
+  const thinned = rows.filter((r) => r.crossing && r.crossing.inFile > r.crossing.total);
   return (
     <table className="w-full text-[13px]">
-      <thead className="text-left text-xs text-dim"><tr><th className="pb-1 font-normal">Structure</th><th className="pb-1 text-right font-normal">Inside</th><th className="pb-1 text-right font-normal">Margin</th></tr></thead>
+      <thead className="text-left text-xs text-dim"><tr><th className="pb-1 font-normal">Structure</th><th className="pb-1 text-right font-normal">Inside</th><th className="pb-1 pl-3 text-right font-normal">Margin</th></tr></thead>
       <tbody>
         {rows.map((r) => {
           const inside = r.inside.reduce((sum, s) => sum + s.toMm - s.fromMm, 0);
-          const tone = !r.critical ? '' : r.marginMm < 0 ? 'text-danger' : r.marginMm < 5 ? 'text-warn' : 'text-ok';
+          const tone = r.critical ? marginTone(cutsInto(r), r.marginMm) : '';
           return (
             <tr key={r.id} className="border-t border-line hover:bg-raised">
-              <td className="max-w-0 py-1 pr-2">
-                <button type="button" className="flex w-full items-center gap-1.5 text-left" onClick={() => setView({ cursor: r.onStructure })} title="Show the closest point">
+              <td className="w-full max-w-0 py-1 pr-2">
+                <button type="button" className="flex w-full items-center gap-1.5 text-left" onClick={() => setView({ cursor: r.onStructure })} title={`${r.name}: show the closest point`}>
                   <span className="size-2 shrink-0 rounded-full" style={{ background: r.color }} />
                   <span className={clsx('truncate', r.critical && 'font-medium')}>{r.name}</span>
                 </button>
               </td>
-              <td className="num py-1 text-right text-dim">{r.crossing ? `${r.crossing.count} fibers` : inside ? `${inside.toFixed(1)}` : r.open ? 'open' : ''}</td>
-              <td className={clsx('num py-1 text-right', tone)}>{r.inside.length ? 'crosses' : oneDecimal(r.marginMm)}</td>
+              <td className="num whitespace-nowrap py-1 text-right text-dim" title={r.crossing ? 'Fibers that pass through the corridor, of those that were analyzed.' : undefined}>{r.crossing ? `${formatCount(r.crossing.count)} of ${formatCount(r.crossing.total)} fibers` : inside ? `${inside.toFixed(1)}` : r.open ? 'open' : ''}</td>
+              <td className={clsx('num whitespace-nowrap py-1 pl-3 text-right', tone)}>{meetsLine(r) ? 'crosses' : oneDecimal(r.marginMm)}</td>
             </tr>
           );
         })}
       </tbody>
-      <caption className="caption-bottom pt-1 text-left text-xs text-faint">Values in mm. Critical structures are in bold.</caption>
+      <caption className="caption-bottom pt-1 text-left text-xs text-faint">
+        Values in mm. Critical structures are in bold.
+        {thinned.map((r) => <span key={r.id} className="block">{r.name}: {formatCount(r.crossing!.total)} of the {formatCount(r.crossing!.inFile)} fibers in the file were analyzed, thinned evenly.</span>)}
+      </caption>
     </table>
+  );
+}
+
+/** The paths of this step side by side, each with what its own analysis found. Shown when there is more than one. */
+function CompareSection({ selected }: { selected: string }) {
+  const { trajectories } = useStage();
+  const results = useAnalysis((s) => s.results);
+  if (trajectories.length < 2) return null;
+  return (
+    <Section title="Compare trajectories" id="ws-compare">
+      <table className="w-full text-[13px]">
+        <thead className="text-left text-xs text-dim"><tr><th className="pb-1 font-normal">Trajectory</th><th className="pb-1 text-right font-normal">Length</th><th className="pb-1 pl-3 text-right font-normal">Margin</th><th className="pb-1 pl-3 text-right font-normal">Conflicts</th></tr></thead>
+        <tbody>
+          {trajectories.map((other) => {
+            // Only shown paths and the selected one are kept analyzed: numbers of an earlier geometry are not put beside current ones.
+            const analysis = other.visible || other.id === selected ? results[other.id] : undefined;
+            const summary = summarize(analysis);
+            const waiting = !(other.visible || other.id === selected) ? 'hidden' : analysis?.status === 'error' ? 'failed' : '…';
+            return (
+              <tr key={other.id} className={clsx('border-t border-line hover:bg-raised', other.id === selected && 'bg-raised')}>
+                <td className="w-full max-w-0 py-1 pr-2">
+                  <button type="button" className="flex w-full items-center gap-1.5 text-left" aria-current={other.id === selected || undefined} onClick={() => setView({ selectedTrajectory: other.id })} title={other.id === selected ? other.name : `Select ${other.name}`}>
+                    <span className="size-2 shrink-0 rounded-full" style={{ background: other.color }} />
+                    <span className={clsx('truncate', other.id === selected && 'font-medium')}>{other.name}</span>
+                    {other.preferred && <Star size={11} aria-label="Preferred approach" className="shrink-0 fill-current text-dim" />}
+                  </button>
+                </td>
+                <td className="num whitespace-nowrap py-1 text-right text-dim">{pathLength(other.points).toFixed(1)}</td>
+                {summary ? (
+                  <>
+                    <td className={clsx('num whitespace-nowrap py-1 pl-3 text-right', summary.marginMm !== null && marginTone(summary.conflicts > 0, summary.marginMm))} title={summary.nearest ? `Closest: ${summary.nearest}` : 'No critical structure or tract to compare with.'}>{summary.marginMm === null ? '–' : summary.crosses ? 'crosses' : oneDecimal(summary.marginMm)}</td>
+                    <td className={clsx('num whitespace-nowrap py-1 pl-3 text-right', summary.conflicts > 0 ? 'text-danger' : 'text-dim')}>
+                      {summary.conflicts}
+                      {summary.unchecked > 0 && <span className="text-warn" title={`${plural(summary.unchecked, 'critical structure or tract was', 'critical structures or tracts were')} not checked.`}> ?</span>}
+                    </td>
+                  </>
+                ) : <td colSpan={2} className="whitespace-nowrap py-1 pl-3 text-right text-xs text-faint" title={analysis?.error ?? undefined}>{waiting}</td>}
+              </tr>
+            );
+          })}
+        </tbody>
+        <caption className="caption-bottom pt-1 text-left text-xs text-faint">Values in mm. Margin: the smallest to a structure marked as critical or to a tract. Conflicts: how many of them the path or its corridor meets. Hidden trajectories are not analyzed.</caption>
+      </table>
+    </Section>
   );
 }
 
