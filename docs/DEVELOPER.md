@@ -233,6 +233,10 @@ The frontend is locked by `package-lock.json`; use `npm ci`, and `npm install <p
 | `frontend/public/screens/*.webp` | Screenshots of the cranial sample case, 3200 × 2000 | When the workstation looks different |
 | `frontend/public/manifold.wasm` | `frontend/scripts/copy-wasm.mjs` after `npm install`; not committed | Never by hand |
 
+`python scripts/build_assets.py --source DIR --download`, run in `backend`, fetches the eight files
+of the template into `DIR` and takes about two minutes. Tried once from an empty folder, it made
+`icbm152/template.npz` and `cranial/head.npz` byte for byte as they are committed.
+
 ## Data
 
 Never commit patient images. Use the sample cases, the synthetic images of the tests, or the public
