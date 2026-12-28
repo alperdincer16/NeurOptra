@@ -38,7 +38,7 @@ from neuroptra.imaging.types import (
     Volume,
 )
 
-ALGORITHM = {"name": "Mutual information registration", "version": "1.3"}
+ALGORITHM = {"name": "Mutual information registration", "version": "1.4"}
 METRIC = "Mutual information (higher is better)"
 Mode = Literal["rigid", "affine", "deformable"]
 
@@ -513,9 +513,12 @@ _VOLUME_CHANGE = (0.4, 0.1)  # smallest local volume ratio of a deformation
 # Results for slices 12 mm apart contradicted others by up to 3 mm although all other checks were
 # passed. With slices up to 6.6 mm apart, such results agreed within 1.4 mm
 _SLICE_DISTANCE = 8.0  # mm
-# One of these doubts may have a harmless reason, such as thick slices. All of them at once were seen
-# with scans of different persons, and with one person only where the result was wrong anyway
-_CHANCE_FIT = ("Distinct optimum", "Left and right", "Both directions")
+# An indistinct optimum may have a harmless reason, such as thick slices. Then these checks have to
+# support it. None of 114 right pairs of real scans was indistinct, most pairs of different persons are
+_SUPPORT = {
+    "Left and right": "the mirror image fits about as well",
+    "Both directions": "a second registration ends elsewhere",
+}
 
 
 @dataclass(slots=True)
@@ -531,14 +534,15 @@ class _Verdict:
         self.failed |= not sign * value >= sign * usable
 
     def look_for_a_chance_fit(self) -> None:
-        """Rejects a result that raises all those doubts at once, although each is within its limit."""
-        if not {name for name, passed, _ in self.checks if not passed}.issuperset(_CHANCE_FIT):
+        """Rejects an indistinct result unless both of the other independent checks support it."""
+        doubts = {name for name, passed, _ in self.checks if not passed}
+        against = [text for name, text in _SUPPORT.items() if name in doubts]
+        if "Distinct optimum" not in doubts or not against:
             return
         self.failed = True
         text = (
-            "The best position is not distinct, the mirror image fits about as well, and a second "
-            "registration ends elsewhere. This is typical of scans that show different persons or have "
-            "too little in common."
+            f"The best position is not distinct, and {' and '.join(against)}. This is typical of scans "
+            "that show different persons or have too little in common."
         )
         self.checks.append(("Chance fit", False, text))
 

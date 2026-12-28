@@ -18,7 +18,7 @@ the only basis of a surgical decision.
 | Rigid registration, known movement | 0.0 to 0.3 mm mean error on computed scans |
 | Rigid registration, MR series of one head | Found in 100 of 100 pairs. Detours over a third series end 0.3 to 0.6 mm away (median of each person), 1.4 mm at most; with slices 12 mm apart up to 3.0 mm |
 | Rigid registration, MR and CT of one head | Found in 11 of 11 pairs of two persons (detours: median 1.2 mm, at most 2.7 mm). **Failed in 9 of 9 pairs of a third one, whose CT ends 7 cm below the top of the head**, and reported as failed |
-| Scans that do not belong together | Left and right swapped: 114 of 114 pairs reported as failed. No common region: 12 of 12. Different persons: none of 119 pairs called good, but some got "review" |
+| Scans that do not belong together | Left and right swapped: 114 of 114 pairs reported as failed. No common region: 12 of 12. Different persons: none of 124 pairs called good, but some got "review" |
 | Surfaces | Closed and solid in all cases; volume within 0.02 % of the voxels; at most 0.6 voxel away from them |
 
 What a person has to check, because the software cannot:
@@ -61,7 +61,7 @@ python scripts/fetch_public_data.py head-ct --out DATA     # once for each study
 python scripts/validate_imaging.py DATA                    # import, registration, surfaces
 python scripts/validate_imaging.py DATA --only pairs --studies ct-and-head-mr ct-and-head-mr-2
                                                            # every series of these with every other one
-python scripts/validate_imaging.py DATA --only strangers --most 10 --studies \
+python scripts/validate_imaging.py DATA --only strangers --most 15 --studies \
     ct-and-head-mr-2 ct-and-head-mr-3 body-ct-and-head-mr body-ct-and-head-mr-2
                                                            # random pairs of different persons
 python -m pytest tests/imaging                             # the quick tests
@@ -186,7 +186,7 @@ position, even for a head and a spine. The verdict therefore rests on further ev
 | Change of size (affine) | ≤ 7 % | ≤ 15 % | more | A head keeps its size |
 | Smallest local volume (deformable) | ≥ 0.4 | ≥ 0.1 | less | Tissue must not fold or vanish |
 
-* If the optimum is not distinct, the mirror image fits about as well **and** both directions disagree, the
+* If the optimum is not distinct, "Left and right" and "Both directions" must both be good. Otherwise the
   result counts as failed, even if each value alone would allow a review.
 * If the two registrations end more than 4 mm apart, both are repeated with many more starting positions
   before the verdict is given.
@@ -199,7 +199,10 @@ fit well, and none of the other checks notices it. NeurOptra therefore also regi
 true sides fit better, because vessels, folds, ventricles and lesions differ from side to side.
 
 The limits were set with the scans of five persons (`head-ct`, `glioblastoma-mr`, `brain-mr-segmented`,
-`spine-ct`, `ct-and-head-mr`) and then checked with the heads of the four others.
+`spine-ct`, `ct-and-head-mr`) and then checked with the heads of the four others. One rule was tightened
+after that: 3 of the first 13 random pairs of different persons had got "review". Two of them had no distinct
+optimum, and the first rule above now rejects such results. These pairs therefore do not test it
+independently.
 
 ### Known movements
 
@@ -235,7 +238,7 @@ starting positions.
 | MR to MR, one of them with slices 12 mm apart | 4 | 0 | 4 | 0 | 0.32 to 1.19 mm |
 | MR to CT that shows the whole head (`ct-and-head-mr-2`) | 6 | 5 | 1 | 0 | 0.32 to 1.57 mm |
 | MR to CT without the top 5 cm of the head (`ct-and-head-mr`) | 5 | 3 | 2 | 0 | 0.29 to 2.70 mm |
-| MR to CT without the top 7 cm of the head (`ct-and-head-mr-3`) | 9 | 0 | 0 | 9 | 10 mm or more |
+| MR to CT without the top 7 cm of the head (`ct-and-head-mr-3`) | 9 | 0 | 0 | 9 | 9.9 mm or more |
 | CT to CT: two kernels and a coronal reformat | 3 | 3 | 0 | 0 | 0.03 to 0.49 mm |
 
 **Closed loops.** Three series of one person make a loop: C to B and then B to A must end where C to A ends.
@@ -272,13 +275,15 @@ twice as long, because both searches are repeated.
 | One head, left and right swapped in one of the two scans | 114 | 0 | 0 | 114 |
 | One person, but no common region: head MR and a CT that ends at the jaw | 12 | 0 | 0 | 12 |
 | Different persons: heads, and heads against a spine; version 1.2 of the registration | 109 | 0 | 9 | 100 |
-| Different persons: heads of four persons, pairs drawn at random | 10 | 0 | 2 | 8 |
+| Different persons: heads of four persons, pairs drawn at random | 15 | 0 | 1 | 14 |
 
 The first row contains all pairs of the table above that can be registered with the right sides. Before
 NeurOptra compared left and right, it called nine of ten pairs with swapped sides "good".
 
-The current version is 1.3. The nine pairs of different persons that version 1.2 left at "review" raise the
-three doubts named above at once and would now fail.
+The current version is 1.4. It differs from the version that ran on the random pairs only in the rule for
+an indistinct optimum, which was then applied to the recorded values. The nine pairs of different persons
+that version 1.2 left at "review" have no distinct optimum and would now fail. In the 114 right pairs of the
+table above, a shift by 5 mm or a turn by 5° lowers the similarity by at least 17 %.
 
 ### Affine and deformable registration
 
@@ -310,7 +315,7 @@ needs a careful look.
 * Slices of 5 mm or more, scans that show only a part of the head, and motion during the scan make the
   result less certain.
 * **NeurOptra cannot tell whether two files belong to one person.** Most wrong pairs fail because they fit
-  badly, but this is not a check of the identity. In the random sample, 2 of 10 such pairs got "review"
+  badly, but this is not a check of the identity. In the random sample, 1 of 15 such pairs got "review"
   and could have been accepted.
 * **The spine is not validated.** Work on it is on hold. Before that, one lumbar CT was registered to the MR of
   the same person (`spine-ct-and-mr`): T2 sagittal was "good", T1 axial and T1 sagittal "review", STIR and

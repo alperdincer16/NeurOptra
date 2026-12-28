@@ -206,9 +206,11 @@ def test_searches_that_disagree_are_repeated_thoroughly(monkeypatch: pytest.Monk
     [
         (0.25, 0.80, 0.4, "good"),
         (0.25, 0.80, 2.5, "review"),
-        (0.12, 0.80, 2.5, "review"),
-        (0.12, 0.99, 0.4, "review"),
-        (0.12, 0.99, 2.5, "failed"),  # each of them could still be right, but not all together
+        (0.25, 0.99, 2.5, "review"),
+        (0.12, 0.80, 0.4, "review"),
+        (0.12, 0.80, 2.5, "failed"),  # an indistinct optimum needs the support of both other checks
+        (0.12, 0.99, 0.4, "failed"),
+        (0.12, 0.99, 2.5, "failed"),
         (0.05, 0.80, 0.4, "failed"),
         (0.25, 1.05, 0.4, "failed"),
         (0.25, 0.80, 5.0, "failed"),
@@ -221,8 +223,9 @@ def test_the_verdict_weighs_the_evidence(
     volume = scan("T1")
     verdict = registration._judge_result(evidence, np.eye(4), volume, volume, np.zeros(3), "rigid")
     assert verdict.quality == quality
-    doubts = [name for name, passed, _ in verdict.checks if not passed]
-    assert ("Chance fit" in doubts) is (len(doubts) >= 3)
+    remarks = [detail for name, passed, detail in verdict.checks if name == "Chance fit" and not passed]
+    assert bool(remarks) is (contrast < 0.15 and (mirrored > 0.97 or consistency > 1.5))
+    assert all(("mirror image" in text) is (mirrored > 0.97) for text in remarks)
 
 
 @pytest.mark.parametrize(("apart", "quality"), [(6.5, "good"), (12.0, "review")])
