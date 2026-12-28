@@ -10,8 +10,8 @@ decision.
 
 | Part | How | Details |
 |---|---|---|
-| Import, orientation, de-identification, registration, surfaces | Generated files with known content; seven public examinations; comparison with independent readers | [validation/imaging.md](validation/imaging.md) |
-| Automatic segmentation | Synthetic images with known truth; public scans with reference segmentations | [validation/segmentation.md](validation/segmentation.md) |
+| Import, orientation, de-identification, registration, surfaces | Generated files with known content; public scans of ten persons; comparison with independent readers | [validation/imaging.md](validation/imaging.md) |
+| Automatic segmentation | Computed heads with known layers; public scans of 20 persons, of which nine have a reference for the brain and two a CT of the same head | [validation/segmentation.md](validation/segmentation.md) |
 | Mesh editing | Unit tests with shapes of known volume and area; damaged surfaces; timing | Below |
 | Surgical simulation and measurements | Unit tests with known geometry; the two demonstration cases in a browser | Below |
 | Accounts, access, encryption, audit, jobs, exports | Tests of the HTTP interface, on SQLite and PostgreSQL | [SECURITY.md](SECURITY.md) and below |
@@ -33,11 +33,18 @@ which 39 run only on request because they are slow), 329 for the frontend, and t
 * **One clinical 3 T examination supplied for testing, not included.** A ZIP file of 501 MB with DICOM
   images was uploaded through the web page with de-identification switched on: 19 series were imported
   in 133 seconds, calculated maps and reformats were recognized as such, and five groups of files that
-  are not images were listed as not imported. Brain and ventricles were segmented automatically from
-  the 3D T1 with contrast agent in about 90 seconds; hemispheres, cerebellum, brainstem and one lobe
+  are not images were listed as not imported. Scalp, brain and ventricles were segmented automatically
+  from the 3D T1 with contrast agent; the vault of the skull, hemispheres, cerebellum and brainstem
   were added as estimates; a tumor was outlined with the thresholded brush and turned into a surface.
-  The outlines were looked at on the slices by an engineer, not by a physician. No thresholds were
-  tuned to this examination.
+  Then a plan was made through the interface: skin incision, craniotomy, trajectory, corridor and
+  complete resection, followed by the report, the presentation, the table of measurements, the
+  surfaces and the masks. The exported volumes add up to within 0.01 mL (the skull lost what the bone
+  flap and the drill took; the brain lost what the corridor took). The outlines were looked at on the
+  slices by an engineer, not by a physician, and the outline of the tumor was a rough one made for
+  this test. No thresholds were tuned to this examination. What the server stored, listed and
+  exported was then searched for the identifiers in the headers of the original files. None was found
+  in the stored images, the exports, the answers of the API or the logs. One was found in the
+  database: the name of the uploaded archive, which de-identification did not cover.
 
 ## Mesh editing
 
