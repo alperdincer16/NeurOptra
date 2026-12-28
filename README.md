@@ -72,6 +72,14 @@ The dashboard offers two demonstration cases, so that nothing has to be uploaded
 workstation: a head with a right frontal tumor, built from the public ICBM 152 average brain with an
 invented tumor, vessels and nerves, and a fully synthetic lumbar spine. Neither shows a patient.
 
+To try the upload itself with the same data, write both cases out as files: images as NIfTI, the CT
+also as a DICOM series in a ZIP, masks, and a tractogram (about 100 MB, under a minute).
+
+```bash
+cd backend
+python3 -m neuroptra.samples export --out ../sample-data
+```
+
 ## Tests
 
 ```bash

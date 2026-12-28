@@ -22,6 +22,7 @@ backend/var/
 *.nii
 *.nii.gz
 *.nrrd
+/sample-data/
 !backend/neuroptra/assets/**
 
 .DS_Store
