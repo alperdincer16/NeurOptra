@@ -3,6 +3,9 @@
 STL, OBJ and PLY keep millimeters and name their coordinate system (``SPACE=RAS`` or
 ``SPACE=LPS``), the convention 3D Slicer reads. GLB must be in meters with +Y up; it stores the
 RAS millimeter coordinates unchanged below a root node that carries the conversion.
+
+A file is passed on without the application around it. So each one says in its header that it is
+for research only, and what else the caller knows about a surface, such as ``KIND=simulated``.
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import struct
+from collections.abc import Sequence
 from typing import Any, Literal
 
 import numpy as np
@@ -22,28 +26,55 @@ from neuroptra.meshing.topology import face_normals, vertex_normals
 Format = Literal["stl", "obj", "ply", "glb"]
 Space = Literal["RAS", "LPS"]
 Item = tuple[str, MeshGeometry, str]  # name, geometry, #rrggbb
+Marks = dict[str, str]  # what a file says about a surface, the most important first
+Described = tuple[str, MeshGeometry, str, Marks]  # an item that brings marks: {"KIND": "simulated"}
+
+USE = "research only"
 
 
-def export_mesh(items: list[Item], fmt: Format, space: Space) -> list[tuple[str, bytes]]:
+def export_mesh(items: Sequence[Item | Described], fmt: Format, space: Space) -> list[tuple[str, bytes]]:
     """File names and contents. GLB and OBJ hold all surfaces in one scene, STL and PLY one each."""
     if not items:
         raise ImagingError("nothing_to_export", "No model was selected.")
     if space not in ("RAS", "LPS"):
         raise ImagingError("bad_option", f"'{space}' is not a coordinate system for models.")
-    for name, geometry, _ in items:
+    surfaces: list[Item] = [(item[0], item[1], item[2]) for item in items]
+    marks = [_marks(item[3]) if len(item) > 3 else {} for item in items]
+    for name, geometry, _ in surfaces:
         if len(geometry.faces) == 0:
             raise ImagingError("empty_surface", f"'{name}' has no surface to export.")
-    names = _unique([_file_name(name) for name, _, _ in items])
+    names = _unique([_file_name(name) for name, _, _ in surfaces])
+    described = list(zip(names, surfaces, marks, strict=True))
     if fmt == "stl":
-        return [(f"{n}.stl", _stl(g, space)) for n, (_, g, _) in zip(names, items, strict=True)]
+        return [(f"{n}.stl", _stl(g, space, about)) for n, (_, g, _), about in described]
     if fmt == "ply":
-        return [(f"{n}.ply", _ply(g, color, space)) for n, (_, g, color) in zip(names, items, strict=True)]
-    stem = names[0] if len(items) == 1 else "models"
+        return [(f"{n}.ply", _ply(g, color, space, about)) for n, (_, g, color), about in described]
+    stem = names[0] if len(surfaces) == 1 else "models"
     if fmt == "obj":
-        return _obj(items, stem, space)
+        return _obj(surfaces, marks, stem, space)
     if fmt == "glb":
-        return [(f"{stem}.glb", _glb(items))]
+        return [(f"{stem}.glb", _glb(surfaces, marks))]
     raise ImagingError("bad_option", f"Models cannot be written as '{fmt}'.")
+
+
+def _marks(given: Marks) -> Marks:
+    """Keys and words in characters that every header can hold and no reader takes for its own."""
+    marks = {}
+    for key, value in given.items():
+        key = re.sub(r"[^A-Za-z0-9]+", "_", str(key)).strip("_").upper()
+        value = " ".join(re.sub(r"[^ -~]|[;=]", " ", str(value)).split())
+        if key and value and key not in ("SPACE", "UNIT"):
+            marks[key] = value
+    return marks
+
+
+def _head(space: Space) -> str:
+    """Who wrote the file and for what, and where its numbers lie. 3D Slicer reads ``SPACE``."""
+    return f"NeurOptra, {USE}; SPACE={space}; UNIT=mm"
+
+
+def _line(marks: Marks) -> str:
+    return "; ".join(f"{key}={value}" for key, value in marks.items())
 
 
 def _file_name(name: str) -> str:
@@ -73,19 +104,25 @@ def _points(geometry: MeshGeometry, space: Space) -> npt.NDArray[np.float32]:
     return geometry.vertices * np.array([-1, -1, 1], dtype=np.float32) + np.float32(0)
 
 
-def _stl(geometry: MeshGeometry, space: Space) -> bytes:
+def _stl(geometry: MeshGeometry, space: Space, marks: Marks) -> bytes:
     points = _points(geometry, space)
     record = np.zeros(
         len(geometry.faces), dtype=[("normal", "<f4", 3), ("corners", "<f4", (3, 3)), ("extra", "<u2")]
     )
-    record["normal"] = face_normals(points, geometry.faces)
+    # The format asks for normals of length one. A triangle without area has none: 0 0 0
+    normals = face_normals(points, geometry.faces)
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    record["normal"] = np.divide(normals, lengths, out=np.zeros_like(normals), where=lengths > 0)
     record["corners"] = points[geometry.faces]
     # The header must not begin with "solid", which would mark a text file
-    header = f"NeurOptra model; SPACE={space}; UNIT=mm".encode().ljust(80, b" ")
-    return header + struct.pack("<I", len(record)) + record.tobytes()
+    header = _head(space)
+    for key, value in marks.items():  # as many whole ones as its 80 bytes hold
+        if len(header) + len(key) + len(value) + 3 <= 80:
+            header += f"; {key}={value}"
+    return header.encode("ascii").ljust(80, b" ") + struct.pack("<I", len(record)) + record.tobytes()
 
 
-def _ply(geometry: MeshGeometry, color: str, space: Space) -> bytes:
+def _ply(geometry: MeshGeometry, color: str, space: Space, marks: Marks) -> bytes:
     red, green, blue = _rgb(color)
     vertices = np.zeros(len(geometry.vertices), dtype=[("p", "<f4", 3), ("n", "<f4", 3), ("c", "u1", 3)])
     points = _points(geometry, space)
@@ -97,7 +134,8 @@ def _ply(geometry: MeshGeometry, color: str, space: Space) -> bytes:
     lines = [
         "ply",
         "format binary_little_endian 1.0",
-        f"comment NeurOptra model; SPACE={space}; UNIT=mm",
+        f"comment {_head(space)}",
+        *([f"comment {_line(marks)}"] if marks else []),
         f"element vertex {len(vertices)}",
         *(f"property float {name}" for name in ("x", "y", "z", "nx", "ny", "nz")),
         *(f"property uchar {name}" for name in ("red", "green", "blue")),
@@ -109,14 +147,14 @@ def _ply(geometry: MeshGeometry, color: str, space: Space) -> bytes:
     return "\n".join(lines).encode("ascii") + vertices.tobytes() + faces.tobytes()
 
 
-def _obj(items: list[Item], stem: str, space: Space) -> list[tuple[str, bytes]]:
-    lines = [f"# NeurOptra model; SPACE={space}; UNIT=mm", f"mtllib {stem}.mtl"]
+def _obj(items: list[Item], marks: list[Marks], stem: str, space: Space) -> list[tuple[str, bytes]]:
+    lines = [f"# {_head(space)}", f"mtllib {stem}.mtl"]
     materials = ["# NeurOptra materials"]
     offset = 1
     names = _unique([_file_name(name) for name, _, _ in items])
     chunks = []
-    for label, (_, geometry, color) in zip(names, items, strict=True):
-        lines += [f"o {label}", f"usemtl {label}"]
+    for label, (_, geometry, color), about in zip(names, items, marks, strict=True):
+        lines += [*([f"# {_line(about)}"] if about else []), f"o {label}", f"usemtl {label}"]
         points, faces = _points(geometry, space), geometry.faces.astype(np.int64) + offset
         # Nine digits give back every single-precision number exactly
         lines += [f"v {x:.9g} {y:.9g} {z:.9g}" for x, y, z in points.astype(np.float64).tolist()]
@@ -138,7 +176,7 @@ def _linear(value: int) -> float:
     return share / 12.92 if share <= 0.04045 else ((share + 0.055) / 1.055) ** 2.4
 
 
-def _glb(items: list[Item]) -> bytes:
+def _glb(items: list[Item], marks: list[Marks]) -> bytes:
     buffer = bytearray()
     views: list[dict[str, Any]] = []
     accessors: list[dict[str, Any]] = []
@@ -184,14 +222,19 @@ def _glb(items: list[Item]) -> bytes:
             "material": number,
         }
         meshes.append({"name": name, "primitives": [primitive]})
-        nodes.append({"name": name, "mesh": number})
+        about = {key.lower(): value for key, value in marks[number].items()}
+        nodes.append({"name": name, "mesh": number} | ({"extras": about} if about else {}))
     root = {
         "name": "RAS millimeters to glTF",
         "matrix": [float(v) for v in RAS_TO_GLTF.T.reshape(-1)],  # column-major
         "children": list(range(len(items))),
     }
     document = {
-        "asset": {"version": "2.0", "generator": "NeurOptra", "extras": {"space": "RAS", "unit": "mm"}},
+        "asset": {
+            "version": "2.0",
+            "generator": "NeurOptra",
+            "extras": {"space": "RAS", "unit": "mm", "use": USE},
+        },
         "scene": 0,
         "scenes": [{"nodes": [len(items)]}],
         "nodes": [*nodes, root],

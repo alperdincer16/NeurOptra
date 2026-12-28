@@ -14,8 +14,13 @@ from neuroptra.services import exports
 router = APIRouter(tags=["Exports"])
 
 # What the browser says about a picture it made. Free text could contain a patient's name.
-_WORDS = {"format": ("png", "jpeg", "webp", "webm", "mp4"), "view": ("3d", "axial", "coronal", "sagittal")}
-_NUMBERS = ("width", "height", "seconds", "frames", "count")
+_WORDS = {
+    "format": ("png", "jpeg", "webp", "webm", "mp4"),
+    "view": ("3d", "axial", "coronal", "sagittal"),
+    # What it shows: the 3D view or all panes for a picture, one turn or the whole plan for a video
+    "content": ("3d", "panes", "turn", "plan"),
+}
+_NUMBERS = ("width", "height", "seconds", "frames", "count", "steps")
 
 
 @router.post("/cases/{case_id}/exports/models", response_class=Response)
@@ -30,7 +35,7 @@ def export_segmentations(body: SegmentationExportIn, ctx: CaseView) -> Response:
 
 @router.get("/plans/{plan_id}/measurements.csv", response_class=Response)
 def export_measurements(ctx: PlanView) -> Response:
-    file = exports.measurements_csv(ctx.db, ctx.item)
+    file = exports.measurements_csv(ctx.db, ctx.case, ctx.item)
     response = download(file)
     ctx.audit_reading("export.measurements", "plan", ctx.item.id, {"revision": ctx.item.revision})
     return response

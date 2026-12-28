@@ -22,12 +22,23 @@ MAX_PIXELS = 50_000_000  # of one picture
 MAX_SIDE = 2400  # 300 dots per inch across a page
 
 
+# What the picture of a step shows, in the words that the workstation draws onto its pictures
+RECONSTRUCTION = "Reconstruction from medical images."
+SIMULATED_PLAN = "Simulated surgical plan."
+
+
 @dataclass(frozen=True, slots=True)
 class Picture:
     data: bytes  # JPEG
     width: int
     height: int
     caption: str
+    shows: str = ""  # RECONSTRUCTION or SIMULATED_PLAN for the picture of a step
+
+    @property
+    def words(self) -> str:
+        """The line below the picture. What it shows comes first: a long line loses its end."""
+        return " ".join(part for part in (self.shows, self.caption) if part)
 
 
 def _decoded(image: ReportImage, number: int) -> bytes:

@@ -138,6 +138,16 @@ class _Section(Paragraph):
         self.outline = (title, level)
 
 
+class _Panel(Table):
+    """A box that may stand for a heading. Continued on the next page, it keeps its place in the outline."""
+
+    def split(self, width: float, height: float) -> list[Any]:
+        parts = super().split(width, height)
+        if parts and (outline := getattr(self, "outline", None)) is not None:
+            parts[0].outline = outline
+        return parts
+
+
 class _Badges(Flowable):
     """Small labels in a row."""
 
@@ -339,7 +349,7 @@ def _panel(content: list[Any], color: HexColor, background: HexColor) -> Table:
         ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
         ("BOTTOMPADDING", (0, -1), (-1, -1), 8),
     ]
-    return Table([[item] for item in content], [INNER], style=TableStyle(style), splitInRow=1)
+    return _Panel([[item] for item in content], [INNER], style=TableStyle(style), splitInRow=1)
 
 
 # --------------------------------------------------------------------------------- document
@@ -521,14 +531,21 @@ def _facts(facts: Sequence[tuple[str, str]]) -> Table:
     return Table(rows, [INNER / count] * count, style=TableStyle(style), splitInRow=1)
 
 
+def _checks(report: Report) -> list[Any]:
+    """What is not settled about the plan. Like the limitations, it is part of every report."""
+    if not report.checks:
+        return []
+    title = "Before you rely on this plan"
+    points = [Paragraph(text(item), POINT, bulletText="–") for item in report.checks]
+    panel = _panel([Paragraph(f"<b>{tinted(title, WARN)}</b>", BODY), *points], WARN, WARN_TINT)
+    panel.outline = (title, 0)  # type: ignore[attr-defined]  # a chapter of its own in the outline
+    return [Spacer(0, 14), panel, Spacer(0, 6)]
+
+
 def _summary(report: Report, draft: bool) -> list[Any]:
     story: list[Any] = [_Section("Summary"), *_paragraphs(report.description)]
     if report.resections:
         story += [_Section("Extent of resection", H3, 1), _extent(report.resections)]
-    if report.checks:
-        title = Paragraph(f"<b>{tinted('Before you rely on this plan', WARN)}</b>", BODY)
-        points = [Paragraph(text(item), POINT, bulletText="–") for item in report.checks]
-        story += [Spacer(0, 14), _panel([title, *points], WARN, WARN_TINT)]
     if report.steps:
         rows: list[list[Any]] = [_heads("", "Step", "What is simulated")]
         for entry in report.steps:
@@ -569,7 +586,7 @@ def _paragraphs(value: str, style: ParagraphStyle = BODY) -> list[Any]:
 
 def _captioned(picture: Picture, limit: float, draft: bool) -> list[Any]:
     box: list[Any] = [_PictureBox(picture, limit, draft=draft)]
-    return [*box, Paragraph(text(picture.caption), CAPTION)] if picture.caption else box
+    return [*box, Paragraph(text(picture.words), CAPTION)] if picture.words else box
 
 
 def _large(picture: Picture, draft: bool) -> list[Any]:
@@ -628,7 +645,7 @@ def _steps(report: Report, draft: bool) -> list[Any]:
 
 
 def _change(item: Resection) -> Paragraph:
-    share = f"<b>{tinted(f'{escape(item.extent)} resected', SIMULATED)}</b>"
+    share = f"<b>{tinted(f'{escape(item.extent)} resected, simulated', SIMULATED)}</b>"
     return Paragraph(f"{text(item.name)} after this step: {share} ({text(item.volumes)})", BODY)
 
 
@@ -854,7 +871,7 @@ def _limitations(report: Report) -> list[Any]:
 
 def _story(report: Report, *, draft: bool, incomplete: bool) -> list[Any]:
     wanted = report.chapters
-    story = _opening(report, incomplete)
+    story = [*_opening(report, incomplete), *_checks(report)]
     if report.notes and "notes" in wanted:
         story += [_Section("Notes"), *_paragraphs(report.notes)]
     if "summary" in wanted:

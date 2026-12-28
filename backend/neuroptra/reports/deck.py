@@ -109,6 +109,11 @@ def height_of(paragraphs: Iterable[Runs], size: float, width: float) -> float:
     return total
 
 
+def panel_height(paragraphs: Sequence[Runs], width: float, size: float, gap: float = 3) -> float:
+    """How high the tinted box of ``Slide.panel`` gets around these paragraphs."""
+    return height_of(paragraphs, size, width - 30) + gap * (len(paragraphs) - 1) + 24
+
+
 def row_heights(rows: Sequence[Sequence[Cell]], widths: Sequence[float], size: float) -> list[float]:
     def needed(cell: Cell, width: float) -> float:
         return height_of(cell.lines, size, (sum(widths) if cell.wide else width) - APART)
@@ -338,7 +343,7 @@ class Slide:
         gap: float = 3,
     ) -> None:
         """A tinted box with a colored edge."""
-        height = height_of(paragraphs, size, width - 30) + gap * (len(paragraphs) - 1) + 24
+        height = panel_height(paragraphs, width, size, gap)
         self.box(x, y, width, height, tint)
         self.box(x, y, 3, height, color)
         self.write(paragraphs, x + 16, y + 12, width - 30, height - 24, size, gap=gap)
@@ -357,7 +362,7 @@ class Slide:
         self, picture: Picture, x: float, y: float, width: float, height: float, *, centered: bool = False
     ) -> None:
         """As large as possible, with its caption below."""
-        caption = shortened(picture.caption, 10.5, width, 26) if picture.caption else ""
+        caption = shortened(picture.words, 10.5, width, 26) if picture.words else ""
         below = 26.0 + 6 if caption else 0.0
         scale = min(width / picture.width, (height - below) / picture.height)
         across, down = picture.width * scale, picture.height * scale

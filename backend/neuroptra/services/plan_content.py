@@ -136,6 +136,7 @@ class Placed:
     version_id: str
     visible: bool
     scale: float  # of its volume, when it was not only moved but also resized
+    moved: bool = False  # by the plan, away from where it was reconstructed
 
 
 @dataclass(slots=True)
@@ -202,8 +203,8 @@ def read(data: Data) -> PlanContent:
         for item in _objects(stage.get("objects")):
             mesh_id, version_id = item.get("mesh_id"), item.get("version_id")
             if isinstance(mesh_id, str) and isinstance(version_id, str):
-                scale = _volume_scale(item.get("transform"))
-                step.objects.append(Placed(mesh_id, version_id, item.get("visible") is True, scale))
+                scale, moved = _volume_scale(item.get("transform")), _is_moved(item.get("transform"))
+                step.objects.append(Placed(mesh_id, version_id, item.get("visible") is True, scale, moved))
         steps.append(step)
     return PlanContent(steps, _commissures(data.get("acpc")))
 
@@ -215,6 +216,14 @@ def _volume_scale(value: Any) -> float:
         return 1.0
     scale = abs(float(np.linalg.det(np.array(numbers, dtype=float).reshape(4, 4)[:3, :3])))
     return 1.0 if abs(scale - 1) < 1e-6 else scale
+
+
+def _is_moved(value: Any) -> bool:
+    """Whether a transform puts an object anywhere but where it is. The workstation asks the same."""
+    numbers = [_number(item) for item in _list(value)]
+    if len(numbers) != 16 or any(number is None for number in numbers):
+        return False
+    return bool(np.abs(np.array(numbers, dtype=float) - np.eye(4).ravel()).max() > 1e-6)
 
 
 def _is_new(seen: dict[str, set[str]], item: Data, fields: Iterable[str]) -> bool:
@@ -231,13 +240,21 @@ def _is_new(seen: dict[str, set[str]], item: Data, fields: Iterable[str]) -> boo
 
 
 def _is_outdated(stages: list[Data], index: int) -> bool:
-    """The step was built on another one that has since changed, moved behind it or disappeared."""
+    """The step does not show what the one it was built on leads to.
+
+    That one has since changed, moved behind it or disappeared, or work was put between the two: an
+    operation, or an object that was placed by hand. This is the rule of the workstation
+    (``isOutdated`` in ``frontend/src/workstation/state/plan-data.ts``), which marks the same steps.
+    """
     base = stages[index].get("based_on")
     if not isinstance(base, dict):
         return False
-    earlier = (stage for stage in stages[:index] if stage.get("id") == base.get("stage_id"))
-    origin = next(earlier, None)
-    return origin is None or origin.get("updated_at") != base.get("updated_at")
+    found = (at for at, stage in enumerate(stages) if stage.get("id") == base.get("stage_id"))
+    at = next(found, None)
+    if at is None or at > index or stages[at].get("updated_at") != base.get("updated_at"):
+        return True
+    between = stages[at + 1 : index]
+    return any(_list(stage.get("operations")) or _list(stage.get("adjusted")) for stage in between)
 
 
 def _simulated(item: Data) -> bool:

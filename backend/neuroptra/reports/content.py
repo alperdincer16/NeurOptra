@@ -7,7 +7,7 @@ renderers, ``pdf`` and ``slides``, decide how it looks but never what it says.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from sqlalchemy import select
@@ -18,7 +18,7 @@ from neuroptra.deps import ItemContext
 from neuroptra.errors import invalid
 from neuroptra.models import Case, Mesh, MeshVersion, Plan, Registration
 from neuroptra.reports import limitations
-from neuroptra.reports.pictures import Picture
+from neuroptra.reports.pictures import RECONSTRUCTION, SIMULATED_PLAN, Picture
 from neuroptra.schemas.imaging import MeshOut
 from neuroptra.services import plan_content, plans, surfaces
 from neuroptra.services.exports import mesh_names
@@ -360,6 +360,17 @@ def _facts(case: Case, plan: Plan, content: PlanContent) -> list[tuple[str, str]
     return [(label, value) for label, value in facts if value]
 
 
+def _shown(step: Step, simulated: set[str], reconstructed: set[str]) -> str:
+    """What a picture of the step shows. The workstation writes the same onto the pictures it saves.
+
+    A surface is simulated when a step of a plan has made, changed or moved it.
+    """
+    for item in step.objects:
+        if item.visible and (item.moved or item.version_id in simulated or item.mesh_id not in reconstructed):
+            return SIMULATED_PLAN
+    return RECONSTRUCTION
+
+
 def gather(
     ctx: ItemContext[Plan], wanted: frozenset[str], pictures: Sequence[tuple[str | None, Picture]], notes: str
 ) -> Report:
@@ -368,10 +379,11 @@ def gather(
     names = mesh_names(db, case.id)
     content = plan_content.read(data)
 
-    columns = select(MeshVersion.id, MeshVersion.mesh_id, MeshVersion.volume_ml)
+    columns = select(MeshVersion.id, MeshVersion.mesh_id, MeshVersion.volume_ml, MeshVersion.kind)
     rows = db.execute(columns.where(MeshVersion.case_id == case.id)).all()
     volumes: dict[str, float | None] = {row[0]: row[2] for row in rows}
     owners = {row[0]: names.get(row[1], "") for row in rows}
+    simulated = {row[0] for row in rows if row[3] == "simulated"}
 
     # The plan can still show a model that was deleted from the case after it was made
     query = select(Mesh).where(Mesh.case_id == case.id, Mesh.plan_id.is_(None) | (Mesh.plan_id == plan.id))
@@ -400,8 +412,16 @@ def gather(
             general.append(picture)
 
     resections = _resections(content, meshes, volumes)
+    reconstructed = {mesh.id for mesh in meshes if mesh.origin != "simulation"}
     steps = [
-        StepReport(step, by_step.get(step.id, []), _changed(now, before))
+        StepReport(
+            step,
+            [
+                replace(picture, shows=_shown(step, simulated, reconstructed))
+                for picture in by_step.get(step.id, [])
+            ],
+            _changed(now, before),
+        )
         for step, now, before in zip(content.steps, resections, [[], *resections], strict=False)
     ]
     commissures = content.midcommissural

@@ -30,6 +30,7 @@ from neuroptra.reports.deck import (
     Slide,
     height_of,
     lines_of,
+    panel_height,
     row_heights,
     shortened,
 )
@@ -107,6 +108,24 @@ def _gallery(deck: Deck, title: str, above: str, pictures: Sequence[Picture]) ->
             slide.picture(pair[1], SECOND, TOP, COLUMN, ROOM)
 
 
+def _checks(deck: Deck, report: Report) -> None:
+    """What is not settled about the plan. Like the limitations, it is part of every presentation.
+
+    A slide has no room below its edge: a list that is too long for one goes on on the next.
+    """
+    groups: list[list[Runs]] = []
+    for item in report.checks:
+        point: Runs = [Run(item)]
+        if groups and panel_height([*groups[-1], point], INNER, 15, 9) <= ROOM:
+            groups[-1].append(point)
+        else:
+            groups.append([point])
+    for index, points in enumerate(groups):
+        count = f" ({index + 1} of {len(groups)})" if len(groups) > 1 else ""
+        slide = deck.slide(f"Before you rely on this plan{count}", report.title)
+        slide.panel(points, SIDE, TOP, INNER, 15, WARN, WARN_TINT, gap=9)
+
+
 # --------------------------------------------------------------------------------- summary
 
 
@@ -133,10 +152,6 @@ def _summary(deck: Deck, report: Report) -> None:
             slide.panel(panel, SIDE, y, COLUMN, 13, SIMULATED, SIMULATED_TINT)
         if report.steps:
             _overview(slide, report, SECOND if beside else SIDE, COLUMN if beside else INNER)
-    if report.checks:
-        slide = deck.slide("Before you rely on this plan", report.title)
-        points: list[Runs] = [[Run(item)] for item in report.checks]
-        slide.panel(points, SIDE, TOP, INNER, 15, WARN, WARN_TINT, gap=9)
     _gallery(deck, "Overview", report.title, report.pictures[1:])
 
 
@@ -172,7 +187,8 @@ def _compact(operations: Sequence[Operation]) -> list[Sequence[Cell]]:
         for label, content in operation.parameters:
             rows.append([_cell(Run(label, DIM)), _cell(Run(content), right=True)])
         for value in operation.results:
-            label = value.label if value.simulated else f"{value.label} (original anatomy)"
+            # In words: a slide is copied into other presentations and printed without its colors
+            label = f"{value.label} ({'simulated' if value.simulated else 'original anatomy'})"
             number = Run(value.formatted, SIMULATED if value.simulated else INK, bold=True)
             rows.append([_cell(Run(label, SIMULATED if value.simulated else DIM)), _cell(number, right=True)])
     return rows
@@ -222,7 +238,7 @@ def _step(deck: Deck, report: Report, entry: StepReport) -> None:
         write([[Run(shortened(text, size, width, 30), DIM)]])
     for item in entry.resections[:2]:
         words = f"{item.name}: {item.volumes}"
-        write([[Run(f"{item.extent} resected", SIMULATED, bold=True, scale=1.4)], [Run(words)]])
+        write([[Run(f"{item.extent} resected, simulated", SIMULATED, bold=True, scale=1.4)], [Run(words)]])
 
     rows = _compact(step.operations)
     if pictured:
@@ -402,6 +418,7 @@ def _limitations(deck: Deck, report: Report) -> None:
 def render(report: Report) -> bytes:
     deck = Deck(report)
     _opening(deck, report)
+    _checks(deck, report)
     wanted = report.chapters
     if report.notes and "notes" in wanted:
         slide = deck.slide("Notes", report.title)
