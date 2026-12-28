@@ -1,0 +1,349 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from '@/components/ui';
+import type { Matrix4Elements, Mesh, Vec3 } from '@/lib/api/types';
+import { enclosedVolume } from '@/lib/geometry/measure';
+import { boundsOf, transformMesh, type MeshData } from '@/lib/geometry/mesh';
+import { box, icosphere } from '@/lib/geometry/testing/shapes';
+import { dist, dot, IDENTITY, normalize, sub, translation } from '@/lib/vec';
+import { session } from '../session';
+import { useCase } from '../state/case';
+import { useCut } from '../state/cut';
+import { setSelection, useEdit } from '../state/edit';
+import { addStep, openBench, place, scenePane, shownIn, showStep, structure } from '../state/edit.fixtures';
+import { useBusy } from '../state/operations';
+import { applyIds, currentStage } from '../state/plan';
+import { setOptions } from '../state/tool-options';
+import { setView } from '../state/view';
+import { depthRange, transformBy, worldCopy } from './edit';
+import { toolById } from './types';
+
+vi.mock('../session', async (original) => {
+  const bench = { current: null as unknown };
+  return { ...(await original<typeof import('../session')>()), bench, hasSession: () => bench.current !== null, session: () => bench.current };
+});
+
+/** Chooses a tool, as the toolbar does: the pane makes its pointers for that tool. */
+const choose = (id: string) => {
+  setView({ tool: id });
+  return toolById(id)!;
+};
+const vertex = ({ positions }: MeshData, v: number): Vec3 => [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
+const vertices = (mesh: MeshData): number[] => Array.from({ length: mesh.positions.length / 3 }, (_, v) => v);
+/** Vertices that do not lie where they did. */
+const movedVertices = (before: MeshData, after: MeshData): number[] => vertices(before).filter((v) => dist(vertex(before, v), vertex(after, v)) > 1e-5);
+const nearestVertex = (mesh: MeshData, point: Vec3): number => vertices(mesh).reduce((best, v) => (dist(vertex(mesh, v), point) < dist(vertex(mesh, best), point) ? v : best), 0);
+const middles = (mesh: MeshData): Vec3[] => Array.from({ length: mesh.indices.length / 3 }, (_, t): Vec3 => {
+  const [a, b, c] = [0, 1, 2].map((k) => vertex(mesh, mesh.indices[t * 3 + k]));
+  return [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
+});
+const idle = () => vi.waitFor(() => expect(useBusy.getState().label).toBeNull());
+/** Three times as long along x */
+const STRETCHED: Matrix4Elements = [3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  for (const kind of ['info', 'success', 'warn', 'error'] as const) vi.spyOn(toast, kind).mockImplementation(() => undefined);
+});
+
+describe('sculpting a structure that was moved or scaled by hand', () => {
+  it('leaves it where it was moved to when the second stroke begins before the first one is stored', async () => {
+    const sphere = icosphere(10, 12);
+    const { meshes } = await openBench({ tumor: sphere });
+    const stage = currentStage();
+    place(stage.id, 'tumor', { transform: translation([20, 0, 0]) });
+    const sculpt = choose('sculpt');
+    const view = scenePane([20, 0, 300], [20, 0, 0]);
+    setOptions('sculpt', { tool: 'draw', radiusMm: 4, strength: 1 });
+    // Two strokes on the side that faces the camera, one right after the other.
+    for (const [from, to] of [[[18, 3, 9.3], [20, 3, 9.5]], [[20, -4, 9.1], [22, -4, 9]]] as [Vec3, Vec3][]) {
+      // Anything but false: the stroke was begun, the view is not turned instead.
+      expect(sculpt.down!(view.at(from))).toBeUndefined();
+      sculpt.move!(view.at(to), 0, 0);
+      sculpt.up!(view.at(to));
+    }
+    await vi.waitFor(() => expect(currentStage().operations).toHaveLength(2));
+    expect(toast.error).not.toHaveBeenCalled();
+
+    const object = shownIn(stage.id, 'tumor')!;
+    expect(object.transform).toEqual(IDENTITY);
+    const stored = meshes.exact(object.version_id)!;
+    const { min, max } = boundsOf(stored);
+    expect((min[0] + max[0]) / 2).toBeCloseTo(20, 0);
+    // Both strokes are in it: the first one above the middle, the second one below.
+    const changed = movedVertices(transformMesh(sphere, translation([20, 0, 0])), stored).map((v) => vertex(stored, v)[1]);
+    expect(Math.max(...changed)).toBeGreaterThan(4);
+    expect(Math.min(...changed)).toBeLessThan(-5);
+  });
+
+  it('keeps both strokes when saving gave the structure its final ids between them', async () => {
+    // A structure that was made in this plan and is not stored yet, as a part that was cut off.
+    const sphere = icosphere(10, 12);
+    const { meshes } = await openBench({ 'local-part': sphere }, [structure('local-part', { origin: 'simulation' })]);
+    const stage = currentStage();
+    const sculpt = choose('sculpt');
+    const view = scenePane([0, 0, 300], [0, 0, 0]);
+    setOptions('sculpt', { tool: 'draw', radiusMm: 4, strength: 1 });
+    const stroke = (from: Vec3, to: Vec3) => {
+      expect(sculpt.down!(view.at(from))).toBeUndefined();
+      sculpt.move!(view.at(to), 0, 0);
+      sculpt.up!(view.at(to));
+    };
+    stroke([-2, 3, 9.3], [0, 3, 9.5]);
+    // Saving ends while the first stroke is on its way into the plan.
+    useCase.setState({ meshes: [{ ...structure('part-9', { origin: 'simulation' }), current_version: { id: 'surface-9', triangle_count: 0 }, original_version: { id: 'surface-9' } } as unknown as Mesh] });
+    applyIds(new Map([['local-part', 'part-9'], ['local-part-v1', 'surface-9']]));
+    stroke([0, -4, 9.1], [2, -4, 9]);
+    await vi.waitFor(() => expect(currentStage().operations).toHaveLength(2));
+    expect(toast.error).not.toHaveBeenCalled();
+
+    const stored = meshes.exact(shownIn(stage.id, 'part-9')!.version_id)!;
+    const changed = movedVertices(sphere, stored).map((v) => vertex(stored, v)[1]);
+    expect(Math.max(...changed)).toBeGreaterThan(4);
+    expect(Math.min(...changed)).toBeLessThan(-5);
+  });
+
+  it('begins a stroke only on the structure as the screen shows it', async () => {
+    await openBench({ tumor: icosphere(10, 12) });
+    place(currentStage().id, 'tumor', { transform: translation([20, 0, 0]) });
+    const sculpt = choose('sculpt');
+    const view = scenePane([20, 0, 300], [20, 0, 0]);
+    setOptions('sculpt', { tool: 'draw', radiusMm: 4, strength: 1 });
+    sculpt.down!(view.at([20, 3, 9.5]));
+    sculpt.up!(view.at([20, 3, 9.5]));
+    // While that stroke is being stored: beside the structure the view is turned, also where it lay before it was moved.
+    expect(sculpt.down!(view.at([40, 0, 0]))).toBe(false);
+    expect(sculpt.down!(view.at([0, 0, 9.5]))).toBe(false);
+    expect(sculpt.cursor!(view.at([0, 0, 9.5]))).toBe('grab');
+    expect(sculpt.cursor!(view.at([20, -4, 9]))).toBe('none');
+    await vi.waitFor(() => expect(currentStage().operations).toHaveLength(1));
+    expect(sculpt.down!(view.at([40, 0, 0]))).toBe(false);
+  });
+
+  it('gives the brush its radius in the world when the structure was scaled along one axis', async () => {
+    const sphere = icosphere(10, 12);
+    const { meshes } = await openBench({ tumor: sphere });
+    const stage = currentStage();
+    place(stage.id, 'tumor', { transform: STRETCHED });
+    const shown = transformMesh(sphere, STRETCHED);
+    const sculpt = choose('sculpt');
+    const view = scenePane([0, 0, 300], [0, 0, 0]);
+    setOptions('sculpt', { tool: 'draw', radiusMm: 5, strength: 1 });
+    const center: Vec3 = [0, 0, 10];
+    sculpt.down!(view.at(center));
+    sculpt.up!(view.at(center));
+    await vi.waitFor(() => expect(currentStage().operations).toHaveLength(1));
+
+    const reached = movedVertices(shown, meshes.exact(shownIn(stage.id, 'tumor')!.version_id)!).map((v) => dist(vertex(shown, v), center));
+    expect(reached.length).toBeGreaterThan(3);
+    expect(Math.max(...reached)).toBeLessThanOrEqual(5);
+    // Not narrower than asked for either: it reaches the vertices 3.9 mm away along the stretched axis.
+    expect(Math.max(...reached)).toBeGreaterThan(3.5);
+  });
+});
+
+describe('the copy of a surface that a tool changes where the step shows it', () => {
+  const normalOf = (shading: Int16Array, v: number): Vec3 => [shading[v * 4] / 32767, shading[v * 4 + 1] / 32767, shading[v * 4 + 2] / 32767];
+
+  it('has its vertices in the world and its shading turned with them', async () => {
+    const sphere = icosphere(10, 12);
+    const { meshes } = await openBench({ tumor: sphere });
+    const { shading } = meshes.peek('tumor-v1')!.gpu.prepared;
+    // Three times as long along x, then moved: an ellipsoid around (5, -2, 7).
+    const matrix: Matrix4Elements = [3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, -2, 7, 1];
+    const copy = worldCopy(sphere, shading, matrix);
+    expect(copy.data.positions).toEqual(transformMesh(sphere, matrix).positions);
+    expect(copy.data.indices).toEqual(sphere.indices);
+    for (const v of vertices(sphere)) {
+      const [x, y, z] = sub(vertex(copy.data, v), [5, -2, 7]);
+      const outward = normalize([x / 9, y, z]);
+      expect(dist(normalOf(copy.shading, v), outward), `vertex ${v}`).toBeLessThan(0.02);
+      expect(copy.shading[v * 4 + 3]).toBe(shading[v * 4 + 3]);
+    }
+    // The stored surface and its shading stay as they are.
+    expect(sphere.positions).toEqual(icosphere(10, 12).positions);
+    expect(meshes.peek('tumor-v1')!.gpu.prepared.shading).toBe(shading);
+    expect(normalOf(shading, 0)).not.toEqual(normalOf(copy.shading, 0));
+  });
+
+  it('faces outwards also when the structure was mirrored', async () => {
+    const sphere = icosphere(10, 12);
+    const { meshes } = await openBench({ tumor: sphere });
+    const mirrored: Matrix4Elements = [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const copy = worldCopy(sphere, meshes.peek('tumor-v1')!.gpu.prepared.shading, mirrored);
+    expect(enclosedVolume(copy.data)).toBeCloseTo(enclosedVolume(sphere)!, 3);
+    expect((await session().geometry.checkSolid(copy.data)).solid).toBe(true);
+    for (const v of vertices(sphere)) expect(dot(normalOf(copy.shading, v), normalize(vertex(copy.data, v)))).toBeGreaterThan(0.98);
+  });
+
+  it('is the surface itself when the structure lies where it was made', async () => {
+    const sphere = icosphere(10, 8);
+    const { meshes } = await openBench({ tumor: sphere });
+    const { shading } = meshes.peek('tumor-v1')!.gpu.prepared;
+    const copy = worldCopy(sphere, shading, IDENTITY);
+    expect(copy.data).toBe(sphere);
+    expect(copy.shading).toEqual(shading);
+    expect(copy.shading).not.toBe(shading);
+  });
+});
+
+describe('the brushes on a structure that was scaled along one axis', () => {
+  it('select what lies within their radius in the world', async () => {
+    const sphere = icosphere(10, 12);
+    await openBench({ tumor: sphere });
+    place(currentStage().id, 'tumor', { transform: STRETCHED });
+    const shown = transformMesh(sphere, STRETCHED);
+    setOptions('select', { mode: 'vertex', method: 'brush', radiusMm: 5 });
+    const select = choose('select');
+    const pointer = scenePane([0, 0, 300], [0, 0, 0]).at([0, 0, 10]);
+    select.down!(pointer);
+    select.up!(pointer);
+    const within = vertices(shown).filter((v) => dist(vertex(shown, v), pointer.hit!.point) <= 5);
+    expect(within.length).toBeGreaterThan(5);
+    expect([...useEdit.getState().selection!.elements]).toEqual(within);
+  });
+
+  it('let a moved region fade out over the distance that was asked for', async () => {
+    const sphere = icosphere(10, 12);
+    const { meshes } = await openBench({ tumor: sphere });
+    const stage = currentStage();
+    place(stage.id, 'tumor', { transform: STRETCHED });
+    const shown = transformMesh(sphere, STRETCHED);
+    const top = nearestVertex(shown, [0, 0, 10]);
+    setOptions('transform', { target: 'selection', falloffMm: 4 });
+    setSelection(shownIn(stage.id, 'tumor')!, { mode: 'vertex', elements: Uint32Array.of(top) });
+    await transformBy(translation([0, 0, 2]), 'Move');
+
+    const after = meshes.exact(shownIn(stage.id, 'tumor')!.version_id)!;
+    expect(vertex(after, top)[2]).toBeCloseTo(vertex(shown, top)[2] + 2, 4);
+    const reached = movedVertices(shown, after).map((v) => dist(vertex(shown, v), vertex(shown, top)));
+    expect(reached.length).toBeGreaterThan(3);
+    expect(Math.max(...reached)).toBeLessThan(4);
+    setOptions('transform', { target: 'object', falloffMm: 0 });
+  });
+});
+
+describe('erasing', () => {
+  const [upper, lower]: Vec3[] = [[0, 4, 9.17], [0, -4, 9.17]];
+
+  it('does not begin a stroke on a surface that the stroke before it is about to replace', async () => {
+    const sphere = icosphere(10, 12);
+    const { meshes } = await openBench({ tumor: sphere });
+    const erase = choose('erase');
+    const view = scenePane([0, 0, 300], [0, 0, 0]);
+    setOptions('erase', { radiusMm: 2 });
+    erase.down!(view.at(upper));
+    erase.up!(view.at(upper));
+    expect(useBusy.getState().label).toBe('Erasing');
+    // The second stroke begins while the first one is being stored, and is released after that.
+    erase.down!(view.at(lower));
+    await idle();
+    erase.up!(view.at(lower));
+    await idle();
+
+    expect(toast.info).toHaveBeenCalledWith('Please wait', { description: '“Erasing” is still running.' });
+    const after = meshes.exact(currentStage().objects[0].version_id)!;
+    // What the first stroke erased stays erased, and the stroke that was not begun erased nothing.
+    expect(middles(after).filter((m) => dist(m, upper) < 1.2)).toHaveLength(0);
+    expect(middles(after).filter((m) => dist(m, lower) < 1.2).length).toBeGreaterThan(0);
+    expect(after.indices.length).toBeLessThan(sphere.indices.length);
+  });
+
+  it('refuses a stroke when the surface changed under it', async () => {
+    const { meshes } = await openBench({ tumor: icosphere(10, 12) });
+    const stage = currentStage();
+    const erase = choose('erase');
+    const view = scenePane([0, 0, 300], [0, 0, 0]);
+    setOptions('erase', { radiusMm: 2 });
+    const pointer = view.at(upper);
+    erase.down!(pointer);
+    // Something else replaced the surface during the stroke, as undo or redo would.
+    await meshes.put('tumor-other', icosphere(9, 12));
+    place(stage.id, 'tumor', { version_id: 'tumor-other' });
+    erase.up!(pointer);
+    await idle();
+    expect(shownIn(stage.id, 'tumor')!.version_id).toBe('tumor-other');
+    expect(toast.error).toHaveBeenCalledWith('Erasing did not work', expect.objectContaining({ message: 'The structure was changed while the tool was running. Try again.' }));
+  });
+});
+
+describe('cutting out what was drawn around', () => {
+  const forward: Vec3 = [0, 0, -1];
+  const cubeCorners = (center: Vec3, half: number): Vec3[] => Array.from({ length: 8 }, (_, i): Vec3 => [center[0] + (i & 1 ? half : -half), center[1] + (i & 2 ? half : -half), center[2] + (i & 4 ? half : -half)]);
+  /** 450 mm from the eye, this many degrees beside the line of sight */
+  const beside = (degrees: number): Vec3 => [450 * Math.sin((degrees * Math.PI) / 180), 0, -450 * Math.cos((degrees * Math.PI) / 180)];
+  /** Draws around everything left of a point of the world, `reach` pixels wide and twice as high. */
+  const cutLeftOf = async (view: ReturnType<typeof scenePane>, center: Vec3, reach: number) => {
+    const cut = choose('cut');
+    setOptions('cut', { method: 'freehand', result: 'remove' });
+    const c = view.project(center);
+    const outline = [[c.x - reach, c.y - reach], [c.x, c.y - reach], [c.x, c.y + reach], [c.x - reach, c.y + reach]];
+    cut.down!(view.pixel(outline[0][0], outline[0][1]));
+    for (const [x, y] of outline.slice(1)) cut.move!(view.pixel(x, y), 0, 0);
+    cut.up!(view.pixel(outline[3][0], outline[3][1]));
+    await idle();
+    const { pending } = useCut.getState();
+    cut.deactivate!();
+    return pending;
+  };
+
+  it('reaches from in front of the structure to behind it, measured along the view', () => {
+    for (const [degrees, half] of [[0, 6], [15, 6], [25, 6], [15, 40], [30, 90]]) {
+      const corners = cubeCorners(beside(degrees), half);
+      const depths = corners.map((corner) => dot(sub(corner, [0, 0, 0]), forward));
+      const { near, far } = depthRange([0, 0, 0], forward, corners);
+      expect(near, `${degrees}°, ${half * 2} mm`).toBeLessThan(Math.min(...depths));
+      expect(far, `${degrees}°, ${half * 2} mm`).toBeGreaterThan(Math.max(...depths));
+      // Not much more than the structure: the prism stays a thin slab for the cut.
+      expect(far - near).toBeLessThan((Math.max(...depths) - Math.min(...depths)) * 1.2 + 2.1);
+    }
+    // In front of the eye even when the eye is inside the box of the structure, or the structure lies behind it.
+    expect(depthRange([0, 0, 0], forward, cubeCorners([0, 0, 0], 50))).toEqual({ near: 1, far: 55 });
+    expect(depthRange([0, 0, 0], forward, cubeCorners([0, 0, 100], 6))).toEqual({ near: 1, far: 2 });
+  });
+
+  it('divides a structure near the edge of a wide perspective view', async () => {
+    const center = beside(25);
+    await openBench({ tumor: box([12, 12, 12], 1, center) });
+    const pending = await cutLeftOf(scenePane([0, 0, 0], [0, 0, -100], 1600, 600), center, 60);
+
+    expect(toast.info).not.toHaveBeenCalledWith('The cut does not divide the structure.');
+    expect(pending).not.toBeNull();
+    // The cut goes through the middle of the cube, so each part is half of it.
+    expect(enclosedVolume(pending!.a)! / 12 ** 3).toBeCloseTo(0.5, 2);
+    expect(enclosedVolume(pending!.b)! / 12 ** 3).toBeCloseTo(0.5, 2);
+  });
+
+  it('also when the structure was scaled up by hand', async () => {
+    // A cube of 12 mm shown four times as large, straight ahead.
+    const center: Vec3 = [0, 0, -450];
+    await openBench({ tumor: box([12, 12, 12], 1, [0, 0, 0]) });
+    place(currentStage().id, 'tumor', { transform: [4, 0, 0, 0, 0, 4, 0, 0, 0, 0, 4, 0, ...center, 1] });
+    const pending = await cutLeftOf(scenePane([0, 0, 0], [0, 0, -100]), center, 200);
+
+    expect(pending).not.toBeNull();
+    // The parts are in the coordinates of the structure: half of the cube as it was made.
+    expect(enclosedVolume(pending!.a)! / 12 ** 3).toBeCloseTo(0.5, 2);
+    expect(enclosedVolume(pending!.b)! / 12 ** 3).toBeCloseTo(0.5, 2);
+  });
+});
+
+describe('moving a structure with the handles', () => {
+  it('moves it in the step in which the handle was grabbed', async () => {
+    await openBench({ tumor: icosphere(10, 8) });
+    const first = currentStage();
+    const other = addStep('Other');
+    showStep(first.id);
+    setOptions('transform', { target: 'object', pivot: 'center', space: 'anatomical', falloffMm: 0 });
+    const transform = choose('transform');
+    const view = scenePane([0, 0, 300], [0, 0, 0]);
+    const c = view.project([0, 0, 0]);
+    expect(transform.down!(view.pixel(c.x, c.y))).toBeUndefined();
+    transform.move!(view.pixel(c.x + 40, c.y), 40, 0);
+    showStep(other.id);
+    transform.up!(view.pixel(c.x + 40, c.y));
+    await Promise.resolve();
+    expect(shownIn(other.id, 'tumor')!.transform).toEqual(IDENTITY);
+    // 40 pixels to the right are some 10 mm at this distance.
+    expect(shownIn(first.id, 'tumor')!.transform[12]).toBeGreaterThan(5);
+  });
+});

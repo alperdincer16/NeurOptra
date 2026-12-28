@@ -38,6 +38,29 @@ export interface WorkerScopeLike {
 
 const CRASHED = 'The geometry engine stopped unexpectedly and was restarted. Repeat the last step.';
 const CLOSED = 'The geometry engine has been closed.';
+/** Longer than any calculation that somebody would wait for: after this, the worker counts as hanging. */
+const TIME_LIMIT_MS = 10 * 60_000;
+const tooLong = (ms: number): string => {
+  const time = ms < 90_000 ? `${Math.round(ms / 1000)} seconds` : `${Math.round(ms / 60_000)} minutes`;
+  return `The geometry engine did not answer within ${time} and was restarted. Try again with a smaller area or coarser settings.`;
+};
+
+/** What a call ends with when the user stopped the engine while it was open */
+export class CallStopped extends GeometryError {
+  constructor() {
+    super('internal', 'The calculation was stopped.');
+    this.name = 'CallStopped';
+  }
+}
+
+const stoppers = new WeakMap<object, () => boolean>();
+/**
+ * Stops what the worker of a client is doing: its open calls end with CallStopped, and the next
+ * call starts a fresh worker. Returns false when no call was open.
+ */
+export function stopCalls(client: object): boolean {
+  return stoppers.get(client)?.() ?? false;
+}
 
 /** Answers calls with the functions in `api`, one after the other in the order of their arrival */
 export function serve(scope: WorkerScopeLike, api: Readonly<Record<string, AnyFunction>>): void {
@@ -121,33 +144,49 @@ interface PendingCall { resolve(value: unknown): void; reject(error: GeometryErr
 
 /**
  * A stand-in for the served object. The worker starts with the first call. When it crashes, all
- * open calls are rejected and the next call starts a fresh worker.
+ * open calls are rejected and the next call starts a fresh worker. The same happens when it works
+ * on one call for longer than `timeLimitMs`, and when the calls are stopped with `stopCalls`.
  */
-export function connect<Api>(spawn: () => WorkerLike): Remote<Api> & { dispose(): void } {
+export function connect<Api>(spawn: () => WorkerLike, { timeLimitMs = TIME_LIMIT_MS }: { timeLimitMs?: number } = {}): Remote<Api> & { dispose(): void } {
   const pending = new Map<number, PendingCall>();
   let worker: WorkerLike | null = null;
   let disposed = false;
   let lastId = 0;
+  let limit: ReturnType<typeof setTimeout> | null = null;
 
-  const rejectAll = (message: string): void => {
+  const rejectAll = (error: () => GeometryError): void => {
     const calls = [...pending.values()];
     pending.clear();
-    for (const call of calls) call.reject(new GeometryError('internal', message));
+    for (const call of calls) call.reject(error());
+    watch();
+  };
+  /** Ends the worker with everything it was asked to do. */
+  const giveUp = (error: () => GeometryError): void => {
+    worker?.terminate();
+    worker = null;
+    rejectAll(error);
+  };
+  /**
+   * Calls are answered in the order they were made, so the time limit runs for the oldest open
+   * one: it starts with a call to an idle worker, and anew with every answer.
+   */
+  const watch = (): void => {
+    if (limit !== null) clearTimeout(limit);
+    limit = pending.size ? setTimeout(() => giveUp(() => new GeometryError('internal', tooLong(timeLimitMs))), timeLimitMs) : null;
   };
 
   const start = (): WorkerLike => {
     const started = spawn();
     const crashed = (): void => {
       if (worker !== started) return;
-      worker = null;
-      started.terminate();
-      rejectAll(CRASHED);
+      giveUp(() => new GeometryError('internal', CRASHED));
     };
     started.addEventListener('message', (event) => {
       const response = event.data as Response;
       const call = pending.get(response.id);
       if (!call) return;
       pending.delete(response.id);
+      watch();
       if (response.ok) call.resolve(response.result);
       else call.reject(new GeometryError(response.code, response.message));
     });
@@ -167,21 +206,21 @@ export function connect<Api>(spawn: () => WorkerLike): Remote<Api> & { dispose()
       try {
         worker ??= start();
         worker.postMessage({ id, method, args } satisfies Request);
+        if (pending.size === 1) watch();
       } catch (error) {
         pending.delete(id);
+        if (!pending.size) watch();
         reject(new GeometryError('internal', `The geometry engine could not be reached (${String(error)}).`));
       }
     });
 
   const dispose = (): void => {
     disposed = true;
-    worker?.terminate();
-    worker = null;
-    rejectAll(CLOSED);
+    giveUp(() => new GeometryError('internal', CLOSED));
   };
 
   const methods = new Map<string, unknown>([['dispose', dispose]]);
-  return new Proxy(Object.create(null) as Remote<Api> & { dispose(): void }, {
+  const client = new Proxy(Object.create(null) as Remote<Api> & { dispose(): void }, {
     get(_target, name) {
       // `then` must not exist, or awaiting the client itself would call into the worker
       if (typeof name !== 'string' || name === 'then') return undefined;
@@ -193,4 +232,10 @@ export function connect<Api>(spawn: () => WorkerLike): Remote<Api> & { dispose()
       return method;
     },
   });
+  stoppers.set(client, () => {
+    if (!pending.size) return false;
+    giveUp(() => new CallStopped());
+    return true;
+  });
+  return client;
 }

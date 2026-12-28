@@ -7,19 +7,20 @@ import { GeometryError, type SculptStroke, type Selection, type SelectionMode, t
 import { boundsOf, transformMesh, type MeshData } from '@/lib/geometry/mesh';
 import { beginSculpt } from '@/lib/geometry/sculpt';
 import { selection as select } from '@/lib/geometry/selection';
-import { topologyOf } from '@/lib/geometry/topology';
+import { adoptTopology, topologyOf } from '@/lib/geometry/topology';
 import type { Sight } from '@/lib/surgery/sight';
-import { add, cross, dist, dot, frameMatrix, IDENTITY, invertAffine, multiply, normalize, perpendicular, scale, sub, transformDirection, transformPoint } from '@/lib/vec';
-import { setGhost, setLive } from '../engine/live';
+import { add, cross, dist, dot, frameMatrix, IDENTITY, invertAffine, isIdentity, multiply, normalize, perpendicular, scale, sub, transformDirection, transformPoint } from '@/lib/vec';
+import { live, setGhost, setLive } from '../engine/live';
 import { bvhOf } from '../engine/mesh-prep';
 import { boundingSphere, LiveSurface, solidMaterial } from '../engine/scene-renderer';
 import { shadedGeometry } from '../engine/shapes';
 import { session } from '../session';
 import { findMesh } from '../state/case';
 import { applyCut, cancelCut, previewCut, useCut } from '../state/cut';
-import { commitEdit, currentSelection, editable, elementsObject, refreshSelection, selectedVertices, setSelection } from '../state/edit';
-import { busy } from '../state/operations';
-import { setByHand } from '../state/plan';
+import { commitEdit, currentSelection, editable, elementsObject, inWorld, refreshSelection, selectedVertices, setSelection, startedOn, stoppable, type EditStart } from '../state/edit';
+import { finalId } from '../state/ids';
+import { busy, useBusy } from '../state/operations';
+import { currentStage, setByHand } from '../state/plan';
 import { options, setOptions } from '../state/tool-options';
 import { setView, view } from '../state/view';
 import { drawPlate, strokeLine } from '../views/pane';
@@ -31,13 +32,44 @@ import { registerTool, type ScenePointer, type ToolPointer } from './types';
 
 /** Tools act on the selected structure; without one, the first click selects what was hit. */
 const onlySelected = (): string[] | null => (view().selectedMesh ? [view().selectedMesh!] : null);
-function claim(p: ScenePointer): { object: StageObject; data: MeshData } | null {
+type Target = NonNullable<ReturnType<typeof editable>>;
+function claim(p: ScenePointer): Target | null {
   if (!view().selectedMesh && p.hit) setView({ selectedMesh: p.hit.id });
   return p.hit ? editable() : null;
 }
 const localPoint = (object: StageObject, world: Vec3): Vec3 => transformPoint(invertAffine(object.transform), world);
-/** Millimetres in the world per unit in the object, for scaled objects. */
-const scaleOf = (m: Matrix4Elements): number => Math.cbrt(Math.abs(dot(cross([m[0], m[1], m[2]], [m[4], m[5], m[6]]), [m[8], m[9], m[10]]))) || 1;
+
+/*
+ * Brushes, soft edges and depths are millimeters in the world. A structure that was moved, turned
+ * or scaled by hand is therefore worked on where the step shows it, not in its own coordinates.
+ */
+const shownSurfaces = new WeakMap<MeshData, { transform: Matrix4Elements; mesh: MeshData }>();
+/** The surface with its vertices where the step shows them. Vertices, edges and triangles keep their numbers. */
+function shownSurface(data: MeshData, transform: Matrix4Elements): MeshData {
+  if (isIdentity(transform)) return data;
+  const known = shownSurfaces.get(data);
+  if (known && known.transform.every((v, i) => v === transform[i])) return known.mesh;
+  const mesh: MeshData = { positions: transformMesh(data, transform).positions, indices: data.indices };
+  adoptTopology(topologyOf(data), mesh);
+  shownSurfaces.set(data, { transform, mesh });
+  return mesh;
+}
+/** A surface where the step shows it, with its shading, for a tool that changes it while the user drags. */
+export function worldCopy(data: MeshData, shading: Int16Array, transform: Matrix4Elements): { data: MeshData; shading: Int16Array } {
+  if (isIdentity(transform)) return { data, shading: shading.slice() };
+  const world = inWorld(data, transform);
+  // A matrix that mirrors turns the triangles around; otherwise the connections are the same.
+  if (dot(cross([transform[0], transform[1], transform[2]], [transform[4], transform[5], transform[6]]), [transform[8], transform[9], transform[10]]) > 0) adoptTopology(topologyOf(data), world);
+  // Normals turn with the transpose of the inverse.
+  const m = invertAffine(transform);
+  const turned = shading.slice();
+  for (let v = 0; v < turned.length; v += 4) {
+    const [x, y, z] = [turned[v], turned[v + 1], turned[v + 2]];
+    const normal = normalize([m[0] * x + m[1] * y + m[2] * z, m[4] * x + m[5] * y + m[6] * z, m[8] * x + m[9] * y + m[10] * z]);
+    for (let c = 0; c < 3; c++) turned[v + c] = normal[c] * 32767;
+  }
+  return { data: world, shading: turned };
+}
 
 /** Circle on the surface under the pointer, facing along the normal. */
 function drawBrush(ctx: CanvasRenderingContext2D, pane: ScenePane, hit: { point: Vec3; normal: Vec3 }, radius: number, color: string): void {
@@ -63,8 +95,8 @@ const modifier = (p: { shift: boolean; alt: boolean }) => (p.alt ? 'subtract' : 
 function pickBrush(p: ScenePointer): void {
   if (!picking || !p.hit || p.hit.id !== picking.object.mesh_id) return;
   const { mode, radiusMm } = options().select;
-  const topology = topologyOf(picking.data);
-  const found = select.withinSphere(topology, p.hit.face, localPoint(picking.object, p.hit.point), radiusMm / scaleOf(picking.object.transform), mode as SelectionMode);
+  const topology = topologyOf(shownSurface(picking.data, picking.object.transform));
+  const found = select.withinSphere(topology, p.hit.face, p.hit.point, radiusMm, mode as SelectionMode);
   picking.collected = picking.collected ? select.combine(picking.collected, found, 'add') : found;
   setSelection(picking.object, picking.base && picking.how !== 'replace' ? select.combine(picking.base, picking.collected, picking.how) : picking.collected);
 }
@@ -168,25 +200,28 @@ registerTool({
 
 // ------------------------------------------------------------------- sculpt
 
+/** A stroke works on the surface in the world, see `worldCopy`. */
 interface Sculpting {
   meshId: string;
-  object: StageObject;
-  data: MeshData;
+  /** The step the stroke was begun in */
+  stageId: string;
+  /** What that step showed when the stroke began; null when it continues a stroke that is still being stored */
+  start: EditStart | null;
   stroke: SculptStroke;
   surface: LiveSurface;
   shading: Int16Array;
   bvh: MeshBVH;
-  toLocal: Matrix4Elements;
-  scale: number;
   last: { x: number; y: number };
   grabbed: Vec3 | null;
   face: number;
   touched: boolean;
 }
 let sculpting: Sculpting | null = null;
+interface FinishedStroke { meshId: string; stageId: string; data: MeshData; shading: Int16Array; bvh: MeshBVH }
 /** Last finished stroke, so that the next one can start before its version is stored. */
-let chain: { meshId: string; data: MeshData; shading: Int16Array; bvh: MeshBVH } | null = null;
-let queue: Promise<void> = Promise.resolve();
+let chain: FinishedStroke | null = null;
+/** Strokes are stored one after the other. Each leaves what the step shows after it, or null when it was not kept. */
+let queue: Promise<EditStart | null> = Promise.resolve(null);
 let queued = 0;
 const LABELS = { draw: 'Push and pull', inflate: 'Inflate', flatten: 'Flatten', smooth: 'Smooth', grab: 'Grab', pinch: 'Pinch' } as const;
 const ray = new THREE.Ray();
@@ -200,12 +235,25 @@ function movingTree(data: MeshData, positions: Float32Array, versionId: string):
   const { roots, indirectBuffer } = prepared.bvh;
   return MeshBVH.deserialize({ version: 1, roots: roots.map((r) => r.slice(0)), indirectBuffer, index: null } as unknown as Parameters<typeof MeshBVH.deserialize>[0], geometry, { setIndex: false });
 }
-function surfaceAt(s: Sculpting, pane: ScenePane, x: number, y: number): { point: Vec3; face: number } | null {
+function surfaceAt(bvh: MeshBVH, pane: ScenePane, x: number, y: number): { point: Vec3; normal: Vec3; face: number } | null {
   const { origin, direction } = pane.projection().rayAt(x, y);
-  ray.origin.set(...transformPoint(s.toLocal, origin));
-  ray.direction.set(...normalize(transformDirection(s.toLocal, direction)));
-  const hit = s.bvh.raycastFirst(ray, THREE.FrontSide);
-  return hit ? { point: hit.point.toArray() as Vec3, face: hit.faceIndex! } : null;
+  ray.origin.set(...origin);
+  ray.direction.set(...normalize(direction));
+  const hit = bvh.raycastFirst(ray, THREE.FrontSide);
+  return hit ? { point: hit.point.toArray() as Vec3, normal: hit.face!.normal.toArray() as Vec3, face: hit.faceIndex! } : null;
+}
+/** The last stroke of a structure in a step, for as long as it is being stored. Saving may have given both their final ids since. */
+const strokeBefore = (meshId: string | null, stageId: string): FinishedStroke | null =>
+  queued > 0 && chain && finalId(chain.meshId) === meshId && finalId(chain.stageId) === stageId ? chain : null;
+/**
+ * The stroke whose surface is on the screen in place of the stored one: the one being drawn, or
+ * the last one for as long as it is being stored.
+ */
+const shownStroke = (): { bvh: MeshBVH } | null => sculpting ?? strokeBefore(view().selectedMesh, currentStage().id);
+/** Where the pointer meets the structure as the screen shows it. The pane asks the stored surface, which a stroke has left behind. */
+function brushAt(p: ScenePointer): { point: Vec3; normal: Vec3 } | null {
+  const shown = shownStroke();
+  return shown ? surfaceAt(shown.bvh, p.pane, p.x, p.y) : p.hit;
 }
 function applyDab(s: Sculpting, center: Vec3, seedTriangle: number, delta?: Vec3): void {
   const changed = s.stroke.dab({ center, seedTriangle, delta });
@@ -218,17 +266,21 @@ registerTool({
   id: 'sculpt',
   works: '3d',
   targets: onlySelected,
-  cursor: (p) => (p.on === '3d' && p.hit ? 'none' : 'grab'),
+  cursor: (p) => (p.on === '3d' && brushAt(p) ? 'none' : 'grab'),
   activate: () => setView({ hint: 'Drag over the surface. Ctrl reverses the tool, Shift smooths, Alt+wheel changes the size. Drag beside the structure to turn the view.' }),
   deactivate() { sculpting = null; chain = null; },
   down(p) {
-    if (p.on !== '3d' || !p.hit) return false;
-    const target = claim(p);
+    if (p.on !== '3d' || !brushAt(p)) return false;
+    const target = shownStroke() ? editable() : claim(p);
     if (!target) return;
     const { object } = target;
     const { selectedOnly, ...brush } = options().sculpt;
-    const chained = queued > 0 && chain?.meshId === object.mesh_id ? chain : null;
-    const data = chained?.data ?? target.data;
+    // A stroke that begins while the one before it is being stored goes on from that one's surface, which is in
+    // the world. The position of the structure has been put into its surface by the time this stroke is stored.
+    const chained = strokeBefore(object.mesh_id, target.start.stageId);
+    const { data, shading } = chained
+      ? { data: chained.data, shading: chained.shading.slice() }
+      : worldCopy(target.data, session().meshes.peek(object.version_id)!.gpu.prepared.shading, object.transform);
     const topology = topologyOf(data);
     const vertices = selectedOnly ? selectedVertices() : undefined;
     let mask: Uint8Array | undefined;
@@ -236,25 +288,27 @@ registerTool({
       mask = new Uint8Array(data.positions.length / 3);
       for (const v of vertices) mask[v] = 1;
     }
-    const size = scaleOf(object.transform);
     const tool = p.shift && brush.tool !== 'smooth' ? 'smooth' : brush.tool;
-    const stroke = beginSculpt(topology, { ...brush, tool, radiusMm: brush.radiusMm / size, maxDepthMm: brush.maxDepthMm / size, invert: brush.invert !== p.ctrl }, mask);
-    const shading = (chained?.shading ?? session().meshes.peek(object.version_id)!.gpu.prepared.shading).slice();
+    const stroke = beginSculpt(topology, { ...brush, tool, invert: brush.invert !== p.ctrl }, mask);
     let bvh: MeshBVH;
     if (chained) {
       bvh = chained.bvh;
       bvh.geometry.setAttribute('position', new THREE.BufferAttribute(stroke.positions, 3));
-    } else bvh = movingTree(data, stroke.positions, object.version_id);
+    } else {
+      bvh = movingTree(data, stroke.positions, object.version_id);
+      // The tree was built for the surface where it was made.
+      if (data !== target.data) bvh.refit();
+    }
     const surface = new LiveSurface(data.indices, stroke.positions, shading, boundingSphere(stroke.positions));
-    sculpting = { meshId: object.mesh_id, object, data, stroke, surface, shading, bvh, toLocal: invertAffine(object.transform), scale: size, last: { x: p.x, y: p.y }, grabbed: null, face: 0, touched: false };
-    const hit = surfaceAt(sculpting, p.pane, p.x, p.y);
+    sculpting = { meshId: object.mesh_id, stageId: target.start.stageId, start: chained ? null : target.start, stroke, surface, shading, bvh, last: { x: p.x, y: p.y }, grabbed: null, face: 0, touched: false };
+    const hit = surfaceAt(bvh, p.pane, p.x, p.y);
     if (!hit) return void (sculpting = null);
     sculpting.face = hit.face;
     sculpting.grabbed = tool === 'grab' ? hit.point : null;
     if (tool !== 'grab') applyDab(sculpting, hit.point, hit.face);
     else applyDab(sculpting, hit.point, hit.face, [0, 0, 0]);
     surface.changed();
-    setLive(object.mesh_id, { surface });
+    setLive(object.mesh_id, { surface, matrix: IDENTITY });
   },
   move(p) {
     if (p.on !== '3d') return;
@@ -264,21 +318,20 @@ registerTool({
     if (s.grabbed) {
       // The caught region follows the pointer in the plane that faces the viewer.
       const projection = p.pane.projection();
-      const world = transformPoint(s.object.transform, s.grabbed);
-      const a = projection.onPlaneThrough(world, s.last.x, s.last.y);
-      const b = projection.onPlaneThrough(world, p.x, p.y);
+      const a = projection.onPlaneThrough(s.grabbed, s.last.x, s.last.y);
+      const b = projection.onPlaneThrough(s.grabbed, p.x, p.y);
       if (a && b) {
-        const delta = transformDirection(s.toLocal, sub(b, a));
+        const delta = sub(b, a);
         applyDab(s, s.grabbed, s.face, delta);
         s.grabbed = add(s.grabbed, delta);
       }
     } else {
       const { radiusMm } = options().sculpt;
-      const from = surfaceAt(s, p.pane, p.x, p.y);
-      const mm = from ? p.pane.projection().mmPerPixel(transformPoint(s.object.transform, from.point)) : 0.5;
+      const from = surfaceAt(s.bvh, p.pane, p.x, p.y);
+      const mm = from ? p.pane.projection().mmPerPixel(from.point) : 0.5;
       const steps = Math.min(24, Math.max(1, Math.ceil((Math.hypot(p.x - s.last.x, p.y - s.last.y) * mm) / (radiusMm * 0.25))));
       for (let i = 1; i <= steps; i++) {
-        const hit = surfaceAt(s, p.pane, s.last.x + ((p.x - s.last.x) * i) / steps, s.last.y + ((p.y - s.last.y) * i) / steps);
+        const hit = surfaceAt(s.bvh, p.pane, s.last.x + ((p.x - s.last.x) * i) / steps, s.last.y + ((p.y - s.last.y) * i) / steps);
         if (hit) applyDab(s, hit.point, hit.face);
       }
     }
@@ -291,20 +344,27 @@ registerTool({
     const s = sculpting;
     sculpting = null;
     if (!s) return;
-    if (!s.touched) return setLive(s.meshId, null);
+    if (!s.touched) return setLive(finalId(s.meshId), null);
     const mesh = s.stroke.finish();
-    chain = { meshId: s.meshId, data: mesh, shading: s.shading, bvh: s.bvh };
+    chain = { meshId: s.meshId, stageId: s.stageId, data: mesh, shading: s.shading, bvh: s.bvh };
     queued += 1;
     const label = `${LABELS[options().sculpt.tool]} ${findMesh(s.meshId)?.name ?? ''}`.trim();
-    queue = queue.then(async () => {
+    queue = queue.then(async (before) => {
       try {
-        await commitEdit(s.meshId, mesh, label, { type: 'sculpt', keepSelection: true });
+        // A stroke that went on from the one before it belongs to what that one left in the step.
+        const start = s.start ?? before;
+        if (!start) throw new Error('It went on from a stroke that was not kept.');
+        return await commitEdit(s.meshId, mesh, label, { type: 'sculpt', keepSelection: true, start, placed: IDENTITY });
       } catch (error) {
         toast.error('The stroke was not kept', error);
+        return null;
       } finally {
         queued -= 1;
-        // A stroke that began meanwhile shows its own surface.
-        if (sculpting?.meshId === s.meshId) setLive(s.meshId, { surface: sculpting.surface });
+        // A stroke that began meanwhile shows its own surface. Otherwise the plan is shown again, also when
+        // the stroke was not kept or was stored in a step that is no longer the one on the screen.
+        const id = finalId(s.meshId);
+        if (sculpting && finalId(sculpting.meshId) === id) setLive(id, { surface: sculpting.surface, matrix: IDENTITY });
+        else if (live.objects.get(id)?.surface === s.surface) setLive(id, null);
         else if (queued) redrawScenes();
         s.surface.dispose();
       }
@@ -319,21 +379,22 @@ registerTool({
   },
   key(event) {
     if (event.key !== 'Escape' || !sculpting) return false;
-    setLive(sculpting.meshId, null);
+    setLive(finalId(sculpting.meshId), null);
     sculpting = null;
     return true;
   },
   drawScene(ctx, pane) {
-    if (hovered?.pane === pane && hovered.hit) drawBrush(ctx, pane, hovered.hit, options().sculpt.radiusMm, '#ffffff');
+    const at = hovered?.pane === pane ? brushAt(hovered) : null;
+    if (at) drawBrush(ctx, pane, at, options().sculpt.radiusMm, '#ffffff');
   },
 });
 
 // -------------------------------------------------------------------- erase
 
-let erasing: { object: StageObject; data: MeshData; faces: Selection | null } | null = null;
+let erasing: (Target & { faces: Selection | null }) | null = null;
 function eraseAt(p: ScenePointer): void {
   if (!erasing || !p.hit || p.hit.id !== erasing.object.mesh_id) return;
-  const found = select.withinSphere(topologyOf(erasing.data), p.hit.face, localPoint(erasing.object, p.hit.point), options().erase.radiusMm / scaleOf(erasing.object.transform), 'face');
+  const found = select.withinSphere(topologyOf(shownSurface(erasing.data, erasing.object.transform)), p.hit.face, p.hit.point, options().erase.radiusMm, 'face');
   erasing.faces = erasing.faces ? select.combine(erasing.faces, found, 'add') : found;
   setGhost('solids', 'erase', elementsObject(erasing.data, erasing.object.transform, erasing.faces, '#e05252'));
 }
@@ -346,6 +407,9 @@ registerTool({
   deactivate() { erasing = null; setGhost('solids', 'erase', null); },
   down(p) {
     if (p.on !== '3d' || !p.hit) return false;
+    // While the stroke before this one is being stored, the step does not show yet what it left.
+    const running = useBusy.getState().label;
+    if (running) return void toast.info('Please wait', { description: `“${running}” is still running.` });
     const target = claim(p);
     if (!target) return;
     erasing = { ...target, faces: null };
@@ -362,13 +426,9 @@ registerTool({
     erasing = null;
     if (!done?.faces) return;
     void busy('Erasing', async () => {
-      try {
-        const mesh = await session().geometry.deleteFaces(done.data, done.faces!.elements);
-        await commitEdit(done.object.mesh_id, mesh, `Erase surface of ${findMesh(done.object.mesh_id)?.name}`, { type: 'erase' });
-      } finally {
-        setGhost('solids', 'erase', null);
-      }
-    });
+      const mesh = await session().geometry.deleteFaces(done.data, done.faces!.elements);
+      await commitEdit(done.object.mesh_id, mesh, `Erase surface of ${findMesh(done.object.mesh_id)?.name}`, { type: 'erase', start: done.start });
+    }).finally(() => setGhost('solids', 'erase', null));
   },
   hover: hoverIn3d,
   leave,
@@ -392,14 +452,33 @@ let shapeStart: Matrix4Elements | null = null;
 async function divide(run: (data: MeshData) => Promise<{ a: MeshData; b: MeshData }>): Promise<void> {
   const target = editable();
   if (!target) return;
-  await busy('Preparing the cut', async () => {
+  const { object, start } = target;
+  await busy('Preparing the cut', () => stoppable('Preparing the cut', async () => {
     try {
-      await previewCut(target.object.mesh_id, await run(target.data));
+      const parts = await run(target.data);
+      // The parts are shown on what the step shows now, and applied to it: that has to be what was cut.
+      startedOn(object.mesh_id, start);
+      if (currentStage().id !== start.stageId) throw new Error('Another step was chosen while the cut was prepared. Try again.');
+      await previewCut(object.mesh_id, parts);
     } catch (error) {
       if (error instanceof GeometryError && error.code === 'empty_result') toast.info('The cut does not divide the structure.');
       else throw error;
     }
-  });
+  }));
+}
+/**
+ * Depths along the line of sight, from where the rays of a view start, between which a box lies.
+ * A shape drawn on the screen reaches through the whole structure when its prism spans them, so
+ * a little is added on both ends. `corners` are in the world.
+ */
+export function depthRange(origin: Vec3, forward: Vec3, corners: Vec3[]): { near: number; far: number } {
+  const depths = corners.map((corner) => dot(sub(corner, origin), forward));
+  const front = Math.min(...depths);
+  const back = Math.max(...depths);
+  const margin = Math.max(1, (back - front) * 0.05);
+  // Nothing can be cut behind the eye.
+  const near = Math.max(1, front - margin);
+  return { near, far: Math.max(back + margin, near + 1) };
 }
 function cutByLine(): void {
   const done = line;
@@ -427,13 +506,12 @@ function cutByLine(): void {
     return;
   }
   const { min, max } = boundsOf(target.data);
-  const reach = dist(min, max);
-  const center = transformPoint(target.object.transform, scale(add(min, max), 0.5));
+  const corners = Array.from({ length: 8 }, (_, i): Vec3 => transformPoint(target.object.transform, [i & 1 ? max[0] : min[0], i & 2 ? max[1] : min[1], i & 4 ? max[2] : min[2]]));
+  const { near, far } = depthRange(a.origin, camera.axes.forward, corners);
   const sight = sightOf(camera, toLocal);
-  const near = Math.max(1, dist(a.origin, center) - reach);
   const outline = done.points.map((q): [number, number] => [q.x, q.y]);
   void divide(async (data) => {
-    const cutter = await session().geometry.sightPrism(outline, sight, near, near + reach * 2);
+    const cutter = await session().geometry.sightPrism(outline, sight, near, far);
     const { inside, outside } = await session().geometry.splitBySolid(data, cutter);
     return { a: outside, b: inside };
   });
@@ -561,12 +639,13 @@ registerTool({
 
 // ---------------------------------------------------------------- transform
 
-let moving: { drag: GizmoDrag; object: StageObject; text: string; matrix: Matrix4Elements; region: RegionPreview | null } | null = null;
+/** What was grabbed, as the step showed it then; the region is previewed and moved in the world. */
+let moving: { drag: GizmoDrag; target: Target; vertices: Uint32Array | undefined; text: string; matrix: Matrix4Elements; region: RegionPreview | null } | null = null;
 let over: Handle | null = null;
 /** Drops an unfinished movement. */
 function stopMoving(): void {
   if (!moving) return;
-  setLive(moving.object.mesh_id, null);
+  setLive(moving.target.object.mesh_id, null);
   moving.region?.dispose();
   if (moving.region) refreshSelection();
   moving = null;
@@ -588,19 +667,27 @@ export function transformFrame(): GizmoFrame | null {
   if (moving) center = transformPoint(moving.matrix, center);
   return { pivot: pivot === 'cursor' ? view().cursor : center, ...(space === 'anatomical' ? ANATOMICAL : objectAxes(object.transform)), scalable: true };
 }
-/** A movement given in world coordinates, as it acts on the coordinates of the object. */
-const localMatrix = (object: StageObject, matrix: Matrix4Elements): Matrix4Elements => multiply(invertAffine(object.transform), multiply(matrix, object.transform));
+/**
+ * Applies a change in world coordinates to a structure or to some of its vertices, in the step and
+ * on the surface the change was started on.
+ */
+async function applyTransform(matrix: Matrix4Elements, label: string, { object, data, start }: Target, vertices: Uint32Array | undefined): Promise<void> {
+  const name = findMesh(object.mesh_id)?.name ?? 'structure';
+  if (vertices?.length) {
+    await busy('Moving the region', () => commitEdit(object.mesh_id, transformRegion(inWorld(data, object.transform), vertices, matrix, options().transform.falloffMm), `${label} region of ${name}`, { type: 'transform-region', keepSelection: true, simulated: true, start, placed: IDENTITY }));
+    return;
+  }
+  try {
+    startedOn(object.mesh_id, start);
+  } catch (error) {
+    return void toast.error(`${label} did not work`, error);
+  }
+  setByHand(`${label} ${name}`, { mesh_id: object.mesh_id, transform: multiply(matrix, start.transform) }, null, { stageId: start.stageId });
+}
 /** Applies a change in world coordinates to the object or its selected region. */
 export async function transformBy(matrix: Matrix4Elements, label: string): Promise<void> {
   const target = editable();
-  if (!target) return;
-  const { object, data } = target;
-  const name = findMesh(object.mesh_id)?.name ?? 'structure';
-  const vertices = options().transform.target === 'selection' ? selectedVertices() : undefined;
-  if (vertices?.length) {
-    const local = localMatrix(object, matrix);
-    await busy('Moving the region', () => commitEdit(object.mesh_id, transformRegion(data, vertices, local, options().transform.falloffMm / scaleOf(object.transform)), `${label} region of ${name}`, { type: 'transform-region', keepSelection: true, simulated: true }));
-  } else setByHand(`${label} ${name}`, { mesh_id: object.mesh_id, transform: multiply(matrix, object.transform) });
+  if (target) await applyTransform(matrix, label, target, options().transform.target === 'selection' ? selectedVertices() : undefined);
 }
 export const resetTransform = (meshId: string): void => setByHand('Reset position', { mesh_id: meshId, transform: IDENTITY });
 
@@ -625,8 +712,12 @@ registerTool({
     const { object, data } = target;
     const vertices = options().transform.target === 'selection' ? selectedVertices() : undefined;
     const shading = session().meshes.peek(object.version_id)?.gpu.prepared.shading;
-    const region = vertices?.length && shading ? new RegionPreview(data, vertices, options().transform.falloffMm / scaleOf(object.transform), shading.slice(), object.transform, currentSelection()?.selection ?? null) : null;
-    moving = { drag: new GizmoDrag(frame, camera, handle, p), object, text: '', matrix: [...IDENTITY], region };
+    let region: RegionPreview | null = null;
+    if (vertices?.length && shading) {
+      const shown = worldCopy(data, shading, object.transform);
+      region = new RegionPreview(shown.data, vertices, options().transform.falloffMm, shown.shading, IDENTITY, currentSelection()?.selection ?? null);
+    }
+    moving = { drag: new GizmoDrag(frame, camera, handle, p), target, vertices, text: '', matrix: [...IDENTITY], region };
   },
   click(p) {
     if (p.on === '3d' && p.hit) setView({ cursor: p.hit.point });
@@ -640,10 +731,11 @@ registerTool({
     const { matrix, text } = moving.drag.update(p, p.ctrl);
     moving.matrix = matrix;
     moving.text = text;
+    const { object } = moving.target;
     if (moving.region) {
-      moving.region.update(localMatrix(moving.object, matrix));
-      setLive(moving.object.mesh_id, { surface: moving.region.surface });
-    } else setLive(moving.object.mesh_id, { matrix: multiply(matrix, moving.object.transform) });
+      moving.region.update(matrix);
+      setLive(object.mesh_id, { surface: moving.region.surface, matrix: IDENTITY });
+    } else setLive(object.mesh_id, { matrix: multiply(matrix, object.transform) });
     redrawOverlays();
   },
   up() {
@@ -651,8 +743,8 @@ registerTool({
     if (!done?.text) return stopMoving();
     moving = null;
     const { kind } = done.drag.handle;
-    void transformBy(done.matrix, kind === 'turn' ? 'Rotate' : kind === 'scale' || kind === 'size' ? 'Scale' : 'Move').finally(() => {
-      setLive(done.object.mesh_id, null);
+    void applyTransform(done.matrix, kind === 'turn' ? 'Rotate' : kind === 'scale' || kind === 'size' ? 'Scale' : 'Move', done.target, done.vertices).finally(() => {
+      setLive(done.target.object.mesh_id, null);
       done.region?.dispose();
     });
   },
