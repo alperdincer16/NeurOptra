@@ -79,6 +79,24 @@ async function toApiError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, b.code ?? `http_${response.status}`, message, b.errors ?? [], body);
 }
 
+const SECOND_TRY_MS = 500;
+/** A failure that the API itself did not report: something in between could not reach it, or lost the connection. */
+const unanswered = (response: Response): boolean => response.status >= 500 && !response.headers.get('Content-Type')?.includes('json');
+/**
+ * A request that only reads is sent once more when it got no answer, so that one lost connection does not
+ * leave a surface or an image missing. A request that changes something never is: it may have arrived.
+ */
+async function exchange(url: string, init: RequestInit): Promise<Response> {
+  if (init.method !== 'GET') return fetch(url, init);
+  const response = await fetch(url, init).catch((error: unknown) => {
+    if (init.signal?.aborted) throw error;
+    return null;
+  });
+  if (response && !unanswered(response)) return response;
+  await new Promise((resolve) => setTimeout(resolve, SECOND_TRY_MS));
+  return fetch(url, init);
+}
+
 export async function request(path: string, options: RequestOptions = {}): Promise<Response> {
   const method = options.method ?? 'GET';
   const headers = new Headers(options.headers);
@@ -92,7 +110,7 @@ export async function request(path: string, options: RequestOptions = {}): Promi
 
   let response: Response;
   try {
-    response = await fetch(`/api${path}`, { method, headers, body, signal: options.signal, keepalive: options.keepalive, credentials: 'same-origin', cache: 'no-store' });
+    response = await exchange(`/api${path}`, { method, headers, body, signal: options.signal, keepalive: options.keepalive, credentials: 'same-origin', cache: 'no-store' });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     throw new ApiError(0, 'network_error', 'The server cannot be reached. Check the connection.');

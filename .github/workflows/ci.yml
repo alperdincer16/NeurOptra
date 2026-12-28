@@ -148,7 +148,7 @@ jobs:
         working-directory: backend
         run: |
           python -m neuroptra.cli migrate
-          nohup python -m uvicorn neuroptra.main:app --port 8000 > "$RUNNER_TEMP/api.log" 2>&1 &
+          nohup python -m uvicorn neuroptra.main:app --port 8000 --timeout-keep-alive 75 > "$RUNNER_TEMP/api.log" 2>&1 &
       - name: Start the web application
         working-directory: frontend
         run: nohup npm start > "$RUNNER_TEMP/web.log" 2>&1 &

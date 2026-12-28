@@ -13,7 +13,7 @@ cd backend
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 python3 -m neuroptra.cli migrate
-python3 -m uvicorn neuroptra.main:app --port 8000 --reload
+python3 -m uvicorn neuroptra.main:app --port 8000 --timeout-keep-alive 75 --reload
 ```
 
 ```bash
@@ -24,6 +24,8 @@ npm run dev
 
 The web application runs on http://localhost:3000 and forwards `/api` to the API on port 8000
 (`NEUROPTRA_API_URL` changes that), so the browser sees one origin; the session cookie depends on it.
+It keeps its connections to the API open and uses them again. Without `--timeout-keep-alive 75` the API
+closes an unused one after five seconds, now and then at the moment when the next request is sent on it.
 
 Without any configuration the API runs as a development server: it creates its keys, an SQLite
 database and the encrypted file storage in `backend/var`, runs background jobs in threads, and keeps

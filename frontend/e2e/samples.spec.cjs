@@ -14,9 +14,7 @@ for (const [region, name] of [['cranial', 'Lena Fuchs'], ['spine', 'Omar Reyes']
       await page.getByRole('button', { name: `Open the ${region} sample case` }).click();
       await expect(page).toHaveURL(/\/cases\/[0-9a-f]+$/);
 
-      const missing = page.getByText('This sample case is not available yet.');
-      await expect(page.getByText('The sample case is ready').or(missing)).toBeVisible({ timeout: 480_000 });
-      test.skip(await missing.isVisible(), 'This server does not have the sample case');
+      await expect(page.getByText('The sample case is ready')).toBeVisible({ timeout: 480_000 });
       address = new URL(page.url()).pathname;
       for (const tab of ['Imaging', 'Segmentation', 'Models']) await expect(page.getByRole('tab', { name: new RegExp(`^${tab} [1-9]`) })).toBeVisible();
       await expect(page.getByRole('link', { name: 'Open workstation' })).toHaveAttribute('href', `${address}/workstation`);
@@ -27,7 +25,6 @@ for (const [region, name] of [['cranial', 'Lena Fuchs'], ['spine', 'Omar Reyes']
     });
 
     test('allows more structures to be segmented', async ({ page }) => {
-      test.skip(!address, 'This server does not have the sample case');
       await openCases(page, user);
       await page.goto(`${address}?tab=segmentation`);
 

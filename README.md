@@ -55,7 +55,7 @@ cd backend
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 python3 -m neuroptra.cli migrate
-python3 -m uvicorn neuroptra.main:app --port 8000
+python3 -m uvicorn neuroptra.main:app --port 8000 --timeout-keep-alive 75
 ```
 
 ```bash
