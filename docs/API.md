@@ -488,15 +488,15 @@ configured, and one that works in the background also not while no worker is run
 |---|---|
 | 400 | `bad_request`, `invalid_gzip`, `invalid_token` |
 | 401 | `not_authenticated`, `session_expired`, `invalid_credentials`, `mfa_required`, `mfa_enrollment_required` |
-| 403 | The case: `owner_only`, `view_only`, `read_only_role`, `not_the_author`, `external_sharing_disabled`. The account: `account_disabled`, `email_not_verified`, `admin_only`, `mfa_required_by_institution`. The request: `csrf_failed` |
+| 403 | The case: `owner_only`, `view_only`, `read_only_role`, `not_the_author`, `external_sharing_disabled`. The account: `account_disabled`, `email_not_verified`, `invitation_required`, `admin_only`, `mfa_required_by_institution`. The request: `csrf_failed` |
 | 404 | `not_found`, `invalid_invitation`, `no_such_user` |
 | 405 | `method_not_allowed` |
-| 409 | Somebody else was faster: `revision_conflict`, `version_conflict`, `conflict` (what the request refers to was changed or deleted at the same moment). Images: `in_use`, `reference_in_use`, `reference_series`, `registration_failed`, `registration_cycle`, `result_deleted`, `no_original`. Models: `simulated_version`. Uploads: `incomplete_upload`, `upload_closed`. Accounts: `account_exists`, `already_member`, `other_institution`, `last_admin`, `own_account`, `mfa_already_enabled`, `mfa_not_enabled`, `no_pending_setup`, `no_code_needed` |
+| 409 | Somebody else was faster: `revision_conflict`, `version_conflict`, `conflict` (what the request refers to was changed or deleted at the same moment). Images: `in_use`, `reference_in_use`, `reference_series`, `registration_failed`, `registration_cycle`, `result_deleted`, `no_original`. Models: `simulated_version`. Uploads: `incomplete_upload`, `upload_closed`. Accounts: `account_exists`, `already_member`, `other_institution`, `last_admin`, `own_account`, `member_active`, `mfa_already_enabled`, `mfa_not_enabled`, `no_pending_setup`, `no_code_needed` |
 | 410 | `upload_expired` |
 | 413 | `payload_too_large`, `plan_too_large`, `too_many_files`, `file_too_large`, `upload_too_large`, `quota_exceeded` |
 | 415 | `unsupported_encoding` (a request body that is compressed with anything but gzip) |
 | 422 | `validation_error`, `invalid_value`, `confirmation_required`, `weak_password`, `invalid_password`, `invalid_code`, `checksum_mismatch`, `empty_upload`, `empty_mask`, `empty_mesh`, `too_large`, `plan_required`, `unknown_mesh_version`, `unknown_stage`, `bad_picture`, `export_too_large`, and the codes of the imaging library when a request uses it directly, such as `mesh_not_closed`, `bad_mesh` and `no_dicom_source` |
-| 429 | `locked`, with `Retry-After`. The reverse proxy of `deploy/` adds `too_many_requests` |
+| 429 | `locked` and `too_many_invitations`, with `Retry-After`. The reverse proxy of `deploy/` adds `too_many_requests` |
 | 500 | `internal_error` (`detail` names the number of the request in the log), `stored_file_damaged` |
 | 503 | `database_unavailable`, `email_unavailable`, `engine_unavailable` (a part of the program is not installed). The reverse proxy of `deploy/` adds `unavailable` |
 

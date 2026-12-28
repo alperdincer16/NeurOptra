@@ -31,8 +31,8 @@ def registration(email: str, **values) -> dict:
 def test_registering_confirming_and_signing_in(world):
     browser = world.anonymous()
     browser.post("/auth/register", registration("Ada@Example.org"), 201)
-    refusal = browser.post("/auth/login", {"email": "ada@example.org", "password": PASSWORD}, 403)
-    assert refusal.json()["code"] == "email_not_verified"
+    refusal = browser.post("/auth/login", {"email": "ada@example.org", "password": PASSWORD}, 401)
+    assert refusal.json()["code"] == "invalid_credentials"  # the same as for an unknown address
     [email] = world.outbox()
     assert email.to == "ada@example.org"
     assert email.link.startswith("https://testserver/verify-email?token=")
@@ -363,7 +363,7 @@ def test_signing_in_with_a_second_factor(world, rt):
     before = browser.http.cookies["np_session"]
     wrong = browser.post("/account/mfa/confirm", {"code": "000000"}, 409)
     assert wrong.json()["code"] == "no_pending_setup"
-    setup = browser.post("/account/mfa/setup", status=200).json()
+    setup = browser.post("/account/mfa/setup", {"password": PASSWORD}, 200).json()
     assert setup["otpauth_uri"].startswith("otpauth://totp/NeurOptra:ada%40example.org?secret=")
     assert setup["qr_svg"].startswith("<svg")
     browser.post("/account/mfa/confirm", {"code": "12345"}, 422)

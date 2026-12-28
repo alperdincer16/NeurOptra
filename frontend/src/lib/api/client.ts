@@ -180,6 +180,8 @@ export const api = {
       account_type?: 'individual' | 'institutional';
       institution_name?: string;
       invite_token?: string;
+      /** With an invitation for an account that uses a second factor */
+      code?: string;
     }) => post<{ message: string }>('/auth/register', body),
     verifyEmail: (token: string) => post<{ message: string }>('/auth/verify-email', { token }),
     resendVerification: (email: string) => post<{ message: string }>('/auth/resend-verification', { email }),
@@ -197,7 +199,9 @@ export const api = {
     update: (body: { full_name?: string; title?: string | null; specialty?: string | null }) => patch<T.User>('/account', body),
     changePassword: (current_password: string, new_password: string) =>
       post<{ message: string }>('/account/password', { current_password, new_password }),
-    mfaSetup: () => post<{ secret: string; otpauth_uri: string; qr_svg: string }>('/account/mfa/setup'),
+    /** The password is needed, except right after signing in where a second factor is required. */
+    mfaSetup: (password?: string) =>
+      post<{ secret: string; otpauth_uri: string; qr_svg: string }>('/account/mfa/setup', password === undefined ? undefined : { password }),
     mfaConfirm: (code: string) => post<{ recovery_codes: string[]; auth: T.AuthState }>('/account/mfa/confirm', { code }),
     mfaDisable: (password: string, code: string) => post<{ message: string }>('/account/mfa/disable', { password, code }),
     mfaRecoveryCodes: (code: string) => post<{ recovery_codes: string[] }>('/account/mfa/recovery-codes', { code }),
@@ -306,7 +310,8 @@ export const api = {
       post<T.Job>(`/cases/${caseId}/segmentations/auto`, { series_id, structures, build_meshes }),
     create: (caseId: string, body: { series_id: string; name: string; structure: string; color?: string }) =>
       post<T.Segmentation>(`/cases/${caseId}/segmentations`, body),
-    update: (id: string, body: { name?: string; structure?: string; color?: string; review_status?: T.ReviewStatus }) =>
+    /** With `reviewed_version`, the version the reviewer looked at, a review is refused (409) when the mask was changed since. */
+    update: (id: string, body: { name?: string; structure?: string; color?: string; review_status?: T.ReviewStatus; reviewed_version?: number }) =>
       patch<T.Segmentation>(`/segmentations/${id}`, body),
     remove: (id: string) => del(`/segmentations/${id}`),
     mask: async (id: string, version?: number, signal?: AbortSignal): Promise<Uint8Array> =>
@@ -385,7 +390,8 @@ export const api = {
     ) => download(`/cases/${caseId}/exports/models`, { method: 'POST', json: body }),
     segmentations: (caseId: string, body: { segmentation_ids: string[]; format: 'nifti' | 'nrrd' | 'dicom-seg'; combined: boolean }) =>
       download(`/cases/${caseId}/exports/segmentations`, { method: 'POST', json: body }),
-    log: (caseId: string, kind: 'screenshot' | 'video', detail?: Record<string, unknown>) =>
+    /** For the audit trail: what a picture or video made in the browser shows. Only these names are kept, and no free text. */
+    log: (caseId: string, kind: 'screenshot' | 'video', detail?: { content: '3d' | 'panes' | 'turn' | 'plan'; width: number; height: number; plan_id?: string; stage_id?: string; steps?: number }) =>
       post<void>(`/cases/${caseId}/exports/log`, { kind, detail }),
   },
 

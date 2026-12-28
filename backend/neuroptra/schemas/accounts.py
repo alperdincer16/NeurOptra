@@ -75,6 +75,8 @@ class RegisterIn(Model):
     account_type: Literal["individual", "institutional"] = "individual"
     institution_name: PersonName | None = None
     invite_token: Token | None = None
+    # With an invitation for an account that uses two-factor authentication
+    code: Code | None = None
 
 
 class TokenIn(Model):
@@ -115,6 +117,11 @@ class AccountPatch(Model):
 class PasswordChange(Model):
     current_password: Password
     new_password: Password
+
+
+class MfaSetupIn(Model):
+    # Needed, except right after signing in where an institution requires the second factor
+    password: Password | None = None
 
 
 class MfaSetup(Model):

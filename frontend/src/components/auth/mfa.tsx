@@ -3,9 +3,10 @@ import { Check, Copy, Download } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { DialogActions } from '@/components/shell/dialog-actions';
 import { Banner, Button, Checkbox, TextField, toast } from '@/components/ui';
-import { api } from '@/lib/api/client';
+import { api, ApiError } from '@/lib/api/client';
 import type { AuthState } from '@/lib/api/types';
 import { useSubmit } from '@/lib/use-submit';
+import { PasswordField } from './password-field';
 
 /** One field for the six digits of an authenticator app. Submits by itself when they are complete. */
 export function CodeField({ value, onChange, onComplete, error, autoFocus, label = 'Code from your authenticator app' }: { value: string; onChange: (value: string) => void; onComplete?: (code: string) => void; error?: string; autoFocus?: boolean; label?: string }) {
@@ -41,10 +42,17 @@ function Actions({ dialog, main, cancel }: { dialog?: boolean; main: ReactNode; 
  * Sets up the second factor: scan, confirm with a code, save the recovery codes.
  * `onDone` receives the new session state only after the codes were saved, because they are
  * shown once and applying the state may lead to another page. `onConfirmed` is called as soon as
- * the second factor is active. With `initial` it begins at the QR code.
+ * the second factor is active.
+ *
+ * Turning the second factor on takes the password, so that nobody at an unattended screen can
+ * lock the owner out with another phone. `askPassword` asks for it at once. Without it the
+ * password is asked for only when the server wants it: it does not, right after signing in where
+ * an institution requires the second factor.
  */
-export function MfaEnrollment({ onDone, onCancel, onConfirmed, initial = null, dialog }: { onDone: (auth: AuthState) => void; onCancel?: () => void; onConfirmed?: () => void; initial?: MfaSetup | null; dialog?: boolean }) {
-  const [setup, setSetup] = useState(initial);
+export function MfaEnrollment({ onDone, onCancel, onConfirmed, askPassword = false, dialog }: { onDone: (auth: AuthState) => void; onCancel?: () => void; onConfirmed?: () => void; askPassword?: boolean; dialog?: boolean }) {
+  const [setup, setSetup] = useState<MfaSetup | null>(null);
+  const [needsPassword, setNeedsPassword] = useState(askPassword);
+  const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [finished, setFinished] = useState<{ codes: string[]; auth: AuthState } | null>(null);
   const start = useSubmit();
@@ -53,14 +61,34 @@ export function MfaEnrollment({ onDone, onCancel, onConfirmed, initial = null, d
   if (finished) return <RecoveryCodes dialog={dialog} codes={finished.codes} onSaved={() => onDone(finished.auth)} />;
 
   if (!setup) {
+    const begin = () =>
+      void start.submit(async () => {
+        try {
+          setSetup(await api.account.mfaSetup(needsPassword ? password : undefined));
+          setPassword('');
+        } catch (cause) {
+          // Signed in too long ago to go on without the password
+          if (!needsPassword && cause instanceof ApiError && cause.fields.some((field) => field.field === 'password')) setNeedsPassword(true);
+          else throw cause;
+        }
+      }, { password: needsPassword && !password && 'Enter your password.' });
     return (
-      <div>
+      <form
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          begin();
+        }}
+      >
         <p className="text-dim">
           Besides your password you will enter a code from an authenticator app on your phone, such as the one built into your password manager. The app works without an internet connection.
         </p>
         {start.message && <Banner tone="danger" className="mt-4">{start.message}</Banner>}
-        <Actions dialog={dialog} cancel={onCancel} main={<Button variant="primary" loading={start.pending} onClick={() => void start.submit(async () => setSetup(await api.account.mfaSetup()))}>Set up second factor</Button>} />
-      </div>
+        {needsPassword && (
+          <PasswordField label="Password" hint="Enter it to confirm that it is you who turns this on." autoComplete="current-password" autoFocus className="mt-4" value={password} onChange={(event) => setPassword(event.target.value)} error={start.fieldError('password')} />
+        )}
+        <Actions dialog={dialog} cancel={onCancel} main={<Button type="submit" variant="primary" loading={start.pending}>{needsPassword ? 'Continue' : 'Set up second factor'}</Button>} />
+      </form>
     );
   }
 

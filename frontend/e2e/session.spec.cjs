@@ -45,7 +45,7 @@ test('a link from outside can never lead to another website', async ({ page, req
   const user = await createAccount(request, person('Olga Brandt'));
   await signIn(page, user, { path: '/login?next=https://example.org/' });
   await expect(page).toHaveURL(/\/cases$/);
-  for (const next of ['//example.org', '/\\example.org', 'javascript:alert(1)']) {
+  for (const next of ['//example.org', '/\\example.org', 'javascript:alert(1)', '/.//example.org', '/%2e//example.org', '/x/..//example.org', '/./\\example.org']) {
     await page.goto(`/login?next=${encodeURIComponent(next)}`);
     await expect(page).toHaveURL(/\/cases$/);
   }

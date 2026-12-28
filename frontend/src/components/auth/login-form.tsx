@@ -36,23 +36,30 @@ function CredentialsStep() {
   const [resent, setResent] = useState<string | null>(null);
   const { pending, error, message, fieldError, submit } = useSubmit();
   const resend = useSubmit();
-  const unverified = error?.code === 'email_not_verified';
+  // The server answers the same for a wrong password, an unknown address and an address that is
+  // not confirmed yet, so that nobody can find out which addresses have an account. The way out
+  // for somebody who has not confirmed theirs is therefore offered with every such answer.
+  const refused = error?.code === 'invalid_credentials';
 
   return (
     <>
       <AuthHeading title="Sign in">New here? <Link href="/register" className={authLink}>Create an account</Link></AuthHeading>
       {ended === 'expired' && !error && <Banner className="mb-5" title="Your session has ended">Sign in to continue where you left off.</Banner>}
       {ended === 'signed_out' && !error && <Banner tone="ok" className="mb-5">You are signed out.</Banner>}
-      {message && !unverified && <Banner tone="danger" className="mb-5">{message}</Banner>}
-      {unverified && (
-        <Banner tone="warn" className="mb-5" title="Your email address is not confirmed yet">
-          {resent ?? 'Open the link in the message we sent when you registered.'}
-          {!resent && (
-            <button type="button" disabled={resend.pending} className="mt-1 block font-medium text-accent hover:underline" onClick={() => void resend.submit(async () => setResent((await api.auth.resendVerification(email.trim())).message))}>
-              Send a new link
-            </button>
+      {message && (
+        <Banner tone="danger" className="mb-5">
+          {message}
+          {refused && (
+            <span className="mt-2 block">
+              {resent ?? 'Registered a short time ago? Confirm your email address first. The link is in the message we sent you.'}
+              {!resent && (
+                <button type="button" disabled={resend.pending} className="mt-1 block font-medium text-accent hover:underline" onClick={() => void resend.submit(async () => setResent((await api.auth.resendVerification(email.trim())).message))}>
+                  Send a new link
+                </button>
+              )}
+              {resend.message && <span className="block">{resend.message}</span>}
+            </span>
           )}
-          {resend.message && <span className="block text-danger">{resend.message}</span>}
         </Banner>
       )}
       <form
@@ -60,6 +67,8 @@ function CredentialsStep() {
         className="space-y-4"
         onSubmit={(event) => {
           event.preventDefault();
+          setResent(null);
+          resend.reset();
           void submit(async () => apply(await api.auth.login(email.trim(), password)), {
             email: !isEmail(email) && 'Enter your email address.',
             password: !password && 'Enter your password.',
@@ -73,7 +82,7 @@ function CredentialsStep() {
         </div>
         <Button type="submit" variant="primary" size="lg" className="w-full" loading={pending}>Sign in</Button>
       </form>
-      {(resent || unverified) && <DevelopmentMail to={email} />}
+      {resent && <DevelopmentMail to={email} />}
     </>
   );
 }

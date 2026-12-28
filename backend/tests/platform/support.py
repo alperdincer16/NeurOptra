@@ -252,7 +252,7 @@ def next_step() -> None:
 
 
 def turn_on_mfa(browser: Browser) -> tuple[str, list[str]]:
-    secret = browser.post("/account/mfa/setup", status=200).json()["secret"]
+    secret = browser.post("/account/mfa/setup", {"password": PASSWORD}, 200).json()["secret"]
     answer = browser.post("/account/mfa/confirm", {"code": code_of(secret)}, 200).json()
     browser.take(answer["auth"])
     next_step()

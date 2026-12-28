@@ -147,18 +147,4 @@ export function endSession(reason: SessionEnd): void {
 
 // ---------------------------------------------------------- return paths
 
-/** A path inside this application, or the case list. Never another site. */
-export function safeReturnPath(next: string | null | undefined): string {
-  if (!next || !next.startsWith('/')) return '/cases';
-  try {
-    const url = new URL(next, 'http://internal.invalid');
-    if (url.host !== 'internal.invalid' || url.pathname === '/' || /^\/(login|register|api)(\/|$)/.test(url.pathname)) return '/cases';
-    return url.pathname + url.search + url.hash;
-  } catch {
-    return '/cases';
-  }
-}
-
-export function loginPath(from: string): string {
-  return from === '/cases' ? '/login' : `/login?next=${encodeURIComponent(from)}`;
-}
+export { loginPath, safeReturnPath } from './return-path';

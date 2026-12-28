@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import ColumnElement, delete, func, select, update
 
 from neuroptra import clock
 from neuroptra.db import Session, lock_row, new_id
-from neuroptra.errors import conflict, invalid
+from neuroptra.errors import ApiError, conflict, invalid, not_found
 from neuroptra.models import Blob, Case, Institution, Invitation, Share, User
 from neuroptra.runtime import Runtime
 from neuroptra.schemas.accounts import (
@@ -24,6 +24,13 @@ from neuroptra.security.tokens import hash_token, new_token
 from neuroptra.services import accounts
 
 SETTINGS = tuple(InstitutionSettings.model_fields)
+
+# What one institution may send within an hour. An address gets at most accounts.MAILS_PER_HOUR
+# of them, whoever sends them.
+INVITATIONS_PER_HOUR = 50
+# The email names no institution. The name is typed in by whoever registered the institution, and
+# the person who gets the email may not know them. The page behind the link shows name and role.
+_AN_INSTITUTION = "an institution"
 
 
 # --------------------------------------------------------------------------------- responses
@@ -156,7 +163,25 @@ def reset_second_factor(rt: Runtime, db: Session, admin: User, member_id: str, i
 def transfer_cases(
     rt: Runtime, db: Session, admin: User, member: User, target_id: str, ip: str | None
 ) -> int:
-    """Gives all cases of a member a new owner. Shares stay, except the new owner's own."""
+    """Gives all cases of a member who left a new owner. Shares stay, except the new owner's own.
+
+    Only for a disabled account: an administrator must not be able to take the cases of a
+    colleague who still works with them. Each case gets an entry in the audit trail of the
+    institution that names who moved it, from whom and to whom.
+    """
+    assert admin.institution_id is not None
+    # Whoever enables or disables a member holds this row, so the answer below stays true
+    lock_row(db, Institution, admin.institution_id)
+    current = db.get(User, member.id, populate_existing=True)
+    if current is None or current.institution_id != admin.institution_id:
+        raise not_found("member")
+    member = current
+    if member.disabled_at is None:
+        raise conflict(
+            "member_active",
+            "This account is still active. Disable it first: cases are transferred only when somebody "
+            "has left.",
+        )
     target = db.get(User, target_id)
     if target is None or target.institution_id != admin.institution_id:
         raise invalid("Choose a member of your institution.", field="to_user_id")
@@ -192,19 +217,63 @@ def transfer_cases(
 # ------------------------------------------------------------------------------- invitations
 
 
+def withdraw(invitation: Invitation) -> None:
+    """Makes an invitation worthless at once. The row stays: the email it sent still counts."""
+    invitation.expires_at = invitation.created_at
+
+
+def _next_free(db: Session, sent_by_or_to: ColumnElement[bool], limit: int, now: datetime) -> datetime | None:
+    """When the next invitation may go out, if ``limit`` of them were sent within the last hour."""
+    sent = db.scalars(
+        select(Invitation.created_at)
+        .where(sent_by_or_to, Invitation.created_at > now - timedelta(hours=1))
+        .order_by(Invitation.created_at.desc())
+        .limit(limit)
+    ).all()
+    return sent[-1] + timedelta(hours=1) if len(sent) >= limit else None
+
+
+def _check_mail_limits(db: Session, institution_id: str, email: str) -> None:
+    """Anybody can register an institution, so invitations must not be a way to fill the mailbox
+    of a stranger. Withdrawn and replaced invitations count: their emails were sent."""
+    now = clock.utcnow()
+    for sent_by_or_to, limit, detail in (
+        (
+            Invitation.email == email,
+            accounts.MAILS_PER_HOUR,
+            "This address was invited several times within the last hour. Send the next invitation later.",
+        ),
+        (
+            Invitation.institution_id == institution_id,
+            INVITATIONS_PER_HOUR,
+            f"Your institution sent {INVITATIONS_PER_HOUR} invitations within the last hour. Send the "
+            "next ones later.",
+        ),
+    ):
+        if (free_at := _next_free(db, sent_by_or_to, limit, now)) is not None:
+            seconds = max(1, int((free_at - now).total_seconds()) + 1)
+            raise ApiError(429, "too_many_invitations", detail, headers={"Retry-After": str(seconds)})
+
+
 def invite(rt: Runtime, db: Session, admin: User, email: str, role: str, ip: str | None) -> Invitation:
     """Sends an invitation. An older one for the same address stops working."""
     accounts.require_mail(rt)
-    assert admin.institution is not None
+    assert admin.institution is not None and admin.institution_id is not None
+    # One after the other, so that two requests cannot both take the last invitation of the hour
+    lock_row(db, Institution, admin.institution_id)
     known = accounts.find(db, email)
     if known is not None and known.institution_id == admin.institution_id:
         raise conflict("already_member", "This person is already a member of your institution.")
+    _check_mail_limits(db, admin.institution_id, email)
     db.execute(
-        delete(Invitation).where(
+        update(Invitation)
+        .where(
             Invitation.institution_id == admin.institution_id,
             Invitation.email == email,
             Invitation.accepted_at.is_(None),
         )
+        .values(expires_at=Invitation.created_at)
+        .execution_options(synchronize_session=False)
     )
     token, now = new_token(), clock.utcnow()
     invitation = Invitation(
@@ -227,15 +296,20 @@ def invite(rt: Runtime, db: Session, admin: User, email: str, role: str, ip: str
         ip=ip,
         detail={"role": role},
     )
-    rt.send_after_commit(
-        db, rt.messages.invitation(email, admin.institution.name, token, accounts.INVITATION_DAYS)
-    )
+    rt.send_after_commit(db, rt.messages.invitation(email, _AN_INSTITUTION, token, accounts.INVITATION_DAYS))
     return invitation
+
+
+def is_open(invitation: Invitation) -> bool:
+    """Neither accepted nor withdrawn. It can still have expired."""
+    return invitation.accepted_at is None and invitation.expires_at > invitation.created_at
 
 
 def open_invitations(db: Session, institution_id: str) -> list[Invitation]:
     query = select(Invitation).where(
-        Invitation.institution_id == institution_id, Invitation.accepted_at.is_(None)
+        Invitation.institution_id == institution_id,
+        Invitation.accepted_at.is_(None),
+        Invitation.expires_at > Invitation.created_at,  # not withdrawn
     )
     return list(db.scalars(query.order_by(Invitation.created_at.desc())))
 

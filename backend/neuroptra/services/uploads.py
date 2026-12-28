@@ -77,6 +77,21 @@ def check_quota(settings: Settings, used: int, more: int) -> None:
         )
 
 
+def check_room(settings: Settings, used: int) -> None:
+    """The same limit for bytes that arrive; ``used`` already counts them.
+
+    An upload is announced against the space that is free at that moment. Several uploads can be
+    announced against the same space, so the announcement alone does not keep the quota.
+    """
+    if used > settings.storage_quota_bytes:
+        raise ApiError(
+            413,
+            "quota_exceeded",
+            "The storage of this account is full, so the rest of this upload cannot be stored. Delete "
+            "cases you no longer need, or ask your administrator for more space.",
+        )
+
+
 def create(
     db: Session,
     *,

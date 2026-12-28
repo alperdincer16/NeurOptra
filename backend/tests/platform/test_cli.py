@@ -113,7 +113,7 @@ def test_replacing_the_master_key(run, database_url, tmp_path, alice, bob, app):
     address = f"/series/{series['id']}/volume"
     voxels = alice.get(address).content
     secret, _ = turn_on_mfa(alice)
-    bob.post("/account/mfa/setup", status=200)  # begun, not confirmed
+    bob.post("/account/mfa/setup", {"password": PASSWORD}, 200)  # begun, not confirmed
 
     old, new = SECRETS["master_key"], generate_master_key()
     status, _, problem = run("rotate-master-key", master_key=new)

@@ -1,7 +1,7 @@
 'use client';
 import { MonitorSmartphone } from 'lucide-react';
 import { useState } from 'react';
-import { CodeField, MfaEnrollment, RecoveryCodes, type MfaSetup } from '@/components/auth/mfa';
+import { CodeField, MfaEnrollment, RecoveryCodes } from '@/components/auth/mfa';
 import { PASSWORD_HINT, PasswordField } from '@/components/auth/password-field';
 import { Loaded } from '@/components/case/parts';
 import { DialogActions } from '@/components/shell/dialog-actions';
@@ -52,13 +52,7 @@ function ChangePassword({ user }: { user: User }) {
 
 function SecondFactor({ user }: { user: User }) {
   const [dialog, setDialog] = useState<'enroll' | 'disable' | 'codes' | null>(null);
-  const [setup, setSetup] = useState<MfaSetup | null>(null);
   const [locked, setLocked] = useState(false);
-  const start = useSubmit();
-  const enroll = () => start.submit(async () => {
-    setSetup(await api.account.mfaSetup());
-    setDialog('enroll');
-  });
   const close = () => {
     setDialog(null);
     setLocked(false);
@@ -76,12 +70,11 @@ function SecondFactor({ user }: { user: User }) {
       ) : (
         <>
           <p className="flex items-center gap-2"><Badge tone="warn">Off</Badge> Your account is protected by the password alone.</p>
-          <Button variant="primary" className="mt-3" loading={start.pending} onClick={() => void enroll()}>Set up second factor</Button>
-          {start.message && <Banner tone="danger" className="mt-3">{start.message}</Banner>}
+          <Button variant="primary" className="mt-3" onClick={() => setDialog('enroll')}>Set up second factor</Button>
         </>
       )}
       <Dialog open={dialog === 'enroll'} onOpenChange={(open) => !open && close()} title="Set up second factor" preventClose={locked}>
-        <Enroll setup={setup} onLock={setLocked} onClose={close} />
+        <Enroll onLock={setLocked} onClose={close} />
       </Dialog>
       <Dialog open={dialog === 'disable'} onOpenChange={(open) => !open && close()} title="Turn off the second factor?" size="sm"><Disable onClose={close} /></Dialog>
       <Dialog open={dialog === 'codes'} onOpenChange={(open) => !open && close()} title="New recovery codes" size="sm" preventClose={locked}><NewCodes onLock={setLocked} onClose={close} /></Dialog>
@@ -89,11 +82,12 @@ function SecondFactor({ user }: { user: User }) {
   );
 }
 
-function Enroll({ setup, onClose, onLock }: { setup: MfaSetup | null; onClose: () => void; onLock: (locked: boolean) => void }) {
+/** Asks for the password first: an open session alone must not be enough to turn the second factor on. */
+function Enroll({ onClose, onLock }: { onClose: () => void; onLock: (locked: boolean) => void }) {
   return (
     <MfaEnrollment
       dialog
-      initial={setup}
+      askPassword
       onCancel={onClose}
       onConfirmed={() => onLock(true)}
       onDone={(auth) => {

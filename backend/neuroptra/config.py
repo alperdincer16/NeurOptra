@@ -93,6 +93,8 @@ class Settings(BaseSettings):
     mail_from: str = "NeurOptra <no-reply@localhost>"
 
     # ---- accounts and sessions
+    # "invitation": only somebody with an invitation of an institution can create an account
+    registration: Literal["open", "invitation"] = "open"
     session_idle_minutes: int = Field(default=30, ge=5, le=240)
     session_absolute_hours: float = Field(default=12, gt=0, le=24)
     login_max_failures_per_account: int = Field(default=5, ge=1)

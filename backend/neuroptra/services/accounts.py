@@ -35,11 +35,14 @@ RESET_MINUTES = 60
 INVITATION_DAYS = 7
 # So that nobody can fill somebody else's mailbox by registering or resetting in a loop
 MAILS_PER_HOUR = 3
+# How long after signing in a required second factor is set up without the password again
+ENROLLMENT_MINUTES = 10
 
 REGISTERED = (
     "Check your email for a link to confirm the address. If the address already has an account, "
     "the email says so instead."
 )
+NOT_CORRECT = "The email address or the password is not correct."
 MAIL_ON_ITS_WAY = "If an account with this address is waiting for confirmation, a new link is on its way."
 RESET_ON_ITS_WAY = "If there is an account with this address, a link to choose a new password is on its way."
 
@@ -154,6 +157,13 @@ def _take_token(db: Session, token: str, purpose: str) -> EmailToken:
 
 def register(rt: Runtime, db: Session, body: RegisterIn, ip: str | None) -> str:
     """Creates an unconfirmed account and sends the link. Says the same for known addresses."""
+    if rt.settings.registration == "invitation":
+        # The same for every address, also an invited one: an invitation is accepted with its link
+        raise forbidden(
+            "This server creates accounts by invitation only. Ask the administrator of your institution "
+            "to invite you.",
+            "invitation_required",
+        )
     if body.account_type == "institutional" and not body.institution_name:
         raise invalid("Enter the name of your institution.", field="institution_name")
     check_new_password(body.password, body.email)
@@ -242,6 +252,8 @@ def verify_address(rt: Runtime, db: Session, token: str, ip: str | None) -> str:
         user.full_name = registration["full_name"]
         user.password_hash = registration["password_hash"]
         _activate(rt, db, user, registration, ip)
+        # Sign-ins before this moment were answered like wrong passwords and counted like them
+        rt.lockout.succeed(db, user.email)
     return done
 
 
@@ -290,7 +302,8 @@ def accept_invitation(rt: Runtime, db: Session, body: RegisterIn, ip: str | None
     """Joins an institution with a new account, or moves an individual account there.
 
     Whoever holds the link received it at the invited address, so the address is confirmed and
-    it is no secret for them that it already has an account.
+    it is no secret for them that it already has an account. Moving an account takes what
+    signing in to it takes: its password and, where it has one, its second factor.
     """
     assert body.invite_token is not None
     invitation = find_invitation(db, body.invite_token)
@@ -300,6 +313,7 @@ def accept_invitation(rt: Runtime, db: Session, body: RegisterIn, ip: str | None
         raise invalid(
             "This invitation was sent to another address. Use the address that received it.", field="email"
         )
+    second_factor_passed = False
     if known is not None and known.email_verified_at is not None:
         _check_can_move(known, invitation)
         # From here on this is a sign-in and counts like one
@@ -311,6 +325,20 @@ def accept_invitation(rt: Runtime, db: Session, body: RegisterIn, ip: str | None
                 "There is already an account with this address. Enter its current password to move it to "
                 f"{invitation.institution.name}, or reset the password first if you forgot it.",
             )
+        if known.mfa_enabled:
+            # As at every sign-in, the password alone does not open an account with a second factor.
+            # Its new administrator could otherwise turn the second factor off for whoever moved it.
+            with rt.db.write() as other:
+                rt.lockout.succeed(other, known.email)  # the code has a counter of its own
+            if body.code is None:
+                raise invalid(
+                    "This account uses two-factor authentication. Enter a code from your authenticator "
+                    "app, or a recovery code, to move it.",
+                    field="code",
+                    code="invalid_code",
+                )
+            _check_code(rt, db, known, body.code, ip)
+            second_factor_passed = True
         password_hash = known.password_hash
     else:
         check_new_password(body.password, invitation.email)
@@ -334,8 +362,9 @@ def accept_invitation(rt: Runtime, db: Session, body: RegisterIn, ip: str | None
         user.full_name, user.password_hash = body.full_name, password_hash
         user.email_verified_at = clock.utcnow()
         _forget_links(db, user.id, "verify")
+        rt.lockout.succeed(db, user.email)
         message = "Your account is ready. You can sign in now."
-    elif user.password_hash != password_hash:
+    elif user.password_hash != password_hash or (user.mfa_enabled and not second_factor_passed):
         raise conflict("account_exists", "The account changed in the meantime. Try again.")
     else:
         _check_can_move(user, invitation)
@@ -404,8 +433,14 @@ def sign_in(
         # An unknown address could be a mistyped password, so only a keyed hash of it is kept
         detail = None if user else {"account": rt.signing_keys.mac("audit-account", email.encode())[:16]}
         _log_failure(rt, "auth.login_failed", user, ip, detail)
-        raise ApiError(401, "invalid_credentials", "The email address or the password is not correct.")
+        raise ApiError(401, "invalid_credentials", NOT_CORRECT)
     assert user is not None
+    if user.email_verified_at is None:
+        # Anybody can register an address with a password of their own and try it here. If the
+        # answer told an unconfirmed address apart, the other answer would mean "this address has
+        # an account". So it is the answer for a wrong password, and it counts like one.
+        _log_failure(rt, "auth.login_refused", user, ip, {"reason": "email_not_verified"})
+        raise ApiError(401, "invalid_credentials", NOT_CORRECT)
     new_hash = rt.passwords.hash(password) if rt.passwords.needs_rehash(user.password_hash) else None
     if refusal := _refusal(user):
         with rt.db.write() as other:
@@ -432,13 +467,10 @@ def sign_in(
 
 
 def _refusal(user: User) -> ApiError | None:
+    """What somebody who knows the password of a confirmed account is told when it cannot be used."""
     if user.disabled_at is not None:
         return forbidden(
             "This account was disabled. Ask the administrator of your institution.", "account_disabled"
-        )
-    if user.email_verified_at is None:
-        return forbidden(
-            "Confirm your email address first. The link is in the email we sent you.", "email_not_verified"
         )
     return None
 
@@ -564,8 +596,16 @@ def reset_password(rt: Runtime, db: Session, token: str, password: str, ip: str 
 # ---------------------------------------------------------------------------- second factor
 
 
-def begin_mfa(rt: Runtime, db: Session, user: User) -> tuple[str, str]:
-    """A new secret and its otpauth:// address. Nothing changes until a code confirms it."""
+def begin_mfa(
+    rt: Runtime, db: Session, user: User, session: UserSession, password: str | None, ip: str | None
+) -> tuple[str, str]:
+    """A new secret and its otpauth:// address. Nothing changes until a code confirms it.
+
+    Takes the password, because an open session at an unattended screen must not be enough to
+    turn the second factor on with somebody else's phone: the owner would be locked out. Only
+    whoever signed in a moment ago, and can do nothing else before a required second factor is
+    set up, is not asked for the password again.
+    """
     if user.mfa_enabled:
         # Otherwise an open session would be enough to lock the owner out with another phone
         raise conflict(
@@ -573,6 +613,11 @@ def begin_mfa(rt: Runtime, db: Session, user: User) -> tuple[str, str]:
             "Two-factor authentication is already on. To use another phone, turn it off first and set it "
             "up again.",
         )
+    just_signed_in = clock.utcnow() - session.created_at <= timedelta(minutes=ENROLLMENT_MINUTES)
+    if not (just_signed_in and auth_status(user, session) == "mfa_enrollment_required"):
+        if password is None:
+            raise invalid("Enter your password to set up two-factor authentication.", field="password")
+        confirm_password(rt, db, user, password, ip, field="password")
     return totp.begin_enrollment(user, rt.master_keys)
 
 

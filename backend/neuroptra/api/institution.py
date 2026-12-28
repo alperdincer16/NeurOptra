@@ -12,7 +12,8 @@ from neuroptra.api import bodies
 from neuroptra.api.responses import download
 from neuroptra.db import Session, lock_row
 from neuroptra.deps import Administrator, DbSession, Member, OwnInvitation, Principal, RuntimeDep
-from neuroptra.models import AuditEntry, Institution
+from neuroptra.errors import not_found
+from neuroptra.models import AuditEntry, Institution, Invitation
 from neuroptra.runtime import Runtime
 from neuroptra.schemas.accounts import (
     AuditEntryOut,
@@ -127,8 +128,11 @@ def invite(body: InvitationIn, rt: RuntimeDep, db: DbSession, principal: Adminis
 def revoke_invitation(
     invitation: OwnInvitation, rt: RuntimeDep, db: DbSession, principal: Administrator
 ) -> None:
-    db.delete(invitation)
-    _log(rt, db, principal, "institution.invitation_revoked", role=invitation.role)
+    current = lock_row(db, Invitation, invitation.id)
+    if current is None or not institutions.is_open(current):
+        raise not_found("invitation")
+    institutions.withdraw(current)
+    _log(rt, db, principal, "institution.invitation_revoked", role=current.role)
 
 
 # ------------------------------------------------------------------------------ audit trail

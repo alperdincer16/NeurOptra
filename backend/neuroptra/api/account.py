@@ -19,6 +19,7 @@ from neuroptra.schemas.accounts import (
     MfaConfirmed,
     MfaDisableIn,
     MfaSetup,
+    MfaSetupIn,
     PasswordChange,
     RecoveryCodes,
     SessionOut,
@@ -77,11 +78,14 @@ def change_password(body: PasswordChange, rt: RuntimeDep, db: DbSession, princip
 
 
 @router.post("/mfa/setup")
-def begin_mfa(rt: RuntimeDep, db: DbSession, principal: AnySession) -> MfaSetup:
+def begin_mfa(
+    rt: RuntimeDep, db: DbSession, principal: AnySession, body: MfaSetupIn | None = None
+) -> MfaSetup:
     """Also open to sessions that cannot do anything else until this is done."""
     if principal.status == "mfa_required":
         raise conflict("mfa_already_enabled", "Two-factor authentication is on. Enter a code to continue.")
-    secret, address = accounts.begin_mfa(rt, db, principal.user)
+    password = body.password if body is not None else None
+    secret, address = accounts.begin_mfa(rt, db, principal.user, principal.session, password, principal.ip)
     return MfaSetup(secret=secret, otpauth_uri=address, qr_svg=qr_svg(address))
 
 

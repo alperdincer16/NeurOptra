@@ -411,6 +411,7 @@ longer explanation.
 
 | Setting | Default | Meaning |
 |---|---|---|
+| `NEUROPTRA_REGISTRATION` | `open` | `open`: anybody can register an account or a new institution. `invitation`: accounts are created only with the invitation of an institution; its first administrator is made with `neuroptra create-admin` |
 | `NEUROPTRA_SESSION_IDLE_MINUTES` | `30` | Sign-out after this time without activity, 5 to 240. Institutions have a setting of their own |
 | `NEUROPTRA_SESSION_ABSOLUTE_HOURS` | `12` | Sign-out after this time in any case, up to 24 |
 | `NEUROPTRA_LOGIN_MAX_FAILURES_PER_ACCOUNT` | `5` | Failed sign-ins within the window before an account is locked for a while |

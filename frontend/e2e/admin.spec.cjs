@@ -73,8 +73,13 @@ test('an institution is registered, staffed and administered', async ({ page, re
   await expect(status(other, 'Case shared')).toContainText(until);
   await expect(other.getByRole('button', { name: `Until ${until}` })).toBeVisible();
 
-  // A colleague leaves: the cases get a new owner, then the account is disabled.
+  // A colleague leaves: the account is disabled, then the cases get a new owner.
+  // Cases of somebody who is still active cannot be taken over.
   await page.goto('/admin');
+  await page.getByRole('button', { name: `Actions for ${resident.name}` }).click();
+  await page.getByRole('menuitem', { name: 'Disable account' }).click();
+  await page.getByRole('dialog', { name: 'Disable this account?' }).getByRole('button', { name: 'Disable account' }).click();
+  await expect(status(page, 'Account disabled')).toBeVisible();
   await page.getByRole('button', { name: `Actions for ${resident.name}` }).click();
   await page.getByRole('menuitem', { name: 'Transfer cases' }).click();
   const transfer = page.getByRole('dialog', { name: 'Transfer cases' });
@@ -82,10 +87,6 @@ test('an institution is registered, staffed and administered', async ({ page, re
   await page.getByRole('option', { name: new RegExp(admin.name) }).click();
   await transfer.getByRole('button', { name: 'Transfer cases' }).click();
   await expect(status(page, '1 case transferred')).toBeVisible();
-  await page.getByRole('button', { name: `Actions for ${resident.name}` }).click();
-  await page.getByRole('menuitem', { name: 'Disable account' }).click();
-  await page.getByRole('dialog', { name: 'Disable this account?' }).getByRole('button', { name: 'Disable account' }).click();
-  await expect(status(page, 'Account disabled')).toBeVisible();
   await other.goto('/cases');
   await expect(other).toHaveURL(/\/login/);
   await signIn(other, resident);

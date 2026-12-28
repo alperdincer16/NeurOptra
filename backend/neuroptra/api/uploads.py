@@ -15,7 +15,7 @@ from neuroptra.db import lock_row
 from neuroptra.deps import CaseEdit, ItemContext, JobEdit, JobView, UploadEdit
 from neuroptra.errors import ApiError, conflict, invalid, not_found
 from neuroptra.jobs.control import cancel
-from neuroptra.models import Job, Series, Upload, UploadChunk, UploadFile
+from neuroptra.models import Blob, Job, Series, Upload, UploadChunk, UploadFile, User
 from neuroptra.schemas.cases import JobOut, OpenUploadOut, UploadIn, UploadOut
 from neuroptra.services import cases, uploads
 
@@ -105,6 +105,21 @@ def _same_as_before(ctx: ItemContext[Upload], target: _Target, digest: str) -> b
     return stored is not None and stored.sha256 == digest
 
 
+def _check_room(ctx: ItemContext[Upload], replaced: UploadChunk | None) -> None:
+    """Refuses a chunk that no longer fits into the storage of the owner of the case.
+
+    Called with the new chunk flushed and the case locked. What is refused here is removed from
+    the storage when the transaction ends.
+    """
+    owner_id = ctx.case.owner_id
+    # Chunks for other cases of the same person wait here, so that each one counts the others
+    lock_row(ctx.db, User, owner_id)
+    used = cases.used_bytes(ctx.db, owner_id)
+    if replaced is not None and (old := ctx.db.get(Blob, replaced.blob_id)) is not None:
+        used -= old.stored_size  # makes room for what replaces it
+    uploads.check_room(ctx.rt.settings, used)
+
+
 @router.put(
     "/uploads/{upload_id}/files/{file_id}/chunks/{index}",
     status_code=204,
@@ -133,6 +148,7 @@ def save_chunk(
         return
     ctx.db.flush()
     previous = ctx.db.get(UploadChunk, (target.file_id, target.index), populate_existing=True)
+    _check_room(ctx, previous)
     if previous is None:
         ctx.db.add(UploadChunk(file_id=target.file_id, index=target.index, blob_id=blob.id, sha256=digest))
     else:

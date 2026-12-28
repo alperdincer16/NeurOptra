@@ -29,9 +29,11 @@ test('a new user registers, confirms the address, signs in and out', async ({ pa
   await page.getByRole('button', { name: 'Create account' }).click();
   await expect(page.getByRole('heading', { name: 'Confirm your email address' })).toBeVisible();
 
-  // Signing in is refused until the address is confirmed, and the page offers a new link.
+  // Signing in is refused until the address is confirmed. The answer is the one for a wrong password,
+  // so that nobody learns which addresses have an account, and the page offers a new link with it.
   await signIn(page, user);
-  await expect(page.getByText('Your email address is not confirmed yet')).toBeVisible();
+  await expect(page.getByText(/email address or the password/i)).toBeVisible();
+  await expect(page.getByText(/Registered a short time ago\?/)).toBeVisible();
   await page.getByRole('button', { name: 'Send a new link' }).click();
   await page.getByLabel('Development mail').getByRole('link', { name: 'Open link' }).first().click();
   await page.getByRole('button', { name: 'Confirm email address' }).click();
@@ -82,6 +84,12 @@ test('a second factor protects the account, and a recovery code replaces the pho
   await page.goto('/settings?section=security');
   await page.getByRole('button', { name: 'Set up second factor' }).click();
   const dialog = page.getByRole('dialog', { name: 'Set up second factor' });
+  // An open session alone is not enough to turn it on.
+  await dialog.getByLabel('Password', { exact: true }).fill('not the password');
+  await dialog.getByRole('button', { name: 'Continue' }).click();
+  await expect(dialog.getByText('This is not your current password.')).toBeVisible();
+  await dialog.getByLabel('Password', { exact: true }).fill(user.password);
+  await dialog.getByRole('button', { name: 'Continue' }).click();
   await expect(dialog.getByRole('img', { name: /QR code/ })).toBeVisible();
   const secret = await dialog.locator('code').innerText();
 

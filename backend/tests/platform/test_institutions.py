@@ -128,10 +128,15 @@ def test_moving_cases_to_another_member(world, home, admin):
     cases = [leaving.case(case_identifier=f"C-{number}") for number in range(3)]
     leaving.share(cases[0], staying)
     leaving.share(cases[1], reader)
-    path = f"/institution/members/{leaving.user['id']}/transfer-cases"
+    member = f"/institution/members/{leaving.user['id']}"
+    path = f"{member}/transfer-cases"
+    assert admin.post(path, {"to_user_id": staying.user["id"]}, 409).json()["code"] == "member_active"
+    admin.patch(member, {"disabled": True})  # cases move only when somebody has left
     for target in (stranger, reader, leaving):
         admin.post(path, {"to_user_id": target.user["id"]}, 422)
     assert admin.post(path, {"to_user_id": staying.user["id"]}, 200).json() == {"transferred": 3}
+    admin.patch(member, {"disabled": False})
+    leaving.sign_in("leaving@example.org")
     for case in cases:
         leaving.get(f"/cases/{case}", 404)
         assert staying.get(f"/cases/{case}").json()["permission"] == "owner"

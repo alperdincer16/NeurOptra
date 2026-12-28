@@ -150,7 +150,8 @@ interface Invited { email: string; institution_name: string; role: Role; expires
 
 /**
  * Joins an institution. A new colleague creates an account; somebody who already uses NeurOptra
- * with the invited address moves that account by confirming its password.
+ * with the invited address moves that account by confirming its password and, where the account
+ * has one, its second factor.
  */
 export function AcceptInvite({ token }: { token?: string }) {
   const [invitation, setInvitation] = useState<Invited | null>(null);
@@ -158,6 +159,8 @@ export function AcceptInvite({ token }: { token?: string }) {
   const [existing, setExisting] = useState(false);
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
+  const [needsCode, setNeedsCode] = useState(false);
+  const [code, setCode] = useState('');
   const [agreed, setAgreed] = useState(false);
   const [answer, setAnswer] = useState<string | null>(null);
   const { pending, error, message, fieldError, submit, reset } = useSubmit();
@@ -207,7 +210,7 @@ export function AcceptInvite({ token }: { token?: string }) {
             async () => {
               // For an existing account the server keeps the stored name and only checks the password.
               try {
-                const result = await api.auth.register({ email: invitation.email, password, full_name: existing ? invitation.email : name.trim(), invite_token: token });
+                const result = await api.auth.register({ email: invitation.email, password, full_name: existing ? invitation.email : name.trim(), invite_token: token, code: (needsCode && code.trim()) || undefined });
                 forgetToken();
                 setAnswer(result.message);
               } catch (cause) {
@@ -216,11 +219,17 @@ export function AcceptInvite({ token }: { token?: string }) {
                   setExisting(true);
                   setPassword('');
                 }
+                // The password was right, and the account has a second factor: the form asks for that as well.
+                if (cause instanceof ApiError && cause.fields.some((field) => field.field === 'code')) {
+                  setExisting(true);
+                  setNeedsCode(true);
+                  setCode('');
+                }
                 throw cause;
               }
             },
             existing
-              ? { password: !password && 'Enter the password of your account.' }
+              ? { password: !password && 'Enter the password of your account.', code: needsCode && !code.trim() && 'Enter a code.' }
               : {
                   full_name: !name.trim() && 'Enter your name.',
                   password: passwordProblem(password, invitation.email),
@@ -238,7 +247,12 @@ export function AcceptInvite({ token }: { token?: string }) {
         )}
         <TextField label="Email" type="email" value={invitation.email} readOnly hint="The invitation is tied to this address." autoComplete="username" />
         {existing ? (
-          <PasswordField key="current" label="Your current password" autoComplete="current-password" autoFocus hint="Your cases, settings and password stay as they are." value={password} onChange={(event) => setPassword(event.target.value)} error={fieldError('password')} />
+          <>
+            <PasswordField key="current" label="Your current password" autoComplete="current-password" autoFocus hint="Your cases, settings and password stay as they are. The administrators of the institution can disable your account and then transfer your cases to another member." value={password} onChange={(event) => setPassword(event.target.value)} error={fieldError('password')} />
+            {needsCode && (
+              <TextField label="Code from the app, or a recovery code" autoComplete="one-time-code" autoFocus className="[&_input]:num" value={code} onChange={(event) => setCode(event.target.value)} error={fieldError('code')} />
+            )}
+          </>
         ) : (
           <>
             <TextField label="Full name" autoComplete="name" autoFocus value={name} onChange={(event) => setName(event.target.value)} error={fieldError('full_name')} />
@@ -250,7 +264,7 @@ export function AcceptInvite({ token }: { token?: string }) {
       </form>
       <p className="mt-5 text-sm text-dim">
         {existing ? 'No account with this address yet? ' : 'Already use NeurOptra with this address? '}
-        <button type="button" className={authLink} onClick={() => { setExisting(!existing); setPassword(''); reset(); }}>
+        <button type="button" className={authLink} onClick={() => { setExisting(!existing); setPassword(''); setNeedsCode(false); setCode(''); reset(); }}>
           {existing ? 'Create one' : 'Move your account'}
         </button>
       </p>
