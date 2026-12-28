@@ -1,4 +1,4 @@
-"""MR images of the head: the brain and its parts, the ventricles and the scalp.
+"""MR images of the head: the brain and its parts, the ventricles, and the layers over the brain.
 
 An average head is laid over the scan. It says where to look and how the brain is divided. Where
 brain, fluid and skin end is decided by the brightness of this patient's voxels. Brightness has no
@@ -34,6 +34,7 @@ from neuroptra.segmentation.fields import (
     at_least,
     blur,
     close_gaps,
+    depth_under,
     fill_holes,
     grow,
     label,
@@ -46,9 +47,14 @@ from neuroptra.segmentation.fields import (
     signed_distance,
     touching,
 )
+from neuroptra.segmentation.vault import Vault
 
 COARSE = 3.0  # voxel size for laying the average head over the scan
 DOUBTFUL = 0.5  # below this agreement other directions of the head are tried
+LAYERED = ("T1", "T1C")  # sequences that show bone as a dark layer under bright fat
+THICK = 3.0  # mm; thicker slices do not show the tables of the skull
+DARK_FAT = 1.3  # below this brightness fat was suppressed; in a T1 image it is two to three
+CUT_OFF = 0.1  # share of the vault that may lie outside of the image
 
 Part = tuple[Box, Bits]
 Rule = Callable[..., Bits]
@@ -388,8 +394,41 @@ class Layers:
         return at_least(found, 150 / self.step**3)
 
     @cached_property
+    def vault(self) -> Vault | None:
+        """Skin and surfaces of the skull, in images that show them."""
+        if self.head.scan.volume.sequence not in LAYERED:
+            return None
+        return Vault(self.head, self._matter | self.fluid)
+
+    @cached_property
+    def no_vault(self) -> str | None:
+        """Why the surfaces of the skull are of no use here, or None when they are.
+
+        One answer for all structures: where scalp or skull are shown, the brain ends at the bone too.
+        """
+        if self.vault is None or self.vault.brightness_of_fat() < DARK_FAT:
+            return NO_FAT
+        missing = self.vault.missing()
+        if missing > CUT_OFF:
+            return f"The image ends before the skin over about {missing:.0%} of the vault."
+        return None
+
+    @cached_property
+    def bone_side(self) -> Field:
+        """Positive outside of the inner surface of the vault, negative in the brain and below the rim."""
+        if self.vault is None or self.no_vault:
+            return np.full(self.work.dims, -1.0, dtype=np.float32)
+        found: Field = np.minimum(self.vault.beyond(self.vault.inner), self.vault.over_rim)
+        return found
+
+    @property
     def tissue(self) -> Bits:
-        """The brain without the fluid around it.
+        """The brain without the fluid around it, as far as it lies inside the skull."""
+        return self._matter & (self.bone_side < 0)
+
+    @cached_property
+    def _matter(self) -> Bits:
+        """Everything that looks like brain in the place where the brain is.
 
         Bridges to the tissue outside of the skull, such as vessels and nerves, are cut by taking off
         a shell and putting it back. The further out a place is on the average head, the thicker.
@@ -445,12 +484,51 @@ class Layers:
         border = (fluid + gray) / 2
         limit = 1.25 * max(gray, white)
 
-        def rule(value: Field, near: Field, pool: Field) -> Bits:
+        def rule(value: Field, near: Field, pool: Field, bone: Field) -> Bits:
             dry = value < border if self.head.bright_fluid else (value > border) & (value < limit)
-            return ((near < -1.0) | ((near < 0.7) & dry)) & ~self._in_ventricle(value, pool)
+            found = (near < -1.0) | ((near < 0.7) & dry)
+            return found & (bone < 0) & ~self._in_ventricle(value, pool)
 
-        near = near_border(self.tissue, self.step)
-        return self.cut(grow(self.tissue, 0.7, self.step), [near, near_border(self.fluid, self.step)], rule)
+        fields = [near_border(self._matter, self.step), near_border(self.fluid, self.step), self.bone_side]
+        return self.cut(grow(self._matter, 0.7, self.step), fields, rule)
+
+    def skull(self) -> Part | None:
+        """The vault between its two surfaces."""
+        if self.vault is None or self.no_vault:
+            return None
+        outer = self.vault.beyond(self.vault.outer)
+        near = (self.bone_side > -2) & (outer < 2)
+        found = self.cut(near, [self.bone_side, outer], lambda value, bone, outer: (bone >= 0) & (outer < 0))
+        return found and (found[0], largest(found[1]))
+
+    @cached_property
+    def body(self) -> Bits:
+        """The head without the air around it, up to the skin."""
+        if self.vault is None:
+            return np.zeros(self.work.dims, dtype=bool)
+        found = largest(open_up(self.smooth > self.vault.spread(self.vault.limit), 1.5, self.step))
+        # What lies under the skin is filled, whatever its brightness
+        found |= (self.vault.beyond(self.vault.skin) < -1) & (self.vault.over_rim > 0)
+        return fill_holes(close_gaps(found, 3.0, self.step)) & self.head.seen
+
+    def scalp(self) -> Part | None:
+        """Soft tissue from the skin to the vault, and the outer 8 mm of face and neck."""
+        if self.vault is None or self.no_vault:
+            return None
+        depth = depth_under(~self.body & self.head.seen, self.step)
+        outer, bone = self.vault.beyond(self.vault.outer), self.bone_side
+        brain = near_border(self._matter | self.fluid, self.step)
+        limit = self.vault.spread(self.vault.limit)
+
+        def rule(value: Field, skin: Field, bone: Field, outer: Field, *other: Field) -> Bits:
+            height, depth, rim, brain, limit = other
+            inside = (skin < -1.0) | ((skin < 0.7) & (value > limit))
+            below = (height < 0) & (rim > 2) & (brain > 1.0) & (depth < 8) & (value > limit)
+            return inside & (((bone >= 0) & (outer >= 0)) | below)
+
+        near = grow(self.body, 1.0, self.step) & (((bone > -2) & (outer > -2)) | (depth < 10))
+        fields = [near_border(self.body, self.step), bone, outer, self.vault.over_rim]
+        return self.cut(near, [*fields, depth, self.rim, brain, limit], rule)
 
     def territory(self, box: Box) -> npt.NDArray[np.uint8]:
         """The part of the brain that every voxel in a box of the scan belongs to."""
@@ -507,9 +585,11 @@ def _classes() -> tuple[Field, Field, Field]:
 
 # ------------------------------------------------------------------------------------ the masks
 
-BRAIN_ALGORITHM = Algorithm("Brain from relative brightness", "classical", "1.1")
+BRAIN_ALGORITHM = Algorithm("Brain from relative brightness", "classical", "1.2")
 FLUID_ALGORITHM = Algorithm("Pools of fluid in the brain", "classical", "1.1")
-PARTS_ALGORITHM = Algorithm("Brain divided by an average head", "atlas", "1.1")
+PARTS_ALGORITHM = Algorithm("Brain divided by an average head", "atlas", "1.2")
+SCALP_ALGORITHM = Algorithm("Bright layer between air and bone", "classical")
+SKULL_ALGORITHM = Algorithm("Dark layer between scalp and brain", "classical")
 
 PARTS: dict[str, tuple[int, ...]] = {
     "hemisphere_left": (1, 3, 5, 7, 9, 11),
@@ -519,7 +599,7 @@ PARTS: dict[str, tuple[int, ...]] = {
     **{f"{lobe}_lobe_left": sides[:1] for lobe, sides in template.LOBES.items()},
     **{f"{lobe}_lobe_right": sides[1:] for lobe, sides in template.LOBES.items()},
 }
-STRUCTURES = ("brain", "ventricles", *PARTS)
+STRUCTURES = ("scalp", "skull", "brain", "ventricles", *PARTS)
 AGREES = 0.36  # below this the average head does not lie where it should
 NO_HEAD = (
     "The average head could not be matched with this image. The image must show most of the head, "
@@ -559,8 +639,11 @@ def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
         "brightness": {"fluid": fluid, "gray_matter": gray, "white_matter": white},
     }
 
-    progress.report(0.55, "Separating brain and fluid")
-    if "ventricles" in asked:
+    if collector.open("scalp", "skull"):
+        progress.report(0.45, "Tracing skin and bone")
+        _outer_layers(layers, collector, params, notes)
+    progress.report(0.6, "Separating brain and fluid")
+    if collector.open("ventricles"):
         clear = layers.separation()
         if clear < 0.9:
             collector.skip("ventricles", "Fluid and brain differ too little in this image to separate them.")
@@ -627,3 +710,85 @@ def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
                 *notes,
             ],
         )
+
+
+def _outer_layers(layers: Layers, collector: Collector, params: dict[str, Any], notes: Sequence[str]) -> None:
+    """Scalp and vault of the skull."""
+    vault = layers.vault
+    asked = collector.open("scalp", "skull")
+    if vault is None or layers.no_vault:
+        for key in asked:
+            collector.skip(key, layers.no_vault or NO_FAT)
+        return
+    missing = vault.missing()
+    notes = [note for note in notes if "whole brain" not in note]
+    if missing > 0.005:
+        notes.append(
+            f"The image ends before the skin over about {missing:.0%} of the vault. It is open there."
+        )
+    params = params | {"ray_distance_degrees": 2.0, "brightness_of_fat": round(vault.brightness_of_fat(), 2)}
+    if "scalp" in asked:
+        collector.add(
+            "scalp",
+            layers.scalp(),
+            SCALP_ALGORITHM.describe(depth_below_vault_mm=8, **params),
+            confidence=(
+                1.0 - missing,
+                "Share of the vault over which the image shows the skin.",
+            ),
+            limitations=[
+                "Contains skin, fat and muscle down to the bone of the vault. On face and neck only the "
+                "outer 8 mm.",
+                "Galea and periosteum are as dark as bone, so the border to the bone may lie about 1 mm too "
+                "far out.",
+                "Markers and pads that touch the skin may be included.",
+                *notes,
+            ],
+        )
+    if not collector.open("skull"):
+        return
+    thick = float(layers.head.scan.spacing.max())
+    shown = vault.shown()
+    if thick > THICK:
+        collector.skip(
+            "skull",
+            f"Slices of {thick:.1f} mm are too thick to estimate the skull from MR. At most {THICK:.0f} mm "
+            "are possible. For work on the bone use a CT.",
+        )
+    elif shown < 0.6:
+        collector.skip(
+            "skull",
+            f"The dark layer of the bone stands out over only {shown:.0%} of the vault. For work on the bone "
+            "use a CT.",
+        )
+    else:
+        collector.add(
+            "skull",
+            layers.skull(),
+            SKULL_ALGORITHM.describe(at_least_mm=round(vault.thinnest, 1), **params),
+            method="estimated",
+            name="Vault of the skull, estimated from MR",
+            confidence=(
+                shown,
+                "Share of the vault where the image shows a change of brightness on both sides of the bone. "
+                "Elsewhere its surroundings and the usual thickness decided.",
+            ),
+            limitations=[
+                "MR does not show bone. This is the dark layer between the scalp and the dura or brain. Its "
+                "thickness is an estimate and its inside is unknown. Use a CT for any work on the bone.",
+                "Compared with the CT of one public head (slices of 5 mm in MR and 4 mm in CT), the surfaces "
+                "were 1 mm off on average, and 95% of them less than 2.5 mm. Thinner slices could not be "
+                "checked against a CT.",
+                "Only the vault. It ends above the frontal sinus, the orbits, the air cells behind the ear "
+                "and the skull base, because air is as dark as bone.",
+                "Gaps from earlier operations are closed in this mask. Air directly under the bone counts as "
+                "bone.",
+                *notes,
+            ],
+        )
+
+
+NO_FAT = (
+    "The fat under the skin is not bright in this image, so scalp and bone cannot be told apart. A T1 image "
+    "without fat suppression is needed."
+)

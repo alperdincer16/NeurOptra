@@ -176,6 +176,16 @@ def touching(mask: Bits, seeds: Bits, *, corners: bool = False) -> Bits:
     return np.asarray(chosen[labels])
 
 
+def depth_under(air: Bits, step: float) -> Field:
+    """Distance from the air around the head inward, negative in the air.
+
+    Nose, mouth, throat and ear canals are too narrow for a ball of 20 mm, the room is not.
+    """
+    around = ((12, 12), (12, 12), (0, 0))
+    room = largest(shrink(np.pad(air, around, constant_values=True), 10.0, step))
+    return signed_distance(air & grow(room, 13.0, step)[12:-12, 12:-12], step)
+
+
 # ----------------------------------------------------------------------------------- gray values
 
 

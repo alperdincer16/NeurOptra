@@ -18,6 +18,7 @@ from neuroptra.imaging.types import Capability, Volume
 from neuroptra.segmentation import ct
 from neuroptra.segmentation.catalogue import STRUCTURES
 from neuroptra.segmentation.fields import Scan, Work
+from neuroptra.segmentation.mr import LAYERED, THICK
 
 Kind = Literal["classical", "atlas"]
 Worth = Literal["automated", "estimated"]
@@ -159,6 +160,7 @@ def _head_mr(volume: Volume) -> dict[str, Offer | Refusal]:
         reason = "The brain can be found on T1, T2 and FLAIR images only."
         return {item.key: Refusal(reason) for item in STRUCTURES if item.region == "cranial"}
     bone = Refusal("Bone, air and fluid are all dark in MR, so the skull has no clear border.", ("CT",))
+    thick = float(spacing_of(volume.affine).max())
     found: dict[str, Offer | Refusal] = {
         "brain": Offer("classical", "automated", "Found by its brightness, starting from an average head."),
         "ventricles": Offer(
@@ -169,11 +171,25 @@ def _head_mr(volume: Volume) -> dict[str, Offer | Refusal]:
         "dura": Refusal("The dura is too thin to be told apart from bone and fluid.", ("CT",)),
         "temporalis_muscle": Refusal("The borders of the muscle are only reliable in CT.", ("CT",)),
         "subcutaneous_tissue": Refusal("The layer of fat is only reliable in CT.", ("CT",)),
-        "scalp": Refusal(f"There is no automatic method for it yet. {BY_HAND}"),
+        "scalp": Refusal("The border between scalp and bone is only clear in a T1 image.", ("T1",)),
         "tumor": Refusal(f"There is no automatic method for it yet. {BY_HAND}"),
         "edema": Refusal(f"There is no automatic method for it yet. {BY_HAND}"),
         "arteries": Refusal("This image does not show the arteries.", ("CT angiography",)),
     }
+    if volume.sequence in LAYERED:
+        found["scalp"] = Offer("classical", "automated", "Found by the brightness of skin and fat.")
+        found["skull"] = (
+            Offer(
+                "classical",
+                "estimated",
+                "MR does not show bone. Estimated from the dark layer between scalp and brain, without base.",
+            )
+            if thick <= THICK
+            else Refusal(
+                f"Slices of {thick:.1f} mm are too thick to estimate the skull from MR.",
+                ("CT", f"T1 with slices of {THICK:.0f} mm or less"),
+            )
+        )
     for key in _PARTS:
         found[key] = Offer(
             "atlas",

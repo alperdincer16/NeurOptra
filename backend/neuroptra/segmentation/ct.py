@@ -33,6 +33,7 @@ from neuroptra.segmentation.fields import (
     at_least,
     blur,
     close_gaps,
+    depth_under,
     fill_holes,
     grow,
     label,
@@ -357,10 +358,7 @@ class Layers:
         beside = grow(self.body, 1.0, self.step) & ~self.body & scanned
         if (air & beside).sum() < 0.3 * beside.sum():  # an image without noise, or clipped air
             air = scanned & ~self.body
-        # Nose, mouth, throat and ear canals are too narrow for a ball of 20 mm, the room is not
-        around = ((12, 12), (12, 12), (0, 0))
-        room = largest(shrink(np.pad(air, around, constant_values=True), 10.0, self.step))
-        return signed_distance(air & grow(room, 13.0, self.step)[12:-12, 12:-12], self.step)
+        return depth_under(air, self.step)
 
     @cached_property
     def _outer(self) -> Bits:
