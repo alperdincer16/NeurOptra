@@ -236,7 +236,7 @@ function OutlineActions({ tool, label, idle, closed }: { tool: OutlineTool; labe
     <div className="border-t border-line pt-3">
       {covers.length > 0 && (
         <Banner tone={covers.every((c) => c.closed) ? 'info' : 'warn'} title="Not exposed yet" className="mb-3">
-          {covers.map((c) => <p key={c.meshId}>{c.name} covers {formatPercent(c.share)} of the outline{c.closed ? ' and is still closed' : ''}.</p>)}
+          {covers.map((c) => <p key={c.meshId}>{formatPercent(c.share)} of the outline lies under {c.name}{c.closed ? ', still closed' : ''}.</p>)}
         </Banner>
       )}
       {mine && mine.line.length > 1 && !(tool === 'dura' && mine.line.length < 12) && <Pair label={closed ? 'Circumference' : 'Length on the surface'}><span className="num text-xs">{formatMeasure(pathLength(closed ? [...mine.line, mine.line[0]] : mine.line), 'mm')}</span></Pair>}

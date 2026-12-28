@@ -190,6 +190,8 @@ function StepDetails({ data, readOnly }: { data: PlanData; readOnly: boolean }) 
   const working = useBusy((s) => !!s.label);
   const index = stageIndex(data, stage.id);
   const stale = data.stages.filter((s) => isOutdated(data, s));
+  // Later steps build on the first one that is out of date, so all of them are computed again.
+  const due = stale.length ? data.stages.length - stageIndex(data, stale[0].id) : 0;
   const update = async () => {
     // From the first outdated step on: later ones build on it.
     const from = data.stages[stageIndex(planData(), stale[0].id) - 1];
@@ -204,7 +206,7 @@ function StepDetails({ data, readOnly }: { data: PlanData; readOnly: boolean }) 
       {stale.length > 0 && !readOnly && (
         <div className="flex items-center gap-2 rounded-md bg-warn-soft px-2 py-1.5 text-[13px]">
           <TriangleAlert size={14} className="shrink-0 text-warn" />
-          <span className="flex-1">{stale.length === 1 ? '1 step is' : `${stale.length} steps are`} out of date</span>
+          <span className="flex-1" title="The first step that is out of date and every step after it">{due === 1 ? '1 step is' : `${due} steps are`} out of date</span>
           <Button size="sm" icon={<RefreshCw size={13} />} disabled={working} onClick={() => void update()}>Update</Button>
         </div>
       )}

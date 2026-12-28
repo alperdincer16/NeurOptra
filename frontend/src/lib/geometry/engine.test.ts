@@ -104,7 +104,8 @@ describe('createGeometryEngine', () => {
         expect(isSame(mesh.positions, copy.positions) && isSame(mesh.indices, copy.indices), label).toBe(true);
       }
     }
-  });
+    // Every operation on every odd mesh: seconds on a free machine, far more on a busy one.
+  }, 120_000);
   it('rejects meshes that are not meshes', async () => {
     const wrong: MeshData[] = [
       { positions: Float32Array.of(0, 0, NaN, 1, 0, 0, 0, 1, 0), indices: Uint32Array.of(0, 1, 2) },

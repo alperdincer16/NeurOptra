@@ -377,7 +377,8 @@ def _build(stack: Stack, reader: _Reader, report: Callable[[float, str], None]) 
         # A position is usable only if it was read for every time frame
         good = [level for level in range(len(sets[0])) if all(id(frames[level]) in pixels for frames in sets)]
         sets = [[frames[level] for level in good] for frames in sets]
-        text = f"{lost} images could not be decoded and are missing from the volume."
+        what = "1 image" if lost == 1 else f"{lost} images"
+        text = f"{what} could not be decoded and {'is' if lost == 1 else 'are'} missing from the volume."
         warnings.append(DataWarning("undecodable_images", "error", text))
         if len(sets[0]) < FEWEST_SLICES:
             raise ImagingError("damaged_file", "Too few images of the series could be decoded.")

@@ -119,7 +119,12 @@ function RegistrationRow({ registration, series, mayEdit }: { registration: Regi
             {registration.status !== 'rejected' && <Button size="sm" loading={saving === 'rejected'} disabled={saving !== null} onClick={() => void decide('rejected')}>Reject</Button>}
           </div>
         )}
-        {registration.quality === 'failed' && <p className="mt-2 text-[13px] text-dim">A registration with failed checks cannot be accepted. Try another mode, or check that both series show the same region.</p>}
+        {mayEdit && registration.status !== 'accepted' && registration.quality !== 'failed' && (
+          <p className="mt-2 text-[13px] text-dim">Make sure that both examinations are of the same person: the checks cannot tell. After accepting, look at both images together in the workstation, and reject the registration if they do not fit.</p>
+        )}
+        {registration.quality === 'failed' && (
+          <p className="mt-2 text-[13px] text-dim">A registration with failed checks cannot be accepted. Check that both series show the same region, try another mode, or try another series of the same examination: series of one examination move together.</p>
+        )}
       </div>
       <div className="min-w-0">
         <ul className="space-y-1 text-[13px]">

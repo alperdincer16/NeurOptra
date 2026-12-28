@@ -27,8 +27,8 @@ describe('surfaces in memory', () => {
     await store.put('local-a', first);
     now = 60_000;
     await store.put('local-b', sphereMesh([0, 0, 0], 5));
-    await settled();
-    expect(store.exact('local-a')).toBeNull();
+    // Packing runs in the background and takes as long as the machine needs.
+    await vi.waitFor(() => expect(store.exact('local-a')).toBeNull(), { timeout: 10_000 });
     expect(store.exact('local-b')).not.toBeNull();
     // Both ways to ask for it work, also at the same time.
     const [data, again] = await Promise.all([store.data('local-a'), store.load({ id: 'local-a', triangle_count: 0 })]);
