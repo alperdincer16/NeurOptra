@@ -150,6 +150,15 @@ In Chromium against the real backend, with the two demonstration cases:
   pictures and the plan video; the files were opened and checked.
 * Saving, leaving and resuming.
 
+One run started from files instead of a prepared case. The files written by
+`python3 -m neuroptra.samples export` were uploaded through the web page: the CT as a DICOM series in
+a ZIP, the T1 with contrast agent as NIfTI, a tumor mask and a tractogram. The CT was registered to
+the MR (all checks passed) and accepted; scalp, temporalis muscle, skull and dura were segmented from
+the CT and brain and ventricles from the MR, about 110 seconds each; then skin incision, craniotomy,
+dural opening, trajectory, corridor and resection, the report and the export of the surfaces. The
+exported volumes add up: the skull lost 15.3 mL, of which the bone flap has 12.5 mL and 2.85 mL were
+lost to drill and saw.
+
 A few tools of manual segmentation and of mesh editing were tried against a stand-in for the backend
 only. They run in the browser and reach the server when their result is saved, which was tried with
 the others.
