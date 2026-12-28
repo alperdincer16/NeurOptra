@@ -35,6 +35,7 @@ THINNEST, THICKEST = 2.0, 17.0  # mm of bone, measured along a ray
 UNUSUAL = 14.0  # mm of bone; usual are 4 to 10
 DARK_FAT = 1.3  # a scalp below this brightness has little fat, or fat was suppressed; usual are two to three
 AGREE = 1.0  # mm between the two readings of an image with a dark scalp
+SHARP = 3.0  # mm of a voxel along a ray; compared with CT, longer ones put the bone several mm too deep
 SEEN = 0.1  # a step of brightness that shows a border; compared with CT, weaker ones are often wrong
 MOVED = 3.0  # mm between the skin in two images; with more in a tenth of the places the head has moved
 
@@ -203,7 +204,7 @@ class Vault:
         Every ray takes the image that is sharpest along it, moved along the ray until the skin fits. What
         counts is therefore the depth under the skin, which small movements of the head do not change.
         Images whose fat is dark too, or in which the head has moved further, are left out. Returns the
-        names of the images used.
+        names of the images used. Where slices lie flat on the head, thick ones are of no use.
         """
         number, used = np.arange(self.values.shape[-1]), []
         sharpest = np.full(self.start.shape, np.inf)
@@ -219,9 +220,9 @@ class Vault:
             values = ndimage.gaussian_filter(values, (0.8, 0.8, 0))
             _, skin = self._find_skin(values)
             reach = np.minimum(self._skin + 3, len(number) - 1)[..., None]
-            covered = np.take_along_axis(seen, reach, axis=-1)[..., 0] & (known > 0.5)
             blur = self._blur(other.affine)
-            clear = covered & (blur < 3.0) & self._counted & ~self.cut
+            covered = np.take_along_axis(seen, reach, axis=-1)[..., 0] & (known > 0.5) & (blur <= SHARP)
+            clear = covered & self._counted & ~self.cut
             layer = (number < self._skin[..., None] - 2) & (number > self.hull[..., None])
             fat = np.where(layer, values, 0).max(axis=-1)
             if clear.sum() < 200 or np.median(fat[clear]) < DARK_FAT:
@@ -344,8 +345,10 @@ class Vault:
         cost_out[..., :6] = 3.0
         clipped = np.minimum(values, 0.8)
         step_in = _mean(clipped, -3, 0) - _mean(clipped, 1, 4)
-        gap = (number - self.hull[..., None]) * DEPTH  # from the brain to the bone
-        cost_in = np.where(gap < 0, 0.03 * np.minimum(gap**2, 9), 0.02 * np.maximum(gap - 1.5, 0)) - step_in
+        # From the brain to the bone. Bone never lies deep inside the brain. A little is possible, because
+        # what was taken for brain may contain marrow.
+        gap = (number - self.hull[..., None]) * DEPTH
+        cost_in = np.where(gap < 0, 0.03 * np.minimum(gap**2, 49), 0.02 * np.maximum(gap - 1.5, 0)) - step_in
 
         def unusual(thick: npt.NDArray[Any]) -> npt.NDArray[Any]:
             found = 0.04 * np.minimum(((thick - usual) / 2.5) ** 2, 6)

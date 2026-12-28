@@ -214,33 +214,35 @@ def test_a_scalp_without_fat_is_no_obstacle(sagittal, monkeypatch):
 
 
 def test_another_image_shows_where_a_dark_scalp_ends(sagittal, monkeypatch):
-    """A T1 with contrast often has dark fat. The plain T1 of the same examination has thick slices."""
+    """A T1 with contrast often has dark fat. The plain T1 of the same examination have thick slices."""
     dark, truth = head(STEP, AXES, DARK_FAT)
-    plain, _ = head((1.0, 1.0, 5.0), np.eye(3), moved=(1, -1, 0))
-    plain.description = "Ax T1"
-    outcome = with_other_voxels(sagittal, dark, monkeypatch, [companion(plain)])
+    axial, _ = head((1.0, 1.0, 5.0), np.eye(3), moved=(1, -1, 0))
+    coronal, _ = head((1.0, 5.0, 1.0), np.eye(3), moved=(0, 1, 1))
+    axial.description, coronal.description = "Ax T1", "Cor T1"
+    outcome = with_other_voxels(sagittal, dark, monkeypatch, [companion(axial), companion(coronal)])
     masks, vault = {mask.structure: mask for mask in outcome.masks}, truth.height > 6
     assert set(masks) == {"scalp", "skull", "brain"}, outcome.skipped
     for mask in outcome.masks:
-        assert mask.algorithm["params"]["scalp_and_bone_told_apart_with"] == ["Ax T1"]
+        assert mask.algorithm["params"]["scalp_and_bone_told_apart_with"] == ["Ax T1", "Cor T1"]
     for key, layer in (("scalp", truth.scalp), ("skull", truth.skull)):
         assert dice(masks[key].data & vault, layer & vault) > 0.8, key
-        assert any("other images decided: Ax T1" in text for text in masks[key].limitations)
+        assert any("other images decided: Ax T1, Cor T1" in text for text in masks[key].limitations)
     assert sum(mask.data.astype(int) for mask in outcome.masks).max() == 1
 
 
 @pytest.mark.parametrize(
-    "other",
+    ("other", "said"),
     [
-        {"moved": (4, 4, 0)},  # the head has moved between the images
-        {"scalp_layers": DARK_FAT},  # fat is dark there too
+        ({}, "in another direction"),  # thick slices that lie flat on the top of the head
+        ({"moved": (4, 4, 0)}, "aligned with this one"),  # the head has moved between the images
+        ({"scalp_layers": DARK_FAT}, "aligned with this one"),  # fat is dark there too
     ],
 )
-def test_other_images_that_do_not_help(sagittal, monkeypatch, other):
+def test_other_images_that_do_not_help(sagittal, monkeypatch, other, said):
     dark, _ = head(STEP, AXES, DARK_FAT)
     plain, _ = head((1.0, 1.0, 5.0), np.eye(3), **other)
     outcome = with_other_voxels(sagittal, dark, monkeypatch, [companion(plain)])
-    assert all("aligned with this one" in reason for reason in reasons(outcome))
+    assert all(said in reason for reason in reasons(outcome))
 
 
 def test_no_scalp_or_skull_when_the_top_of_the_head_is_cut_off(sagittal, monkeypatch):
@@ -257,7 +259,7 @@ def test_no_scalp_or_skull_when_the_top_of_the_head_is_cut_off(sagittal, monkeyp
     [
         ("T1", 1.0, "automated", "estimated"),
         ("T1C", 3.0, "automated", "estimated"),
-        ("T1C", 5.0, "automated", None),  # the tables of the skull get lost in thick slices
+        ("T1C", 5.0, None, None),  # scalp, bone and brain run into each other in thick slices
         ("T2", 1.0, None, None),
         ("FLAIR", 1.0, None, None),
     ],

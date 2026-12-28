@@ -52,8 +52,8 @@ from neuroptra.segmentation.vault import ANGLE, DARK_FAT, MOVED, THINNEST, Vault
 COARSE = 3.0  # voxel size for laying the average head over the scan
 DOUBTFUL = 0.5  # below this agreement other directions of the head are tried
 LAYERED = ("T1", "T1C")  # sequences that show bone as a dark layer under bright fat
-THICK = 3.0  # mm; thicker slices do not show the tables of the skull
-THICK_OTHER = 7.0  # mm; the same for other images that only show where the scalp ends
+THICK = 3.0  # mm; where thicker slices lie flat on the head, scalp, bone and brain run into each other
+THICK_OTHER = 7.0  # mm; for other images, which only count where their slices do not lie flat on the head
 CUT_OFF = 0.1  # share of the vault that may lie outside of the image
 SHOWN = 0.7  # share of the vault where the borders of the bone must be visible
 
@@ -425,7 +425,10 @@ class Layers:
             return f"{reason}. {needed}"
         reason += ", because the scalp is dark in this image (fat suppression or little fat)"
         if self.borrowed:
-            return f"{reason}, even with the help of other images: {', '.join(self.borrowed)}. {needed}"
+            return (
+                f"{reason}, even with the help of other images: {', '.join(self.borrowed)}. {needed} One "
+                "more T1 image without fat suppression, taken in another direction, may show the rest."
+            )
         return (
             f"{reason}. {needed} A T1 image without fat suppression in the same case, aligned with this one, "
             "can show the rest."
@@ -614,11 +617,11 @@ def _classes() -> tuple[Field, Field, Field]:
 
 # ------------------------------------------------------------------------------------ the masks
 
-BRAIN_ALGORITHM = Algorithm("Brain from relative brightness", "classical", "1.3")
+BRAIN_ALGORITHM = Algorithm("Brain from relative brightness", "classical", "1.4")
 FLUID_ALGORITHM = Algorithm("Pools of fluid in the brain", "classical", "1.1")
-PARTS_ALGORITHM = Algorithm("Brain divided by an average head", "atlas", "1.3")
-SCALP_ALGORITHM = Algorithm("Bright layer between air and bone", "classical", "1.1")
-SKULL_ALGORITHM = Algorithm("Dark layer between scalp and brain", "classical", "1.1")
+PARTS_ALGORITHM = Algorithm("Brain divided by an average head", "atlas", "1.4")
+SCALP_ALGORITHM = Algorithm("Bright layer between air and bone", "classical", "1.2")
+SKULL_ALGORITHM = Algorithm("Dark layer between scalp and brain", "classical", "1.2")
 
 PARTS: dict[str, tuple[int, ...]] = {
     "hemisphere_left": (1, 3, 5, 7, 9, 11),
@@ -661,7 +664,7 @@ def segment_head(
     notes = []
     if covered < 0.98:
         notes.append("The image does not cover the whole brain. The mask ends where the image ends.")
-    if thick > 3.0:
+    if thick > THICK:
         notes.append(f"Slices of {thick:.1f} mm: the surface has steps and fine detail is missing.")
     fluid, gray, white = (round(level, 2) for level in layers.levels)
     params = {
@@ -702,6 +705,8 @@ def segment_head(
             )
     if not collector.open("brain", *PARTS):
         return
+    if thick > THICK:
+        notes.append("Slices this thick may put the top of the brain several millimeters off.")
     progress.report(0.75, "Finding the surface of the brain")
     whole = layers.brain()
     if whole is None:
@@ -785,23 +790,18 @@ def _outer_layers(layers: Layers, collector: Collector, params: dict[str, Any], 
             limitations=[
                 "Contains skin, fat and muscle down to the bone of the vault. On face and neck only the "
                 "outer 8 mm.",
-                "Galea and periosteum are as dark as bone, so the border to the bone may lie about 1 mm too "
-                "far out.",
+                "Galea and periosteum are as dark as bone and may be missing.",
+                "Compared with the CT of two public heads (slices of 5 to 6.6 mm in MR), its surfaces were "
+                "1.1 to 1.5 mm off on average, and it came out 16 to 63% too large. Thinner slices could not "
+                "be checked against a CT.",
                 "Markers and pads that touch the skin may be included.",
                 *notes,
             ],
         )
     if not collector.open("skull"):
         return
-    thick = float(layers.head.scan.spacing.max())
     shown = vault.shown()
-    if thick > THICK:
-        collector.skip(
-            "skull",
-            f"Slices of {thick:.1f} mm are too thick to estimate the skull from MR. At most {THICK:.0f} mm "
-            "are possible. For work on the bone use a CT.",
-        )
-    elif shown < SHOWN:
+    if shown < SHOWN:
         collector.skip(
             "skull",
             f"Both sides of the bone are visible over only {_below(shown)} of the vault. At least "
@@ -828,9 +828,9 @@ def _outer_layers(layers: Layers, collector: Collector, params: dict[str, Any], 
             limitations=[
                 "MR does not show bone. This is the dark layer between the scalp and the dura or brain. Its "
                 "thickness is an estimate and its inside is unknown. Use a CT for any work on the bone.",
-                "Compared with the CT of one public head (slices of 5 mm in MR and 4 mm in CT), the surfaces "
-                "were 1 mm off on average, and 95% of them less than 2.5 mm. Thinner slices could not be "
-                "checked against a CT.",
+                "Compared with the CT of two public heads (slices of 5 to 6.6 mm in MR), the surfaces were "
+                "0.8 to 1.6 mm off on average, and 95% of them within 1.7 to 3.7 mm. Thinner slices could "
+                "not be checked against a CT.",
                 "Only the vault. It ends above the frontal sinus, the orbits, the air cells behind the ear "
                 "and the skull base, because air is as dark as bone.",
                 "Gaps from earlier operations are closed in this mask. Air directly under the bone counts as "

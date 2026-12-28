@@ -31,6 +31,9 @@ WHOLE_BODY_MM = 700.0
 SEQUENCES = ("T1", "T1C", "T2", "FLAIR")  # MR images that show the anatomy of the brain
 
 BY_HAND = "Draw it by hand."
+NO_MODEL = "There is no automatic method for it without an installed AI model."
+NO_ARTERIES = "There is no automatic method for arteries without an installed AI model."
+MARK_THEM = "mark them by hand with threshold and region growing."
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +151,8 @@ def _head_ct(volume: Volume) -> dict[str, Offer | Refusal]:
         ),
         "tumor": Refusal("CT does not show the border of a tumor well enough.", ("T1 with contrast agent",)),
         "edema": Refusal("CT does not show the border of an edema well enough.", ("FLAIR",)),
-        "arteries": Refusal("This CT does not show the arteries.", ("CT angiography",)),
+        # The label tells an angiogram only if a header or the description names it
+        "arteries": Refusal(f"{NO_ARTERIES} Where contrast agent fills them, {MARK_THEM}"),
     }
     for key in _PARTS:
         found[key] = Refusal("CT does not show the borders between the parts of the brain.", ("T1 or T2",))
@@ -156,13 +160,13 @@ def _head_ct(volume: Volume) -> dict[str, Offer | Refusal]:
 
 
 def _head_mr(volume: Volume) -> dict[str, Offer | Refusal]:
-    if volume.sequence not in SEQUENCES:
-        reason = "The brain can be found on T1, T2 and FLAIR images only."
-        return {item.key: Refusal(reason) for item in STRUCTURES if item.region == "cranial"}
     bone = Refusal("Bone, air and fluid are all dark in MR, so the skull has no clear border.", ("CT",))
     thick = float(spacing_of(volume.affine).max())
+    brain = "Found by its brightness, starting from an average head."
+    if thick > THICK:
+        brain += f" With slices of {thick:.1f} mm, its top may lie several millimeters off."
     found: dict[str, Offer | Refusal] = {
-        "brain": Offer("classical", "automated", "Found by its brightness, starting from an average head."),
+        "brain": Offer("classical", "automated", brain),
         "ventricles": Offer(
             "classical", "automated", "Fluid found by its brightness, starting from an average head."
         ),
@@ -172,30 +176,34 @@ def _head_mr(volume: Volume) -> dict[str, Offer | Refusal]:
         "temporalis_muscle": Refusal("The borders of the muscle are only reliable in CT.", ("CT",)),
         "subcutaneous_tissue": Refusal("The layer of fat is only reliable in CT.", ("CT",)),
         "scalp": Refusal("The border between scalp and bone is only clear in a T1 image.", ("T1",)),
-        "tumor": Refusal(f"There is no automatic method for it yet. {BY_HAND}"),
-        "edema": Refusal(f"There is no automatic method for it yet. {BY_HAND}"),
-        "arteries": Refusal("This image does not show the arteries.", ("CT angiography",)),
+        "tumor": Refusal(f"{NO_MODEL} {BY_HAND}"),
+        "edema": Refusal(f"{NO_MODEL} {BY_HAND}"),
+        "arteries": Refusal(
+            f"{NO_ARTERIES} In this angiogram, {MARK_THEM}"
+            if volume.sequence == "MRA"
+            else f"This image does not show the arteries clearly. On an angiogram, {MARK_THEM}"
+        ),
     }
-    if volume.sequence in LAYERED:
+    if volume.sequence in LAYERED and thick <= THICK:
         found["scalp"] = Offer("classical", "automated", "Found by the brightness of skin and fat.")
-        found["skull"] = (
-            Offer(
-                "classical",
-                "estimated",
-                "MR does not show bone. Estimated from the dark layer between scalp and brain, without base.",
-            )
-            if thick <= THICK
-            else Refusal(
-                f"Slices of {thick:.1f} mm are too thick to estimate the skull from MR.",
-                ("CT", f"T1 with slices of {THICK:.0f} mm or less"),
-            )
+        found["skull"] = Offer(
+            "classical",
+            "estimated",
+            "MR does not show bone. Estimated from the dark layer between scalp and brain, without base.",
         )
+    elif volume.sequence in LAYERED:
+        thin = f"T1 with slices of {THICK:.0f} mm or less"
+        reason = f"Slices of {thick:.1f} mm are too thick to tell scalp, bone and brain apart in MR."
+        found["scalp"], found["skull"] = Refusal(reason, (thin,)), Refusal(reason, ("CT", thin))
     for key in _PARTS:
         found[key] = Offer(
             "atlas",
             "estimated",
             "The surface of the brain is found in this image. An average head says how it is divided.",
         )
+    if volume.sequence not in SEQUENCES:
+        other = Refusal("The brain and its parts can only be found on T1, T2 and FLAIR images.")
+        found |= {key: other for key, rule in found.items() if isinstance(rule, Offer)}
     return found
 
 
