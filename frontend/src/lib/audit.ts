@@ -38,6 +38,7 @@ const groups: Record<string, { label: string; actions: Record<string, string> }>
       member_role_changed: 'Role changed',
       member_disabled: 'Account disabled',
       member_enabled: 'Account enabled',
+      member_second_factor_reset: 'Second factor of a member removed',
       audit_exported: 'Audit log exported',
     },
   },
