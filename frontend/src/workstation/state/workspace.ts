@@ -1,6 +1,6 @@
 /** Opening and closing the workstation, redrawing on changes, and remembering the layout. */
 import { api } from '@/lib/api/client';
-import type { Plan, Segmentation } from '@/lib/api/types';
+import type { Mesh, Plan, Segmentation } from '@/lib/api/types';
 import { usePreferences } from '@/lib/preferences';
 import { incisionPreset, usualIncision } from '@/lib/surgery/presets';
 import { clearLive } from '../engine/live';
@@ -10,11 +10,12 @@ import { mainScene, redrawAll, redrawOverlays, redrawScenes, redrawSlices, slice
 import { withCorridor } from './access';
 import { analyzeTrajectory, resetAnalysis, useAnalysis } from './analysis';
 import { findMesh, findSeries, loadCase, resetCase, useCase } from './case';
-import { changePlan, currentStage, localVersions, openPlan, resetPlan, startReleasing, usePlan } from './plan';
+import { caseVersion, changePlan, currentStage, localVersions, openPlan, resetPlan, startReleasing, usePlan } from './plan';
 import { adoptMeshes } from './plan-data';
 import { watchSelection } from './edit';
 import { resetMaskEdits, saveMasks, hasUnsavedMasks } from './masks';
-import { save, startAutosave } from './sync';
+import { useBusy } from './operations';
+import { leavePlan, newestMeshes, planMeshes, save, startAutosave, storesMeshes } from './sync';
 import { resetExposure } from './exposure';
 import { resetAcPc } from './stereotaxy';
 import { resetMeasures } from './measures';
@@ -70,7 +71,7 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     const incision = usualIncision(record?.region);
     setOptions('incision', { ...DEFAULTS.incision, preset: incision, sizeMm: incisionPreset(incision)!.sizeMm });
     setOptions('dura', (record?.region?.startsWith('spine') ? SPINAL_DEFAULTS : DEFAULTS).dura);
-    stop.push(connect(current), startAutosave(), startReleasing(), watchSelection(), rememberWorkspace(caseId));
+    stop.push(connect(current), startAutosave(), startReleasing(() => useBusy.getState().label !== null), watchSelection(), rememberWorkspace(caseId));
     loadMasks();
     ready = true;
   } catch (error) {
@@ -100,19 +101,12 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
   };
 }
 
-/** Anatomy of the case plus the simulated objects of one plan. */
-async function planMeshes(plan: Plan | null) {
-  const { case: record, meshes } = useCase.getState();
-  if (!plan || !record) return meshes;
-  const all = await api.meshes.list(record.id, plan.id);
-  const merged = [...meshes.filter((m) => m.plan_id === null || !all.some((other) => other.id === m.id)), ...all.filter((m) => !meshes.some((other) => other.id === m.id && other.plan_id === null))];
-  useCase.setState({ meshes: merged });
-  return merged;
-}
-
-/** Opens another plan of the same case. Unsaved work is stored first. */
-export async function switchPlan(planId: string | null, stageId?: string): Promise<void> {
-  await save();
+/**
+ * Opens another plan of the same case. Unsaved work is stored first. When that is not possible the
+ * user decides whether it may go: false means that the plan that was open stays open.
+ */
+export async function switchPlan(planId: string | null, stageId?: string): Promise<boolean> {
+  if (!(await leavePlan())) return false;
   const plan = planId ? await api.plans.get(planId) : null;
   clearLive();
   resetMeasures();
@@ -127,6 +121,24 @@ export async function switchPlan(planId: string | null, stageId?: string): Promi
   else url.searchParams.delete('plan');
   window.history.replaceState(null, '', url);
   setView({ selectedTrajectory: null, selectedMeasurement: null, isolated: null });
+  return true;
+}
+
+/** The surfaces of the case changed: the open plan follows. */
+export function followMeshes(changed: Mesh[], before: Mesh[]): void {
+  // What saving the plan changed in the case is what the plan asked for. It is not a change to follow.
+  if (storesMeshes()) return;
+  const meshes = newestMeshes(changed, before);
+  const { document } = usePlan.getState();
+  const { data, corrected } = document;
+  // A correction that was undone here counts on neither side, also while the case still has it.
+  const counted = (mesh: Mesh): Mesh => ({ ...mesh, current_version: { ...mesh.current_version, id: caseVersion(mesh, document) } });
+  const adopted = adoptMeshes(data, meshes.map(counted), before.map(counted));
+  // A correction of this plan that was replaced in the case since, e.g. by a new surface from the mask, no longer counts.
+  const earlier = new Map(before.map((mesh) => [mesh.id, mesh.current_version.id]));
+  const outdated = meshes.filter((mesh) => mesh.id in corrected && corrected[mesh.id] === earlier.get(mesh.id) && mesh.current_version.id !== corrected[mesh.id]).map((mesh) => mesh.id);
+  if (adopted === data && !outdated.length) return;
+  changePlan('', (d) => ({ data: adopted, corrected: outdated.length ? Object.fromEntries(Object.entries(d.corrected).filter(([id]) => !outdated.includes(id))) : d.corrected }), { undoable: false });
 }
 
 // ---------------------------------------------------------------- redrawing
@@ -161,16 +173,15 @@ function connect(current: Session): () => void {
         for (const old of before.series) {
           const next = state.series.find((s) => s.id === old.id);
           if (!next || JSON.stringify(next.to_world) !== JSON.stringify(old.to_world)) current.images.forget(old.id);
+          // Masks keep their voxels, also strokes that are not stored yet: they move with their series, or go with it.
+          if (!next) current.masks.forget(old.id);
+          else if (JSON.stringify(next.to_world) !== JSON.stringify(old.to_world)) current.masks.place(next);
         }
         for (const old of before.segmentations) if (!state.segmentations.some((s) => s.id === old.id)) current.masks.remove(old.id);
         loadMasks();
         redrawSlices();
       }
-      if (state.meshes !== before.meshes) {
-        const { data } = usePlan.getState().document;
-        const adopted = adoptMeshes(data, state.meshes, before.meshes);
-        if (adopted !== data) changePlan('', (d) => ({ ...d, data: adopted }), { undoable: false });
-      }
+      if (state.meshes !== before.meshes) followMeshes(state.meshes, before.meshes);
       if (state.tractograms !== before.tractograms) redrawAll();
     }),
     useAnalysis.subscribe(redrawOverlays),

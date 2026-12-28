@@ -9,7 +9,7 @@ import { interpolateCamera } from '../engine/camera';
 import { live } from '../engine/live';
 import type { GpuMesh } from '../engine/scene-renderer';
 import { hasSession, session } from '../session';
-import { changeData, planData } from '../state/plan';
+import { changeData, planData, usePlan } from '../state/plan';
 import { setView, view } from '../state/view';
 import { mainScene, redrawScenes } from '../views/panes';
 import { requestSurface } from '../views/scene-pane';
@@ -88,7 +88,11 @@ export const player = {
     const { stages } = planData();
     const stage = stages.find((s) => s.id === stageId);
     if (!stage) return;
+    // Looking at a step is not a change of the plan: nothing is stored for it, so that somebody who only looks never
+    // causes a conflict for the one who edits. The workspace remembers the step for each user.
+    const { status } = usePlan.getState();
     changeData('Go to step', (data) => ({ ...data, active_stage_id: stageId }), { undoable: false });
+    usePlan.setState({ status });
     if (stage.camera) setView({ camera: stage.camera });
     setView({ selectedMeasurement: null, ...(stage.trajectories.some((t) => t.id === view().selectedTrajectory) ? {} : { selectedTrajectory: null }) });
     usePlayer.setState({ position: stages.indexOf(stage) });

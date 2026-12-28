@@ -16,7 +16,7 @@ import { worldMesh } from './analysis';
 import { tissueOf, type Tissue } from './anatomy';
 import { findMesh, useCase } from './case';
 import { withFinalIds } from './ids';
-import { addMesh, addVersion, changePlan, currentStage, planData, usePlan, type NewMesh, type PlanDocument } from './plan';
+import { addMesh, addVersion, caseVersion, changePlan, currentStage, planData, usePlan, type NewMesh, type PlanDocument } from './plan';
 import { clearAdjusted, createStage, handOf, markAdjusted, mergeUpdated, newId, now, placeByHand, STAGE_KINDS, stageIndex, updateObject, updateStage } from './plan-data';
 import { useUi } from './ui';
 import { view } from './view';
@@ -279,7 +279,8 @@ async function applyHand(stage: PlanStage, hand: HandState[] | undefined, made: 
 
 /** Version of a mesh that counts as its reconstruction: the stored one, or a correction not saved yet. */
 export function baseVersion(meshId: string, document: PlanDocument = usePlan.getState().document): string | null {
-  return document.corrected[meshId] ?? findMesh(meshId)?.current_version.id ?? null;
+  const mesh = findMesh(meshId);
+  return document.corrected[meshId] ?? (mesh ? caseVersion(mesh, document) : null);
 }
 /** Corrections are possible while no surgical step has changed the structure in this stage. */
 export function canCorrect(object: StageObject): boolean {

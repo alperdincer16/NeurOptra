@@ -99,7 +99,7 @@ export const changeObject = (label: string, meshId: string, change: Partial<Stag
  * Sets the version or the position of an object by hand. The step remembers it, so that updating
  * the step keeps it, and the steps after it count as out of date.
  */
-export const setByHand = (label: string, state: HandState, reconstruction: string | null = null, options?: ChangeOptions): void =>
+export const setByHand = (label: string, state: HandState, reconstruction: string | null = null, options?: ChangeOptions & { stageId?: string }): void =>
   changeStage(label, (stage) => ({ ...placeByHand(stage, [state], () => reconstruction), updated_at: now() }), options);
 
 /** Keeps the stage the user is looking at, also when it did not exist yet or no longer does. */
@@ -185,9 +185,14 @@ function versionsInUse(): Set<string> {
 }
 const RELEASE_EVERY_MS = 60_000;
 const RELEASE_IDLE_MS = 5 * 60_000;
-/** Intermediate shapes, like the positions of a slider, pile up in long sessions. Returns the function that stops it. */
-export function startReleasing(): () => void {
+/**
+ * Intermediate shapes, like the positions of a slider, pile up in long sessions. Nothing is let go
+ * of while `working` says that a computation is running: the plan does not refer yet to what that
+ * has made so far. Returns the function that stops it.
+ */
+export function startReleasing(working: () => boolean = () => false): () => void {
   const timer = setInterval(() => {
+    if (working()) return;
     const used = versionsInUse();
     session().meshes.release((id) => !used.has(id), RELEASE_IDLE_MS);
   }, RELEASE_EVERY_MS);
@@ -198,16 +203,20 @@ const followers = new Set<(map: ReadonlyMap<string, string>) => void>();
 /** For state outside the plan that refers to structures or their versions. */
 export const onFinalIds = (follow: (map: ReadonlyMap<string, string>) => void): void => void followers.add(follow);
 
-/** Stored objects got their final ids: replace the local ones everywhere, history included. */
-export function applyIds(map: ReadonlyMap<string, string>): void {
+/**
+ * Stored objects got their final ids: replace the local ones everywhere, history included. With
+ * `stored` false the map leads to copies made for a new plan: the ids of before keep their meaning
+ * for the plan they belong to.
+ */
+export function applyIds(map: ReadonlyMap<string, string>, stored = true): void {
   if (!map.size) return;
-  noteFinalIds(map);
+  if (stored) noteFinalIds(map);
   usePlan.setState((state) => {
     const entry = (e: HistoryEntry): HistoryEntry => ({ ...e, before: remapIds(e.before, map) });
     return { document: remapIds(state.document, map), past: state.past.map(entry), future: state.future.map(entry) };
   });
   for (const [from, to] of map) {
-    session().meshes.rename(from, to);
+    if (stored) session().meshes.rename(from, to);
     localVersions.delete(from);
   }
   for (const [id, info] of localVersions) if (map.has(info.mesh_id) || (info.parent && map.has(info.parent))) {
@@ -219,6 +228,22 @@ export function applyIds(map: ReadonlyMap<string, string>): void {
   followers.forEach((follow) => follow(map));
 }
 
+/**
+ * Reconstructions that saving this plan replaced in the case: the version each had before, and the
+ * versions that were made current from here. Undoing a correction that is stored already takes it
+ * back in the case as well, as long as nobody else changed the structure since.
+ */
+export const replaced = new Map<string, { before: string; own: Set<string> }>();
+/**
+ * The version that counts as the reconstruction of a structure in the case. A correction made here
+ * and undone since does not count any more, also while the case has not been told yet.
+ */
+export function caseVersion(mesh: Mesh, document: PlanDocument = usePlan.getState().document): string {
+  const current = mesh.current_version.id;
+  const entry = mesh.id in document.corrected ? undefined : replaced.get(mesh.id);
+  return entry?.own.has(current) ? entry.before : current;
+}
+
 /** Whether what is shown of a mesh differs from its reconstruction because of a surgical step. */
 export function isSimulated(object: StageObject): boolean {
   const local = localVersions.get(object.version_id);
@@ -227,5 +252,5 @@ export function isSimulated(object: StageObject): boolean {
   if (!mesh || mesh.origin === 'simulation') return true;
   const corrected = usePlan.getState().document.corrected[mesh.id];
   const moved = object.transform.some((value, i) => Math.abs(value - (i % 5 === 0 ? 1 : 0)) > 1e-6);
-  return moved || (object.version_id !== mesh.current_version.id && object.version_id !== mesh.original_version.id && object.version_id !== corrected);
+  return moved || (object.version_id !== caseVersion(mesh) && object.version_id !== mesh.original_version.id && object.version_id !== corrected);
 }
