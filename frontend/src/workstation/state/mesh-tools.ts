@@ -5,13 +5,13 @@ import type { MeshVersion } from '@/lib/api/types';
 import type { MeshQuality, RepairReport } from '@/lib/geometry/contract';
 import { transformMesh, type MeshData } from '@/lib/geometry/mesh';
 import { formatCount, formatMm, plural } from '@/lib/format';
-import { IDENTITY, invertAffine, multiply } from '@/lib/vec';
+import { invertAffine, multiply } from '@/lib/vec';
 import { session } from '../session';
 import { findMesh, findSeries, putSegmentation } from './case';
 import { commitEdit, editable, selectedFaces, setSelection } from './edit';
 import { TOLERANCE_MM } from './measures';
 import { baseVersion, busy, commit, replaceReconstruction } from './operations';
-import { changeObject, stageObjectOf, undo } from './plan';
+import { setByHand, stageObjectOf, undo } from './plan';
 import { hasUnsaved, save } from './sync';
 import { view } from './view';
 
@@ -186,7 +186,7 @@ export async function mergeMeshes(otherId: string): Promise<void> {
 
 export async function restoreVersion(version: Pick<MeshVersion, 'id' | 'kind' | 'number'>, meshId: string): Promise<void> {
   const name = findMesh(meshId)?.name;
-  if (version.kind === 'simulated') return changeObject(`Show version ${version.number} of ${name}`, meshId, { version_id: version.id, transform: IDENTITY, flap: null });
+  if (version.kind === 'simulated') return setByHand(`Show version ${version.number} of ${name}`, { mesh_id: meshId, version_id: version.id });
   await busy('Restoring the version', async () => {
     await session().meshes.load({ id: version.id, triangle_count: 0 }, 0);
     replaceReconstruction(meshId, version.id, `Restore version ${version.number} of ${name}`);
@@ -195,7 +195,7 @@ export async function restoreVersion(version: Pick<MeshVersion, 'id' | 'kind' | 
 /** Takes back everything surgery did to a structure in this step. */
 export function resetToReconstruction(meshId: string): void {
   const version = baseVersion(meshId);
-  if (version) changeObject(`Reset ${findMesh(meshId)?.name}`, meshId, { version_id: version, transform: IDENTITY, flap: null });
+  if (version) setByHand(`Reset ${findMesh(meshId)?.name}`, { mesh_id: meshId, reconstruction: true }, version);
 }
 
 /** Turns the selected surface, as shown, into a mask on the active image, to check or refine it there. */

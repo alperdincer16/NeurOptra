@@ -1,5 +1,6 @@
 /** Pure operations on the plan document. Nothing here knows about the server or the screen. */
-import type { Mesh, PlanData, PlanStage, StageKind, StageObject } from '@/lib/api/types';
+import type { HandMark, HandState, Mesh, PlanData, PlanStage, StageKind, StageObject } from '@/lib/api/types';
+import { IDENTITY } from '@/lib/vec';
 import { stageObject } from './anatomy';
 
 export const newId = (): string => crypto.randomUUID().replaceAll('-', '');
@@ -55,6 +56,47 @@ export function updateStage(data: PlanData, id: string, change: (stage: PlanStag
 export function updateObject(stage: PlanStage, meshId: string, change: Partial<StageObject>): PlanStage {
   return { ...stage, objects: stage.objects.map((object) => (object.mesh_id === meshId ? { ...object, ...change } : object)) };
 }
+/** Notes what was set by hand for an object of a stage, so that computing the stage again keeps it. */
+export function markAdjusted(stage: PlanStage, meshId: string, what: Exclude<keyof HandMark, 'mesh_id'>): PlanStage {
+  const before = stage.adjusted?.find((mark) => mark.mesh_id === meshId);
+  if (before?.[what]) return stage;
+  if (!before) return { ...stage, adjusted: [...(stage.adjusted ?? []), { mesh_id: meshId, [what]: true }] };
+  return { ...stage, adjusted: stage.adjusted!.map((mark) => (mark === before ? { ...mark, [what]: true } : mark)) };
+}
+/** Forgets what was set by hand for objects that an operation has replaced since. */
+export function clearAdjusted(stage: PlanStage, meshIds: string[]): PlanStage {
+  if (!stage.adjusted?.some((mark) => meshIds.includes(mark.mesh_id))) return stage;
+  return { ...stage, adjusted: stage.adjusted.filter((mark) => !meshIds.includes(mark.mesh_id)) };
+}
+/** What is set by hand in a stage as it stands: versions, positions and folds of the marked objects. */
+export function handOf(stage: PlanStage): HandState[] | undefined {
+  const hand = (stage.adjusted ?? []).flatMap((mark): HandState[] => {
+    const object = stage.objects.find((o) => o.mesh_id === mark.mesh_id);
+    if (!object) return [];
+    return [{
+      mesh_id: mark.mesh_id,
+      ...(mark.reset ? { reconstruction: true as const } : mark.version ? { version_id: object.version_id } : {}),
+      ...(mark.moved ? { transform: object.transform } : {}),
+      ...(mark.folded && object.flap ? { fold: { angle_deg: object.flap.angle_deg, bend_radius_mm: object.flap.bend_radius_mm } } : {}),
+    }];
+  });
+  return hand.length ? hand : undefined;
+}
+/**
+ * Sets versions and positions by hand: now, or again after the stage was computed anew. Folds need
+ * the geometry of the flap, so the caller makes them.
+ */
+export function placeByHand(stage: PlanStage, hand: HandState[], reconstruction: (meshId: string) => string | null): PlanStage {
+  let next = stage;
+  for (const state of hand) {
+    if (!next.objects.some((o) => o.mesh_id === state.mesh_id)) continue;
+    const versionId = state.reconstruction ? reconstruction(state.mesh_id) : state.version_id;
+    // Another version starts in its own place and is no flap, whatever was set for the one before.
+    if (versionId) next = markAdjusted(clearAdjusted(updateObject(next, state.mesh_id, { version_id: versionId, transform: IDENTITY, flap: null }), [state.mesh_id]), state.mesh_id, state.reconstruction ? 'reset' : 'version');
+    if (state.transform) next = markAdjusted(updateObject(next, state.mesh_id, { transform: state.transform }), state.mesh_id, 'moved');
+  }
+  return next;
+}
 
 export function insertStage(data: PlanData, afterId: string, name: string, kind: StageKind): PlanData {
   const at = stageIndex(data, afterId);
@@ -77,7 +119,7 @@ export function removeStage(data: PlanData, id: string): PlanData {
   const gone = data.stages[at];
   // A stage in which nothing was done leaves no trace: those built on it continue from its base.
   const relink = (stage: PlanStage): PlanStage =>
-    !gone.operations.length && stage.based_on?.stage_id === id && stage.based_on.updated_at === gone.updated_at ? { ...stage, based_on: gone.based_on } : stage;
+    !gone.operations.length && !gone.adjusted?.length && stage.based_on?.stage_id === id && stage.based_on.updated_at === gone.updated_at ? { ...stage, based_on: gone.based_on } : stage;
   const stages = data.stages.toSpliced(at, 1).map(relink);
   return { ...data, stages, active_stage_id: data.active_stage_id === id ? stages[at - 1].id : data.active_stage_id };
 }
@@ -99,7 +141,7 @@ export function isOutdated(data: PlanData, stage: PlanStage): boolean {
   const own = stageIndex(data, stage.id);
   const base = stageIndex(data, stage.based_on.stage_id);
   if (base < 0 || base > own || data.stages[base].updated_at !== stage.based_on.updated_at) return true;
-  return data.stages.slice(base + 1, own).some((between) => between.operations.length > 0);
+  return data.stages.slice(base + 1, own).some((between) => between.operations.length > 0 || !!between.adjusted?.length);
 }
 
 /** State of the stage's objects before its first operation; the starting point of a replay. */
@@ -158,6 +200,8 @@ export function referencedIds(data: PlanData): { meshes: Set<string>; versions: 
         if (change.before_version_id) versions.add(change.before_version_id);
         if (change.after_version_id) versions.add(change.after_version_id);
       }
+      // A version chosen by hand before the operation is needed to compute the stage again.
+      for (const state of operation.hand ?? []) if (state.version_id) versions.add(state.version_id);
     }
     for (const measurement of stage.measurements) for (const id of measurement.mesh_version_ids) versions.add(id);
   }

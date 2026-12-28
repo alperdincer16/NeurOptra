@@ -19,7 +19,7 @@ import { findMesh } from '../state/case';
 import { applyCut, cancelCut, previewCut, useCut } from '../state/cut';
 import { commitEdit, currentSelection, editable, elementsObject, refreshSelection, selectedVertices, setSelection } from '../state/edit';
 import { busy } from '../state/operations';
-import { changeObject } from '../state/plan';
+import { setByHand } from '../state/plan';
 import { options, setOptions } from '../state/tool-options';
 import { setView, view } from '../state/view';
 import { drawPlate, strokeLine } from '../views/pane';
@@ -600,9 +600,9 @@ export async function transformBy(matrix: Matrix4Elements, label: string): Promi
   if (vertices?.length) {
     const local = localMatrix(object, matrix);
     await busy('Moving the region', () => commitEdit(object.mesh_id, transformRegion(data, vertices, local, options().transform.falloffMm / scaleOf(object.transform)), `${label} region of ${name}`, { type: 'transform-region', keepSelection: true, simulated: true }));
-  } else changeObject(`${label} ${name}`, object.mesh_id, { transform: multiply(matrix, object.transform) });
+  } else setByHand(`${label} ${name}`, { mesh_id: object.mesh_id, transform: multiply(matrix, object.transform) });
 }
-export const resetTransform = (meshId: string): void => changeObject('Reset position', meshId, { transform: IDENTITY });
+export const resetTransform = (meshId: string): void => setByHand('Reset position', { mesh_id: meshId, transform: IDENTITY });
 
 registerTool({
   id: 'transform',

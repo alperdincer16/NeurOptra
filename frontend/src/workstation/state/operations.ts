@@ -4,7 +4,7 @@
  * Operations whose parameters fully describe them can be run again on changed anatomy.
  */
 import { create } from 'zustand';
-import type { FlapPose, Matrix4Elements, OperationMetric, PlanStage, StageKind, StageObject } from '@/lib/api/types';
+import type { FlapPose, HandState, Matrix4Elements, OperationMetric, PlanStage, StageKind, StageObject } from '@/lib/api/types';
 import { toast } from '@/components/ui';
 import { GeometryError } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
@@ -17,7 +17,7 @@ import { tissueOf, type Tissue } from './anatomy';
 import { findMesh, useCase } from './case';
 import { withFinalIds } from './ids';
 import { addMesh, addVersion, changePlan, currentStage, planData, usePlan, type NewMesh, type PlanDocument } from './plan';
-import { activeStage, createStage, newId, now, STAGE_KINDS, stageIndex, updateStage } from './plan-data';
+import { clearAdjusted, createStage, handOf, markAdjusted, newId, now, placeByHand, STAGE_KINDS, stageIndex, updateObject, updateStage } from './plan-data';
 import { useUi } from './ui';
 import { view } from './view';
 import { mainScene } from '../views/panes';
@@ -181,11 +181,14 @@ export async function applyResult(stage: PlanStage, type: string, result: Operat
     changes.push({ mesh_id: id, before_version_id: object.version_id, after_version_id: null });
     objects = objects.filter((o) => o !== object);
   }
+  // The operation worked on the anatomy as it was set by hand. Repeating it needs that again.
+  const hand = handOf(stage);
   return {
-    ...stage,
+    // What was set by hand no longer holds for the objects this operation made.
+    ...clearAdjusted(stage, changes.map((change) => change.mesh_id)),
     objects,
     updated_at: now(),
-    operations: [...stage.operations, { id: newId(), type, label: result.label, at: now(), params: result.params ?? {}, changes, metrics: result.metrics ?? [] }],
+    operations: [...stage.operations, { id: newId(), type, label: result.label, at: now(), params: result.params ?? {}, changes, metrics: result.metrics ?? [], ...(hand ? { hand } : {}) }],
   };
 }
 async function blankObject(meshId: string): Promise<StageObject> {
@@ -226,19 +229,47 @@ export async function commit(type: string, outcome: OperationResult, stageId = c
   changePlan(result.label, (document) => ({ ...document, data: updateStage(document.data, stage.id, (now_) => ({ ...now_, objects: stage.objects, operations: stage.operations, updated_at: stage.updated_at })) }));
 }
 
-/** Folds a flap further open or closed. The flat shape it was cut with is never changed. */
-export async function refold(meshId: string, change: Partial<FlapFold>): Promise<void> {
-  const object = currentStage().objects.find((o) => o.mesh_id === meshId);
-  if (!object?.flap) return;
+/**
+ * Folds a flap further open or closed. The flat shape it was cut with is never changed. The fold
+ * belongs to the step it was made in, also when another step is shown by the time it is computed.
+ */
+export async function refold(meshId: string, change: Partial<FlapFold>, stageId: string = currentStage().id): Promise<void> {
+  const stage = planData().stages.find((s) => s.id === stageId);
+  const object = stage?.objects.find((o) => o.mesh_id === meshId);
+  if (!stage || !object?.flap) return;
   const { rest_version_id, ...before } = object.flap;
   const fold = { ...before, ...change };
   const rest = await session().meshes.load({ id: rest_version_id, triangle_count: 0 }, 0);
   const versionId = await addVersion(meshId, foldFlap(rest, fold), { kind: 'simulated', label: `Reflected ${Math.round(fold.angle_deg)}°`, parent: rest_version_id });
-  clearLive();
+  if (currentStage().id === stage.id) clearLive();
   changePlan(`Reflect ${findMesh(meshId)?.name ?? 'flap'}`, (document) => ({
     ...document,
-    data: updateStage(document.data, activeStage(document.data).id, (stage) => ({ ...stage, updated_at: now(), objects: stage.objects.map((o) => (o.mesh_id === meshId ? { ...o, version_id: versionId, flap: { ...fold, rest_version_id } } : o)) })),
+    data: updateStage(document.data, stage.id, (s) => markAdjusted({ ...s, updated_at: now(), objects: s.objects.map((o) => (o.mesh_id === meshId ? { ...o, version_id: versionId, flap: { ...fold, rest_version_id } } : o)) }, meshId, 'folded')),
   }), { merge: `fold:${meshId}` });
+}
+
+/**
+ * Sets by hand again what had been set by hand before: versions and positions, and the folds of
+ * flaps. The hinge of a flap comes from the cut as it is now; angle and bend are the ones chosen.
+ */
+async function applyHand(stage: PlanStage, hand: HandState[] | undefined, made: StageObject[]): Promise<PlanStage> {
+  if (!hand) return stage;
+  let next = placeByHand(stage, hand, (meshId) => baseVersion(meshId));
+  for (const { mesh_id: meshId, fold } of hand) {
+    const object = next.objects.find((o) => o.mesh_id === meshId);
+    if (!fold || !object?.flap) continue;
+    if (object.flap.angle_deg !== fold.angle_deg || object.flap.bend_radius_mm !== fold.bend_radius_mm) {
+      const { rest_version_id, ...cut } = object.flap;
+      const pose = { ...cut, ...fold };
+      // When the cut itself was not computed again, the flap folded like this exists already.
+      const same = made.find((o) => o.mesh_id === meshId && o.flap?.rest_version_id === rest_version_id && o.flap.angle_deg === fold.angle_deg && o.flap.bend_radius_mm === fold.bend_radius_mm);
+      const versionId = same?.version_id
+        ?? (await addVersion(meshId, foldFlap(await session().meshes.load({ id: rest_version_id, triangle_count: 0 }, 0), pose), { kind: 'simulated', label: `Reflected ${Math.round(fold.angle_deg)}°`, parent: rest_version_id }));
+      next = updateObject(next, meshId, { version_id: versionId, flap: { ...pose, rest_version_id } });
+    }
+    next = markAdjusted(next, meshId, 'folded');
+  }
+  return next;
 }
 
 /** Version of a mesh that counts as its reconstruction: the stored one, or a correction not saved yet. */
@@ -280,7 +311,9 @@ export function replaceReconstruction(meshId: string, versionId: string, label: 
 
 /**
  * Runs the operations of the following steps again on the changed anatomy. Steps with
- * operations that cannot be repeated keep their geometry and stay flagged.
+ * operations that cannot be repeated keep their geometry and stay flagged. What was set by hand
+ * in a step (a position, the fold of a flap, another version) is set again in the same order:
+ * before the operations that followed it, and at the end.
  */
 export async function updateFollowing(fromStageId: string): Promise<{ updated: string[]; kept: string[] } | null> {
   return busy('Updating the following steps', async () => {
@@ -299,6 +332,7 @@ export async function updateFollowing(fromStageId: string): Promise<{ updated: s
       const look = new Map(stage.objects.map((o) => [o.mesh_id, o]));
       let next: PlanStage = {
         ...stage,
+        adjusted: undefined,
         operations: [],
         based_on: { stage_id: base.id, updated_at: base.updated_at },
         objects: base.objects.map((o) => {
@@ -307,6 +341,7 @@ export async function updateFollowing(fromStageId: string): Promise<{ updated: s
         }),
       };
       for (const operation of stage.operations) {
+        next = await applyHand(next, operation.hand, stage.objects);
         const result = await operationType(operation.type)!.run(contextFor(next.objects), operation.params);
         const reuse = operation.changes.filter((c) => c.before_version_id === null).map((c) => c.mesh_id);
         next = await applyResult(next, operation.type, { ...result, params: { ...operation.params, ...result.params } }, reuse);
@@ -318,7 +353,7 @@ export async function updateFollowing(fromStageId: string): Promise<{ updated: s
           }),
         };
       }
-      stages = stages.with(i, next);
+      stages = stages.with(i, await applyHand(next, handOf(stage), stage.objects));
       updated.push(stage.name);
     }
     if (updated.length) changePlan('Update following steps', (document) => ({ ...document, data: { ...document.data, stages } }));

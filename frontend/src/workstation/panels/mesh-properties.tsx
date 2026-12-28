@@ -124,7 +124,8 @@ function FlapSection({ object }: { object: StageObject }) {
     previewFold(object.mesh_id, next);
   };
   const keep = () => {
-    if (draft) void commitFold(object.mesh_id, draft).finally(() => setDraft(null));
+    // A position chosen while this one is being kept stays on the slider.
+    if (draft) void commitFold(object.mesh_id, draft).finally(() => setDraft((now) => (now === draft ? null : now)));
   };
   return (
     <Section title="Flap" id="ws-flap">

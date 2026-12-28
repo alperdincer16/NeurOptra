@@ -146,7 +146,7 @@ export const surgery: HelpTopic = {
       body: (
         <>
           <p>The first step shows the anatomy as reconstructed. Surgery begins in a second one, and each further kind of work, such as the craniotomy after the skin incision, starts another. <strong>Add step</strong> adds one yourself. The menu of a step can rename, duplicate, move and delete it, and set the view it is shown from. Each step has room for notes.</p>
-          <p>When you change an earlier step, the later ones are marked as out of date. <strong>Update</strong> repeats their operations on the changed anatomy. Look at these steps again afterwards: a flap that you turned by hand, or a structure that you moved, is back where the operation had put it. Steps with work that cannot be repeated, such as sculpting or cutting a structure apart, are left as they are, and NeurOptra names them.</p>
+          <p>When you change an earlier step, the later ones are marked as out of date. <strong>Update</strong> repeats their operations on the changed anatomy. A flap that you turned by hand keeps its angle, and a structure that you moved stays where you put it. Steps with work that cannot be repeated, such as sculpting or cutting a structure apart, are left as they are, and NeurOptra names them. Look at all of these steps again afterwards.</p>
           <p>Play the steps with <Kbd>Space</Kbd>, or go through them with <Kbd>←</Kbd> and <Kbd>→</Kbd>. On a narrow screen, the button <strong>Details</strong> beside the steps opens the notes and what is out of date.</p>
         </>
       ),

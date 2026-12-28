@@ -1,13 +1,13 @@
 /** The open plan: its document, undo history and saving state. Saving itself is in sync.ts. */
 import { create } from 'zustand';
-import type { Mesh, MeshVersion, Plan, PlanData, PlanStage, StageObject } from '@/lib/api/types';
+import type { HandState, Mesh, MeshVersion, Plan, PlanData, PlanStage, StageObject } from '@/lib/api/types';
 import { renameLive } from '../engine/live';
 import { session } from '../session';
 import { stageObject } from './anatomy';
 import { findMesh, useCase } from './case';
 import { finalId, noteFinalIds, remapIds, withFinalIds } from './ids';
 import { setView, view } from './view';
-import { activeStage, initialPlanData, newId, now, referencedIds, updateObject, updateStage } from './plan-data';
+import { activeStage, initialPlanData, newId, now, placeByHand, referencedIds, updateObject, updateStage } from './plan-data';
 
 export interface PlanMeta {
   /** Null until the plan is stored for the first time */
@@ -95,6 +95,12 @@ export const changeStage = (label: string, change: (stage: PlanStage) => PlanSta
   changeData(label, (data) => updateStage(data, options?.stageId ?? activeStage(data).id, change), options);
 export const changeObject = (label: string, meshId: string, change: Partial<StageObject>, options?: ChangeOptions): void =>
   changeStage(label, (stage) => updateObject(stage, meshId, change), options);
+/**
+ * Sets the version or the position of an object by hand. The step remembers it, so that updating
+ * the step keeps it, and the steps after it count as out of date.
+ */
+export const setByHand = (label: string, state: HandState, reconstruction: string | null = null, options?: ChangeOptions): void =>
+  changeStage(label, (stage) => ({ ...placeByHand(stage, [state], () => reconstruction), updated_at: now() }), options);
 
 /** Keeps the stage the user is looking at, also when it did not exist yet or no longer does. */
 function keepStage(target: PlanDocument, from: PlanDocument): PlanDocument {

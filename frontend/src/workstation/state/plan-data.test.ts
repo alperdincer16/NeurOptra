@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Mesh, Operation, PlanData } from '@/lib/api/types';
+import type { Mesh, Operation, PlanData, StageObject } from '@/lib/api/types';
 import { remapIds } from './ids';
-import { activeStage, adoptMeshes, duplicateStage, initialPlanData, insertStage, isOutdated, moveStage, referencedIds, removeStage, stageStart, updateStage } from './plan-data';
+import { activeStage, adoptMeshes, clearAdjusted, duplicateStage, handOf, initialPlanData, insertStage, isOutdated, markAdjusted, moveStage, placeByHand, referencedIds, removeStage, stageStart, updateObject, updateStage } from './plan-data';
 
 const mesh = (id: string, structure: string, version = `${id}-v1`): Mesh =>
   ({ id, structure, plan_id: null, color: '#ffffff', opacity: 1, current_version: { id: version }, original_version: { id: `${id}-v1` } }) as unknown as Mesh;
@@ -91,5 +91,86 @@ describe('plan data', () => {
     expect(mapped.stages[0].operations[0].changes[0]).toEqual({ mesh_id: 'M', before_version_id: null, after_version_id: 'V' });
     expect(mapped.stages[0].objects).toBe(data.stages[0].objects);
     expect(referencedIds(mapped).versions.has('V')).toBe(true);
+  });
+
+  it('remembers what was set by hand until an operation replaces the object', () => {
+    const stage = activeStage(initialPlanData(meshes));
+    expect(stage.adjusted).toBeUndefined();
+    const moved = markAdjusted(stage, 'art', 'moved');
+    const both = markAdjusted(markAdjusted(moved, 'skull', 'folded'), 'skull', 'moved');
+    expect(both.adjusted).toEqual([{ mesh_id: 'art', moved: true }, { mesh_id: 'skull', folded: true, moved: true }]);
+    expect(markAdjusted(both, 'art', 'moved')).toBe(both);
+    expect(stage.adjusted).toBeUndefined();
+    expect(clearAdjusted(both, ['skull']).adjusted).toEqual([{ mesh_id: 'art', moved: true }]);
+    expect(clearAdjusted(both, ['brain'])).toBe(both);
+    expect(clearAdjusted(stage, ['skull'])).toBe(stage);
+  });
+
+  it('reads back what is set by hand and sets it again on a stage computed anew', () => {
+    const moved = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1] as unknown as StageObject['transform'];
+    const flap = { rest_version_id: 'flat', hinge: [[0, 0, 0], [1, 0, 0]], normal: [0, 0, 1], direction: [0, 1, 0], angle_deg: 150, bend_radius_mm: 4 } as StageObject['flap'];
+    const fresh = activeStage(initialPlanData(meshes));
+    expect(handOf(fresh)).toBeUndefined();
+
+    let stage = placeByHand(fresh, [{ mesh_id: 'art', transform: moved }, { mesh_id: 'gone', transform: moved }], () => null);
+    stage = markAdjusted(updateObject(stage, 'skull', { version_id: 'folded', flap }), 'skull', 'folded');
+    const hand = handOf(stage)!;
+    expect(hand).toEqual([{ mesh_id: 'art', transform: moved }, { mesh_id: 'skull', fold: { angle_deg: 150, bend_radius_mm: 4 } }]);
+
+    // The same stage computed again from the anatomy: the position is back, the fold is left to the caller.
+    const again = placeByHand(fresh, hand, () => null);
+    expect(again.objects.find((o) => o.mesh_id === 'art')!.transform).toEqual(moved);
+    expect(again.objects.find((o) => o.mesh_id === 'skull')).toBe(fresh.objects.find((o) => o.mesh_id === 'skull'));
+    expect(again.adjusted).toEqual([{ mesh_id: 'art', moved: true }]);
+    expect(fresh.objects.find((o) => o.mesh_id === 'art')!.transform).not.toEqual(moved);
+  });
+
+  it('keeps a version chosen by hand, and the reconstruction by what it is at the time', () => {
+    const moved = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1] as unknown as StageObject['transform'];
+    const fresh = activeStage(initialPlanData(meshes));
+    let stage = placeByHand(fresh, [{ mesh_id: 'skull', transform: moved }], () => null);
+    stage = placeByHand(stage, [{ mesh_id: 'skull', version_id: 'skull-v7' }, { mesh_id: 'brain', reconstruction: true }], () => 'brain-v1');
+    // Another version starts in its own place: the earlier position does not carry over.
+    expect(stage.adjusted).toEqual([{ mesh_id: 'skull', version: true }, { mesh_id: 'brain', reset: true }]);
+    const skull = stage.objects.find((o) => o.mesh_id === 'skull')!;
+    expect([skull.version_id, skull.flap, skull.transform]).toEqual(['skull-v7', null, fresh.objects[0].transform]);
+    expect(handOf(stage)).toEqual([{ mesh_id: 'skull', version_id: 'skull-v7' }, { mesh_id: 'brain', reconstruction: true }]);
+
+    // Moved after the version was chosen: both are kept, the version first.
+    const then = placeByHand(stage, [{ mesh_id: 'skull', transform: moved }], () => null);
+    expect(handOf(then)![0]).toEqual({ mesh_id: 'skull', version_id: 'skull-v7', transform: moved });
+    const again = placeByHand(fresh, handOf(then)!, () => 'brain-v2');
+    expect(again.objects.find((o) => o.mesh_id === 'skull')).toMatchObject({ version_id: 'skull-v7', transform: moved });
+    expect(again.objects.find((o) => o.mesh_id === 'brain')!.version_id).toBe('brain-v2');
+  });
+
+  it('counts a stage with hand-set objects as work: copies start clean, later stages are flagged', () => {
+    const data = initialPlanData(meshes);
+    const first = updateStage(data, data.stages[0].id, (stage) => markAdjusted(stage, 'art', 'moved'));
+    const copied = duplicateStage(first, first.stages[0].id);
+    expect(copied.stages[0].adjusted).toEqual([{ mesh_id: 'art', moved: true }]);
+    expect(copied.stages[1].adjusted).toBeUndefined();
+
+    // Three stages; something is set by hand in the middle one, and then it is removed.
+    let plan = insertStage(data, data.stages[0].id, 'A', 'custom');
+    plan = insertStage(plan, plan.stages[1].id, 'B', 'custom');
+    const middle = plan.stages[1].id;
+    const lastIsOutdated = (data: PlanData) => isOutdated(data, data.stages.at(-1)!);
+    expect(lastIsOutdated(plan)).toBe(false);
+    // Nothing was done in the middle stage: the one after it continues from the first.
+    expect(lastIsOutdated(removeStage(plan, middle))).toBe(false);
+    const set = updateStage(plan, middle, (stage) => markAdjusted(stage, 'art', 'moved'));
+    expect(lastIsOutdated(removeStage(set, middle))).toBe(true);
+  });
+
+  it('replaces temporary ids in what was set by hand', () => {
+    const fresh = activeStage(initialPlanData([mesh('local-1', 'skull')]));
+    const stage = { ...markAdjusted(fresh, 'local-1', 'moved'), operations: [{ ...operation([]), hand: [{ mesh_id: 'local-1', version_id: 'local-2' }] }] };
+    const mapped = remapIds(stage, new Map([['local-1', 'M'], ['local-2', 'V']]));
+    expect(mapped.adjusted).toEqual([{ mesh_id: 'M', moved: true }]);
+    expect(mapped.operations[0].hand).toEqual([{ mesh_id: 'M', version_id: 'V' }]);
+    // The version chosen by hand counts as used by the plan, so it is stored and kept.
+    const data: PlanData = { ...initialPlanData([]), stages: [mapped] };
+    expect(referencedIds(data).versions.has('V')).toBe(true);
   });
 });

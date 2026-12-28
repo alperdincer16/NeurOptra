@@ -432,6 +432,20 @@ export interface StageObject {
   /** Surface appearance; chosen from the structure when missing */
   material?: 'tissue' | 'bone' | 'matte' | 'glossy';
 }
+/** What was set by hand for one object of a stage, besides its appearance */
+export interface HandState {
+  mesh_id: string;
+  /** Put back to the reconstruction */
+  reconstruction?: true;
+  /** An earlier simulated version that was chosen */
+  version_id?: string;
+  /** Position that was chosen */
+  transform?: Matrix4Elements;
+  /** How far a flap was turned */
+  fold?: { angle_deg: number; bend_radius_mm: number };
+}
+/** Which of these were set by hand for an object of a stage */
+export interface HandMark { mesh_id: string; reset?: true; version?: true; moved?: true; folded?: true }
 export interface OperationMetric { key: string; label: string; value: number; unit: MeasurementUnit; basis: 'original' | 'simulated' }
 export interface Operation {
   id: string;
@@ -441,6 +455,11 @@ export interface Operation {
   params: Record<string, unknown>;
   changes: { mesh_id: string; before_version_id: string | null; after_version_id: string | null }[];
   metrics: OperationMetric[];
+  /**
+   * What had been set by hand in the stage when the operation ran. Computing the stage again
+   * sets it again before the operation.
+   */
+  hand?: HandState[];
 }
 export type StageKind =
   | 'initial' | 'scalp_incision' | 'scalp_reflection' | 'muscle_dissection' | 'craniotomy' | 'skull_base_drilling'
@@ -462,6 +481,11 @@ export interface PlanStage {
   annotations: Annotation[];
   trajectories: Trajectory[];
   operations: Operation[];
+  /**
+   * Objects that were placed, folded or put to another version by hand in this stage, since the last
+   * operation that changed them. When the stage is computed again, this is kept.
+   */
+  adjusted?: HandMark[];
 }
 export interface PlanData {
   schema: 1;
