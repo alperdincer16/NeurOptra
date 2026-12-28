@@ -186,8 +186,10 @@ def test_an_acquired_series_is_the_reference_rather_than_its_reformat(alice):
     case = alice.case()
     reformat = {"image_type": ["DERIVED", "PRIMARY", "MPR", "M", "FFE"], "slice_thickness_mm": 0.9}
     projection = {"image_type": ["DERIVED", "PRIMARY", "MIN_IP"], "slice_thickness_mm": 10}
+    named = {"role": "reformat", "slice_thickness_mm": 0.9}  # what the importer found, whatever the file says
     files = {
-        "reformat.npz": image_file("T1", seed=1, affine=grid(0.75, 0.75, 0.9), metadata=reformat),
+        "reformat.npz": image_file("T1C", seed=1, affine=grid(0.75, 0.75, 0.9), metadata=reformat),
+        "named.npz": image_file("T1C", seed=5, affine=grid(0.75, 0.9, 0.75), metadata=named),
         "acquired.npz": image_file(
             "T1C", seed=2, affine=grid(1.0, 0.75, 0.75), metadata={"slice_thickness_mm": 1}
         ),

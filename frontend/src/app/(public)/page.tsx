@@ -171,7 +171,7 @@ export default function LandingPage() {
             <EntryLinks className="mt-8 flex flex-wrap gap-3" />
             <ResearchNotice className="mt-10 max-w-md border-t border-line pt-4" />
           </div>
-          <div className="relative h-[min(78vw,34rem)] min-h-80 lg:h-auto"><HeroDemo /></div>
+          <div className="relative h-[min(100vw,34rem)] min-h-96 lg:h-auto"><HeroDemo /></div>
         </div>
       </section>
 

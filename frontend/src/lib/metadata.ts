@@ -8,6 +8,7 @@ const names: Record<string, string> = {
   b_values: 'b-values (s/mm²)',
   b_vectors_ras: 'Diffusion directions',
   derived_by: 'Made with',
+  derived_from: 'Calculated from',
   examination: 'Examination day',
   frame_spacing_s: 'Time between volumes',
   kernel: 'Reconstruction kernel',
@@ -18,7 +19,14 @@ const names: Record<string, string> = {
 
 const words: Record<string, Record<string, string>> = {
   orientation_source: { none: 'Not stated in the file', header: 'From the file header', sform: 'From the file header (sform)', qform: 'From the file header (qform)' },
-  role: { activation: 'Activation map', label_map: 'Label map' },
+  role: {
+    activation: 'Activation map',
+    label_map: 'Label map',
+    reformat: 'Reformat of another series',
+    projection: 'Projection through thick slabs',
+    map: 'Calculated map',
+    phase: 'Phase image',
+  },
 };
 
 /** "0 (6), 1,000 (64)" instead of seventy numbers. */

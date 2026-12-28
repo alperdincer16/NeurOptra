@@ -1,0 +1,144 @@
+{
+ "version": 1,
+ "about": "Surfaces of NeurOptra's cranial demonstration case, simplified for the web. Built from the ICBM 152 average brain; tumor, vessels and nerves are invented. It shows no patient.",
+ "space": "RAS, millimeters",
+ "low": [
+  -91.634,
+  -121.645,
+  -78.862
+ ],
+ "high": [
+  90.755,
+  95.608,
+  104.492
+ ],
+ "steps": 65535,
+ "structures": [
+  {
+   "key": "scalp",
+   "label": "Scalp and skin",
+   "color": "#e2b69c",
+   "layer": "skin",
+   "corners": {
+    "at": 0,
+    "count": 2500
+   },
+   "triangles": {
+    "at": 15000,
+    "count": 5000
+   }
+  },
+  {
+   "key": "skull",
+   "label": "Skull",
+   "color": "#ece4d0",
+   "layer": "skull",
+   "corners": {
+    "at": 45000,
+    "count": 5966
+   },
+   "triangles": {
+    "at": 80796,
+    "count": 12000
+   }
+  },
+  {
+   "key": "brain",
+   "label": "Brain",
+   "color": "#e29aa6",
+   "layer": "brain",
+   "corners": {
+    "at": 152796,
+    "count": 13831
+   },
+   "triangles": {
+    "at": 235782,
+    "count": 28000
+   }
+  },
+  {
+   "key": "cerebellum",
+   "label": "Cerebellum",
+   "color": "#a08cba",
+   "layer": "brain",
+   "corners": {
+    "at": 403782,
+    "count": 1990
+   },
+   "triangles": {
+    "at": 415722,
+    "count": 4000
+   }
+  },
+  {
+   "key": "brainstem",
+   "label": "Brainstem",
+   "color": "#b8830f",
+   "layer": "brain",
+   "corners": {
+    "at": 439722,
+    "count": 502
+   },
+   "triangles": {
+    "at": 442734,
+    "count": 1000
+   }
+  },
+  {
+   "key": "venous_sinuses",
+   "label": "Dural venous sinuses",
+   "color": "#8994ff",
+   "layer": "brain",
+   "corners": {
+    "at": 448734,
+    "count": 1252
+   },
+   "triangles": {
+    "at": 456246,
+    "count": 2500
+   }
+  },
+  {
+   "key": "arteries",
+   "label": "Arteries",
+   "color": "#ea3f40",
+   "layer": "vessels",
+   "corners": {
+    "at": 471246,
+    "count": 3990
+   },
+   "triangles": {
+    "at": 495186,
+    "count": 8000
+   }
+  },
+  {
+   "key": "ventricles",
+   "label": "Ventricles",
+   "color": "#45c4ea",
+   "layer": "inside",
+   "corners": {
+    "at": 543186,
+    "count": 1005
+   },
+   "triangles": {
+    "at": 549216,
+    "count": 2000
+   }
+  },
+  {
+   "key": "tumor",
+   "label": "Tumor",
+   "color": "#a8e24c",
+   "layer": "inside",
+   "corners": {
+    "at": 561216,
+    "count": 502
+   },
+   "triangles": {
+    "at": 564228,
+    "count": 1000
+   }
+  }
+ ]
+}

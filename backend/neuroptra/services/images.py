@@ -320,6 +320,7 @@ def present(series: Series, *, aligned: bool, contradicts: bool) -> SeriesOut:
 
 
 _ANATOMICAL = ("T1C", "T1", "CTA", "CT", "T2", "FLAIR", "MRA", "MRV", "PD", "SWI", "OTHER")
+_CALCULATED_ROLES = ("reformat", "projection", "map", "phase")
 
 
 def choose_reference(candidates: Sequence[Series]) -> Series:
@@ -348,8 +349,10 @@ def _resolution(series: Series) -> float:
 
 
 def _calculated(series: Series) -> bool:
+    """Made from other images: a registered copy, or what the scanner calculated from an acquisition."""
     image_type = series.details.get("image_type")
-    return series.derived_from is not None or (isinstance(image_type, list) and image_type[:1] == ["DERIVED"])
+    stated = isinstance(image_type, list) and image_type[:1] == ["DERIVED"]
+    return series.derived_from is not None or stated or series.details.get("role") in _CALCULATED_ROLES
 
 
 def in_order(series: Iterable[Series]) -> list[Series]:
