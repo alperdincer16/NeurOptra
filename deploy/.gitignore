@@ -1,0 +1,3 @@
+# Keys, certificates and settings of an installation
+/.env
+/tls/

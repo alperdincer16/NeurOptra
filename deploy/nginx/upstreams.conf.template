@@ -1,0 +1,15 @@
+# Where the API and the web application are, for docker-compose.yml. Their addresses are looked up
+# again every ten seconds, because a container gets a new one when it is replaced.
+resolver ${NGINX_LOCAL_RESOLVERS} valid=10s;
+
+upstream neuroptra_api {
+    zone neuroptra_api 64k;
+    server api:8000 resolve;
+    keepalive 32;
+}
+
+upstream neuroptra_web {
+    zone neuroptra_web 64k;
+    server web:3000 resolve;
+    keepalive 32;
+}

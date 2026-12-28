@@ -1,0 +1,171 @@
+# The reverse proxy of NeurOptra. It ends TLS and sends /api to the API and everything else to the web
+# application.
+#
+# docker-compose.yml uses this file as a template: SERVER_NAME and PUBLIC_URL are filled in when the
+# container starts, and upstreams.conf.template says where the two servers are. docs/DEPLOYMENT.md
+# tells how to use it with an nginx that runs without containers.
+#
+# The certificate and its private key are expected in /etc/nginx/tls (see below).
+
+# ---- Log
+# Addresses are logged without what follows the question mark. A search can contain the name of a
+# patient, and links from emails contain a secret code. An invitation has its code in the address
+# itself. Error messages of nginx quote the complete address, so only failures of nginx itself are
+# logged. Requests that failed can be found by their status, and in the log of the API by their number.
+map $request_uri $neuroptra_address {
+    ~^/api/auth/invitations/  /api/auth/invitations/(code);
+    ~^(?<address>[^?]*)       $address;
+}
+log_format neuroptra escape=json
+    '{"time":"$time_iso8601","client":"$remote_addr","method":"$request_method",'
+    '"address":"$neuroptra_address","status":$status,"bytes":$bytes_sent,"seconds":$request_time,'
+    '"upstream":"$upstream_addr","upstream_seconds":"$upstream_response_time",'
+    '"request_id":"$request_id"}';
+error_log /dev/stderr crit;
+
+# ---- Limits for requests that need no account
+# Per address of the visitor. A whole hospital can have one address, so these limits stop programs, not
+# people. In addition, NeurOptra counts failed sign-ins itself, per account and per address.
+map $request_method $neuroptra_sender {
+    POST     $binary_remote_addr;
+    default  "";  # not limited
+}
+limit_req_zone $neuroptra_sender zone=neuroptra_sign_in:10m rate=60r/m;
+limit_req_zone $neuroptra_sender zone=neuroptra_email:10m rate=10r/m;
+limit_req_status 429;
+
+server_tokens off;
+
+# ---- Unencrypted requests are sent to the encrypted address
+server {
+    listen 80 default_server;
+    server_name _;
+    access_log /dev/stdout neuroptra;
+
+    location / {
+        return 301 ${PUBLIC_URL}$request_uri;
+    }
+}
+
+# ---- Requests for any other name get no answer
+server {
+    listen 443 ssl default_server;
+    server_name _;
+    access_log /dev/stdout neuroptra;
+    ssl_reject_handshake on;
+    return 421;
+}
+
+# ---- NeurOptra
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${SERVER_NAME};
+    access_log /dev/stdout neuroptra;
+
+    # The certificate with all intermediate certificates, and the key that belongs to it
+    ssl_certificate     /etc/nginx/tls/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:neuroptra_tls:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    # Sent with every request below. The address of the visitor replaces whatever the visitor sent.
+    # With another proxy in front of this one, use set_real_ip_from and real_ip_header.
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Request-ID $request_id;
+    proxy_connect_timeout 5s;
+
+    # Images pass through without being written to a disk, where they would not be encrypted
+    proxy_request_buffering off;
+    proxy_max_temp_file_size 0;
+
+    location /api/ {
+        proxy_pass http://neuroptra_api;
+
+        # Uploads come in pieces of NEUROPTRA_UPLOAD_CHUNK_MB (8 MB). The largest requests are models,
+        # up to NEUROPTRA_MAX_GEOMETRY_MB (512 MB) and 1 MB for their description. The API has a lower
+        # limit for everything else and applies it after it has checked who is asking.
+        client_max_body_size 513m;
+        # With HTTP/2 this is also how much a browser sends before it waits for an answer. The default
+        # makes uploads slow over a distance.
+        client_body_buffer_size 1m;
+        proxy_buffer_size 16k;
+        proxy_buffers 16 64k;
+        proxy_busy_buffers_size 128k;
+        # Reports and exports of large cases take a while before the first byte
+        proxy_send_timeout 300s;
+        proxy_read_timeout 300s;
+
+        # The browser expects errors as JSON. Answers of the API itself are not changed.
+        error_page 413 @too_large;
+        error_page 429 @too_many;
+        error_page 502 503 504 =503 @unavailable;
+
+        location /api/auth/ {
+            proxy_pass http://neuroptra_api;
+            client_max_body_size 1m;
+            limit_req zone=neuroptra_sign_in burst=30 nodelay;
+        }
+        # Each of these can send an email to an address that a stranger has typed in
+        location ~ ^/api/auth/(?:register|resend-verification|forgot-password)$ {
+            proxy_pass http://neuroptra_api;
+            client_max_body_size 1m;
+            limit_req zone=neuroptra_email burst=10 nodelay;
+        }
+    }
+
+    location @too_large {
+        default_type application/json;
+        add_header X-Content-Type-Options nosniff always;
+        return 413 '{"detail":"The request is larger than this server accepts.","code":"payload_too_large"}';
+    }
+    location @too_many {
+        default_type application/json;
+        add_header Retry-After 60 always;
+        add_header X-Content-Type-Options nosniff always;
+        return 429 '{"detail":"Too many requests came from your network. Wait a minute, then try again.","code":"too_many_requests"}';
+    }
+    location @unavailable {
+        default_type application/json;
+        add_header Retry-After 10 always;
+        add_header X-Content-Type-Options nosniff always;
+        return 503 '{"detail":"NeurOptra is not available right now. It may be starting. Try again in a minute.","code":"unavailable"}';
+    }
+
+    # The pages have their security headers from the web application, including the Content-Security-
+    # Policy with a new code for each page. Only this one depends on how they are delivered. The API
+    # sends the same.
+    location / {
+        proxy_pass http://neuroptra_web;
+        client_max_body_size 1m;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        error_page 502 503 504 =503 @starting;
+    }
+    location @starting {
+        default_type text/plain;
+        add_header Retry-After 10 always;
+        add_header X-Content-Type-Options nosniff always;
+        return 503 "NeurOptra is not available right now. It may be starting. Try again in a minute.\n";
+    }
+    # Resizes images for visitors. NeurOptra does not use it, so nobody has to be able to call it.
+    location = /_next/image {
+        return 404;
+    }
+}
+
+# ---- Tells the container runtime that nginx is alive
+server {
+    listen 127.0.0.1:8081;
+    access_log off;
+    location / {
+        return 204;
+    }
+}

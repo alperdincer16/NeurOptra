@@ -1,0 +1,220 @@
+# NeurOptra on one server: reverse proxy, web application, API, background workers, PostgreSQL, Redis.
+#
+# docs/DEPLOYMENT.md has the complete instructions. In short:
+#
+#   cp deploy/.env.example deploy/.env                          fill it in
+#   docker compose -f deploy/docker-compose.yml build --pull
+#   docker compose -f deploy/docker-compose.yml up -d
+#
+# Every secret comes from deploy/.env, which is not part of the repository. Settings of NeurOptra that
+# are not named here (NEUROPTRA_...) can be added to that file as well.
+
+name: neuroptra
+
+x-service: &service
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: 20m, max-file: "10" }
+
+# The API, the workers and the migration run from one image with one configuration.
+x-backend: &backend
+  <<: *service
+  image: neuroptra-api:${NEUROPTRA_VERSION:-1.0.0}
+  pull_policy: never  # it is built here, see "api"
+  env_file: .env
+
+x-backend-environment: &backend-environment
+  NEUROPTRA_ENV: production
+  NEUROPTRA_PUBLIC_URL: &public-url ${NEUROPTRA_PUBLIC_URL:-https://${SERVER_NAME:?Set SERVER_NAME in deploy/.env}}
+  NEUROPTRA_DATABASE_URL: postgresql://neuroptra:${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in deploy/.env}@db:5432/neuroptra
+  NEUROPTRA_JOB_BACKEND: celery
+  NEUROPTRA_REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in deploy/.env}@redis:6379/0
+  NEUROPTRA_STORAGE_DIR: /var/lib/neuroptra/storage
+  NEUROPTRA_WORK_DIR: /var/lib/neuroptra/work
+  NEUROPTRA_TRUSTED_PROXIES: &proxy-subnet ${PROXY_SUBNET:-172.31.254.0/28}
+
+# Decrypted images are here for as long as a job or an export runs. This is memory, so they never
+# reach a disk, except when the server swaps: turn swapping off or encrypt the swap space.
+x-work: &work /var/lib/neuroptra/work:mode=0700,uid=10001,gid=10001,size=${WORK_SIZE:-8g}
+
+services:
+  nginx:
+    <<: *service
+    image: nginx:1.30-alpine
+    depends_on:
+      api: { condition: service_healthy }
+      web: { condition: service_healthy }
+    # The master process reads the private key as root, the processes that talk to the network do not
+    # run as root.
+    cap_add: [CHOWN, SETGID, SETUID]
+    environment:
+      SERVER_NAME: ${SERVER_NAME}
+      PUBLIC_URL: *public-url
+      NGINX_ENTRYPOINT_LOCAL_RESOLVERS: "1"
+    volumes:
+      - ./nginx/neuroptra.conf.template:/etc/nginx/templates/neuroptra.conf.template:ro
+      - ./nginx/upstreams.conf.template:/etc/nginx/templates/upstreams.conf.template:ro
+      - ${TLS_DIRECTORY:-./tls}:/etc/nginx/tls:ro
+    tmpfs: [/etc/nginx/conf.d, /var/cache/nginx, /run, /tmp]
+    # Only IPv4: without IPv6 in this network, all IPv6 visitors would seem to have one and the same
+    # address, and their failed sign-ins would count together.
+    ports:
+      - ${LISTEN_ADDRESS:-0.0.0.0}:${HTTP_PORT:-80}:80
+      - ${LISTEN_ADDRESS:-0.0.0.0}:${HTTPS_PORT:-443}:443
+    networks: [pages, proxy]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8081/"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 1s
+
+  web:
+    <<: *service
+    image: neuroptra-web:${NEUROPTRA_VERSION:-1.0.0}
+    pull_policy: never
+    build:
+      context: ../frontend
+      dockerfile: ../deploy/web.Dockerfile
+    environment:
+      NEXT_PUBLIC_SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+    tmpfs: [/tmp]
+    networks: [pages]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/icon.svg').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 1s
+
+  api:
+    <<: *backend
+    build:
+      context: ../backend
+      dockerfile: ../deploy/api.Dockerfile
+    depends_on: &needs
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    environment:
+      <<: *backend-environment
+      WEB_CONCURRENCY: ${API_PROCESSES:-2}
+    volumes: [files:/var/lib/neuroptra/storage]
+    tmpfs: [/tmp, *work]
+    networks: [proxy, data]
+    stop_grace_period: 45s
+    # Ready means that the database, the file storage and the queue answer
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready', timeout=8)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      start_interval: 2s
+
+  # Several of them can run: docker compose up -d --scale worker=2
+  worker:
+    <<: *backend
+    depends_on: *needs
+    command: [celery, -A, neuroptra.jobs.worker, worker, --concurrency, "${WORKER_PROCESSES:-2}"]
+    environment: *backend-environment
+    volumes: [files:/var/lib/neuroptra/storage]
+    tmpfs: [/tmp, *work]
+    # No way to the internet: nothing a worker does needs one
+    networks: [data]
+    # A job that uses more is stopped, instead of the database or another program on this server
+    mem_limit: ${WORKER_MEMORY:-16g}
+    # A running job may finish. After that it is stopped and started again from the beginning later.
+    stop_grace_period: 5m
+    healthcheck:
+      test: [CMD-SHELL, "celery -A neuroptra.jobs.worker inspect ping --timeout 10 --destination celery@$$HOSTNAME"]
+      interval: 60s
+      timeout: 30s
+      start_period: 60s
+      start_interval: 5s
+
+  # Creates or updates the database schema and ends. The API and the workers wait for it.
+  migrate:
+    <<: *backend
+    restart: "no"
+    depends_on:
+      db: { condition: service_healthy }
+    command: [python, -m, neuroptra.cli, migrate]
+    environment:
+      <<: *backend-environment
+      # As the owner of the tables, through the socket that only this service shares with the database.
+      # The API and the workers cannot change the schema or remove the protection of the audit trail.
+      NEUROPTRA_DATABASE_URL: postgresql://postgres@/neuroptra?host=/var/run/postgresql
+    volumes: [database-socket:/var/run/postgresql]
+    tmpfs: [/tmp, *work]
+    network_mode: none
+
+  db:
+    <<: *service
+    # Text is sorted by the rules of the operating system in this image. Before changing "trixie", see
+    # "Upgrading PostgreSQL" in docs/DEPLOYMENT.md.
+    image: postgres:16-trixie
+    user: postgres
+    environment:
+      # Only for the first start: postgres/10-roles.sh takes the password away again, so that the
+      # administrator of the database can only sign in from within the container.
+      POSTGRES_PASSWORD: not-used
+      POSTGRES_INITDB_ARGS: --data-checksums
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD}
+    volumes:
+      - database:/var/lib/postgresql/data
+      - database-socket:/var/run/postgresql
+      - ./postgres/10-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    tmpfs: [/tmp]
+    shm_size: 256m
+    networks: [data]
+    stop_grace_period: 1m
+    healthcheck:
+      test: [CMD, pg_isready, --quiet, --host, 127.0.0.1, --username, neuroptra, --dbname, neuroptra]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      start_interval: 1s
+
+  # Holds nothing but the numbers of waiting jobs. If it loses them, the API hands them over again.
+  redis:
+    <<: *service
+    image: redis:8-alpine
+    user: redis
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    # The password goes through the standard input, so that it is not in the list of processes
+    command: [sh, -c, 'printf "requirepass %s\nappendonly yes\nsave \"\"\n" "$$REDIS_PASSWORD" | exec redis-server -']
+    volumes: [queue:/data]
+    networks: [data]
+    healthcheck:
+      test: [CMD-SHELL, "redis-cli ping | grep -q PONG"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 1s
+
+networks:
+  # Reverse proxy and web application
+  pages:
+    internal: true
+  # Reverse proxy and API. The API reaches the mail server and, if used, S3 through this network.
+  # Everything here is trusted to name the address of a visitor (NEUROPTRA_TRUSTED_PROXIES).
+  proxy:
+    ipam:
+      config:
+        - subnet: *proxy-subnet
+  # Database, queue, API and workers
+  data:
+    internal: true
+
+volumes:
+  database:
+  database-socket:
+  files:
+  queue:

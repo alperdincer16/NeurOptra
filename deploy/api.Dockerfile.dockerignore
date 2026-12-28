@@ -1,0 +1,6 @@
+# Only what the image needs. Local data, keys and test images never reach the builder.
+*
+!requirements.lock
+!pyproject.toml
+!neuroptra
+**/__pycache__

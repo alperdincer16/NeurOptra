@@ -1,0 +1,13 @@
+# Only what the build needs
+*
+!package.json
+!package-lock.json
+!next.config.ts
+!postcss.config.mjs
+!tsconfig.json
+!scripts
+!src
+!public
+**/*.test.ts
+# Made by the installation
+public/manifold.wasm
