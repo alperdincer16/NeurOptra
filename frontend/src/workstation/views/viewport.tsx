@@ -109,12 +109,13 @@ export function SliceView({ kind, compare = false }: { kind: SliceKind; compare?
 }
 
 function SliceControls({ kind, compare }: { kind: SliceKind; compare: boolean }) {
+  const layout = useView((s) => s.layout);
   return (
     <>
       <IconButton size="sm" tooltipSide="left" label="Fit image to pane" description="Resets zoom and position of this slice." onClick={() => setView({ slices: { ...view().slices, [kind]: { center: null, mmPerPixel: null } } })}>
         <Focus size={14} />
       </IconButton>
-      {(compare || view().layout === 'images') && <ComparePlaneMenu />}
+      {(compare || layout === 'images') && <ComparePlaneMenu />}
     </>
   );
 }

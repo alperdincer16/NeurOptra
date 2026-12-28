@@ -16,7 +16,7 @@ import {
   deleteFromCase, duplicateObject, focusOn, regroupMesh, removeObject, removeTrajectory, renameMesh, selectMesh, setObject, setVisible, toggleIsolate, updateTrajectory,
 } from '../state/objects';
 import { setTractView, useTracts, DEFAULT_TRACT_VIEW } from '../state/tracts';
-import { setView, useView, view } from '../state/view';
+import { setView, useView } from '../state/view';
 import { lookAlong } from '../views/look';
 
 export function AnatomyPanel() {
@@ -97,7 +97,7 @@ function ImagesSection() {
   );
 }
 function ImageRow({ series }: { series: Series }) {
-  const { seriesId, fusion, compareSeriesId, frame } = useView(useShallow((s) => ({ seriesId: s.seriesId, fusion: s.fusion, compareSeriesId: s.compareSeriesId, frame: s.frame })));
+  const { seriesId, fusion, compareSeriesId, frame, layout } = useView(useShallow((s) => ({ seriesId: s.seriesId, fusion: s.fusion, compareSeriesId: s.compareSeriesId, frame: s.frame, layout: s.layout })));
   const active = seriesId === series.id;
   const overlaid = fusion.seriesId === series.id;
   const images = useImages();
@@ -123,7 +123,7 @@ function ImageRow({ series }: { series: Series }) {
       <RowMenu label={`Actions for ${name}`} items={[
         { label: 'Show as main image', onSelect: () => setView({ seriesId: series.id, frame: 0 }) },
         { label: overlaid ? 'Remove overlay' : 'Overlay on the main image', disabled: active, onSelect: () => setView({ fusion: { ...fusion, seriesId: overlaid ? null : series.id } }) },
-        { label: 'Compare side by side', checked: compareSeriesId === series.id && view().layout === 'images', disabled: active, onSelect: () => setView({ compareSeriesId: series.id, layout: 'images' }) },
+        { label: 'Compare side by side', checked: compareSeriesId === series.id && layout === 'images', disabled: active, onSelect: () => setView({ compareSeriesId: series.id, layout: 'images' }) },
       ]} />
     </Row>
   );
