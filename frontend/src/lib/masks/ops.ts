@@ -122,31 +122,65 @@ function blurAxis(field: Float32Array, dims: Vec3, axis: Axis, sigma: number): v
   }
 }
 
-/** Rounds off steps and spikes without changing the number of voxels, so the volume stays the same. */
+/**
+ * Rounds off steps and spikes: every voxel becomes what the weighted majority around it is, within
+ * about the given width. A change depends only on what is near it. Nothing is added to make up for
+ * what is taken away elsewhere, so the volume may change: parts thinner than about 1.4 times the
+ * width disappear, and a convex shape loses about width² / radius at its surface. Callers say how
+ * much was added and removed, and `partsRemoved` counts the parts that are gone.
+ */
 export function smooth(mask: Mask, dims: Vec3, spacing: Vec3, sigmaMm: number): Mask {
-  const target = countVoxels(mask);
-  if (!target) return mask.slice();
+  if (!mask.some(Boolean)) return mask.slice();
   const field = Float32Array.from(mask);
   for (const axis of [0, 1, 2] as Axis[]) if (sigmaMm / spacing[axis] > 0.2) blurAxis(field, dims, axis, sigmaMm / spacing[axis]);
-  const BINS = 65536;
-  const histogram = new Uint32Array(BINS);
-  const bin = (v: number) => Math.min(BINS - 1, Math.max(0, Math.floor(v * BINS)));
-  for (let i = 0; i < field.length; i++) if (field[i] > 0) histogram[bin(field[i])]++;
-  let level = BINS;
-  let above = 0;
-  while (level > 1 && above + histogram[level - 1] <= target) above += histogram[--level];
+  // A voxel whose surroundings are exactly half inside stays what it was.
+  const UNDECIDED = 1e-5;
   const out = new Uint8Array(mask.length);
-  let missing = target - above;
-  for (let i = 0; i < field.length; i++) {
-    const b = field[i] > 0 ? bin(field[i]) : -1;
-    if (b >= level) out[i] = 1;
-    // Voxels in the bin that straddles the target: keep those that were set, until the count matches.
-    else if (b === level - 1 && missing > 0 && mask[i]) {
-      out[i] = 1;
-      missing--;
-    }
-  }
+  for (let i = 0; i < field.length; i++) out[i] = Math.abs(field[i] - 0.5) <= UNDECIDED ? mask[i] : field[i] > 0.5 ? 1 : 0;
   return out;
+}
+
+/**
+ * Number of separate parts of `before` of which nothing is left in `after`. Voxels touching by a
+ * face, edge or corner belong to one part.
+ */
+export function partsRemoved(before: Mask, after: Mask, dims: Vec3): number {
+  const [nx, ny, nz] = dims;
+  // 1: removed and not looked at yet. A part is gone when all of it was removed, and it is then a connected piece of the removed voxels that touches nothing that stayed.
+  const open = new Uint8Array(before.length);
+  let any = false;
+  for (let i = 0; i < before.length; i++) if (before[i] && !after[i]) any = (open[i] = 1) === 1;
+  if (!any) return 0;
+  const stack: number[] = [];
+  let gone = 0;
+  for (let start = 0; start < open.length; start++) {
+    if (!open[start]) continue;
+    open[start] = 0;
+    stack.push(start);
+    let whole = true;
+    while (stack.length) {
+      const at = stack.pop()!;
+      const i = at % nx;
+      const j = Math.floor(at / nx) % ny;
+      const k = Math.floor(at / (nx * ny));
+      for (let dk = -1; dk <= 1; dk++) {
+        if (k + dk < 0 || k + dk >= nz) continue;
+        for (let dj = -1; dj <= 1; dj++) {
+          if (j + dj < 0 || j + dj >= ny) continue;
+          for (let di = -1; di <= 1; di++) {
+            if (i + di < 0 || i + di >= nx) continue;
+            const other = at + di + nx * (dj + ny * dk);
+            if (open[other]) {
+              open[other] = 0;
+              stack.push(other);
+            } else if (before[other] && after[other]) whole = false;
+          }
+        }
+      }
+    }
+    if (whole) gone++;
+  }
+  return gone;
 }
 
 export interface Components { labels: Int32Array; sizes: number[] }

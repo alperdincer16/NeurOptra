@@ -7,14 +7,14 @@ import { useShallow } from 'zustand/react/shallow';
 import {
   Badge, Banner, Button, Checkbox, ColorPicker, confirm, Datum, Dialog, Menu, MethodBadge, NumberField, ReviewBadge, Section, Segmented, SelectField, Slider, Spinner, Switch, TextField, toast, Tooltip,
 } from '@/components/ui';
-import { api } from '@/lib/api/client';
+import { api, ApiError } from '@/lib/api/client';
 import type { Segmentation, SegmentationCapability, SegmentationVersion, Series } from '@/lib/api/types';
 import { formatDateTime, formatPercent, plural } from '@/lib/format';
-import { threshold, type Axis } from '@/lib/masks/ops';
+import { threshold } from '@/lib/masks/ops';
 import { useMasks } from '../hooks';
 import { session } from '../session';
 import { caseId, findSeries, putSegmentation, structureInfo, track, useCase } from '../state/case';
-import { discardMaskEdits, liveVolumeMl, maskReady, replaceMask, runMaskOperation, saveMasks, useMaskEdit } from '../state/masks';
+import { alignSlices, discardMaskEdits, dropMaskEdits, editsNotStored, imageValues, interpolateMask, keepMaskAsNew, liveVolumeMl, maskReady, replaceMask, runMaskOperation, saveMasks, sliceDrift, useMaskEdit } from '../state/masks';
 import { setOptions, useOptions } from '../state/tool-options';
 import { setView, useView, view } from '../state/view';
 import { EditableName } from './anatomy';
@@ -80,19 +80,54 @@ function Elsewhere({ list, selected }: { list: Segmentation[]; selected: string 
   );
 }
 
+/**
+ * Stores the edits before something is done that works on the stored mask. False, with a message,
+ * when edits remain that the server does not have: the action would then be about other voxels than those on screen.
+ */
+async function storedFirst(s: Segmentation, refused: string): Promise<boolean> {
+  await saveMasks();
+  const reason = editsNotStored(s.id);
+  if (reason) toast.warn(`${refused}: your edits to “${s.name}” are not stored`, { description: reason });
+  return !reason;
+}
+/** Drops the edits that are not stored, after asking. */
+async function discard(s: Segmentation): Promise<void> {
+  const ok = await confirm({ title: `Discard your edits to “${s.name}”?`, body: 'The edits that are not stored are dropped, and the stored version is loaded in their place.', confirmLabel: 'Discard edits', danger: true });
+  if (ok) await discardMaskEdits(s.id).catch((error: unknown) => toast.error('The stored version could not be loaded. Your edits are still here', error));
+}
+/** A copy of what the server holds. Edits it refused go into the copy; edits it does not have yet for another reason would be missing, so there is no copy then. */
+async function duplicate(s: Segmentation): Promise<void> {
+  await saveMasks();
+  if (s.id in useMaskEdit.getState().conflicts) return keepMaskAsNew(s.id);
+  const reason = editsNotStored(s.id);
+  if (reason) return void toast.warn(`Not duplicated: your edits to “${s.name}” are not stored`, { description: reason });
+  try {
+    const copy = await api.segmentations.duplicate(s.id);
+    putSegmentation(copy);
+    setView({ selectedSegmentation: copy.id });
+  } catch (error) {
+    toast.error('The segmentation was not duplicated', error);
+  }
+}
+
 function SegmentationRow({ segmentation: s, selected }: { segmentation: Segmentation; selected: boolean }) {
   const [editing, setEditing] = useState(false);
   const hidden = useView((v) => v.hiddenMasks[s.id]);
   const readOnly = useCase((c) => c.readOnly);
-  const { counts, unsaved } = useMaskEdit(useShallow((m) => ({ counts: m.counts, unsaved: m.unsaved[s.id] })));
+  // The number of voxels is read from the mask itself; its change here only says when to read again.
+  const { unsaved, refused } = useMaskEdit(useShallow((m) => ({ unsaved: m.unsaved[s.id], refused: s.id in m.conflicts, voxels: m.counts[s.id] })));
   const masks = useMasks();
   const failed = masks.error(s.id);
+  // A volume shows 32 masks. One that is neither hidden nor loaded while all places are taken is not on the slices.
+  const notShown = !hidden && !failed && s.voxel_count > 0 && !masks.isLoaded(s) && (masks.volumes.get(s.series_id)?.slots.filter(Boolean).length ?? 0) >= 32;
   const update = async (body: Parameters<typeof api.segmentations.update>[1]) => {
     putSegmentation({ ...s, ...body });
     try {
       putSegmentation(await api.segmentations.update(s.id, body));
     } catch (error) {
-      putSegmentation(s);
+      // Only what was changed here goes back: the row may name a newer version of the mask by now.
+      const now = useCase.getState().segmentations.find((other) => other.id === s.id);
+      if (now) putSegmentation({ ...now, ...Object.fromEntries(Object.keys(body).map((key) => [key, s[key as keyof Segmentation]])) });
       toast.error('The change was not saved', error);
     }
   };
@@ -101,6 +136,8 @@ function SegmentationRow({ segmentation: s, selected }: { segmentation: Segmenta
     if (!ok) return;
     try {
       await api.segmentations.remove(s.id);
+      // Deleted on purpose, with whatever was not stored yet.
+      dropMaskEdits(s.id);
       useCase.setState((c) => ({ segmentations: c.segmentations.filter((x) => x.id !== s.id) }));
       if (view().selectedSegmentation === s.id) setView({ selectedSegmentation: null });
     } catch (error) {
@@ -113,13 +150,14 @@ function SegmentationRow({ segmentation: s, selected }: { segmentation: Segmenta
       <span onClick={(e) => e.stopPropagation()} className="flex items-center"><ColorPicker value={s.color} disabled={readOnly} label={`Color of ${s.name}`} onChange={(color) => void update({ color })} /></span>
       <EditableName value={s.name} editing={editing} onEditing={(on) => !readOnly && setEditing(on)} onChange={(name) => void update({ name })} />
       {failed && <Tooltip title="Mask not loaded" description={failed}><AlertCircle size={13} className="text-danger" /></Tooltip>}
-      {unsaved && <span className="size-1.5 rounded-full bg-warn" title="Not stored yet" />}
+      {notShown && <Tooltip title="Not shown" description="32 masks of this image are shown, which is the most at one time. Hide one of them to see this one."><EyeOff size={13} className="text-warn" aria-label="Not shown" /></Tooltip>}
+      {refused ? <Tooltip title="Edits not stored" description="A newer version was stored elsewhere. Select this segmentation to keep your edits as a new one or to discard them."><AlertCircle size={13} className="text-danger" aria-label="Edits not stored" /></Tooltip> : unsaved && <span className="size-1.5 rounded-full bg-warn" title="Not stored yet" />}
       {s.review_status === 'approved' && <Check size={13} className="text-ok" aria-label="Approved" />}
       {s.review_status === 'rejected' && <X size={13} className="text-danger" aria-label="Rejected" />}
-      <span className="num shrink-0 text-xs text-dim">{liveVolumeMl(s, counts).toFixed(1)} mL</span>
+      <span className="num shrink-0 text-xs text-dim">{liveVolumeMl(s).toFixed(1)} mL</span>
       <Menu align="end" trigger={<button type="button" aria-label={`Actions for ${s.name}`} onClick={(e) => e.stopPropagation()} className="flex size-5 items-center justify-center rounded-sm text-faint opacity-0 hover:text-text focus-visible:opacity-100 group-hover/row:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100"><MoreHorizontal size={14} /></button>} items={[
         { label: 'Rename', disabled: readOnly, onSelect: () => setTimeout(() => setEditing(true), 30) },
-        { label: 'Duplicate', disabled: readOnly, onSelect: () => void (async () => { await saveMasks(); try { const copy = await api.segmentations.duplicate(s.id); putSegmentation(copy); setView({ selectedSegmentation: copy.id }); } catch (error) { toast.error('The segmentation was not duplicated', error); } })() },
+        { label: 'Duplicate', disabled: readOnly, onSelect: () => void duplicate(s) },
         { kind: 'separator' },
         { label: 'Delete', danger: true, disabled: readOnly, onSelect: () => void remove() },
       ]} />
@@ -130,21 +168,38 @@ function SegmentationRow({ segmentation: s, selected }: { segmentation: Segmenta
 // ------------------------------------------------------------------ details
 
 function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; readOnly: boolean }) {
-  const { counts, unsaved, error } = useMaskEdit(useShallow((m) => ({ counts: m.counts, unsaved: !!m.unsaved[s.id], error: m.error })));
+  const { unsaved, failure, refused, keeping } = useMaskEdit(useShallow((m) => ({ unsaved: !!m.unsaved[s.id], failure: m.failure, refused: s.id in m.conflicts, keeping: !!m.keeping[s.id], voxels: m.counts[s.id] })));
+  // Loaded masks are counted, so the volume follows every version that arrives.
+  const masks = useMasks();
   const [versions, setVersions] = useState<SegmentationVersion[] | null>(null);
   const [smoothing, setSmoothing] = useState<'none' | 'light' | 'standard'>('light');
   const busy = useCase((c) => c.jobs.some((j) => j.kind === 'mesh' && (j.status === 'running' || j.status === 'queued')));
   const info = structureInfo(s.structure);
   const review = async (review_status: Segmentation['review_status']) => {
-    await saveMasks();
+    if (!(await storedFirst(s, 'Not reviewed'))) return;
+    // A review is a statement about voxels: about the version that is loaded here. The server takes it only while that is the newest one.
+    const seen = masks.loadedVersion(s.id);
+    const loaded = seen !== null && seen > 0;
+    if (review_status === 'approved' && !loaded) return void toast.warn('Not approved: this mask is not loaded', { description: masks.error(s.id) ?? 'Show it on the slices first.' });
     try {
-      putSegmentation(await api.segmentations.update(s.id, { review_status }));
+      putSegmentation(await api.segmentations.update(s.id, loaded ? { review_status, reviewed_version: seen } : { review_status }));
     } catch (e) {
       toast.error('The review was not saved', e);
+      // Refused because the mask was changed elsewhere: show what it is now.
+      if (e instanceof ApiError && e.status === 409) void api.segmentations.get(s.id).then(putSegmentation, () => undefined);
+    }
+  };
+  const restore = async (version: number) => {
+    if (!(await storedFirst(s, 'Not restored'))) return;
+    try {
+      putSegmentation(await api.segmentations.revert(s.id, version));
+      setVersions(await api.segmentations.versions(s.id));
+    } catch (err) {
+      toast.error('The version was not restored', err);
     }
   };
   const build = async () => {
-    await saveMasks();
+    if (!(await storedFirst(s, 'Surface not built'))) return;
     try {
       const done = await track(await api.segmentations.buildMesh(s.id, { smoothing }));
       if (done.status === 'failed') toast.error('The surface was not built', new Error(done.error ?? ''));
@@ -155,14 +210,26 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
   };
   return (
     <Section title={s.name} id="ws-mask-details">
-      {error && unsaved && <div className="mb-3"><Banner tone="danger" title="Your edits are not stored" action={<Button size="sm" onClick={() => void discardMaskEdits(s.id)}>Discard edits</Button>}>{error}</Banner></div>}
+      {refused ? (
+        <div className="mb-3">
+          <Banner tone="danger" title="Your edits are not stored">
+            <p>A newer version of this segmentation was stored in the meantime, by someone else or in another window. Your edits are kept here until you decide.</p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <Button size="sm" variant="primary" loading={keeping} onClick={() => void keepMaskAsNew(s.id)}>Keep as new segmentation</Button>
+              <Button size="sm" disabled={keeping} onClick={() => void discard(s)}>Discard edits</Button>
+            </div>
+          </Banner>
+        </div>
+      ) : failure && unsaved ? (
+        <div className="mb-3"><Banner tone="danger" title="Your edits are not stored" action={<Button size="sm" onClick={() => void discard(s)}>Discard edits</Button>}>{failure} They are kept here, and storing them is tried again.</Banner></div>
+      ) : null}
       <div className="mb-3 flex flex-wrap items-center gap-1.5">
         <MethodBadge method={s.method} />
         <ReviewBadge status={s.review_status} />
         {s.edited_fraction ? <Badge tone="neutral">{formatPercent(s.edited_fraction)} edited</Badge> : null}
       </div>
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
-        <Datum label="Volume">{liveVolumeMl(s, counts).toFixed(2)} mL</Datum>
+        <Datum label="Volume">{liveVolumeMl(s).toFixed(2)} mL</Datum>
         <Datum label="Structure">{info?.label ?? s.structure}</Datum>
         {s.confidence && <Datum label="Confidence" title={s.confidence.basis}>{formatPercent(s.confidence.score)}</Datum>}
         {s.quality && <Datum label="Separate parts">{s.quality.components}</Datum>}
@@ -197,7 +264,7 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
               <span className="num w-6 text-dim">{v.version}</span>
               <span className="min-w-0 flex-1 truncate" title={v.note ?? undefined}>{v.note ?? (v.version === 1 ? 'Created' : 'Edited')} <span className="text-faint">{formatDateTime(v.created_at)}</span></span>
               <span className="num text-xs text-dim">{v.volume_ml.toFixed(1)} mL</span>
-              {!readOnly && v.version !== s.version && <button type="button" className="text-xs text-accent hover:underline" onClick={() => void (async () => { await saveMasks(); try { putSegmentation(await api.segmentations.revert(s.id, v.version)); setVersions(await api.segmentations.versions(s.id)); } catch (err) { toast.error('The version was not restored', err); } })()}>Restore</button>}
+              {!readOnly && v.version !== s.version && <button type="button" className="text-xs text-accent hover:underline" onClick={() => void restore(v.version)}>Restore</button>}
             </li>
           ))}
         </ul>
@@ -258,6 +325,9 @@ function Operations({ segmentation, all }: { segmentation: Segmentation; all: Se
   const [parts, setParts] = useState(1);
   const [plane, setPlane] = useState<'axial' | 'coronal' | 'sagittal'>('axial');
   const [other, setOther] = useState('');
+  // Filling between outlines works from layer to layer of voxels. Slices that cut through the layers are told before the user outlines on them.
+  const axes = useView((v) => v.axes);
+  const tilted = !!series && !!axes && !sliceDrift(series, plane).inLayers;
   if (!series) return null;
   const partners = all.filter((s) => s.series_id === segmentation.series_id && s.id !== segmentation.id);
   const row = 'flex items-center gap-1.5 text-[13px]';
@@ -288,8 +358,13 @@ function Operations({ segmentation, all }: { segmentation: Segmentation; all: Se
         <div className={row}>
           <span className={label}><Tooltip title="Interpolate between slices" description="Outline a structure on every few slices, then fill the slices in between."><span className="underline decoration-line-strong decoration-dotted underline-offset-2">Interpolate slices</span></Tooltip></span>
           <SelectField small ariaLabel="Direction" value={plane} onChange={(v) => setPlane(v as typeof plane)} options={[{ value: 'axial', label: 'Axial' }, { value: 'coronal', label: 'Coronal' }, { value: 'sagittal', label: 'Sagittal' }]} />
-          <Button size="sm" onClick={() => void runMaskOperation('Interpolate', { kind: 'interpolate', axis: gridAxis(series, plane) })}>Fill</Button>
+          <Button size="sm" onClick={() => void interpolateMask(plane)}>Fill</Button>
         </div>
+        {tilted && (
+          <p className="text-xs text-dim">
+            The {plane} slices on screen cut through the layers of this image, so an outline need not lie in one layer. <button type="button" className="text-accent hover:underline" onClick={() => alignSlices(series, plane)}>Align slices</button> before you outline.
+          </p>
+        )}
         {partners.length > 0 && (
           <div>
             <p className="mb-1.5 text-[13px] text-dim">Combine with another mask</p>
@@ -306,22 +381,19 @@ function Operations({ segmentation, all }: { segmentation: Segmentation; all: Se
   );
 }
 
-/** Voxel axis that runs closest to the normal of an anatomical plane. */
-export function gridAxis(series: Series, plane: 'axial' | 'coronal' | 'sagittal'): Axis {
-  const world = { sagittal: 0, coronal: 1, axial: 2 }[plane];
-  const row = [0, 1, 2].map((c) => Math.abs([0, 1, 2].reduce((sum, r) => sum + series.to_world[world][r] * series.affine[r][c], 0)) / series.spacing[c]);
-  return row.indexOf(Math.max(...row)) as Axis;
-}
 async function combineWith(otherId: string, kind: 'union' | 'subtract' | 'intersect', label: string): Promise<void> {
   const volume = [...session().masks.volumes.values()].find((v) => v.has(otherId));
   if (!volume) return void toast.info('Show the other mask first, so that it is loaded.');
   await runMaskOperation(label, { kind, other: volume.read(otherId) });
 }
 function thresholdMask(target: Segmentation, low: number, high: number, how: 'replace' | 'within'): void {
-  const image = session().images.peek(target.series_id, 0);
-  if (!image || !maskReady(target.id)) return toast.info('The image or the mask is still loading.');
+  const series = findSeries(target.series_id);
+  if (!series || !maskReady(target.id)) return toast.info('The mask is still loading.');
+  // The values of the frame that is shown. They are fetched when they are not in memory.
+  const data = imageValues(series);
+  if (!data) return toast.info('The image of this mask is still loading', { description: 'Try again in a moment.' });
   const volume = session().masks.volumes.get(target.series_id)!;
-  const mask = threshold(image.volume.data, low, high, how === 'within' ? volume.read(target.id) : undefined);
+  const mask = threshold(data, low, high, how === 'within' ? volume.read(target.id) : undefined);
   replaceMask(target.id, how === 'within' ? 'Keep range' : 'Threshold', mask);
 }
 

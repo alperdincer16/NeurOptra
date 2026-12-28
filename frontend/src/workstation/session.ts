@@ -151,6 +151,19 @@ export class ImageStore extends Emitter {
 
 // ------------------------------------------------------------------- masks
 
+/**
+ * What the editing of masks tells the store about the voxels it holds. The editing state fills it in
+ * (state/masks.ts); until then the store behaves as if nothing was ever edited.
+ */
+export const maskEdits = {
+  /** The loaded voxels of this mask hold edits that are not stored yet. They are never replaced by what the server has. */
+  holds: (_id: string): boolean => false,
+  /** Of these loaded masks, one that is hidden and has no such edits, so that it can make room for another; null when there is none */
+  spare: (_ids: string[]): string | null => null,
+  /** The voxels of this mask were replaced by a stored version, or dropped: steps of undo made on the earlier ones no longer fit */
+  replaced: (_id: string): void => undefined,
+};
+
 export class MaskStore extends Emitter {
   /** By series: masks share the voxel grid of their image */
   readonly volumes = new Map<string, MaskVolume>();
@@ -179,9 +192,21 @@ export class MaskStore extends Emitter {
     return this.failed.get(id) ?? null;
   }
 
-  /** Loads the current version; a newer server version replaces an older loaded one. */
+  /** Loaded voxels with edits that are not stored. What the server has must not replace them: the save that follows is refused, and the user decides. */
+  private edited(id: string): boolean {
+    return this.versions.has(id) && maskEdits.holds(id);
+  }
+  /** A volume holds 32 masks. When all places are taken, a hidden mask without edits gives up its place; it loads again when it is shown. */
+  private makeRoom(volume: MaskVolume, id: string): void {
+    if (volume.has(id) || volume.slots.length < 32 || volume.slots.includes(null)) return;
+    const spare = maskEdits.spare(volume.slots.filter((slot): slot is string => slot !== null));
+    if (spare) this.remove(spare);
+  }
+
+  /** Loads the current version; a newer server version replaces an older loaded one, unless that one holds edits that are not stored. */
   load(segmentation: Segmentation, series: Series): Promise<void> {
     if (this.versions.get(segmentation.id) === segmentation.version) return Promise.resolve();
+    if (this.edited(segmentation.id)) return Promise.resolve();
     const key = `${segmentation.id}:${segmentation.version}`;
     let promise = this.pending.get(key);
     if (!promise) {
@@ -190,11 +215,15 @@ export class MaskStore extends Emitter {
           const mask = segmentation.voxel_count
             ? await api.segmentations.mask(segmentation.id, segmentation.version, this.signal)
             : new Uint8Array(series.dims[0] * series.dims[1] * series.dims[2]);
+          // Edits made while this was on its way stay, too.
+          if (this.edited(segmentation.id)) return;
           const volume = this.volumeFor(series);
+          this.makeRoom(volume, segmentation.id);
           volume.add(segmentation.id);
           volume.write(segmentation.id, mask);
           this.versions.set(segmentation.id, segmentation.version);
           this.failed.delete(segmentation.id);
+          maskEdits.replaced(segmentation.id);
         } catch (error) {
           if (!this.signal.aborted) this.failed.set(segmentation.id, error instanceof Error ? error.message : 'The mask could not be loaded.');
           throw error;
@@ -216,6 +245,27 @@ export class MaskStore extends Emitter {
   remove(id: string): void {
     this.volumes.forEach((volume) => volume.remove(id));
     this.versions.delete(id);
+    maskEdits.replaced(id);
+    this.emit();
+  }
+  /** The series got another place in the world, e.g. by a registration. Its masks move with it; strokes that are not stored yet stay. */
+  place(series: Series): void {
+    const volume = this.volumes.get(series.id);
+    if (!volume) return;
+    volume.place(gridOf(series));
+    this.emit();
+  }
+  /** The series is gone, and its masks with it. */
+  forget(seriesId: string): void {
+    const volume = this.volumes.get(seriesId);
+    if (!volume) return;
+    for (const id of volume.slots) {
+      if (!id) continue;
+      this.versions.delete(id);
+      maskEdits.replaced(id);
+    }
+    volume.dispose();
+    this.volumes.delete(seriesId);
     this.emit();
   }
   restore(): void {
@@ -239,7 +289,7 @@ export class MeshStore extends Emitter {
   private readonly surfaces = new Map<string, Surface>();
   private readonly full = new Map<string, Promise<MeshData>>();
   /** Local versions that nothing has shown for a while, compressed without loss: they exist nowhere else */
-  private readonly parked = new Map<string, Uint8Array<ArrayBuffer>>();
+  private readonly parked = new Map<string, { bytes: Uint8Array<ArrayBuffer>; usedAt: number }>();
   private readonly errors = new Map<string, string>();
   /** Former ids of stored versions; work that began before still asks for them */
   private readonly renamed = new Map<string, string>();
@@ -369,7 +419,7 @@ export class MeshStore extends Emitter {
       const bytes = await gzip(await this.background.encode(surface.data));
       // Shown again, stored or released in the meantime: nothing to do any more.
       if (this.signal.aborted || this.surfaces.get(versionId) !== surface || surface.usedAt !== usedAt) return;
-      this.parked.set(versionId, bytes);
+      this.parked.set(versionId, { bytes, usedAt });
       this.forget(versionId);
     } catch {
       // It simply stays as it is.
@@ -378,7 +428,7 @@ export class MeshStore extends Emitter {
     }
   }
   private unpark(versionId: string): Promise<MeshData> | null {
-    const bytes = this.parked.get(versionId);
+    const bytes = this.parked.get(versionId)?.bytes;
     if (!bytes) return null;
     const promise = (async () => {
       const data = await this.background.decode(await gunzip(bytes));
@@ -391,11 +441,14 @@ export class MeshStore extends Emitter {
     return promise;
   }
 
-  /** Lets go of local versions that nothing refers to any more and that were not used for a while. */
+  /**
+   * Lets go of local versions that nothing refers to any more and that were not used for a while,
+   * packed or not: what a computation has just made is not referred to yet.
+   */
   release(unused: (versionId: string) => boolean, idleMs: number): void {
     const now = performance.now();
     for (const [id, surface] of this.surfaces) if (isLocal(id) && now - surface.usedAt > idleMs && unused(id)) this.forget(id);
-    for (const id of this.parked.keys()) if (unused(id)) this.parked.delete(id);
+    for (const [id, { usedAt }] of this.parked) if (now - usedAt > idleMs && unused(id)) this.parked.delete(id);
   }
   dispose(): void {
     this.surfaces.forEach((surface) => surface.gpu.dispose());

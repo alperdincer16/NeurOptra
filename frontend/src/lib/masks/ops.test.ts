@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec3 } from '@/lib/geometry/mesh';
-import { combine, componentAt, components, countVoxels, dilate, erode, fillHoles, growRegion, inspect, interpolateSlices, keepLargest, pack, removeSmall, smooth, squaredDistance, threshold, unpack, type Mask } from './ops';
+import { combine, componentAt, components, countVoxels, dilate, erode, fillHoles, growRegion, inspect, interpolateSlices, keepLargest, pack, partsRemoved, removeSmall, smooth, squaredDistance, threshold, unpack, type Mask } from './ops';
 
 const DIMS: Vec3 = [40, 36, 30];
 const SPACING: Vec3 = [1, 1.2, 2];
@@ -56,15 +56,65 @@ describe('growing and shrinking', () => {
 });
 
 describe('smoothing', () => {
-  it('keeps the volume and removes a spike', () => {
-    const start = ball([20, 18, 15], 9);
+  it('removes a spike and adds its volume nowhere else', () => {
+    const body = ball([20, 18, 15], 9);
+    const start = body.slice();
     for (let i = 29; i < 36; i++) start[at(i, 18, 15)] = 1;
     const result = smooth(start, DIMS, SPACING, 1.5);
-    expect(countVoxels(result)).toBe(countVoxels(start));
     expect(result[at(34, 18, 15)]).toBe(0);
     expect(result[at(20, 18, 15)]).toBe(1);
+    // Away from the foot of the spike the result is that of the body alone.
+    const alone = smooth(body, DIMS, SPACING, 1.5);
+    for (let k = 0; k < DIMS[2]; k++) for (let j = 0; j < DIMS[1]; j++) for (let i = 0; i < 24; i++) if (result[at(i, j, k)] !== alone[at(i, j, k)]) throw new Error(`differs at ${i}, ${j}, ${k}`);
+    expect(countVoxels(result)).toBeLessThan(countVoxels(start));
+  });
+  it('does not move volume from one part to another', () => {
+    // A thin plate far from the ball: it is too thin to remain. The ball must not grow by what the plate loses.
+    const body = ball([14, 14, 12], 8);
+    const plate = draw((i, j, k) => i === 34 && j >= 24 && j < 34 && k >= 20 && k < 28);
+    const alone = smooth(body, DIMS, SPACING, 1.5);
+    const result = smooth(combine(body, plate, 'union'), DIMS, SPACING, 1.5);
+    expect(countVoxels(plate)).toBe(80);
+    expect(combine(result, plate, 'intersect').some(Boolean)).toBe(false);
+    expect(countVoxels(result)).toBe(countVoxels(alone));
+    expect(Array.from(result)).toEqual(Array.from(alone));
+    expect(partsRemoved(combine(body, plate, 'union'), result, DIMS)).toBe(1);
+  });
+  it('leaves a flat border where it is and takes little from a ball', () => {
+    const slab = draw((_i, _j, k) => k < 10);
+    expect(Array.from(smooth(slab, DIMS, SPACING, 2))).toEqual(Array.from(slab));
+    const start = ball([20, 18, 15], 9);
+    const result = smooth(start, DIMS, SPACING, 1.5);
+    const radius = (mask: Mask) => Math.cbrt((countVoxels(mask) * SPACING[0] * SPACING[1] * SPACING[2] * 3) / (4 * Math.PI));
+    // A convex shape loses about width² / radius at its surface: 0.25 mm here.
+    expect(radius(start) - radius(result)).toBeGreaterThan(0);
+    expect(radius(start) - radius(result)).toBeLessThan(0.5);
+    expect(partsRemoved(start, result, DIMS)).toBe(0);
   });
   it('leaves an empty mask empty', () => expect(countVoxels(smooth(new Uint8Array(DIMS[0] * DIMS[1] * DIMS[2]), DIMS, SPACING, 2))).toBe(0));
+});
+
+describe('parts that an operation removed', () => {
+  it('are counted when nothing of them is left', () => {
+    const big = ball([12, 12, 10], 7);
+    const small = ball([30, 26, 22], 3);
+    const speck = draw((i, j, k) => i === 36 && j === 4 && k === 3);
+    const before = combine(combine(big, small, 'union'), speck, 'union');
+    expect(partsRemoved(before, before, DIMS)).toBe(0);
+    expect(partsRemoved(before, big, DIMS)).toBe(2);
+    expect(partsRemoved(before, combine(big, speck, 'union'), DIMS)).toBe(1);
+    expect(partsRemoved(before, new Uint8Array(before.length), DIMS)).toBe(3);
+    // A part that only lost voxels is still there, also when it fell apart.
+    const cut = small.slice();
+    for (let j = 0; j < DIMS[1]; j++) for (let i = 0; i < DIMS[0]; i++) cut[at(i, j, 22)] = 0;
+    expect(components(cut, DIMS).sizes).toHaveLength(2);
+    expect(partsRemoved(before, combine(big, cut, 'union'), DIMS)).toBe(1);
+    // Voxels touching by a corner belong to one part.
+    const pair = draw((i, j, k) => (i === 5 && j === 5 && k === 5) || (i === 6 && j === 6 && k === 6));
+    expect(partsRemoved(pair, draw((i, j, k) => i === 5 && j === 5 && k === 5), DIMS)).toBe(0);
+    // What was added does not count.
+    expect(partsRemoved(big, combine(big, small, 'union'), DIMS)).toBe(0);
+  });
 });
 
 describe('components', () => {
