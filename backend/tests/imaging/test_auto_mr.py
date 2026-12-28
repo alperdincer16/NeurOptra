@@ -197,6 +197,28 @@ def test_parts_do_not_overlap(sagittal):
     np.testing.assert_array_equal(sides, masks["brain"])
 
 
+def test_no_parts_and_a_warning_when_the_average_head_fits_weakly(sagittal, monkeypatch):
+    """Nobody sees in the parts that they were placed by a head that lies the wrong way round."""
+    before = {mask.structure: mask for mask in sagittal.outcome.masks}
+    weak = dataclasses.replace(sagittal.placed, agreement=mr.AGREES_WELL - 0.01)
+    monkeypatch.setattr(mr, "analyze", lambda *_: weak)
+    outcome = run(sagittal.volume, [*LAYERS, *PARTS])
+    assert sorted(outcome.skipped) == sorted((key, mr.NO_PARTS) for key in PARTS)
+    assert sorted(mask.structure for mask in outcome.masks) == sorted(LAYERS)
+    for mask in outcome.masks:
+        assert mask.limitations == [mr.WEAK_MATCH, *before[mask.structure].limitations]
+        np.testing.assert_array_equal(mask.data, before[mask.structure].data)
+    assert not any(mr.WEAK_MATCH in mask.limitations for mask in before.values())
+
+
+def test_nothing_is_made_when_the_average_head_does_not_fit(sagittal, monkeypatch):
+    wrong = dataclasses.replace(sagittal.placed, agreement=mr.AGREES - 0.01)
+    monkeypatch.setattr(mr, "analyze", lambda *_: wrong)
+    outcome = run(sagittal.volume, [*LAYERS, *PARTS])
+    assert not outcome.masks
+    assert sorted(outcome.skipped) == sorted((key, mr.NO_HEAD) for key in [*LAYERS, *PARTS])
+
+
 def test_no_scalp_or_skull_when_dark_fat_looks_like_bone(sagittal, monkeypatch):
     dark, _ = head(STEP, AXES, DARK_FAT)
     outcome = with_other_voxels(sagittal, dark, monkeypatch)
@@ -283,6 +305,17 @@ def test_registration_repeats_exactly(sagittal):
     np.testing.assert_array_equal(first[0], second[0])
     first, second = (template.bend(work, values, zone, atlas().t1, start) for _ in range(2))
     np.testing.assert_array_equal(first[0], second[0])
+
+
+@pytest.mark.slow
+def test_no_parts_when_the_headers_turn_the_head_upside_down(sagittal):
+    """The average head fits to some degree in every direction. Its parts would be in the wrong places."""
+    affine = np.diag([-1.0, 1.0, -1.0, 1.0]) @ sagittal.volume.affine
+    outcome = run(dataclasses.replace(sagittal.volume, affine=affine), [*LAYERS, *PARTS])
+    why = dict(outcome.skipped)
+    refused = {why.get(key) for key in PARTS}
+    assert refused == {mr.NO_PARTS} or (refused == {mr.NO_HEAD} and not outcome.masks)
+    assert all(mask.limitations[0] == mr.WEAK_MATCH for mask in outcome.masks)
 
 
 @pytest.mark.slow

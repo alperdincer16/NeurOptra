@@ -619,7 +619,7 @@ def _classes() -> tuple[Field, Field, Field]:
 
 BRAIN_ALGORITHM = Algorithm("Brain from relative brightness", "classical", "1.4")
 FLUID_ALGORITHM = Algorithm("Pools of fluid in the brain", "classical", "1.1")
-PARTS_ALGORITHM = Algorithm("Brain divided by an average head", "atlas", "1.4")
+PARTS_ALGORITHM = Algorithm("Brain divided by an average head", "atlas", "1.5")
 SCALP_ALGORITHM = Algorithm("Bright layer between air and bone", "classical", "1.2")
 SKULL_ALGORITHM = Algorithm("Dark layer between scalp and brain", "classical", "1.2")
 
@@ -633,10 +633,28 @@ PARTS: dict[str, tuple[int, ...]] = {
 }
 STRUCTURES = ("scalp", "skull", "brain", "ventricles", *PARTS)
 AGREES = 0.36  # below this the average head does not lie where it should
+# Below this it may lie the wrong way round, and the parts that it places do not show that to anybody.
+# Right matches reached 0.49 to 0.73 on 34 series. Wrong ones reached 0.40 to 0.47, in 15 tests with
+# headers that named a wrong direction on purpose.
+AGREES_WELL = 0.48
 NO_HEAD = (
     "The average head could not be matched with this image. The image must show most of the head, "
     "in the direction that its headers say."
 )
+NO_PARTS = (
+    "The average head fits this image only weakly, so the parts of the brain cannot be placed reliably. "
+    "Check that front, back, top and bottom of the image are where its markers say. If they are, outline "
+    "the parts by hand."
+)
+WEAK_MATCH = (
+    "The average head fits this image only weakly. Check that front, back, top and bottom of the image are "
+    "where its markers say before you use this mask."
+)
+
+
+def _caution(head: Head) -> list[str]:
+    """What comes first among the limits of a mask when the average head may lie the wrong way round."""
+    return [WEAK_MATCH] if head.agreement < AGREES_WELL else []
 
 
 def segment_head(
@@ -660,6 +678,9 @@ def segment_head(
                 key, f"The image covers only about {covered:.0%} of the brain. At least 60% are needed."
             )
         return
+    if head.agreement < AGREES_WELL:
+        for key in collector.open(*PARTS):
+            collector.skip(key, NO_PARTS)
     thick = float(scan.spacing.max())
     notes = []
     if covered < 0.98:
@@ -696,6 +717,7 @@ def segment_head(
                 ),
                 minimum_ml=1.0,
                 limitations=[
+                    *_caution(head),
                     "Fluid next to the place where an average head has its ventricles. A cyst or an old "
                     "cavity that is open to them may be included.",
                     "Narrow parts are missing, above all the temporal horns and the aqueduct.",
@@ -723,6 +745,7 @@ def segment_head(
                 "the average head set the limit.",
             ),
             limitations=[
+                *_caution(head),
                 "Cerebellum and brainstem are included, down to the foramen magnum.",
                 "Fluid was left out where it can be seen. Narrow sulci are filled.",
                 "Tumor and edema count as brain. Dura and vessels that touch the brain may be included.",
@@ -788,6 +811,7 @@ def _outer_layers(layers: Layers, collector: Collector, params: dict[str, Any], 
                 "Share of the vault where the images show the skin and the border between scalp and bone.",
             ),
             limitations=[
+                *_caution(layers.head),
                 "Contains skin, fat and muscle down to the bone of the vault. On face and neck only the "
                 "outer 8 mm.",
                 "Galea and periosteum are as dark as bone and may be missing.",
@@ -826,6 +850,7 @@ def _outer_layers(layers: Layers, collector: Collector, params: dict[str, Any], 
                 "Elsewhere its surroundings and the usual thickness decided.",
             ),
             limitations=[
+                *_caution(layers.head),
                 "MR does not show bone. This is the dark layer between the scalp and the dura or brain. Its "
                 "thickness is an estimate and its inside is unknown. Use a CT for any work on the bone.",
                 "Compared with the CT of two public heads (slices of 5 to 6.6 mm in MR), the surfaces were "

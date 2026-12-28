@@ -257,13 +257,23 @@ On a computer with four cores that other programs used as well. Memory is the ma
 
 * **Scalp and skull from MR were never compared with a CT on thin slices**, the only ones they are offered
   for.
-* **An average head that lies wrongly on an MR can go unnoticed.** The program accepts a match from an
-  agreement of 0.36. With right headers, 26 public series and four series of the clinical examination
-  reached 0.49 to 0.73. For a test, the headers of three public heads were given six wrong directions
-  each. Three times the program found the right place by itself. The other fifteen times the average head
-  was turned by 51 to 180 degrees against the right place. The agreement was then 0.40 to 0.47, against
-  0.56 to 0.70 with the right headers, and the program would still have accepted it. If the headers of an
-  image are wrong, the parts of the brain can be wrong too.
+* **An average head that lies wrongly on an MR can go unnoticed**, for example when the headers name a
+  wrong direction. The program measures how well the average head fits, from 0 to 1. Below 0.48 it refuses
+  hemispheres, lobes, cerebellum and brainstem, because wrong borders and sides are hard to see on the
+  slices. It still makes brain, ventricles, scalp and skull, with a warning as the first of their limits.
+  Below 0.36 it refuses everything.
+* **These two values rest on few images.** With right headers, 30 public series and four of the clinical
+  examination reached 0.49 to 0.73. The lowest was a T1 with contrast agent of a person with a brain
+  tumor. For a test, the headers of three public heads were given six wrong directions each. Three times
+  the program found the right place by itself and reached 0.66 to 0.70. The other fifteen times the
+  average head was turned by 51 to 180 degrees against the right place and reached 0.40 to 0.47. In all
+  fifteen cases the parts are refused, but for the other masks there is only the warning. A head computed
+  by the tests that lay back to front reached 0.52, which is enough for the parts, too.
+* Wrong directions were never tried on T2 and FLAIR. In the fifteen cases, only the place of the average
+  head was measured, not how wrong brain and ventricles were. One of these heads, turned upside down, went
+  through the whole program. The parts were refused, but brain, ventricles, scalp and skull were made with
+  the warning. The checks that scalp and skull have of their own did not notice that the head was upside
+  down.
 * **For CT, the match with the average head is not checked at all.** If it fails, the skull base begins at
   the wrong place, and the ventricles are looked for in the wrong place.
 * **The lower edge of the vault comes from the average head**, in MR and in CT. It does not follow the
