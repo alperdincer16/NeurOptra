@@ -8,7 +8,7 @@ import { closeSession, hasSession, openSession, session, type Session } from '..
 import { mainScene, redrawAll, redrawOverlays, redrawScenes, redrawSlices, slicePanes } from '../views/panes';
 import { analyzeTrajectory, resetAnalysis, useAnalysis } from './analysis';
 import { findMesh, findSeries, loadCase, resetCase, useCase } from './case';
-import { changePlan, currentStage, localVersions, openPlan, resetPlan, usePlan } from './plan';
+import { changePlan, currentStage, localVersions, openPlan, resetPlan, startReleasing, usePlan } from './plan';
 import { adoptMeshes } from './plan-data';
 import { watchSelection } from './edit';
 import { resetMaskEdits, saveMasks, hasUnsavedMasks } from './masks';
@@ -63,7 +63,7 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
       changePlan('', (d) => ({ ...d, data: { ...d.data, active_stage_id: saved.stageId as string } }), { undoable: false });
       usePlan.setState({ status: 'saved' });
     }
-    stop.push(connect(current), startAutosave(), watchSelection(), rememberWorkspace(caseId));
+    stop.push(connect(current), startAutosave(), startReleasing(), watchSelection(), rememberWorkspace(caseId));
     loadMasks();
     ready = true;
   } catch (error) {

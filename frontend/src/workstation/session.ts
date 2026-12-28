@@ -3,7 +3,7 @@
  * and surfaces that are loaded. Created when the page opens and released when it closes, so
  * that nothing of a patient stays in memory afterwards.
  */
-import { api } from '@/lib/api/client';
+import { api, gunzip, gzip } from '@/lib/api/client';
 import type { MeshVersion, Segmentation, Series } from '@/lib/api/types';
 import { createGeometryClient, type GeometryClient } from '@/lib/geometry/client';
 import type { MeshData } from '@/lib/geometry/mesh';
@@ -229,16 +229,20 @@ export class MaskStore extends Emitter {
 
 // ---------------------------------------------------------------- surfaces
 
-interface Surface { data: MeshData; gpu: GpuMesh; preview: boolean; usedAt: number }
+interface Surface { data: MeshData; gpu: GpuMesh; preview: boolean; usedAt: number; parking?: boolean }
 const LOD_TRIANGLES = 40_000;
-const SURFACE_BUDGET = 1.2e9;
+const SURFACE_BUDGET = 0.9e9;
+/** Made in this browser and not stored yet */
+export const isLocal = (versionId: string): boolean => versionId.startsWith('local-');
 
 export class MeshStore extends Emitter {
   private readonly surfaces = new Map<string, Surface>();
   private readonly full = new Map<string, Promise<MeshData>>();
+  /** Local versions that nothing has shown for a while, compressed without loss: they exist nowhere else */
+  private readonly parked = new Map<string, Uint8Array<ArrayBuffer>>();
   private readonly errors = new Map<string, string>();
   private readonly queue = new Queue(3);
-  constructor(private readonly background: GeometryClient, private readonly signal: AbortSignal) {
+  constructor(private readonly background: GeometryClient, private readonly signal: AbortSignal, private readonly budget = SURFACE_BUDGET) {
     super();
   }
 
@@ -261,11 +265,12 @@ export class MeshStore extends Emitter {
   data(versionId: string): Promise<MeshData> {
     const exact = this.exact(versionId);
     if (exact) return Promise.resolve(exact);
-    return this.full.get(versionId) ?? Promise.reject(new Error('This surface is no longer in memory. Reload the page.'));
+    return this.full.get(versionId) ?? this.unpark(versionId) ?? Promise.reject(new Error('This surface is no longer in memory. Reload the page.'));
   }
 
   /** Loads a version stored on the server, first as a preview when it is large. */
   load(version: Pick<MeshVersion, 'id' | 'triangle_count'>, priority = 1): Promise<MeshData> {
+    if (isLocal(version.id)) return this.data(version.id);
     const exact = this.exact(version.id);
     if (exact) return Promise.resolve(exact);
     let promise = this.full.get(version.id);
@@ -327,26 +332,66 @@ export class MeshStore extends Emitter {
     if (full) this.full.set(to, full);
     this.surfaces.delete(from);
     this.full.delete(from);
+    this.parked.delete(from);
   }
 
-  /** Versions that must stay in memory because they exist nowhere else. */
-  pinned: (versionId: string) => boolean = (id) => id.startsWith('local-');
+  private forget(versionId: string): void {
+    this.surfaces.get(versionId)?.gpu.dispose();
+    this.surfaces.delete(versionId);
+    this.full.delete(versionId);
+  }
 
+  /** Releases what was used longest ago. The server keeps stored versions; local ones are packed. */
   private makeRoom(): void {
     let total = [...this.surfaces.values()].reduce((sum, s) => sum + s.gpu.bytes, 0);
     for (const [id, surface] of [...this.surfaces].sort((a, b) => a[1].usedAt - b[1].usedAt)) {
-      if (total <= SURFACE_BUDGET || performance.now() - surface.usedAt < 10_000) break;
-      if (this.pinned(id)) continue;
+      if (total <= this.budget || performance.now() - surface.usedAt < 10_000) break;
       total -= surface.gpu.bytes;
-      surface.gpu.dispose();
-      this.surfaces.delete(id);
-      this.full.delete(id);
+      if (isLocal(id)) void this.park(id, surface);
+      else this.forget(id);
     }
+  }
+  private async park(versionId: string, surface: Surface): Promise<void> {
+    if (surface.parking) return;
+    surface.parking = true;
+    const { usedAt } = surface;
+    try {
+      const bytes = await gzip(await this.background.encode(surface.data));
+      // Shown again, stored or released in the meantime: nothing to do any more.
+      if (this.signal.aborted || this.surfaces.get(versionId) !== surface || surface.usedAt !== usedAt) return;
+      this.parked.set(versionId, bytes);
+      this.forget(versionId);
+    } catch {
+      // It simply stays as it is.
+    } finally {
+      surface.parking = false;
+    }
+  }
+  private unpark(versionId: string): Promise<MeshData> | null {
+    const bytes = this.parked.get(versionId);
+    if (!bytes) return null;
+    const promise = (async () => {
+      const data = await this.background.decode(await gunzip(bytes));
+      await this.accept(versionId, data, false);
+      this.parked.delete(versionId);
+      return data;
+    })();
+    this.full.set(versionId, promise);
+    promise.catch(() => this.full.delete(versionId));
+    return promise;
+  }
+
+  /** Lets go of local versions that nothing refers to any more and that were not used for a while. */
+  release(unused: (versionId: string) => boolean, idleMs: number): void {
+    const now = performance.now();
+    for (const [id, surface] of this.surfaces) if (isLocal(id) && now - surface.usedAt > idleMs && unused(id)) this.forget(id);
+    for (const id of this.parked.keys()) if (unused(id)) this.parked.delete(id);
   }
   dispose(): void {
     this.surfaces.forEach((surface) => surface.gpu.dispose());
     this.surfaces.clear();
     this.full.clear();
+    this.parked.clear();
   }
 }
 

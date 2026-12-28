@@ -121,6 +121,9 @@ export async function gzip(data: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   const stream = new Blob([data as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new CompressionStream('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
+export async function gunzip(data: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer> {
+  return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
 
 export interface DownloadedFile { blob: Blob; filename: string }
 async function download(path: string, options?: RequestOptions): Promise<DownloadedFile> {

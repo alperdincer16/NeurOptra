@@ -6,7 +6,7 @@ import { session } from '../session';
 import { stageObject } from './anatomy';
 import { findMesh, useCase } from './case';
 import { setView, view } from './view';
-import { activeStage, initialPlanData, newId, now, remapIds, updateObject, updateStage } from './plan-data';
+import { activeStage, initialPlanData, newId, now, referencedIds, remapIds, updateObject, updateStage } from './plan-data';
 
 export interface PlanMeta {
   /** Null until the plan is stored for the first time */
@@ -163,6 +163,27 @@ export async function addMesh(spec: NewMesh, mesh: Parameters<ReturnType<typeof 
   };
   useCase.setState((s) => ({ meshes: [...s.meshes, record] }));
   return stageObject(record);
+}
+
+/** Versions the plan needs: those it shows or was made from, and those that undo and redo return to. */
+function versionsInUse(): Set<string> {
+  const { document, past, future } = usePlan.getState();
+  const used = new Set<string>();
+  for (const { data, corrected } of [document, ...[...past, ...future].map((entry) => entry.before)]) {
+    for (const id of referencedIds(data).versions) used.add(id);
+    for (const id of Object.values(corrected)) used.add(id);
+  }
+  return used;
+}
+const RELEASE_EVERY_MS = 60_000;
+const RELEASE_IDLE_MS = 5 * 60_000;
+/** Intermediate shapes, like the positions of a slider, pile up in long sessions. Returns the function that stops it. */
+export function startReleasing(): () => void {
+  const timer = setInterval(() => {
+    const used = versionsInUse();
+    session().meshes.release((id) => !used.has(id), RELEASE_IDLE_MS);
+  }, RELEASE_EVERY_MS);
+  return () => clearInterval(timer);
 }
 
 const finalIds = new Map<string, string>();

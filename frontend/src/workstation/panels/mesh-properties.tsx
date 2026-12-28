@@ -2,7 +2,7 @@
 /** The selected structure: where it comes from, its size, its look, its versions, and tools to repair it. */
 import clsx from 'clsx';
 import { Boxes, Focus, Lock, LockOpen, Undo2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Badge, Banner, Button, ColorPicker, Datum, IconButton, KindBadge, MethodBadge, NumberField, ReviewBadge, Section, SelectField, Segmented, Slider, Spinner, Switch, Tooltip } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Mesh, MeshVersion, StageObject } from '@/lib/api/types';
@@ -21,6 +21,7 @@ import {
 import { baseVersion, meshOptions, useBusy } from '../state/operations';
 import { focusOn, setObject, toggleIsolate } from '../state/objects';
 import { changeData, changeObject, isSimulated, localVersions, usePlan, useStage } from '../state/plan';
+import { referencedIds } from '../state/plan-data';
 import { setView, useView } from '../state/view';
 import { resetTransform } from '../tools/edit';
 import { chooseMode } from '../tools/choose';
@@ -273,6 +274,8 @@ function Versions({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
   const planId = usePlan((s) => s.meta.id);
   const revision = usePlan((s) => s.meta.revision);
   const base = usePlan(() => baseVersion(mesh.id));
+  const document = usePlan((s) => s.document);
+  const needed = useMemo(() => new Set([...referencedIds(document.data).versions, ...Object.values(document.corrected)]), [document]);
   const deviation = useMeasures((s) => (s.deviation?.versionId === object.version_id ? s.deviation : null));
   const heat = useMeasures((s) => s.heat);
   const [comparing, setComparing] = useState<string | null>(null);
@@ -297,7 +300,8 @@ function Versions({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
   // Colors belong to one structure; they go when another one is selected.
   useEffect(() => () => showHeat(false), []);
 
-  const waiting = [...localVersions].filter(([, v]) => v.mesh_id === mesh.id && !v.label.startsWith('Reflected')).slice(-4);
+  // Not stored yet. Shapes that were replaced before they were stored are found in the editing history.
+  const waiting = [...localVersions].filter(([id, v]) => v.mesh_id === mesh.id && needed.has(id));
   const rows: Row[] = [
     ...waiting.map(([id, v]): Row => ({ id, number: null, kind: v.kind, label: v.label, at: null, by: null, deviation: null })).reverse(),
     ...(stored ?? (mesh.id.startsWith('local-') ? [] : [mesh.original_version])).filter((v) => !v.plan_id || v.plan_id === planId).toSorted((a, b) => b.number - a.number).map((v): Row => ({ id: v.id, number: v.number, kind: v.kind, label: v.label, at: v.created_at, by: v.created_by?.full_name ?? null, deviation: v.deviation })),
