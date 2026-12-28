@@ -662,6 +662,7 @@ def confirm_mfa(
     token = rt.sessions.rotate(session)
     rt.lockout.succeed(db, account)
     rt.audit(db, "auth.second_factor_enabled", user=user, resource_type="user", resource_id=user.id, ip=ip)
+    rt.send_after_commit(db, rt.messages.mfa_enabled(user.email))
     return codes, token
 
 

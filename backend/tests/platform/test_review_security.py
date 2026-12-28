@@ -176,7 +176,6 @@ def test_the_quota_also_holds_when_the_bytes_arrive(alice, app, database_url, tm
 
 
 def test_invitations_cannot_flood_a_mailbox(world, home, admin):
-    away = world.person("director", institution=world.institution(name="Away"), role="admin")
     target = {"email": "target@example.org", "role": "resident"}
     first = invite(world, admin, "target@example.org")
     again = admin.post("/institution/invitations", target, 201).json()  # replaces the first one
@@ -184,22 +183,32 @@ def test_invitations_cannot_flood_a_mailbox(world, home, admin):
     admin.delete(f"/institution/invitations/{again['id']}")  # withdrawing it does not give a message back
     admin.delete(f"/institution/invitations/{again['id']}", 404)
     assert admin.get("/institution/invitations").json() == []
-    away.post("/institution/invitations", target, 201)  # the third message within the hour, from anybody
+    admin.post("/institution/invitations", target, 201)  # the third message within the hour
 
-    for sender in (admin, away):
-        refusal = sender.post("/institution/invitations", target, 429)
-        assert refusal.json()["code"] == "too_many_invitations" and int(refusal.headers["Retry-After"]) > 0
+    refusal = admin.post("/institution/invitations", target, 429)
+    assert refusal.json()["code"] == "too_many_invitations" and int(refusal.headers["Retry-After"]) > 0
     assert len(mails_to(world, "target@example.org")) == accounts.MAILS_PER_HOUR
     # Refusing changed nothing: the invitation that was sent last still works
-    assert [item["email"] for item in away.get("/institution/invitations").json()] == ["target@example.org"]
-    info = world.anonymous().get(f"/auth/invitations/{token_of(world.outbox()[0].link)}").json()
-    assert info["institution_name"] == "Away"
+    assert [item["email"] for item in admin.get("/institution/invitations").json()] == ["target@example.org"]
+    world.anonymous().get(f"/auth/invitations/{token_of(world.outbox()[0].link)}", 200)
     admin.post("/institution/invitations", {"email": "other@example.org", "role": "resident"}, 201)
 
     clock.shift(timedelta(minutes=61))
     admin.sign_in("chief@example.org")
     admin.post("/institution/invitations", target, 201)
     assert len(mails_to(world, "target@example.org")) == accounts.MAILS_PER_HOUR + 1
+
+
+def test_nobody_can_use_up_the_invitations_of_another_institution(world, home, admin):
+    """Anybody can register an institution. Its invitations must not keep a hospital from sending one."""
+    stranger = world.person("stranger", institution=world.institution(name="Nowhere"), role="admin")
+    target = {"email": "newdoctor@example.org", "role": "surgeon"}
+    for _ in range(accounts.MAILS_PER_HOUR):
+        stranger.post("/institution/invitations", target, 201)
+    stranger.post("/institution/invitations", target, 429)
+    admin.post("/institution/invitations", target, 201)
+    info = world.anonymous().get(f"/auth/invitations/{token_of(world.outbox()[0].link)}").json()
+    assert info["institution_name"] == admin.get("/institution").json()["name"]
 
 
 def test_an_institution_sends_a_limited_number_of_invitations_per_hour(world, home, admin, monkeypatch):

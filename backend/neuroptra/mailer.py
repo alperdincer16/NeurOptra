@@ -216,6 +216,18 @@ class Messages:
             f"If this was not you, choose a new password at once:\n{self._origin}/forgot-password",
         )
 
+    def mfa_enabled(self, to: str) -> Email:
+        """Also to an owner who can no longer sign in, because somebody else did this with their own phone."""
+        return self._email(
+            to,
+            "Two-factor authentication was turned on",
+            "Two-factor authentication was just turned on for your NeurOptra account. From now on, signing "
+            "in needs a code from the authenticator app that was set up, or one of the recovery codes.\n\n"
+            "If this was not you, somebody used your account. An administrator of your institution, or the "
+            "person who runs the server, can remove the second factor. Then change your password at once:\n"
+            f"{self._origin}/forgot-password",
+        )
+
     def mfa_disabled(self, to: str) -> Email:
         return self._email(
             to,

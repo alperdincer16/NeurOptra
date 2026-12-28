@@ -463,6 +463,20 @@ def test_turning_the_second_factor_off(world):
     assert world.anonymous().sign_in("ada@example.org")["status"] == "authenticated"
 
 
+def test_the_owner_hears_that_a_second_factor_was_turned_on(world):
+    """Whoever did it at an open session with a phone of their own locks the owner out."""
+    browser = world.person("ada")
+    before = len(world.outbox())
+    secret = browser.post("/account/mfa/setup", {"password": PASSWORD}, 200).json()["secret"]
+    browser.post("/account/mfa/confirm", {"code": "000000"}, 422)
+    assert len(world.outbox()) == before  # nothing was turned on so far
+    browser.post("/account/mfa/confirm", {"code": code_of(secret)}, 200)
+    mail = world.outbox()[0]
+    assert len(world.outbox()) == before + 1 and mail.to == "ada@example.org"
+    assert "turned on" in mail.subject and "/forgot-password" in mail.body
+    assert secret not in mail.body
+
+
 def test_an_institution_can_require_the_second_factor(world):
     home = world.institution(require_mfa=True)
     browser = world.person("ada", institution=home)

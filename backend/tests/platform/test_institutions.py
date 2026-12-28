@@ -168,6 +168,20 @@ def test_a_member_who_lost_the_second_factor(world, home, admin, alice):
     assert entry["user"]["email"] == "chief@example.org" and entry["resource_id"] == member.user["id"]
 
 
+def test_whoever_requires_a_second_factor_has_one(world, home, admin):
+    """Otherwise the rule would open the setup without a password at an unattended screen."""
+    refusal = admin.patch(
+        "/institution/settings", admin.get("/institution").json()["settings"] | {"require_mfa": True}, 409
+    )
+    assert refusal.json()["code"] == "mfa_not_enabled" and "Security" in refusal.json()["detail"]
+    assert admin.get("/institution").json()["settings"]["require_mfa"] is False
+    assert admin.post("/account/mfa/setup", status=422).json()["errors"][0]["field"] == "password"
+    settings_of(admin, idle_timeout_minutes=45)  # the other rules need none
+    turn_on_mfa(admin)
+    settings_of(admin, require_mfa=True)
+    assert admin.get("/institution").json()["settings"]["require_mfa"] is True
+
+
 def test_a_new_second_factor_is_required_where_the_policy_says_so(world, home, admin):
     member = world.person("member", institution=home)
     turn_on_mfa(member)

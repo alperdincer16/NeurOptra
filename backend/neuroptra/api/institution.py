@@ -12,7 +12,7 @@ from neuroptra.api import bodies
 from neuroptra.api.responses import download
 from neuroptra.db import Session, lock_row
 from neuroptra.deps import Administrator, DbSession, Member, OwnInvitation, Principal, RuntimeDep
-from neuroptra.errors import not_found
+from neuroptra.errors import conflict, not_found
 from neuroptra.models import AuditEntry, Institution, Invitation
 from neuroptra.runtime import Runtime
 from neuroptra.schemas.accounts import (
@@ -73,6 +73,14 @@ def update_settings(
         wanted = InstitutionSettings.model_validate(current | body)
     except ValidationError as exc:
         raise bodies.refusal(exc) from None
+    if wanted.require_mfa and not institution.require_mfa and not principal.user.mfa_enabled:
+        # A session that is told to set one up right after signing in is not asked for the password.
+        # At a screen that was left alone, the rule would open that way to somebody else's phone.
+        raise conflict(
+            "mfa_not_enabled",
+            "Set up your own second factor first, under Settings, Security. Then you can require one from "
+            "every member.",
+        )
     if changed := institutions.change_settings(db, institution, wanted.model_dump()):
         _log(rt, db, principal, "institution.settings_changed", **changed)
     return institutions.present(db, institution)

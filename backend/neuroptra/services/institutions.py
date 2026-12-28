@@ -25,8 +25,9 @@ from neuroptra.services import accounts
 
 SETTINGS = tuple(InstitutionSettings.model_fields)
 
-# What one institution may send within an hour. An address gets at most accounts.MAILS_PER_HOUR
-# of them, whoever sends them.
+# What one institution may send within an hour. An address gets at most accounts.MAILS_PER_HOUR of
+# them. Those of other institutions do not count: anybody can register one, and could otherwise use
+# up the limit and so keep a hospital from inviting its own people.
 INVITATIONS_PER_HOUR = 50
 
 
@@ -221,11 +222,11 @@ def withdraw(invitation: Invitation) -> None:
     invitation.expires_at = invitation.created_at
 
 
-def _next_free(db: Session, sent_by_or_to: ColumnElement[bool], limit: int, now: datetime) -> datetime | None:
+def _next_free(db: Session, which: ColumnElement[bool], limit: int, now: datetime) -> datetime | None:
     """When the next invitation may go out, if ``limit`` of them were sent within the last hour."""
     sent = db.scalars(
         select(Invitation.created_at)
-        .where(sent_by_or_to, Invitation.created_at > now - timedelta(hours=1))
+        .where(which, Invitation.created_at > now - timedelta(hours=1))
         .order_by(Invitation.created_at.desc())
         .limit(limit)
     ).all()
@@ -236,20 +237,21 @@ def _check_mail_limits(db: Session, institution_id: str, email: str) -> None:
     """Anybody can register an institution, so invitations must not be a way to fill the mailbox
     of a stranger. Withdrawn and replaced invitations count: their emails were sent."""
     now = clock.utcnow()
-    for sent_by_or_to, limit, detail in (
+    own = Invitation.institution_id == institution_id
+    for which, limit, detail in (
         (
-            Invitation.email == email,
+            own & (Invitation.email == email),
             accounts.MAILS_PER_HOUR,
-            "This address was invited several times within the last hour. Send the next invitation later.",
+            "You invited this address several times within the last hour. Send the next invitation later.",
         ),
         (
-            Invitation.institution_id == institution_id,
+            own,
             INVITATIONS_PER_HOUR,
             f"Your institution sent {INVITATIONS_PER_HOUR} invitations within the last hour. Send the "
             "next ones later.",
         ),
     ):
-        if (free_at := _next_free(db, sent_by_or_to, limit, now)) is not None:
+        if (free_at := _next_free(db, which, limit, now)) is not None:
             seconds = max(1, int((free_at - now).total_seconds()) + 1)
             raise ApiError(429, "too_many_invitations", detail, headers={"Retry-After": str(seconds)})
 
