@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Mesh, Operation, PlanData, StageObject } from '@/lib/api/types';
 import { remapIds } from './ids';
-import { activeStage, adoptMeshes, clearAdjusted, duplicateStage, handOf, initialPlanData, insertStage, isOutdated, markAdjusted, moveStage, placeByHand, referencedIds, removeStage, stageStart, updateObject, updateStage } from './plan-data';
+import { activeStage, adoptMeshes, clearAdjusted, duplicateStage, handOf, initialPlanData, insertStage, isOutdated, markAdjusted, mergeUpdated, moveStage, placeByHand, referencedIds, removeStage, stageStart, updateObject, updateStage } from './plan-data';
 
 const mesh = (id: string, structure: string, version = `${id}-v1`): Mesh =>
   ({ id, structure, plan_id: null, color: '#ffffff', opacity: 1, current_version: { id: version }, original_version: { id: `${id}-v1` } }) as unknown as Mesh;
@@ -172,5 +172,52 @@ describe('plan data', () => {
     // The version chosen by hand counts as used by the plan, so it is stored and kept.
     const data: PlanData = { ...initialPlanData([]), stages: [mapped] };
     expect(referencedIds(data).versions.has('V')).toBe(true);
+  });
+
+  it('writes recomputed stages into the plan as it is by then', () => {
+    let plan = initialPlanData(meshes);
+    plan = insertStage(plan, plan.stages[0].id, 'Craniotomy', 'craniotomy');
+    plan = insertStage(plan, plan.stages[1].id, 'Dura', 'dural_opening');
+    const before = plan.stages;
+    const [first, second, third] = before;
+    // The computation gave the second and third stage new geometry.
+    const again = (stage: typeof second, version: string) => ({
+      ...updateObject(stage, 'skull', { version_id: version }), operations: [operation([{ mesh_id: 'skull', before_version_id: 'skull-v1', after_version_id: version }])], updated_at: 'computed', adjusted: undefined,
+    });
+    const computed = [first, again(second, 'skull-a'), again(third, 'skull-b')];
+
+    // Meanwhile: a note in the first stage, a note and a hidden brain in the second, a moved artery in the third.
+    const meanwhile = [
+      { ...first, notes: 'note 1' },
+      { ...updateObject(second, 'brain', { visible: false }), notes: 'note 2' },
+      { ...markAdjusted(updateObject(third, 'art', { transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1] }), 'art', 'moved'), updated_at: 'by hand' },
+    ];
+    const { stages, skipped } = mergeUpdated(meanwhile, before, computed);
+
+    expect(stages[0]).toBe(meanwhile[0]);
+    // Geometry and operations come from the computation, the rest from the plan as it is now.
+    expect(stages[1].notes).toBe('note 2');
+    expect(stages[1].objects.find((o) => o.mesh_id === 'skull')?.version_id).toBe('skull-a');
+    expect(stages[1].objects.find((o) => o.mesh_id === 'brain')?.visible).toBe(false);
+    expect(stages[1].operations).toHaveLength(1);
+    expect(stages[1].updated_at).toBe('computed');
+    // A stage whose geometry was changed meanwhile is kept as it is and named.
+    expect(skipped).toEqual(['Dura']);
+    expect(stages[2]).toBe(meanwhile[2]);
+
+    // Without changes in between, the result is the computed list.
+    expect(mergeUpdated(before, before, computed).stages).toEqual(computed);
+    // A stage deleted meanwhile is not brought back; a new one is left alone.
+    const added = { ...third, id: 'new', name: 'New' };
+    const reordered = mergeUpdated([first, third, added], before, computed);
+    expect(reordered.stages.map((stage) => stage.id)).toEqual([first.id, third.id, 'new']);
+    expect(reordered.stages[1].objects.find((o) => o.mesh_id === 'skull')?.version_id).toBe('skull-b');
+    expect(reordered.stages[2]).toBe(added);
+  });
+
+  it('forgets a hand mark when an operation replaces the object', () => {
+    const stage = markAdjusted(markAdjusted(activeStage(initialPlanData(meshes)), 'skull', 'reset'), 'art', 'moved');
+    expect(clearAdjusted(stage, ['skull']).adjusted).toEqual([{ mesh_id: 'art', moved: true }]);
+    expect(handOf(clearAdjusted(stage, ['skull', 'art']))).toBeUndefined();
   });
 });

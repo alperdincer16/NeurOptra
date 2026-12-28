@@ -196,6 +196,7 @@ function StepDetails({ data, readOnly }: { data: PlanData; readOnly: boolean }) 
     const result = from && (await updateFollowing(from.id));
     if (!result) return;
     if (result.updated.length) toast.success(`${plural(result.updated.length, 'step')} updated`, { description: result.updated.join(', ') });
+    if (result.changed.length) toast.warn(`${result.changed.length === 1 ? 'One step was' : `${result.changed.length} steps were`} changed meanwhile`, { description: `${result.changed.join(', ')}: kept as you changed ${result.changed.length === 1 ? 'it' : 'them'}. Update again.` });
     if (result.kept.length) toast.warn(`${result.kept.length === 1 ? 'One step was' : `${result.kept.length} steps were`} not updated`, { description: `${result.kept.join(', ')}: made with free-hand tools that cannot be repeated on other anatomy. Redo the work there if the change matters.`, durationMs: 12_000 });
   };
   return (

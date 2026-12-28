@@ -144,6 +144,39 @@ export function isOutdated(data: PlanData, stage: PlanStage): boolean {
   return data.stages.slice(base + 1, own).some((between) => between.operations.length > 0 || !!between.adjusted?.length);
 }
 
+const lookOf = ({ visible, opacity, color, wireframe, locked, material }: StageObject): string => JSON.stringify([visible, opacity, color, wireframe, locked, material ?? null]);
+
+/**
+ * Puts steps that were computed again into the plan as it is now. Computing takes a while, and
+ * the plan can change meanwhile: `before` is the list the computation started from, `computed`
+ * the same list with the recomputed steps. Only geometry and operations of those are taken; notes,
+ * measurements, the view and steps that were not computed stay as they are now. A step whose
+ * geometry was changed meanwhile is kept as it is (`skipped`): it then shows as out of date.
+ */
+export function mergeUpdated(current: PlanStage[], before: PlanStage[], computed: PlanStage[]): { stages: PlanStage[]; skipped: string[] } {
+  const skipped: string[] = [];
+  const stages = current.map((stage) => {
+    const at = before.findIndex((s) => s.id === stage.id);
+    if (at < 0 || computed[at] === before[at]) return stage;
+    const was = before[at];
+    const done = computed[at];
+    if (stage.updated_at !== was.updated_at || stage.operations.length !== was.operations.length) {
+      skipped.push(stage.name);
+      return stage;
+    }
+    // How an object looks is chosen per step: a choice made meanwhile wins.
+    const looked = new Map(was.objects.map((o) => [o.mesh_id, lookOf(o)]));
+    const objects = done.objects.map((o) => {
+      const own = stage.objects.find((x) => x.mesh_id === o.mesh_id);
+      return own && looked.has(o.mesh_id) && looked.get(o.mesh_id) !== lookOf(own)
+        ? { ...o, visible: own.visible, opacity: own.opacity, color: own.color, wireframe: own.wireframe, locked: own.locked, material: own.material }
+        : o;
+    });
+    return { ...stage, objects, operations: done.operations, based_on: done.based_on, adjusted: done.adjusted, updated_at: done.updated_at };
+  });
+  return { stages, skipped };
+}
+
 /** State of the stage's objects before its first operation; the starting point of a replay. */
 export function stageStart(stage: PlanStage): StageObject[] {
   const first = new Map<string, string | null>();

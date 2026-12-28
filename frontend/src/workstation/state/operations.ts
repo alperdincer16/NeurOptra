@@ -17,7 +17,7 @@ import { tissueOf, type Tissue } from './anatomy';
 import { findMesh, useCase } from './case';
 import { withFinalIds } from './ids';
 import { addMesh, addVersion, changePlan, currentStage, planData, usePlan, type NewMesh, type PlanDocument } from './plan';
-import { clearAdjusted, createStage, handOf, markAdjusted, newId, now, placeByHand, STAGE_KINDS, stageIndex, updateObject, updateStage } from './plan-data';
+import { clearAdjusted, createStage, handOf, markAdjusted, mergeUpdated, newId, now, placeByHand, STAGE_KINDS, stageIndex, updateObject, updateStage } from './plan-data';
 import { useUi } from './ui';
 import { view } from './view';
 import { mainScene } from '../views/panes';
@@ -226,7 +226,12 @@ export async function commit(type: string, outcome: OperationResult, stageId = c
   }
   const stage = await applyResult(before, type, result);
   if (currentStage().id === stageId) clearLive();
-  changePlan(result.label, (document) => ({ ...document, data: updateStage(document.data, stage.id, (now_) => ({ ...now_, objects: stage.objects, operations: stage.operations, updated_at: stage.updated_at })) }));
+  // What was set by hand no longer holds for the objects this operation made, in the step as it is now.
+  const made = stage.operations.at(-1)!.changes.map((change) => change.mesh_id);
+  changePlan(result.label, (document) => ({
+    ...document,
+    data: updateStage(document.data, stage.id, (now_) => ({ ...clearAdjusted(now_, made), objects: stage.objects, operations: stage.operations, updated_at: stage.updated_at })),
+  }));
 }
 
 /**
@@ -315,9 +320,10 @@ export function replaceReconstruction(meshId: string, versionId: string, label: 
  * in a step (a position, the fold of a flap, another version) is set again in the same order:
  * before the operations that followed it, and at the end.
  */
-export async function updateFollowing(fromStageId: string): Promise<{ updated: string[]; kept: string[] } | null> {
+export async function updateFollowing(fromStageId: string): Promise<{ updated: string[]; kept: string[]; changed: string[] } | null> {
   return busy('Updating the following steps', async () => {
-    let { stages } = planData();
+    const start = planData().stages;
+    let stages = start;
     const updated: string[] = [];
     const kept: string[] = [];
     for (let i = stageIndex(planData(), fromStageId) + 1; i < stages.length; i++) {
@@ -356,8 +362,16 @@ export async function updateFollowing(fromStageId: string): Promise<{ updated: s
       stages = stages.with(i, await applyHand(next, handOf(stage), stage.objects));
       updated.push(stage.name);
     }
-    if (updated.length) changePlan('Update following steps', (document) => ({ ...document, data: { ...document.data, stages } }));
-    return { updated, kept };
+    // The plan may have changed while this was computing: only what was computed is written.
+    let changed: string[] = [];
+    if (updated.length) {
+      changePlan('Update following steps', (document) => {
+        const merged = mergeUpdated(document.data.stages, start, stages);
+        changed = merged.skipped;
+        return { ...document, data: { ...document.data, stages: merged.stages } };
+      });
+    }
+    return { updated: updated.filter((name) => !changed.includes(name)), kept, changed };
   });
 }
 

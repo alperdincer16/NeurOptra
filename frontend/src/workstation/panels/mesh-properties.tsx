@@ -20,7 +20,7 @@ import {
 } from '../state/mesh-tools';
 import { baseVersion, meshOptions, useBusy } from '../state/operations';
 import { focusOn, setObject, toggleIsolate } from '../state/objects';
-import { changeData, changeObject, isSimulated, localVersions, usePlan, useStage } from '../state/plan';
+import { changeData, isSimulated, localVersions, usePlan, useStage } from '../state/plan';
 import { referencedIds } from '../state/plan-data';
 import { setView, useView } from '../state/view';
 import { resetTransform } from '../tools/edit';
@@ -331,7 +331,7 @@ function Versions({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
                   <>
                     <button type="button" disabled={comparing !== null} className="hover:text-text disabled:opacity-50" onClick={() => void compare(v.id)}>{comparing === v.id ? 'Comparing' : 'Compare'}</button>
                     {!readOnly && v.id !== base && <button type="button" className="hover:text-text" onClick={() => void restoreVersion({ id: v.id, kind: v.kind, number: v.number ?? 0 }, mesh.id)}>Use</button>}
-                    {!readOnly && v.id === base && <button type="button" className="hover:text-text" onClick={() => changeObject(`Reset ${mesh.name}`, mesh.id, { version_id: v.id })}>Use here</button>}
+                    {!readOnly && v.id === base && <button type="button" className="hover:text-text" onClick={() => resetToReconstruction(mesh.id)}>Use here</button>}
                   </>
                 )}
               </div>
