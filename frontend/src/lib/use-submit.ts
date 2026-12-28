@@ -1,7 +1,6 @@
 'use client';
 import { useState } from 'react';
 import { ApiError } from './api/client';
-import { noteAuthError } from './auth';
 
 /** State of one form submission: pending, the error as a sentence, and errors that belong to a field. */
 export function useSubmit() {
@@ -22,7 +21,6 @@ export function useSubmit() {
     try {
       await action();
     } catch (cause) {
-      noteAuthError(cause);
       setError(cause instanceof ApiError ? cause : new ApiError(0, 'client_error', cause instanceof Error ? cause.message : 'Something went wrong. Try again.'));
       if (cause instanceof ApiError && cause.fields.length) focusFirstInvalid();
     } finally {

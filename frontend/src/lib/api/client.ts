@@ -34,6 +34,14 @@ export function onSessionLost(listener: SessionLostListener): () => void {
   return () => sessionLostListeners.delete(listener);
 }
 
+type SecondFactorListener = () => void;
+const secondFactorListeners = new Set<SecondFactorListener>();
+/** Called when a request is refused because the session now needs a second factor. */
+export function onSecondFactorNeeded(listener: SecondFactorListener): () => void {
+  secondFactorListeners.add(listener);
+  return () => secondFactorListeners.delete(listener);
+}
+
 type ActivityListener = () => void;
 const activityListeners = new Set<ActivityListener>();
 /** Called after every successful foreground request, i.e. whenever the server extended the session. */
@@ -93,6 +101,8 @@ export async function request(path: string, options: RequestOptions = {}): Promi
     const error = await toApiError(response);
     if (error.status === 401 && (error.code === 'session_expired' || error.code === 'not_authenticated')) {
       sessionLostListeners.forEach((listener) => listener(error.code as 'session_expired' | 'not_authenticated'));
+    } else if (error.status === 401 && error.code.startsWith('mfa_')) {
+      secondFactorListeners.forEach((listener) => listener());
     }
     throw error;
   }

@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react';
 import { ApiError } from './api/client';
-import { noteAuthError, useAuth } from './auth';
+import { useAuth } from './auth';
 
 export interface Query<T> {
   key: string;
@@ -51,7 +51,6 @@ export async function loadResource<T>(query: Query<T>, background = false): Prom
     const data = await query.load(background);
     if (latest.get(query.key) === id) put(query.key, { data, error: null, loadedAt: Date.now() });
   } catch (cause) {
-    noteAuthError(cause);
     if (latest.get(query.key) !== id) return;
     const previous = entries.get(query.key) as Entry<T> | undefined;
     put(query.key, { data: previous?.data, error: toError(cause), loadedAt: Date.now() });

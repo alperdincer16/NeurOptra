@@ -8,7 +8,7 @@
  */
 import { create } from 'zustand';
 import { toast } from '@/components/ui/feedback';
-import { api, ApiError, onSessionActivity, onSessionLost, setCsrfToken } from './api/client';
+import { api, ApiError, onSecondFactorNeeded, onSessionActivity, onSessionLost, setCsrfToken } from './api/client';
 import type { AuthState } from './api/types';
 
 export type SessionEnd = 'expired' | 'signed_out';
@@ -68,6 +68,15 @@ export const useAuth = create<AuthStore>((set, get) => {
       if (!get().auth || get().auth?.status === 'anonymous') return;
       end('expired');
       tell({ type: 'ended', reason: 'expired' });
+    });
+    // An open session can suddenly need a second factor, because an administrator made it mandatory
+    // or it was turned on from another device. Asking for the state again leads to the right page,
+    // wherever the refused request came from.
+    let asked = 0;
+    onSecondFactorNeeded(() => {
+      if (Date.now() - asked < 3000) return;
+      asked = Date.now();
+      void get().refresh({ background: true });
     });
     channel?.addEventListener('message', ({ data }: MessageEvent<TabMessage>) => {
       if (data.type === 'activity') activityAt = Math.max(activityAt, data.at);
@@ -134,14 +143,6 @@ export function endSession(reason: SessionEnd): void {
   generation += 1;
   setCsrfToken(null);
   useAuth.setState({ auth: ANONYMOUS, loading: false, error: null, ended: reason });
-}
-
-/**
- * An open session can suddenly need a second factor, because an administrator made it mandatory
- * or it was turned on from another device. Asking for the state again leads to the right page.
- */
-export function noteAuthError(cause: unknown): void {
-  if (cause instanceof ApiError && cause.status === 401 && cause.code.startsWith('mfa_')) void useAuth.getState().refresh({ background: true });
 }
 
 // ---------------------------------------------------------- return paths

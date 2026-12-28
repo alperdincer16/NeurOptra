@@ -2,7 +2,6 @@
 import { useState } from 'react';
 import { toast } from '@/components/ui/feedback';
 import { saveFile, type DownloadedFile } from './api/client';
-import { noteAuthError } from './auth';
 
 /** Fetches a file and hands it to the browser. `busy` is the key of the one being prepared. */
 export function useDownload() {
@@ -13,7 +12,6 @@ export function useDownload() {
       saveFile(await fetchFile());
       return true;
     } catch (cause) {
-      noteAuthError(cause);
       toast.error('The file could not be prepared', cause);
       return false;
     } finally {
