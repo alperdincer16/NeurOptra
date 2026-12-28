@@ -1,7 +1,7 @@
 'use client';
 import clsx from 'clsx';
 import { Box, Check, ChevronRight, Copy, Download, MoreVertical, Pencil, SquareDashedMousePointer, Trash2, X } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { JobProgress, trackJob, useCaseJobs } from '@/components/cases/jobs';
 import { Badge, Button, Checkbox, confirm, Dialog, EmptyState, IconButton, Menu, MethodBadge, ReviewBadge, SelectField, Switch, toast, type MenuItem } from '@/components/ui';
 import { api } from '@/lib/api/client';
@@ -14,7 +14,7 @@ import { useStructures } from '@/lib/structures';
 import { useDownload } from '@/lib/use-download';
 import { AutoSegmentation, SegmentationReport } from './auto-segmentation';
 import { NameDialog } from './name-dialog';
-import { Block, Fact, Loaded, PhiReminder, Swatch, type CaseTabProps } from './parts';
+import { Block, Fact, GroupedList, Loaded, PhiReminder, Swatch, type CaseTabProps } from './parts';
 import { describeSeries } from './upload-zone';
 
 const replace = (saved: Segmentation) => setResource<Segmentation[]>(queries.segmentations(saved.case_id).key, (list) => list.map((entry) => (entry.id === saved.id ? saved : entry)));
@@ -35,10 +35,13 @@ export function SegmentationTab(props: CaseTabProps) {
   const list = segmentations.data ?? [];
   const chosen = list.filter((entry) => selected.has(entry.id));
   const waiting = list.filter((entry) => entry.review_status === 'unreviewed').length;
-  const severalSeries = new Set(list.map((entry) => entry.series_id)).size > 1;
+  const seriesOf = (entry: Segmentation) => series.data?.find((candidate) => candidate.id === entry.series_id);
+  const top = useRef<HTMLDivElement>(null);
+  // Progress and results are shown above the list, the form that starts a job is below it.
+  const showProgress = () => top.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 
   return (
-    <div>
+    <div ref={top} className="scroll-mt-28">
       {(active.length > 0 || report) && (
         <div className="mt-5 space-y-3">
           {active.map((job) => <div key={job.id} className="rounded-lg border border-line bg-surface p-4"><JobProgress job={job} /></div>)}
@@ -58,20 +61,19 @@ export function SegmentationTab(props: CaseTabProps) {
       >
         <Loaded resource={segmentations} what="segmentations">
           {(entries) => entries.length ? (
-            <ul className="border-t border-line">
-              {entries.map((entry) => (
+            <GroupedList entries={entries} titleOf={(entry) => { const images = seriesOf(entry); return images ? `On ${describeSeries(images)}` : ''; }}>
+              {(entry) => (
                 <Row
                   key={entry.id}
                   segmentation={entry}
-                  series={series.data?.find((candidate) => candidate.id === entry.series_id)}
-                  nameSeries={severalSeries}
+                  series={seriesOf(entry)}
                   mayEdit={mayEdit}
                   selected={selected.has(entry.id)}
                   onSelect={(on) => setSelected((current) => { const next = new Set(current); if (on) next.add(entry.id); else next.delete(entry.id); return next; })}
                   onExport={() => setExporting([entry])}
                 />
-              ))}
-            </ul>
+              )}
+            </GroupedList>
           ) : (
             <EmptyState icon={<SquareDashedMousePointer size={22} aria-hidden />} title="No segmentations yet">
               {!series.data?.length ? 'Add imaging first. Structures are segmented on the images of a series.' : mayEdit ? 'Let the software suggest structures below, or draw them by hand in the workstation.' : 'Nobody has segmented structures in this case.'}
@@ -80,13 +82,13 @@ export function SegmentationTab(props: CaseTabProps) {
         </Loaded>
       </Block>
 
-      {mayEdit && !!series.data?.length && <AutoSegmentation {...props} series={series.data} busy={active.some((job) => job.kind === 'segment')} />}
+      {mayEdit && !!series.data?.length && <AutoSegmentation {...props} series={series.data} present={list} busy={active.some((job) => job.kind === 'segment')} onStarted={showProgress} />}
       <ExportDialog {...props} items={exporting} series={series.data ?? []} onClose={() => setExporting(null)} />
     </div>
   );
 }
 
-function Row({ segmentation, series, nameSeries, mayEdit, selected, onSelect, onExport }: { segmentation: Segmentation; series: Series | undefined; nameSeries: boolean; mayEdit: boolean; selected: boolean; onSelect: (on: boolean) => void; onExport: () => void }) {
+function Row({ segmentation, series, mayEdit, selected, onSelect, onExport }: { segmentation: Segmentation; series: Series | undefined; mayEdit: boolean; selected: boolean; onSelect: (on: boolean) => void; onExport: () => void }) {
   const { label } = useStructures();
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -150,7 +152,7 @@ function Row({ segmentation, series, nameSeries, mayEdit, selected, onSelect, on
       <div className="flex items-center gap-3">
         <Checkbox checked={selected} onChange={onSelect} label={<span className="sr-only">Select {segmentation.name}</span>} />
         <Swatch color={segmentation.color} />
-        <div className={clsx('grid min-w-0 flex-1 items-center gap-x-6 gap-y-1', mayEdit ? 'md:grid-cols-[minmax(0,1fr)_15.5rem_11.5rem]' : 'md:grid-cols-[minmax(0,1fr)_15.5rem]')}>
+        <div className={clsx('grid min-w-0 flex-1 items-center gap-x-6 gap-y-1', mayEdit ? 'md:grid-cols-[minmax(0,1fr)_10rem_11.5rem] lg:grid-cols-[minmax(0,1fr)_15.5rem_11.5rem]' : 'md:grid-cols-[minmax(0,1fr)_15.5rem]')}>
           <div className="min-w-0">
             <button type="button" aria-expanded={open} className="flex max-w-full items-center gap-1 text-left font-medium hover:underline" onClick={() => setOpen(!open)}>
               <ChevronRight size={14} aria-hidden className={clsx('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
@@ -160,7 +162,6 @@ function Row({ segmentation, series, nameSeries, mayEdit, selected, onSelect, on
               {structure !== segmentation.name && `${structure}, `}
               {segmentation.voxel_count ? <span className="num whitespace-nowrap text-xs">{formatMeasure(segmentation.volume_ml, 'mL')}</span> : 'empty'}
               {`, version ${segmentation.version}`}
-              {nameSeries && series && `, on ${describeSeries(series)}`}
             </p>
           </div>
           <div className="flex flex-wrap gap-1.5 max-md:pl-[18px]">

@@ -16,6 +16,9 @@ import { describeSeries } from './upload-zone';
 
 const replaceSeries = (saved: Series) => setResource<Series[]>(queries.series(saved.case_id).key, (list) => list.map((entry) => (entry.id === saved.id ? saved : entry)));
 
+/** What the server says about a series whose position relative to the reference series is not known. */
+export const alignmentWarning = (series: Series) => series.warnings.find((warning) => warning.code === 'unregistered');
+
 export const seriesGeometry = (series: Series): string => `${series.dims.join(' × ')}, ${series.spacing.map((mm) => mm.toFixed(2)).join(' × ')} mm`;
 
 export function SeriesList({ item, mayEdit, series, onRegister }: CaseTabProps & { series: Series[]; onRegister: (moving: Series) => void }) {
@@ -30,7 +33,7 @@ function SeriesRow({ item, series, mayEdit, several, onRegister }: { item: Case;
   const [open, setOpen] = useState(false);
   const { busy, run } = useDownload();
   const isReference = item.reference_series_id === series.id;
-  const unaligned = series.warnings.find((warning) => warning.code === 'unregistered');
+  const unaligned = alignmentWarning(series);
   const notes = series.warnings.filter((warning) => warning.severity !== 'info' && warning !== unaligned).length;
   const name = describeSeries(series);
 

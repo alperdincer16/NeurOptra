@@ -18,7 +18,7 @@ export const segmentation: HelpTopic = {
             [<MethodBadge key="a" method="automated" />, 'An algorithm found the structure in the voxels of this patient.'],
             [<MethodBadge key="e" method="estimated" />, 'Inferred from an atlas or a geometric rule. The structure is not directly seen in the images, and its true position can differ.'],
             [<MethodBadge key="m" method="manual" />, 'Drawn by a person.'],
-            [<MethodBadge key="c" method="edited" />, 'Automated or estimated, then corrected by a person. The share of changed voxels is recorded.'],
+            [<MethodBadge key="c" method="edited" />, 'Automated or estimated, then changed by a person. The share of changed voxels is recorded.'],
             [<MethodBadge key="i" method="imported" />, 'Came with an uploaded file. NeurOptra does not know how it was made.'],
           ]}
         />
@@ -31,7 +31,7 @@ export const segmentation: HelpTopic = {
         <>
           <ol>
             <li>Open the Segmentation tab and choose a series.</li>
-            <li>The list shows for this series which structures can be produced, which would only be estimates, and which have to be drawn by hand. Each entry gives the reason.</li>
+            <li>The list shows for this series which structures can be produced, which would only be estimates, and which have to be drawn by hand. Each entry gives the reason. In a case about the spine, structures of the head are left out until you choose <strong>List them too</strong>, and the other way round.</li>
             <li>Select what you need and choose <strong>Segment structures</strong>. The 3D models are built in the same step.</li>
           </ol>
           <p>If a structure cannot be found in the images, it is skipped and the report says why. NeurOptra does not fill the gap with generic anatomy.</p>

@@ -12,7 +12,7 @@ export const start: HelpTopic = {
       title: 'Try it with a sample case',
       body: (
         <>
-          <p>A sample case is the quickest way to see what the software does, and nothing in it can go wrong.</p>
+          <p>A sample case is the quickest way to see what the software does, and nothing in it can go wrong. The cranial case shows a right frontal glioma, the spinal one a tumor inside the dura at L2. Both are synthetic; the notes of each case say what was simplified or invented.</p>
           <ol>
             <li>Open <Link href="/cases">Cases</Link> and choose <strong>Open the cranial sample case</strong> or <strong>Open the spine sample case</strong>.</li>
             <li>Wait until the case is prepared. You can leave the page meanwhile.</li>
@@ -59,7 +59,7 @@ export const start: HelpTopic = {
           <dt>Model</dt>
           <dd>The surface built from a segmentation, or a surface you imported.</dd>
           <dt>Plan</dt>
-          <dd>A simulated operation: a sequence of stages, each showing the anatomy after one more surgical step.</dd>
+          <dd>A simulated operation: a sequence of steps, each showing the anatomy after one more part of the surgery.</dd>
           <dt>Reference series</dt>
           <dd>The series whose coordinates the whole case uses. Every model, point and measurement refers to it.</dd>
         </dl>

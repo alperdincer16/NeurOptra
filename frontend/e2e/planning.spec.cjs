@@ -98,7 +98,7 @@ test('a corrected model keeps its original, and both can be exported', async ({ 
   const dialog = page.getByRole('dialog', { name: 'Export Skull' });
   const stl = await downloadFrom(page, () => dialog.getByRole('button', { name: 'Export', exact: true }).click());
   expect(stl.name).toMatch(/\.stl$/);
-  expect(stl.content.subarray(0, 80).toString('latin1')).toContain('SPACE=LPS');
+  expect(stl.content.subarray(0, 80).toString('latin1')).toContain('SPACE=RAS');
   expect(stl.content.readUInt32LE(80)).toBe(12); // triangles of the box
   await expect(dialog).toHaveCount(0);
   await page.getByRole('button', { name: 'Export all' }).click();
@@ -138,7 +138,7 @@ test('plans are branched, preferred, restored, exported and deleted', async ({ p
     await page.getByRole('menuitem', { name: item }).click();
   };
   const row = (name) => page.getByRole('listitem').filter({ has: page.getByRole('link', { name, exact: true }) });
-  await expect(row('Pterional').getByText('2 stages')).toBeVisible();
+  await expect(row('Pterional').getByText('2 steps')).toBeVisible();
   await expect(row('Pterional').getByRole('link', { name: 'Open' })).toHaveAttribute('href', `${address}/workstation?plan=${plan.id}`);
 
   await actions('Pterional', 'Mark as preferred');
@@ -168,12 +168,12 @@ test('plans are branched, preferred, restored, exported and deleted', async ({ p
   await expect(comment.getByRole('link', { name: 'In the plan Pterional, open in the workstation' })).toHaveAttribute('href', `${address}/workstation?plan=${plan.id}`);
   await page.getByRole('tab', { name: 'Plans' }).click();
 
-  // The first save had one stage. Restoring it makes another version.
+  // The first save had one step. Restoring it makes another version.
   await actions('Pterional', 'Earlier versions');
   const versions = page.getByRole('dialog', { name: 'Earlier versions' });
-  await versions.getByRole('listitem').filter({ hasText: '1 stage' }).getByRole('button', { name: 'Restore' }).click();
+  await versions.getByRole('listitem').filter({ hasText: '1 step' }).getByRole('button', { name: 'Restore' }).click();
   await expect(page.getByText('Version 1 restored')).toBeVisible();
-  await expect(row('Pterional').getByText('1 stage,')).toBeVisible();
+  await expect(row('Pterional').getByText('1 step,')).toBeVisible();
 
   await actions('Pterional', 'Delete plan');
   await page.getByRole('dialog').getByRole('button', { name: 'Delete plan' }).click();

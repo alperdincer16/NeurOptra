@@ -11,6 +11,7 @@ import { retractTissue } from './corridor';
 import { visibleArea, workingAngles } from './exposure';
 import { detachAbove, openLayer } from './open';
 import { debulk } from './resect';
+import { screwFit } from './screw';
 import { sightPrism } from './sight';
 
 export type MaskOperation =
@@ -54,6 +55,9 @@ export const surgeryOps = {
   sightPrism,
   async visibleArea(...args: Parameters<typeof visibleArea>): Promise<ReturnType<typeof visibleArea>> {
     return visibleArea(...args);
+  },
+  async screwFit(...args: Parameters<typeof screwFit>): Promise<ReturnType<typeof screwFit>> {
+    return screwFit(...args);
   },
   async workingAngles(...args: Parameters<typeof workingAngles>): Promise<ReturnType<typeof workingAngles>> {
     return workingAngles(...args);

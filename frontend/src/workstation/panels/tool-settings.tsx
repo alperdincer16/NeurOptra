@@ -7,9 +7,9 @@ import type { SculptBrush, SelectionMode } from '@/lib/geometry/contract';
 import { formatCount, formatMeasure, formatPercent, formatVolume } from '@/lib/format';
 import { incisionPreset, INCISIONS } from '@/lib/surgery/presets';
 import { isIdentity, pathLength, rotationAbout, scale, translation } from '@/lib/vec';
-import { applyBox, applyCorridor, clearAccess, corridorPath, corridorSize, currentCorridor, placeBox, resizeCorridor, setBox, showCorridor, useSpineBox } from '../state/access';
+import { applyBox, applyCorridor, clearAccess, corridorPath, corridorSize, currentCorridor, isLevelwise, placeBox, resizeCorridor, setBox, showCorridor, useSpineBox } from '../state/access';
 import { useCarving } from '../state/carving';
-import { useCase } from '../state/case';
+import { findMesh, useCase } from '../state/case';
 import { applyCut, cancelCut, showCut, useCut } from '../state/cut';
 import { changeSelection, setSelection, useEdit } from '../state/edit';
 import { applyOutline, coveredBy, lastIncision, reflectLastIncision, refreshOutline, setDraft, useOutline, usesPreset, type OutlineTool } from '../state/outline';
@@ -345,15 +345,16 @@ function CraniotomySettings() {
 
 function DuraSettings() {
   const [o, set] = useOutlineOptions('dura');
-  const dura = useStage().objects.some((x) => useCase.getState().meshes.find((m) => m.id === x.mesh_id)?.structure === 'dura');
+  const dura = useStage().objects.some((x) => ['dura', 'spinal_canal'].includes(findMesh(x.mesh_id)?.structure ?? ''));
   if (!dura) return <Banner tone="info" title="No dura in this case">The dura is rarely visible on routine images. Create it in Segment mode, automatically as an estimated layer or by hand.</Banner>;
   return (
     <>
       <SelectField small ariaLabel="Shape of the opening" value={o.shape} onChange={(v) => set({ shape: v as typeof o.shape }, true)} options={[
-        { value: 'c-shape', label: 'C-shaped flap', description: 'Turned over its base' }, { value: 'cruciate', label: 'Cruciate', description: 'Two crossing cuts, four flaps' },
+        { value: 'c-shape', label: 'C-shaped flap', description: 'Turned over its base' }, { value: 'straight', label: 'Straight, two flaps', description: 'A long cut with short cross-cuts at its ends' }, { value: 'cruciate', label: 'Cruciate', description: 'Two crossing cuts, four flaps' },
         { value: 'circle', label: 'Excision', description: 'A round piece is removed' }, { value: 'free', label: 'Draw freehand' },
       ]} />
-      {o.shape !== 'free' && <Slider label="Size" value={o.sizeMm} min={5} max={120} step={1} format={mm} onChange={(sizeMm) => set({ sizeMm })} />}
+      {o.shape !== 'free' && <Slider label={o.shape === 'straight' ? 'Length' : 'Size'} value={o.sizeMm} min={5} max={120} step={1} format={mm} onChange={(sizeMm) => set({ sizeMm })} />}
+      {o.shape === 'straight' && <Slider label="Width" value={o.widthMm} min={3} max={60} step={1} format={mm} onChange={(widthMm) => set({ widthMm })} />}
       {o.shape !== 'free' && o.shape !== 'circle' && <Slider label="Rotation" value={o.rotationDeg} min={-180} max={180} step={5} format={degrees} onChange={(rotationDeg) => set({ rotationDeg })} />}
       {o.shape !== 'circle' && <FlapShape angleDeg={o.angleDeg} bendRadiusMm={o.bendRadiusMm} onChange={(change) => set(change)} />}
       <OutlineActions tool="dura" closed={o.shape === 'circle'} label="Open dura" idle={o.shape === 'free' ? 'Draw the incision on the dura.' : 'Click on the dura in the middle of the bony opening.'} />
@@ -366,11 +367,11 @@ const LEVELS: Record<ToolOptions['laminectomy']['kind'], string> = {
 };
 function LaminectomySettings() {
   const o = useOptions((s) => s.laminectomy);
-  const box = useSpineBox((s) => s.box);
+  const { box, level } = useSpineBox();
   const working = useBusy((s) => !!s.label);
   const set = (change: Partial<typeof o>, replace = false) => {
     setOptions('laminectomy', change);
-    if (box && replace) placeBox(box.center);
+    if (box && replace) placeBox(box.center, level);
   };
   const size = box?.size ?? [o.widthMm, o.depthMm, o.heightMm];
   const resize = (axis: number, key: 'widthMm' | 'depthMm' | 'heightMm', value: number) => {
@@ -381,6 +382,12 @@ function LaminectomySettings() {
     <>
       <SelectField small ariaLabel="Procedure" value={o.kind} onChange={(kind) => set({ kind: kind as typeof o.kind }, true)} options={(Object.keys(SPINE_LABELS) as (typeof o.kind)[]).map((key) => ({ value: key, label: SPINE_LABELS[key], description: LEVELS[key] }))} />
       {o.kind !== 'laminectomy' && <Pair label={o.kind === 'laminoplasty' ? 'Opens on' : 'Side'}><Segmented size="sm" ariaLabel="Side" value={o.side} onChange={(side) => set({ side }, true)} options={[{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }]} /></Pair>}
+      {level && isLevelwise(o.kind) && (
+        <>
+          <Pair label="Level"><span className="truncate text-xs text-ink">{findMesh(level)?.name}</span></Pair>
+          <Switch label="Also cut neighboring levels" checked={o.neighbors} onChange={(neighbors) => set({ neighbors })} />
+        </>
+      )}
       <Num label="Width" value={size[0]} min={3} max={80} step={1} onChange={(v) => resize(0, 'widthMm', v)} />
       <Num label="Height" value={size[2]} min={3} max={200} step={1} onChange={(v) => resize(2, 'heightMm', v)} />
       <Num label="Depth" value={size[1]} min={5} max={100} step={1} onChange={(v) => resize(1, 'depthMm', v)} />

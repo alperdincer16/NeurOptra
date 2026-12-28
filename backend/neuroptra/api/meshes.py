@@ -42,7 +42,7 @@ from neuroptra.schemas.imaging import (
 from neuroptra.services import images, masks, removal, surfaces, tracts
 
 router = APIRouter()
-_KIND = {"original": "", "edited": ", corrected", "simulated": ", simulated"}
+_KIND = {"original": "", "edited": ", edited", "simulated": ", simulated"}
 
 
 def _present(ctx: ItemContext[Mesh]) -> MeshOut:

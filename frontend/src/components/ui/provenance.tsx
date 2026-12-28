@@ -1,7 +1,7 @@
 'use client';
 /**
  * Where a structure or a number comes from. Used everywhere the interface shows anatomy, so
- * that original, automated, estimated, corrected and simulated content can never be confused.
+ * that original, automated, estimated, edited and simulated content can never be confused.
  * Meaning is carried by the words; color only supports them.
  */
 import { Tooltip } from './tooltip';
@@ -12,7 +12,7 @@ const methods: Record<SegmentationMethod, { label: string; tone: Tone; meaning: 
   automated: { label: 'Automated', tone: 'auto', meaning: 'Found by an algorithm in this patient’s images. Needs human review.' },
   estimated: { label: 'Estimated', tone: 'warn', meaning: 'Inferred from an atlas or a geometric rule, not directly seen in the images.' },
   manual: { label: 'Manual', tone: 'ok', meaning: 'Drawn by a person.' },
-  edited: { label: 'Corrected', tone: 'ok', meaning: 'Produced by an algorithm, then corrected by a person.' },
+  edited: { label: 'Edited', tone: 'ok', meaning: 'Produced by an algorithm, then changed by a person.' },
   imported: { label: 'Imported', tone: 'neutral', meaning: 'Loaded from a file. NeurOptra did not verify how it was made.' },
 };
 export function MethodBadge({ method }: { method: SegmentationMethod }) {
@@ -32,7 +32,7 @@ export function ReviewBadge({ status }: { status: ReviewStatus }) {
 
 const kinds: Record<MeshVersion['kind'], { label: string; tone: Tone; meaning: string }> = {
   original: { label: 'Original', tone: 'accent', meaning: 'The reconstruction exactly as derived from the images. It is never changed.' },
-  edited: { label: 'Corrected', tone: 'ok', meaning: 'A person changed the reconstruction. The original is kept.' },
+  edited: { label: 'Edited', tone: 'ok', meaning: 'A person changed the reconstruction. The original is kept.' },
   simulated: { label: 'Simulated', tone: 'sim', meaning: 'Changed by a simulated surgical step. This is not the patient’s anatomy.' },
 };
 export function KindBadge({ kind, origin }: { kind: MeshVersion['kind']; origin?: Mesh['origin'] }) {

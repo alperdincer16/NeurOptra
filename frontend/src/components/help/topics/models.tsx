@@ -4,16 +4,16 @@ import { Caution, HelpTable, type HelpTopic } from '../parts';
 export const models: HelpTopic = {
   slug: 'models',
   title: 'Models',
-  summary: 'Original and corrected surfaces, deviation, and export for other software.',
+  summary: 'Original and edited surfaces, deviation, and export for other software.',
   intro: <p>A model is the surface of one structure. NeurOptra builds it from a segmentation, or you import it.</p>,
   sections: [
     {
       id: 'versions',
-      title: 'Original, corrected and simulated',
+      title: 'Original, edited and simulated',
       body: (
         <>
           <p>The first surface built from a segmentation is the <strong>original</strong>. It can never be overwritten.</p>
-          <p>A <strong>correction</strong> repairs the reconstruction, for example a spike or a hole. The newest correction is the current version, which new plans start from. You can restore the original or an earlier correction on the Models tab.</p>
+          <p>An <strong>edited</strong> version is the reconstruction after a person changed it, for example to remove a spike or close a hole. The newest one is the current version, which new plans start from. You can restore the original or an earlier version on the Models tab.</p>
           <p>A <strong>simulated</strong> version is the result of a surgical step, such as a skull after a craniotomy. It belongs to its plan and never replaces the anatomy.</p>
         </>
       ),
@@ -23,7 +23,7 @@ export const models: HelpTopic = {
       title: 'Deviation',
       body: (
         <>
-          <p>Smoothing makes a surface pleasant to look at and moves it away from the data. The deviation says how far: the largest and the average distance to the surface of the segmentation, or, for corrections, to the original.</p>
+          <p>Smoothing makes a surface pleasant to look at and moves it away from the data. The deviation says how far: the largest and the average distance to the surface of the segmentation, or, for edited versions, to the original.</p>
           <p>Compare it with the voxel size. A deviation below one voxel is within what the scan can resolve anyway.</p>
         </>
       ),
@@ -43,8 +43,8 @@ export const models: HelpTopic = {
       title: 'Import surfaces',
       body: (
         <>
-          <p>Upload STL, OBJ, PLY, GLTF or GLB files on the Imaging tab. Surface files rarely say which unit and which axes they use. Set both in the upload options if you know them.</p>
-          <Caution><p>Check an imported surface against the images before you use it. If it is mirrored or rotated, it was written in the other coordinate system: delete it and import it with the other setting.</p></Caution>
+          <p>Upload STL, OBJ, PLY, GLTF or GLB files on the Imaging tab. Surface files rarely say which unit and which axes they use. If a file says nothing, NeurOptra assumes millimeters and LPS, as 3D Slicer does. Set both in the upload options if you know better.</p>
+          <Caution><p>Check an imported surface against the images before you use it. If it is turned by 180 degrees, it was written in the other coordinate system: delete it and import it with the other setting.</p></Caution>
         </>
       ),
     },
@@ -62,7 +62,7 @@ export const models: HelpTopic = {
               ['GLB', 'Yes', 'Presentations, web and mobile viewers'],
             ]}
           />
-          <p>Coordinates are millimeters in the space of the reference series. Choose <strong>RAS</strong> for research software and <strong>LPS</strong> for software that follows DICOM. GLB prescribes meters, so NeurOptra writes that format in meters.</p>
+          <p>Coordinates are millimeters in the space of the reference series. Choose <strong>RAS</strong> for research software and <strong>LPS</strong> for software that follows DICOM. The file states the choice, and 3D Slicer reads it. GLB prescribes meters, so NeurOptra writes that format in meters.</p>
           <p>Surfaces with simulated steps are exported from the workstation. Before you upload an exported model anywhere, remember that the shape of a head can identify a person. See <Link href="/help/limitations">Known limitations</Link>.</p>
         </>
       ),

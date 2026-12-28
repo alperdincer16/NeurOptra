@@ -13,7 +13,7 @@ export const sharing: HelpTopic = {
         <>
           <p>Open the Sharing tab, enter the email address of your colleague, and choose what they may do. They need a NeurOptra account on this installation with a confirmed email address.</p>
           <HelpTable
-            head={['', 'View', 'Edit', 'Owner']}
+            head={['Action', 'View', 'Edit', 'Owner']}
             rows={[
               ['Open, measure, export', 'Yes', 'Yes', 'Yes'],
               ['Change images, segmentations, models and plans', 'No', 'Yes', 'Yes'],
@@ -30,7 +30,7 @@ export const sharing: HelpTopic = {
       title: 'Comments',
       body: (
         <>
-          <p>Everyone with access can read the comments of a case. In the workstation you can attach a comment to a point in the anatomy; the Comments tab links back to it. Mark a comment as resolved when it is dealt with. It stays available under <strong>All</strong>.</p>
+          <p>Everyone with access can read the comments of a case. In the workstation you can attach a comment to a point in the anatomy and to a step of the plan; the Comments tab links back to that plan. Mark a comment as resolved when it is dealt with. It stays available under <strong>All</strong>.</p>
           <p>Comments are stored as written. Do not mention the patient by name.</p>
         </>
       ),

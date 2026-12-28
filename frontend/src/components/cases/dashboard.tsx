@@ -68,19 +68,21 @@ export function Dashboard() {
   const shown = useLatest(data);
   const { data: facets } = useResource(queries.facets());
   const { data: recent } = useResource(queries.cases({ sort: 'opened', limit: 5 }));
-  const { data: any } = useResource(queries.cases({ status: 'all', limit: 1 }));
+  const { data: any, error: unknown } = useResource(queries.cases({ status: 'all', limit: 1 }));
 
   const change = (name: FilterName, value: string) => url.set({ [name]: value, page: null });
   const clear = () => url.set({ ...Object.fromEntries(filterNames.map((name) => [name, null])), q: null, page: null });
 
   const isNew = any?.total === 0 && !narrowed;
+  // An empty list can also mean that everything is archived. The page waits until it knows which one it is.
+  const undecided = !any && !unknown && !narrowed && !shown?.items.length;
   const pages = Math.max(1, Math.ceil((shown?.total ?? 0) / PAGE));
 
   return (
     <main id="content" className={clsx(pageWidth, 'pb-12 pt-6')}>
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <h1 className="text-[26px] font-medium leading-tight tracking-[-0.022em] [font-stretch:86%]">Cases</h1>
-        {mayCreate && !isNew && (
+        {mayCreate && !isNew && !undecided && (
           <div className="flex gap-2">
             <Menu
               align="end"
@@ -92,7 +94,9 @@ export function Dashboard() {
         )}
       </div>
 
-      {isNew ? (
+      {undecided ? (
+        <div className="flex justify-center py-32 text-faint"><Spinner size={20} label="Loading cases" /></div>
+      ) : isNew ? (
         <Welcome mayCreate={mayCreate} samples={samples} onCreate={() => setCreating(true)} />
       ) : (
         <>

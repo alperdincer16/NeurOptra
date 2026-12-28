@@ -84,7 +84,7 @@ for (const id of ['trajectory', 'screw', 'electrode'] as const) {
       if (!at) return false;
       if (!entry) {
         entry = at;
-        setView({ hint: 'Now click the target.', cursor: at }); // the slices show what lies under the point
+        setView({ hint: id === 'screw' ? 'Now click a point along the pedicle, best on the axial slice.' : 'Now click the target.', cursor: at }); // the slices show what lies under the point
         redrawOverlays();
         return;
       }

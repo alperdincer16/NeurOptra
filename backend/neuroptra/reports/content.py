@@ -269,8 +269,8 @@ def _source(mesh: MeshOut) -> str:
     if mesh.origin == "simulation":
         return "Simulation"
     source = METHOD.get(mesh.source_method or "", "Imported")
-    if mesh.current_version.kind == "edited" and source != "Corrected":
-        return f"{source}, model corrected"
+    if mesh.current_version.kind == "edited" and source != "Edited":
+        return f"{source}, model edited"
     return source
 
 

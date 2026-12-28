@@ -6,10 +6,11 @@ import { create } from 'zustand';
 import type { PlanStage, StageObject, Trajectory, Vec3 } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { transformMesh } from '@/lib/geometry/mesh';
+import type { ScrewFit } from '@/lib/surgery/screw';
 import { along, angleAt, dist, dot, isIdentity, normalize, pathLength, sub } from '@/lib/vec';
 import { corridorRadius } from '../engine/shapes';
 import { session } from '../session';
-import { isLoose } from './anatomy';
+import { isLoose, tissueOf } from './anatomy';
 import { findMesh, useCase } from './case';
 import { planData } from './plan';
 import { tractToPath, tractView, useTracts } from './tracts';
@@ -45,6 +46,8 @@ export interface TrajectoryAnalysis {
   /** What lies on the straight line in front of the entry point and would block view and instruments, from outside in */
   before: string[];
   structures: Clearance[];
+  /** For screws: how far they stay in bone. Null without bone around them */
+  screw: ScrewFit | null;
 }
 
 export const useAnalysis = create<{ results: Record<string, TrajectoryAnalysis> }>(() => ({ results: {} }));
@@ -85,7 +88,7 @@ export function analyzeTrajectory(trajectory: Trajectory, stage: PlanStage): voi
   if (before?.key === key) return;
   const base: TrajectoryAnalysis = {
     key, status: 'running', error: null, lengthMm: pathLength(trajectory.points), bendDeg: bend(trajectory.points), angles: pathAngles(trajectory.points),
-    before: before?.before ?? [], structures: before?.structures ?? [],
+    before: before?.before ?? [], structures: before?.structures ?? [], screw: before?.screw ?? null,
   };
   const put = (result: TrajectoryAnalysis) => useAnalysis.setState((s) => ({ results: { ...s.results, [trajectory.id]: result } }));
   put(base);
@@ -95,7 +98,7 @@ export function analyzeTrajectory(trajectory: Trajectory, stage: PlanStage): voi
   );
 }
 
-async function compute(trajectory: Trajectory, objects: StageObject[], tracts: { id: string; name: string; color: string }[], critical: Set<string>): Promise<Pick<TrajectoryAnalysis, 'before' | 'structures'>> {
+async function compute(trajectory: Trajectory, objects: StageObject[], tracts: { id: string; name: string; color: string }[], critical: Set<string>): Promise<Pick<TrajectoryAnalysis, 'before' | 'structures' | 'screw'>> {
   const { background, meshes } = session();
   const { points } = trajectory;
   const out: Clearance[] = [];
@@ -103,6 +106,8 @@ async function compute(trajectory: Trajectory, objects: StageObject[], tracts: {
   // Starts a little off the entry point, which usually lies on a surface itself.
   const ahead = [along(points[0], outwards, OUTSIDE_MM), along(points[0], outwards, 1.5)];
   const blocking: { name: string; atMm: number }[] = [];
+  const bones: MeshData[] = [];
+  const screw = trajectory.implant?.kind === 'screw' ? trajectory.implant : null;
   for (const object of objects) {
     const mesh = findMesh(object.mesh_id);
     if (!mesh) continue;
@@ -111,6 +116,7 @@ async function compute(trajectory: Trajectory, objects: StageObject[], tracts: {
     const closed = meshes.peek(object.version_id)?.gpu.prepared.closed ?? false;
     const inside = closed ? await background.pathInside(points, data) : [];
     const stretch = closed && object.visible ? (await background.pathInside(ahead, data)).find((part) => part.toMm - part.fromMm > 0.3) : undefined;
+    if (screw && closed && tissueOf(mesh.structure) === 'bone' && near.distanceMm < screw.diameter_mm) bones.push(data);
     if (stretch) blocking.push({ name: mesh.name, atMm: stretch.fromMm });
     out.push({
       id: object.mesh_id, name: mesh.name, color: object.color, critical: critical.has(object.mesh_id), kind: 'mesh', distanceMm: inside.length ? 0 : near.distanceMm,
@@ -133,5 +139,6 @@ async function compute(trajectory: Trajectory, objects: StageObject[], tracts: {
   return {
     before: blocking.sort((a, b) => a.atMm - b.atMm).map((b) => b.name),
     structures: out.sort((a, b) => first(a) - first(b) || a.marginMm - b.marginMm),
+    screw: screw && bones.length ? await background.screwFit(bones, points[0], points[points.length - 1], screw.diameter_mm / 2) : null,
   };
 }

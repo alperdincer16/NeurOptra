@@ -34,8 +34,8 @@ const screens: Screen[] = [
   {
     name: 'timeline',
     title: 'Surgical timeline',
-    text: 'A plan as a sequence of stages. Go back to any of them, or branch off to try another approach.',
-    alt: 'Surgical plan with a timeline of stages from the intact head to the exposed target, below the 3D view.',
+    text: 'A plan as a sequence of steps. Go back to any of them, or branch off to try another approach.',
+    alt: 'Surgical plan with a timeline of steps from the intact head to the exposed target, below the 3D view.',
   },
 ];
 
@@ -58,14 +58,14 @@ const capabilities: { title: string; points: string[] }[] = [
     title: 'Model editing',
     points: [
       'Cut, separate, smooth, move and repair single structures.',
-      'The original reconstruction is never overwritten, and each correction reports how far it departs from it.',
+      'The original reconstruction is never overwritten, and each edit reports how far it departs from it.',
     ],
   },
   {
     title: 'Surgical simulation',
     points: [
       'Incision and flap, craniotomy, dural opening, resection, bone removal at the spine, trajectories and implants.',
-      'Each step is a stage of a plan. Branch a plan to compare two approaches from the same starting point.',
+      'A plan keeps every step. Branch it to compare two approaches from the same starting point.',
     ],
   },
   {
@@ -95,7 +95,7 @@ const origins: { label: string; tone: Tone; text: string }[] = [
   { label: 'Original', tone: 'accent', text: 'The reconstruction exactly as derived from the images.' },
   { label: 'Automated', tone: 'auto', text: 'Found by an algorithm in this patient’s images.' },
   { label: 'Estimated', tone: 'warn', text: 'Inferred from an atlas or a rule, not directly seen.' },
-  { label: 'Corrected', tone: 'ok', text: 'Changed by a person. The original reconstruction is kept.' },
+  { label: 'Edited', tone: 'ok', text: 'Changed by a person. The original reconstruction is kept.' },
   { label: 'Simulated', tone: 'sim', text: 'The result of a surgical step, not the patient’s anatomy.' },
 ];
 
@@ -115,7 +115,7 @@ const uses: { title: string; intro: string; items: { title: string; text: string
     items: [
       { title: 'Take a head apart', text: 'Hide, separate and move structures one at a time until the region makes sense.' },
       { title: 'Plan as a resident', text: 'Give several residents the same case and go through their plans side by side.' },
-      { title: 'Explain a procedure', text: 'Step through a stored plan stage by stage, or export it as a video for a lecture.' },
+      { title: 'Explain a procedure', text: 'Go through a stored plan step by step, or export it as a video for a lecture.' },
     ],
   },
 ];
@@ -133,7 +133,7 @@ const duties: { topic: string; software: string; institution: string }[] = [
   },
   {
     topic: 'Traceability',
-    software: 'Unchanged originals, versions of every correction, and an audit log that reveals tampering.',
+    software: 'Unchanged originals, versions of every edit, and an audit log that shows if entries were changed or removed.',
     institution: 'How long records are kept, and who looks at them.',
   },
   {
@@ -269,7 +269,7 @@ export default function LandingPage() {
         <div className={clsx(pageWidth, 'flex flex-wrap items-end justify-between gap-x-10 gap-y-8 py-16')}>
           <div>
             <h2 className={clsx(display, 'max-w-2xl text-[30px] leading-[1.12] lg:text-[40px]')}>Start with a sample case</h2>
-            <p className="mt-4 max-w-xl text-base text-dim">A cranial and a spinal case are included. They contain no patient data, and everything in the workstation works with them.</p>
+            <p className="mt-4 max-w-xl text-base text-dim">A right frontal glioma and an intradural tumor of the lumbar spine are included, with images, segmented structures and 3D models. Both are synthetic and contain no patient data.</p>
           </div>
           <EntryLinks className="flex flex-wrap gap-3" />
         </div>

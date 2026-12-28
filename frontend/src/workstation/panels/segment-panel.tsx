@@ -159,7 +159,7 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
       <div className="mb-3 flex flex-wrap items-center gap-1.5">
         <MethodBadge method={s.method} />
         <ReviewBadge status={s.review_status} />
-        {s.edited_fraction ? <Badge tone="neutral">{formatPercent(s.edited_fraction)} corrected</Badge> : null}
+        {s.edited_fraction ? <Badge tone="neutral">{formatPercent(s.edited_fraction)} edited</Badge> : null}
       </div>
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
         <Datum label="Volume">{liveVolumeMl(s, counts).toFixed(2)} mL</Datum>

@@ -15,7 +15,7 @@ import { usePlan } from '../state/plan';
 import { saveMasks, useMaskEdit } from '../state/masks';
 import { save } from '../state/sync';
 import { LAYOUTS, setView, useView, type LayoutKey, type Mode } from '../state/view';
-import { GROUP_ORDER, TOOLS } from '../tools/catalog';
+import { GROUP_ORDER, useTools } from '../tools/catalog';
 import { chooseMode, chooseTool } from '../tools/choose';
 import { useUi } from '../state/ui';
 
@@ -113,9 +113,8 @@ export function toggleFullscreen(): void {
 /** Tools of the active mode. */
 export function ToolBar() {
   const { mode, tool } = useView(useShallow((s) => ({ mode: s.mode, tool: s.tool })));
-  const spinal = useCase((s) => s.case?.region?.startsWith('spine') ?? false);
   const readOnly = useCase((s) => s.readOnly);
-  const tools = TOOLS.filter((t) => t.modes.includes(mode) && (!t.region || (t.region === 'spinal') === spinal));
+  const tools = useTools(mode);
   const groups = GROUP_ORDER.map((group) => tools.filter((t) => t.group === group)).filter((g) => g.length);
   return (
     <div role="toolbar" aria-label="Tools" className="scroll-slim flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-line bg-surface px-2">

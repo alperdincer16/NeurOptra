@@ -8,8 +8,12 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   distDir: process.env.NEXT_DIST_DIR ?? '.next',
   output: process.env.NEXT_OUTPUT === 'standalone' ? 'standalone' : undefined,
-  // Volume downloads and report generation can legitimately take longer than the 30 s default.
-  experimental: { proxyTimeout: 300_000 },
+  experimental: {
+    // Volume downloads and report generation can legitimately take longer than the 30 s default.
+    proxyTimeout: 300_000,
+    // Requests above 10 MB would be cut off on their way to the backend, which sets its own limits.
+    proxyClientMaxBodySize: '512mb',
+  },
   async rewrites() {
     // In production the reverse proxy routes /api straight to the backend
     // (deploy/nginx). This rewrite keeps development single-origin, which the

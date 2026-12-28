@@ -4,15 +4,15 @@ import { HelpTable, type HelpTopic } from '../parts';
 export const plans: HelpTopic = {
   slug: 'plans',
   title: 'Plans',
-  summary: 'Stages, branches, the preferred plan, reports and measurement tables.',
-  intro: <p>A plan is a simulated operation. It consists of stages, from the intact anatomy to the final result, and it never changes the original models.</p>,
+  summary: 'Steps, branches, the preferred plan, reports and measurement tables.',
+  intro: <p>A plan is a simulated operation. It consists of steps, from the intact anatomy to the final result, and it never changes the original models.</p>,
   sections: [
     {
-      id: 'stages',
-      title: 'Stages',
+      id: 'steps',
+      title: 'Steps',
       body: (
         <>
-          <p>Each stage shows the anatomy after one more step, with its own camera, measurements, notes and trajectories. You build stages in the workstation and can go back to any of them.</p>
+          <p>Each step shows the anatomy after one more part of the surgery, with its own camera, measurements, notes and trajectories. You add steps on the timeline of the workstation and can go back to any of them.</p>
           <p>Work in the workstation is saved automatically.</p>
         </>
       ),
@@ -22,7 +22,7 @@ export const plans: HelpTopic = {
       title: 'Compare alternatives',
       body: (
         <>
-          <p>To try another approach, create a <strong>branch</strong>: a new plan that starts from a stage of the first one. The Plans tab shows branches below the plan they came from. A <strong>duplicate</strong> copies the whole plan instead.</p>
+          <p>To try another approach, create a <strong>branch</strong>: a new plan that starts with the steps of the first one. In the workstation, <strong>New alternative from here</strong> does the same from an earlier step. The Plans tab shows branches below the plan they came from. A <strong>duplicate</strong> copies the whole plan instead.</p>
           <p>Mark the plan you settled on as <strong>preferred</strong>. It is shown first.</p>
         </>
       ),
@@ -44,9 +44,11 @@ export const plans: HelpTopic = {
         <HelpTable
           head={['Document', 'Content', 'Where']}
           rows={[
-            ['Report (PDF)', 'Case details, structures with their origin and review state, stages, measurements and trajectories', 'Plans tab, or the workstation, which adds images of the stages'],
+            ['Report (PDF)', 'Case details, structures with their origin and review state, steps, measurements and trajectories', 'Plans tab, or the workstation, which adds images of the steps'],
             ['Presentation (PPTX)', 'The same as slides that you can edit', 'Plans tab, or the workstation'],
-            ['Measurements (CSV)', 'One row per measurement and per result of a step, with a column that tells original from simulated anatomy', 'Plans tab'],
+            ['Measurements (CSV)', 'One row per measurement and per result of a step, with a column that tells original from simulated anatomy', 'Plans tab, or the workstation'],
+            ['Picture (PNG)', 'The 3D view or all views as arranged, with a line that says whether the anatomy is original or simulated', 'Workstation'],
+            ['Video (MP4 or WebM)', 'All steps of a plan, or one turn around the model', 'Workstation'],
           ]}
         />
       ),

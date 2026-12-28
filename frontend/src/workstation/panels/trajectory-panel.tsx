@@ -3,10 +3,12 @@
 import clsx from 'clsx';
 import { Crosshair, Star, Trash2 } from 'lucide-react';
 import { useMemo } from 'react';
-import { Banner, Button, IconButton, NumberField, Section, SelectField, Slider, Spinner, TextArea, Tooltip } from '@/components/ui';
+import { Banner, Button, Datum, IconButton, NumberField, Section, SelectField, Slider, Spinner, TextArea, Tooltip } from '@/components/ui';
 import type { Implant, Trajectory, Vec3 } from '@/lib/api/types';
-import { formatMm } from '@/lib/format';
-import { dist, formatPoint } from '@/lib/vec';
+import { formatMm, formatPercent } from '@/lib/format';
+import { breachGrade } from '@/lib/surgery/screw';
+import { along, dist, dot, formatPoint, normalize, scale, sub } from '@/lib/vec';
+import { canalAt } from '../state/access';
 import { useAnalysis, type Clearance } from '../state/analysis';
 import { tissueOf } from '../state/anatomy';
 import { useCase, findMesh } from '../state/case';
@@ -172,24 +174,45 @@ function ImplantSection({ trajectory: t, implant, readOnly }: { trajectory: Traj
   );
 }
 
-/** Whether the screw stays in bone and out of the canal, from the clearance analysis. */
+/** Whether the screw stays in bone and out of the canal. */
 function ScrewCheck({ trajectory }: { trajectory: Trajectory }) {
   const analysis = useAnalysis((s) => s.results[trajectory.id]);
   const structures = useCase((s) => s.meshes);
   if (!analysis || analysis.status !== 'ready') return null;
-  const bone = analysis.structures.filter((c) => tissueOf(structures.find((m) => m.id === c.id)?.structure ?? '') === 'bone');
-  const canal = analysis.structures.filter((c) => /canal|cord|nerve|dura/.test(structures.find((m) => m.id === c.id)?.structure ?? ''));
-  const inBone = Math.max(0, ...bone.map((c) => c.inside.reduce((sum, s) => sum + s.toMm - s.fromMm, 0)));
-  const nearest = canal.sort((a, b) => a.marginMm - b.marginMm)[0];
-  const breach = nearest && nearest.marginMm < 0;
+  const { screw } = analysis;
+  const canal = analysis.structures.filter((c) => /canal|cord|nerve|dura/.test(structures.find((m) => m.id === c.id)?.structure ?? '')).sort((a, b) => a.marginMm - b.marginMm)[0];
+  const side = screw?.direction ? breachSide(trajectory.points, screw.atMm, screw.direction) : null;
   return (
-    <div className="mt-3 space-y-1 text-[13px]">
-      {breach ? <Banner tone="danger" title="Breach">The screw enters {nearest.name.toLowerCase()} by {Math.abs(nearest.marginMm).toFixed(1)} mm.</Banner>
-        : nearest ? <Banner tone={nearest.marginMm < 2 ? 'warn' : 'ok'}>{oneDecimal(nearest.marginMm)} mm to {nearest.name.toLowerCase()}.</Banner>
-        : <Banner tone="info">Without a spinal canal or cord surface, a breach cannot be checked.</Banner>}
-      <p className="text-dim">Axis in bone: <span className="num text-text">{inBone.toFixed(1)} of {analysis.lengthMm.toFixed(1)} mm</span></p>
+    <div className="mt-3 space-y-2 text-[13px]">
+      {canal && canal.marginMm < 0 && <Banner tone="danger" title="Enters the canal">The screw enters {canal.name.toLowerCase()} by {Math.abs(canal.marginMm).toFixed(1)} mm.</Banner>}
+      {!screw ? <Banner tone="info">There is no closed bone surface around the screw, so a breach cannot be checked.</Banner>
+        : canal && canal.marginMm < 0 ? null
+        : side ? (
+          <Banner tone={screw.breachMm < 2 && side !== 'front' ? 'warn' : 'danger'} title={side === 'front' ? 'Leaves the vertebra in front' : 'Breach'}>
+            {side === 'front' ? `The tip lies ${screw.breachMm.toFixed(1)} mm outside of the bone.` : `The shaft leaves the bone by ${screw.breachMm.toFixed(1)} mm ${SIDES[side]}, ${screw.atMm.toFixed(0)} mm from the entry point.`}
+          </Banner>
+        ) : <Banner tone={canal && canal.marginMm < 2 ? 'warn' : 'ok'}>The shaft stays within the bone.</Banner>}
+      <div>
+        {screw && side !== 'front' && <Datum label="Gertzbein–Robbins grade" title="A: no breach, B: less than 2 mm, C: 2 to 4 mm, D: 4 to 6 mm, E: more. Judged along the whole shaft, not only in the pedicle.">{breachGrade(screw.breachMm)}</Datum>}
+        {screw && <Datum label="Shaft in bone">{formatPercent(screw.inBone)}</Datum>}
+        {canal && canal.marginMm >= 0 && <Datum label={`To ${canal.name.toLowerCase()}`}>{oneDecimal(canal.marginMm)} mm</Datum>}
+      </div>
     </div>
   );
+}
+type Side = 'medial' | 'lateral' | 'up' | 'down' | 'front';
+const SIDES: Record<Exclude<Side, 'front'>, string> = { medial: 'towards the canal', lateral: 'to the side', up: 'upwards', down: 'downwards' };
+function breachSide(points: Vec3[], atMm: number, direction: Vec3): Side {
+  const axis = normalize(sub(points[points.length - 1], points[0]));
+  if (dot(direction, axis) > 0.9) return 'front';
+  const at = along(points[0], axis, atMm);
+  const canal = canalAt(at[2]);
+  const up = canal?.up ?? [0, 0, 1];
+  // Without a canal the middle of the body is taken for it.
+  const inwards = canal ? sub(canal.center, at) : ([-at[0], 0, 0] as Vec3);
+  const medial = normalize(sub(inwards, scale(up, dot(inwards, up))));
+  const [m, u] = [dot(direction, medial), dot(direction, up)];
+  return Math.abs(m) > Math.abs(u) ? (m > 0 ? 'medial' : 'lateral') : u > 0 ? 'up' : 'down';
 }
 
 function Scopes({ trajectory: t }: { trajectory: Trajectory }) {

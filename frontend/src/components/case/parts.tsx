@@ -1,7 +1,7 @@
 'use client';
 import clsx from 'clsx';
 import { AlertTriangle, Info, XCircle } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { Banner, Button, Spinner } from '@/components/ui';
 import type { Case, Severity, Warning } from '@/lib/api/types';
 import type { Resource } from '@/lib/resource';
@@ -43,6 +43,18 @@ export function Loaded<T>({ resource, what, children }: { resource: Resource<T>;
       {data ? children(data) : !error && <div className="flex justify-center py-14 text-faint"><Spinner size={18} label={`Loading ${what}`} /></div>}
     </>
   );
+}
+
+/** Rows under a heading that tells where they come from. It goes without saying if that is the same for all. */
+export function GroupedList<T>({ entries, titleOf, children }: { entries: T[]; titleOf: (entry: T) => string; children: (entry: T) => ReactNode }) {
+  const groups = new Map<string, T[]>();
+  for (const entry of entries) groups.set(titleOf(entry), [...(groups.get(titleOf(entry)) ?? []), entry]);
+  return [...groups].map(([title, members], index) => (
+    <Fragment key={title}>
+      {groups.size > 1 && <h3 className={clsx('pb-2 text-[13px] font-medium', index > 0 ? 'pt-6' : 'pt-2')}>{title}</h3>}
+      <ul className="border-t border-line">{members.map(children)}</ul>
+    </Fragment>
+  ));
 }
 
 const severityIcon: Record<Severity, ReactNode> = {

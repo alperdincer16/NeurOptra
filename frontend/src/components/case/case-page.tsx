@@ -1,6 +1,6 @@
 'use client';
 import clsx from 'clsx';
-import { ArrowRight, ChevronRight, MoreVertical, Pencil } from 'lucide-react';
+import { ArrowRight, ChevronRight, MoreVertical, PackageOpen, Pencil } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -8,7 +8,7 @@ import { deleteCase, setArchived, useCaseActions } from '@/components/cases/case
 import { CaseBadges, caseSubject, hasContent, workstationPath } from '@/components/cases/case-parts';
 import { JobProgress, useCaseJobs } from '@/components/cases/jobs';
 import { pageWidth } from '@/components/shell/page-width';
-import { Badge, Banner, Button, buttonClass, IconButton, Menu, Spinner, TabPanel, Tabs, toast, Tooltip } from '@/components/ui';
+import { Badge, Banner, Button, buttonClass, EmptyState, IconButton, Menu, Spinner, TabPanel, Tabs, toast, Tooltip } from '@/components/ui';
 import type { Case, Job } from '@/lib/api/types';
 import { formatBytes, formatDate, formatRelative } from '@/lib/format';
 import { regionLabel } from '@/lib/labels';
@@ -92,6 +92,11 @@ function CaseView({ item }: { item: Case }) {
   const props: CaseTabProps = { item, mayEdit: isEditor && !archived, isOwner };
   const ready = hasContent(item);
   const preparing = jobs.filter((job) => job.kind === 'sample');
+  const filling = !ready && preparing.length > 0 ? (
+    <EmptyState icon={<PackageOpen size={22} aria-hidden />} title="The sample case is being prepared">
+      Images, segmentations and 3D models appear here as soon as they are complete.
+    </EmptyState>
+  ) : null;
   const { data: history } = useResource(queries.jobs(item.id));
   const notPrepared = !ready && !preparing.length ? history?.find((job) => job.kind === 'sample' && job.status === 'failed') : undefined;
 
@@ -147,10 +152,10 @@ function CaseView({ item }: { item: Case }) {
       <div className="mt-5 grid grid-cols-1 gap-x-10 xl:grid-cols-[minmax(0,1fr)_17rem]">
         <Details item={item} onEdit={isEditor ? edit : undefined} />
         <Tabs value={tab} onChange={(next) => url.set({ tab: next === 'imaging' ? null : next })} tabs={tabs} className="min-w-0 xl:order-1">
-          <TabPanel value="imaging"><ImagingTab {...props} /></TabPanel>
-          <TabPanel value="segmentation"><SegmentationTab {...props} /></TabPanel>
-          <TabPanel value="models"><ModelsTab {...props} /></TabPanel>
-          <TabPanel value="plans"><PlansTab {...props} /></TabPanel>
+          <TabPanel value="imaging">{filling ?? <ImagingTab {...props} />}</TabPanel>
+          <TabPanel value="segmentation">{filling ?? <SegmentationTab {...props} />}</TabPanel>
+          <TabPanel value="models">{filling ?? <ModelsTab {...props} />}</TabPanel>
+          <TabPanel value="plans">{filling ?? <PlansTab {...props} />}</TabPanel>
           <TabPanel value="sharing"><SharingTab {...props} /></TabPanel>
           <TabPanel value="comments"><CommentsTab {...props} /></TabPanel>
           <TabPanel value="activity"><ActivityTab {...props} /></TabPanel>

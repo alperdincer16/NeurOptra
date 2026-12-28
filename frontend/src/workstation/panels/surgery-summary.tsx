@@ -7,8 +7,8 @@ import { Button, Datum, IconButton, Section, SelectField, toast } from '@/compon
 import { formatArea, formatMeasure, formatMm, formatPercent, formatVolume } from '@/lib/format';
 import { formatPoint } from '@/lib/vec';
 import { tissueOf } from '../state/anatomy';
-import { canalObject, measureCanal, type CanalSection as Canal } from '../state/canal';
-import { useCase } from '../state/case';
+import { measureCanal, type CanalSection as Canal } from '../state/canal';
+import { findMesh, useCase } from '../state/case';
 import { exposureKey, keepExposure, measureExposure, useExposure } from '../state/exposure';
 import { measureObject, resections, useMeasures } from '../state/measures';
 import { meshOptions } from '../state/operations';
@@ -135,7 +135,7 @@ function CanalSection() {
   const cursor = useView((s) => s.cursor);
   const [result, setResult] = useState<Canal | null>(null);
   const [running, setRunning] = useState(false);
-  if (!canalObject(stage.objects)) return null;
+  if (!stage.objects.some((o) => findMesh(o.mesh_id)?.structure === 'spinal_canal')) return null;
   const run = async () => {
     setRunning(true);
     try {

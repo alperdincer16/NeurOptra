@@ -5,7 +5,7 @@ import { Caution, HelpTable, type HelpTopic } from '../parts';
 export const administration: HelpTopic = {
   slug: 'administration',
   title: 'Administration',
-  summary: 'Members, roles, policy and the audit log of an institution.',
+  summary: 'Members, roles, policy, the audit log and the state of the server.',
   intro: <p>Administrators manage who can use NeurOptra in their institution and under which rules. The role gives no access to cases: an administrator sees a case only if its owner shares it.</p>,
   sections: [
     {
@@ -63,7 +63,18 @@ export const administration: HelpTopic = {
       body: (
         <>
           <p>The log records sign-ins, access to cases, changes, shares, exports and deletions, with person, time and network address. It contains no patient names and no image content. Filter it by action, person and date, or download it as CSV for your records.</p>
-          <p>Each entry is linked to the one before it by a checksum. <strong>Check integrity</strong> recomputes the chain and reports the first entry that does not fit. It proves that nothing was changed within the log. Whether the log was replaced as a whole can only be seen by comparing it with an earlier download, so store one regularly in a separate place.</p>
+          <p>Each entry is signed together with the one before it. <strong>Check integrity</strong> recomputes the chain and reports the first entry that was changed, inserted or removed. Somebody with full control over the server could still replace the whole log. That can only be seen by comparing it with an earlier download, so store one regularly in a separate place.</p>
+        </>
+      ),
+    },
+    {
+      id: 'system',
+      title: 'System and AI models',
+      body: (
+        <>
+          <p>The page <strong>System</strong> shows the version of the server, which functions work, and which AI models are installed.</p>
+          <p>NeurOptra comes without trained models. Whoever operates the server can add one, and NeurOptra then offers it for the images it was made for. License, intended use and the images it needs are listed on that page. Many published models may not be used clinically or commercially.</p>
+          <Caution><p>NeurOptra does not know how well a model works. Test it on images of your own before anybody relies on it.</p></Caution>
         </>
       ),
     },

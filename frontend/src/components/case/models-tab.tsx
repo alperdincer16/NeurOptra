@@ -12,7 +12,8 @@ import { refreshResources, setResource, useResource, type Query } from '@/lib/re
 import { useStructures } from '@/lib/structures';
 import { useDownload } from '@/lib/use-download';
 import { NameDialog } from './name-dialog';
-import { Block, Loaded, PhiReminder, Swatch, type CaseTabProps } from './parts';
+import { Block, GroupedList, Loaded, PhiReminder, Swatch, type CaseTabProps } from './parts';
+import { describeSeries } from './upload-zone';
 
 const replace = (saved: Mesh) => setResource<Mesh[]>(queries.meshes(saved.case_id).key, (list) => list.map((entry) => (entry.id === saved.id ? saved : entry)));
 
@@ -20,6 +21,15 @@ export function ModelsTab(props: CaseTabProps) {
   const { item } = props;
   const meshes = useResource(queries.meshes(item.id));
   const tractograms = useResource(queries.tractograms(item.id));
+  const { data: segmentations } = useResource(queries.segmentations(item.id));
+  const { data: series } = useResource(queries.series(item.id));
+  // The same structure can be segmented on several series, so its name alone does not tell two models apart.
+  const sourceOf = (mesh: Mesh): string => {
+    if (!segmentations || !series) return '';
+    const segmentation = segmentations.find((entry) => entry.id === mesh.segmentation_id);
+    const images = series.find((entry) => entry.id === segmentation?.series_id);
+    return images ? `From ${describeSeries(images)}` : mesh.origin === 'imported' ? 'Imported surfaces' : 'From segmentations that were deleted';
+  };
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [exporting, setExporting] = useState<Mesh[] | null>(null);
   const list = meshes.data ?? [];
@@ -28,7 +38,7 @@ export function ModelsTab(props: CaseTabProps) {
     <div>
       <Block
         title="3D models"
-        description="The original reconstruction is never changed. Corrections are kept as versions, and simulated surgery lives in the plans."
+        description="The original reconstruction is never changed. Edits are kept as versions, and simulated surgery lives in the plans."
         actions={list.length > 0 && (
           <>
             {list.length > 1 && <Button size="sm" variant="ghost" onClick={() => setSelected(chosen.length === list.length ? new Set() : new Set(list.map((entry) => entry.id)))}>{chosen.length === list.length ? 'Select none' : 'Select all'}</Button>}
@@ -38,8 +48,8 @@ export function ModelsTab(props: CaseTabProps) {
       >
         <Loaded resource={meshes} what="models">
           {(entries) => entries.length ? (
-            <ul className="border-t border-line">
-              {entries.map((entry) => (
+            <GroupedList entries={entries} titleOf={sourceOf}>
+              {(entry) => (
                 <Row
                   key={entry.id}
                   {...props}
@@ -48,8 +58,8 @@ export function ModelsTab(props: CaseTabProps) {
                   onSelect={(on) => setSelected((current) => { const next = new Set(current); if (on) next.add(entry.id); else next.delete(entry.id); return next; })}
                   onExport={() => setExporting([entry])}
                 />
-              ))}
-            </ul>
+              )}
+            </GroupedList>
           ) : (
             <EmptyState icon={<Box size={22} aria-hidden />} title="No models yet">
               Models are built from segmentations, or imported as STL, OBJ, PLY or GLB on the Imaging tab.
@@ -108,7 +118,7 @@ function Row({ mesh, mayEdit, isOwner, selected, onSelect, onExport }: CaseTabPr
               <ChevronRight size={14} aria-hidden className={clsx('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
               <span className="truncate">{mesh.name}</span>
             </button>
-            <p className="truncate pl-[18px] text-[13px] text-dim">{structure !== mesh.name && `${structure}, `}{mesh.group}</p>
+            <p className="truncate pl-[18px] text-[13px] text-dim">{structure !== mesh.name && structure !== mesh.group && `${structure}, `}{mesh.group}</p>
           </div>
           <div className="flex flex-wrap gap-1.5 max-md:pl-[18px]">
             <KindBadge kind={current.kind} origin={mesh.origin} />
@@ -304,7 +314,7 @@ type Format = (typeof formats)[number]['value'];
 
 function ExportDialog({ item, items, onClose }: CaseTabProps & { items: Mesh[] | null; onClose: () => void }) {
   const [format, setFormat] = useState<Format>('stl');
-  const [space, setSpace] = useState<'RAS' | 'LPS'>('LPS');
+  const [space, setSpace] = useState<'RAS' | 'LPS'>('RAS');
   const [version, setVersion] = useState<'current' | 'original'>('current');
   const [combined, setCombined] = useState(false);
   const { busy, run } = useDownload();
@@ -336,19 +346,19 @@ function ExportDialog({ item, items, onClose }: CaseTabProps & { items: Mesh[] |
         ) : (
           <SelectField
             label="Coordinates"
-            hint="Must match what the receiving software expects, or left and right are swapped. The file states the choice."
+            hint="Must match what the receiving software expects. Otherwise the model is turned by 180 degrees, and left and right are exchanged. The file states the choice; 3D Slicer reads it."
             value={space}
             onChange={(value) => setSpace(value as typeof space)}
             options={[
-              { value: 'LPS', label: 'LPS, millimeters', description: 'As in DICOM. 3D Slicer expects this for surfaces.' },
               { value: 'RAS', label: 'RAS, millimeters', description: 'As in NIfTI and most neuroimaging research software' },
+              { value: 'LPS', label: 'LPS, millimeters', description: 'As in DICOM and software built on it' },
             ]}
           />
         )}
         {corrected && (
           <div>
             <p className="mb-1 text-[13px] font-medium">Version</p>
-            <Segmented ariaLabel="Version" value={version} onChange={setVersion} options={[{ value: 'current', label: 'Current, with corrections' }, { value: 'original', label: 'Original reconstruction' }]} />
+            <Segmented ariaLabel="Version" value={version} onChange={setVersion} options={[{ value: 'current', label: 'Current, with edits' }, { value: 'original', label: 'Original reconstruction' }]} />
           </div>
         )}
         {list.length > 1 && <Switch checked={combined} onChange={setCombined} label="One file with all models" description={!combined ? 'Each model becomes a file of its own in a ZIP archive with a list of contents.' : format === 'stl' || format === 'ply' ? `${format.toUpperCase()} holds one surface, so the models are merged and can no longer be told apart.` : 'The models stay separate objects within the file.'} />}

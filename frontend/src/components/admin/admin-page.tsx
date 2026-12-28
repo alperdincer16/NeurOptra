@@ -6,6 +6,7 @@ import { useResource } from '@/lib/resource';
 import { AuditLog } from './audit-log';
 import { Members } from './members';
 import { Policy } from './policy';
+import { System } from './system';
 
 export function AdminPage() {
   const { data } = useResource(queries.institution());
@@ -17,6 +18,7 @@ export function AdminPage() {
         { id: 'members', label: 'Members', content: <Members />, wide: true },
         { id: 'policy', label: 'Policy', content: <Policy /> },
         { id: 'audit', label: 'Audit log', content: <AuditLog />, wide: true },
+        { id: 'system', label: 'System', content: <System /> },
       ]}
     />
   );

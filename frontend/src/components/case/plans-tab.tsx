@@ -86,7 +86,7 @@ function Row({ item, mayEdit, plan, depth }: CaseTabProps & { plan: Plan; depth:
       title: 'Delete this plan?',
       danger: true,
       confirmLabel: 'Delete plan',
-      body: `${plan.name} with ${plural(plan.stage_count, 'stage')}, its measurements and its simulated models are deleted. The anatomy of the case and other plans stay as they are. This cannot be undone.`,
+      body: `${plan.name} with ${plural(plan.stage_count, 'step')}, its measurements and its simulated models are deleted. The anatomy of the case and other plans stay as they are. This cannot be undone.`,
     });
     if (!ok) return;
     try {
@@ -128,7 +128,7 @@ function Row({ item, mayEdit, plan, depth }: CaseTabProps & { plan: Plan; depth:
           {plan.description && <p className="line-clamp-2 text-[13px] text-dim">{plan.description}</p>}
         </div>
         <p className="text-[13px] text-dim max-md:pl-[var(--indent)]" style={{ '--indent': `${indent}px` } as CSSProperties}>
-          {plural(plan.stage_count, 'stage')}, saved {formatRelative(plan.updated_at)}
+          {plural(plan.stage_count, 'step')}, saved {formatRelative(plan.updated_at)}
           <span className="block">by {plan.created_by.full_name}</span>
         </p>
       </div>
@@ -138,7 +138,7 @@ function Row({ item, mayEdit, plan, depth }: CaseTabProps & { plan: Plan; depth:
       </div>
 
       <Dialog open={dialog === 'edit'} onOpenChange={close} title="Edit plan"><EditForm plan={plan} onDone={() => { setDialog(null); void refresh(); }} onCancel={() => setDialog(null)} /></Dialog>
-      <NameDialog open={dialog === 'branch'} onOpenChange={close} title="Branch this plan" description="The branch starts with all stages of this plan. To branch from an earlier stage, use the timeline in the workstation." action="Create branch" name={`${plan.name}, variant`} onSave={async (name) => { await api.plans.branch(plan.id, name); toast.success('Branch created', { description: name }); void refresh(); }} />
+      <NameDialog open={dialog === 'branch'} onOpenChange={close} title="Branch this plan" description="The branch starts with all steps of this plan. To branch from an earlier step, choose New alternative from here in the timeline of the workstation." action="Create branch" name={`${plan.name}, variant`} onSave={async (name) => { await api.plans.branch(plan.id, name); toast.success('Branch created', { description: name }); void refresh(); }} />
       <NameDialog open={dialog === 'duplicate'} onOpenChange={close} title="Duplicate this plan" action="Duplicate plan" name={`${plan.name} (copy)`} onSave={async (name) => { await api.plans.duplicate(plan.id, name); toast.success('Plan duplicated', { description: name }); void refresh(); }} />
       <Dialog open={dialog === 'versions'} onOpenChange={close} title="Earlier versions" description={`${plan.name}. Every save is kept as a version.`}><Versions plan={plan} mayEdit={mayEdit} onRestored={() => { setDialog(null); void refresh(); }} /></Dialog>
     </li>
@@ -205,7 +205,7 @@ function Versions({ plan, mayEdit, onRestored }: { plan: Plan; mayEdit: boolean;
           {list.map((version) => (
             <li key={version.revision} className="flex items-center gap-3 border-t border-line py-2 first:border-t-0">
               <span className="num w-7 shrink-0 text-xs text-faint">{version.revision}</span>
-              <span className="min-w-0 flex-1">{formatDateTime(version.created_at)}<span className="text-dim">, {version.created_by?.full_name ?? 'unknown'}, {plural(version.stage_count, 'stage')}</span></span>
+              <span className="min-w-0 flex-1">{formatDateTime(version.created_at)}<span className="text-dim">, {version.created_by?.full_name ?? 'unknown'}, {plural(version.stage_count, 'step')}</span></span>
               {version.revision === plan.revision ? <Badge>Current</Badge> : mayEdit && <Button size="sm" loading={restoring === version.revision} disabled={restoring !== null} onClick={() => void restore(version.revision)}>Restore</Button>}
             </li>
           ))}

@@ -88,7 +88,7 @@ const sections: ArticleSection[] = [
     id: 'credits',
     title: 'Third-party material',
     body: (
-      <p>Sample cases, atlas-based estimates and the figures on this website use the ICBM 152 nonlinear average brain, © 1993–2004 Louis Collins, McConnell Brain Imaging Centre, Montreal Neurological Institute, McGill University. It is used under its license, which permits use for any purpose if this notice is kept and gives no warranty.</p>
+      <p>The cranial sample case, atlas-based estimates and the figures on this website use the ICBM 152 nonlinear average brain, © 1993–2004 Louis Collins, McConnell Brain Imaging Centre, Montreal Neurological Institute, McGill University. It is used under its license, which permits use for any purpose if this notice is kept and gives no warranty.</p>
     ),
   },
 ];

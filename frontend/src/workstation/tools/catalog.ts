@@ -3,6 +3,10 @@ import {
   Activity, BoxSelect, Brush, CircleDot, Cone, Drill, Eraser, FlipHorizontal2, Hand, LassoSelect, Lasso, MessageSquareText, MousePointer2, Move3d, Pentagon, Pipette, Route,
   Ruler, Scissors, Slice, Spline, Sprout, SunMedium, Syringe, Triangle, Waypoints, Wand2, Bone, type LucideIcon,
 } from 'lucide-react';
+import { useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { tissueOf, type Tissue } from '../state/anatomy';
+import { useCase, type CaseState } from '../state/case';
 import type { Mode } from '../state/view';
 
 export interface ToolInfo {
@@ -16,8 +20,10 @@ export interface ToolInfo {
   group: 'view' | 'measure' | 'segment' | 'select' | 'shape' | 'access' | 'remove' | 'plan';
   /** Changes the plan, the model or a mask */
   edits?: boolean;
-  /** Only offered for these regions */
+  /** Offered in cases of this region */
   region?: 'cranial' | 'spinal';
+  /** Offered in other regions, too, once the case has such a structure */
+  layer?: Tissue;
 }
 
 const ALL: Mode[] = ['review', 'segment', 'edit', 'surgery'];
@@ -46,11 +52,11 @@ export const TOOLS: ToolInfo[] = [
   { id: 'erase', label: 'Surface eraser', description: 'Deletes the triangles under the brush. Leaves an open surface; repair closes it.', icon: Eraser, modes: ['edit'], group: 'shape', edits: true },
   { id: 'transform', label: 'Transform', description: 'Moves, turns or scales a structure or the selected region along anatomical axes.', icon: Move3d, shortcut: 'M', modes: ['edit', 'surgery'], group: 'shape', edits: true },
 
-  { id: 'incision', label: 'Skin incision', description: 'Draw or choose an incision, cut it through the scalp and reflect the flap.', icon: Scissors, modes: ['surgery'], group: 'access', edits: true, region: 'cranial' },
-  { id: 'muscle', label: 'Muscle', description: 'Draw the base of the flap across the muscle; the part above it is detached and reflected.', icon: FlipHorizontal2, modes: ['surgery'], group: 'access', edits: true, region: 'cranial' },
+  { id: 'incision', label: 'Skin incision', description: 'Draw or choose an incision, cut it through the scalp and reflect the flap.', icon: Scissors, modes: ['surgery'], group: 'access', edits: true, region: 'cranial', layer: 'skin' },
+  { id: 'muscle', label: 'Muscle', description: 'Draw the base of the flap across the muscle; the part above it is detached and reflected.', icon: FlipHorizontal2, modes: ['surgery'], group: 'access', edits: true, region: 'cranial', layer: 'muscle' },
   { id: 'craniotomy', label: 'Craniotomy', description: 'Outline a bone flap, place burr holes and lift the flap.', icon: Bone, modes: ['surgery'], group: 'access', edits: true, region: 'cranial' },
-  { id: 'dura', label: 'Dura', description: 'Open the dura as a flap or with a cruciate incision.', icon: BoxSelect, modes: ['surgery'], group: 'access', edits: true, region: 'cranial' },
   { id: 'laminectomy', label: 'Laminectomy', description: 'Places a bone removal at a level: laminectomy, laminotomy, laminoplasty or facetectomy.', icon: Bone, modes: ['surgery'], group: 'access', edits: true, region: 'spinal' },
+  { id: 'dura', label: 'Dura', description: 'Opens the dura as a flap, with a straight cut or a cruciate one.', icon: BoxSelect, modes: ['surgery'], group: 'access', edits: true },
   { id: 'drill', label: 'Drill', description: 'Removes bone where you hold it, with a burr of the chosen size and shape.', icon: Drill, shortcut: 'B', modes: ['surgery'], group: 'remove', edits: true },
   { id: 'corridor', label: 'Corridor', description: 'Corticectomy or tube along a planned path, with optional retraction.', icon: Cone, modes: ['surgery'], group: 'remove', edits: true },
   { id: 'resect', label: 'Resect', description: 'Aspirator, debulking or complete removal of a tumor, with residual volume and extent of resection.', icon: CircleDot, shortcut: 'R', modes: ['surgery'], group: 'remove', edits: true },
@@ -58,5 +64,14 @@ export const TOOLS: ToolInfo[] = [
   { id: 'screw', label: 'Pedicle screw', description: 'Places a screw and checks for a breach of the pedicle and canal.', icon: Syringe, modes: ['surgery'], group: 'plan', edits: true, region: 'spinal' },
   { id: 'electrode', label: 'Electrode', description: 'Places a depth electrode with its contacts.', icon: Activity, modes: ['surgery'], group: 'plan', edits: true, region: 'cranial' },
 ];
+/** The tools of a mode that suit the open case. */
+export function toolsFor(mode: Mode, { case: record, meshes }: Pick<CaseState, 'case' | 'meshes'> = useCase.getState()): ToolInfo[] {
+  const region = record?.region?.startsWith('spine') ? 'spinal' : 'cranial';
+  return TOOLS.filter((t) => t.modes.includes(mode) && (!t.region || t.region === region || (!!t.layer && meshes.some((m) => tissueOf(m.structure) === t.layer))));
+}
+export function useTools(mode: Mode): ToolInfo[] {
+  const { case: record, meshes } = useCase(useShallow((s) => ({ case: s.case, meshes: s.meshes })));
+  return useMemo(() => toolsFor(mode, { case: record, meshes }), [mode, record, meshes]);
+}
 export const toolInfo = (id: string): ToolInfo | undefined => TOOLS.find((tool) => tool.id === id);
 export const GROUP_ORDER: ToolInfo['group'][] = ['view', 'segment', 'select', 'shape', 'access', 'remove', 'plan', 'measure'];

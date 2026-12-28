@@ -8,8 +8,8 @@ import { trackJob } from './jobs';
 
 export type Sample = 'cranial' | 'spine';
 export const sampleInfo: Record<Sample, { action: string; description: string }> = {
-  cranial: { action: 'Open the cranial sample case', description: 'Head MRI with segmented brain structures, for planning a craniotomy.' },
-  spine: { action: 'Open the spine sample case', description: 'Spine imaging with segmented vertebrae, for planning screws.' },
+  cranial: { action: 'Open the cranial sample case', description: 'Synthetic MRI and CT of a head with a right frontal glioma, for planning a craniotomy.' },
+  spine: { action: 'Open the spine sample case', description: 'Synthetic CT and MRI of a lumbar spine with an intradural tumor at L2, for planning a laminectomy.' },
 };
 
 /** Adds a ready-made case and goes to it. Its page shows how the preparation advances. */

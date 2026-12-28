@@ -92,7 +92,7 @@ test('pages of a signed-in user fit every window and report no errors', async ({
     '/cases',
     ...['imaging', 'segmentation', 'models', 'plans', 'sharing', 'comments', 'activity'].map((tab) => `${address}?tab=${tab}`),
     ...['profile', 'security', 'preferences', 'storage'].map((section) => `/settings?section=${section}`),
-    ...['members', 'policy', 'audit'].map((section) => `/admin?section=${section}`),
+    ...['members', 'policy', 'audit', 'system'].map((section) => `/admin?section=${section}`),
   ];
   for (const path of paths) {
     await page.goto(path);
@@ -144,7 +144,8 @@ test('the theme is remembered in the browser and follows the account', async ({ 
   await page.reload();
   expect(await dark()).toBe(false);
   await page.goto('/help/no-such-topic'); // built in the browser, unlike other pages
-  await expect(page.getByRole('heading', { name: 'There is no page at this address' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'The user guide has no page at this address' })).toBeVisible();
+  await expect(page.getByRole('banner')).toHaveCount(1);
   expect(await dark()).toBe(false);
 
   const user = await createAccount(request, person('Yuki Tan'));

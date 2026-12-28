@@ -176,7 +176,12 @@ function drawDraft(ctx: CanvasRenderingContext2D, pane: ScenePane): void {
     }
     ctx.globalAlpha = 1;
   }
-  const hinged = !closed && !cruciate && draft.tool !== 'muscle' && line.length > 2 && (draft.tool !== 'incision' || options().incision.action === 'flap');
+  if (draft.arms) {
+    const [a, b, c, d] = draft.arms.map((arm) => projection.project(arm.point));
+    for (const cut of [[a, projection.project(line[0]), b], [c, projection.project(line[line.length - 1]), d]]) strokeLine(ctx, cut, COLOR, { width: 2.5 });
+    for (const base of [[a, c], [b, d]]) strokeLine(ctx, base, COLOR, { width: 1.2, dash: [4, 4] });
+  }
+  const hinged = !closed && !cruciate && !draft.arms && draft.tool !== 'muscle' && line.length > 2 && (draft.tool !== 'incision' || options().incision.action === 'flap');
   if (hinged) strokeLine(ctx, [line[line.length - 1], ...(draft.closing ?? []), line[0]].map((q) => projection.project(q)), COLOR, { width: 1.2, dash: [4, 4] });
   if (draft.tool === 'muscle' && line.length > 1) {
     const middle = lerp(line[0], line[line.length - 1], 0.5);

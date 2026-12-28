@@ -63,11 +63,11 @@ METHOD = {
     "automated": "Automated",
     "estimated": "Estimated",
     "manual": "Manual",
-    "edited": "Corrected",
+    "edited": "Edited",
     "imported": "Imported",
 }
 REVIEW = {"unreviewed": "Unreviewed", "approved": "Approved", "rejected": "Rejected"}
-VERSION_KIND = {"original": "Original", "edited": "Corrected", "simulated": "Simulated"}
+VERSION_KIND = {"original": "Original", "edited": "Edited", "simulated": "Simulated"}
 ANATOMY = {False: "Original", True: "Simulated"}
 
 

@@ -6,7 +6,7 @@ import { currentStage, changeStage, planData } from './state/plan';
 import { redoStep, undoStep } from './state/history';
 import { useUi } from './state/ui';
 import { setView, view, type SliceKind } from './state/view';
-import { TOOLS } from './tools/catalog';
+import { toolsFor } from './tools/catalog';
 import { chooseMode, chooseTool } from './tools/choose';
 import { toolById } from './tools/types';
 import { saveAll, toggleFullscreen } from './panels/top-bar';
@@ -114,8 +114,7 @@ export function useShortcuts(): void {
         return shortcut.run();
       }
       if (event.ctrlKey || event.metaKey || event.altKey) return;
-      const spinal = useCase.getState().case?.region?.startsWith('spine') ?? false;
-      const chosen = TOOLS.find((t) => t.shortcut?.toLowerCase() === event.key.toLowerCase() && t.modes.includes(mode) && (!t.region || (t.region === 'spinal') === spinal));
+      const chosen = toolsFor(mode).find((t) => t.shortcut?.toLowerCase() === event.key.toLowerCase());
       if (chosen && !(useCase.getState().readOnly && chosen.edits && chosen.group !== 'measure')) {
         event.preventDefault();
         chooseTool(chosen.id);

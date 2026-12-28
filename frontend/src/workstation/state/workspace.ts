@@ -18,7 +18,7 @@ import { save, startAutosave } from './sync';
 import { resetExposure } from './exposure';
 import { resetAcPc } from './stereotaxy';
 import { resetMeasures } from './measures';
-import { DEFAULTS, setOptions, useOptions } from './tool-options';
+import { DEFAULTS, setOptions, SPINAL_DEFAULTS, useOptions } from './tool-options';
 import { resetTracts, useTracts } from './tracts';
 import { resetView, restoreView, savedView, setView, SLICE_KINDS, useView, view, type LayoutKey, type ViewState } from './view';
 
@@ -69,6 +69,7 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     }
     const incision = usualIncision(record?.region);
     setOptions('incision', { ...DEFAULTS.incision, preset: incision, sizeMm: incisionPreset(incision)!.sizeMm });
+    setOptions('dura', (record?.region?.startsWith('spine') ? SPINAL_DEFAULTS : DEFAULTS).dura);
     stop.push(connect(current), startAutosave(), startReleasing(), watchSelection(), rememberWorkspace(caseId));
     loadMasks();
     ready = true;

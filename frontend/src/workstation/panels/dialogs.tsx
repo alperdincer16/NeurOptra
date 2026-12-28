@@ -12,7 +12,7 @@ import { useUi } from '../state/ui';
 import { useView, type Mode } from '../state/view';
 import { SHORTCUTS } from '../shortcuts';
 import { noteRequest } from '../tools/basic';
-import { GROUP_ORDER, TOOLS, type ToolInfo } from '../tools/catalog';
+import { GROUP_ORDER, useTools, type ToolInfo } from '../tools/catalog';
 import { MEASURE_COLOR } from '../views/marks';
 import { ExportDialog } from './export-dialog';
 
@@ -46,9 +46,8 @@ const MOUSE: [string, string][] = [
 
 function HelpDialog({ onClose }: { onClose: () => void }) {
   const mode = useView((s) => s.mode);
-  const spinal = useCase((s) => s.case?.region?.startsWith('spine') ?? false);
   const [page, setPage] = useState<Mode | 'keys'>(mode);
-  const tools = TOOLS.filter((t) => page !== 'keys' && t.modes.includes(page) && (!t.region || (t.region === 'spinal') === spinal));
+  const tools = useTools(page === 'keys' ? mode : page);
   const groups = [...new Set(SHORTCUTS.map((s) => s.group))];
   return (
     <Dialog open size="lg" title="Help" onOpenChange={(open) => !open && onClose()} footer={<><Button onClick={() => window.open('/help/workstation', '_blank', 'noopener')}>Open the user guide</Button><Button variant="primary" onClick={onClose}>Close</Button></>}>

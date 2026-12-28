@@ -33,6 +33,8 @@ export interface OutlineDraft {
   burrHoles: { center: Vec3; normal: Vec3 }[];
   /** Muscle: the side that is detached */
   free: Vec3;
+  /** Straight dural opening: ends of the cross-cuts, two at the start and two at the end of the line */
+  arms?: { point: Vec3; normal: Vec3 }[];
 }
 export const useOutline = create<{ draft: OutlineDraft | null }>(() => ({ draft: null }));
 onFinalIds((map) => useOutline.setState((s) => ({ draft: s.draft && { ...s.draft, meshId: map.get(s.draft.meshId) ?? s.draft.meshId } })));
@@ -44,12 +46,18 @@ export const setDraft = (draft: OutlineDraft | null): void => {
 
 export const LAYER_OF: Record<OutlineTool, Tissue> = { incision: 'skin', muscle: 'muscle', craniotomy: 'bone', dura: 'dura' };
 const OUTSIDE: Tissue[] = ['skin', 'muscle', 'bone', 'dura', 'brain', 'edema'];
-/** Structures the tool can act on. */
-export const layerObjects = (tool: OutlineTool): StageObject[] => objectsOf([LAYER_OF[tool]]).filter((o) => !o.flap && findMesh(o.mesh_id)?.structure !== 'bone_flap');
+/** Structures the tool can act on. In the spine the dural sac stands for the dura. */
+export function layerObjects(tool: OutlineTool): StageObject[] {
+  const found = objectsOf([LAYER_OF[tool]]).filter((o) => !o.flap && findMesh(o.mesh_id)?.structure !== 'bone_flap');
+  return tool === 'dura' && !found.length ? objectsOf(['canal']) : found;
+}
 /** Layers above the one the tool acts on that no step has opened yet. */
 export function layersAbove(tissue: Tissue): string[] {
   const at = OUTSIDE.indexOf(tissue);
-  return objectsOf(OUTSIDE.slice(0, at < 0 ? OUTSIDE.length : at)).filter((o) => !isSimulated(o)).map((o) => o.mesh_id);
+  return OUTSIDE.slice(0, at < 0 ? OUTSIDE.length : at).flatMap((above) => {
+    const objects = objectsOf([above]);
+    return objects.some(isSimulated) ? [] : objects.map((o) => o.mesh_id);
+  });
 }
 
 export interface Cover { meshId: string; name: string; /** Of the outline, 0 to 1 */ share: number; /** No step has opened it yet */ closed: boolean }
@@ -145,6 +153,7 @@ function shapeFor(tool: OutlineTool): { points: Point2[]; closing?: Point2[]; cl
   if (tool === 'dura') {
     const { shape, sizeMm, rotationDeg } = options().dura;
     if (shape === 'free') return null;
+    if (shape === 'straight') return { points: place2([[0, sizeMm / 2], [0, -sizeMm / 2]], { rotationDeg }), closed: false };
     if (shape === 'cruciate') return { points: place2([[0, 0], ...cruciateArms(sizeMm)], { rotationDeg }), closed: false };
     if (shape === 'circle') return { points: place2(openingOutline('circle', sizeMm, sizeMm, HANDLES), { rotationDeg }), closed: true };
     const horseshoe = Array.from({ length: 13 }, (_, i): Point2 => { const a = ((-40 + (260 * i) / 12) * Math.PI) / 180; return [(Math.cos(a) * sizeMm) / 2, (Math.sin(a) * sizeMm) / 2]; });
@@ -153,14 +162,26 @@ function shapeFor(tool: OutlineTool): { points: Point2[]; closing?: Point2[]; cl
   return null;
 }
 export const usesPreset = (tool: OutlineTool): boolean => tool !== 'muscle' && shapeFor(tool) !== null;
+export const isStraight = (draft: Pick<OutlineDraft, 'tool'>): boolean => draft.tool === 'dura' && options().dura.shape === 'straight';
 export const isCruciate = (draft: Pick<OutlineDraft, 'tool' | 'placed'>): boolean => draft.tool === 'dura' && !!draft.placed && options().dura.shape === 'cruciate';
 
 export function placeShape(tool: OutlineTool, meshId: string, center: Vec3, normal: Vec3): void {
   const shape = shapeFor(tool);
   if (!shape) return;
-  const controls = lay(meshId, center, normal, shape.points, shape.fromAbove);
+  const place = (factor: number) => lay(meshId, center, normal, shape.points.map(([x, y]) => [x * factor, y * factor]), shape.fromAbove);
+  let controls = place(1);
+  const draft = (): OutlineDraft => derive({ tool, meshId, placed: { center, normal }, controls, closing: shape.closing ? lay(meshId, center, normal, shape.closing, shape.fromAbove) : null, closed: shape.closed, line: [], normals: [], burrHoles: [], free: [0, 0, 1] });
   if (controls.length < Math.min(3, shape.points.length)) return void toast.info('The shape does not fit there', { description: 'Click closer to the middle of the structure, or make it smaller.' });
-  setDraft(derive({ tool, meshId, placed: { center, normal }, controls, closing: shape.closing ? lay(meshId, center, normal, shape.closing, shape.fromAbove) : null, closed: shape.closed, line: [], normals: [], burrHoles: [], free: [0, 0, 1] }));
+  // Laying out assumes a round surface. The length of a straight cut is exact also along a tube.
+  if (tool === 'dura' && options().dura.shape === 'straight') {
+    for (let factor = 1, i = 0; i < 4; i++) {
+      factor *= options().dura.sizeMm / pathLength(draft().line);
+      const next = place(factor);
+      if (next.length < controls.length) break;
+      controls = next;
+    }
+  }
+  setDraft(draft());
 }
 /** After a setting has changed. */
 export function refreshOutline(): void {
@@ -217,6 +238,13 @@ function derive(draft: OutlineDraft): OutlineDraft {
   // The surface is bumpy at the scale of a voxel; the cut follows its larger shape.
   const normals = smoothed(hits.map((h) => normalize(add(h.normal, normalize(sub(h.point, surface.apex))))), closed, 4);
   const { burrHoles: count } = options().craniotomy;
+  if (isStraight(draft)) {
+    const half = options().dura.widthMm / 2;
+    const across = (i: number, next: number) => scale(normalize(cross(sub(line[next], line[i]), normals[i])), half * Math.sign(next - i));
+    const last = line.length - 1;
+    const [top, bottom] = [across(0, 1), across(last, last - 1)];
+    return { ...draft, line, normals, burrHoles: [], arms: onSurface([sub(line[0], top), add(line[0], top), sub(line[last], bottom), add(line[last], bottom)]) };
+  }
   const burrHoles = tool === 'craniotomy' && closed ? Array.from({ length: count }, (_, i) => Math.round((i / count) * line.length) % line.length).map((i) => ({ center: line[i], normal: normals[i] })) : [];
   return { ...draft, line, normals, burrHoles };
 }
@@ -243,8 +271,9 @@ export async function applyOutline(): Promise<boolean> {
     done = await runOperation(craniotomy, { meshId, line, normals, kerfMm, burrHoles: draft.burrHoles, burrDiameterMm, maxDepthMm, flap, liftMm }, draft.line.length ? 'Cutting the bone flap' : 'Drilling');
   } else {
     const { shape, angleDeg, bendRadiusMm } = o.dura;
-    const kind = shape === 'cruciate' ? 'cruciate' : shape === 'circle' || (shape === 'free' && closed) ? 'remove' : 'flap';
-    done = await runOperation(openDura, { meshId, line, normals, kind, arms: kind === 'cruciate' ? draft.controls.slice(1, 5) : [], angleDeg, bendMm: bendRadiusMm }, 'Opening the dura');
+    const kind = shape === 'cruciate' || shape === 'straight' ? shape : shape === 'circle' || closed ? 'remove' : 'flap';
+    const arms = draft.arms ?? [];
+    done = await runOperation(openDura, { meshId, line, normals, kind, arms: kind === 'cruciate' ? draft.controls.slice(1, 5) : arms.map((a) => a.point), armNormals: arms.map((a) => a.normal), angleDeg, bendMm: bendRadiusMm }, 'Opening the dura');
   }
   if (!done) return false;
   setDraft(null);

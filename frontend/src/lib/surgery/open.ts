@@ -20,6 +20,9 @@ export interface LayerCut {
   gapMm: number;
   maxDepthMm: number;
   thicknessMm?: number;
+  /** Only a wall this thick is tissue; the mesh itself is filled, like the dural sac of a segmentation */
+  wallMm?: number;
+  stepMm?: number;
   floor?: MeshData;
   /** Loose bits smaller than this are taken away with the cut */
   crumbMm3?: number;
@@ -38,6 +41,8 @@ export interface LayerOpening {
   widthMm: number;
   /** Mean thickness of the layer in the opening */
   thicknessMm: number;
+  /** The mesh was filled and has been given a wall of the requested thickness */
+  hollowed: boolean;
 }
 /** What is needed to fold a flap; the angle and bend are chosen later. */
 export interface Hinge { hinge: [Vec3, Vec3]; outward: Vec3; towards: Vec3; minBendMm: number }
@@ -45,10 +50,13 @@ export interface Hinge { hinge: [Vec3, Vec3]; outward: Vec3; towards: Vec3; minB
 export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This structure'): Promise<LayerOpening> {
   return withManifold((scope) => {
     const { keep, wasm } = scope;
+    const filled = scope.solid(mesh, name);
+    // A wall opened before has far less volume for its surface than a filled body.
+    const hollowed = !!cut.wallMm && filled.volume() / filled.surfaceArea() > cut.wallMm * 1.5;
+    const target = hollowed ? keep(filled.subtract(scope.solid(inwards(mesh, cut.wallMm!), name))) : filled;
     const chart = chartFor(cut.points, cut.normals);
-    const layer = measureLayer(mesh, chart, cut.points, cut);
+    const layer = measureLayer(hollowed ? fromManifold(target) : mesh, chart, cut.points, cut);
     if (layer.coverage < 0.05) throw new GeometryError('empty_result', `The line does not lie on ${name}.`);
-    const target = scope.solid(mesh, name);
     const before = target.volume();
 
     const blades: Manifold[] = cut.slits.map((slit) => layerCutter(scope, layer, track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm)));
@@ -78,8 +86,34 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     const open = regions.length ? regions : cut.slits.map((slit) => track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm));
     const areas = open.map((polygons) => [openingArea(layer, polygons), openingArea(layer, polygons, 'inner')]);
     const sum = (k: 0 | 1) => areas.reduce((total, a) => total + a[k], 0);
-    return { rest: tidy.mesh, pieces, lostMm3, crumbs, areaMm2: sum(0), innerAreaMm2: sum(1), ...extent(open.flat(2) as Point2[]), thicknessMm: meanThickness(layer, open) };
+    return { rest: tidy.mesh, pieces, lostMm3, crumbs, areaMm2: sum(0), innerAreaMm2: sum(1), ...extent(open.flat(2) as Point2[]), thicknessMm: meanThickness(layer, open), hollowed };
   });
+}
+
+/** The surface moved inwards by a small distance, with corners kept sharp. */
+function inwards(mesh: MeshData, mm: number): MeshData {
+  const { positions: p, indices: t } = mesh;
+  const sum = new Float64Array(p.length);
+  const areas = new Float64Array(p.length / 3);
+  for (let i = 0; i < t.length; i += 3) {
+    const [a, b, c] = [0, 1, 2].map((k): Vec3 => { const v = t[i + k] * 3; return [p[v], p[v + 1], p[v + 2]]; });
+    const n = cross(sub(b, a), sub(c, a));
+    const area = norm(n);
+    for (let k = 0; k < 3; k++) {
+      const v = t[i + k];
+      areas[v] += area;
+      for (let x = 0; x < 3; x++) sum[v * 3 + x] += n[x];
+    }
+  }
+  const positions = p.slice();
+  for (let v = 0; v < areas.length; v++) {
+    const length = Math.hypot(sum[v * 3], sum[v * 3 + 1], sum[v * 3 + 2]);
+    if (!length) continue;
+    // Around a corner the faces look in different directions and the vertex has further to go.
+    const far = mm / Math.max(0.5, length / areas[v]) / length;
+    for (let x = 0; x < 3; x++) positions[v * 3 + x] -= sum[v * 3 + x] * far;
+  }
+  return { positions, indices: t };
 }
 
 function burrHole(scope: ManifoldScope, mesh: MeshData, hole: LayerCut['burrHoles'][number], limits: Pick<LayerCut, 'gapMm' | 'maxDepthMm'>): Manifold {

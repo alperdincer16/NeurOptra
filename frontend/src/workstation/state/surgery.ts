@@ -167,11 +167,18 @@ export const craniotomy = defineOperation<CraniotomyParams>({
   },
 });
 
+/** The dura is thinner than a voxel. This is what a wall of the dural sac is given. */
+const DURA_MM = 0.5;
 export interface DuraParams extends Outline {
   meshId: string;
-  kind: 'flap' | 'cruciate' | 'remove';
-  /** Ends of the crossing incisions, for cruciate openings; the first point of `line` is the middle */
+  kind: 'flap' | 'straight' | 'cruciate' | 'remove';
+  /**
+   * Cruciate: ends of the crossing incisions; the first point of `line` is the middle.
+   * Straight: ends of the cross-cuts, two at the start of the line and two at its end.
+   */
   arms: Vec3[];
+  /** Straight: outward normals there */
+  armNormals?: Vec3[];
   angleDeg: number;
   bendMm: number;
 }
@@ -182,21 +189,28 @@ export const openDura = defineOperation<DuraParams>({
   async run(context, p) {
     const name = context.name(p.meshId);
     const crossing = p.kind === 'cruciate';
+    const straight = p.kind === 'straight';
     const [middle] = p.line;
+    const [a, b, c, d] = p.arms;
     const cut: LayerCut = {
-      points: p.line, normals: p.normals, burrHoles: [], gapMm: 1, maxDepthMm: 6, crumbMm3: 1,
-      slits: crossing ? [[p.arms[0], middle, p.arms[2]], [p.arms[1], middle, p.arms[3]]].map((points) => ({ points, closed: false, widthMm: 0.4 })) : [{ points: p.line, closed: p.kind === 'remove', widthMm: 0.4 }],
-      panels: crossing ? p.arms.map((arm, i) => ({ line: [arm, middle, p.arms[(i + 1) % 4]], hinged: true })) : [{ line: p.line, hinged: p.kind === 'flap' }],
+      points: straight ? [...p.line, ...p.arms] : p.line, normals: straight ? [...p.normals, ...(p.armNormals ?? [])] : p.normals, burrHoles: [], gapMm: 1, maxDepthMm: 6, crumbMm3: 1,
+      slits: (crossing ? [[a, middle, c], [b, middle, d]] : straight ? [p.line, [a, middle, b], [c, p.line[p.line.length - 1], d]] : [p.line]).map((points) => ({ points, closed: p.kind === 'remove', widthMm: 0.4 })),
+      panels: crossing ? p.arms.map((arm, i) => ({ line: [arm, middle, p.arms[(i + 1) % 4]], hinged: true }))
+        : straight ? [{ line: [a, ...p.line, c], hinged: true }, { line: [d, ...p.line.toReversed(), b], hinged: true }]
+        : [{ line: p.line, hinged: p.kind === 'flap' }],
+      ...(tissueOf(context.structure(p.meshId)) === 'canal' && { wallMm: DURA_MM, stepMm: 1 }),
     };
     const opening = await session().geometry.openLayer(await context.mesh(p.meshId), cut, name);
+    const several = opening.pieces.length > 1;
     return {
-      label: { flap: 'Dural flap', cruciate: 'Cruciate dural opening', remove: 'Dural excision' }[p.kind],
+      label: { flap: 'Dural flap', straight: 'Straight dural opening', cruciate: 'Cruciate dural opening', remove: 'Dural excision' }[p.kind],
       changes: [{ meshId: p.meshId, mesh: opening.rest, solid: true }],
       uncovers: ['brain'],
       created: opening.pieces.map((piece, i) => ({
-        name: crossing ? `Dural flap ${i + 1}` : p.kind === 'flap' ? 'Dural flap' : 'Dura, removed part', structure: 'dura', group: 'Flaps', parentMeshId: p.meshId, label: 'Dural flap', mesh: piece.mesh, ...look(context, p.meshId),
+        name: several ? `Dural flap ${i + 1}` : p.kind === 'flap' ? 'Dural flap' : 'Dura, removed part', structure: 'dura', group: 'Flaps', parentMeshId: p.meshId, label: 'Dural flap', mesh: piece.mesh, ...look(context, p.meshId),
         fold: piece.fold ? foldOf(piece.fold, p.angleDeg, p.bendMm) : null, hidden: p.kind === 'remove',
       })),
+      notes: opening.hollowed ? [`The dura itself is not visible in the images. ${name} was given a wall of ${DURA_MM} mm; fluid inside is not shown.`] : [],
       metrics: [metric('dural_opening', 'Dural opening', cm2(opening.areaMm2), 'cm²')],
     };
   },
@@ -389,6 +403,7 @@ export const laminectomy = defineOperation<LaminectomyParams>({
       }
     }
     if (!changes.length) throw new GeometryError('empty_result', 'The box does not meet any bone. Move it onto the lamina.');
-    return { label: SPINE_LABELS[p.kind], changes, created, metrics: [metric('removed', 'Bone removed', ml(removed), 'mL'), metric('window_width', 'Width of the opening', w, 'mm'), metric('window_height', 'Height of the opening', h, 'mm')] };
+    const levels = changes.filter((c) => /^(vertebra_|sacrum)/.test(context.structure(c.meshId))).map((c) => context.name(c.meshId));
+    return { label: [SPINE_LABELS[p.kind], ...levels].join(', '), changes, created, metrics: [metric('removed', 'Bone removed', ml(removed), 'mL'), metric('window_width', 'Width of the opening', w, 'mm'), metric('window_height', 'Height of the opening', h, 'mm')] };
   },
 });

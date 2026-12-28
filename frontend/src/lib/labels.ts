@@ -45,7 +45,7 @@ export const planeLabel: Record<Series['acquisition_plane'], string> = {
   oblique: 'oblique',
   isotropic: 'isotropic 3D',
 };
-export const sourceFormatLabel: Record<Series['source_format'], string> = { dicom: 'DICOM', nifti: 'NIfTI', nrrd: 'NRRD', derived: 'Derived' };
+export const sourceFormatLabel: Record<Series['source_format'], string> = { dicom: 'DICOM', nifti: 'NIfTI', nrrd: 'NRRD', derived: 'computed' };
 
 export const roleInfo: Record<Role, { label: string; description: string }> = {
   admin: { label: 'Administrator', description: 'Manages members, policy and the audit log. Has no access to cases of others.' },
@@ -74,7 +74,7 @@ export const registrationModes: { value: Registration['mode']; label: string; de
 export const algorithmKindLabel: Record<NonNullable<Segmentation['algorithm']>['kind'], string> = {
   classical: 'Image processing',
   atlas: 'Atlas',
-  ai_model: 'Learned model',
+  ai_model: 'Trained model',
 };
 
 export const originLabel: Record<Mesh['origin'], string> = { imaging: 'From imaging', imported: 'Imported', simulation: 'Simulated' };

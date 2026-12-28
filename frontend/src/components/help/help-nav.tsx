@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { helpGroups } from '.';
 import type { HelpTopic } from './parts';
 
-function Topics({ current }: { current: HelpTopic }) {
+function Topics({ current }: { current?: HelpTopic }) {
   return (
     <div className="space-y-5">
       {helpGroups.map((group) => (
@@ -12,7 +12,7 @@ function Topics({ current }: { current: HelpTopic }) {
           <p className="text-[13px] text-faint">{group.title}</p>
           <ul className="mt-1.5 border-l border-line">
             {group.topics.map((topic) => {
-              const here = topic.slug === current.slug;
+              const here = topic.slug === current?.slug;
               return (
                 <li key={topic.slug}>
                   <Link
@@ -38,7 +38,7 @@ function Topics({ current }: { current: HelpTopic }) {
 }
 
 /** Topics of the guide with the sections of the current one. Folded away on small screens. */
-export function HelpNav({ current }: { current: HelpTopic }) {
+export function HelpNav({ current }: { current?: HelpTopic }) {
   return (
     <>
       <details className="group border-y border-line lg:hidden">

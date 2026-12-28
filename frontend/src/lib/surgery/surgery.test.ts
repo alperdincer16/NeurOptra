@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { boundsOf, transformMesh, type MeshData, type Vec3 } from '@/lib/geometry/mesh';
 import { enclosedVolume, surfaceArea } from '@/lib/geometry/measure';
 import { mergeMeshes } from '@/lib/geometry/parts';
-import { box, icosphere } from '@/lib/geometry/testing/shapes';
+import { box, icosphere, tube } from '@/lib/geometry/testing/shapes';
 import { solidProblems } from '@/lib/geometry/testing/inspect';
 import { subtractTools } from '@/lib/geometry/cut';
 import { add, along, cross, dist, dot, normalize, scale, sub, translation } from '@/lib/vec';
@@ -13,6 +13,7 @@ import { foldFlap, foldFor } from './flap';
 import { detachAbove, foldOf, openLayer, type LayerCut } from './open';
 import { cruciateArms, openingOutline } from './presets';
 import { debulk } from './resect';
+import { breachGrade, screwFit } from './screw';
 import { sightPrism } from './sight';
 
 const flipped = (m: MeshData): MeshData => ({ positions: m.positions, indices: m.indices.map((_, i, a) => a[i - (i % 3) + [0, 2, 1][i % 3]]) });
@@ -146,6 +147,50 @@ describe('opening a layer', () => {
     }
   });
 
+  it('gives a filled dural sac a wall and opens it like a door with two wings', async () => {
+    const sac = tube(7, 120, 48, 60, true);
+    const long = [0, 1, 2].map((k) => boundsOf(sac).max[k] - boundsOf(sac).min[k]);
+    const axis = long.indexOf(Math.max(...long));
+    const [x, y] = [0, 1, 2].filter((k) => k !== axis);
+    // Around the tube by an angle, along it by millimeters
+    const at = (angle: number, z: number): { point: Vec3; normal: Vec3 } => {
+      const normal: Vec3 = [0, 0, 0];
+      [normal[x], normal[y]] = [Math.sin(angle), Math.cos(angle)];
+      const point = scale(normal, 7);
+      point[axis] = 60 + z;
+      return { point, normal };
+    };
+    const line = Array.from({ length: 21 }, (_, i) => at(0, 15 - i * 1.5));
+    const half = 4.5 / 7;
+    const arms = [at(-half, 15), at(half, 15), at(-half, -15), at(half, -15)];
+    const [middle, ends] = [line.map((q) => q.point), arms.map((q) => q.point)];
+    const cut: LayerCut = {
+      points: [...middle, ...ends], normals: [...line, ...arms].map((q) => q.normal), burrHoles: [], gapMm: 1, maxDepthMm: 6, crumbMm3: 1, wallMm: 0.5, stepMm: 1,
+      slits: [middle, [ends[0], middle[0], ends[1]], [ends[2], middle[20], ends[3]]].map((points) => ({ points, closed: false, widthMm: 0.4 })),
+      panels: [{ line: [ends[0], ...middle, ends[2]], hinged: true }, { line: [ends[3], ...middle.toReversed(), ends[1]], hinged: true }],
+    };
+    const { rest, pieces, hollowed, lostMm3, thicknessMm } = await openLayer(sac, cut);
+    expect(hollowed).toBe(true);
+    closed(rest);
+    expect(thicknessMm).toBeCloseTo(0.5, 1);
+    // What is left is the wall: that of the side and of both ends
+    const wall = Math.PI * (49 - 6.5 ** 2) * 119 + 2 * Math.PI * 49 * 0.5;
+    expect((enclosedVolume(rest)! + pieces.reduce((sum, piece) => sum + piece.volumeMm3, 0) + lostMm3) / wall).toBeCloseTo(1, 1);
+    expect(pieces).toHaveLength(2);
+    for (const { mesh, volumeMm3, fold } of pieces) {
+      closed(mesh);
+      expect(volumeMm3).toBeGreaterThan(4 * 29 * 0.5 * 0.85);
+      expect(volumeMm3).toBeLessThan(4.6 * 30 * 0.5);
+      closed(foldFlap(mesh, foldOf(fold!, 120, 1)));
+    }
+    // A second opening leaves the wall as it is.
+    const lower = { ...cut, points: cut.points.map((q) => q.with(axis, q[axis] - 40) as Vec3), slits: cut.slits.map((slit) => ({ ...slit, points: slit.points.map((q) => q.with(axis, q[axis] - 40) as Vec3) })), panels: cut.panels.map((panel) => ({ ...panel, line: panel.line.map((q) => q.with(axis, q[axis] - 40) as Vec3) })) };
+    const again = await openLayer(rest, lower);
+    expect(again.hollowed).toBe(false);
+    closed(again.rest);
+    expect(again.pieces[0].volumeMm3).toBeCloseTo(pieces[0].volumeMm3, 0);
+  });
+
   it('says when the line misses the structure', async () => {
     const outline = onSphere(openingOutline('circle', 30, 30), 150, side);
     await expect(openLayer(skull, { ...outline, slits: [], panels: [{ line: outline.points, hinged: false }], burrHoles: [], ...layer }, 'Skull')).rejects.toThrow(/Skull/);
@@ -267,5 +312,52 @@ describe('cutting along the line of sight', () => {
     // A pyramid with a base of one square unit per unit of depth squared.
     expect(enclosedVolume(fan)).toBeCloseTo((40 ** 3 - 10 ** 3) / 3, -1);
     expect(along([0, 0, 0], [0, 0, 1], 1)).toEqual([0, 0, 1]);
+  });
+});
+
+describe('screws', () => {
+  const bone = box([20, 40, 20], 6);
+  it('stays in bone', () => {
+    const fit = screwFit([bone], [0, -21, 0], [0, 15, 0], 3.25);
+    expect(fit).toMatchObject({ inBone: 1, breachMm: 0, direction: null, loose: false });
+    expect(breachGrade(fit.breachMm)).toBe('A');
+  });
+  it('measures how far and to which side the shaft leaves the bone', () => {
+    // Starts in the middle and drifts to the right: at the tip its edge is at x = 8.5 + 3.25.
+    const fit = screwFit([bone], [0, -20, 0], [8.5, 16, 0], 3.25);
+    expect(fit.breachMm).toBeGreaterThan(1.4);
+    expect(fit.breachMm).toBeLessThan(1.75);
+    expect(fit.direction![0]).toBeGreaterThan(0.9);
+    expect(fit.inBone).toBeGreaterThan(0.85);
+    expect(fit.inBone).toBeLessThan(1);
+    expect(breachGrade(fit.breachMm)).toBe('B');
+  });
+  it('notices a tip beyond the far side', () => {
+    const fit = screwFit([bone], [0, -20, 0], [0, 25, 0], 3);
+    expect(fit.breachMm).toBeCloseTo(5, 0);
+    expect(fit.direction).toEqual([0, 1, 0]);
+  });
+  it('tells when the bone is thinner than the screw', () => {
+    const fit = screwFit([box([5, 40, 20], 4)], [0, -20, 0], [0, 15, 0], 3.25);
+    expect(fit.loose).toBe(true);
+    expect(fit.breachMm).toBeCloseTo(0.75, 1);
+  });
+  it('sees the canal behind a thin lamina', () => {
+    // A plate of 6 mm, a gap of 14 mm, then the vertebral body
+    const [lamina, body] = [box([40, 6, 20], 4, [0, -17, 0]), box([40, 30, 20], 4, [0, 15, 0])];
+    const fit = screwFit([lamina, body], [0, -20, 0], [0, 25, 0], 3.25);
+    expect(fit.breachMm).toBeCloseTo(7, 0);
+    expect(fit.atMm).toBeCloseTo(13, 0);
+    expect(breachGrade(fit.breachMm)).toBe('E');
+  });
+  it('allows for a slanted surface at the entry', () => {
+    // The surface rises by 45 degrees across the shaft.
+    const wedge = transformMesh(box([60, 60, 60], 6), [Math.SQRT1_2, Math.SQRT1_2, 0, 0, -Math.SQRT1_2, Math.SQRT1_2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const entry: Vec3 = [15, -Math.hypot(30, 30) + 15, 0];
+    expect(screwFit([wedge], entry, [entry[0], entry[1] + 40, 0], 3.25)).toMatchObject({ breachMm: 0, inBone: 1 });
+  });
+  it('counts the parts of a vertebra together', () => {
+    const [back, front] = [box([20, 20, 20], 4, [0, -10.05, 0]), box([20, 20, 20], 4, [0, 10.05, 0])];
+    expect(screwFit([back, front], [0, -21, 0], [0, 15, 0], 3.25)).toMatchObject({ breachMm: 0, loose: false });
   });
 });

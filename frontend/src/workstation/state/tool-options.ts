@@ -52,8 +52,8 @@ export interface ToolOptions {
     flap: 'lift' | 'remove' | 'in-place';
     liftMm: number;
   };
-  dura: { shape: 'free' | 'c-shape' | 'cruciate' | 'circle'; sizeMm: number; rotationDeg: number; angleDeg: number; bendRadiusMm: number };
-  laminectomy: { kind: 'laminectomy' | 'hemilaminectomy' | 'laminotomy' | 'laminoplasty' | 'facetectomy'; side: 'left' | 'right'; widthMm: number; heightMm: number; depthMm: number; openDeg: number };
+  dura: { shape: 'free' | 'c-shape' | 'straight' | 'cruciate' | 'circle'; sizeMm: number; /** Of a straight opening, from hinge to hinge */ widthMm: number; rotationDeg: number; angleDeg: number; bendRadiusMm: number };
+  laminectomy: { kind: 'laminectomy' | 'hemilaminectomy' | 'laminotomy' | 'laminoplasty' | 'facetectomy'; side: 'left' | 'right'; widthMm: number; heightMm: number; depthMm: number; openDeg: number; /** Also cuts neighboring levels inside the box */ neighbors: boolean };
   drill: { burr: 'round' | 'matchhead' | 'cylinder'; diameterMm: number; /** Below the original surface; 0 = no limit */ depthMm: number; targets: 'bone' | 'selected'; step: string };
   corridor: { shape: 'cylinder' | 'cone'; entryMm: number; targetMm: number; method: 'corticectomy' | 'retraction'; channelMm: number; influence: number };
   resect: { method: 'aspirate' | 'debulk' | 'complete' | 'exposed'; diameterMm: number; rimMm: number; targets: 'tumor' | 'selected' };
@@ -72,8 +72,8 @@ export const DEFAULTS: ToolOptions = {
   incision: { preset: 'c-shape', sizeMm: 100, rotationDeg: 0, mirrored: false, widthMm: 1.5, action: 'flap', withMuscle: false, angleDeg: 110, bendRadiusMm: 14 },
   muscle: { technique: 'submuscular', layerMm: 3, angleDeg: 80, bendRadiusMm: 12 },
   craniotomy: { shape: 'rounded', widthMm: 60, heightMm: 50, rotationDeg: 0, kerfMm: 2, burrHoles: 2, burrDiameterMm: 12, maxDepthMm: 25, flap: 'lift', liftMm: 45 },
-  dura: { shape: 'c-shape', sizeMm: 40, rotationDeg: 0, angleDeg: 130, bendRadiusMm: 4 },
-  laminectomy: { kind: 'laminectomy', side: 'left', widthMm: 22, heightMm: 26, depthMm: 45, openDeg: 45 },
+  dura: { shape: 'c-shape', sizeMm: 40, widthMm: 24, rotationDeg: 0, angleDeg: 130, bendRadiusMm: 4 },
+  laminectomy: { kind: 'laminectomy', side: 'left', widthMm: 22, heightMm: 26, depthMm: 45, openDeg: 45, neighbors: false },
   drill: { burr: 'round', diameterMm: 5, depthMm: 0, targets: 'bone', step: '' },
   corridor: { shape: 'cylinder', entryMm: 18, targetMm: 14, method: 'corticectomy', channelMm: 2, influence: 3 },
   resect: { method: 'aspirate', diameterMm: 8, rimMm: 3, targets: 'tumor' },
@@ -81,6 +81,11 @@ export const DEFAULTS: ToolOptions = {
   screw: { diameterMm: 6.5, lengthMm: 45 },
   electrode: { contacts: 4, contactMm: 1.5, spacingMm: 0.5, diameterMm: 1.27 },
 };
+
+/** What suits a spinal case better. */
+export const SPINAL_DEFAULTS = {
+  dura: { ...DEFAULTS.dura, shape: 'straight', sizeMm: 30, widthMm: 9, bendRadiusMm: 1 },
+} satisfies Partial<ToolOptions>;
 
 export const useOptions = create<ToolOptions>(() => DEFAULTS);
 export const options = (): ToolOptions => useOptions.getState();

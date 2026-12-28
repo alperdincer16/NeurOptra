@@ -10,7 +10,7 @@ import { useResource } from '@/lib/resource';
 import { useUploads } from '@/lib/uploads';
 import { Block, Loaded, type CaseTabProps } from './parts';
 import { RegisterDialog, RegistrationList } from './registration';
-import { SeriesList } from './series-list';
+import { alignmentWarning, SeriesList } from './series-list';
 import { ImportReport, InterruptedUpload, Outcome, UploadCard, useInterruptedUploads } from './upload-card';
 import { UploadZone } from './upload-zone';
 
@@ -64,7 +64,7 @@ export function ImagingTab(props: CaseTabProps) {
         <Block
           title="Registrations"
           description="Series from different examinations have different coordinate systems. A registration aligns them; it only takes effect after a person has compared the images and accepted it."
-          actions={mayEdit && <Button size="sm" onClick={() => setMoving(list.find((entry) => entry.id !== item.reference_series_id) ?? list[0])}>Register two series</Button>}
+          actions={mayEdit && <Button size="sm" onClick={() => setMoving(list.find(alignmentWarning) ?? list.find((entry) => entry.id !== item.reference_series_id) ?? list[0])}>Register two series</Button>}
         >
           <Loaded resource={registrations} what="registrations">
             {(entries) => entries.length ? <RegistrationList registrations={entries} series={list} mayEdit={mayEdit} /> : <p className="border-t border-line py-4 text-[13px] text-dim">Nothing has been registered yet.</p>}

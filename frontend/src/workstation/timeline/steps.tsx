@@ -1,9 +1,9 @@
 'use client';
 /** The steps of the plan in order, each a complete state of the anatomy, and what can be done with them. */
 import clsx from 'clsx';
-import { Camera, MoreHorizontal, Plus, RefreshCw, TriangleAlert } from 'lucide-react';
+import { Camera, MoreHorizontal, NotebookPen, Plus, RefreshCw, TriangleAlert } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Button, ContextMenu, Menu, SelectField, TextArea, toast, Tooltip, type MenuItem } from '@/components/ui';
+import { Button, ContextMenu, Menu, Popover, SelectField, TextArea, toast, Tooltip, type MenuItem } from '@/components/ui';
 import type { PlanData, PlanStage, StageKind } from '@/lib/api/types';
 import { plural } from '@/lib/format';
 import { EditableName } from '../panels/anatomy';
@@ -22,6 +22,7 @@ export function Steps() {
   const readOnly = useCase((s) => s.readOnly);
   const [drag, setDrag] = useState<{ id: string; to: number } | null>(null);
   const opening = openingCamera(data.stages);
+  const stale = data.stages.some((s) => isOutdated(data, s));
   const drop = () => {
     if (drag) changeData('Move step', (d) => moveStage(d, drag.id, drag.to));
     setDrag(null);
@@ -56,6 +57,16 @@ export function Steps() {
         {!readOnly && <li className="shrink-0"><AddStep /></li>}
       </ol>
       <div className="hidden w-64 shrink-0 border-l border-line @3xl:block"><StepDetails key={data.active_stage_id} data={data} readOnly={readOnly} /></div>
+      <div className="shrink-0 border-l border-line p-2 @3xl:hidden">
+        <Popover
+          side="top"
+          align="end"
+          className="h-44 w-72 p-0!"
+          trigger={<Button size="sm" variant="ghost" aria-label={stale ? 'Notes and view of this step. Some steps are out of date.' : 'Notes and view of this step'} icon={stale ? <TriangleAlert size={14} className="text-warn" /> : <NotebookPen size={14} />}>Details</Button>}
+        >
+          <StepDetails key={data.active_stage_id} data={data} readOnly={readOnly} />
+        </Popover>
+      </div>
     </div>
   );
 }

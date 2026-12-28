@@ -183,4 +183,9 @@ function Review({ item, series, selection, onAdd, onDone, over }: { item: Case; 
   );
 }
 
-export const describeSeries = (series: Series): string => [sequenceLabel[series.sequence], series.description].filter(Boolean).join(', ');
+/** Name of a series in running text. A description such as "CT head" already says what it is. */
+export function describeSeries({ sequence, description }: Series): string {
+  const kind = sequenceLabel[sequence];
+  const saysSo = description.toLowerCase().startsWith(kind.toLowerCase()) && !/^[\p{L}\p{N}]/u.test(description.slice(kind.length));
+  return saysSo ? description : [kind, description].filter(Boolean).join(', ');
+}

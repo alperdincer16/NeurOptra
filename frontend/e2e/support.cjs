@@ -9,12 +9,12 @@ const { expect } = require('playwright/test');
 /** Makes addresses and names unique, so that every run is independent of the ones before. */
 const run = randomBytes(4).toString('hex');
 
-/** @param {string} name */
-const person = (name) => ({
-  name: `${name} ${run}`,
-  email: `${name.toLowerCase().replace(/[^a-z]+/g, '.')}.${run}@hospital.example`,
-  password: 'Gyrus-meridian-47-falx',
-});
+let people = 0;
+/** Somebody nobody has met before, even if two tests use the same name. */
+const person = (name) => {
+  const id = `${run}${(people += 1).toString(36)}`;
+  return { name: `${name} ${id}`, email: `${name.toLowerCase().replace(/[^a-z]+/g, '.')}.${id}@hospital.example`, password: 'Gyrus-meridian-47-falx' };
+};
 
 // ------------------------------------------------------------------------------------ mail
 
@@ -230,7 +230,7 @@ function headCt({ slices = 24, size = 64, patient = 'DOE^JANE^TEST' } = {}) {
 
 /** Creates a case through the form of the case list and returns its address. */
 async function createCase(page, { name, identifier, region, pathology }) {
-  await page.getByRole('button', { name: 'New case' }).click();
+  await page.getByRole('button', { name: 'New case' }).first().click(); // an empty list offers it a second time
   const dialog = page.getByRole('dialog', { name: 'New case' });
   await dialog.getByLabel('Case name').fill(name);
   if (identifier) await dialog.getByLabel('Case identifier').fill(identifier);

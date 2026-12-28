@@ -1,8 +1,8 @@
 /** Cross-section of the spinal canal at the height of the crosshair. */
-import type { StageObject, Vec3 } from '@/lib/api/types';
+import type { Vec3 } from '@/lib/api/types';
 import { cross, dot, normalize, scale, sub } from '@/lib/vec';
 import { session } from '../session';
-import { canalAt } from './access';
+import { canalAt, canalObject } from './access';
 import { worldMesh } from './analysis';
 import { tissueOf } from './anatomy';
 import { findMesh } from './case';
@@ -18,13 +18,11 @@ export interface CanalSection {
   /** Lesion inside the canal at this height */
   lesionMm2: number | null;
 }
-export const canalObject = (objects: StageObject[]): StageObject | undefined => objects.find((o) => findMesh(o.mesh_id)?.structure === 'spinal_canal');
-
 export async function measureCanal(at: Vec3): Promise<CanalSection> {
   const { objects } = currentStage();
-  const canal = canalObject(objects);
+  const canal = canalObject();
   const place = canalAt(at[2]);
-  if (!canal || !place) throw new Error('The crosshair is above or below the segmented canal.');
+  if (!canal || findMesh(canal.mesh_id)?.structure !== 'spinal_canal' || !place) throw new Error('The crosshair is above or below the segmented canal.');
   const { center, up } = place;
   const plane = { normal: up, constant: -dot(up, center) };
   const { background } = session();

@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { readFileSync } = require('node:fs');
 const { expect, test } = require('playwright/test');
-const { createAccount, createCase, ctFolder, mailLink, oneTimeCode, openCases, person, run, signIn } = require('./support.cjs');
+const { connect, createAccount, createCase, ctFolder, mailLink, oneTimeCode, openCases, person, run, signIn } = require('./support.cjs');
 
 const status = (page, text) => page.getByRole('status').filter({ hasText: text }).first();
 
@@ -108,6 +108,11 @@ test('an institution is registered, staffed and administered', async ({ page, re
   await expect(page.getByText('The log is intact')).toBeVisible();
   const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download all as CSV' }).click()]);
   expect(readFileSync(await file.path(), 'utf8')).toContain('institution.member_disabled');
+
+  // What the server can do, and which models it has.
+  await page.goto('/admin?section=system');
+  await expect(page.getByRole('region', { name: 'Functions' }).getByText('Automatic segmentation')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'AI models' })).toBeVisible();
 });
 
 test('a required second factor has to be set up before going on', async ({ page, request }) => {
@@ -158,4 +163,29 @@ test('an institution can insist on removing identifying fields', async ({ page, 
   await expect(page.getByText('Imported 1 series')).toBeVisible({ timeout: 90_000 });
   const [series] = await (await page.request.get(`/api${address}/series`)).json();
   expect(series.deidentified).toBe(true);
+});
+
+test('a viewer sees what is shared and is not offered to create cases', async ({ page, request, browser }) => {
+  const admin = await createAccount(request, person('Ines Dorn'), { institution: `Eye Clinic ${run}` });
+  await openCases(page, admin);
+  const viewer = person('Theo Lang');
+  const call = await connect(page);
+  await call('POST', '/institution/invitations', { data: { email: viewer.email, role: 'viewer' } });
+  const invitation = new URLSearchParams((await mailLink(request, viewer.email, /invite|join/i)).split('?')[1]).get('token');
+  await createAccount(request, viewer, { invitation });
+
+  const elsewhere = await browser.newContext();
+  const other = await elsewhere.newPage();
+  await openCases(other, viewer);
+  await expect(other.getByText('No case has been shared with you yet')).toBeVisible();
+  await expect(other.getByRole('button', { name: /New case|sample case/i })).toHaveCount(0);
+
+  const address = await createCase(page, { name: `Orbital lesion ${run}` });
+  await call('POST', `${address}/shares`, { data: { email: viewer.email, permission: 'edit' } });
+  await other.reload();
+  await other.getByRole('link', { name: `Orbital lesion ${run}` }).first().click();
+  await expect(other.getByRole('heading', { level: 1, name: `Orbital lesion ${run}` })).toBeVisible();
+  await expect(other.getByTestId('upload-files')).toHaveCount(0);
+  await expect(other.getByRole('button', { name: 'Edit' })).toHaveCount(0);
+  await elsewhere.close();
 });
