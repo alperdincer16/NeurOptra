@@ -111,7 +111,7 @@ class ThreadBackend:
                 self._waiting.discard(job_id)
             try:
                 execute(self._rt, job_id, self._stop)
-            except Exception:
+            except BaseException:  # whatever it is, the jobs that follow need this thread
                 log.exception("Job %s could not be run", job_id)
 
     def check(self) -> None:

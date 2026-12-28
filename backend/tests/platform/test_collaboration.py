@@ -42,6 +42,47 @@ def test_sharing_changing_and_ending(alice, bob):
     ]
 
 
+def mails_to(world, address: str) -> list:
+    return [mail for mail in world.outbox() if mail.to == address]
+
+
+def test_a_new_share_is_told_by_email_without_a_word_about_the_case(alice, bob, world):
+    case = alice.case(name="Left temporal mass", case_identifier="C-77", notes="Seizures since May")
+    share = alice.share(case, bob)
+    [mail] = world.outbox()
+    assert mail.to == "bob@example.org" and mail.link.endswith("/cases") and share["notified"] is True
+    assert "alice@example.org shared a case with you" in mail.body
+    for told in ("Left temporal", "C-77", "Seizures", case, "Dr. Alice"):
+        assert told not in mail.subject + mail.body + mail.link
+    # Neither a changed right nor the end of the access is a reason to write
+    assert alice.share(case, bob, "edit")["notified"] is False
+    alice.patch(f"/shares/{share['id']}", {"permission": "view", "expires_at": moment(minutes=5)})
+    alice.delete(f"/shares/{share['id']}")
+    assert len(world.outbox()) == 1
+    # Given once more on the same day, the person knows it already; later it is news again
+    assert alice.share(case, bob, expires_at=moment(minutes=5))["notified"] is False
+    clock.shift(timedelta(days=1, minutes=1))
+    alice.sign_in("alice@example.org")
+    assert alice.share(case, bob)["notified"] is True
+    assert len(mails_to(world, "bob@example.org")) == 2
+
+
+def test_shared_cases_do_not_fill_a_mailbox(alice, bob, world):
+    told = [alice.share(alice.case(case_identifier=f"C-{n}"), bob)["notified"] for n in range(7)]
+    assert told == [True] * 5 + [False] * 2 and len(mails_to(world, "bob@example.org")) == 5
+    # Somebody else is still told, and somebody else can still tell
+    carol = world.person("carol")
+    assert alice.share(alice.case(case_identifier="C-8"), carol)["notified"] is True
+    assert carol.share(carol.case(), bob)["notified"] is True
+
+
+def test_sharing_works_without_a_mail_server(alice, bob, world, monkeypatch):
+    monkeypatch.setattr(world.rt.mailer, "available", False, raising=False)
+    case = alice.case()
+    assert alice.share(case, bob)["notified"] is False and world.outbox() == []
+    bob.get(f"/cases/{case}")
+
+
 def test_an_expired_share_stops_at_once(alice, bob):
     case = alice.case()
     series = alice.series(case)

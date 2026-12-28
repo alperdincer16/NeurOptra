@@ -73,6 +73,8 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(String(200))
     title: Mapped[str | None] = mapped_column(String(100))
     specialty: Mapped[str | None] = mapped_column(String(100))
+    # Where the person says they work. Rights come only from institution_id
+    affiliation: Mapped[str | None] = mapped_column(String(200))
     role: Mapped[str] = mapped_column(String(20))
     institution_id: Mapped[str | None] = mapped_column(Id, ForeignKey("institutions.id"), index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
@@ -521,6 +523,12 @@ class Mesh(Base):
     source_method: Mapped[str | None] = mapped_column(String(12))
     source_mask_sha256: Mapped[str | None] = mapped_column(Hash)
     source_to_world: Mapped[list[list[float]] | None] = mapped_column(JsonColumn)
+    # Only the owner of the case may change this reconstruction. Steps of plans are not concerned.
+    owner_only: Mapped[bool] = mapped_column(default=False, server_default=false())
+    # The version that somebody has approved although it is not the one built from the approved mask
+    reviewed_version_id: Mapped[str | None] = mapped_column(Id)
+    reviewed_by: Mapped[str | None] = _user_fk()
+    reviewed_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     created_by: Mapped[str | None] = _user_fk()
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=clock.utcnow)

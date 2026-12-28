@@ -19,6 +19,9 @@ from neuroptra.services import accounts
 # How many addresses somebody may enter within an hour that their cases cannot be shared with.
 # Enough for typing mistakes, too few to find out who has an account.
 REFUSALS_PER_HOUR = 20
+# How many emails about shared cases one person may cause for another within a day. Whoever gets more
+# cases finds them in the same list as the first ones.
+MAILS_PER_DAY = 5
 
 
 def present(share: Share) -> ShareOut:
@@ -128,12 +131,16 @@ def find_grantee(rt: Runtime, case: Case, wanted: ShareIn, ip: str | None) -> st
     return person.id
 
 
-def grant(db: Session, case: Case, owner: User, person_id: str, wanted: ShareIn) -> Share:
-    """Shares a locked case, or changes the share this person already has."""
+def grant(db: Session, case: Case, owner: User, person_id: str, wanted: ShareIn) -> tuple[Share, bool]:
+    """Shares a locked case, or changes the share this person already has.
+
+    Also says whether the person could not open the case until now.
+    """
     person = db.get_one(User, person_id)
     expires_at = _end(case, wanted.expires_at)
     query = select(Share).where(Share.case_id == case.id, Share.user_id == person.id)
     share = db.scalars(query).first()
+    new = share is None or (share.expires_at is not None and share.expires_at <= clock.utcnow())
     if share is None:
         share = Share(
             id=new_id(),
@@ -146,7 +153,30 @@ def grant(db: Session, case: Case, owner: User, person_id: str, wanted: ShareIn)
         db.add(share)
     share.permission, share.expires_at = wanted.permission, expires_at
     db.flush()
-    return share
+    return share, new
+
+
+def tell(rt: Runtime, db: Session, case: Case, share: Share) -> bool:
+    """Sends an email about a new share, and says whether it did. Call it before the share is recorded.
+
+    A case that is shared, taken back and shared again must not fill the mailbox of a person who may
+    not know the owner, and neither must a row of cases. So the shares of the last day are counted.
+    """
+    if not rt.mailer.available:
+        return False
+    given = db.scalars(
+        select(AuditEntry.case_id).where(
+            AuditEntry.chain == audit.chain_of(case.owner),
+            AuditEntry.action == "share.created",
+            AuditEntry.user_id == case.owner_id,
+            AuditEntry.created_at > clock.utcnow() - timedelta(days=1),
+            AuditEntry.detail.contains(share.user_id),
+        )
+    ).all()
+    if case.id in given or len(given) >= MAILS_PER_DAY:
+        return False
+    rt.send_after_commit(db, rt.messages.case_shared(share.user.email, case.owner.email))
+    return True
 
 
 def change_end(share: Share, case: Case, wanted: datetime | None) -> None:

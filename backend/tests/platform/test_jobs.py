@@ -190,6 +190,33 @@ def test_jobs_run_in_threads(alice, threads):
     assert len({result["series_ids"][0] for result in results}) == 6
 
 
+class Panic(BaseException):
+    """How a decoder written in Rust says that it has failed: no Exception catches it."""
+
+
+def test_a_library_that_panics_takes_only_its_own_job_with_it(alice, threads, monkeypatch):
+    def panics(*_):
+        raise Panic("index out of bounds")
+
+    with monkeypatch.context() as patch:
+        patch.setitem(engine.overrides, INGEST, panics)
+        for job in [begin(alice, alice.case()) for _ in range(threads.settings.job_threads + 1)]:
+            ended = status(alice, job, "failed")
+            assert "unexpected problem" in ended["error"] and "bounds" not in ended["error"]
+    status(alice, begin(alice, alice.case()), "done")  # the threads are still there
+
+
+def test_a_process_that_has_to_end_does_not_blame_its_job(alice, rt, monkeypatch):
+    def ends(*_):
+        raise SystemExit(1)
+
+    job = waiting_job(alice, rt, monkeypatch, alice.case())
+    with monkeypatch.context() as patch, pytest.raises(SystemExit):
+        patch.setitem(engine.overrides, INGEST, ends)
+        execution.execute(rt, job["id"])
+    assert alice.get(f"/jobs/{job['id']}").json()["status"] == "running"  # until the recovery finds it
+
+
 def test_deleting_a_case_stops_its_jobs(alice, threads):
     gate, case = Gate(), alice.case()
     begin(alice, case)

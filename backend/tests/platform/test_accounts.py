@@ -367,7 +367,8 @@ def test_signing_in_with_a_second_factor(world, rt):
     assert setup["otpauth_uri"].startswith("otpauth://totp/NeurOptra:ada%40example.org?secret=")
     assert setup["qr_svg"].startswith("<svg")
     browser.post("/account/mfa/confirm", {"code": "12345"}, 422)
-    answer = browser.post("/account/mfa/confirm", {"code": code_of(setup["secret"])}, 200).json()
+    used = code_of(setup["secret"])
+    answer = browser.post("/account/mfa/confirm", {"code": used}, 200).json()
     assert len(set(answer["recovery_codes"])) == 10
     assert answer["auth"]["status"] == "authenticated" and answer["auth"]["user"]["mfa_enabled"]
     assert browser.http.cookies["np_session"] != before  # a new token for a session with more rights
@@ -391,8 +392,7 @@ def test_signing_in_with_a_second_factor(world, rt):
     assert login.post("/account/mfa/setup", status=409).json()["code"] == "mfa_already_enabled"
     login.post("/account/mfa/confirm", {"code": "123456"}, 409)
 
-    replayed = code_of(setup["secret"])
-    refusal = login.post("/auth/mfa", {"code": replayed}, 422).json()
+    refusal = login.post("/auth/mfa", {"code": used}, 422).json()
     assert refusal["code"] == "invalid_code" and refusal["errors"][0]["field"] == "code"
     next_step()
     fresh = code_of(setup["secret"])
@@ -559,6 +559,25 @@ def test_the_profile(alice):
     alice.patch("/account", {"role": "admin", "email": "x@example.org", "institution_id": "1"})
     account = alice.get("/account").json()
     assert (account["role"], account["email"]) == ("surgeon", "alice@example.org")
+
+
+def test_a_person_says_where_they_work(alice, bob, world):
+    """In the specification: the profile has an institutional affiliation. It gives no access."""
+    assert alice.get("/account").json()["affiliation"] is None
+    where = "Department of Neurosurgery, Example University Hospital"
+    changed = alice.patch("/account", {"affiliation": f" {where} "}).json()
+    assert changed["affiliation"] == where and changed["institution"] is None
+    assert alice.get("/account").json() == changed
+    # Whoever names the same place is no colleague because of that
+    case = alice.case()
+    bob.patch("/account", {"affiliation": where})
+    bob.get(f"/cases/{case}", 404)
+    alice.patch("/account", {"affiliation": "x" * 201}, 422)
+    assert alice.patch("/account", {"affiliation": ""}).json()["affiliation"] is None
+    # A member of an institution can say more precisely where
+    member = world.person("member", institution=world.institution(name="Example Hospital"))
+    account = member.patch("/account", {"affiliation": "Skull base unit"}).json()
+    assert (account["affiliation"], account["institution"]["name"]) == ("Skull base unit", "Example Hospital")
 
 
 def test_preferences(alice, bob):

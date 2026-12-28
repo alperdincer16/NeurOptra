@@ -355,6 +355,7 @@ def test_the_picture(alice):
     alice.series(case)
     slice_of_series = alice.get(f"/cases/{case}/thumbnail")
     assert slice_of_series.headers["content-type"] == "image/png"
+    before = alice.get(f"/cases/{case}").json()["updated_at"]
     for kind in ("PNG", "WEBP"):
         content = picture(kind=kind)
         alice.put(f"/cases/{case}/thumbnail", content=content, status=204)
@@ -367,6 +368,10 @@ def test_the_picture(alice):
         refusal = alice.put(f"/cases/{case}/thumbnail", content=wrong, status=422)
         assert refusal.json()["code"] == "bad_picture"
     alice.put(f"/cases/{case}/thumbnail", content=bytes(2 << 20), status=413)
+    # The workstation takes the picture by itself, so whoever only looks at a case has not changed it
+    assert alice.get(f"/cases/{case}").json()["updated_at"] == before
+    alice.patch(f"/cases/{case}", {"name": "Changed"})
+    assert alice.get(f"/cases/{case}").json()["updated_at"] > before
 
 
 def test_the_workspace_belongs_to_the_person(alice, bob):

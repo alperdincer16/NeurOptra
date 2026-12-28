@@ -242,6 +242,18 @@ class Messages:
             "If you did not expect this, ask the administrators of your institution.",
         )
 
+    def case_shared(self, to: str, owner: str) -> Email:
+        """Says who by the address that this person confirmed, and nothing about the case."""
+        link = f"{self._origin}/cases"
+        return self._email(
+            to,
+            "A case was shared with you on NeurOptra",
+            f"{owner} shared a case with you on NeurOptra. You find it in your list of cases:\n{link}\n\n"
+            "This email says nothing about the case, because email is not protected the way the case is. "
+            "If you do not need the access, you can end it on the page of the case, under Sharing.",
+            link,
+        )
+
     def invitation(self, to: str, token: str, days: int) -> Email:
         """Names no institution: its name was typed in by whoever registered it, and the person who
         gets the email may not know them."""

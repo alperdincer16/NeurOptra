@@ -210,15 +210,18 @@ class Duplicate:
         self._vault.remove(db, self._outdated)  # copies of files that were deleted a moment later
 
         # Rows of one table that refer to each other are linked once all of them exist
-        links: tuple[str, ...] = ("registration_id", "originals_blob_id", "thumbnail_blob_id")
-        series = {item.id: self._again(item, *links, derived_from=None) for item in self._series}
+        links: tuple[str, ...] = ("originals_blob_id", "thumbnail_blob_id")
+        series = {
+            item.id: self._again(item, *links, derived_from=None, registration_id=self._registration(item))
+            for item in self._series
+        }
         self._add(db, series.values())
         for item in self._series:
             series[item.id].derived_from = self._ids.get(item.derived_from or "")
         self._add(db, [self._again(item, "series_id", "blob_id") for item in self._frames])
         links = ("moving_series_id", "fixed_series_id", "resampled_series_id")
         self._add(db, [self._again(item, *links) for item in self._registrations])
-        self._add(db, [self._again(item, "series_id") for item in self._segmentations])
+        self._add(db, [self._mask(item) for item in self._segmentations])
         self._add(db, [self._again(item, "segmentation_id", "blob_id") for item in self._masks])
         self._add(db, [self._again(item, "blob_id") for item in self._tractograms])
 
@@ -227,7 +230,13 @@ class Duplicate:
         for item in self._plans:
             copies[item.id].parent_plan_id = self._ids.get(item.parent_plan_id or "")
 
-        links = ("plan_id", "segmentation_id", "original_version_id", "current_version_id")
+        links = (
+            "plan_id",
+            "segmentation_id",
+            "original_version_id",
+            "current_version_id",
+            "reviewed_version_id",
+        )
         meshes = {item.id: self._again(item, *links, parent_mesh_id=None) for item in self._meshes}
         self._add(db, meshes.values())
         for item in self._meshes:
@@ -242,6 +251,19 @@ class Duplicate:
             self._insert_document(db, item)
         db.flush()
         return case
+
+    def _registration(self, series: Series) -> str | None:
+        """A registration that does not exist any more is still named: that is how a deformed copy
+        that nobody has accepted is recognized, see Placement.is_unreviewed_copy."""
+        old = series.registration_id
+        return self._ids.get(old, old) if old else None
+
+    def _mask(self, item: Segmentation) -> Segmentation:
+        """The record of how it was made names the series that a model has read."""
+        copied: Segmentation = self._again(
+            item, "series_id", algorithm=plans.remap(item.algorithm, self._ids)
+        )
+        return copied
 
     @staticmethod
     def _add(db: Session, rows: Any) -> None:

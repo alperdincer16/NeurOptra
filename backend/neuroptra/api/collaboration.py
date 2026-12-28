@@ -26,6 +26,7 @@ from neuroptra.schemas.cases import (
     CommentIn,
     CommentOut,
     CommentPatch,
+    ShareGiven,
     ShareIn,
     ShareOut,
     SharePatch,
@@ -55,11 +56,12 @@ def list_shares(ctx: CaseView) -> list[ShareOut]:
 
 
 @router.post("/cases/{case_id}/shares", status_code=201, tags=["Sharing"])
-def share_case(body: ShareIn, ctx: CaseOwner) -> ShareOut:
+def share_case(body: ShareIn, ctx: CaseOwner) -> ShareGiven:
     person_id = sharing.find_grantee(ctx.rt, ctx.case, body, ctx.ip)
-    share = sharing.grant(ctx.db, ctx.lock_case(), ctx.user, person_id, body)
+    share, new = sharing.grant(ctx.db, ctx.lock_case(), ctx.user, person_id, body)
+    told = new and sharing.tell(ctx.rt, ctx.db, ctx.case, share)
     ctx.audit("share.created", "share", share.id, _terms(share))
-    return sharing.present(share)
+    return ShareGiven(**dict(sharing.present(share)), notified=told)
 
 
 @router.patch("/shares/{share_id}", tags=["Sharing"])

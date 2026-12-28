@@ -230,8 +230,8 @@ def save_thumbnail(ctx: CaseEdit, content: Annotated[bytes, Depends(_picture)]) 
     case = ctx.lock_case()
     ctx.db.flush()
     previous = case.thumbnail_blob_id
+    # No touch(): the workstation takes this picture by itself, also for those who only look
     case.thumbnail_blob_id, case.thumbnail_type = blob.id, media_type
-    ctx.touch()
     ctx.vault.remove(ctx.db, [previous])
     require_room(ctx.db, ctx.rt.settings, case.owner_id)
 

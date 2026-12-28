@@ -54,7 +54,7 @@ def rows_of(rt: Runtime) -> dict[str, list[str]]:
         return {
             table.name: sorted(str(row) for row in db.execute(select(table)))
             for table in Base.metadata.sorted_tables
-            if table.name != "user_sessions"
+            if table.name != "sessions"
         }
 
 
@@ -742,6 +742,7 @@ def test_a_change_of_the_permission_also_brings_a_share_within_the_limit(world):
     for name, days in ends.items():
         end = days and (now + timedelta(days=days)).isoformat()
         shares[name] = owner.share(case, world.person(name, institution=home), expires_at=end)
+        del shares[name]["notified"]  # only the answer to a new share says whether an email went out
     clock.shift(timedelta(days=1, hours=1))
     for person in (owner, admin):
         person.sign_in(person.user["email"])

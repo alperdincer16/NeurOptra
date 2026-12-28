@@ -206,6 +206,11 @@ class ShareOut(Model):
     created_at: datetime
 
 
+class ShareGiven(ShareOut):
+    # Whether the person got an email about it
+    notified: bool
+
+
 class CommentAnchor(Model):
     plan_id: Id | None = None
     stage_id: StageId | None = None

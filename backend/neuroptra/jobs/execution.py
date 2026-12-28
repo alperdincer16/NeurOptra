@@ -253,7 +253,9 @@ def _run(rt: Runtime, claim: Claim, handler: Handler, stop: threading.Event) -> 
             vault.checkpoint = None  # from here on a transaction is open
             progress.check()
         _publish(rt, claim, vault, finish)
-    except Exception as exc:
+    except (KeyboardInterrupt, SystemExit):  # the process has to end; the job is started again later
+        raise
+    except BaseException as exc:  # a library written in Rust reports its faults outside of Exception
         if vault is not None:
             vault.discard()
         outcome = _conclude(rt, claim, exc)
@@ -281,7 +283,7 @@ def _publish(rt: Runtime, claim: Claim, vault: CaseVault, finish: Finish) -> Non
         db.after_commit(vault.keep)
 
 
-def _conclude(rt: Runtime, claim: Claim, exc: Exception) -> str:
+def _conclude(rt: Runtime, claim: Claim, exc: BaseException) -> str:
     """Writes down how a job ended that did not finish."""
     from neuroptra.jobs.handlers import after_end
 
@@ -341,7 +343,7 @@ def requeue(rt: Runtime, claim: Claim) -> None:
         )
 
 
-def explain(rt: Runtime, claim: Claim, exc: Exception) -> tuple[str, str]:
+def explain(rt: Runtime, claim: Claim, exc: BaseException) -> tuple[str, str]:
     """A message fit for the user, and whether the data or the server was the problem."""
     if isinstance(exc, JobFailed):
         return exc.message, "bad_data"

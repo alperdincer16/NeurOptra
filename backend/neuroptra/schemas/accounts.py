@@ -40,6 +40,7 @@ Password = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 Token = Annotated[str, StringConstraints(min_length=1, max_length=200)]
 Code = Annotated[str, StringConstraints(min_length=1, max_length=64)]
 Short = Annotated[Line, StringConstraints(max_length=100, strip_whitespace=True)]
+Workplace = Annotated[Line, StringConstraints(max_length=200, strip_whitespace=True)]
 
 
 class InstitutionRef(Model):
@@ -53,6 +54,7 @@ class UserOut(Model):
     full_name: str
     title: str | None
     specialty: str | None
+    affiliation: str | None
     role: Role
     institution: InstitutionRef | None
     email_verified: bool
@@ -116,6 +118,7 @@ class AccountPatch(Model):
     full_name: PersonName | None = None
     title: Short | None = None
     specialty: Short | None = None
+    affiliation: Workplace | None = None
 
 
 class PasswordChange(Model):

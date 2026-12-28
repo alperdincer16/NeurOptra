@@ -58,6 +58,7 @@ def present(user: User) -> UserOut:
         full_name=user.full_name,
         title=user.title,
         specialty=user.specialty,
+        affiliation=user.affiliation,
         role=user.role,  # type: ignore[arg-type]
         institution=InstitutionRef(id=institution.id, name=institution.name) if institution else None,
         email_verified=user.email_verified_at is not None,
