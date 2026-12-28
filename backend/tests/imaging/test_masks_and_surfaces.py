@@ -18,6 +18,7 @@ from scipy.spatial.transform import Rotation
 from neuroptra.imaging.types import GridReference, ImagingError, MeshGeometry, NullProgress, Volume
 from neuroptra.meshing.build import mesh_from_mask
 from neuroptra.meshing.exporters import export_mesh
+from neuroptra.meshing.topology import measure
 from neuroptra.segmentation.catalogue import structure_from_name
 from neuroptra.segmentation.exporters import export_masks
 
@@ -296,6 +297,68 @@ def test_surfaces_do_not_move_between_formats(
     assert len(again.meshes) == 2
     for mesh, before in zip(again.meshes, result.meshes, strict=True):
         assert np.array_equal(mesh.geometry.vertices, before.geometry.vertices)
+
+
+def _write(path: Path, vertices: np.ndarray, faces: np.ndarray) -> Path:
+    """The plain file another program might write, with the vertices as they are given."""
+    if path.suffix == ".obj":
+        lines = ["# SPACE=RAS", *(f"v {x} {y} {z}" for x, y, z in vertices)]
+        lines += [f"f {a}//1 {b}//1 {c}//1" for a, b, c in faces + 1]
+        path.write_text("\n".join([*lines[: -len(faces)], "vn 0 0 1", *lines[-len(faces) :]]) + "\n")
+    elif path.suffix == ".ply":
+        head = f"ply\nformat ascii 1.0\ncomment SPACE=RAS\nelement vertex {len(vertices)}\n"
+        head += "property float x\nproperty float y\nproperty float z\n"
+        head += f"element face {len(faces)}\nproperty list uchar int vertex_indices\nend_header\n"
+        rows = [" ".join(map(str, row)) for row in vertices] + [f"3 {a} {b} {c}" for a, b, c in faces]
+        path.write_text(head + "\n".join(rows) + "\n")
+    else:
+        if path.suffix == ".glb":  # in meters, y up, z to the front
+            vertices = np.stack([-vertices[:, 0], vertices[:, 2], vertices[:, 1]], axis=1) / 1000
+        path.write_bytes(trimesh.Trimesh(vertices, faces, process=False).export(file_type=path.suffix[1:]))
+    return path
+
+
+@pytest.mark.parametrize("extension", [".obj", ".ply", ".glb", ".stl"])
+@pytest.mark.parametrize("repeated", ["for every triangle", "for every side", "never"])
+@pytest.mark.parametrize("closed", [True, False])
+def test_repeated_points_are_no_gaps(tmp_path: Path, extension: str, repeated: str, closed: bool) -> None:
+    """Many programs repeat a point for each triangle or normal. The warning must be about real gaps."""
+    cube = trimesh.creation.box(extents=(20, 30, 10))
+    corners, faces = cube.vertices + np.array([12.5, -40.25, 7]), np.asarray(cube.faces)
+    if not closed:
+        faces = faces[~(cube.face_normals[:, 2] > 0.5)]
+    if repeated == "for every triangle":
+        vertices, triangles = corners[faces].reshape(-1, 3), np.arange(faces.size).reshape(-1, 3)
+    elif repeated == "for every side":
+        side = (cube.face_normals @ [1, 2, 4]).round().astype(int)[: len(cube.faces)]
+        side = side if closed else side[~(cube.face_normals[:, 2] > 0.5)]
+        pairs, index = np.unique(
+            np.stack([faces.reshape(-1), np.repeat(side, 3)], axis=1), axis=0, return_inverse=True
+        )
+        vertices, triangles = corners[pairs[:, 0]], index.reshape(-1, 3)
+    else:
+        vertices, triangles = corners, faces
+    [mesh] = ingest([_write(tmp_path / f"cube{extension}", vertices, triangles)], tmp_path / "work").meshes
+    found = measure(mesh.geometry)
+    assert ("open_surface" in codes(mesh.warnings)) is not closed
+    assert (found.vertex_count, found.boundary_edges) == (8, 0 if closed else 4)
+    assert found.volume_mm3 == (pytest.approx(6000) if closed else None)
+    if extension != ".stl":  # a plain STL does not name its coordinate system
+        np.testing.assert_allclose(found.bounds, [[2.5, -55.25, 2], [22.5, -25.25, 12]], atol=1e-5)
+
+
+def test_closed_parts_that_touch_stay_apart(tmp_path: Path) -> None:
+    """Joined at their common edge, two closed bodies would no longer be a solid."""
+    cube = trimesh.creation.box(extents=(20, 20, 20))
+    vertices = np.concatenate([cube.vertices, cube.vertices + np.array([20, 20, 0])])
+    faces = np.concatenate([cube.faces, cube.faces + 8])
+    [mesh] = ingest([_write(tmp_path / "two.obj", vertices, faces)], tmp_path / "work").meshes
+    assert not mesh.warnings and len(mesh.geometry.vertices) == 16
+    assert measure(mesh.geometry).volume_mm3 == pytest.approx(16000)
+    # An STL file cannot tell the points of the two apart. That is a flaw, but not a gap
+    [mesh] = ingest([_write(tmp_path / "two.stl", vertices, faces)], tmp_path / "again").meshes
+    assert "not_manifold" in codes(mesh.warnings) and "open_surface" not in codes(mesh.warnings)
+    assert measure(mesh.geometry).volume_mm3 is None
 
 
 def test_an_independent_reader_sees_the_right_place(tmp_path: Path, surface: MeshGeometry) -> None:

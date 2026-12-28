@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 from pathlib import Path
 
 import manifold3d
@@ -10,6 +11,7 @@ import numpy as np
 import pytest
 from imaging_helpers import codes, ingest
 from scipy import ndimage
+from scipy.spatial.transform import Rotation
 from skimage.measure import euler_number
 
 from neuroptra.imaging.geometry import apply_affine, same_grid
@@ -295,6 +297,26 @@ def test_images_of_the_spine_show_what_the_masks_say(spine: SampleCase) -> None:
     middle = np.abs(np.arange(ct.dims[0]) * ct.spacing[0] + ct.affine[0, 3]) < 30  # what the T2 covers
     bright, dark = (inside(t2, part & middle[:, None, None], ct).mean() for part in (fluid, vessels))
     assert bright > 5 * dark
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("swapped", [False, True])
+def test_the_spine_is_registered_only_with_the_right_sides(spine: SampleCase, swapped: bool) -> None:
+    ct, moving = image(spine, "CT"), image(spine, "T2")
+    step = np.eye(4)
+    step[:3, :3] = Rotation.from_euler("xyz", [4, -3, 6], degrees=True).as_matrix()
+    step[:3, 3] = [6, -9, 12]
+    data = moving.data[::-1].copy() if swapped else moving.data
+    moving = replace(moving, data=data, affine=step @ moving.affine, frame_of_reference_uid="1.2.3")
+    result = register(ct, moving, "rigid", NullProgress())
+    failed = {name for name, passed, _ in result.checks if not passed}
+    if swapped:
+        assert result.quality == "failed" and "Left and right" in failed
+        return
+    assert result.quality == "good" and not failed
+    points = apply_affine(ct.affine, np.argwhere(mask(spine, "vertebra_l3"))[::200])
+    error = np.linalg.norm(apply_affine(result.matrix, apply_affine(step, points)) - points, axis=1)
+    assert error.max() < 1
 
 
 @pytest.mark.slow

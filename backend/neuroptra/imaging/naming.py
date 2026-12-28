@@ -111,6 +111,7 @@ _VOCABULARY = (
     "meningioma glioma excision of previous removed defect cyst burr hole",
     "metastasis schwannoma plate screw implant electrode catheter shunt craniotomy ventricle ventricles",
     "cerebellum brainstem vertebra disc cord canal tumor tumour edema oedema angio carotid",
+    "chest thorax lung abdomen liver pelvis body whole kernel atten attenuation corrected correction",
 )
 _SAFE_WORDS = frozenset(word for line in _VOCABULARY for word in line.split())
 _SAFE_PATTERN = re.compile(r"\d+\.\d+|\d+(?:\.\d+)?mm|b\d{1,4}|\d{1,3}dir|[zt]stat\d{0,3}|[zt]map")

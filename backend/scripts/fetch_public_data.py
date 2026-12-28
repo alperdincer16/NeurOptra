@@ -32,6 +32,10 @@ class Study:
     host: str = HOSTS[0]
 
 
+ACRIN = (
+    "Kinahan P, Muzi M, Bialecki B, Herman B, Coombs L. Data from the ACRIN 6668 Trial NSCLC-FDG-PET. "
+    "The Cancer Imaging Archive, 2019."
+)
 STUDIES = {
     "head-ct": Study(
         "Head CT without contrast: axial soft tissue and bone kernel, coronal reformat, scout",
@@ -97,14 +101,47 @@ STUDIES = {
         179,
         "CC BY 3.0, https://creativecommons.org/licenses/by/3.0/",
         "ACRIN-NSCLC-FDG-PET, patient ACRIN-NSCLC-FDG-PET-099, https://doi.org/10.7937/tcia.2019.30ilqfcl",
-        "Kinahan P, Muzi M, Bialecki B, Herman B, Coombs L. Data from the ACRIN 6668 Trial NSCLC-FDG-PET. "
-        "The Cancer Imaging Archive, 2019.",
+        ACRIN,
         (
             ("ct", "8db0b44e-21e4-4e8d-867c-e6fde1772bfa"),
             ("t1", "fc2776d9-f42b-4c18-aaa6-2bb75daa135c"),
             ("t1_sag", "2dd997fa-a419-455a-ac4f-abb502fc50e7"),
             ("t1c_cor", "83d79ff8-0ff8-4933-b262-662b02910ac4"),
             ("t2", "b792397f-0b0e-4e3e-9907-fd8827dfa195"),
+        ),
+        HOSTS[1],
+    ),
+    "ct-and-head-mr-2": Study(
+        "Whole-body CT and head MR of a second person, three days apart",
+        150,
+        "CC BY 3.0, https://creativecommons.org/licenses/by/3.0/",
+        "ACRIN-NSCLC-FDG-PET, patient ACRIN-NSCLC-FDG-PET-134, https://doi.org/10.7937/tcia.2019.30ilqfcl",
+        ACRIN,
+        (
+            ("ct", "d77e2e06-94d1-4f89-91fb-00cdfbb190b6"),
+            ("t1", "a7e5beea-ee44-41f5-bb43-3a969f74c996"),
+            ("t1c_ax", "882cf24f-ba7c-417c-9dc5-6ca8611b042d"),
+            ("t1c_cor", "e421bf4b-ca80-4f6c-beaa-db9c63d811d7"),
+            ("t1c_sag", "4b2e51a7-29aa-4f7f-afb4-4a2d33ad2228"),
+            ("t2", "33fc4a39-b803-4034-a4b1-e4e33a1d1afe"),
+            ("flair", "dd497f64-91c9-4ac0-9806-0dfaf2be4de0"),
+        ),
+        HOSTS[1],
+    ),
+    "ct-and-head-mr-3": Study(
+        "Whole-body CT and head MR of a third person, five days apart",
+        161,
+        "CC BY 3.0, https://creativecommons.org/licenses/by/3.0/",
+        "ACRIN-NSCLC-FDG-PET, patient ACRIN-NSCLC-FDG-PET-164, https://doi.org/10.7937/tcia.2019.30ilqfcl",
+        ACRIN,
+        (
+            ("ct", "005a1cef-e2c9-4d1a-b136-b8feb3a8f0a9"),
+            ("t1", "1cb010c9-50f6-4b32-bd56-50710c82df1b"),
+            ("t1c_ax", "0c1e1e39-0496-41b4-bfc0-0edef0370eb4"),
+            ("t1c_cor", "bfe5c3dc-6e4e-4516-a360-6a02f3e782c3"),
+            ("t1c_sag", "4ae26ff7-c51a-4bf9-a958-fedd372d1674"),
+            ("t2", "4209608c-a8c9-43fe-957d-f450b4cf336d"),
+            ("flair", "0f50a5b8-f7b1-46ab-9b55-921cb016ddaf"),
         ),
         HOSTS[1],
     ),

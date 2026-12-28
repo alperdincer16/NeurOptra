@@ -44,15 +44,24 @@ class _Part:
     faces: npt.NDArray[np.int64]
 
 
-def _weld(corners: npt.NDArray[np.float32]) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
-    """Joins identical corner points of a triangle soup, keeping their first order."""
-    corners = corners + np.float32(0)  # -0.0 and 0.0 are the same place
-    keys = np.ascontiguousarray(corners).view(np.dtype((np.void, 12))).reshape(-1)
+def _join(points: npt.NDArray[np.float32]) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.int64]]:
+    """The different places among the points in their first order, and the place of each point.
+
+    Only points with exactly the same coordinates are joined, so nothing moves.
+    """
+    points = np.ascontiguousarray(points + np.float32(0))  # -0.0 and 0.0 are the same place
+    keys = points.view(np.dtype((np.void, 12))).reshape(-1)
     _, first, inverse = np.unique(keys, return_index=True, return_inverse=True)
     order = np.argsort(first, kind="stable")
     rank = np.empty_like(order)
     rank[order] = np.arange(order.size)
-    return corners[first[order]].astype(np.float64), rank[inverse].reshape(-1, 3)
+    return points[first[order]], rank[inverse]
+
+
+def _weld(corners: npt.NDArray[np.float32]) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
+    """Vertices and triangles from a list that repeats the corners of every triangle."""
+    places, index = _join(corners)
+    return places.astype(np.float64), index.reshape(-1, 3)
 
 
 def _read_stl(path: Path) -> tuple[list[_Part], bytes]:
@@ -218,6 +227,16 @@ def _checked(part: _Part, matrix: npt.NDArray[np.float64]) -> tuple[MeshGeometry
     world = apply_affine(matrix, np.where(np.isfinite(vertices), vertices, 0.0)).astype(np.float32)
     geometry = as_geometry(*compact(world, faces))
     metrics = measure(geometry)
+    if metrics.boundary_edges:
+        # Many programs repeat a point for every triangle or for every normal, which looks like a gap.
+        # Surfaces without a gap keep their points: two parts of them may touch each other on purpose
+        places, index = _join(geometry.vertices)
+        joined = index[geometry.faces.astype(np.int64)]
+        whole = (joined != np.roll(joined, 1, axis=1)).all(axis=1)
+        welded = as_geometry(*compact(places, joined[whole]))
+        found = measure(welded)
+        if found.boundary_edges < metrics.boundary_edges:
+            geometry, metrics = welded, found
     if metrics.extra.get("misoriented_edges"):
         import trimesh
 
@@ -231,7 +250,7 @@ def _checked(part: _Part, matrix: npt.NDArray[np.float64]) -> tuple[MeshGeometry
     if metrics.extra.get("inside_out"):
         geometry = MeshGeometry(geometry.vertices, geometry.faces[:, ::-1].copy())
         warnings.append(DataWarning("inside_out", "info", "The surface faced inward and was turned around."))
-    if not metrics.watertight:
+    if metrics.boundary_edges:
         warnings.append(
             DataWarning(
                 "open_surface",
@@ -241,8 +260,15 @@ def _checked(part: _Part, matrix: npt.NDArray[np.float64]) -> tuple[MeshGeometry
             )
         )
     elif not metrics.manifold:
-        text = "The surface touches or crosses itself. Cutting it may fail."
-        warnings.append(DataWarning("not_manifold", "warning", text))
+        unclear = metrics.non_manifold_edges + metrics.extra["misoriented_edges"]
+        warnings.append(
+            DataWarning(
+                "not_manifold",
+                "warning",
+                f"The surface has no gaps, but its inside is not clear at {unclear} edges, for example where "
+                "two parts touch. It has no volume and cannot be turned into a mask until it is repaired.",
+            )
+        )
     size = float(np.ptp(geometry.vertices, axis=0).max())
     if size > 1200 or size < 1:
         warnings.append(

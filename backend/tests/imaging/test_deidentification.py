@@ -196,6 +196,7 @@ def test_nifti_free_text_is_removed_and_the_voxels_stay(tmp_path: Path) -> None:
         ("Doe^Jane", ""),
         ("4711", ""),
         ("t1_mprage_sag_p2_iso", "t1 mprage sag iso"),
+        ("CT Atten Cor Head, Miller", "CT Atten Cor Head"),
     ],
 )
 def test_descriptions_keep_only_technical_words(text: str, kept: str) -> None:

@@ -6,6 +6,8 @@ Prints the tables of docs/validation/imaging.md. Load the studies first:
     python scripts/validate_imaging.py DIR                  everything but the pairs, ten minutes
     python scripts/validate_imaging.py DIR --only meshes
     python scripts/validate_imaging.py DIR --only pairs     every series with every other one, an hour
+    python scripts/validate_imaging.py DIR --only registration pairs \\
+        --studies ct-and-head-mr-2 ct-and-head-mr-3         two more persons with CT and MR
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -24,14 +26,23 @@ import pydicom
 import SimpleITK as sitk
 from scipy.spatial.transform import Rotation
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from neuroptra.imaging.geometry import apply_affine
 from neuroptra.imaging.ingest import ingest_files
 from neuroptra.imaging.registration import register
-from neuroptra.imaging.types import IngestOptions, IngestResult, NullProgress, RegistrationResult, Volume
+from neuroptra.imaging.types import (
+    IngestOptions,
+    IngestResult,
+    NullProgress,
+    RegistrationResult,
+    Volume,
+)
 from neuroptra.meshing.build import mask_from_mesh, mesh_from_mask
 from neuroptra.meshing.topology import to_manifold
 
 STUDIES = ("head-ct", "glioblastoma-mr", "brain-mr-segmented", "spine-ct", "ct-and-head-mr")
+MORE_STUDIES = ("ct-and-head-mr-2", "ct-and-head-mr-3")  # only on request
 FLIP = np.array([-1.0, -1.0, 1.0])  # between DICOM (LPS) and RAS
 
 # Study and description or sequence of the two series, moving first
@@ -46,6 +57,8 @@ SAME_PERSON = (
     ("ct-and-head-mr", "T1", "ct-and-head-mr", "CT"),
     ("ct-and-head-mr", "T2", "ct-and-head-mr", "CT"),
     ("ct-and-head-mr", "T1C", "ct-and-head-mr", "CT"),
+    *((study, moving, study, "T1") for study in MORE_STUDIES for moving in ("T2", "FLAIR", "T1C")),
+    *((study, moving, study, "CT") for study in MORE_STUDIES for moving in ("T1", "T2", "FLAIR", "T1C")),
 )
 UNRELATED = (
     ("glioblastoma-mr", "T1C", "head-ct", "CT"),
@@ -59,6 +72,7 @@ LOOPS = (
     ("glioblastoma-mr", "T1", "T1C", "FLAIR"),
     ("brain-mr-segmented", "T1C", "T2", "FLAIR"),
     ("ct-and-head-mr", "CT", "T1", "T2"),
+    *((study, "CT", "T1", moving) for study in MORE_STUDIES for moving in ("T2", "FLAIR")),
 )
 # Pairs whose moving scan is displaced on purpose, to see whether the registration finds back
 DISPLACED = (
@@ -89,8 +103,8 @@ def table(head: Iterable[str], rows: Iterable[Iterable[object]]) -> None:
 class Data:
     """Imports each study once."""
 
-    def __init__(self, folder: Path, work: Path) -> None:
-        self.folder, self.work = folder, work
+    def __init__(self, folder: Path, work: Path, names: Sequence[str] = STUDIES) -> None:
+        self.folder, self.work, self.names = folder, work, names
         self.results: dict[str, tuple[IngestResult, list[Path], float]] = {}
 
     def study(self, name: str) -> tuple[IngestResult, list[Path], float]:
@@ -167,7 +181,7 @@ def frames_of(path: Path) -> list[tuple[float, np.ndarray]]:
 def check_ingest(data: Data) -> None:
     print("### Import\n")
     rows, series, masks = [], [], []
-    for name in STUDIES:
+    for name in data.names:
         result, files, seconds = data.study(name)
         slices, offset, difference = against_itk(result, files)
         used = {path for volume in result.volumes for path in volume.source_files}
@@ -235,9 +249,13 @@ def check_registration(data: Data) -> None:
             results[key] = register(fixed, moving, "rigid", NullProgress()), time.perf_counter() - start
         return results[key]
 
+    def wanted(pairs: Iterable[tuple[str, ...]], *places: int) -> list[tuple[str, ...]]:
+        """Those whose studies were asked for."""
+        return [pair for pair in pairs if all(pair[place] in data.names for place in places)]
+
     for title, pairs in (("Same person", SAME_PERSON), ("Unrelated scans", UNRELATED)):
         rows = []
-        for pair in pairs:
+        for pair in wanted(pairs, 0, 2):
             found, seconds = run(*pair)
             moving, fixed = data.series(*pair[:2]), data.series(*pair[2:])
             shift = "separate coordinate systems"
@@ -262,7 +280,7 @@ def check_registration(data: Data) -> None:
         table(head.split("|"), rows)
 
     rows = []
-    for study, a, b, c in LOOPS:
+    for study, a, b, c in wanted(LOOPS, 0):
         points = tissue(data.series(study, c))
         direct = apply_affine(run(study, c, study, a)[0].matrix, points)
         around = run(study, b, study, a)[0].matrix @ run(study, c, study, b)[0].matrix
@@ -272,7 +290,7 @@ def check_registration(data: Data) -> None:
     table(("Study", "Way around", "Mean error", "Largest error"), rows)
 
     rows, rng = [], np.random.default_rng(7)
-    for pair in DISPLACED:
+    for pair in wanted(DISPLACED, 0, 2):
         moving, fixed = data.series(*pair[:2]), data.series(*pair[2:])
         points = tissue(moving)
         expected = apply_affine(run(*pair)[0].matrix, points)
@@ -303,7 +321,7 @@ def check_registration(data: Data) -> None:
     table(head.split("|"), rows)
 
     rows = []
-    for mode, *pair in OTHER_MODES:
+    for mode, *pair in wanted(OTHER_MODES, 1, 3):
         start = time.perf_counter()
         found = register(data.series(*pair[2:]), data.series(*pair[:2]), mode, NullProgress())
         consistency = found.inverse_consistency_mm
@@ -347,7 +365,7 @@ def check_pairs(data: Data) -> None:
     print("### Every series with every other one\n")
     series = [
         (name, f"{name} {volume.description or volume.sequence}", volume)
-        for name in STUDIES
+        for name in data.names
         for volume in data.study(name)[0].volumes
     ]
     kinds = ("same person", "same person, sides swapped", "different persons")
@@ -450,9 +468,12 @@ def main() -> None:
     }
     parser.add_argument("data", type=Path, help="folder with the downloaded studies")
     parser.add_argument("--only", nargs="+", choices=list(checks), default=list(checks)[:3])
+    parser.add_argument(
+        "--studies", nargs="+", choices=STUDIES + MORE_STUDIES, default=STUDIES, help="not for the meshes"
+    )
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        data = Data(options.data, Path(work))
+        data = Data(options.data, Path(work), options.studies)
         for name in options.only:
             checks[name](data)
 

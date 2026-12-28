@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import trimesh
 
-from neuroptra.imaging.types import MeshGeometry
+from neuroptra.imaging.types import Deviation, MeshGeometry
 from neuroptra.meshing.build import mesh_deviation
 from neuroptra.meshing.distance import MARGIN, MARGIN_MM, SurfaceDistance, VoxelSurfaceDistance
 
@@ -145,9 +145,8 @@ def around_the_center() -> tuple[MeshGeometry, MeshGeometry]:
     return geometry(inner.vertices, inner.faces), geometry(outer.vertices, outer.faces)
 
 
-@pytest.mark.parametrize("surfaces", [cut_away, around_the_center])
-def test_memory_stays_small_far_apart(surfaces: object) -> None:
-    a, b = surfaces()  # type: ignore[operator]
+def watched(a: MeshGeometry, b: MeshGeometry) -> Deviation:
+    """The deviation, which may take neither much memory nor much time."""
     tracemalloc.start()
     began = time.monotonic()
     try:
@@ -157,6 +156,21 @@ def test_memory_stays_small_far_apart(surfaces: object) -> None:
         tracemalloc.stop()
     assert peak < 400e6
     assert time.monotonic() - began < 30
+    return deviation
+
+
+@pytest.mark.parametrize("surfaces", [cut_away, around_the_center])
+def test_memory_stays_small_far_apart(surfaces: object) -> None:
+    a, b = surfaces()  # type: ignore[operator]
+    deviation = watched(a, b)
     lowest = b.vertices[np.argsort(b.vertices[:, 2])[:100]].astype(float)  # farthest from what is left
     farthest = brute_force(lowest, a.vertices.astype(float), a.faces.astype(int)).max()
     assert farthest - 1e-6 <= deviation.max_mm <= farthest * (1 + MARGIN) + 0.01
+
+
+def test_memory_stays_small_with_a_gap_between_fine_surfaces() -> None:
+    ball = trimesh.creation.uv_sphere(radius=40.0, count=[225, 225])
+    assert len(ball.faces) > 200_000
+    away = [0, 0, 280]  # 200 mm of air between the balls
+    deviation = watched(geometry(ball.vertices, ball.faces), geometry(ball.vertices + away, ball.faces))
+    assert 280 - 1e-4 <= deviation.max_mm <= 280 * (1 + MARGIN) + 0.01
