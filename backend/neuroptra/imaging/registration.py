@@ -11,7 +11,7 @@ Mutual information always finds *some* best pose, even for images of different b
 reported quality therefore rests on evidence beyond the metric: a second, independent
 registration with swapped roles must lead to the same transform, the heads must cover each
 other, the optimum must be distinct, and the transform must be anatomically plausible.
-Everything is seeded: the same images give the same result (up to rounding in the threads).
+Everything is seeded and summed in a fixed order: the same images give the same result, bit for bit.
 """
 
 from __future__ import annotations
@@ -37,11 +37,10 @@ from neuroptra.imaging.types import (
     Volume,
 )
 
-ALGORITHM = {"name": "Mutual information registration", "version": "1.0"}
+ALGORITHM = {"name": "Mutual information registration", "version": "1.1"}
 METRIC = "Mutual information (higher is better)"
 Mode = Literal["rigid", "affine", "deformable"]
 
-_THREADS = 2
 _WORK_MM = 2.0  # voxel size of the images the optimizer works on
 _SAMPLES = 60_000  # per step of the optimizer
 _BINS = 32
@@ -314,7 +313,9 @@ def _method(fixed: _Scan, shrink: int, samples: int = _SAMPLES) -> sitk.ImageReg
     voxels = np.count_nonzero(sitk.GetArrayViewFromImage(fixed.zone)) / shrink**3
     share = float(np.clip(samples / voxels, 0.02, 0.6))
     method = sitk.ImageRegistrationMethod()
-    method.SetNumberOfThreads(_THREADS)
+    # Several threads add up the metric in changing order. The optimizer magnifies the rounding: two
+    # runs on the same CT and MR ended up to 0.4 mm apart, one "good" and the other "review".
+    method.SetNumberOfWorkUnits(1)
     method.SetMetricAsMattesMutualInformation(48)
     method.SetMetricFixedMask(fixed.zone)
     method.SetMetricSamplingStrategy(method.RANDOM)

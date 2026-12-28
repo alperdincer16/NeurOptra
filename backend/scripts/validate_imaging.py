@@ -3,13 +3,15 @@
 Prints the tables of docs/validation/imaging.md. Load the studies first:
 
     python scripts/fetch_public_data.py STUDY --out DIR     for every study it lists
-    python scripts/validate_imaging.py DIR                  everything, takes some minutes
+    python scripts/validate_imaging.py DIR                  everything but the pairs, ten minutes
     python scripts/validate_imaging.py DIR --only meshes
+    python scripts/validate_imaging.py DIR --only pairs     every series with every other one, half an hour
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import tempfile
 import time
@@ -322,6 +324,63 @@ def check_registration(data: Data) -> None:
     table(head.split("|"), rows)
 
 
+def check_pairs(data: Data) -> None:
+    """Registers every series with every other one. The verdict has to tell the persons apart."""
+    print("### Every series with every other one\n")
+    series = [
+        (name, f"{name} {volume.description or volume.sequence}", volume)
+        for name in STUDIES
+        for volume in data.study(name)[0].volumes
+    ]
+    found: dict[bool, list[tuple[str, str, RegistrationResult]]] = {True: [], False: []}
+    for number, (study, moving_name, moving) in enumerate(series):
+        for other, fixed_name, fixed in series[:number]:
+            result = register(fixed, moving, "rigid", NullProgress())
+            found[study == other].append((moving_name, fixed_name, result))
+            print(f"{moving_name} to {fixed_name}: {result.quality}", file=sys.stderr, flush=True)
+
+    def losses(results: list[tuple[str, str, RegistrationResult]]) -> str:
+        """The range of the check "Distinct optimum", in percent."""
+        texts = [text for *_, r in results for name, _, text in r.checks if name == "Distinct optimum"]
+        values = [int(match.group(1)) for text in texts if (match := re.search(r"by (-?\d+)%", text))]
+        return f"{min(values)} to {max(values)} %"
+
+    rows = []
+    for same, results in found.items():
+        verdicts = [result.quality for *_, result in results]
+        away = [r.inverse_consistency_mm for *_, r in results if r.inverse_consistency_mm is not None]
+        rows.append(
+            (
+                "same person" if same else "different persons",
+                len(results),
+                *(verdicts.count(verdict) for verdict in ("good", "review", "failed")),
+                f"{min(away):.2f} to {max(away):.1f} mm",
+                losses(results),
+            )
+        )
+    head = "Pairs of|Number|Good|Review|Failed|Inverse consistency|Loss of similarity when displaced"
+    table(head.split("|"), rows)
+    print("Verdicts that differ from what one would wish for:\n")
+    rows = []
+    for same, results in found.items():
+        for moving_name, fixed_name, result in results:
+            if result.quality != ("good" if same else "failed"):
+                doubts = ", ".join(name for name, passed, _ in result.checks if not passed)
+                away = result.inverse_consistency_mm
+                rows.append(
+                    (
+                        moving_name,
+                        fixed_name,
+                        "same person" if same else "different persons",
+                        result.quality,
+                        "none" if away is None else f"{away:.2f} mm",
+                        f"{100 * result.overlap_fraction:.0f} %",
+                        doubts or "none",
+                    )
+                )
+    table(("Moving", "Fixed", "Truth", "Verdict", "Inverse consistency", "Overlap", "Doubts"), rows)
+
+
 def check_meshes(data: Data) -> None:
     print("### Surfaces from the segmentations of the collections\n")
     rows = []
@@ -361,9 +420,10 @@ def main() -> None:
         "ingest": check_ingest,
         "registration": check_registration,
         "meshes": check_meshes,
+        "pairs": check_pairs,
     }
     parser.add_argument("data", type=Path, help="folder with the downloaded studies")
-    parser.add_argument("--only", nargs="+", choices=list(checks), default=list(checks))
+    parser.add_argument("--only", nargs="+", choices=list(checks), default=list(checks)[:3])
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
         data = Data(options.data, Path(work))

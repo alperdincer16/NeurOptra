@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Iterator
 
 import numpy as np
 import pytest
@@ -124,12 +125,33 @@ def test_known_movements_are_recovered(fixed: str, moving: str, angles: tuple, s
     np.testing.assert_allclose(result.matrix[:3, :3] @ result.matrix[:3, :3].T, np.eye(3), atol=1e-9)
 
 
+@pytest.fixture
+def several_threads() -> Iterator[None]:
+    """The usual setting on a computer with many cores."""
+    usual = sitk.ProcessObject.GetGlobalDefaultNumberOfThreads()
+    sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(4)
+    yield
+    sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(usual)
+
+
+def test_the_optimizer_repeats_every_step(several_threads: None) -> None:
+    fixed = registration._prepare(scan("T1"), 3.0)
+    moving = registration._prepare(scan("CT", movement((5, 5, 5), (4, -6, 3))), 3.0)
+    start = np.eye(4)
+    one, two, three = (registration._refine(fixed, moving, start, False, lambda _: None) for _ in range(3))
+    assert np.array_equal(one, two) and np.array_equal(one, three)
+
+
 @pytest.mark.slow
-def test_the_same_images_give_the_same_result() -> None:
+@pytest.mark.parametrize("mode", ["rigid", "deformable"])
+def test_the_same_images_give_the_same_result(several_threads: None, mode: str) -> None:
     truth = movement((5, 5, 5), (4, -6, 3))
-    one, two = (register(scan("T1"), scan("T2", truth), "rigid", NullProgress()) for _ in range(2))
-    np.testing.assert_allclose(one.matrix, two.matrix, atol=1e-6)
-    assert one.quality == two.quality
+    one, two = (register(scan("T1"), scan("CT", truth), mode, NullProgress()) for _ in range(2))  # type: ignore[arg-type]
+    assert np.array_equal(one.matrix, two.matrix)
+    assert (one.quality, one.checks) == (two.quality, two.checks)
+    assert one.inverse_consistency_mm == two.inverse_consistency_mm
+    if one.resampled is not None and two.resampled is not None:
+        assert np.array_equal(one.resampled.data, two.resampled.data)
 
 
 @pytest.mark.slow
