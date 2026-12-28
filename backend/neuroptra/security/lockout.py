@@ -7,6 +7,7 @@ Unknown accounts are counted the same way, so a lock says nothing about whether 
 
 from __future__ import annotations
 
+import ipaddress
 from datetime import datetime, timedelta
 
 from sqlalchemy import ColumnElement, delete, func, select
@@ -16,6 +17,19 @@ from neuroptra.db import Database, Session
 from neuroptra.errors import ApiError
 from neuroptra.models import LoginAttempt
 from neuroptra.security.keys import SigningKeys
+
+
+def _origin(ip: str | None) -> str:
+    """What counts as one address. A single IPv6 connection has 2^64 of them, so these count as one."""
+    try:
+        address = ipaddress.ip_address(ip or "")
+    except ValueError:
+        return ip or "unknown"
+    if isinstance(address, ipaddress.IPv4Address):
+        return str(address)
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    return str(ipaddress.ip_network((address, 64), strict=False))
 
 
 class Lockout:
@@ -34,7 +48,7 @@ class Lockout:
     def begin(self, account: str, ip: str | None) -> None:
         """Counts an attempt. Raises 429 when the account or the address has used up its share."""
         now = clock.utcnow()
-        attempt = LoginAttempt(account=self._key(account), ip=ip or "unknown", created_at=now)
+        attempt = LoginAttempt(account=self._key(account), ip=_origin(ip), created_at=now)
         with self._db.write() as db:
             db.execute(delete(LoginAttempt).where(LoginAttempt.created_at <= now - self._window))
             db.add(attempt)

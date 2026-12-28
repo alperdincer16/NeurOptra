@@ -343,6 +343,18 @@ def test_an_address_is_locked_after_trying_many_accounts(world):
     elsewhere.sign_in("ada@example.org")
 
 
+def test_all_addresses_of_one_ipv6_connection_count_as_one(world):
+    world.user("ada")
+    browser = world.anonymous()
+    for number in range(30):
+        browser.http._transport.client = (f"2001:db8:0:7::{number:x}", 1)
+        browser.post("/auth/login", {"email": f"p{number}@example.org", "password": "wrong"}, 401)
+    browser.http._transport.client = ("2001:db8:0:7:ffff::1", 1)
+    browser.post("/auth/login", {"email": "ada@example.org", "password": PASSWORD}, 429)
+    browser.http._transport.client = ("2001:db8:0:8::1", 1)  # a neighbor
+    browser.sign_in("ada@example.org")
+
+
 # ------------------------------------------------------------------------------ second factor
 
 
