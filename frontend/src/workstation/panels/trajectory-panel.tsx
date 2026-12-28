@@ -184,7 +184,7 @@ function ScrewCheck({ trajectory }: { trajectory: Trajectory }) {
   const side = screw?.direction ? breachSide(trajectory.points, screw.atMm, screw.direction) : null;
   return (
     <div className="mt-3 space-y-2 text-[13px]">
-      {canal && canal.marginMm < 0 && <Banner tone="danger" title="Enters the canal">The screw enters {canal.name.toLowerCase()} by {Math.abs(canal.marginMm).toFixed(1)} mm.</Banner>}
+      {canal && canal.marginMm < 0 && <Banner tone="danger" title="Enters the canal">{canal.name}: the screw reaches {Math.abs(canal.marginMm).toFixed(1)} mm into it.</Banner>}
       {!screw ? <Banner tone="info">There is no closed bone surface around the screw, so a breach cannot be checked.</Banner>
         : canal && canal.marginMm < 0 ? null
         : side ? (
@@ -195,7 +195,7 @@ function ScrewCheck({ trajectory }: { trajectory: Trajectory }) {
       <div>
         {screw && side !== 'front' && <Datum label="Gertzbein–Robbins grade" title="A: no breach, B: less than 2 mm, C: 2 to 4 mm, D: 4 to 6 mm, E: more. Judged along the whole shaft, not only in the pedicle.">{breachGrade(screw.breachMm)}</Datum>}
         {screw && <Datum label="Shaft in bone">{formatPercent(screw.inBone)}</Datum>}
-        {canal && canal.marginMm >= 0 && <Datum label={`To ${canal.name.toLowerCase()}`}>{oneDecimal(canal.marginMm)} mm</Datum>}
+        {canal && canal.marginMm >= 0 && <Datum label="Margin to the canal" title={`Smallest distance between the shaft and “${canal.name}”.`}>{oneDecimal(canal.marginMm)} mm</Datum>}
       </div>
     </div>
   );

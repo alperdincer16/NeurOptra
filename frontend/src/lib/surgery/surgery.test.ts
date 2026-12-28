@@ -349,6 +349,8 @@ describe('screws', () => {
     expect(fit.breachMm).toBeCloseTo(7, 0);
     expect(fit.atMm).toBeCloseTo(13, 0);
     expect(breachGrade(fit.breachMm)).toBe('E');
+    // In the gap the shaft is beside the bone, not beyond it: only a tip that leaves counts as "in front".
+    expect(Math.abs(fit.direction![1])).toBeLessThan(0.01);
   });
   it('allows for a slanted surface at the entry', () => {
     // The surface rises by 45 degrees across the shaft.

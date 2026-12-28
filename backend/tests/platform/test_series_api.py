@@ -160,6 +160,60 @@ def test_a_series_in_use_is_not_deleted_by_accident(alice, bob):
     alice.get(f"/series/{series}/volume", 404)
 
 
+def grid(*spacing: float) -> np.ndarray:
+    return np.diag([*spacing, 1.0])
+
+
+def test_series_are_listed_as_they_were_acquired(alice):
+    case = alice.case()
+    files = {
+        f"{name}.npz": image_file("T1", seed=number, study=study, metadata={"series_number": number})
+        for name, study, number in (
+            ("d", "1.2", 801),
+            ("a", "1.2", 1001),
+            ("c", "1.2", 201),
+            ("b", "1.2", 803),
+        )
+    }
+    alice.upload(case, files)
+    alice.series(case, "CT", seed=9, study="3.4", metadata={"series_number": 2})
+    alice.series(case, "T2", seed=10)  # a file without an examination
+    listed = alice.get(f"/cases/{case}/series").json()
+    assert [item["metadata"].get("series_number") for item in listed] == [201, 801, 803, 1001, 2, None]
+
+
+def test_an_acquired_series_is_the_reference_rather_than_its_reformat(alice):
+    case = alice.case()
+    reformat = {"image_type": ["DERIVED", "PRIMARY", "MPR", "M", "FFE"], "slice_thickness_mm": 0.9}
+    projection = {"image_type": ["DERIVED", "PRIMARY", "MIN_IP"], "slice_thickness_mm": 10}
+    files = {
+        "reformat.npz": image_file("T1", seed=1, affine=grid(0.75, 0.75, 0.9), metadata=reformat),
+        "acquired.npz": image_file(
+            "T1C", seed=2, affine=grid(1.0, 0.75, 0.75), metadata={"slice_thickness_mm": 1}
+        ),
+        "projection.npz": image_file("SWI", seed=3, affine=grid(0.3, 0.3, 1.0), metadata=projection),
+        "thick.npz": image_file(
+            "T1C", seed=4, affine=grid(0.45, 0.45, 6.0), metadata={"slice_thickness_mm": 5}
+        ),
+    }
+    alice.upload(case, files)
+    reference = alice.get(f"/cases/{case}").json()["reference_series_id"]
+    assert alice.get(f"/series/{reference}").json()["spacing"] == [1.0, 0.75, 0.75]
+
+
+def test_a_reformat_is_better_than_thick_slices(alice):
+    """Its source may not have been exported; then it is the sharpest there is."""
+    case = alice.case()
+    reformat = {"image_type": ["DERIVED", "PRIMARY", "MPR"], "slice_thickness_mm": 1}
+    files = {
+        "thick.npz": image_file("T1C", seed=1, affine=grid(0.45, 0.45, 6.0)),
+        "reformat.npz": image_file("T1", seed=2, affine=grid(1.0, 1.0, 1.0), metadata=reformat),
+    }
+    alice.upload(case, files)
+    reference = alice.get(f"/cases/{case}").json()["reference_series_id"]
+    assert alice.get(f"/series/{reference}").json()["spacing"] == [1.0, 1.0, 1.0]
+
+
 def test_another_series_takes_over_as_reference(alice):
     case = alice.case()
     first = alice.series(case, "T1C")

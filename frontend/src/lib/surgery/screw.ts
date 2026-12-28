@@ -10,7 +10,7 @@ export interface ScrewFit {
   inBone: number;
   /** Largest distance from the shaft's surface back to the bone; 0 if it does not leave it */
   breachMm: number;
-  /** Where along the axis that is, and in which direction. Along the axis itself if the tip leaves the bone */
+  /** Where along the axis that is, and in which direction. Along the axis itself if the shaft has left the bone from there to the tip */
   atMm: number;
   direction: Vec3 | null;
   /** The shaft is nowhere completely surrounded by bone */
@@ -43,6 +43,9 @@ export function screwFit(bones: MeshData[], entry: Vec3, tip: Vec3, radiusMm: nu
   const count = Array.from({ length: stations + 1 }, (_, s) => lines.reduce((sum, line) => sum + line.inside[s], 0));
   const start = Math.min(stations, Math.max(0, track(entry).indexOf(1)) + Math.round((radiusMm * 2) / step));
   const fit: ScrewFit = { inBone: count.slice(start).reduce((a, b) => a + b, 0) / (AROUND * (stations + 1 - start)), breachMm: 0, atMm: 0, direction: null, loose: !count.includes(AROUND) };
+  // From here to the tip nothing of the shaft is in bone: it has left the bone through the far side.
+  let out = stations + 1;
+  while (out > start && count[out - 1] === 0) out--;
   const point = new THREE.Vector3();
   for (let s = start; s <= stations; s++) {
     if (count[s] === AROUND) continue;
@@ -50,7 +53,7 @@ export function screwFit(bones: MeshData[], entry: Vec3, tip: Vec3, radiusMm: nu
       if (inside[s]) continue;
       point.set(...along(origin, axis, s * step));
       const away = Math.min(...bones.map((bone) => bvhOf(bone).closestPointToPoint(point)?.distance ?? Infinity));
-      if (away > Math.max(fit.breachMm, TOLERANCE_MM) && away < Infinity) Object.assign(fit, { breachMm: away, atMm: s * step, direction: count[s] ? direction : axis });
+      if (away > Math.max(fit.breachMm, TOLERANCE_MM) && away < Infinity) Object.assign(fit, { breachMm: away, atMm: s * step, direction: s >= out ? axis : direction });
     }
   }
   return fit;

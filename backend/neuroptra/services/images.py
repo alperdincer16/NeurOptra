@@ -6,6 +6,7 @@ import io
 import zipfile
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -322,11 +323,47 @@ _ANATOMICAL = ("T1C", "T1", "CTA", "CT", "T2", "FLAIR", "MRA", "MRV", "PD", "SWI
 
 
 def choose_reference(candidates: Sequence[Series]) -> Series:
-    """The series everything else is placed relative to: anatomical, single time point, sharpest."""
+    """The series everything else is placed relative to: anatomical, single time point, sharpest.
 
-    def rank(series: Series) -> tuple[bool, float, int, int]:
+    Among series of about the same resolution, an acquired one comes before one calculated from
+    it, because a reformat is no sharper than its source, however fine its grid is.
+    """
+
+    def rank(series: Series) -> tuple[bool, float, bool, int, int]:
         anatomical = series.sequence in _ANATOMICAL and series.frames == 1
         kind = _ANATOMICAL.index(series.sequence) if series.sequence in _ANATOMICAL else len(_ANATOMICAL)
-        return not anatomical, round(max(series.spacing), 1), kind, -series.voxels
+        return not anatomical, _resolution(series), _calculated(series), kind, -series.voxels
 
     return min(candidates, key=rank)
+
+
+def _resolution(series: Series) -> float:
+    """The coarsest dimension of what a voxel shows, to half a millimeter.
+
+    Slabs can be thicker than the distance between them, as in a projection.
+    """
+    thickness = series.details.get("slice_thickness_mm")
+    coarsest = max(*series.spacing, float(thickness) if isinstance(thickness, int | float) else 0.0)
+    return round(coarsest * 2) / 2
+
+
+def _calculated(series: Series) -> bool:
+    image_type = series.details.get("image_type")
+    return series.derived_from is not None or (isinstance(image_type, list) and image_type[:1] == ["DERIVED"])
+
+
+def in_order(series: Iterable[Series]) -> list[Series]:
+    """As a reader expects them: examinations in the order they arrived, their series by number."""
+    items = list(series)
+    arrived: dict[str, datetime] = {}
+    for item in items:
+        group = item.study_uid or item.id
+        arrived[group] = min(arrived.get(group, item.created_at), item.created_at)
+
+    def place(item: Series) -> tuple[datetime, str, bool, float, datetime, str]:
+        number = item.details.get("series_number")
+        known = isinstance(number, int | float)
+        group = item.study_uid or item.id
+        return arrived[group], group, not known, float(number) if known else 0.0, item.created_at, item.id
+
+    return sorted(items, key=place)

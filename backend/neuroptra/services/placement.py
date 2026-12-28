@@ -103,7 +103,7 @@ class Placement:
     def present(self, chosen: Iterable[Series] | None = None) -> list[SeriesOut]:
         known, reference = self.aligned(), self.reference
         result = []
-        for item in self.series.values() if chosen is None else chosen:
+        for item in images.in_order(self.series.values()) if chosen is None else chosen:
             contradicts = bool(reference and item.frame_of_reference_uid and reference.frame_of_reference_uid)
             result.append(images.present(item, aligned=item.id in known, contradicts=contradicts))
         return result

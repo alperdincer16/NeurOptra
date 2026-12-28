@@ -145,7 +145,7 @@ function connect(current: Session): () => void {
       const planes = Object.values(state.planesIn3d).some(Boolean);
       if (changed(SCENE_KEYS) || (imageShown && changed(SCENE_IMAGE_KEYS)) || (planes && state.cursor !== before.cursor)) redrawScenes();
       if (changed(OVERLAY_KEYS)) redrawOverlays();
-      if (state.seriesId !== before.seriesId || state.hiddenMasks !== before.hiddenMasks) loadMasks();
+      if (state.seriesId !== before.seriesId || state.hiddenMasks !== before.hiddenMasks || state.selectedSegmentation !== before.selectedSegmentation) loadMasks();
       if (state.tool !== before.tool || state.selectedTrajectory !== before.selectedTrajectory) queueAnalysis();
       linkSelection(state, before);
     }),
@@ -220,12 +220,12 @@ export function queueAnalysis(): void {
   }, 350);
 }
 
-/** Loads the masks that are shown; the selected one first. */
+/** Loads the masks that are shown; the selected one first, and also while it is still empty, so that it can be painted. */
 export function loadMasks(): void {
   const { segmentations } = useCase.getState();
   const { hiddenMasks, selectedSegmentation, seriesId } = view();
   const rank = (s: Segmentation) => (s.id === selectedSegmentation ? 0 : s.series_id === seriesId ? 1 : 2);
-  const wanted = segmentations.filter((s) => !hiddenMasks[s.id] && s.voxel_count > 0).sort((a, b) => rank(a) - rank(b));
+  const wanted = segmentations.filter((s) => !hiddenMasks[s.id] && (s.voxel_count > 0 || s.id === selectedSegmentation)).sort((a, b) => rank(a) - rank(b));
   const perSeries = new Map<string, number>();
   for (const segmentation of wanted) {
     const count = (perSeries.get(segmentation.series_id) ?? 0) + 1;
