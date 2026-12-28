@@ -172,10 +172,14 @@ function connect(current: Session): () => void {
       if (state.segmentations !== before.segmentations || state.series !== before.series) {
         for (const old of before.series) {
           const next = state.series.find((s) => s.id === old.id);
-          if (!next || JSON.stringify(next.to_world) !== JSON.stringify(old.to_world)) current.images.forget(old.id);
-          // Masks keep their voxels, also strokes that are not stored yet: they move with their series, or go with it.
-          if (!next) current.masks.forget(old.id);
-          else if (JSON.stringify(next.to_world) !== JSON.stringify(old.to_world)) current.masks.place(next);
+          if (!next) {
+            current.images.forget(old.id);
+            current.masks.forget(old.id);
+          } else if (JSON.stringify(next.to_world) !== JSON.stringify(old.to_world)) {
+            current.images.place(next);
+            // Masks keep their voxels, also strokes that are not stored yet, and move with their series.
+            current.masks.place(next);
+          }
         }
         for (const old of before.segmentations) if (!state.segmentations.some((s) => s.id === old.id)) current.masks.remove(old.id);
         loadMasks();

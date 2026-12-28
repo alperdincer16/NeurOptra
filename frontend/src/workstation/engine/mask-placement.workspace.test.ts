@@ -62,7 +62,8 @@ async function open() {
   const masks = new MaskStore(quietGpu(), new AbortController().signal);
   const forgotten: string[] = [];
   const quiet = { subscribe: () => () => undefined };
-  stand.session = { masks, images: { ...quiet, forget: (id: string) => forgotten.push(id) }, meshes: { ...quiet, release: () => undefined }, graphics: quiet };
+  const drop = (id: string) => forgotten.push(id);
+  stand.session = { masks, images: { ...quiet, forget: drop, place: (at: Series) => drop(at.id) }, meshes: { ...quiet, release: () => undefined }, graphics: quiet };
   const all = [series('T1'), series('T2')];
   stand.loaded = {
     status: 'ready', readOnly: false, case: { id: 'case', region: 'cranial', reference_series_id: 'T1' } as unknown as Case,

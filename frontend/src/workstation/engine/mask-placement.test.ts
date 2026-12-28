@@ -1,12 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '@/lib/api/client';
 import type { Segmentation, Series, Vec3 } from '@/lib/api/types';
-import { MaskStore } from '../session';
+import { ImageStore, MaskStore } from '../session';
 import type { Gpu } from './gpu';
 import { gridCorners, gridOf, textureFromWorld } from './volume';
 
 const I4 = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
 const series = (id: string, to_world = I4): Series => ({
-  id, dims: [8, 8, 4] as Vec3, spacing: [1, 1, 5] as Vec3, frames: 1,
+  id, dims: [8, 8, 4] as Vec3, spacing: [1, 1, 5] as Vec3, frames: 1, dtype: 'int16', intensity: { min: 0, max: 100, p01: 0, p50: 10, p99: 90 },
   affine: [[1, 0, 0, -4], [0, 1, 0, -4], [0, 0, 5, -10], [0, 0, 0, 1]],
   to_world,
 }) as unknown as Series;
@@ -15,7 +16,9 @@ const empty = (id: string, seriesId: string) => ({ id, series_id: seriesId, vers
 
 /** A graphics context that takes every call and keeps nothing. */
 function quietGpu(): Gpu {
-  const gl = new Proxy({} as Record<string, unknown>, { get: (_target, key) => (typeof key === 'string' && /^[A-Z_0-9]+$/.test(key) ? key : () => undefined) });
+  const gl = new Proxy({} as Record<string, unknown>, {
+    get: (_target, key) => (typeof key === 'string' && /^[A-Z_0-9]+$/.test(key) ? key : key === 'getError' ? () => 'NO_ERROR' : () => undefined),
+  });
   const renderer = { initTexture() {}, properties: { get: () => ({ __webglTexture: {} }) }, state: { bindTexture() {}, unbindTexture() {} } };
   return { gl, renderer } as unknown as Gpu;
 }
@@ -68,5 +71,61 @@ describe('masks of a series that gets another place in the world', () => {
     expect(store.volumes.has('T2')).toBe(false);
     expect(store.loadedVersion('tumor')).toBeNull();
     expect(store.loadedVersion('edema')).toBe(1);
+  });
+});
+
+/** An answer of the server that arrives when the test says so. */
+function later<T>(value: T) {
+  let arrive = () => undefined as void;
+  const answer = new Promise<T>((resolve) => (arrive = () => resolve(value)));
+  return { answer, arrive };
+}
+
+describe('a series that gets another place while its data is on the way', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('the image arrives at the new place', async () => {
+    const store = new ImageStore(quietGpu(), new AbortController().signal);
+    const { answer, arrive } = later(new Int16Array(8 * 8 * 4).buffer);
+    vi.spyOn(api.series, 'volume').mockReturnValue(answer as never);
+    const loading = store.load(series('T2'));
+    store.place(series('T2', MOVED));
+    arrive();
+    await loading;
+    const image = store.peek('T2')!;
+    expect(image.volume.grid).toEqual(gridOf(series('T2', MOVED)));
+    expect(image.texture.fromWorld.elements).toEqual(textureFromWorld(gridOf(series('T2', MOVED))));
+  });
+
+  it('an image that is loaded is loaded again, from the series as it is then', async () => {
+    const store = new ImageStore(quietGpu(), new AbortController().signal);
+    const asked = vi.spyOn(api.series, 'volume').mockImplementation((() => Promise.resolve(new Int16Array(8 * 8 * 4).buffer)) as never);
+    await store.load(series('T2'));
+    await store.load(series('T1'));
+    store.place(series('T2', MOVED));
+    expect(store.peek('T2')).toBeNull();
+    expect(store.peek('T1')).not.toBeNull();
+    // Later moves are not mixed up with this one.
+    await store.load(series('T2', MOVED));
+    store.place(series('T2'));
+    await store.load(series('T2'));
+    expect(store.peek('T2')!.volume.grid).toEqual(gridOf(series('T2')));
+    expect(asked).toHaveBeenCalledTimes(4);
+  });
+
+  it('its first mask arrives at the new place', async () => {
+    const store = new MaskStore(quietGpu(), new AbortController().signal);
+    const mask = new Uint8Array(8 * 8 * 4);
+    mask[100] = 1;
+    const { answer, arrive } = later(mask);
+    vi.spyOn(api.segmentations, 'mask').mockReturnValue(answer as never);
+    const loading = store.load({ ...empty('tumor', 'T2'), voxel_count: 1 }, series('T2'));
+    store.place(series('T2', MOVED));
+    expect(store.volumes.has('T2')).toBe(false);
+    arrive();
+    await loading;
+    const volume = store.volumes.get('T2')!;
+    expect(volume.count('tumor')).toBe(1);
+    expect(volume.fromWorld.elements).toEqual(textureFromWorld(gridOf(series('T2', MOVED))));
   });
 });

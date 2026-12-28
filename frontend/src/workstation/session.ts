@@ -62,6 +62,8 @@ export class ImageStore extends Emitter {
   private readonly loaded = new Map<string, LoadedImage>();
   private readonly states = new Map<string, LoadState>();
   private readonly pending = new Map<string, Promise<LoadedImage>>();
+  /** Images on their way whose series got another place in the meantime */
+  private readonly moved = new Map<string, Series>();
   constructor(private readonly gpu: Gpu, private readonly signal: AbortSignal) {
     super();
   }
@@ -82,7 +84,10 @@ export class ImageStore extends Emitter {
     if (existing) return Promise.resolve(existing);
     let promise = this.pending.get(key);
     if (!promise) {
-      promise = this.fetch(series, frame, key).finally(() => this.pending.delete(key));
+      promise = this.fetch(series, frame, key).finally(() => {
+        this.pending.delete(key);
+        this.moved.delete(key);
+      });
       this.pending.set(key, promise);
       promise.catch(() => undefined); // reported through state()
     }
@@ -107,7 +112,7 @@ export class ImageStore extends Emitter {
           set({ status: 'loading', progress });
         },
       });
-      const volume = new Volume(series, frame, voxelArray(buffer, series.dtype));
+      const volume = new Volume(this.moved.get(key) ?? series, frame, voxelArray(buffer, series.dtype));
       this.makeRoom(bytes);
       const image = { volume, texture: new VolumeTexture(this.gpu, volume), usedAt: performance.now() };
       this.loaded.set(key, image);
@@ -130,7 +135,12 @@ export class ImageStore extends Emitter {
     }
   }
 
-  /** The series got a new place in the world, or was deleted. */
+  /** The series got another place in the world. What is loaded is loaded again; what is on its way arrives at the new place. */
+  place(series: Series): void {
+    for (const key of this.pending.keys()) if (key.startsWith(`${series.id}:`)) this.moved.set(key, series);
+    this.forget(series.id);
+  }
+  /** The series was deleted, or placed anew. */
   forget(seriesId: string): void {
     for (const [key, image] of this.loaded) {
       if (!key.startsWith(`${seriesId}:`)) continue;
@@ -170,6 +180,8 @@ export class MaskStore extends Emitter {
   private readonly versions = new Map<string, number>();
   private readonly pending = new Map<string, Promise<void>>();
   private readonly failed = new Map<string, string>();
+  /** Series that got another place since the case was opened. A mask that was on its way then still names the earlier one. */
+  private readonly placed = new Map<string, Series>();
   constructor(private readonly gpu: Gpu, private readonly signal: AbortSignal) {
     super();
   }
@@ -177,7 +189,7 @@ export class MaskStore extends Emitter {
   volumeFor(series: Series): MaskVolume {
     let volume = this.volumes.get(series.id);
     if (!volume) {
-      volume = new MaskVolume(this.gpu, gridOf(series));
+      volume = new MaskVolume(this.gpu, gridOf(this.placed.get(series.id) ?? series));
       this.volumes.set(series.id, volume);
     }
     return volume;
@@ -250,6 +262,7 @@ export class MaskStore extends Emitter {
   }
   /** The series got another place in the world, e.g. by a registration. Its masks move with it; strokes that are not stored yet stay. */
   place(series: Series): void {
+    this.placed.set(series.id, series);
     const volume = this.volumes.get(series.id);
     if (!volume) return;
     volume.place(gridOf(series));
