@@ -35,12 +35,18 @@ export class MaskVolume {
   private readonly counts = new Map<string, number>();
   private readonly voxels: number;
 
-  constructor(private readonly gpu: Gpu, readonly grid: Grid) {
+  constructor(private readonly gpu: Gpu, public grid: Grid) {
     this.voxels = grid.dims[0] * grid.dims[1] * grid.dims[2];
     this.bits = new Uint8Array(this.voxels);
     this.fromWorld = new THREE.Matrix4().fromArray(textureFromWorld(grid));
     this.texture = this.allocate();
     this.upload();
+  }
+
+  /** The series got another place in the world, e.g. by a registration. The voxels stay as they are. */
+  place(grid: Grid): void {
+    this.grid = grid;
+    this.fromWorld.fromArray(textureFromWorld(grid));
   }
 
   has(id: string): boolean {

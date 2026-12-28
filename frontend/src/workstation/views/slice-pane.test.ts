@@ -1,0 +1,294 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Series, StageObject, Vec3 } from '@/lib/api/types';
+import { IDENTITY, transformPoint } from '@/lib/vec';
+import { prepareMesh } from '../engine/mesh-prep';
+import { GpuMesh } from '../engine/scene-renderer';
+import { sphereMesh } from '../engine/shapes';
+import type { SlicePlane } from '../engine/slice-renderer';
+import { gridCenter, gridOf } from '../engine/volume';
+import { resetCase, useCase } from '../state/case';
+import { resetPlan, usePlan } from '../state/plan';
+import { resetView, restoreView, savedView, setView, view, type SliceKind } from '../state/view';
+import type { PanePointer } from './pane';
+import { compareSeries, SlicePane, wheelSteps } from './slice-pane';
+
+/** The stores of an open workstation; each test puts in what it needs. */
+const stores = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
+vi.mock('../session', async (original) => ({ ...(await original<typeof import('../session')>()), session: () => stores.current, hasSession: () => true }));
+
+const I4 = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
+/** A straight grid; a negative spacing counts its voxels against the world axis. */
+const series = (id: string, dims: Vec3 = [256, 256, 24], spacing: Vec3 = [0.9, 0.9, 6], origin: Vec3 = [-115, -115, -70]): Series => ({
+  id, description: id, sequence: 'OTHER', frames: 1, dims, spacing: spacing.map(Math.abs), unit: '',
+  affine: [[spacing[0], 0, 0, origin[0]], [0, spacing[1], 0, origin[1]], [0, 0, spacing[2], origin[2]], [0, 0, 0, 1]],
+  to_world: I4, window: { center: 500, width: 1000 }, intensity: { min: 0, max: 1000, p01: 0, p50: 100, p99: 900 },
+}) as unknown as Series;
+
+/** A pane without a page around it: the constructor needs a document, the methods under test do not. */
+interface TestPane {
+  series: Series | undefined;
+  scroll(slices: number): void;
+  plane(): SlicePlane | null;
+  onWheel(p: PanePointer, delta: number): void;
+  drawLabels(ctx: CanvasRenderingContext2D, plane: SlicePlane): void;
+  drawContours(ctx: CanvasRenderingContext2D, plane: SlicePlane): void;
+}
+function pane(kind: SliceKind, compare = false): TestPane {
+  return Object.assign(Object.create(SlicePane.prototype) as object, { kind, compare, width: 500, height: 400, wheelRest: 0, contourCache: new Map() }) as unknown as TestPane;
+}
+const pointer: PanePointer = { x: 10, y: 10, button: 0, buttons: 0, shift: false, alt: false, ctrl: false, clicks: 1, touch: false };
+
+/** A drawing context that records the texts and the paths that are stroked. */
+function recordingContext() {
+  const texts: string[] = [];
+  const stroked: unknown[] = [];
+  const ctx = new Proxy({}, {
+    get: (_target, key) => (key === 'fillText' ? (text: string) => texts.push(text) : key === 'stroke' ? (path?: unknown) => stroked.push(path) : key === 'measureText' ? () => ({ width: 10 }) : () => undefined),
+    set: () => true,
+  }) as unknown as CanvasRenderingContext2D;
+  return { ctx, texts, stroked };
+}
+
+beforeEach(() => {
+  resetCase();
+  resetPlan();
+  resetView();
+  stores.current = {};
+});
+
+describe('second pane of the comparison layout', () => {
+  beforeEach(() => {
+    useCase.setState({ series: [series('T1'), series('T2'), series('CT')] });
+    setView({ seriesId: 'T1' });
+  });
+
+  it('shows another series as soon as the layout is chosen', () => {
+    setView({ layout: 'images' }); // Layout > Compare images sets nothing else
+    expect(pane('axial').series?.id).toBe('T1');
+    expect(pane('axial', true).series?.id).toBe('T2');
+    // The settings show this series as chosen, too.
+    expect(compareSeries()?.id).toBe('T2');
+    // It never repeats the main image by itself.
+    setView({ seriesId: 'T2' });
+    expect(pane('axial', true).series?.id).toBe('T1');
+  });
+
+  it('shows the series that was chosen', () => {
+    setView({ compareSeriesId: 'CT', layout: 'images' }); // "Compare side by side" in the menu of a series
+    expect(pane('axial', true).series?.id).toBe('CT');
+  });
+
+  it('keeps the chosen series when the case is opened again', () => {
+    setView({ compareSeriesId: 'CT', layout: 'images' });
+    const remembered: unknown = JSON.parse(JSON.stringify(savedView()));
+    resetView();
+    setView({ seriesId: 'T1' });
+    restoreView(remembered);
+    expect(view().layout).toBe('images');
+    expect(pane('axial', true).series?.id).toBe('CT');
+  });
+
+  it('shows another series when the chosen one is no longer there', () => {
+    setView({ compareSeriesId: 'deleted', layout: 'images' });
+    expect(pane('axial', true).series?.id).toBe('T2');
+    expect(compareSeries()?.id).toBe('T2');
+  });
+
+  it('says why it is empty when the case has one series only', () => {
+    useCase.setState({ series: [series('T1')] });
+    setView({ layout: 'images' });
+    const second = pane('axial', true);
+    expect(second.series).toBeUndefined();
+    const { ctx, texts } = recordingContext();
+    second.drawLabels(ctx, second.plane()!);
+    expect(texts).toContain('No second series to compare');
+  });
+});
+
+describe('slice position', () => {
+  const flair = series('FLAIR');
+  const voxel = (s: Series, p: Vec3 = view().cursor) => transformPoint(gridOf(s).voxelFromWorld, p);
+  beforeEach(() => {
+    useCase.setState({ series: [flair] });
+    setView({ seriesId: 'FLAIR' });
+  });
+
+  it('starts on an acquired slice and steps from slice to slice', () => {
+    setView({ cursor: gridCenter(gridOf(flair)) }); // as the workstation does when a case opens
+    const axial = pane('axial');
+    const start = voxel(flair)[2];
+    expect(Math.abs(start - Math.round(start))).toBeLessThan(1e-9);
+    // The picture stays in the middle of the pane; with 256 voxels that is between two of them.
+    const { center } = axial.plane()!;
+    expect(voxel(flair, center)[0]).toBeCloseTo(127.5, 9);
+    expect(voxel(flair, center)[1]).toBeCloseTo(127.5, 9);
+    expect(voxel(flair, center)[2]).toBeCloseTo(start, 9);
+    const seen: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      axial.scroll(1);
+      seen.push(voxel(flair)[2]);
+    }
+    seen.forEach((k, i) => expect(k).toBeCloseTo(start + i + 1, 9));
+    axial.scroll(-5);
+    expect(voxel(flair)[2]).toBeCloseTo(start - 1, 9);
+    // The other two directions are untouched.
+    expect(voxel(flair)[0]).toBeCloseTo(voxel(flair, gridCenter(gridOf(flair)))[0], 9);
+    expect(voxel(flair)[1]).toBeCloseTo(voxel(flair, gridCenter(gridOf(flair)))[1], 9);
+  });
+
+  it('goes from between two slices to the next one in that direction, without passing one', () => {
+    const between = (k: number): Vec3 => transformPoint(gridOf(flair).worldFromVoxel, [100.2, 90.7, k]);
+    // 11.5 is where the view started before, and what a remembered view may still hold.
+    for (const k of [11.3, 11.5, 11.8]) {
+      setView({ cursor: between(k) });
+      pane('axial').scroll(1);
+      expect(voxel(flair)[2]).toBeCloseTo(12, 9);
+      setView({ cursor: between(k) });
+      pane('axial').scroll(-1);
+      expect(voxel(flair)[2]).toBeCloseTo(11, 9);
+    }
+    setView({ cursor: between(11.3) });
+    pane('axial').scroll(5);
+    expect(voxel(flair)[2]).toBeCloseTo(16, 9);
+  });
+
+  it('steps towards superior, anterior and right, however the voxels are counted', () => {
+    const flipped = series('flipped', [160, 200, 30], [-1, -1, -4], [80, 100, 60]);
+    useCase.setState({ series: [flipped] });
+    setView({ seriesId: 'flipped', cursor: [0.3, 0.3, 0.3] });
+    for (const [kind, axis] of [['sagittal', 0], ['coronal', 1], ['axial', 2]] as [SliceKind, number][]) {
+      const before = view().cursor[axis];
+      pane(kind).scroll(1);
+      const index = voxel(flipped)[axis];
+      expect(Math.abs(index - Math.round(index))).toBeLessThan(1e-9);
+      expect(view().cursor[axis]).toBeGreaterThan(before);
+      expect(view().cursor[axis] - before).toBeLessThanOrEqual(Math.abs(flipped.spacing[axis]) + 1e-9);
+    }
+  });
+
+  it('lands on the slices of the series that the pane shows', () => {
+    const thin = series('T1', [176, 256, 256], [1, 1, 1], [-88, -128, -128]);
+    useCase.setState({ series: [thin, flair] });
+    setView({ seriesId: 'T1', compareSeriesId: 'FLAIR', layout: 'images', cursor: gridCenter(gridOf(thin)) });
+    pane('axial', true).scroll(1);
+    const k = voxel(flair)[2];
+    expect(Math.abs(k - Math.round(k))).toBeLessThan(1e-9);
+  });
+
+  it('keeps free, even steps where the plane is tilted against the grid', () => {
+    // A registered series, turned by 0.05 rad about the left-right axis: no pane shows its slices as acquired.
+    const c = Math.cos(0.05);
+    const s = Math.sin(0.05);
+    const tilted = { ...series('tilted'), to_world: [[1, 0, 0, 0], [0, c, -s, 0], [0, s, c, 0], [0, 0, 0, 1]] } as unknown as Series;
+    useCase.setState({ series: [tilted] });
+    const start: Vec3 = [3.1, 4.2, 5.3];
+    setView({ seriesId: 'tilted', cursor: start });
+    const axial = pane('axial');
+    axial.scroll(1);
+    const once = view().cursor;
+    expect(once[0]).toBeCloseTo(start[0], 9);
+    expect(once[1]).toBeCloseTo(start[1], 9);
+    // One slice further, measured across the tilted slices of 6 mm.
+    expect(once[2] - start[2]).toBeCloseTo(6 / c, 9);
+    axial.scroll(-1);
+    expect(view().cursor[2]).toBeCloseTo(start[2], 9);
+  });
+});
+
+describe('mouse wheel on a slice', () => {
+  /** Slices moved by each of a row of equal wheel events; positive is towards superior. */
+  function wheel(delta: number, events: number): number[] {
+    const moved: number[] = [];
+    const target = pane('axial');
+    for (let i = 0; i < events; i++) {
+      let step = 0;
+      target.scroll = (slices) => { step += slices; };
+      target.onWheel(pointer, delta);
+      moved.push(step);
+    }
+    return moved;
+  }
+
+  it('moves one slice per notch, whatever the browser reports for a notch', () => {
+    // Chrome and Edge on Windows report 100 per notch, Firefox three lines (90 here), others 120.
+    for (const delta of [100, 90, 120, 53, 40]) expect(wheel(delta, 8)).toEqual(Array<number>(8).fill(-1));
+    expect(wheel(-100, 3)).toEqual([1, 1, 1]);
+  });
+
+  it('adds up the small movements of a touchpad to single slices', () => {
+    const moved = wheel(4, 30);
+    expect(moved.filter((step) => step !== 0)).toEqual([-1, -1, -1]);
+    expect(moved.indexOf(-1)).toBe(9);
+  });
+
+  it('keeps what a touchpad has moved so far, and nothing of a notch', () => {
+    expect(wheelSteps(0, 100)).toEqual({ steps: 1, rest: 0 });
+    expect(wheelSteps(-10, -120)).toEqual({ steps: -1, rest: 0 });
+    // A notch after a small movement is still one slice.
+    expect(wheelSteps(36, 100)).toEqual({ steps: 1, rest: 0 });
+    expect(wheelSteps(36, 4)).toEqual({ steps: 1, rest: 0 });
+    expect(wheelSteps(30, 30)).toEqual({ steps: 1, rest: 20 });
+    expect(wheelSteps(30, -4)).toEqual({ steps: 0, rest: 26 });
+    expect(wheelSteps(-30, -30)).toEqual({ steps: -1, rest: -20 });
+  });
+
+  it('turns around at once', () => {
+    const target = pane('axial');
+    const moved: number[] = [];
+    target.scroll = (slices) => { moved.push(slices); };
+    for (const delta of [100, 100, -100, -100, 100]) target.onWheel(pointer, delta);
+    expect(moved).toEqual([-1, -1, 1, 1, -1]);
+  });
+});
+
+describe('outlines of surfaces on a slice', () => {
+  const plane: SlicePlane = { center: [0, 0, 0], right: [1, 0, 0], up: [0, 1, 0], normal: [0, 0, 1], mmPerPixel: 1 };
+  const object = (id: string, visible: boolean): StageObject => ({ mesh_id: id, version_id: `v-${id}`, visible, color: '#ff0000', opacity: 1, wireframe: false, locked: false, transform: IDENTITY, flap: null });
+  const requested: string[] = [];
+  const loaded = new Map<string, unknown>();
+  beforeEach(() => {
+    requested.length = 0;
+    loaded.clear();
+    // Nothing was loaded by a 3D pane or a thumbnail: the layout shows slices only.
+    stores.current = {
+      meshes: {
+        peek: (id: string) => loaded.get(id) ?? null,
+        error: () => null,
+        load: (version: { id: string }) => { requested.push(version.id); return Promise.resolve(); },
+      },
+    };
+    const state = usePlan.getState();
+    const [stage] = state.document.data.stages;
+    usePlan.setState({ document: { ...state.document, data: { ...state.document.data, stages: [{ ...stage, objects: [object('tumor', true), object('skin', false)] }] } } });
+    vi.stubGlobal('Path2D', class { moveTo() {} lineTo() {} });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('asks for the surfaces of all visible structures', () => {
+    setView({ contours: 'all' });
+    pane('axial').drawContours(recordingContext().ctx, plane);
+    expect(requested).toEqual(['v-tumor']);
+  });
+
+  it('asks for the surface of the selected structure, also when it is hidden', () => {
+    setView({ contours: 'selected', selectedMesh: 'skin' });
+    pane('axial').drawContours(recordingContext().ctx, plane);
+    expect(requested).toEqual(['v-skin']);
+  });
+
+  it('asks for nothing when outlines are off, and draws the outline once the surface is there', () => {
+    setView({ contours: 'off' });
+    const target = pane('axial');
+    target.drawContours(recordingContext().ctx, plane);
+    expect(requested).toEqual([]);
+
+    setView({ contours: 'all' });
+    const data = sphereMesh([0, 0, 0], 20);
+    loaded.set('v-tumor', { data, gpu: new GpuMesh(data, prepareMesh(data)), preview: false });
+    const { ctx, stroked } = recordingContext();
+    target.drawContours(ctx, plane);
+    expect(requested).toEqual([]);
+    // Dark underlay and colored line of one outline.
+    expect(stroked).toHaveLength(2);
+  });
+});

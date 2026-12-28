@@ -1,3 +1,4 @@
+import type * as THREE from 'three';
 import type { CameraState, ClipPlane, PlanStage, StageObject, Vec3 } from '@/lib/api/types';
 import { add, along, dist, dot, frameMatrix, IDENTITY, scale, sub, transformPoint } from '@/lib/vec';
 import { frameSphere, orbit, pan, STANDARD_VIEWS, ViewProjection, zoom, type Sphere, type StandardView } from '../engine/camera';
@@ -117,7 +118,7 @@ export class ScenePane extends Pane {
     return items;
   }
 
-  /** Everything visible, for the depth range and for framing. */
+  /** The visible surfaces, for framing; the depth range adds what else is drawn. */
   sphere(items: SceneItem[] = this.items()): Sphere {
     const spheres = items.map((item) => {
       const { center, radius } = item.live?.sphere ?? item.mesh.sphere;
@@ -154,9 +155,40 @@ export class ScenePane extends Pane {
   }
 
   projection(width = this.width, height = this.height, items = this.items()): ViewProjection {
-    const sphere = this.sphere(items);
-    // Slice planes, tools and trajectories reach beyond the anatomy.
-    return new ViewProjection(this.camera(), width, height, { center: sphere.center, radius: Math.max(sphere.radius * 1.35, 60) });
+    return new ViewProjection(this.camera(), width, height, depthSphere(this.sphere(items), this.beyond()));
+  }
+
+  /** Trajectories, fiber tracts and what the active tool shows: three.js objects in world coordinates. */
+  private extras(): { solids: THREE.Object3D[]; glass: THREE.Object3D[] } {
+    const ghosts = this.source || this.playing ? null : live;
+    const { solids, glass } = decorations(this.stage);
+    return {
+      solids: [...solids, ...(ghosts?.solids.values() ?? []), ...(ghosts?.selection ? [ghosts.selection] : [])],
+      glass: [...glass, ...(ghosts?.glass.values() ?? [])],
+    };
+  }
+
+  /** Extent of what is drawn besides the surfaces: the image in 3D and the extras. */
+  private beyond(): Sphere[] {
+    const state = view();
+    const spheres: Sphere[] = [];
+    const series = findSeries(state.seriesId);
+    // Volume rendering and the slice planes fill the image, however little of the anatomy is shown.
+    if (series && (state.volume.enabled || SLICE_KINDS.some((kind) => state.planesIn3d[kind]))) {
+      for (const corner of gridCorners(gridOf(series))) spheres.push({ center: corner, radius: 0 });
+    }
+    const { solids, glass } = this.extras();
+    for (const object of [...solids, ...glass]) {
+      object.updateWorldMatrix(true, true);
+      object.traverse((part) => {
+        const geometry = (part as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+        if (!geometry?.getAttribute('position')?.count) return;
+        if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+        const sphere = geometry.boundingSphere!.clone().applyMatrix4(part.matrixWorld);
+        spheres.push({ center: sphere.center.toArray(), radius: sphere.radius });
+      });
+    }
+    return spheres;
   }
 
   protected drawImage(width: number, height: number): void {
@@ -180,8 +212,7 @@ export class ScenePane extends Pane {
     const background = options.background ?? SCENE_BACKGROUND;
     session().gpu.begin(width, height, background);
     const items = this.items();
-    const ghosts = this.source || this.playing ? null : live;
-    const { solids, glass } = decorations(this.stage);
+    const { solids, glass } = this.extras();
     const projection = this.projection(width, height, items);
     // Up close, the missing triangles would show even in a small picture.
     const coarse = !!options.coarse && projection.mmPerPixel(projection.state.target) > COARSE_MM;
@@ -189,8 +220,8 @@ export class ScenePane extends Pane {
       view: projection,
       background,
       items,
-      solids: [...solids, ...(ghosts?.solids.values() ?? []), ...(ghosts?.selection ? [ghosts.selection] : [])],
-      glass: [...glass, ...(ghosts?.glass.values() ?? [])],
+      solids,
+      glass,
       planes: this.slicePlanes(),
       volume: this.volumeRendering(),
       cutImage: this.cutImage(),
@@ -420,12 +451,30 @@ export class ScenePane extends Pane {
   }
 }
 
-/** Loads what a step shows. Triangle counts are only known for current versions; others load as if large. */
+/**
+ * The sphere that the depth range of a view is made for: the surfaces with room around them for tools and marks, grown
+ * until it holds everything else that is drawn. Its center stays with the surfaces.
+ */
+export function depthSphere(surfaces: Sphere, others: Sphere[]): Sphere {
+  let radius = Math.max(surfaces.radius * 1.35, 60);
+  for (const other of others) {
+    const reach = dist(surfaces.center, other.center) + other.radius;
+    // What has no known size, such as a surface while it is sculpted, is left to the room around the surfaces.
+    if (Number.isFinite(reach)) radius = Math.max(radius, reach);
+  }
+  return { center: surfaces.center, radius };
+}
+
+/**
+ * Loads what a step shows. Triangle counts are only known for current versions; others load as if large.
+ * A version made in the browser has nothing to load: the store unpacks it when it was put aside to save memory.
+ */
 export function requestSurface(object: Pick<StageObject, 'mesh_id' | 'version_id'>): void {
   const { meshes } = session();
-  if (meshes.error(object.version_id) || object.version_id.startsWith('local-')) return;
+  if (meshes.error(object.version_id)) return;
   const mesh = findMesh(object.mesh_id);
   const version = [mesh?.current_version, mesh?.original_version].find((v) => v?.id === object.version_id);
-  void meshes.load({ id: object.version_id, triangle_count: version?.triangle_count ?? 100_000 }).then(redrawScenes, () => undefined);
+  // A surface that the store still prepares is announced by the store; asking again at once would only repeat this.
+  void meshes.load({ id: object.version_id, triangle_count: version?.triangle_count ?? 100_000 }).then(() => meshes.peek(object.version_id) && redrawScenes(), () => undefined);
 }
 

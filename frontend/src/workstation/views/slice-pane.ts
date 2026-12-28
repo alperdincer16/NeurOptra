@@ -1,19 +1,42 @@
 import type { Series, Vec3 } from '@/lib/api/types';
 import { formatMeasure } from '@/lib/format';
-import { along, directionLetters, dot, sub, transformDirection } from '@/lib/vec';
+import { along, directionLetters, dot, scale, sub } from '@/lib/vec';
 import { contourPath, planeContour } from '../engine/contour';
 import type { MaskLayer, SlicePlane, VolumeLayer } from '../engine/slice-renderer';
-import { gridCenter, gridCorners, gridOf, type Grid } from '../engine/volume';
+import { gridCorners, gridMiddle, gridOf, stepSlices, type Grid } from '../engine/volume';
 import { session } from '../session';
 import { findSeries, useCase } from '../state/case';
 import { currentStage } from '../state/plan';
-import { isOblique, PLANE_COLORS, setView, setWindow, SLICE_KINDS, sliceAxes, tiltSlices, useView, view, windowOf, type SliceKind } from '../state/view';
+import { isOblique, PLANE_COLORS, setView, setWindow, SLICE_KINDS, sliceAxes, tiltSlices, useView, view, windowOf, type SliceKind, type ViewState } from '../state/view';
 import { toolById, type SlicePointer } from '../tools/types';
 import { drawSliceMarks } from './marks';
 import { drawText, MONO, Pane, SANS, strokeLine, type PanePointer } from './pane';
 import { slicePanes } from './panes';
+import { requestSurface } from './scene-pane';
 
 type Gesture = 'tool' | 'cursor' | 'pan' | 'window' | 'tilt' | null;
+
+/**
+ * The series in the second pane of the comparison layout: the chosen one. Until one is chosen, and when the chosen
+ * one is no longer there, it is the first series that is not the main image. A case with one series has none.
+ */
+export function compareSeries(state: Pick<ViewState, 'seriesId' | 'compareSeriesId'> = view(), all: Series[] = useCase.getState().series): Series | undefined {
+  return all.find((series) => series.id === state.compareSeriesId) ?? all.find((series) => series.id !== state.seriesId);
+}
+
+/** Movement of the wheel that makes one slice where it arrives in small parts, as from a touchpad. */
+const WHEEL_STEP = 40;
+/**
+ * Slices to move for one wheel event, and what is kept for the next one. A notch of a mouse wheel arrives as one
+ * event of 90 to 120 pixels, depending on the browser and the system, and is always one slice. Smaller movements add
+ * up until they make a slice.
+ */
+export function wheelSteps(rest: number, delta: number): { steps: number; rest: number } {
+  if (Math.abs(delta) >= WHEEL_STEP) return { steps: Math.sign(delta), rest: 0 };
+  const sum = rest + delta;
+  const steps = Math.abs(sum) >= WHEEL_STEP ? Math.sign(sum) : 0;
+  return { steps, rest: sum - steps * WHEEL_STEP };
+}
 
 /** One reformatted slice through the crosshair, with everything that is drawn over it. */
 export class SlicePane extends Pane {
@@ -29,7 +52,7 @@ export class SlicePane extends Pane {
 
   get series(): Series | undefined {
     const state = view();
-    return findSeries(this.compare ? state.compareSeriesId : state.seriesId);
+    return this.compare ? compareSeries(state) : findSeries(state.seriesId);
   }
 
   // --------------------------------------------------------------- geometry
@@ -42,7 +65,7 @@ export class SlicePane extends Pane {
     const axes = sliceAxes(this.kind, state);
     const stored = state.slices[this.kind];
     const grid = gridOf(series);
-    const middle = stored.center ?? gridCenter(grid);
+    const middle = stored.center ?? gridMiddle(grid);
     return {
       ...axes,
       center: along(middle, axes.normal, dot(sub(state.cursor, middle), axes.normal)),
@@ -72,20 +95,16 @@ export class SlicePane extends Pane {
     return { x: this.width / 2 + dot(d, plane.right) / plane.mmPerPixel, y: this.height / 2 - dot(d, plane.up) / plane.mmPerPixel, depth: dot(d, plane.normal) };
   }
 
-  /** Distance between neighboring slices along the viewing direction. */
-  sliceSpacing(): number {
-    const series = this.series;
-    if (!series) return 1;
-    const { voxelFromWorld } = gridOf(series);
-    const step = transformDirection(voxelFromWorld, sliceAxes(this.kind).normal);
-    return 1 / Math.max(...step.map(Math.abs));
-  }
-
+  /**
+   * Moves the crosshair from slice to slice of the series in this pane. Where the pane is parallel to the slices of
+   * the series, every step ends on an acquired slice; see `stepSlices`. Without a series, a step is one millimeter.
+   */
   scroll(slices: number): void {
     const { normal } = sliceAxes(this.kind);
     // Upwards in the list of slices is always towards superior, anterior or right.
-    const positive = normal[0] + normal[1] + normal[2] >= 0 ? 1 : -1;
-    setView({ cursor: along(view().cursor, normal, slices * positive * this.sliceSpacing()) });
+    const direction = scale(normal, normal[0] + normal[1] + normal[2] >= 0 ? 1 : -1);
+    const { series } = this;
+    setView({ cursor: series ? stepSlices(gridOf(series), view().cursor, direction, slices) : along(view().cursor, direction, slices) });
   }
 
   // --------------------------------------------------------------- drawing
@@ -153,6 +172,8 @@ export class SlicePane extends Pane {
     for (const object of currentStage().objects) {
       if (contours === 'selected' ? object.mesh_id !== selectedMesh : !object.visible) continue;
       const surface = session().meshes.peek(object.version_id);
+      // A layout without a 3D pane has nobody else to ask for the surfaces.
+      if (!surface || surface.preview) requestSurface(object);
       if (!surface) continue;
       const key = `${object.version_id}|${surface.preview}|${object.transform.join()}|${plane.normal.join()}|${plane.right.join()}|${offset.toFixed(3)}`;
       used.add(key);
@@ -232,7 +253,10 @@ export class SlicePane extends Pane {
     drawText(ctx, directionLetters(opposite(plane.right)), 10, h / 2, { ...letters, baseline: 'middle' });
     drawText(ctx, directionLetters(plane.up), w / 2, 18, { ...letters, align: 'center' });
     drawText(ctx, directionLetters(opposite(plane.up)), w / 2, h - 10, { ...letters, align: 'center' });
-    if (!series) return;
+    if (!series) {
+      if (this.compare) drawText(ctx, 'No second series to compare', w / 2, h / 2 - 14, { font: `12px ${SANS}`, align: 'center', color: '#a3b2c9' });
+      return;
+    }
 
     const title = { axial: 'Axial', coronal: 'Coronal', sagittal: 'Sagittal' }[this.kind] + (isOblique(state.axes) ? ' oblique' : '');
     drawText(ctx, title, 10, 18, { font: `600 12px ${SANS}`, color: PLANE_COLORS[this.kind] });
@@ -338,11 +362,9 @@ export class SlicePane extends Pane {
   protected onWheel(p: PanePointer, delta: number): void {
     if (p.ctrl) return this.zoomAt(p.x, p.y, Math.exp(-delta * 0.002));
     if ((p.alt || p.shift) && this.tool()?.wheel?.(this.pointerFor(p), delta)) return;
-    this.wheelRest += delta;
-    const steps = Math.trunc(this.wheelRest / 40);
-    if (!steps) return;
-    this.wheelRest -= steps * 40;
-    this.scroll(-Math.sign(steps) * Math.min(Math.abs(steps), 5));
+    const { steps, rest } = wheelSteps(this.wheelRest, delta);
+    this.wheelRest = rest;
+    if (steps) this.scroll(-steps);
   }
   private wheelRest = 0;
 

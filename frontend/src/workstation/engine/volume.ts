@@ -4,7 +4,7 @@
  */
 import * as THREE from 'three';
 import type { Series, Vec3, VoxelType } from '@/lib/api/types';
-import { fromRows, invertAffine, multiply, transformPoint } from '@/lib/vec';
+import { along, fromRows, invertAffine, multiply, transformDirection, transformPoint } from '@/lib/vec';
 import type { Gpu } from './gpu';
 
 export type VoxelArray = Int16Array | Uint8Array | Float32Array;
@@ -27,7 +27,12 @@ export function gridOf(series: Pick<Series, 'dims' | 'spacing' | 'affine' | 'to_
   return { dims: series.dims, spacing: series.spacing, worldFromVoxel, voxelFromWorld: invertAffine(worldFromVoxel) };
 }
 
+/** Where a view starts: the center of the middle voxel, so that every pane shows an acquired slice. */
 export function gridCenter(grid: Grid): Vec3 {
+  return transformPoint(grid.worldFromVoxel, grid.dims.map((n) => Math.floor((n - 1) / 2)) as Vec3);
+}
+/** The middle of the image. It lies between two voxels where their number is even. */
+export function gridMiddle(grid: Grid): Vec3 {
   return transformPoint(grid.worldFromVoxel, [(grid.dims[0] - 1) / 2, (grid.dims[1] - 1) / 2, (grid.dims[2] - 1) / 2]);
 }
 
@@ -39,10 +44,55 @@ export function gridCorners(grid: Grid): Vec3[] {
   );
 }
 
-/** World → texture coordinates, where a voxel center lies at (index + 0.5) / size. */
-export function textureFromWorld(grid: Grid): number[] {
-  const [x, y, z] = grid.dims;
-  return multiply([1 / x, 0, 0, 0, 0, 1 / y, 0, 0, 0, 0, 1 / z, 0, 0.5 / x, 0.5 / y, 0.5 / z, 1], grid.voxelFromWorld);
+/**
+ * World → texture coordinates, where the center of a texel lies at (index + 0.5) / size.
+ * A texture that holds every n-th voxel only (`every`) has voxel i · n in its texel i.
+ */
+export function textureFromWorld(grid: Grid, every = 1): number[] {
+  const [x, y, z] = grid.dims.map((n) => Math.ceil(n / every));
+  return multiply([1 / (every * x), 0, 0, 0, 0, 1 / (every * y), 0, 0, 0, 0, 1 / (every * z), 0, 0.5 / x, 0.5 / y, 0.5 / z, 1], grid.voxelFromWorld);
+}
+
+/** Planes count as parallel to the layers of voxels up to this sine of the angle between them: 0.03 mm across a head. */
+const PARALLEL = 1e-4;
+/** A point this close to a layer of voxel centers, in slices, is on it. */
+const ON_LAYER = 1e-3;
+
+/**
+ * The voxel axis whose layers are parallel to the planes at right angles to `direction` (a unit vector), or -1 where
+ * such planes cut through the layers: tilted panes, series turned by a registration, oblique acquisitions.
+ */
+export function parallelAxis(grid: Grid, direction: Vec3): number {
+  const m = grid.worldFromVoxel;
+  // Sine of the angle between the planes and each voxel axis. Parallel planes contain two of the three.
+  const sines = [0, 4, 8].map((c) => Math.abs(m[c] * direction[0] + m[c + 1] * direction[1] + m[c + 2] * direction[2]) / Math.hypot(m[c], m[c + 1], m[c + 2]));
+  const axis = sines.indexOf(Math.max(...sines));
+  return sines.every((sine, other) => other === axis || sine <= PARALLEL) ? axis : -1;
+}
+
+/** Millimeters from one slice to the next along `direction`: the distance of the layers where the planes are parallel to them, one voxel elsewhere. */
+export function sliceDistance(grid: Grid, direction: Vec3): number {
+  const rate = transformDirection(grid.voxelFromWorld, direction);
+  const axis = parallelAxis(grid, direction);
+  return 1 / (axis < 0 ? Math.max(...rate.map(Math.abs)) : Math.abs(rate[axis]));
+}
+
+/**
+ * A point moved by a number of slices along the unit vector `direction`; negative numbers go back.
+ * Where the planes at right angles to the direction are parallel to the layers of voxels, the point arrives on a layer
+ * of voxel centers: an acquired slice. From between two layers the first step ends on the next one in that direction,
+ * so that none is passed, and 0 slices lead to the nearest one. Elsewhere there is no acquired slice to arrive on:
+ * the steps are free and one voxel long.
+ */
+export function stepSlices(grid: Grid, point: Vec3, direction: Vec3, slices: number): Vec3 {
+  const axis = parallelAxis(grid, direction);
+  const distance = sliceDistance(grid, direction);
+  if (axis < 0) return along(point, direction, slices * distance);
+  // Number of the layer, counted along the direction.
+  const index = transformPoint(grid.voxelFromWorld, point)[axis] * Math.sign(transformDirection(grid.voxelFromWorld, direction)[axis]);
+  const nearest = Math.round(index);
+  const from = !slices || Math.abs(index - nearest) < ON_LAYER ? nearest : slices > 0 ? Math.floor(index) : Math.ceil(index);
+  return along(point, direction, (from + slices - index) * distance);
 }
 
 export class Volume {
@@ -86,6 +136,9 @@ export class VolumeTexture {
   readonly fromWorld: THREE.Matrix4;
   /** Every n-th voxel is on the GPU; 1 unless graphics memory ran out */
   readonly reduction: number;
+  /** The image in texture coordinates, from the outer face of its first voxel to that of its last: 0 and 1 unless reduced */
+  readonly low: THREE.Vector3;
+  readonly high: THREE.Vector3;
   private readonly dims: Vec3;
 
   constructor(private readonly gpu: Gpu, readonly volume: Volume) {
@@ -96,7 +149,6 @@ export class VolumeTexture {
     const rescale = data instanceof Float32Array && (range > 60_000 || (range > 0 && range < 0.1));
     this.offset = 0;
     this.scale = bytes ? 1 / 255 : rescale ? 1000 / range : 1;
-    this.fromWorld = new THREE.Matrix4().fromArray(textureFromWorld(grid));
 
     const limit = gpu.gl.getParameter(gpu.gl.MAX_3D_TEXTURE_SIZE) as number;
     let reduction = 1;
@@ -110,6 +162,11 @@ export class VolumeTexture {
     this.reduction = reduction;
     this.texture = texture;
     this.dims = this.sizeFor(reduction);
+    // A reduced texture is sampled where its voxels lie, not stretched over the image.
+    this.fromWorld = new THREE.Matrix4().fromArray(textureFromWorld(grid, reduction));
+    const face = (voxel: (n: number) => number) => new THREE.Vector3().fromArray(grid.dims.map((n, axis) => (voxel(n) / reduction + 0.5) / this.dims[axis]));
+    this.low = face(() => -0.5);
+    this.high = face((n) => n - 0.5);
     this.upload();
   }
 

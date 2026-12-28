@@ -57,7 +57,7 @@ precision highp float;
 precision highp sampler3D;
 uniform sampler3D uVolume;
 uniform sampler2D uLut;
-uniform vec3 uDims, uStep;
+uniform vec3 uDims, uStep, uLow, uHigh;
 uniform vec2 uWindow;
 uniform float uLutRow, uOpacity, uThreshold;
 uniform int uMode, uSteps;
@@ -67,7 +67,8 @@ out vec4 outColor;
 float value(vec3 t) {
   return uSmooth ? texture(uVolume, t).r : texelFetch(uVolume, ivec3(clamp(t, 0.0, 0.99999) * uDims), 0).r;
 }
-bool inside(vec3 t) { return all(greaterThanEqual(t, vec3(0.0))) && all(lessThanEqual(t, vec3(1.0))); }
+// The image ends at the outer faces of its voxels. A reduced texture ends elsewhere; beyond it, its last texel counts.
+bool inside(vec3 t) { return all(greaterThanEqual(t, uLow)) && all(lessThanEqual(t, uHigh)); }
 void main() {
   float v = 0.0;
   if (uMode == 0) {
@@ -157,7 +158,7 @@ export class SliceRenderer {
       uniforms: {
         ...this.plane,
         uFromWorld: { value: new THREE.Matrix4() }, uVolume: { value: null }, uLut: { value: this.lut }, uDims: { value: new THREE.Vector3() },
-        uStep: { value: new THREE.Vector3() }, uWindow: { value: new THREE.Vector2() }, uLutRow: { value: 0 }, uOpacity: { value: 1 },
+        uStep: { value: new THREE.Vector3() }, uLow: { value: new THREE.Vector3() }, uHigh: { value: new THREE.Vector3(1, 1, 1) }, uWindow: { value: new THREE.Vector2() }, uLutRow: { value: 0 }, uOpacity: { value: 1 },
         uThreshold: { value: 0 }, uMode: { value: 0 }, uSteps: { value: 1 }, uSmooth: { value: true },
       },
     });
@@ -193,6 +194,8 @@ export class SliceRenderer {
     u.uVolume.value = volume.texture;
     u.uFromWorld.value.copy(volume.fromWorld);
     u.uDims.value.set(volume.texture.image.width, volume.texture.image.height, volume.texture.image.depth);
+    u.uLow.value.copy(volume.low);
+    u.uHigh.value.copy(volume.high);
     u.uWindow.value.set(low, 1 / Math.max(1e-6, volume.encode(upper) - low));
     u.uLutRow.value = lutRow(lut);
     u.uOpacity.value = opacity;
