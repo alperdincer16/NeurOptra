@@ -14,18 +14,21 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
-import SimpleITK as sitk
 from scipy import ndimage
+from scipy.interpolate import BSpline
+from scipy.special import ndtr
 from skimage.segmentation import watershed
 
-from neuroptra.imaging.geometry import Affine, apply_affine, bounding_box, to_sitk
+from neuroptra.imaging.geometry import Affine, apply_affine, bounding_box
+from neuroptra.imaging.types import Progress
 from neuroptra.segmentation import atlas as template
 from neuroptra.segmentation.atlas import Placement, atlas, cavity_shape
+from neuroptra.segmentation.collect import Algorithm, Collector
 from neuroptra.segmentation.fields import (
-    THREADS,
     Bits,
     Box,
     Field,
+    Points,
     Scan,
     Work,
     at_least,
@@ -33,14 +36,19 @@ from neuroptra.segmentation.fields import (
     close_gaps,
     fill_holes,
     grow,
+    label,
     largest,
     near_border,
+    nearest,
     open_up,
     refine,
+    shrink,
+    signed_distance,
     touching,
 )
 
 COARSE = 3.0  # voxel size for laying the average head over the scan
+DOUBTFUL = 0.5  # below this agreement other directions of the head are tried
 
 Part = tuple[Box, Bits]
 Rule = Callable[..., Bits]
@@ -68,6 +76,35 @@ def outline(values: Field, step: float) -> Bits:
         for plane in np.moveaxis(head, axis, 0):
             plane[:] = ndimage.binary_fill_holes(plane)
     return head
+
+
+def rough_brain(work: Work, values: Field, head: Bits, bright_fluid: bool) -> tuple[Bits, Points]:
+    """About where the brain is, without the average head. Also returns the middle of the brain.
+
+    Voxels as bright as the middle of the head, without everything that hangs on it by a thin bridge.
+    """
+    step, index = work.step, np.argwhere(head)
+    places = work.points(index)
+    top = float(np.percentile(places[:, 2], 99.7))
+    upper = places[places[:, 2] > top - 130]
+    middle = np.array([np.median(upper[:, 0]), (upper[:, 1].min() + upper[:, 1].max()) / 2, top - 75])
+    central = tuple(index[np.linalg.norm(places - middle, axis=1) < 45].T)
+    even = _evened(values, head, step)
+    usual = float(np.median(even[central])) if central[0].size else 1.0
+    low, high = (0.6, 99.0) if bright_fluid else (0.62, 1.7)
+    similar = head & (even > low * usual) & (even < high * usual)
+    inside, found = near_border(similar, step, 16.0), similar
+    for bridge in (4.0, 6.0, 8.0, 10.0, 12.0, 14.0):
+        pieces, sizes = label(inside < -bridge)
+        votes = np.bincount(pieces[central], minlength=len(sizes))
+        votes[0] = 0
+        if not votes.any():
+            break
+        core = grow(pieces == int(votes.argmax()), bridge, step) & similar
+        found = fill_holes(close_gaps(core, 6.0, step))
+        if found.sum() * step**3 < 1_750_000:  # a larger piece is not the brain alone
+            break
+    return found, middle
 
 
 def _evened(values: Field, head: Bits, step: float, sigma: float = 20.0) -> Field:
@@ -130,6 +167,7 @@ class Head:
     shading: Field  # brightness of the brain at every place in the units of the scan
     seen: Bits  # voxels that the scan covers
     place: Placement
+    matrix: Affine  # the affine part of the placement
     agreement: float
     bright_fluid: bool
 
@@ -143,19 +181,29 @@ def analyze(scan: Scan, bright_fluid: bool, step: float | None = None) -> Head |
     head = outline(values, COARSE)
     if head.sum() * COARSE**3 < 800_000:  # less than 0.8 liters
         return None
-    best: tuple[float, Affine] | None = None
-    for evened in (False, True):
-        image = _scaled(_evened(values, head, COARSE) if evened else values, head)
-        matrix, _ = template.align(coarse, image, head, _model(bright_fluid, evened))
-        fits = agreement(coarse, values, head, matrix, bright_fluid)
-        if best is None or fits > best[0]:
-            best = fits, matrix
-    assert best is not None
-    fits, matrix = best
+    brain, middle = rough_brain(coarse, values, head, bright_fluid)
+    if not brain.any():
+        return None
+    edge = np.pad(np.ones([n - 2 for n in coarse.dims], dtype=bool), 1)
+    shape = template.fit_cavity(
+        coarse, signed_distance(brain, COARSE), -signed_distance(edge, COARSE), middle
+    )
+    matrix = shape.to_template
+    fits = agreement(coarse, values, head, matrix, bright_fluid)
+    images = [_scaled(part, head) for part in (values, _evened(values, head, COARSE))]
+    for tilt in (0.0, -0.2, 0.2):
+        if tilt and fits > DOUBTFUL:
+            break
+        start = shape.to_template @ _tilted(tilt, middle)
+        for evened, image in enumerate(images):
+            other, _ = template.align(coarse, image, head, _model(bright_fluid, bool(evened)), start)
+            likely = agreement(coarse, values, head, other, bright_fluid)
+            if likely > fits:
+                fits, matrix = likely, other
 
     # Uneven brightness is measured inside the brain, where the tissue is known
-    shape = cavity_shape()
-    inside = Placement(coarse, matrix).carry(shape.values, shape.affine, fill=99.0)
+    cavity = cavity_shape()
+    inside = Placement(coarse, matrix).carry(cavity.values, cavity.affine, fill=99.0)
     core = (inside < -4) & head & (values > 0.3 * np.median(values[(inside < -4) & head]))
     shading = _shading(coarse, values, core)
     even = values / shading
@@ -175,24 +223,69 @@ def analyze(scan: Scan, bright_fluid: bool, step: float | None = None) -> Head |
         cover,
         work.within(scan.affine, scan.dims),
         Placement(work, matrix, fine),
+        matrix,
         fits,
         bright_fluid,
     )
 
 
-def _shading(work: Work, values: Field, core: Bits) -> Field:
-    """The brightness that brain has or would have at every place, from the voxels of ``core``."""
-    image = to_sitk(np.maximum(values, 1e-3 * float(np.median(values[core]))), work.affine)
-    correction = sitk.N4BiasFieldCorrectionImageFilter()
-    correction.SetNumberOfThreads(THREADS)
-    correction.SetMaximumNumberOfIterations([20, 15, 10])
-    correction.SetNumberOfControlPoints([4, 4, 4])
-    correction.SetConvergenceThreshold(1e-4)
-    correction.Execute(image, to_sitk(core.astype(np.uint8), work.affine))
-    field = sitk.GetArrayFromImage(correction.GetLogBiasFieldAsImage(image)).transpose(2, 1, 0)
-    field = np.clip(field, *np.percentile(field[core], [0.5, 99.5]))  # outside it was only extrapolated
-    found: Field = np.exp(blur(field, 6.0, work.step))
-    return found * float(np.median(values[core] / found[core]))
+def _tilted(angle: float, middle: Points) -> Affine:
+    """Nods the head about its middle."""
+    turn = np.eye(4)
+    turn[1:3, 1:3] = [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+    turn[:3, 3] = middle - turn[:3, :3] @ middle
+    return turn
+
+
+def _shading(work: Work, values: Field, core: Bits, gap: float = 60.0) -> Field:
+    """The brightness that brain has or would have at every place, from the voxels of ``core``.
+
+    The coils show some places brighter than others. That changes gradually, while the borders of
+    tissues and tumors are sharp. So a smooth map is fitted to the gradual changes only, and a large
+    tumor or edema keeps its brightness. ``gap`` is the distance of the map's control points in mm.
+    """
+    step = work.step
+    smooth = blur(np.where(core, values, 0), 3.0, step) / np.maximum(blur(core, 3.0, step), 1e-3)
+    level = np.log(np.maximum(smooth, 1e-3 * float(np.median(values[core])))).astype(np.float64)
+    ends = [(np.flatnonzero(core.any(axis=tuple({0, 1, 2} - {axis})))[[0, -1]]) * step for axis in range(3)]
+    waves = [_waves(np.arange(n) * step, *end, gap) for n, end in zip(core.shape, ends, strict=True)]
+    size = [wave.shape[1] for wave in waves]
+    chance = np.random.default_rng(11)
+    slopes, designs, bends = [], [], []
+    for axis in range(3):
+        inner = core & np.roll(core, 1, axis) & np.roll(core, -1, axis)
+        inner[tuple([0, -1] if a == axis else slice(None) for a in range(3))] = False
+        places = np.argwhere(inner)
+        places = places[chance.permutation(len(places))[:12_000]]
+        after, before = places.copy(), places.copy()
+        after[:, axis] += 1
+        before[:, axis] -= 1
+        slopes.append((level[tuple(after.T)] - level[tuple(before.T)]) / (2 * step))
+        along = [waves[a][places[:, a]] for a in range(3)]
+        along[axis] = (waves[axis][after[:, axis]] - waves[axis][before[:, axis]]) / (2 * step)
+        designs.append(np.einsum("pi,pj,pk->pijk", *along).reshape(len(places), -1))
+        kinks = [np.eye(n) for n in size]
+        kinks[axis] = np.diff(np.eye(size[axis]), 2, axis=0)
+        bends.append(np.einsum("ai,bj,ck->abcijk", *kinks).reshape(-1, int(np.prod(size))))
+    slope, design, bend = np.concatenate(slopes), np.concatenate(designs), np.concatenate(bends)
+    share = len(slope) / design.shape[1]
+    stiff = 1e-5 * share * bend.T @ bend + 1e-7 * share * np.eye(design.shape[1])
+    rest, found = slope, np.zeros(design.shape[1])
+    for limit in np.geomspace(0.04, 0.01, 8):  # changes per mm that still count as gradual
+        weight = 1 / (1 + (rest / limit) ** 2) ** 2
+        found = np.linalg.solve(design.T @ (design * weight[:, None]) + stiff, design.T @ (weight * slope))
+        rest = slope - design @ found
+    field = np.einsum("ai,bj,ck,ijk->abc", *waves, found.reshape(size), optimize=True)
+    field = np.exp(np.clip(field, *np.percentile(field[core], [0.5, 99.5])))
+    return (field * np.median(values[core] / field[core])).astype(np.float32)
+
+
+def _waves(places: npt.NDArray[np.float64], low: float, high: float, gap: float) -> npt.NDArray[np.float64]:
+    """The cubic splines of a row of control points at every place, constant beyond both ends."""
+    count = max(int(np.ceil((high - low) / gap)), 1)
+    knots = low + (high - low) / count * np.arange(-3, count + 4)
+    found: npt.NDArray[np.float64] = BSpline.design_matrix(np.clip(places, low, high), knots, 3).toarray()
+    return found
 
 
 # ------------------------------------------------------------------------------------ the layers
@@ -222,6 +315,12 @@ class Layers:
         """Distance to the ventricles of the average head."""
         shape = template.distance_to(template.VENTRICLES)
         return self.head.place.carry(shape.values, shape.affine, fill=99.0)
+
+    @cached_property
+    def cisterns(self) -> Field:
+        """Distance to the fluid around the average brain."""
+        shape = template.distance_to_cisterns()
+        return self.head.place.carry(shape.values, shape.affine, fill=0.0)
 
     @cached_property
     def levels(self) -> tuple[float, float, float]:
@@ -269,10 +368,8 @@ class Layers:
 
         A pool belongs to them as a whole or not at all. So ventricles may be much larger than usual.
         """
-        shape = template.distance_to_cisterns()
-        cisterns = self.head.place.carry(shape.values, shape.affine, fill=0.0)
         pools, box = self.basins
-        near, away = self.fluid_nearby[box], cisterns[box]
+        near, away = self.fluid_nearby[box], self.cisterns[box]
         number = np.arange(1, pools.max() + 1)
         found = np.zeros_like(self.head.seen)
         if not number.size:
@@ -306,9 +403,19 @@ class Layers:
         found &= (self.smooth < 1.25 * max(gray, white)) | (self.rim < -6)  # fat and dura are brighter
         if self.head.bright_fluid:
             found &= self.smooth > 0.5 * min(gray, white)
+            # The marrow of the skull is as bright as brain. Only a thin dark table lies between them.
+            size = 2 * round(3 / self.step) + 1
+            dark = np.minimum(self.smooth, min(gray, white))
+            found &= (ndimage.grey_closing(dark, size=size) - dark < 0.15) | (self.rim < -8)
         shell = np.interp(self.rim, [-8, 0, 8], [0.5, 2.0, 3.0]).astype(np.float32)
         core = largest(near_border(found, self.step, 4.0) < -shell)
         found &= near_border(core, self.step, 4.0) <= shell + 0.5 * self.step
+        pools, box = self.basins  # a tumor can look like fluid
+        number = np.arange(1, pools.max() + 1)
+        if number.size:
+            deep = ndimage.mean(self.cisterns[box], pools, number) > 4.0
+            found[box] |= np.concatenate([[False], deep])[pools]
+        found |= close_gaps(found, 1.5, self.step) & (wet < 0.5) & (self.rim < -3)  # small dark spots
         found |= fill_holes(found | self.fluid)  # vessels, tumor and cysts inside the brain
         return found & ~self.fluid
 
@@ -322,28 +429,69 @@ class Layers:
 
     # Structures
 
-    def ventricles(self) -> Part | None:
+    def _in_ventricle(self, value: Field, near: Field) -> Bits:
+        """Decides at a voxel of the scan, from its brightness and the distance to ``fluid``."""
         fluid, gray, white = self.levels
         border = (fluid + (gray + white) / 2) / 2
-        side = 1.0 if self.head.bright_fluid else -1.0
+        wet = value > border if self.head.bright_fluid else value < border
+        return (near < -1.0) | ((near < 1.0) & wet)
 
-        def rule(value: Field, near: Field) -> Bits:
-            return (near < -1.0) | ((near < 1.0) & (side * (value - border) > 0))
-
-        return self.cut(grow(self.fluid, 1.0, self.step), [near_border(self.fluid, self.step)], rule)
+    def ventricles(self) -> Part | None:
+        near = near_border(self.fluid, self.step)
+        return self.cut(grow(self.fluid, 1.0, self.step), [near], self._in_ventricle)
 
     def brain(self) -> Part | None:
         fluid, gray, white = self.levels
         border = (fluid + gray) / 2
-        side = -1.0 if self.head.bright_fluid else 1.0
         limit = 1.25 * max(gray, white)
 
-        def rule(value: Field, near: Field, wet: Field) -> Bits:
-            dry = (side * (value - border) > 0) & (value < limit)
-            return ((near < -1.0) | ((near < 0.7) & dry)) & (wet > 0)
+        def rule(value: Field, near: Field, pool: Field) -> Bits:
+            dry = value < border if self.head.bright_fluid else (value > border) & (value < limit)
+            return ((near < -1.0) | ((near < 0.7) & dry)) & ~self._in_ventricle(value, pool)
 
         near = near_border(self.tissue, self.step)
         return self.cut(grow(self.tissue, 0.7, self.step), [near, near_border(self.fluid, self.step)], rule)
+
+    def territory(self, box: Box) -> npt.NDArray[np.uint8]:
+        """The part of the brain that every voxel in a box of the scan belongs to."""
+        labels = self.head.place.carry(template.territories(), atlas().affine, order=0).astype(np.uint8)
+        found: npt.NDArray[np.uint8] = nearest(self.work, self.head.scan, box, labels)
+        return found
+
+    # What the result is worth
+
+    def outlined(self) -> float:
+        """Share of the surface of the brain where the image itself shows a border."""
+        whole = self.tissue | self.fluid
+        beyond = grow(whole, 1.5, self.step) & ~whole & self.head.seen
+        fluid, gray, white = self.levels
+        wet = (self.smooth - gray) / (fluid - gray)
+        other = (wet > 0.35) | (self.smooth > 1.25 * max(gray, white))
+        if self.head.bright_fluid:
+            other |= self.smooth < 0.6 * min(gray, white)
+        return float((beyond & other).sum() / max(beyond.sum(), 1))
+
+    def separation(self) -> float:
+        """Share of the voxels that noise leaves on the right side between fluid and brain."""
+        fluid, gray, white = self.levels
+        core = shrink(self.tissue, 3.0, self.step)
+        rough = self.head.values - self.smooth  # what smoothing takes away is mostly noise
+        spread = 1.4826 * float(np.median(np.abs(rough[core]))) if core.any() else 99.0
+        return float(ndtr(abs((gray + white) / 2 - fluid) / 2 / max(spread, 1e-3)))
+
+    def overlap(self) -> float:
+        """Dice coefficient of the brain in this scan and the average brain laid over it."""
+        average = self.head.place.carry(atlas().labels, atlas().affine, order=0) > 0
+        found = self.tissue | self.fluid
+        return float(2 * (average & found).sum() / max(average.sum() + found.sum(), 1))
+
+    def covered(self) -> float:
+        """Share of the average brain that lies in the image."""
+        labels = atlas().labels[::4, ::4, ::4]
+        places = apply_affine(atlas().affine, 4.0 * np.argwhere(labels > 0))
+        there = apply_affine(np.linalg.inv(self.head.scan.affine) @ np.linalg.inv(self.head.matrix), places)
+        inside = np.all((there > -0.5) & (there < np.array(self.head.scan.dims) - 0.5), axis=1)
+        return float(inside.mean())
 
 
 @lru_cache(maxsize=1)
@@ -355,3 +503,127 @@ def _classes() -> tuple[Field, Field, Field]:
     total = near[0] + near[1] + near[2] + 1e-3
     fluid, gray, white = (blur(part / total, 2.0) for part in near)
     return fluid, gray, white
+
+
+# ------------------------------------------------------------------------------------ the masks
+
+BRAIN_ALGORITHM = Algorithm("Brain from relative brightness", "classical", "1.1")
+FLUID_ALGORITHM = Algorithm("Pools of fluid in the brain", "classical", "1.1")
+PARTS_ALGORITHM = Algorithm("Brain divided by an average head", "atlas", "1.1")
+
+PARTS: dict[str, tuple[int, ...]] = {
+    "hemisphere_left": (1, 3, 5, 7, 9, 11),
+    "hemisphere_right": (2, 4, 6, 8, 10, 12),
+    "cerebellum": template.CEREBELLUM,
+    "brainstem": (template.BRAINSTEM,),
+    **{f"{lobe}_lobe_left": sides[:1] for lobe, sides in template.LOBES.items()},
+    **{f"{lobe}_lobe_right": sides[1:] for lobe, sides in template.LOBES.items()},
+}
+STRUCTURES = ("brain", "ventricles", *PARTS)
+AGREES = 0.36  # below this the average head does not lie where it should
+NO_HEAD = (
+    "The average head could not be matched with this image. The image must show most of the head, "
+    "in the direction that its headers say."
+)
+
+
+def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
+    """Fills in what was asked for of :data:`STRUCTURES`."""
+    asked = collector.open(*STRUCTURES)
+    if not asked:
+        return
+    progress.report(0.02, "Laying an average head over the image")
+    head = analyze(scan, scan.volume.sequence == "T2")
+    if head is None or head.agreement < AGREES:
+        for key in asked:
+            collector.skip(key, NO_HEAD)
+        return
+    layers = Layers(head)
+    covered = layers.covered()
+    if covered < 0.6:
+        for key in asked:
+            collector.skip(
+                key, f"The image covers only about {covered:.0%} of the brain. At least 60% are needed."
+            )
+        return
+    thick = float(scan.spacing.max())
+    notes = []
+    if covered < 0.98:
+        notes.append("The image does not cover the whole brain. The mask ends where the image ends.")
+    if thick > 3.0:
+        notes.append(f"Slices of {thick:.1f} mm: the surface has steps and fine detail is missing.")
+    fluid, gray, white = (round(level, 2) for level in layers.levels)
+    params = {
+        "working_grid_mm": round(head.work.step, 2),
+        "edges_agree_with_average_head": round(head.agreement, 2),
+        "brightness": {"fluid": fluid, "gray_matter": gray, "white_matter": white},
+    }
+
+    progress.report(0.55, "Separating brain and fluid")
+    if "ventricles" in asked:
+        clear = layers.separation()
+        if clear < 0.9:
+            collector.skip("ventricles", "Fluid and brain differ too little in this image to separate them.")
+        else:
+            collector.add(
+                "ventricles",
+                layers.ventricles(),
+                FLUID_ALGORITHM.describe(**params),
+                confidence=(
+                    clear,
+                    "Expected share of correct voxels between fluid and brain at the noise of this image.",
+                ),
+                minimum_ml=1.0,
+                limitations=[
+                    "Fluid next to the place where an average head has its ventricles. A cyst or an old "
+                    "cavity that is open to them may be included.",
+                    "Narrow parts are missing, above all the temporal horns and the aqueduct.",
+                    *notes,
+                ],
+                otherwise="The ventricles are too narrow for the voxels of this image. Draw them by hand.",
+            )
+    if not collector.open("brain", *PARTS):
+        return
+    progress.report(0.75, "Finding the surface of the brain")
+    whole = layers.brain()
+    if whole is None:
+        return
+    if "brain" in asked:
+        collector.add(
+            "brain",
+            whole,
+            BRAIN_ALGORITHM.describe(**params),
+            name="Brain with cerebellum and brainstem",
+            confidence=(
+                layers.outlined(),
+                "Share of the surface of the brain where the image shows a change of brightness. Elsewhere "
+                "the average head set the limit.",
+            ),
+            limitations=[
+                "Cerebellum and brainstem are included, down to the foramen magnum.",
+                "Fluid was left out where it can be seen. Narrow sulci are filled.",
+                "Tumor and edema count as brain. Dura and vessels that touch the brain may be included.",
+                *notes,
+            ],
+        )
+    parts = collector.open(*PARTS)
+    if not parts:
+        return
+    progress.report(0.9, "Dividing the brain")
+    box, bits = whole
+    labels = layers.territory(box)
+    fits = (layers.overlap(), "Overlap of the average brain with the brain found in this image (Dice).")
+    for key in parts:
+        collector.add(
+            key,
+            (box, bits & np.isin(labels, PARTS[key])),
+            PARTS_ALGORITHM.describe(template="ICBM 152 2009c", **params),
+            method="estimated",
+            confidence=fits,
+            limitations=[
+                "The outer surface comes from this patient, the borders to the other parts of the brain from "
+                "an average head. They do not follow the sulci of this patient.",
+                "A tumor that displaces brain makes the borders less reliable. Not a map of function.",
+                *notes,
+            ],
+        )

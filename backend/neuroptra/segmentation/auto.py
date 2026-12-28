@@ -21,7 +21,7 @@ from neuroptra.imaging.types import (
     SegmentationOutcome,
     Volume,
 )
-from neuroptra.segmentation import ct, models
+from neuroptra.segmentation import ct, models, mr
 from neuroptra.segmentation.collect import Collector
 from neuroptra.segmentation.fields import Scan
 from neuroptra.segmentation.models import model_registry
@@ -114,6 +114,8 @@ def _own(
     stages: list[tuple[tuple[str, ...], Callable[[Progress], None]]] = []
     if volume.modality == "CT":
         stages.append((ct.STRUCTURES, lambda part: ct.segment_head(scan, collector, part)))
+    else:
+        stages.append((mr.STRUCTURES, lambda part: mr.segment_head(scan, collector, part)))
     stages = [stage for stage in stages if collector.open(*stage[0])]
     for number, (keys, work) in enumerate(stages):
         part = ScaledProgress(progress, number / len(stages), (number + 1) / len(stages))

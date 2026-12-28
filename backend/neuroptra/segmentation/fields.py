@@ -355,6 +355,14 @@ def _linear(values: Field, matrix: Affine, dims: Sequence[int], order: int = 1) 
     return values
 
 
+def nearest(work: Work, scan: Scan, box: Box, labels: npt.NDArray[Any]) -> npt.NDArray[Any]:
+    """The label of the closest voxel of the working grid, for every voxel in a box of the scan."""
+    corner = np.eye(4)
+    corner[:3, 3] = [part.start for part in box]
+    matrix = np.linalg.inv(work.affine) @ scan.affine @ corner
+    return np.asarray(_linear(labels, matrix, [part.stop - part.start for part in box], 0))
+
+
 def refine(
     work: Work,
     scan: Scan,

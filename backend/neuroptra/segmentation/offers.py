@@ -27,7 +27,7 @@ MIN_SLICES = 10
 MIN_EXTENT_MM = 60.0
 HEAD_MM = (110.0, 130.0)  # width and depth of an image that can hold the brain of a child
 WHOLE_BODY_MM = 700.0
-STRUCTURAL = ("T1", "T1C", "T2", "FLAIR", "PD")  # MR images that show the anatomy of the brain
+SEQUENCES = ("T1", "T1C", "T2", "FLAIR")  # MR images that show the anatomy of the brain
 
 BY_HAND = "Draw it by hand."
 
@@ -154,6 +154,35 @@ def _head_ct(volume: Volume) -> dict[str, Offer | Refusal]:
     return found
 
 
+def _head_mr(volume: Volume) -> dict[str, Offer | Refusal]:
+    if volume.sequence not in SEQUENCES:
+        reason = "The brain can be found on T1, T2 and FLAIR images only."
+        return {item.key: Refusal(reason) for item in STRUCTURES if item.region == "cranial"}
+    bone = Refusal("Bone, air and fluid are all dark in MR, so the skull has no clear border.", ("CT",))
+    found: dict[str, Offer | Refusal] = {
+        "brain": Offer("classical", "automated", "Found by its brightness, starting from an average head."),
+        "ventricles": Offer(
+            "classical", "automated", "Fluid found by its brightness, starting from an average head."
+        ),
+        "skull": bone,
+        "skull_base": bone,
+        "dura": Refusal("The dura is too thin to be told apart from bone and fluid.", ("CT",)),
+        "temporalis_muscle": Refusal("The borders of the muscle are only reliable in CT.", ("CT",)),
+        "subcutaneous_tissue": Refusal("The layer of fat is only reliable in CT.", ("CT",)),
+        "scalp": Refusal(f"There is no automatic method for it yet. {BY_HAND}"),
+        "tumor": Refusal(f"There is no automatic method for it yet. {BY_HAND}"),
+        "edema": Refusal(f"There is no automatic method for it yet. {BY_HAND}"),
+        "arteries": Refusal("This image does not show the arteries.", ("CT angiography",)),
+    }
+    for key in _PARTS:
+        found[key] = Offer(
+            "atlas",
+            "estimated",
+            "The surface of the brain is found in this image. An average head says how it is divided.",
+        )
+    return found
+
+
 def _rules(volume: Volume, others: Sequence[Volume]) -> dict[str, Offer | Refusal]:
     problem = unusable(volume)
     if problem is not None:
@@ -165,7 +194,7 @@ def _rules(volume: Volume, others: Sequence[Volume]) -> dict[str, Offer | Refusa
         rules.update(_head_ct(volume))
         rules.update({key: Refusal(f"There is no automatic method for it yet. {BY_HAND}") for key in spinal})
     else:
-        rules.update({key: Refusal(f"There is no automatic method for it yet. {BY_HAND}") for key in cranial})
+        rules.update(_head_mr(volume))
         rules.update({key: Refusal("MR does not show bone well enough.", ("CT",)) for key in spinal})
     headless = without_head(volume)
     if headless is not None:

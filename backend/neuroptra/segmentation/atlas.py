@@ -119,7 +119,7 @@ def _matrix(p: npt.NDArray[np.float64], center: Points, middle: Points) -> Affin
 
 
 def fit_cavity(work: Work, distance: Field, unseen: Field, center: Points) -> Fit:
-    """Lays the inside of a skull over that of the template.
+    """Lays the inside of a skull, or a brain, over that of the template.
 
     Both are compared as distances from the inner table, inside and outside of it, so that size,
     position and direction follow from whatever part of the skull is in the image. ``unseen`` is the
@@ -264,7 +264,9 @@ def _metric(zone: sitk.Image, samples: float) -> sitk.ImageRegistrationMethod:
     """Mutual information, which allows the same tissue to be bright in one image and dark in the other."""
     voxels = np.count_nonzero(sitk.GetArrayViewFromImage(zone))
     method = sitk.ImageRegistrationMethod()
-    method.SetNumberOfThreads(THREADS)
+    # Several threads would add up the metric in changing order, and the optimizer magnifies the
+    # rounding: the same image would give slightly different masks every time.
+    method.SetNumberOfWorkUnits(1)
     method.SetMetricAsMattesMutualInformation(40)
     method.SetMetricFixedMask(zone)
     method.SetMetricSamplingStrategy(method.RANDOM)
@@ -282,43 +284,17 @@ def _to_matrix(transform: Any) -> Affine:
     return matrix
 
 
-def align(work: Work, values: Field, head: Bits, template: npt.NDArray[np.uint8]) -> tuple[Affine, float]:
-    """The affine transform to the template with the highest mutual information.
-
-    Starts from the top and the middle of the head, tilted forward, straight and tilted backward.
-    """
+def align(
+    work: Work, values: Field, head: Bits, template: npt.NDArray[np.uint8], start: Affine
+) -> tuple[Affine, float]:
+    """The affine transform near ``start`` with the highest mutual information with the template."""
     moving, fixed = _smoothed(template, 1.0), to_sitk(values, work.affine)
     zone = to_sitk(grow(head, 8.0, work.step).astype(np.uint8), work.affine)
-    places = work.points(np.argwhere(head))
-    top = float(np.percentile(places[:, 2], 99.7))
-    upper = places[places[:, 2] > top - 130]
-    middle = np.array([np.median(upper[:, 0]), (upper[:, 1].min() + upper[:, 1].max()) / 2, top - 75.0])
-    target = np.array([0.0, -20.0, 95.0 - 75.0 * SCALE])
-
-    best: tuple[float, Any] | None = None
-    for pitch in (0.0, -0.3, 0.3):
-        start = sitk.Similarity3DTransform()
-        start.SetCenter([float(v) for v in middle])
-        start.SetRotation((1.0, 0.0, 0.0), pitch)
-        start.SetScale(SCALE)
-        start.SetTranslation([float(v) for v in target - middle])
-        method = _metric(zone, 15_000)
-        method.SetShrinkFactorsPerLevel([2])
-        method.SetSmoothingSigmasPerLevel([4.0])
-        method.SmoothingSigmasAreSpecifiedInPhysicalUnitsOn()
-        method.SetOptimizerAsRegularStepGradientDescent(6.0, 0.1, 60, 0.6, 1e-7)
-        method.SetOptimizerScalesFromPhysicalShift()
-        method.SetInitialTransform(start, inPlace=True)
-        method.Execute(fixed, moving)
-        found = method.GetMetricValue()
-        if best is None or found < best[0]:
-            best = found, start
-    assert best is not None
-    matrix = _to_matrix(best[1])
+    middle = work.points(np.argwhere(head)).mean(axis=0)
     affine = sitk.AffineTransform(3)
     affine.SetCenter([float(v) for v in middle])
-    affine.SetMatrix([float(v) for v in matrix[:3, :3].reshape(-1)])
-    affine.SetTranslation([float(v) for v in matrix[:3, 3] + matrix[:3, :3] @ middle - middle])
+    affine.SetMatrix([float(v) for v in start[:3, :3].reshape(-1)])
+    affine.SetTranslation([float(v) for v in start[:3, 3] + start[:3, :3] @ middle - middle])
     for shrink, sigma in ((2, 2.0), (1, 0.0)):
         method = _metric(zone, 40_000)
         method.SetShrinkFactorsPerLevel([shrink])
@@ -351,12 +327,17 @@ def bend(
     fixed = to_sitk(values, work.affine)
     mesh = [int(n) for n in np.maximum(np.rint(np.array(work.dims) * work.step / distance), 2)]
     spline = sitk.BSplineTransformInitializer(fixed, mesh, 3)
-    method = _metric(to_sitk(zone.astype(np.uint8), work.affine), 60_000)
+    method = _metric(to_sitk(zone.astype(np.uint8), work.affine), 30_000)
     method.SetMovingInitialTransform(affine)
     method.SetInitialTransform(spline, inPlace=True)
     method.SetShrinkFactorsPerLevel([1])
     method.SetSmoothingSigmasPerLevel([0.0])
-    method.SetOptimizerAsLBFGS2(numberOfIterations=20, solutionAccuracy=1e-4, deltaConvergenceTolerance=1e-5)
+    method.SetOptimizerAsLBFGS2(
+        numberOfIterations=8,
+        solutionAccuracy=1e-4,
+        deltaConvergenceTolerance=1e-5,
+        lineSearchMaximumEvaluations=5,  # where nothing is left to gain it would search for long
+    )
     method.Execute(fixed, _smoothed(template, 0.8))
     to_field = sitk.TransformToDisplacementFieldFilter()
     to_field.SetNumberOfThreads(THREADS)
