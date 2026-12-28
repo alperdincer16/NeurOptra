@@ -126,6 +126,30 @@ _SPELLINGS = (
 )
 
 
+# Codes for the part of the body (DICOM PS3.16, annex L), and what German scanners write instead
+_BODY_PART = re.compile(
+    r"""
+    HEAD | SKULL | BRAIN | CEREBELLUM | CIRCLEOFWILLIS | FACE | ORBIT | EYE | EAR | IAC | SINUS | NOSE
+    | JAW | MAXILLA | MOUTH | TONGUE | TMJ | ZYGOMA | PAROTID | HEADNECK | NECK | THYROID | LARYNX
+    | PHARYNX | CAROTID | (C|CT|T|TL|L|LS|S|WHOLE)?SPINE | SACRUM | COCCYX | CHEST | THORAX | LUNG | HEART
+    | AORTA | MEDIASTINUM | BREAST | AXILLA | STERNUM | RIB | CLAVICLE | SCAPULA | ESOPHAGUS | TRACHEA
+    | BRONCHUS | NECKCHEST(ABDOMEN|ABDPELV)? | CHESTABDOMEN | CHESTABDPELVIS | ABDOMEN(PELVIS)? | LIVER
+    | SPLEEN | PANCREAS | GALLBLADDER | KIDNEY | ADRENAL | STOMACH | DUODENUM | COLON | RECTUM | PELVIS
+    | BLADDER | PROSTATE | UTERUS | OVARY | CERVIX | TESTIS | SCROTUM | HIP | FEMUR | THIGH | KNEE
+    | PATELLA | CALF | LEG | TIBIA | ANKLE | FOOT | TOE | CALCANEUS | SHOULDER | HUMERUS | ARM | ELBOW
+    | FOREARM | WRIST | HAND | FINGER | THUMB | EXTREMITY | WHOLEBODY
+    | KOPF | SCH(Ä|AE)DEL | HALS | [HBL]WS | WIRBELS(Ä|AE)ULE | BECKEN
+    """,
+    re.VERBOSE,
+)
+
+
+def body_part(text: str) -> str:
+    """The part of the body that a header names, if it is one of the usual codes or words."""
+    words = re.split(r"[\s_-]+", text.strip().upper())
+    return " ".join(words) if _BODY_PART.fullmatch("".join(words)) else clean_description(text)
+
+
 def is_vocabulary(word: str) -> bool:
     """Whether a word is one of the technical terms that are kept."""
     return word.lower() in _SAFE_WORDS

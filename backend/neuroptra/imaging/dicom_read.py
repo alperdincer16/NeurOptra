@@ -54,7 +54,7 @@ from neuroptra.imaging.dicom_stack import (
 )
 from neuroptra.imaging.dicom_tags import number_of, text_of, value_of
 from neuroptra.imaging.geometry import LPS_TO_RAS, canonicalize, plane_of
-from neuroptra.imaging.naming import clean_description, mentions_contrast
+from neuroptra.imaging.naming import body_part, clean_description, mentions_contrast
 from neuroptra.imaging.types import (
     DataWarning,
     ImagingError,
@@ -632,7 +632,7 @@ def _describe(
         "kernel": " ".join(as_strings(value_of(shown, "ConvolutionKernel")))[:32],
         "slice_thickness_mm": _thickness(middle),
         "slice_spacing_mm": round(plan.step, 4),
-        "body_part": clean_description(text_of(shown, "BodyPartExamined")),
+        "body_part": body_part(text_of(shown, "BodyPartExamined")),
         "patient_position": text_of(shown, "PatientPosition")[:16],
         "image_type": list(image_type_of(shown, middle.index)),
         "series_number": number_of(dataset, "SeriesNumber"),

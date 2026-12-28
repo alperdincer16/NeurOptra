@@ -163,9 +163,28 @@ def test_uids_are_consistent_within_a_case_and_different_between_cases(tmp_path:
     assert replace_uid("1.2.840.10008.1.2.1", b"x") == "1.2.840.10008.1.2.1"  # standard UIDs stay
 
 
-def test_faces_are_mentioned_for_thin_head_scans(tmp_path: Path) -> None:
-    result = ingest(Series(tmp_path / "in").write(), tmp_path / "work")
-    assert "facial_features" in {warning.code for warning in result.warnings}
+@pytest.mark.parametrize(
+    ("part", "kept", "face"),
+    [
+        ("", "", True),
+        ("HEAD", "HEAD", True),
+        ("HEADNECK", "HEADNECK", True),
+        ("CSPINE", "CSPINE", True),
+        ("LSPINE", "LSPINE", False),
+        ("T_SPINE", "T SPINE", False),
+        ("LWS", "LWS", False),
+        ("CHESTABDPELVIS", "CHESTABDPELVIS", False),
+        ("BREAST", "BREAST", False),
+        (WORD, "", True),
+        (f"HEAD {WORD}", "HEAD", True),
+    ],
+)
+def test_faces_are_mentioned_where_a_thin_scan_may_show_one(
+    tmp_path: Path, part: str, kept: str, face: bool
+) -> None:
+    result = ingest(Series(tmp_path / "in", header={"BodyPartExamined": part}).write(), tmp_path / "work")
+    assert ("facial_features" in {warning.code for warning in result.warnings}) == face
+    assert only(result).metadata.get("body_part", "") == kept
 
 
 def test_nifti_free_text_is_removed_and_the_voxels_stay(tmp_path: Path) -> None:
