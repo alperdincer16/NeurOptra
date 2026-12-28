@@ -6,7 +6,7 @@ it. `docs/ARCHITECTURE.md` gives the overview and the rules that hold everywhere
 ## Setup
 
 Requirements: Python 3.11 or newer (developed with 3.13), Node.js 20.9 or newer. PostgreSQL and Redis
-are only needed for the tests that are marked `services` and for a production-like run.
+are only needed for a production-like run and for running the platform tests against PostgreSQL.
 
 ```bash
 cd backend
@@ -111,8 +111,10 @@ python3 -m pytest -n 3
 | (none) | Default suite | `python3 -m pytest -n 3` |
 | `slow` | More than about ten seconds, for example whole sample cases and registration of real data | `python3 -m pytest -m slow` |
 | `network` | Downloads public de-identified data first | `python3 scripts/fetch_public_data.py`, then `python3 -m pytest -m network` |
-| `services` | Needs PostgreSQL or Redis | set `NEUROPTRA_TEST_DATABASE_URL` to an empty PostgreSQL database that may be wiped |
 | `real_library` | Runs the platform with the real imaging library instead of the stand-in | `python3 -m pytest -m real_library` |
+
+The platform tests use SQLite. To run them on PostgreSQL, set `NEUROPTRA_TEST_DATABASE_URL` to a
+database that the tests may empty.
 
 `tests/platform` covers the HTTP interface, access rules, sessions, encryption, the audit trail, jobs,
 exports and retention, including the security tests named in `docs/SECURITY.md`. `tests/imaging`
