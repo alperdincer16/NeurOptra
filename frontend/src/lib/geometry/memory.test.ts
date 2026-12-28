@@ -23,19 +23,19 @@ beforeAll(async () => {
 describe('memory of the solid modeling kernel', () => {
   it('does not grow over thousands of drill steps', async () => {
     const sessions = new CarveSessions();
-    // back and forth over a skull-like plate, so that every session ends with the same work
+    // around on a skull-like plate, in short sessions, since every step takes longer the more is drilled away
     const drill = async (steps: number): Promise<void> => {
       const id = await sessions.begin(box([30, 30, 6], 2));
       for (let i = 0; i < steps; i++) {
-        const [x, y] = [10 * Math.cos(i / 6), 10 * Math.sin(i / 6)];
+        const [x, y] = [10 * Math.cos(i / 3), 10 * Math.sin(i / 3)];
         await sessions.carve(id, [{ kind: 'capsule', a: [x, y, 3.6], b: [x, y, 3.2], radius: 1 }]);
       }
       sessions.end(id);
     };
-    await drill(50);
-    await drill(50);
+    await drill(20);
+    await drill(20);
     const settled = memory.buffer.byteLength;
-    for (let round = 0; round < 40; round++) await drill(50);
+    for (let round = 0; round < 100; round++) await drill(20);
     expect(memory.buffer.byteLength).toBeLessThanOrEqual(settled + 2 * 65536);
   });
   it('does not grow when operations fail', async () => {

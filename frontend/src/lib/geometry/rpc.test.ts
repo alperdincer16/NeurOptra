@@ -80,6 +80,28 @@ describe('worker client', () => {
     client.dispose();
   });
 
+  it('answers in the order of the calls, also when some have to wait', async () => {
+    const running: string[] = [];
+    const task = async (name: string, ms: number): Promise<string> => {
+      running.push(`${name} starts`);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      running.push(`${name} ends`);
+      return name;
+    };
+    const client = connect<{ task: typeof task }>(() => new Loopback({ task }));
+    const answered: string[] = [];
+    await Promise.all([['a', 20], ['b', 0], ['c', 5]].map(async ([name, ms]) => answered.push(await client.task(name as string, ms as number))));
+    expect(answered).toEqual(['a', 'b', 'c']);
+    expect(running).toEqual(['a starts', 'a ends', 'b starts', 'b ends', 'c starts', 'c ends']);
+  });
+  it('answers even when a result cannot be sent', async () => {
+    const kept = new Float32Array(4);
+    const client = connect<{ again(): Float32Array; odd(): unknown }>(() => new Loopback({ again: () => kept, odd: () => ({ run: () => 1 }) }));
+    expect(await client.again()).toHaveLength(4);
+    // the first call moved the array out of the worker
+    await expect(client.again()).rejects.toMatchObject({ code: 'internal' });
+    await expect(client.odd()).rejects.toMatchObject({ code: 'internal' });
+  });
   it('starts a fresh worker after a crash', async () => {
     const workers: Loopback[] = [];
     const client = connect<{ echo(x: number): number; hang(): Promise<void> }>(() => {

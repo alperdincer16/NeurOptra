@@ -1,5 +1,5 @@
 /** Intersections between surfaces, and inside or outside of closed ones. */
-import { visitOverlaps, visitSegment, type TriangleTree } from './bvh';
+import { visitBox, visitOverlaps, visitSegment, type TriangleTree } from './bvh';
 import { ENTERS, LEAVES, MISSES, segmentCrossing, trianglesIntersect } from './predicates';
 import { isDegenerate, resolutionOf } from './triangles';
 import { mergeEqualVertices } from './weld';
@@ -49,6 +49,31 @@ export function countSelfIntersections(tree: TriangleTree, report?: (a: number, 
     report?.(order[i], order[j]);
   });
   return count;
+}
+
+/**
+ * The same for a part of the triangles only, given by their positions in the leaf order of the
+ * tree: reports every other triangle that one of them intersects.
+ */
+export function visitIntersections(tree: TriangleTree, triangles: Uint32Array, report: (a: number, b: number) => void): void {
+  const { corners, order } = tree;
+  const resolution = resolutionOf(tree.mesh.positions);
+  const isFlat = (i: number): boolean => isDegenerate(corners, 9 * i, corners, 9 * i + 3, corners, 9 * i + 6, resolution);
+  const haveCommonCorner = (i: number, j: number): boolean => {
+    for (let p = 9 * i; p < 9 * i + 9; p += 3) {
+      for (let q = 9 * j; q < 9 * j + 9; q += 3) {
+        if (corners[p] === corners[q] && corners[p + 1] === corners[q + 1] && corners[p + 2] === corners[q + 2]) return true;
+      }
+    }
+    return false;
+  };
+  for (const i of triangles) {
+    if (isFlat(i)) continue;
+    const [ax, ay, az, bx, by, bz, cx, cy, cz] = corners.subarray(9 * i, 9 * i + 9);
+    visitBox(tree, Math.min(ax, bx, cx), Math.min(ay, by, cy), Math.min(az, bz, cz), Math.max(ax, bx, cx), Math.max(ay, by, cy), Math.max(az, bz, cz), (j) => {
+      if (!haveCommonCorner(i, j) && !isFlat(j) && trianglesIntersect(corners, 9 * i, corners, 9 * j)) report(order[i], order[j]);
+    });
+  }
 }
 
 /** Directions without any symmetry, tried in turn when a ray grazes an edge */

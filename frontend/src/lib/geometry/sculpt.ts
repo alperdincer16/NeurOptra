@@ -15,7 +15,8 @@ import type { BeginSculpt, MeshTopology, SculptBrush, SculptStroke } from './con
 import { floodOf, type SphereFlood } from './flood';
 import type { MeshData, Vec3 } from './mesh';
 import { normalizeAt, normalsOf } from './normals';
-import { adoptTopology } from './topology';
+import { findSeams } from './seams';
+import { adoptTopology, buildTopology } from './topology';
 
 const RAISE_PER_DAB = 0.1;
 const PINCH_PER_DAB = 0.25;
@@ -27,7 +28,10 @@ const DAMPED_PASS = 0.6;
 
 const NOTHING = new Uint32Array(0);
 
-export const beginSculpt: BeginSculpt = (topology, brush, mask) => new Stroke(topology, brush, mask);
+export const beginSculpt: BeginSculpt = (topology, brush, mask) => {
+  const seams = seamsOf(topology);
+  return seams ? new StrokeAcrossSeams(topology, seams, brush, mask) : new Stroke(topology, brush, mask);
+};
 
 class Stroke implements SculptStroke {
   readonly positions: Float32Array;
@@ -70,7 +74,7 @@ class Stroke implements SculptStroke {
     this.smoothing = new Smoothing(topology, this.localIndex);
   }
 
-  /** Returns every vertex whose position or normal changed, the moved ones first */
+  /** Returns every vertex whose position or normal changed */
   dab(input: { center: Vec3; seedTriangle: number; delta?: Vec3 }): Uint32Array {
     const { tool, radiusMm } = this.brush;
     if (this.strength === 0 || !(radiusMm > 0) || !input.center.every(Number.isFinite)) return NOTHING;
@@ -329,6 +333,83 @@ class Stroke implements SculptStroke {
       normalizeAt(normals, 3 * v);
     }
     return count;
+  }
+}
+
+/** Vertices that share their places along the seams of a surface */
+interface Seams {
+  /** The surface with one vertex for each place, which bears the number of one of them */
+  readonly joined: MeshTopology;
+  readonly vertexOf: Uint32Array;
+  /** The next vertex at the same place, going around in a ring */
+  readonly next: Uint32Array;
+}
+
+const knownSeams = new WeakMap<Uint32Array, Seams | null>();
+
+function seamsOf({ mesh, triangleEdges, triangleNeighbors }: MeshTopology): Seams | null {
+  let seams = knownSeams.get(triangleEdges);
+  if (seams === undefined) {
+    const vertexOf = triangleNeighbors.includes(NONE) ? findSeams(mesh) : null;
+    seams = null;
+    if (vertexOf) {
+      const next = Uint32Array.from(vertexOf, (_, v) => v);
+      vertexOf.forEach((first, v) => {
+        if (first !== v) [next[v], next[first]] = [next[first], v];
+      });
+      seams = { joined: buildTopology({ positions: mesh.positions, indices: mesh.indices.map((v) => vertexOf[v]) }), vertexOf, next };
+    }
+    knownSeams.set(triangleEdges, seams);
+  }
+  return seams;
+}
+
+/** A stroke on a surface whose triangles or patches have vertices of their own: those at one place move together */
+class StrokeAcrossSeams implements SculptStroke {
+  readonly positions: Float32Array;
+  readonly normals: Float32Array;
+  private readonly stroke: Stroke;
+
+  constructor(
+    private readonly topology: MeshTopology,
+    private readonly seams: Seams,
+    brush: SculptBrush,
+    mask?: Uint8Array,
+  ) {
+    const { joined, vertexOf } = seams;
+    const common = mask?.slice();
+    if (mask && common) for (let v = 0; v < mask.length; v++) if (!mask[v]) common[vertexOf[v]] = 0;
+    this.stroke = new Stroke(adoptTopology(joined, { positions: topology.mesh.positions, indices: joined.mesh.indices }), brush, common);
+    this.positions = this.stroke.positions;
+    this.normals = this.stroke.normals;
+    for (let v = 0; v < vertexOf.length; v++) if (vertexOf[v] !== v) this.follow(v, vertexOf[v]);
+  }
+
+  dab(input: Parameters<SculptStroke['dab']>[0]): Uint32Array {
+    const changed = this.stroke.dab(input);
+    const { next } = this.seams;
+    const followers: number[] = [];
+    for (const v of changed) {
+      for (let other = next[v]; other !== v; other = next[other]) {
+        this.follow(other, v);
+        followers.push(other);
+      }
+    }
+    if (followers.length === 0) return changed;
+    const all = new Uint32Array(changed.length + followers.length);
+    all.set(changed);
+    all.set(followers, changed.length);
+    return all;
+  }
+
+  finish(): MeshData {
+    const mesh = { positions: this.positions.slice(), indices: this.topology.mesh.indices.slice() };
+    adoptTopology(this.topology, mesh);
+    return mesh;
+  }
+
+  private follow(vertex: number, leader: number): void {
+    for (const values of [this.positions, this.normals]) values.copyWithin(3 * vertex, 3 * leader, 3 * leader + 3);
   }
 }
 

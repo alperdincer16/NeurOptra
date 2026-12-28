@@ -36,7 +36,7 @@ export interface RemeshSetup {
 
 export class Remesher {
   readonly mesh: HalfedgeMesh;
-  private readonly region: Uint8Array | null;
+  private region: Uint8Array | null;
   private readonly uniform: number;
   private sizes: Float64Array | null;
   private crease: Uint8Array;
@@ -72,6 +72,66 @@ export class Remesher {
     this.improveAngles();
   }
 
+  /**
+   * Adds a vertex that stays at the given place, near a triangle that lies close to it. With
+   * `onLine` it becomes part of a crease or rim, otherwise it keeps away from them. Returns NONE
+   * where this is not possible without turning a triangle over.
+   */
+  pin(triangle: number, x: number, y: number, z: number, onLine: boolean): number {
+    const { mesh } = this;
+    let edge = NONE;
+    let least = Infinity;
+    const consider = (h: number): void => {
+      if (this.isCrease(h) !== onLine || !this.canSplit(h)) return;
+      const squared = this.squaredDistanceToEdge(h, x, y, z);
+      if (squared >= least) return;
+      least = squared;
+      edge = h;
+    };
+    for (let h = 3 * triangle; h < 3 * triangle + 3; h++) {
+      consider(h);
+      const twin = mesh.twin[h];
+      if (twin === NONE) continue;
+      consider(nextCorner(twin));
+      consider(previousCorner(twin));
+    }
+    if (edge === NONE) return NONE;
+    const v = this.splitInTheMiddle(edge, mesh.from[edge], mesh.to(edge));
+    if (!this.moveAllowed(v, x, y, z, 0)) return NONE;
+    mesh.positions[3 * v] = x;
+    mesh.positions[3 * v + 1] = y;
+    mesh.positions[3 * v + 2] = z;
+    this.kind[v] = FIXED;
+    return v;
+  }
+
+  /** Works only on the triangles up to `rings` rings away from some vertices */
+  refresh(vertices: number[], rings: number, iterations: number): void {
+    const { mesh, region } = this;
+    // Triangles that are added on the way can take the place of removed ones
+    const near = Uint8Array.from({ length: mesh.triangleSlots }, (_, t) => (mesh.exists(t) ? 0 : 1));
+    let front = vertices;
+    for (let ring = 0; ring < rings; ring++) {
+      const next: number[] = [];
+      for (const v of front) {
+        const start = mesh.out[v];
+        let h = start;
+        do {
+          const triangle = Math.floor(h / 3);
+          if (near[triangle] === 0 && this.isEditable(h)) {
+            near[triangle] = 1;
+            next.push(mesh.to(h), mesh.apex(h));
+          }
+          h = mesh.turn(h);
+        } while (h !== NONE && h !== start);
+      }
+      front = next;
+    }
+    this.region = near;
+    this.run(iterations);
+    this.region = region;
+  }
+
   // ---- classification ---------------------------------------------------------------
 
   private isCrease(h: number): boolean {
@@ -83,6 +143,11 @@ export class Remesher {
     if (!region) return true;
     const triangle = Math.floor(h / 3);
     return triangle >= region.length || region[triangle] === 1;
+  }
+
+  /** Whether the triangle exists and may be changed */
+  private isActive(triangle: number): boolean {
+    return this.mesh.exists(triangle) && this.isEditable(3 * triangle);
   }
 
   /** Whether both triangles of the edge may be changed */
@@ -126,6 +191,16 @@ export class Remesher {
     return this.sizes ? (this.sizes[a] + this.sizes[b]) / 2 : this.uniform;
   }
 
+  private squaredDistanceToEdge(h: number, x: number, y: number, z: number): number {
+    const p = this.mesh.positions;
+    const a = 3 * this.mesh.from[h];
+    const b = 3 * this.mesh.to(h);
+    const [ux, uy, uz] = [p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]];
+    const along = ((x - p[a]) * ux + (y - p[a + 1]) * uy + (z - p[a + 2]) * uz) / (ux * ux + uy * uy + uz * uz || 1);
+    const s = Math.max(0, Math.min(1, along));
+    return (p[a] + s * ux - x) ** 2 + (p[a + 1] + s * uy - y) ** 2 + (p[a + 2] + s * uz - z) ** 2;
+  }
+
   private squaredLength(a: number, b: number): number {
     const p = this.mesh.positions;
     const x = p[3 * a] - p[3 * b];
@@ -145,7 +220,7 @@ export class Remesher {
     const { mesh } = this;
     // Triangles added on the way are visited, too
     for (let triangle = 0; triangle < mesh.triangleSlots; triangle++) {
-      while (mesh.exists(triangle) && this.hasLongEdge(triangle)) {
+      while (this.isActive(triangle) && this.hasLongEdge(triangle)) {
         const h = this.edgeToSplit(triangle);
         if (h === NONE) break;
         if (mesh.triangleSlots >= MAX_TRIANGLES) throw new GeometryError('too_large', 'This edge length would create too many triangles. Choose a larger one.');
@@ -222,7 +297,7 @@ export class Remesher {
   /** Vertices on a cut through the original surface; set by the caller when there are any */
   pinned: Uint8Array | null = null;
 
-  private splitInTheMiddle(h: number, a: number, b: number): void {
+  private splitInTheMiddle(h: number, a: number, b: number): number {
     const { mesh } = this;
     const p = mesh.positions;
     const v = mesh.addVertex((p[3 * a] + p[3 * b]) / 2, (p[3 * a + 1] + p[3 * b + 1]) / 2, (p[3 * a + 2] + p[3 * b + 2]) / 2);
@@ -248,6 +323,7 @@ export class Remesher {
       this.crease[previousCorner(twin)] = 0;
       this.crease[mesh.twin[previousCorner(twin)]] = 0;
     }
+    return v;
   }
 
   private copyFlag(h: number): void {
@@ -270,15 +346,16 @@ export class Remesher {
 
   private collapseShortEdges(): void {
     const { mesh } = this;
-    for (let h = 0; h < 3 * mesh.triangleSlots; h++) {
-      if (mesh.from[h] === NONE) continue;
-      const twin = mesh.twin[h];
-      if ((twin !== NONE && twin < h) || !this.isInside(h)) continue;
-      const a = mesh.from[h];
-      const b = mesh.to(h);
-      const limit = TOO_SHORT * this.wanted(a, b);
-      if (this.squaredLength(a, b) >= limit * limit) continue;
-      if (!this.tryCollapse(h) && twin !== NONE) this.tryCollapse(twin);
+    for (let triangle = 0; triangle < mesh.triangleSlots; triangle++) {
+      for (let h = 3 * triangle; h < 3 * triangle + 3 && this.isActive(triangle); h++) {
+        const twin = mesh.twin[h];
+        if ((twin !== NONE && twin < h) || !this.isInside(h)) continue;
+        const a = mesh.from[h];
+        const b = mesh.to(h);
+        const limit = TOO_SHORT * this.wanted(a, b);
+        if (this.squaredLength(a, b) >= limit * limit) continue;
+        if (!this.tryCollapse(h) && twin !== NONE) this.tryCollapse(twin);
+      }
     }
   }
 
@@ -344,55 +421,63 @@ export class Remesher {
     return true;
   }
 
+  /** Flips edges so that vertices get six neighbors, or four at a rim */
   private evenOutValences(): void {
     const { mesh } = this;
-    const valence = new Int32Array(mesh.vertexSlots);
-    for (let h = 0; h < 3 * mesh.triangleSlots; h++) {
-      if (mesh.from[h] === NONE) continue;
-      valence[mesh.from[h]]++;
-      if (mesh.twin[h] === NONE) valence[mesh.to(h)]++;
-    }
-    const goal = (v: number): number => (mesh.isRim(v) ? 4 : 6);
+    const valence = new Int32Array(mesh.vertexSlots); // counted when first needed
+    const excess = (v: number): number => {
+      if (valence[v] === 0) valence[v] = mesh.valence(v);
+      return valence[v] - (mesh.isRim(v) ? 4 : 6);
+    };
     for (let pass = 0; pass < 2; pass++) {
-      for (let h = 0; h < 3 * mesh.triangleSlots; h++) {
-        const twin = mesh.twin[h];
-        if (mesh.from[h] === NONE || twin === NONE || twin < h || this.crease[h] === 1 || !this.isInside(h)) continue;
-        const a = mesh.from[h];
-        const b = mesh.to(h);
-        const c = mesh.apex(h);
-        const d = mesh.apex(twin);
-        const before = Math.abs(valence[a] - goal(a)) + Math.abs(valence[b] - goal(b)) + Math.abs(valence[c] - goal(c)) + Math.abs(valence[d] - goal(d));
-        const after = Math.abs(valence[a] - 1 - goal(a)) + Math.abs(valence[b] - 1 - goal(b)) + Math.abs(valence[c] + 1 - goal(c)) + Math.abs(valence[d] + 1 - goal(d));
-        if (after >= before || !this.flipKeepsShape(a, b, c, d) || !mesh.canFlip(h)) continue;
-        this.flip(h);
-        valence[a]--;
-        valence[b]--;
-        valence[c]++;
-        valence[d]++;
-      }
+      this.flipEdges(
+        (a, b, c, d) => {
+          const [i, j, k, l] = [excess(a), excess(b), excess(c), excess(d)];
+          return Math.abs(i - 1) + Math.abs(j - 1) + Math.abs(k + 1) + Math.abs(l + 1) < Math.abs(i) + Math.abs(j) + Math.abs(k) + Math.abs(l);
+        },
+        (a, b, c, d) => {
+          valence[a]--;
+          valence[b]--;
+          valence[c]++;
+          valence[d]++;
+        },
+      );
     }
   }
 
   /** Flips edges, without moving anything, wherever that makes the smallest angle of the two triangles larger */
   improveAngles(): void {
-    const { mesh } = this;
     for (let pass = 0; pass < 5; pass++) {
-      let flips = 0;
-      for (let h = 0; h < 3 * mesh.triangleSlots; h++) {
+      const flips = this.flipEdges(
+        (a, b, c, d) => Math.max(this.largestCosine(c, d, b), this.largestCosine(d, c, a)) < Math.max(this.largestCosine(a, b, c), this.largestCosine(b, a, d)) - 1e-3,
+      );
+      if (flips === 0) break;
+    }
+  }
+
+  /**
+   * Replaces the edge between triangles abc and bad by the one from c to d wherever `improves`
+   * asks for it and the surface keeps its shape. Returns how many were replaced.
+   */
+  private flipEdges(improves: (a: number, b: number, c: number, d: number) => boolean, onFlip?: (a: number, b: number, c: number, d: number) => void): number {
+    const { mesh } = this;
+    let flips = 0;
+    for (let triangle = 0; triangle < mesh.triangleSlots; triangle++) {
+      if (!this.isActive(triangle)) continue;
+      for (let h = 3 * triangle; h < 3 * triangle + 3; h++) {
         const twin = mesh.twin[h];
-        if (mesh.from[h] === NONE || twin === NONE || twin < h || this.crease[h] === 1 || !this.isInside(h)) continue;
+        if (twin === NONE || twin < h || this.crease[h] === 1 || !this.isInside(h)) continue;
         const a = mesh.from[h];
         const b = mesh.to(h);
         const c = mesh.apex(h);
         const d = mesh.apex(twin);
-        const before = Math.max(this.largestCosine(a, b, c), this.largestCosine(b, a, d));
-        const after = Math.max(this.largestCosine(c, d, b), this.largestCosine(d, c, a));
-        if (after >= before - 1e-3 || !this.flipKeepsShape(a, b, c, d) || !mesh.canFlip(h)) continue;
+        if (!improves(a, b, c, d) || !this.flipKeepsShape(a, b, c, d) || !mesh.canFlip(h)) continue;
         this.flip(h);
+        onFlip?.(a, b, c, d);
         flips++;
       }
-      if (flips === 0) break;
     }
+    return flips;
   }
 
   /** Cosine of the smallest angle */
@@ -549,8 +634,8 @@ export class Remesher {
     }
   }
 
-  /** Whether all triangles around v keep their direction and some height */
-  private moveAllowed(v: number, x: number, y: number, z: number): boolean {
+  /** Whether all triangles around v keep some height and turn by no more than the angle with the given cosine */
+  private moveAllowed(v: number, x: number, y: number, z: number, cosine = 0.5): boolean {
     const { mesh, normal, other } = this;
     const p = mesh.positions;
     const c = 3 * v;
@@ -561,7 +646,7 @@ export class Remesher {
       const b = 3 * mesh.apex(h);
       const before = normalOf(p, p[c], p[c + 1], p[c + 2], a, b, normal);
       const after = normalOf(p, x, y, z, a, b, other);
-      if (after < 0.1 * before || (before > 0 && dot(normal, other) < 0.5 * before * after)) return false;
+      if (after < 0.1 * before || (before > 0 && dot(normal, other) < cosine * before * after)) return false;
       h = mesh.turn(h);
     } while (h !== start && h !== NONE);
     return true;

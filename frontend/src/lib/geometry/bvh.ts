@@ -62,16 +62,23 @@ export class TriangleTree {
     this.order = arrange(centers, triangles, leaves);
 
     this.corners = new Float32Array(9 * triangles);
-    for (let i = 0, out = 0; i < triangles; i++) {
-      const c = 3 * this.order[i];
+    this.bounds = new Float32Array(6 * (2 * leaves - 1));
+    this.refit();
+  }
+
+  /** Follows vertices of the mesh that were moved. After large changes a new tree is faster to query. */
+  refit(): void {
+    const { corners, order } = this;
+    const { positions, indices } = this.mesh;
+    for (let i = 0, out = 0; i < order.length; i++) {
+      const c = 3 * order[i];
       for (let k = 0; k < 3; k++) {
         const v = 3 * indices[c + k];
-        this.corners[out++] = positions[v];
-        this.corners[out++] = positions[v + 1];
-        this.corners[out++] = positions[v + 2];
+        corners[out++] = positions[v];
+        corners[out++] = positions[v + 1];
+        corners[out++] = positions[v + 2];
       }
     }
-    this.bounds = new Float32Array(6 * (2 * leaves - 1));
     this.fitBounds();
   }
 

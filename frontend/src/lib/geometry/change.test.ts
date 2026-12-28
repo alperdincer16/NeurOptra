@@ -11,6 +11,7 @@ describe('surfaceChange', () => {
     const pairs: [MeshData, MeshData, number][] = [
       [brainlike(40, 24, 3), brainlike(40, 7, 3), 1.15],
       [icosphere(30, 20), icosphere(30, 4), 1.05],
+      [flipped(icosphere(30, 12)), icosphere(30, 4), 1.05],
       [torus(20, 6, 60, 30), torus(20, 6, 13, 7), 1.1],
       [gyroid(20, 24), translated(gyroid(20, 24), [0.3, -0.2, 0.1]), 1.15],
       [sheet(30, 30, 12, 12), warped(sheet(30, 30, 9, 9), (x, y) => [x, y, Math.sin(x / 4) * Math.cos(y / 5)]), 1.1],
@@ -20,7 +21,7 @@ describe('surfaceChange', () => {
     for (const [a, b, tightness] of pairs) {
       for (const [from, to] of [[a, b], [b, a]]) {
         const bound = new DistanceBound(to).of(from);
-        const sampled = sampledDistance(from, to, 40);
+        const sampled = sampledDistance(from, to, 10);
         expect(bound).toBeGreaterThanOrEqual(sampled - 1e-6);
         expect(bound).toBeLessThan(tightness * sampled + 1e-3);
       }

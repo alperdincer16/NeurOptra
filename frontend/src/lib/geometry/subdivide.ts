@@ -3,6 +3,7 @@ import { buildEdgeTable, isCollapsed, previousCorner, nextCorner, NONE, type Edg
 import { GeometryError } from './contract';
 import { vertexCount, type MeshData } from './mesh';
 import { compactMesh } from './parts';
+import { joinSeams } from './seams';
 import { squaredLength } from './triangles';
 import { assertMesh, assertSelection, faceFlags, formatCount, MAX_TRIANGLES } from './validate';
 
@@ -19,9 +20,10 @@ export interface SubdivideOptions {
  * the smoothing rules of Loop (1987), with the rim rules for open edges; with a selection, only
  * its inside is smoothed and its border stays in place.
  */
-export function subdivideMesh(mesh: MeshData, { method, faces }: SubdivideOptions): MeshData {
-  assertMesh(mesh);
+export function subdivideMesh(input: MeshData, { method, faces }: SubdivideOptions): MeshData {
+  assertMesh(input);
   if (faces) assertSelection(faces);
+  const mesh = joinSeams(input);
   const { positions } = mesh;
   const flags = faces ? faceFlags(mesh, faces) : null;
   const { indices, selected } = withoutCollapsed(mesh.indices, flags);

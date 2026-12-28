@@ -3,10 +3,12 @@ import { TriangleTree } from './bvh';
 import { DistanceBound } from './change';
 import { NONE } from './connectivity';
 import { GeometryError } from './contract';
+import { CrossingGuard } from './crossings';
 import { cutToManifold } from './cutting';
 import { HalfedgeMesh } from './halfedge';
-import { triangleCount, type MeshData } from './mesh';
+import { triangleCount, vertexCount, type MeshData } from './mesh';
 import { compactMesh } from './parts';
+import { joinSeams } from './seams';
 import { resolutionOf } from './triangles';
 import { assertMesh, assertPositive } from './validate';
 
@@ -19,56 +21,78 @@ export interface SimplifyOptions {
  * Collapses edges in the order of the damage they do, measured by the quadrics of Garland and
  * Heckbert (1997), and puts the remaining vertices where they fit the original best. Closed
  * surfaces stay closed, rims keep their course, and the topology never changes, so every
- * separate piece and every handle survives, however small.
+ * separate piece and every handle survives, however small. Thin walls keep as many triangles as
+ * they need not to pass through each other, which can be more than `targetTriangles`.
  *
  * `errorMm` is an upper bound for the distance between any point of the old or the new surface
  * and the other one. With `toleranceMm`, it is never larger than the tolerance.
  */
-export function simplifyMesh(mesh: MeshData, { targetTriangles, toleranceMm }: SimplifyOptions): { mesh: MeshData; errorMm: number } {
-  assertMesh(mesh);
+export function simplifyMesh(input: MeshData, { targetTriangles, toleranceMm }: SimplifyOptions): { mesh: MeshData; errorMm: number } {
+  assertMesh(input);
   if (targetTriangles === undefined && toleranceMm === undefined) {
     throw new GeometryError('invalid_input', 'Set the number of triangles to keep or the largest deviation allowed.');
   }
   if (targetTriangles !== undefined) assertPositive(targetTriangles, 'The number of triangles');
   if (toleranceMm !== undefined) assertPositive(toleranceMm, 'The largest deviation');
   const target = Math.max(1, Math.round(targetTriangles ?? 0));
+  const mesh = joinSeams(input);
   const unchanged = (): { mesh: MeshData; errorMm: number } => ({ mesh: compactMesh(mesh.positions, mesh.indices), errorMm: 0 });
   if (triangleCount(mesh) <= target) return unchanged();
 
   const originalTree = new TriangleTree(mesh);
   const original = new DistanceBound(mesh, originalTree);
-  let limit = 0.9 * (toleranceMm ?? Infinity);
+  const guard = new CrossingGuard(originalTree);
+  /** Largest distance from the original allowed around each vertex */
+  const limits = new Float64Array(vertexCount(mesh)).fill(0.9 * (toleranceMm ?? Infinity));
   for (let attempt = 0; ; attempt++) {
-    const simplified = collapseEdges(mesh, target, limit === Infinity ? null : { original, limit });
+    const simplified = collapseEdges(mesh, target, original, limits);
     if (simplified.indices.length === 0) return unchanged(); // there was nothing but collapsed triangles
-    const errorMm = Math.max(original.of(simplified), new DistanceBound(simplified).of(mesh));
+    const tree = new TriangleTree(simplified);
+    if (attempt < MAX_REPEATS && limitAtCrossings(guard, tree, limits, attempt)) continue;
+    const errorMm = Math.max(original.of(simplified), new DistanceBound(simplified, tree).of(mesh));
     if (toleranceMm === undefined || errorMm <= toleranceMm) return { mesh: simplified, errorMm };
     // Each new triangle was checked against the original, but not the reverse; tighten and repeat
-    if (attempt === 5) return unchanged();
-    limit *= Math.min(0.8, (0.95 * toleranceMm) / errorMm);
+    if (attempt === MAX_REPEATS) return unchanged();
+    const factor = Math.min(0.8, (0.95 * toleranceMm) / errorMm);
+    for (let v = 0; v < limits.length; v++) limits[v] *= factor;
   }
 }
 
-/** Weight of the planes that hold rims in place, relative to the surface itself */
+/** Tightens the limits near places where the surface crosses itself; returns whether there was something to tighten */
+function limitAtCrossings(guard: CrossingGuard, simplified: TriangleTree, limits: Float64Array, attempt: number): boolean {
+  const { indices } = guard.mesh;
+  const near = new Set<number>();
+  const extent = guard.visitOriginals(simplified, 0, (triangle) => {
+    for (let c = 3 * triangle; c < 3 * triangle + 3; c++) if (limits[indices[c]] > 0) near.add(indices[c]);
+  });
+  // Two walls cannot meet if each stays within less than half of the gap. Where that does not settle it, the original stays.
+  for (const v of near) limits[v] = attempt < 3 ? Math.min(limits[v] / 2, 0.4 * guard.gapAt(v, extent)) : 0;
+  return near.size > 0;
+}
+
+/** Weight of the planes that hold rims and blades in place, relative to the surface itself */
 const RIM_WEIGHT = 10;
 /** Pulls vertices towards the middle of their edge where the shape itself hardly cares */
 const REGULARITY = 3e-4;
 /** Weight of keeping the volume, relative to staying close to the surface */
 const VOLUME_WEIGHT = 10;
 const MAX_PASSES = 100;
+const MAX_REPEATS = 5;
 /** Cost classes per factor of two; edges of one class count as equally good */
 const CLASSES_PER_OCTAVE = 8;
 const CLASSES = 128 * CLASSES_PER_OCTAVE;
 
-function collapseEdges(mesh: MeshData, target: number, guard: { original: DistanceBound; limit: number } | null): MeshData {
+/** `limits`: largest distance from the original surface allowed around each vertex */
+function collapseEdges(mesh: MeshData, target: number, original: DistanceBound, limits: Float64Array): MeshData {
   const form = cutToManifold(mesh.positions, mesh.indices);
   const surface = new HalfedgeMesh(form.positions, form.indices, form.twins);
   const locked = form.onCut;
+  const limitOf = Float64Array.from(form.source, (v) => limits[v]);
   const shift = middleOf(form.positions);
   const { positions } = surface;
   for (let i = 0; i < positions.length; i++) positions[i] -= shift[i % 3];
   const quadrics = surfaceQuadrics(surface);
-  const collapse = new CollapseCheck(surface, resolutionOf(mesh.positions), guard ? { ...guard, shift } : null);
+  const collapse = new CollapseCheck(surface, resolutionOf(mesh.positions), original, limitOf, shift);
 
   let triangles = form.indices.length / 3;
   const slots = 3 * surface.triangleSlots;
@@ -87,7 +111,7 @@ function collapseEdges(mesh: MeshData, target: number, guard: { original: Distan
     let candidates = 0;
     for (let h = 0; h < slots; h++) {
       if (surface.from[h] === NONE || (surface.twin[h] !== NONE && surface.twin[h] < h) || refused[h]) continue;
-      const cost = placeMerged(surface, quadrics, locked, h, spot, guard?.limit ?? Infinity);
+      const cost = placeMerged(surface, quadrics, locked, h, spot, Math.min(limitOf[surface.from[h]], limitOf[surface.to(h)]));
       if (cost === Infinity) continue;
       places[h] = spot[0];
       placesY[h] = spot[1];
@@ -131,6 +155,7 @@ function collapseEdges(mesh: MeshData, target: number, guard: { original: Distan
       positions[3 * kept + 1] = placesY[h];
       positions[3 * kept + 2] = placesZ[h];
       for (let k = 0; k < 10; k++) quadrics[10 * kept + k] += quadrics[10 * gone + k];
+      limitOf[kept] = Math.min(limitOf[kept], limitOf[gone]);
       changedIn[kept] = pass;
       triangles -= removed;
       done++;
@@ -140,7 +165,7 @@ function collapseEdges(mesh: MeshData, target: number, guard: { original: Distan
   }
 
   for (let i = 0; i < 3 * surface.vertexSlots; i++) positions[i] += shift[i % 3];
-  return joinCuts(surface, form.source, locked);
+  return joinCuts(surface, form.source, form.onCut);
 }
 
 /** The edges around a changed vertex deserve another try */
@@ -187,7 +212,7 @@ function sortByClass(edges: Uint32Array, classes: Uint16Array, start: Uint32Arra
 
 /**
  * Per vertex the sum of squared distances to the planes of its triangles, weighted by area, as
- * the ten coefficients xx xy xz yy yz zz x y z 1
+ * the ten coefficients xx xy xz yy yz zz x y z 1. Rims and blades have planes of their own.
  */
 function surfaceQuadrics(surface: HalfedgeMesh): Float64Array {
   const { from, twin, positions: p } = surface;
@@ -224,8 +249,9 @@ function surfaceQuadrics(surface: HalfedgeMesh): Float64Array {
     const d = -(nx * p[a] + ny * p[a + 1] + nz * p[a + 2]);
     for (let k = h; k < h + 3; k++) addPlane(from[k], nx, ny, nz, d, doubled / 2);
     for (let k = h; k < h + 3; k++) {
-      if (twin[k] !== NONE) continue;
-      // a plane through the rim, perpendicular to the triangle
+      // Where the surface folds back, its two sides alone would hardly notice that the blade gets shorter
+      if (twin[k] !== NONE && !facesAway(surface, twin[k], nx, ny, nz)) continue;
+      // a plane through the edge, perpendicular to the triangle
       const [s, t] = [3 * from[k], 3 * surface.to(k)];
       const ex = p[t] - p[s];
       const ey = p[t + 1] - p[s + 1];
@@ -241,6 +267,21 @@ function surfaceQuadrics(surface: HalfedgeMesh): Float64Array {
     }
   }
   return quadrics;
+}
+
+/** Whether the normal of the triangle that a half-edge belongs to points more than 90 degrees away from a direction */
+function facesAway({ from, positions: p }: HalfedgeMesh, h: number, x: number, y: number, z: number): boolean {
+  const start = h - (h % 3);
+  const a = 3 * from[start];
+  const b = 3 * from[start + 1];
+  const c = 3 * from[start + 2];
+  const ux = p[b] - p[a];
+  const uy = p[b + 1] - p[a + 1];
+  const uz = p[b + 2] - p[a + 2];
+  const vx = p[c] - p[a];
+  const vy = p[c + 1] - p[a + 1];
+  const vz = p[c + 2] - p[a + 2];
+  return x * (uy * vz - uz * vy) + y * (uz * vx - ux * vz) + z * (ux * vy - uy * vx) < 0;
 }
 
 /**
@@ -396,13 +437,18 @@ const MIN_COSINE = 0.2;
 class CollapseCheck {
   private readonly surface: HalfedgeMesh;
   private readonly resolution: number;
-  private readonly guard: { original: DistanceBound; limit: number; shift: readonly number[] } | null;
+  private readonly original: DistanceBound;
+  private readonly limits: Float64Array;
+  private readonly shift: readonly number[];
   private readonly corners = new Float64Array(9);
 
-  constructor(surface: HalfedgeMesh, resolution: number, guard: { original: DistanceBound; limit: number; shift: readonly number[] } | null) {
+  /** `limits`: largest distance from the original around each vertex; `shift`: from the coordinates of `surface` to those of the original */
+  constructor(surface: HalfedgeMesh, resolution: number, original: DistanceBound, limits: Float64Array, shift: readonly number[]) {
     this.surface = surface;
     this.resolution = resolution;
-    this.guard = guard;
+    this.original = original;
+    this.limits = limits;
+    this.shift = shift;
   }
 
   /** Whether the triangles around the edge stay well shaped and keep facing the same way when both ends move to (x, y, z) */
@@ -413,7 +459,8 @@ class CollapseCheck {
   }
 
   private fanKeepsShape(center: number, other: number, x: number, y: number, z: number): boolean {
-    const { surface, resolution, guard, corners } = this;
+    const { surface, resolution, original, limits, shift, corners } = this;
+    const limitAtCenter = Math.min(limits[center], limits[other]);
     const p = surface.positions;
     const c = 3 * center;
     const start = surface.out[center];
@@ -455,8 +502,8 @@ class CollapseCheck {
         const old = (2 * Math.sqrt(3) * before) / (base + bx * bx + by * by + bz * bz + (bx - ex) ** 2 + (by - ey) ** 2 + (bz - ez) ** 2);
         if (roundness < 0.5 * old) return false;
       }
-      if (guard) {
-        const { shift } = guard;
+      const limit = Math.min(limitAtCenter, limits[v], limits[w]);
+      if (limit < Infinity) {
         corners[0] = x + shift[0];
         corners[1] = y + shift[1];
         corners[2] = z + shift[2];
@@ -464,7 +511,7 @@ class CollapseCheck {
           corners[3 + k] = p[3 * v + k] + shift[k];
           corners[6 + k] = p[3 * w + k] + shift[k];
         }
-        if (guard.original.ofTriangle(corners, guard.limit) > guard.limit) return false;
+        if (original.ofTriangle(corners, limit) > limit) return false;
       }
     } while (h !== NONE && h !== start);
     return true;

@@ -2,6 +2,8 @@
 import { countEdgeUse } from './connectivity';
 import { GeometryError, type MeshTopology } from './contract';
 import { vertexCount, type MeshData } from './mesh';
+import { computeNormals } from './normals';
+import { findSeams } from './seams';
 import { topologyOf } from './topology';
 import { assertMesh, assertSelection, faceFlags } from './validate';
 
@@ -19,10 +21,11 @@ const MAX_ITERATIONS = 500;
 /**
  * `laplacian` moves every vertex towards the average of its neighbors and shrinks the shape.
  * `taubin` removes noise and keeps the size: it applies a low-pass filter to the vertex positions
- * (see `filterCoefficients`) at the cost of two averaging steps per iteration. Measured volume
- * change after 10 and 50 iterations at full strength: below 0.001 % and 0.002 % for a sphere of
- * 20,000 triangles, 0.04 % and 0.2 % for one of 2,000, 0.9 % and 4.6 % for a vessel with only
- * ten edges around it.
+ * (see `filterCoefficients`) at the cost of two averaging steps per iteration, and takes back what
+ * shrank (see `takeBackShrinkage`). Measured volume change after up to 50 iterations at full
+ * strength: below 0.005 % for spheres of 2,000 and 20,000 triangles and for a vessel with ten
+ * edges around it, 0.02 % with only six. A winding vessel one voxel thick loses 2 % in 10 and
+ * 6 % in 50 iterations.
  *
  * Rims of open surfaces are smoothed along themselves only, so holes do not grow. With `faces`,
  * only vertices whose triangles are all selected move and everything around them stays exactly
@@ -34,7 +37,8 @@ export function smoothMesh(mesh: MeshData, options: SmoothOptions): MeshData {
   if (!(strength >= 0 && strength <= 1)) throw new GeometryError('invalid_input', 'The smoothing strength must lie between 0 and 1.');
   if (!(options.iterations >= 0)) throw new GeometryError('invalid_input', 'The number of smoothing steps must not be negative.');
   const iterations = Math.min(MAX_ITERATIONS, Math.round(options.iterations));
-  const topology = topologyOf(mesh);
+  const seams = findSeams(mesh);
+  const topology = topologyOf(seams ? { positions: mesh.positions, indices: mesh.indices.map((v) => seams[v]) } : mesh);
   const movable = faces ? enclosedVertices(topology, faces) : null;
   const positions = Float64Array.from(mesh.positions);
   if (strength > 0) {
@@ -42,15 +46,20 @@ export function smoothMesh(mesh: MeshData, options: SmoothOptions): MeshData {
     if (method === 'laplacian') {
       const step = new Float64Array(3 * neighbors.vertices.length);
       for (let i = 0; i < iterations; i++) {
-        towardsNeighbors(positions, neighbors, step);
-        addScaled(positions, neighbors.vertices, step, FULL_STEP * strength);
+        towardsNeighbors(positions, 3, neighbors, step);
+        addScaled(positions, 3, neighbors.vertices, step, FULL_STEP * strength);
       }
     } else {
       for (let left = iterations; left > 0; left -= ITERATIONS_PER_PASS) {
-        lowPass(positions, neighbors, strength, filterCoefficients(2 * Math.min(left, ITERATIONS_PER_PASS)));
+        const coefficients = filterCoefficients(2 * Math.min(left, ITERATIONS_PER_PASS));
+        const before = positions.slice();
+        lowPass(positions, 3, neighbors, strength, coefficients);
+        takeBackShrinkage(before, positions, topology.mesh.indices, neighbors, coefficients);
       }
     }
   }
+  // The vertices keep their numbers, so all of those that lie on a seam have to follow
+  if (seams) for (let v = 0; v < seams.length; v++) for (let k = 0; k < 3; k++) positions[3 * v + k] = positions[3 * seams[v] + k];
   return { positions: Float32Array.from(positions), indices: mesh.indices.slice() };
 }
 
@@ -127,28 +136,45 @@ function solve(rows: Float64Array[]): Float64Array {
   return solution;
 }
 
-/** Applies the filter with the three-term recurrence of the Chebyshev polynomials. Strength scales the frequencies. */
-function lowPass(positions: Float64Array, neighbors: Neighbors, strength: number, coefficients: Float64Array): void {
+/**
+ * Applies the filter to `width` numbers per vertex, with the three-term recurrence of the
+ * Chebyshev polynomials. Strength scales the frequencies.
+ */
+function lowPass(values: Float64Array, width: number, neighbors: Neighbors, strength: number, coefficients: Float64Array): void {
   const { vertices } = neighbors;
-  let previous = positions.slice();
-  let current = positions.slice();
-  const step = new Float64Array(3 * vertices.length);
-  towardsNeighbors(current, neighbors, step);
-  addScaled(current, vertices, step, strength);
+  let previous = values.slice();
+  let current = values.slice();
+  const step = new Float64Array(width * vertices.length);
+  towardsNeighbors(current, width, neighbors, step);
+  addScaled(current, width, vertices, step, strength);
   for (let i = 0; i < vertices.length; i++) {
-    for (let k = 3 * vertices[i]; k < 3 * vertices[i] + 3; k++) positions[k] = coefficients[0] * previous[k] + coefficients[1] * current[k];
+    for (let k = width * vertices[i]; k < width * vertices[i] + width; k++) values[k] = coefficients[0] * previous[k] + coefficients[1] * current[k];
   }
   for (let j = 2; j < coefficients.length; j++) {
-    towardsNeighbors(current, neighbors, step);
+    towardsNeighbors(current, width, neighbors, step);
     for (let i = 0; i < vertices.length; i++) {
-      for (let k = 3 * vertices[i], s = 3 * i; s < 3 * i + 3; k++, s++) {
+      for (let k = width * vertices[i], s = width * i; s < width * i + width; k++, s++) {
         const next = 2 * (current[k] + strength * step[s]) - previous[k];
         previous[k] = next;
-        positions[k] += coefficients[j] * next;
+        values[k] += coefficients[j] * next;
       }
     }
     [previous, current] = [current, previous];
   }
+}
+
+/**
+ * To a filter that sees coordinates, a vessel with few points around it looks like noise, and it
+ * would shrink to a line. The shift along the surface normal tells them apart: noise changes
+ * from point to point, whereas shrinking goes the same way all around. This common part, found
+ * with the same filter, is taken back.
+ */
+function takeBackShrinkage(before: Float64Array, after: Float64Array, indices: Uint32Array, neighbors: Neighbors, coefficients: Float64Array): void {
+  const normals = computeNormals(Float32Array.from(before), indices);
+  const shift = new Float64Array(before.length / 3);
+  for (const v of neighbors.vertices) for (let k = 3 * v; k < 3 * v + 3; k++) shift[v] += (after[k] - before[k]) * normals[k];
+  lowPass(shift, 1, neighbors, 1, coefficients);
+  for (const v of neighbors.vertices) for (let k = 3 * v; k < 3 * v + 3; k++) after[k] -= shift[v] * normals[k];
 }
 
 /** Vertices that touch only selected triangles */
@@ -174,6 +200,13 @@ interface Neighbors {
 }
 
 /**
+ * Closed lines with fewer edges stay in place, and so do lines between two fixed points with
+ * half as many: nothing tells their shape from noise, and they would shrink to a point or
+ * become straight, which closes small holes.
+ */
+const SHORTEST_LOOP = 12;
+
+/**
  * The neighbors each vertex is averaged with. On rims and where more than two triangles meet at
  * an edge, these are only the two neighbors along that line; its ends and crossings stay fixed.
  */
@@ -192,6 +225,22 @@ function smoothingNeighbors(topology: MeshTopology, movable: Uint8Array | null):
     lines[a]++;
     lines[b]++;
   }
+  /** Edges from v along its line to a fixed point, or back to v, at most SHORTEST_LOOP */
+  const wayAlongLine = (v: number, side: number): { edges: number; isClosed: boolean } => {
+    let previous = v;
+    let current = alongLine[2 * v + side];
+    let edges = 1;
+    for (; edges < SHORTEST_LOOP && current !== v && lines[current] === 2; edges++) {
+      const next = alongLine[2 * current + (alongLine[2 * current] === previous ? 1 : 0)];
+      previous = current;
+      current = next;
+    }
+    return { edges, isClosed: current === v };
+  };
+  const isOnShortLine = (v: number): boolean => {
+    const way = wayAlongLine(v, 0);
+    return way.isClosed ? way.edges < SHORTEST_LOOP : way.edges + wayAlongLine(v, 1).edges < SHORTEST_LOOP / 2;
+  };
   const moving = new Uint32Array(vertices);
   const offsets = new Uint32Array(vertices + 1);
   const values = new Uint32Array(vertexNeighbors.length);
@@ -199,7 +248,7 @@ function smoothingNeighbors(topology: MeshTopology, movable: Uint8Array | null):
   let filled = 0;
   for (let v = 0; v < vertices; v++) {
     const [from, to] = [vertexNeighborOffsets[v], vertexNeighborOffsets[v + 1]];
-    if (from === to || (movable && !movable[v]) || (lines[v] !== 0 && lines[v] !== 2)) continue;
+    if (from === to || (movable && !movable[v]) || (lines[v] !== 0 && (lines[v] !== 2 || isOnShortLine(v)))) continue;
     if (lines[v] === 2) {
       values[filled++] = alongLine[2 * v];
       values[filled++] = alongLine[2 * v + 1];
@@ -212,32 +261,21 @@ function smoothingNeighbors(topology: MeshTopology, movable: Uint8Array | null):
   return { vertices: moving.subarray(0, count), offsets, values };
 }
 
-/** Writes the vector from each moving vertex to the average of its neighbors to `step` */
-function towardsNeighbors(positions: Float64Array, { vertices, offsets, values }: Neighbors, step: Float64Array): void {
+/** Writes the difference between the average of its neighbors and each moving vertex to `step` */
+function towardsNeighbors(values: Float64Array, width: number, { vertices, offsets, values: list }: Neighbors, step: Float64Array): void {
   for (let i = 0; i < vertices.length; i++) {
-    let x = 0;
-    let y = 0;
-    let z = 0;
-    const end = offsets[i + 1];
-    for (let k = offsets[i]; k < end; k++) {
-      const n = 3 * values[k];
-      x += positions[n];
-      y += positions[n + 1];
-      z += positions[n + 2];
+    const from = offsets[i];
+    const to = offsets[i + 1];
+    for (let k = 0; k < width; k++) {
+      let sum = 0;
+      for (let n = from; n < to; n++) sum += values[width * list[n] + k];
+      step[width * i + k] = sum / (to - from) - values[width * vertices[i] + k];
     }
-    const scale = 1 / (end - offsets[i]);
-    const v = 3 * vertices[i];
-    step[3 * i] = x * scale - positions[v];
-    step[3 * i + 1] = y * scale - positions[v + 1];
-    step[3 * i + 2] = z * scale - positions[v + 2];
   }
 }
 
-function addScaled(positions: Float64Array, vertices: Uint32Array, step: Float64Array, amount: number): void {
+function addScaled(values: Float64Array, width: number, vertices: Uint32Array, step: Float64Array, amount: number): void {
   for (let i = 0; i < vertices.length; i++) {
-    const v = 3 * vertices[i];
-    positions[v] += amount * step[3 * i];
-    positions[v + 1] += amount * step[3 * i + 1];
-    positions[v + 2] += amount * step[3 * i + 2];
+    for (let k = 0; k < width; k++) values[width * vertices[i] + k] += amount * step[width * i + k];
   }
 }

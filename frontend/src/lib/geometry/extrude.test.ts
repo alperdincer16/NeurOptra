@@ -5,8 +5,9 @@ import { extrudeFaces, thickenSurface } from './extrude';
 import { countSelfIntersections } from './intersections';
 import { surfaceArea } from './measure';
 import { emptyMesh, type MeshData } from './mesh';
+import { mergeMeshes } from './parts';
 import { inspect, sampledDistance, solidProblems } from './testing/inspect';
-import { box, brainlike, icosphere, sheet, torus, tube, withoutFaces } from './testing/shapes';
+import { box, brainlike, icosphere, sheet, torus, tube, warped, withoutFaces } from './testing/shapes';
 
 const facesWhere = (mesh: MeshData, test: (x: number, y: number, z: number) => boolean): Uint32Array =>
   Uint32Array.from({ length: mesh.indices.length / 3 }, (_, t) => t).filter((t) => {
@@ -29,6 +30,15 @@ describe('extrudeFaces', () => {
     }
     // sideways: a sheared block has the same volume
     expect(signedVolume(extrudeFaces(cube, { faces: top, distanceMm: Math.SQRT2 * 4, direction: [1, 0, 1] }))).toBeCloseTo(1144, 2);
+  });
+  it('leaves no flat triangles where the outline runs along the direction', () => {
+    const cube = box([8, 8, 8], 4);
+    const corner = facesWhere(cube, (x, y, z) => z > 3.99 && x > 0 && Math.abs(y) < 2);
+    for (const distanceMm of [0.7, -0.7, 3]) {
+      const moved = extrudeFaces(cube, { faces: corner, distanceMm, direction: [1, 0, 0] });
+      expect(solidProblems(moved)).toEqual([]);
+      expect(signedVolume(moved)).toBeCloseTo(512, 3);
+    }
   });
   it('moves every face by the full distance around corners', () => {
     const cube = box([10, 10, 10], 4);
@@ -81,6 +91,16 @@ describe('thickenSurface', () => {
       const solid = thickenSurface(mesh, { thicknessMm });
       expect(solidProblems(solid)).toEqual([]);
       expect(countSelfIntersections(new TriangleTree(solid))).toBe(0);
+    }
+  });
+  it('does not get thinner where the surface touches or crosses itself from the start', () => {
+    const floor = sheet(20, 20, 8, 8);
+    const wall = warped(floor, (x, y) => [0, y, -10 - x]); // hangs below the middle of the floor
+    const slope = warped(floor, (x, y) => [x, y, 0.1 + x / 3]); // runs through it
+    for (const [mesh, share] of [[mergeMeshes([floor, wall]), 0.9], [mergeMeshes([floor, slope]), 0.9]] as const) {
+      const solid = thickenSurface(mesh, { thicknessMm: 0.5 });
+      expect(solidProblems(solid)).toEqual([]);
+      expect(signedVolume(solid) / (0.5 * surfaceArea(mesh))).toBeGreaterThan(share);
     }
   });
   it('explains surfaces without a clear side', () => {

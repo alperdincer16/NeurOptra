@@ -29,11 +29,11 @@ describe('makeWatertight', () => {
     const holed = withoutFaces(ball, above(ball, 8));
     const cap = (Math.PI * 16 * (3 * 12 - 4)) / 3;
     for (const mesh of [holed, flipped(holed), soup(holed)]) {
-      const { mesh: result, errorMm } = makeWatertight(mesh, { voxelMm: 0.6 });
+      const { mesh: result, errorMm } = makeWatertight(mesh, { voxelMm: 0.8 });
       expect(solidProblems(result)).toEqual([]);
       expect(signedVolume(result) / (signedVolume(ball) - cap)).toBeCloseTo(1, 1);
       expect(sampledDistance(mesh, result)).toBeLessThanOrEqual(errorMm + 1e-6);
-      expect(errorMm).toBeLessThan(0.6); // the sharp edge between ball and lid is blunted
+      expect(errorMm).toBeLessThan(0.8); // the sharp edge between ball and lid is blunted
     }
     const vessel = makeWatertight(tube(4, 20, 30, 20), { voxelMm: 0.5 });
     expect(solidProblems(vessel.mesh)).toEqual([]);

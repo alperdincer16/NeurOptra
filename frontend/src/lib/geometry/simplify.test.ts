@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { signedVolume } from './audit';
 import { TriangleTree } from './bvh';
 import { subtractTools } from './cut';
+import { thickenSurface } from './extrude';
 import { countSelfIntersections } from './intersections';
 import { emptyMesh, type MeshData } from './mesh';
 import { mergeMeshes } from './parts';
@@ -15,7 +16,7 @@ describe('simplifyMesh', () => {
   it('reaches the size, keeps solids solid and reports a true bound of the change', () => {
     // the largest changes allowed are those of an independent simplifier that uses the same error measure
     const shapes: [MeshData, number, number][] = [
-      [brainlike(40, 26, 5), 1300, 0.66], [brainlike(40, 26, 6), 6760, 0.19], [gyroid(20, 30), 2500, 1.86], [torus(20, 6, 80, 40), 500, 0.92],
+      [brainlike(40, 26, 5), 1300, 0.66], [brainlike(40, 26, 6), 6760, 0.19], [gyroid(20, 30), 2500, 1.12], [gyroid(20, 34), 3326, 1.9], [torus(20, 6, 80, 40), 500, 0.92],
     ];
     for (const [mesh, target, largest] of shapes) {
       const before = snapshot(mesh);
@@ -45,6 +46,17 @@ describe('simplifyMesh', () => {
     expect(last / 3).toBeLessThan(8000 / 8);
     // whichever limit is reached first
     expect(simplifyMesh(mesh, { toleranceMm: 0.5, targetTriangles: 6000 }).mesh.indices.length / 3).toBeGreaterThan(5900);
+  });
+  it('keeps thin walls from passing through each other, even if that takes more triangles', () => {
+    for (const thicknessMm of [0.4, 0.25]) {
+      const shell = thickenSurface(brainlike(40, 16, 3), { thicknessMm });
+      const { mesh: result, errorMm } = simplifyMesh(shell, { targetTriangles: shell.indices.length / 30 });
+      expect(solidProblems(result)).toEqual([]);
+      expect(countSelfIntersections(new TriangleTree(result))).toBe(0);
+      // no more triangles than it takes to stay within a quarter of the thickness everywhere
+      expect(result.indices.length).toBeLessThan(simplifyMesh(shell, { toleranceMm: thicknessMm / 4 }).mesh.indices.length);
+      expect(errorMm).toBeGreaterThanOrEqual(Math.max(sampledDistance(shell, result), sampledDistance(result, shell, 20)) - 1e-6);
+    }
   });
   it('does not hide a lost detail far smaller than the new triangles', async () => {
     const { mesh: dented } = await subtractTools(box([200, 200, 20], 1), [{ kind: 'capsule', a: [31, -17, 10], b: [31, -17, 9.5], radius: 0.4 }]);

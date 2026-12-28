@@ -76,13 +76,12 @@ const oddMeshes: Record<string, MeshData> = {
   tiny: { positions: ball.positions.map((x) => x * 1e-5), indices: ball.indices },
 };
 
-function numbersIn(value: unknown): number[] {
-  if (typeof value === 'number') return [value];
-  if (ArrayBuffer.isView(value)) return Array.from(value as Float32Array);
-  if (Array.isArray(value)) return value.flatMap(numbersIn);
-  if (value && typeof value === 'object') return Object.values(value).flatMap(numbersIn);
-  return [];
+function isFinite(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (ArrayBuffer.isView(value)) return (value as Float32Array).every(Number.isFinite);
+  return !value || typeof value !== 'object' || Object.values(value).every(isFinite);
 }
+const isSame = (a: ArrayLike<number>, b: Float32Array | Uint32Array): boolean => a.length === b.length && b.every((x, i) => x === a[i]);
 
 describe('createGeometryEngine', () => {
   it('offers every function of the contract', () => {
@@ -95,16 +94,14 @@ describe('createGeometryEngine', () => {
       for (const [name, run] of Object.entries(operations)) {
         const label = `${name} of ${description}`;
         try {
-          const result = await run(mesh);
-          expect(numbersIn(result).every(Number.isFinite), `${label}: ${JSON.stringify(result)?.slice(0, 200)}`).toBe(true);
+          expect(isFinite(await run(mesh)), label).toBe(true);
         } catch (error) {
           expect(error, `${label}: ${(error as Error).stack}`).toBeInstanceOf(GeometryError);
           const { code, message } = error as GeometryError;
           expect(code, `${label}: ${message}`).not.toBe('internal');
           expect(message).toMatch(/^[A-Z].*\.$/s);
         }
-        expect(mesh.positions, label).toEqual(copy.positions);
-        expect(mesh.indices, label).toEqual(copy.indices);
+        expect(isSame(mesh.positions, copy.positions) && isSame(mesh.indices, copy.indices), label).toBe(true);
       }
     }
   });

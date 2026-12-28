@@ -9,9 +9,9 @@ import { resolveSeams, type Seams } from './junctions';
 import { vertexCount, type MeshData } from './mesh';
 import { findInsideOut, largestVolume, measureParts } from './outward';
 import { compactMesh, subsetMesh } from './parts';
+import { joinOpenVertices } from './seams';
 import { topologyOf } from './topology';
 import { assertMesh } from './validate';
-import { mergeCloseVertices } from './weld';
 
 /**
  * Repairs in this order: open edges are joined where their points coincide, repeated triangles
@@ -227,33 +227,6 @@ function joinArrays(a: Uint32Array, b: number[]): Uint32Array {
   joined.set(a);
   joined.set(b, a.length);
   return joined;
-}
-
-/**
- * The index buffer after merging vertices at open or crowded edges that lie within the
- * tolerance. Vertices inside an intact surface have nothing to be joined to and are left alone,
- * even where another surface touches them.
- */
-function joinOpenVertices({ positions, indices }: MeshData, tolerance: number): Uint32Array {
-  const vertices = positions.length / 3;
-  const { edges, edgeUse } = buildEdgeTable(indices, vertices);
-  const isOpen = new Uint8Array(vertices);
-  for (let e = 0; e < edgeUse.length; e++) if (edgeUse[e] !== 2 && edges[2 * e] !== edges[2 * e + 1]) isOpen[edges[2 * e]] = isOpen[edges[2 * e + 1]] = 1;
-  const open: number[] = [];
-  for (let v = 0; v < vertices; v++) if (isOpen[v]) open.push(v);
-  const points = new Float32Array(3 * open.length);
-  open.forEach((v, i) => {
-    for (let k = 0; k < 3; k++) points[3 * i + k] = positions[3 * v + k];
-  });
-  const { remap, count } = mergeCloseVertices(points, tolerance);
-  const first = new Uint32Array(count).fill(NONE);
-  const target = new Uint32Array(vertices);
-  for (let v = 0; v < vertices; v++) target[v] = v;
-  open.forEach((v, i) => {
-    if (first[remap[i]] === NONE) first[remap[i]] = v;
-    target[v] = first[remap[i]];
-  });
-  return indices.map((v) => target[v]);
 }
 
 /** Edges with more than two triangles, except where the original vertices kept the surfaces apart: pairs of triangles and at most one rim */

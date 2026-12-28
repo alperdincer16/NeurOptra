@@ -4,8 +4,9 @@ import type { MeshData, Vec3 } from './mesh';
 import { computeNormals } from './normals';
 import { beginSculpt } from './sculpt';
 import { solidProblems } from './testing/inspect';
-import { box, brainlike, icosphere, sheet } from './testing/shapes';
+import { box, brainlike, icosphere, sheet, soup } from './testing/shapes';
 import { buildTopology, topologyOf } from './topology';
+import { weldExact } from './weld';
 
 const brush = (change: Partial<SculptBrush>): SculptBrush => ({
   tool: 'draw', radiusMm: 4, strength: 1, falloff: 'smooth', invert: false, maxDepthMm: 0, ...change,
@@ -177,6 +178,35 @@ describe('beginSculpt', () => {
     for (const v of moved) expect(mask[v]).toBe(1);
   });
 
+  it('does not tear a surface apart whose triangles have points of their own', () => {
+    const whole = brainlike(20, 12);
+    const loose = soup(whole);
+    const spot = hit(whole, [0, 0, 20]);
+    // one corner of a triangle must stay, so everything at its place has to
+    const fixed = point(whole, whole.indices[3 * spot.seedTriangle]);
+    const maskOf = (mesh: MeshData): Uint8Array => {
+      const mask = new Uint8Array(mesh.positions.length / 3).fill(1);
+      mask[Array.from(mask.keys()).find((v) => distance(point(mesh, v), fixed) === 0)!] = 0;
+      return mask;
+    };
+    for (const tool of ['draw', 'inflate', 'flatten', 'smooth', 'pinch', 'grab'] as const) {
+      const run = (mesh: MeshData): { positions: Float32Array; normals: Float32Array; changed: Set<number>; mesh: MeshData } => {
+        const stroke = beginSculpt(topologyOf(mesh), brush({ tool, radiusMm: 7, strength: 0.7 }), maskOf(mesh));
+        const changed = new Set<number>();
+        for (let i = 0; i < 3; i++) for (const v of stroke.dab({ ...spot, delta: [0.1, 0, 0.3] })) changed.add(v);
+        return { positions: stroke.positions, normals: stroke.normals, changed, mesh: stroke.finish() };
+      };
+      const [expected, result] = [run(whole), run(loose)];
+      expect(result.mesh.indices).toEqual(loose.indices);
+      expect(solidProblems(weldExact(result.mesh)).filter((problem) => !problem.startsWith('degenerate')), tool).toEqual([]);
+      for (let c = 0; c < whole.indices.length; c++) {
+        expect(distance(point(result, c), point(expected, whole.indices[c])), tool).toBeLessThan(1e-4);
+        expect(distance(point({ positions: result.normals }, c), point({ positions: expected.normals }, whole.indices[c])), tool).toBeLessThan(1e-3);
+        expect(result.changed.has(c), tool).toBe(expected.changed.has(whole.indices[c]));
+      }
+      expect(movedVertices(whole, expected.positions).length).toBeGreaterThan(30);
+    }
+  });
   it('never touches the input and hands over an independent mesh with its topology', () => {
     const mesh = icosphere(20, 20);
     const before = { positions: mesh.positions.slice(), indices: mesh.indices.slice() };

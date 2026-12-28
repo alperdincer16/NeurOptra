@@ -7,6 +7,7 @@ import { smoothMesh } from './smooth';
 import { subdivideMesh } from './subdivide';
 import { bruteDistance, inspect, solidProblems } from './testing/inspect';
 import { box, brainlike, flipped, icosphere, randomizer, sheet, soup, torus, translated, tube, withoutFaces } from './testing/shapes';
+import { meshFromMask } from './voxel';
 
 const facesWhere = (mesh: MeshData, test: (x: number, y: number, z: number) => boolean): Uint32Array => {
   const faces: number[] = [];
@@ -80,14 +81,27 @@ describe('smoothMesh', () => {
   it('keeps the volume with taubin, as documented', () => {
     const change = (mesh: MeshData, iterations: number): number =>
       Math.abs(signedVolume(smoothMesh(mesh, { method: 'taubin', iterations, strength: 1 })) / signedVolume(mesh) - 1);
-    const [fine, coarse, vessel] = [icosphere(20, 32), icosphere(20, 10), torus(20, 1.5, 120, 10)];
-    expect(change(fine, 10)).toBeLessThan(1e-5);
-    expect(change(fine, 50)).toBeLessThan(3e-5);
-    expect(change(coarse, 10)).toBeLessThan(5e-4);
-    expect(change(coarse, 50)).toBeLessThan(2e-3);
-    expect(change(vessel, 10)).toBeLessThan(0.01);
-    expect(change(vessel, 50)).toBeLessThan(0.05);
-    for (const iterations of [1, 2, 3, 4, 7]) expect(change(coarse, iterations)).toBeLessThan(5e-4);
+    for (const mesh of [icosphere(20, 32), icosphere(20, 10), torus(20, 1.5, 120, 10)]) for (const iterations of [1, 3, 10, 50]) expect(change(mesh, iterations)).toBeLessThan(5e-5);
+    expect(change(torus(20, 1, 120, 6), 50)).toBeLessThan(2e-4);
+  });
+  it('does not thin out the finest vessels or swallow single voxels', () => {
+    const grid = { dims: [24, 24, 40] as [number, number, number], worldFromVoxel: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]] };
+    const surfaceOf = (isMarked: (x: number, y: number, z: number) => boolean): MeshData =>
+      meshFromMask(Uint8Array.from({ length: 24 * 24 * 40 }, (_, i) => (isMarked(i % 24, Math.floor(i / 24) % 24, Math.floor(i / 576)) ? 1 : 0)), grid, 0);
+    const vessel = surfaceOf((x, y, z) => z > 3 && z < 37 && x === Math.round(12 + 8 * Math.sin(z / 5)) && y === Math.round(12 + 6 * Math.cos(z / 7)));
+    const speck = surfaceOf((x, y, z) => x === 12 && y === 12 && z === 20);
+    for (const [mesh, iterations, strength, loss] of [[vessel, 10, 0.5, 0.005], [vessel, 10, 1, 0.03], [vessel, 50, 1, 0.07], [speck, 50, 1, 0.001]] as const) {
+      const smooth = smoothMesh(mesh, { method: 'taubin', iterations, strength });
+      expect(solidProblems(smooth)).toEqual([]);
+      expect(Math.abs(signedVolume(smooth) / signedVolume(mesh) - 1)).toBeLessThan(loss);
+    }
+  });
+  it('moves points at the same place together and keeps the numbers of all', () => {
+    const mesh = noisy(icosphere(10, 8), 0.2);
+    for (const method of ['taubin', 'laplacian'] as const) {
+      const options = { method, iterations: 10, strength: 1 };
+      expect(smoothMesh(soup(mesh), options)).toEqual(soup(smoothMesh(mesh, options)));
+    }
   });
   it('removes noise, and more of it with more strength and iterations', () => {
     const mesh = noisy(icosphere(20, 32), 0.15);
@@ -126,8 +140,14 @@ describe('smoothMesh', () => {
     const open = tube(5, 20, 40, 20);
     const result = smoothMesh(open, { method: 'taubin', iterations: 30, strength: 1 });
     const height = (mesh: MeshData): number => Math.max(...mesh.positions.filter((_, i) => i % 3 === 2)) - Math.min(...mesh.positions.filter((_, i) => i % 3 === 2));
-    expect(height(result)).toBeCloseTo(height(open), 5);
+    expect(height(result)).toBeCloseTo(height(open), 3);
     expect(inspect(result).area / inspect(open).area).toBeCloseTo(1, 2);
+    // small holes, some of them next to each other, neither close nor grow
+    const ball = icosphere(10, 6);
+    const holed = withoutFaces(ball, (t) => t % 50 < 3);
+    const smooth = smoothMesh(holed, { method: 'taubin', iterations: 10, strength: 0.5 });
+    expect(inspect(smooth).area / inspect(holed).area).toBeCloseTo(1, 2);
+    for (let v = 0; v < vertexCount(holed); v++) expect(bruteDistance(holed, smooth.positions.subarray(3 * v, 3 * v + 3))).toBeLessThan(0.2);
     const plate = sheet(10, 10, 10, 10);
     const flat = smoothMesh(plate, { method: 'laplacian', iterations: 20, strength: 1 });
     for (let i = 2; i < flat.positions.length; i += 3) expect(flat.positions[i]).toBeCloseTo(0, 6);

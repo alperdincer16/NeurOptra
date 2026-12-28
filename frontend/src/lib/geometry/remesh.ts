@@ -1,14 +1,16 @@
 /** Rebuilding a surface with evenly sized, well shaped triangles. */
-import { NearestPoint, TriangleTree, visitBox } from './bvh';
+import { TriangleTree } from './bvh';
 import { DistanceBound } from './change';
 import { DisjointSets, nextCorner, NONE } from './connectivity';
 import { GeometryError } from './contract';
+import { CrossingGuard } from './crossings';
 import { cutToManifold } from './cutting';
 import { HalfedgeMesh } from './halfedge';
-import { countSelfIntersections } from './intersections';
 import { surfaceArea } from './measure';
-import { triangleCount, type MeshData, type Vec3 } from './mesh';
+import { triangleCount, type MeshData } from './mesh';
 import { Remesher } from './remesher';
+import { restoreMissed } from './restore';
+import { joinSeams } from './seams';
 import { joinCuts } from './simplify';
 import { assertMesh, assertPositive, assertSelection, faceFlags, formatCount } from './validate';
 
@@ -20,9 +22,9 @@ export interface RemeshOptions {
 
 const DEFAULT_ITERATIONS = 6;
 const MAX_ITERATIONS = 50;
-const MAX_CORRECTIONS = 4;
-/** Parts of the surface that end up farther from the new one than this share of the edge length are held in place */
-const MISSED = 0.25;
+/** How often the surface is built again to restore details that got lost, and in all to get rid of crossings */
+const MAX_REPEATS = 4;
+const MAX_ROUNDS = 9;
 /** Beyond this, remeshing in a browser tab takes minutes */
 const MAX_RESULT = 3_000_000;
 /** Edges bent more sharply than this are creases, if they form a line at least a few edges long */
@@ -37,11 +39,12 @@ const CREASE_DEGREES = 50;
  * `errorMm` is an upper bound for the distance between any point of the old or the new surface
  * and the other one; it grows where the triangles are large compared with the details.
  */
-export function remeshSurface(mesh: MeshData, { edgeLengthMm, iterations = DEFAULT_ITERATIONS, faces }: RemeshOptions): { mesh: MeshData; errorMm: number } {
-  assertMesh(mesh);
+export function remeshSurface(input: MeshData, { edgeLengthMm, iterations = DEFAULT_ITERATIONS, faces }: RemeshOptions): { mesh: MeshData; errorMm: number } {
+  assertMesh(input);
   assertPositive(edgeLengthMm, 'The edge length');
   if (faces) assertSelection(faces);
-  if (triangleCount(mesh) === 0) return { mesh, errorMm: 0 };
+  if (triangleCount(input) === 0) return { mesh: input, errorMm: 0 };
+  const mesh = joinSeams(input);
   const flags = faces ? faceFlags(mesh, faces) : null;
   checkSize(mesh, flags, edgeLengthMm);
 
@@ -51,8 +54,8 @@ export function remeshSurface(mesh: MeshData, { edgeLengthMm, iterations = DEFAU
   const locked = form.onCut.slice();
   const { crease, lines } = findCreases(form.positions, form.indices, form.twins, edgeLengthMm);
   const original = new TriangleTree({ positions: form.positions, indices: form.indices });
-  const tolerated = countSelfIntersections(original);
-  for (let round = 0; ; round++) {
+  const guard = new CrossingGuard(original);
+  for (let round = 1; ; round++) {
     for (let c = 0; c < form.indices.length; c++) if (!region[(c / 3) | 0]) locked[form.indices[c]] = 1;
     const surface = new HalfedgeMesh(form.positions, form.indices, form.twins);
     const remesher = new Remesher(surface, {
@@ -65,79 +68,17 @@ export function remeshSurface(mesh: MeshData, { edgeLengthMm, iterations = DEFAU
     });
     if (form.onCut.includes(1)) remesher.pinned = form.onCut;
     remesher.run(Math.max(1, Math.min(MAX_ITERATIONS, Math.round(iterations))));
+    const isComplete = round > MAX_REPEATS || restoreMissed(remesher, { positions: form.positions, locked, lines }, edgeLengthMm, round < MAX_REPEATS);
     const result = joinCuts(surface, form.source, form.onCut);
     const tree = new TriangleTree(result);
-    const missed = new DistanceBound(result, tree).of(mesh);
-    let corrections = 0;
-    if (round < MAX_CORRECTIONS) {
-      corrections += keepCrossings(tree, original, tolerated, edgeLengthMm, region);
-      if (missed > MISSED * edgeLengthMm) corrections += pinMissed(form.positions, tree, edgeLengthMm, locked);
-    }
-    if (corrections === 0) return { mesh: result, errorMm: Math.max(missed, new DistanceBound(mesh).of(result)) };
-  }
-}
-
-/**
- * Edges and tips that are rounded much more tightly than the new edge length can get lost: new
- * triangles run from one side of a blade to the other. Locks the original vertices that the new
- * surface misses most, about an edge length apart, and returns how many.
- */
-function pinMissed(positions: Float32Array, result: TriangleTree, edgeLength: number, locked: Uint8Array): number {
-  const nearest = new NearestPoint();
-  const missed: number[] = [];
-  const distance = new Map<number, number>();
-  for (let v = 0; v < locked.length; v++) {
-    const squared = result.nearest(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2], nearest, Infinity, nearest.triangle).squaredDistance;
-    if (locked[v] || squared < (MISSED * edgeLength) ** 2) continue;
-    missed.push(v);
-    distance.set(v, squared);
-  }
-  missed.sort((a, b) => distance.get(b)! - distance.get(a)!);
-  const pinned = new Map<string, number[]>();
-  const cellOf = (v: number, k: number): number => Math.floor(positions[3 * v + k] / edgeLength);
-  let count = 0;
-  for (const v of missed) {
-    const [i, j, k] = [cellOf(v, 0), cellOf(v, 1), cellOf(v, 2)];
-    let isFree = true;
-    for (let n = 0; n < 27 && isFree; n++) {
-      const cell = pinned.get(`${i + (n % 3) - 1},${j + (Math.floor(n / 3) % 3) - 1},${k + Math.floor(n / 9) - 1}`);
-      isFree = !cell?.some((w) => Math.hypot(positions[3 * v] - positions[3 * w], positions[3 * v + 1] - positions[3 * w + 1], positions[3 * v + 2] - positions[3 * w + 2]) < edgeLength);
-    }
-    if (!isFree) continue;
-    const key = `${i},${j},${k}`;
-    pinned.set(key, [...(pinned.get(key) ?? []), v]);
-    locked[v] = 1;
-    count++;
-  }
-  return count;
-}
-
-/**
- * Where walls taper to a knife edge, new triangles of both sides can cross although all their
- * corners lie on the surface. If there are more crossings than tolerated, takes the original
- * triangles around them out of the region, so that they stay as they are. Returns how many.
- */
-function keepCrossings(result: TriangleTree, original: TriangleTree, tolerated: number, edgeLength: number, region: Uint8Array): number {
-  const crossing = new Set<number>();
-  if (countSelfIntersections(result, (s, t) => crossing.add(s).add(t)) <= tolerated) return 0;
-  const { positions: p, indices } = result.mesh;
-  const low: Vec3 = [0, 0, 0];
-  const high: Vec3 = [0, 0, 0];
-  let kept = 0;
-  for (const t of crossing) {
-    const [a, b, c] = [3 * indices[3 * t], 3 * indices[3 * t + 1], 3 * indices[3 * t + 2]];
-    for (let k = 0; k < 3; k++) {
-      low[k] = Math.min(p[a + k], p[b + k], p[c + k]) - edgeLength / 2;
-      high[k] = Math.max(p[a + k], p[b + k], p[c + k]) + edgeLength / 2;
-    }
-    visitBox(original, low[0], low[1], low[2], high[0], high[1], high[2], (i) => {
-      const triangle = original.order[i];
-      if (region[triangle] === 0) return;
+    // This comes last because putting a vertex back can make walls cross
+    let kept = 0;
+    if (round < MAX_ROUNDS) guard.visitOriginals(tree, edgeLengthMm / 2, (triangle) => {
+      kept += region[triangle];
       region[triangle] = 0;
-      kept++;
     });
+    if (isComplete && kept === 0) return { mesh: result, errorMm: Math.max(new DistanceBound(result, tree).of(mesh), new DistanceBound(mesh).of(result)) };
   }
-  return kept;
 }
 
 function checkSize(mesh: MeshData, flags: Uint8Array | null, edgeLength: number): void {

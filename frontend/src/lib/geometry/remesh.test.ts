@@ -50,6 +50,24 @@ describe('remeshSurface', () => {
     expect(inspect(walls).euler).toBe(inspect(maze).euler);
     expect(countSelfIntersections(new TriangleTree(walls))).toBeLessThanOrEqual(countSelfIntersections(new TriangleTree(maze)));
   });
+  it('puts back a few thin details that the new triangles cut off', () => {
+    // a ball with four thorns that are much thinner than the new edges
+    const thorns: [number, number, number][] = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [-0.6, -0.8, 0]];
+    const mesh = warped(icosphere(30, 40), (x, y, z) => {
+      const reach = Math.max(...thorns.map(([a, b, c]) => Math.max(0, 1 - Math.hypot(x / 30 - a, y / 30 - b, z / 30 - c) / 0.05)));
+      return [x * (1 + 0.15 * reach), y * (1 + 0.15 * reach), z * (1 + 0.15 * reach)];
+    });
+    const { mesh: result, errorMm } = remeshSurface(mesh, { edgeLengthMm: 1.8 });
+    expect(solidProblems(result)).toEqual([]);
+    expect(countSelfIntersections(new TriangleTree(result))).toBe(0);
+    expect(errorMm).toBeLessThan(0.75);
+    expect(errorMm).toBeGreaterThanOrEqual(Math.max(sampledDistance(mesh, result), sampledDistance(result, mesh)) - 1e-6);
+    const reaches = (m: MeshData): number[] => {
+      const p = m.positions;
+      return thorns.map(([a, b, c]) => Array.from({ length: p.length / 3 }, (_, v) => p[3 * v] * a + p[3 * v + 1] * b + p[3 * v + 2] * c).reduce((most, x) => Math.max(most, x)));
+    };
+    reaches(result).forEach((reach, i) => expect(reach).toBeGreaterThan(reaches(mesh)[i] - 0.5));
+  });
   it('keeps edges and corners of cut surfaces', () => {
     for (const edgeLengthMm of [0.8, 2.3]) {
       const { mesh, errorMm } = remeshSurface(box([20, 12, 9], 7), { edgeLengthMm });

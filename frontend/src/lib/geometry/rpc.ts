@@ -39,10 +39,12 @@ export interface WorkerScopeLike {
 const CRASHED = 'The geometry engine stopped unexpectedly and was restarted. Repeat the last step.';
 const CLOSED = 'The geometry engine has been closed.';
 
-/** Answers calls with the functions in `api` */
+/** Answers calls with the functions in `api`, one after the other in the order of their arrival */
 export function serve(scope: WorkerScopeLike, api: Readonly<Record<string, AnyFunction>>): void {
+  let last = Promise.resolve();
   scope.addEventListener('message', (event) => {
-    void answer(event.data as Request);
+    const run = (): Promise<void> => answer(event.data as Request);
+    last = last.then(run, run);
   });
   const answer = async ({ id, method, args }: Request): Promise<void> => {
     let response: Response;
@@ -56,7 +58,12 @@ export function serve(scope: WorkerScopeLike, api: Readonly<Record<string, AnyFu
     } catch (error) {
       response = { id, ok: false, ...describeError(error) };
     }
-    scope.postMessage(response, transfer);
+    try {
+      scope.postMessage(response, transfer);
+    } catch (error) {
+      // The result cannot be sent, for instance because its arrays were moved away before
+      scope.postMessage({ id, ok: false, ...describeError(error) } satisfies Response, []);
+    }
   };
 }
 

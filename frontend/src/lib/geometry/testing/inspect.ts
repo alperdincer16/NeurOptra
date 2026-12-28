@@ -27,66 +27,73 @@ export interface Inspection {
 export function inspect({ positions, indices }: MeshData): Inspection {
   const triangles = indices.length / 3;
   const vertices = positions.length / 3;
-  const directed = new Map<number, number>();
-  const count = new Map<number, number>();
-  const aroundVertex: number[][] = Array.from({ length: vertices }, () => []);
-  const keys = new Set<string>();
   const result: Inspection = {
     boundaryEdges: 0, crowdedEdges: 0, misorientedEdges: 0, pinchedVertices: 0, duplicateTriangles: 0,
     degenerateTriangles: 0, unusedVertices: 0, notFinite: 0, volume: 0, area: 0, euler: 0,
   };
   for (const value of positions) if (!Number.isFinite(value)) result.notFinite++;
-  const point = (v: number): Vec3 => [positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]];
-  const origin: Vec3 = triangles > 0 ? point(indices[0]) : [0, 0, 0];
+
+  // Every side of a triangle as one number, made of its lower vertex, its higher one and its
+  // direction, so that sorting brings those of the same edge together
+  const sides = new Float64Array(3 * triangles);
+  const around: number[][] = Array.from({ length: vertices }, () => []);
+  /** Under the lowest vertex of each triangle a number made of the other two */
+  const names: number[][] = Array.from({ length: vertices }, () => []);
+  const origin = 3 * (indices[0] ?? 0);
   for (let t = 0; t < triangles; t++) {
-    const corners = [indices[3 * t], indices[3 * t + 1], indices[3 * t + 2]];
-    const [p, q, r] = corners.map(point);
-    const u = q.map((x, i) => x - p[i]);
-    const v = r.map((x, i) => x - p[i]);
-    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-    const area = Math.hypot(...n) / 2;
+    const [i, j, k] = [indices[3 * t], indices[3 * t + 1], indices[3 * t + 2]];
+    const [p, q, r] = [3 * i, 3 * j, 3 * k];
+    const [ux, uy, uz] = [positions[q] - positions[p], positions[q + 1] - positions[p + 1], positions[q + 2] - positions[p + 2]];
+    const [vx, vy, vz] = [positions[r] - positions[p], positions[r + 1] - positions[p + 1], positions[r + 2] - positions[p + 2]];
+    const [nx, ny, nz] = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+    const area = Math.hypot(nx, ny, nz) / 2;
     result.area += area;
-    result.volume += ((p[0] - origin[0]) * n[0] + (p[1] - origin[1]) * n[1] + (p[2] - origin[2]) * n[2]) / 6;
-    if (area === 0 || new Set(corners).size < 3) result.degenerateTriangles++;
-    const key = [...corners].sort((a, b) => a - b).join();
-    if (keys.has(key)) result.duplicateTriangles++;
-    keys.add(key);
-    for (let k = 0; k < 3; k++) {
-      const a = corners[k];
-      const b = corners[(k + 1) % 3];
-      directed.set(a * vertices + b, (directed.get(a * vertices + b) ?? 0) + 1);
-      const low = Math.min(a, b) * vertices + Math.max(a, b);
-      count.set(low, (count.get(low) ?? 0) + 1);
-      aroundVertex[a].push(t);
+    result.volume +=
+      ((positions[p] - positions[origin]) * nx + (positions[p + 1] - positions[origin + 1]) * ny + (positions[p + 2] - positions[origin + 2]) * nz) / 6;
+    if (area === 0 || i === j || j === k || k === i) result.degenerateTriangles++;
+    const [low, high] = [Math.min(i, j, k), Math.max(i, j, k)];
+    names[low].push((i + j + k - low - high) * vertices + high);
+    for (let c = 3 * t; c < 3 * t + 3; c++) {
+      const [a, b] = [indices[c], indices[c % 3 === 2 ? c - 2 : c + 1]];
+      sides[c] = 2 * (Math.min(a, b) * vertices + Math.max(a, b)) + (a < b ? 1 : 0);
+      around[a].push(t);
     }
   }
-  for (const [key, uses] of count) {
-    if (uses === 1) result.boundaryEdges++;
-    else if (uses > 2) result.crowdedEdges++;
-    else if (directed.get(key) === 2 || directed.get(key) === undefined) result.misorientedEdges++;
+
+  for (const same of names) result.duplicateTriangles += same.filter((name, i) => same.indexOf(name) < i).length;
+  sides.sort();
+  let edges = 0;
+  for (let start = 0, end = 0; start < sides.length; start = end) {
+    const edge = Math.floor(sides[start] / 2);
+    let forward = 0;
+    for (; end < sides.length && Math.floor(sides[end] / 2) === edge; end++) forward += sides[end] % 2;
+    edges++;
+    if (end - start === 1) result.boundaryEdges++;
+    else if (end - start > 2) result.crowdedEdges++;
+    else if (forward !== 1) result.misorientedEdges++;
   }
-  for (let v = 0; v < vertices; v++) {
-    const around = aroundVertex[v];
-    if (around.length === 0) {
+
+  /** Whether two triangles share a vertex other than v */
+  const haveEdge = (t: number, s: number, v: number): boolean => {
+    for (let c = 3 * t; c < 3 * t + 3; c++) {
+      const x = indices[c];
+      if (x !== v && (indices[3 * s] === x || indices[3 * s + 1] === x || indices[3 * s + 2] === x)) return true;
+    }
+    return false;
+  };
+  around.forEach((rest, v) => {
+    if (rest.length === 0) {
       result.unusedVertices++;
-      continue;
+      return;
     }
-    // grow the fan of the first triangle across shared edges
-    const rest = new Set(around.slice(1));
-    const queue = [around[0]];
-    while (queue.length > 0) {
-      const t = queue.pop()!;
-      const others = [...indices.subarray(3 * t, 3 * t + 3)].filter((x) => x !== v);
-      for (const s of rest) {
-        if ([...indices.subarray(3 * s, 3 * s + 3)].some((x) => others.includes(x))) {
-          rest.delete(s);
-          queue.push(s);
-        }
-      }
+    // grow the fan of one triangle across shared edges
+    const fan = [rest.pop()!];
+    for (const t of fan) {
+      for (let i = rest.length - 1; i >= 0; i--) if (haveEdge(t, rest[i], v)) fan.push(...rest.splice(i, 1));
     }
-    if (rest.size > 0) result.pinchedVertices++;
-  }
-  result.euler = vertices - result.unusedVertices - count.size + triangles;
+    if (rest.length > 0) result.pinchedVertices++;
+  });
+  result.euler = vertices - result.unusedVertices - edges + triangles;
   return result;
 }
 

@@ -150,6 +150,23 @@ class Cleaner {
     return false;
   }
 
+  /**
+   * Where the other diagonal exists already, an end of h can have just three triangles around it.
+   * These lie in one plane then, and without that vertex the surface is the same.
+   */
+  private dropEnd(h: number): boolean {
+    const { surface, locked } = this;
+    const { from, twin } = surface;
+    for (const [end, towardsApex] of [[from[h], twin[previousCorner(h)]], [surface.to(h), nextCorner(h)]]) {
+      if (towardsApex === NONE || (end < locked.length && locked[end]) || surface.isRim(end)) continue;
+      if (surface.valence(end) !== 3 || !surface.canCollapse(towardsApex)) continue;
+      surface.collapse(towardsApex);
+      this.merged++;
+      return true;
+    }
+    return false;
+  }
+
   /** Removes a flat triangle through its longest edge h */
   private exchange(h: number): boolean {
     const { surface } = this;
@@ -159,7 +176,8 @@ class Cleaner {
       surface.remove(triangle);
       return true;
     }
-    if (twin[h] === NONE || !surface.canFlip(h)) return false;
+    if (twin[h] === NONE) return false;
+    if (!surface.canFlip(h)) return this.dropEnd(h);
     // the other triangle is cut in two; that must not produce flat triangles again
     const { positions } = surface;
     const [a, b, c, d] = [from[h], surface.to(h), surface.apex(h), surface.apex(twin[h])].map((v) => 3 * v);

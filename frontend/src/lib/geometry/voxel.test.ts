@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { signedVolume } from './audit';
+import { TriangleTree } from './bvh';
 import type { VoxelGrid } from './contract';
+import { countSelfIntersections } from './intersections';
 import { extractSurface } from './isosurface';
 import type { MeshData, Vec3 } from './mesh';
 import { mergeMeshes } from './parts';
@@ -29,6 +31,19 @@ describe('extractSurface', () => {
       if (!mask.includes(1)) continue;
       const { points, indices } = extractSurface(mask, dims, () => random());
       expect(solidProblems({ positions: points.finish(), indices })).toEqual([]);
+    }
+  });
+  it('never crosses itself, wherever the vertices lie on their edges', () => {
+    const random = randomizer(5);
+    const places = [() => 0.5, () => random(), () => Math.round(random())];
+    // all ways to mark the corners of a cube, then larger pieces with every kind of neighborhood
+    for (const place of places) {
+      for (let corners = 1; corners < 256; corners++) {
+        const { points, indices } = extractSurface(Uint8Array.from({ length: 8 }, (_, i) => (corners >> i) & 1), [2, 2, 2], place);
+        expect(countSelfIntersections(new TriangleTree({ positions: points.finish(), indices })), corners.toString(2)).toBe(0);
+      }
+      const { points, indices } = extractSurface(Uint8Array.from({ length: 24 ** 3 }, () => (random() < 0.4 ? 1 : 0)), [24, 24, 24], place);
+      expect(countSelfIntersections(new TriangleTree({ positions: points.finish(), indices }))).toBe(0);
     }
   });
 });

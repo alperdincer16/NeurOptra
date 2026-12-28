@@ -50,6 +50,8 @@ export class DistanceBound {
   // View of the current triangle: weights of its second and third corner and the height, as linear functions
   private readonly view = new Float64Array(9);
   private readonly inner = new Float64Array(9);
+  /** 1 when the surface below the triangle faces the same way as it, -1 when it faces the other way */
+  private facing = 1;
   /** Corners of a piece: weight of the second and third corner of the triangle, and gap */
   private piece = new Float64Array(3 * 9);
   private clipped = new Float64Array(3 * 9);
@@ -210,6 +212,7 @@ export class DistanceBound {
     let covered = 0;
     let largest = 0;
     let isFirst = true;
+    this.facing = 0;
     for (let guard = 0; pending.length > 0; guard++) {
       if (guard > 5000) return Infinity;
       const s = pending.pop()!;
@@ -240,6 +243,7 @@ export class DistanceBound {
         covered += (piece[p - 3] - piece[0]) * (piece[p + 1] - piece[1]) - (piece[p] - piece[0]) * (piece[p - 2] - piece[1]);
       }
     }
+    covered *= this.facing;
     // More than one layer, or a gap that is more than rounding
     if (covered > 1 + 1e-6 || covered < 1 - 1e-6) return Infinity;
     return largest + Math.sqrt(Math.max(0, 1 - covered) * area);
@@ -254,7 +258,7 @@ export class DistanceBound {
   /**
    * Loads triangle s as seen from the current one. Returns a bit per edge that runs through the
    * inside of the view with an additional bit 8 when the triangles overlap, 0 when they do not,
-   * and -1 when s faces away.
+   * and -1 when the surface folds back there. The first triangle decides which way it faces.
    */
   private loadPiece(t: Float64Array, s: number): number {
     const { view, piece } = this;
@@ -279,7 +283,8 @@ export class DistanceBound {
     if (runsThrough(a1, b1, a2, b2)) crossed |= 2;
     if (runsThrough(a2, b2, a0, b0)) crossed |= 4;
     const turning = (a1 - a0) * (b2 - b0) - (a2 - a0) * (b1 - b0);
-    if (turning < -1e-12) return crossed === 0 && !containsView(a0, b0, a1, b1, a2, b2) ? 0 : -1;
+    if (this.facing === 0) this.facing = turning < 0 ? -1 : 1;
+    if (this.facing * turning < -1e-12) return crossed === 0 && !containsView(a0, b0, a1, b1, a2, b2) ? 0 : -1;
     return crossed | 8;
   }
 
