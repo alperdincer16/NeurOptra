@@ -96,7 +96,6 @@ addopts = "-q --strict-markers"
 markers = [
   "slow: takes more than about ten seconds",
   "network: downloads public de-identified data; deselected by default in CI",
-  "services: needs PostgreSQL or Redis",
   "real_library: runs the platform with the real imaging library instead of its stand-in",
 ]
 filterwarnings = ["ignore::DeprecationWarning"]

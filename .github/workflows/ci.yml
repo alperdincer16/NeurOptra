@@ -1,0 +1,168 @@
+# Checks every change. Nothing is published, and no secrets are needed.
+#
+# Not part of it: the tests with the marker "network", which download public images
+# (backend/scripts/fetch_public_data.py).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      browser:
+        description: Also run the browser tests
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A new commit in a pull request ends the run for the one before
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/backend
+      - name: Lint
+        run: ruff check .
+      - name: Format
+        run: ruff format --check .
+      - name: Tests with SQLite
+        run: python -m pytest -n auto
+
+  backend-postgresql:
+    name: Backend with PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: neuroptra
+          POSTGRES_HOST_AUTH_METHOD: trust # an empty database that exists only during this job
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready --username neuroptra"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/backend
+      - name: Tests of the platform
+        run: python -m pytest tests/platform -n auto
+        env:
+          NEUROPTRA_TEST_DATABASE_URL: postgresql://neuroptra@localhost:5432/neuroptra
+
+  backend-slow:
+    name: Backend, slow tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/backend
+      - name: Sample cases, registration and large models
+        run: python -m pytest -m slow -n 2
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install the packages
+        run: npm ci
+      - name: Types
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Tests
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  # Only on request, because it takes long: Actions > CI > Run workflow
+  browser:
+    name: Browser tests
+    if: inputs.browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/backend
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build the web application
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Install the browser
+        run: |
+          npm install --global playwright@1.63.0
+          playwright install --with-deps chromium
+      - name: Start the API
+        working-directory: backend
+        run: |
+          python -m neuroptra.cli migrate
+          nohup python -m uvicorn neuroptra.main:app --port 8000 > "$RUNNER_TEMP/api.log" 2>&1 &
+      - name: Start the web application
+        working-directory: frontend
+        run: nohup npm start > "$RUNNER_TEMP/web.log" 2>&1 &
+      - name: Wait for both
+        run: curl --silent --show-error --fail --retry 60 --retry-delay 1 --retry-all-errors http://localhost:3000/api/health/ready
+      - name: Tests
+        working-directory: frontend
+        run: NODE_PATH=$(npm root --global) playwright test -c e2e
+      - name: Keep the pictures and logs of a failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-tests
+          path: |
+            frontend/test-results
+            ${{ runner.temp }}/*.log
+          retention-days: 7

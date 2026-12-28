@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -225,3 +226,13 @@ def test_the_deployment_guide_explains_every_setting():
         default = fields[name].default
         if name != "NEUROPTRA_VAR_DIR":  # shown as the place in the repository
             assert value.lower() == ("" if default is None else str(default).lower()), name
+
+
+def test_the_tests_run_with_the_packages_of_the_installation():
+    """requirements.lock is what the image contains, requirements-dev.lock adds the tools of the CI."""
+    installed, tested = (
+        dict(re.findall(r"^([\w.-]+)==([^\s;]+)", (BACKEND_DIR / name).read_text(), re.MULTILINE))
+        for name in ("requirements.lock", "requirements-dev.lock")
+    )
+    assert len(installed) > 50 and "pytest" in tested
+    assert installed.items() <= tested.items()

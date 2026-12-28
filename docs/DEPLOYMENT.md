@@ -312,8 +312,8 @@ cd frontend
 npm ci
 NEXT_OUTPUT=standalone npm run build
 cp -r .next/standalone/. /opt/neuroptra/web/
-cp -r .next/static /opt/neuroptra/web/.next/static
-cp -r public /opt/neuroptra/web/public
+cp -r .next/static /opt/neuroptra/web/.next/
+cp -r public /opt/neuroptra/web/
 ```
 
 Its service runs `/usr/bin/node server.js` in `/opt/neuroptra/web` with `Environment=NODE_ENV=production
