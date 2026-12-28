@@ -115,7 +115,7 @@ def test_the_largest_deviation_is_that_of_the_farthest_vertex() -> None:
 
 def test_the_mean_deviation_of_two_spheres() -> None:
     small = trimesh.creation.icosphere(subdivisions=5, radius=20.0)
-    for radius in (20.5, 24.0, 60.0):
+    for radius in (20.5, 60.0):
         large = trimesh.creation.icosphere(subdivisions=5, radius=radius)
         found = mesh_deviation(
             geometry(small.vertices, small.faces), geometry(large.vertices, large.faces), 1

@@ -325,6 +325,62 @@ def test_every_file_is_imported_or_rejected_with_a_reason(tmp_path: Path) -> Non
     assert all(len(reason) > 15 and reason.endswith(".") for _, reason in result.rejected)
 
 
+def _disc(folder: Path) -> list[Path]:
+    """What a hospital hands out: images, a picture of every image and a viewer program."""
+    images = Series(folder / "DICOM", header={"SeriesDescription": "AX T1"}).write()
+    cut = folder / "DICOM" / "00000999"
+    cut.write_bytes(images[3].read_bytes()[:3000])
+    images[3].unlink()
+    contents = {f"PREVIEW/{number:05d}.JPG": b"\xff\xd8\xff\xe0" + bytes(60) for number in range(1, 31)}
+    contents |= {f"PREVIEW/ICONS/{number}.png": b"\x89PNG\r\n\x1a\n" + bytes(60) for number in range(3)}
+    contents |= {f"VIEWER/lib{number}.dll": b"MZ\x90\0" + bytes([number] * 60) for number in range(12)}
+    contents |= {"VIEWER/VERSION": b"7\n", "VIEWER/start.exe": b"MZ\x90\0" + bytes(90), "autorun.inf": b"[a]"}
+    contents |= {"VIEWER/empty.cfg": b"", "scan.nii.gz": nifti_bytes()[:900]}
+    for name, content in contents.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(content)
+    return sorted(path for path in folder.rglob("*") if path.is_file())
+
+
+@pytest.mark.parametrize("packed", [True, False])
+def test_the_files_of_a_hospital_disc_are_summed_up(tmp_path: Path, packed: bool) -> None:
+    files = _disc(tmp_path / "disc")
+    if packed:
+        entries = {str(path.relative_to(tmp_path / "disc")): path.read_bytes() for path in files}
+        files = [zipped(tmp_path / "disc.zip", entries)]
+    result = ingest(files, tmp_path / "work")
+    assert len(result.volumes) == 1
+    reasons = {name.rsplit("/", 1)[-1]: reason for name, reason in result.rejected}
+    assert len(reasons) == len(result.rejected)
+    # What somebody could miss is named, the rest is counted
+    assert "incomplete" in reasons.pop("00000999")
+    assert "incomplete" in reasons.pop("scan.nii.gz")
+    assert reasons.pop("30 .jpg files").startswith("Pictures are not medical images")
+    assert all(reasons.pop(f"{number}.png").startswith("Pictures") for number in range(3))
+    assert "viewer program" in reasons.pop("16 other files")
+    assert not reasons
+
+
+def test_a_few_unknown_files_are_named(tmp_path: Path) -> None:
+    entries = {"t1.nii.gz": nifti_bytes(), "notes.txt": b"hello", "scan.xyz": b"\1\2\3" * 50}
+    result = ingest([zipped(tmp_path / "a.zip", entries)], tmp_path / "a")
+    assert [name for name, _ in result.rejected] == ["scan.xyz"]
+    entries = {"t1.nii.gz": nifti_bytes()} | {f"part{n}.xyz": b"\1\2\3" * 50 for n in range(30)}
+    result = ingest([zipped(tmp_path / "b.zip", entries)], tmp_path / "b")
+    assert result.rejected == [("30 other files", "The files are not in a format NeurOptra reads.")]
+
+
+def test_many_series_with_the_same_fault_take_one_line(tmp_path: Path) -> None:
+    files = []
+    for number in range(7):
+        folder = tmp_path / str(number)
+        files += Series(folder, offsets=[0.0, 3.0], header={"SeriesDescription": "AX T1"}).write()
+    result = ingest(files, tmp_path / "work")
+    assert len(result.rejected) == 1
+    name, reason = result.rejected[0]
+    assert name.endswith("and 13 more") and "Fewer than 4" in reason
+
+
 def test_a_header_that_claims_huge_dimensions_is_harmless(tmp_path: Path) -> None:
     raw = bytearray(nib.Nifti1Image(np.ones((4, 4, 4), np.int16), np.eye(4)).to_bytes())
     struct.pack_into("<8h", raw, 40, 3, 30000, 30000, 30000, 1, 1, 1, 1)

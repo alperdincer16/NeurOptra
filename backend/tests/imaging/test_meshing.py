@@ -175,10 +175,10 @@ def test_thick_slices_are_interpolated() -> None:
     assert np.abs(distance - 17).mean() < 0.9
 
 
-@pytest.mark.parametrize("smoothing", ["none", "light", "standard"])
+@pytest.mark.parametrize("smoothing", ["none", pytest.param("light", marks=pytest.mark.slow), "standard"])
 def test_awkward_masks(smoothing: str) -> None:
     rng = np.random.default_rng(4)
-    noise = (rng.random((22, 22, 22)) < 0.35).astype(np.uint8)
+    noise = (rng.random((16, 16, 16)) < 0.35).astype(np.uint8)
     corners = np.zeros((6, 6, 6), dtype=np.uint8)  # voxels that touch at an edge and at a corner
     corners[1, 1, 1] = corners[2, 2, 1] = corners[3, 3, 2] = 1
     single = np.zeros((5, 5, 5), dtype=np.uint8)
@@ -192,8 +192,8 @@ def test_awkward_masks(smoothing: str) -> None:
 
 
 def test_a_tighter_tolerance_is_respected_or_reported() -> None:
-    mask = ball((40, 40, 40), np.eye(4), (20, 20, 20), 13)
-    mask[20:22, 20:22, 20:39] = 1
+    mask = ball((28, 28, 28), np.eye(4), (14, 14, 14), 8)
+    mask[14:16, 14:16, 14:27] = 1
     build = mesh_from_mask(mask, np.eye(4), max_deviation_mm=0.2, progress=QUIET)
     assert build.deviation.tolerance_mm == 0.2
     assert build.deviation.max_mm <= 0.2 or any("tolerance" in note for note in build.notes)

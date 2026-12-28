@@ -80,6 +80,7 @@ class Frame:
     instance: float
     window: tuple[float, float] | None
     kernel: str = ""
+    unit: str = ""  # RescaleType
 
     @property
     def normal(self) -> Vector:
@@ -172,15 +173,17 @@ def _window(dataset: Dataset) -> tuple[float, float] | None:
 
 
 def image_type_of(dataset: Dataset, index: int | None) -> tuple[str, ...]:
-    """Image type of a frame, or of the whole object."""
+    """Image type of a frame, or of the whole object, with the part of the complex signal it shows."""
+    kinds, own = as_strings(value_of(dataset, "ImageType")), dataset
     if index is not None:
         groups = Groups(dataset, index)
         for sequence in ("MRImageFrameTypeSequence", "CTImageFrameTypeSequence"):
-            if (own := groups.item(sequence)) is not dataset and (
-                kinds := as_strings(value_of(own, "FrameType"))
-            ):
-                return kinds
-    return as_strings(value_of(dataset, "ImageType"))
+            item = groups.item(sequence)
+            if item is not dataset and (found := as_strings(value_of(item, "FrameType"))):
+                kinds, own = found, item
+                break
+    part = (text_of(own, "ComplexImageComponent") or text_of(dataset, "ComplexImageComponent")).upper()
+    return (*kinds, part) if part in ("PHASE", "REAL", "IMAGINARY") and part not in kinds else kinds
 
 
 def _frame(file: DicomFile, index: int | None) -> Frame | None:
@@ -219,12 +222,15 @@ def _frame(file: DicomFile, index: int | None) -> Frame | None:
         image_type_of(dataset, index),
         number_of(echo, "EffectiveEchoTime") or number_of(dataset, "EchoTime"),
         b_value_of(diffusion) if file.modality == "MR" else None,
-        tuple(round(part, 3) for part in vector) if vector and file.modality == "MR" else None,
+        tuple(round(part, 3) for part in vector)
+        if vector and any(vector) and file.modality == "MR"
+        else None,
         temporal,
         number_of(content, "FrameAcquisitionNumber") or number_of(dataset, "AcquisitionNumber"),
         float(index) if index is not None else number_of(dataset, "InstanceNumber") or 0.0,
         _window(groups.item("FrameVOILUTSequence")),
         text_of(dataset, "ConvolutionKernel"),
+        text_of(values, "RescaleType"),
     )
 
 

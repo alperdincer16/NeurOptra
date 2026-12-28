@@ -146,7 +146,8 @@ def _gradient_kind(path: Path) -> Kind | None:
         return "bvec"
     if len(rows[0]) == 3 and len(rows) > 3 and unit:
         return "bvec"
-    if (len(rows) == 1 or len(rows[0]) == 1) and all(0 <= value < 20_000 for value in values):
+    # A single number is rather the version of some program
+    if len(values) > 1 and min(len(rows), len(rows[0])) == 1 and all(0 <= value < 20_000 for value in values):
         return "bval"
     return None
 
@@ -181,6 +182,8 @@ def sniff(path: Path) -> Kind:
         head[:8] == b"\x89PNG\r\n\x1a\n"
         or head[:3] == b"\xff\xd8\xff"
         or head[:4] in (b"GIF8", b"II*\0", b"MM\0*")
+        or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+        or (head[:2] == b"BM" and head[6:10] == b"\0\0\0\0" and len(head) > 26)
     ):
         return "picture"
     if head[:4] in (b"\x00\x05\x16\x07", b"\x00\x05\x16\x00", b"\xd0\xcf\x11\xe0") or b"Bud1" in head[:12]:

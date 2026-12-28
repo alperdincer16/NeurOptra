@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Literal
 
+from neuroptra.imaging.derived import content_of
 from neuroptra.imaging.naming import mentions_contrast, sequence_from_text
 from neuroptra.imaging.types import Modality, Sequence_
 
@@ -19,8 +20,18 @@ Source = Literal["header", "inferred"]
 _MR: frozenset[Sequence_] = frozenset(
     ("T1", "T1C", "T2", "FLAIR", "DWI", "ADC", "SWI", "MRA", "MRV", "DTI", "FMRI", "PD")
 )
-_DERIVED_TYPES = frozenset(
-    ("PERFUSION", "CBV", "RCBV", "CBF", "RCBF", "MTT", "TTP", "TMAX", "SUBTRACTION", "SUBTRACT", "SUB")
+# Calculated images whose brightness follows no weighting that has a name of its own
+_NO_SEQUENCE = frozenset(
+    [
+        "exponential_adc",
+        "phase",
+        "imaginary",
+        "subtraction",
+        "relaxation_map",
+        "blood_volume",
+        "blood_flow",
+        "transit_time",
+    ]
 )
 _NO_AGENT = re.compile(
     r"^\s*(?:no|none|non|without|w/?o|n/?a|0|-|null|unenhanced|nein|kein.*|no .*)?\s*$", re.IGNORECASE
@@ -48,6 +59,7 @@ class Acquisition:
     b_values: tuple[float, ...] = ()
     directions: int = 0  # distinct diffusion directions
     frames: int = 1
+    unit: str = ""  # of the values, as the header calls it
 
 
 @dataclass(slots=True)
@@ -112,13 +124,15 @@ def _weighting(a: Acquisition) -> Sequence_ | None:
 def _special(a: Acquisition, text: Sequence_ | None) -> tuple[Sequence_, Source] | None:
     """Series that are recognized by something other than their contrast weighting."""
     types = {part.upper() for part in a.image_type}
-    if types & {"ADC", "ADC_MAP"} or any("ADC" in part.split("_") for part in types):
+    content = content_of(a.image_type, a.unit, a.text)
+    shows = content.name if content is not None else ""
+    if shows == "adc":
         return "ADC", "header"
-    if types & _DERIVED_TYPES or types & {"PHASE", "PHASE MAP", "P"}:
+    if shows in _NO_SEQUENCE or "PERFUSION" in types:
         return "OTHER", "header"
-    if types & {"FA", "TENSOR", "TENSOR_B0", "FRACTIONAL_ANISO"}:
+    if shows == "fractional_anisotropy" or types & {"TENSOR", "TENSOR_B0"}:
         return "DTI", "header"
-    if types & {"SWI", "MNIP"}:
+    if types & {"SWI", "MNIP"} or any(part.startswith("SW_") for part in types):
         return "SWI", "header"
     if text == "ADC":
         return "ADC", "inferred"

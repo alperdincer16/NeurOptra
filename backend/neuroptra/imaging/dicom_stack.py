@@ -6,6 +6,7 @@ regular grid without inventing anatomy is left empty and reported.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -13,6 +14,7 @@ from itertools import pairwise
 import numpy as np
 import numpy.typing as npt
 
+from neuroptra.imaging.derived import content_of, unit_key
 from neuroptra.imaging.dicom_headers import Frame, Vector
 from neuroptra.imaging.types import DataWarning
 
@@ -26,6 +28,7 @@ class Stack:
 
     frames: list[list[Frame]]
     warnings: list[DataWarning] = field(default_factory=list)
+    part: str = ""  # what tells this volume from others of the same series
 
     @property
     def first(self) -> Frame:
@@ -89,29 +92,73 @@ def _repeats(frames: list[Frame]) -> bool:
     return bool(np.bincount(_levels(frames)).max() > 1)
 
 
+def _kind(frame: Frame) -> str:
+    """What the image shows if it is not the plain signal, in the words of ``CONTENTS``."""
+    content = content_of(frame.image_type, frame.unit)
+    return content.name if content is not None else ""
+
+
 def _type_key(frame: Frame) -> Hashable:
-    """Image type, reduced for diffusion series whose weightings are typed differently."""
-    if frame.b_value is None:
-        return frame.image_type
-    return tuple(part for part in frame.image_type if part in ("ADC", "FA", "P", "PHASE", "EADC"))
+    return frame.image_type, unit_key(frame.unit)
 
 
-_KEYS: tuple[Callable[[Frame], Hashable], ...] = (
-    _type_key,
-    lambda frame: None if frame.echo is None else round(frame.echo, 1),
-    lambda frame: frame.kernel,
-    lambda frame: frame.acquisition if frame.file.modality == "CT" else None,
+def _diffusion_key(frame: Frame) -> Hashable:
+    """The weightings of a diffusion series are typed differently but belong together."""
+    kind = _kind(frame)
+    return kind if kind not in ("magnitude", "real") else ""
+
+
+@dataclass(frozen=True, slots=True)
+class _Key:
+    """Something that tells images at the same position apart, and how to say it."""
+
+    of: Callable[[Frame], Hashable]
+    name: Callable[[Frame], str] = lambda frame: ""
+
+
+def _of_offset(frame: Frame) -> str:
+    if frame.intercept >= 0:
+        return ""
+    half_turns = (math.pi, 1000 * math.pi, 180.0, 4096.0)  # as radians, milliradians, degrees or integers
+    likely = any(abs(frame.intercept + value) <= 0.002 * value for value in half_turns)
+    return "values below zero, probably phase" if likely else "values below zero"
+
+
+_TYPE = _Key(_type_key, lambda frame: {"magnitude": "magnitude", "real": "real part"}.get(_kind(frame), ""))
+_DIFFUSION = _Key(_diffusion_key)
+_KEYS = (
+    _Key(
+        lambda frame: None if frame.echo is None else round(frame.echo, 1),
+        lambda frame: "" if frame.echo is None else f"echo time {frame.echo:.4g} ms",
+    ),
+    _Key(lambda frame: frame.kernel),
+    _Key(lambda frame: frame.acquisition if frame.file.modality == "CT" else None),
+    # Phase images whose header does not call them so
+    _Key(lambda frame: frame.file.modality == "MR" and frame.intercept < 0, _of_offset),
 )
 
 
-def separate(frames: list[Frame], keys: Sequence[Callable[[Frame], Hashable]] = _KEYS) -> list[list[Frame]]:
-    """Splits a group by image type, echo and so on, but only where positions are taken twice."""
+def separate(frames: list[Frame]) -> list[tuple[list[Frame], str]]:
+    """Splits a group by image type, echo and so on, but only where positions are taken twice.
+
+    Returns the images of every part and what tells it from the others, if that has a name.
+    """
+    # Some scanners write a b-value of zero into every image, so its presence alone says nothing
+    diffusion = any((frame.b_value or 0.0) > 0 for frame in frames)
+    return _separate(frames, (_DIFFUSION if diffusion else _TYPE, *_KEYS), "")
+
+
+def _separate(frames: list[Frame], keys: Sequence[_Key], name: str) -> list[tuple[list[Frame], str]]:
     if not keys or not _repeats(frames):
-        return [frames]
+        return [(frames, name)]
     parts: dict[Hashable, list[Frame]] = {}
     for frame in frames:
-        parts.setdefault(keys[0](frame), []).append(frame)
-    return [piece for part in parts.values() for piece in separate(part, keys[1:])]
+        parts.setdefault(keys[0].of(frame), []).append(frame)
+    found = []
+    for part in parts.values():
+        words = [name, keys[0].name(part[0]) if len(parts) > 1 else ""]
+        found += _separate(part, keys[1:], ", ".join(word for word in words if word))
+    return found
 
 
 def _order(frame: Frame) -> tuple[float, float, float, float]:

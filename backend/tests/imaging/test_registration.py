@@ -235,7 +235,7 @@ def test_bad_input_and_cancelling() -> None:
 
     class Stop(NullProgress):
         def report(self, fraction: float, stage: str) -> None:
-            if fraction > 0.3:
+            if fraction > 0.05:
                 raise Cancelled
 
     with pytest.raises(Cancelled):

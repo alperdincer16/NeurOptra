@@ -52,22 +52,85 @@ def _spacing_between(frames: list[Frame], along: np.ndarray) -> float:  # type: 
     raise ImagingError("bad_geometry", "The slices of the segmentation are not evenly spaced.")
 
 
-def _planes(dataset: Dataset) -> Iterator[npt.NDArray[Any]]:
+def _starts(size: int, count: int, early: bool) -> list[int]:
+    """First bit of every binary frame in the pixel data.
+
+    The standard puts the frames one after the other without a gap. A widespread writer goes
+    back one byte too far whenever the end of a frame spills over into one byte more than the
+    whole bytes it fills (``early``). That happens if a frame leaves 3, 5, 6 or 7 bits over.
+    """
+    if not early:
+        return [size * number for number in range(count)]
+    starts, byte, longest = [], 0, (size + 7) // 8
+    for number in range(count):
+        starts.append(8 * byte + number * size % 8)
+        byte += longest if (number + 1) * size % 8 == 0 else longest - 1
+    return starts
+
+
+def _bits(packed: npt.NDArray[np.uint8], start: int, size: int) -> npt.NDArray[np.uint8]:
+    bits = np.unpackbits(packed[start // 8 : (start + size + 7) // 8], bitorder="little")
+    # A file that ends too early leaves too few bits, which the caller's reshape refuses
+    return bits[start % 8 : start % 8 + size]
+
+
+def _is_packed(dataset: Dataset) -> bool:
+    """Whether frames can begin within a byte."""
+    size = int(dataset.Rows) * int(dataset.Columns)
+    return bool(
+        dataset.BitsAllocated == 1 and size % 8 and not dataset.file_meta.TransferSyntaxUID.is_encapsulated
+    )
+
+
+def _continuity(
+    packed: npt.NDArray[np.uint8], starts: list[int], size: int, places: list[tuple[int, int]]
+) -> float:
+    """How much of a segment is found again in the neighboring slice (common part of the union).
+
+    ``places`` holds segment number and slice of every frame.
+    """
+    latest: dict[int, tuple[int, npt.NDArray[np.uint8]]] = {}
+    common = joint = 0
+    for start, (segment, level) in zip(starts, places, strict=True):
+        bits = _bits(packed, start, size)
+        before = latest.get(segment)
+        if before is not None and abs(level - before[0]) == 1 and len(bits) == len(before[1]):
+            common += int(np.count_nonzero(bits & before[1]))
+            joint += int(np.count_nonzero(bits | before[1]))
+        latest[segment] = level, bits
+    return common / joint if joint else 0.0
+
+
+def _packed_early(dataset: Dataset, places: list[tuple[int, int]]) -> bool:
+    """Whether the frames fit together much better when read as the faulty writer places them."""
+    size = int(dataset.Rows) * int(dataset.Columns)
+    if not _is_packed(dataset) or size % 8 not in (3, 5, 6, 7) or len(places) < 2:
+        return False
+    packed = np.frombuffer(dataset.PixelData, dtype=np.uint8)
+    standard, early = (
+        _continuity(packed, _starts(size, len(places), way), size, places) for way in (False, True)
+    )
+    return early > standard + 0.05
+
+
+def _planes(dataset: Dataset, early: bool) -> Iterator[npt.NDArray[Any]]:
     """The frames in the order of the file.
 
     Binary frames follow each other without a gap, so a frame may begin within a byte. pydicom
     decodes that only for all frames at once, which would need eight times the memory.
     """
-    rows, columns = int(dataset.Rows), int(dataset.Columns)
-    size = rows * columns
-    if dataset.BitsAllocated != 1 or size % 8 == 0 or dataset.file_meta.TransferSyntaxUID.is_encapsulated:
+    if not _is_packed(dataset):
         yield from iter_pixels(dataset)
         return
+    rows, columns = int(dataset.Rows), int(dataset.Columns)
     packed = np.frombuffer(dataset.PixelData, dtype=np.uint8)
-    for start in range(0, int(dataset.NumberOfFrames) * size, size):
-        bits = np.unpackbits(packed[start // 8 : (start + size + 7) // 8], bitorder="little")
-        # A file that ends too early leaves too few bits, which reshape refuses
-        yield bits[start % 8 : start % 8 + size].reshape(rows, columns)
+    for start in _starts(rows * columns, int(dataset.NumberOfFrames), early):
+        yield _bits(packed, start, rows * columns).reshape(rows, columns)
+
+
+def _segment_of(file: DicomFile, frame: Frame) -> int:
+    numbers = Groups(file.dataset, frame.index or 0).item("SegmentIdentificationSequence")
+    return int(number_of(numbers, "ReferencedSegmentNumber") or 0)
 
 
 def read_segmentation(file: DicomFile, options: IngestOptions) -> LabelMap:
@@ -89,15 +152,17 @@ def read_segmentation(file: DicomFile, options: IngestOptions) -> LabelMap:
     half = 0.5 * (number_of(file.dataset, "MaximumFractionalValue") or 255.0)
     label_map = file.sop_class == LABEL_MAP or text_of(file.dataset, "SegmentationType").upper() == "LABELMAP"
     masks: dict[int, MaskArray] = {}
+    segments = [0 if label_map else _segment_of(file, frame) for frame in frames]
+    early = False
     try:
         dataset = pydicom.dcmread(file.item.path)
-        for frame, k, pixels in zip(frames, level, _planes(dataset), strict=True):
+        early = _packed_early(dataset, list(zip(segments, level.tolist(), strict=True)))
+        for segment, k, pixels in zip(segments, level, _planes(dataset, early), strict=True):
             values = np.asarray(pixels).T
             if label_map:
                 present = [int(value) for value in np.unique(values) if value > 0]
             else:
-                numbers = Groups(file.dataset, frame.index or 0).item("SegmentIdentificationSequence")
-                present = [int(number_of(numbers, "ReferencedSegmentNumber") or 0)]
+                present = [segment]
             for number in present:
                 mask = masks.setdefault(number, np.zeros(shape, dtype=np.uint8))
                 chosen = values == number if label_map else values >= half if fractional else values > 0
@@ -125,6 +190,13 @@ def read_segmentation(file: DicomFile, options: IngestOptions) -> LabelMap:
     if fractional:
         text = "The segmentation holds probabilities. Voxels of at least 50 % were taken."
         warnings.append(DataWarning("probability_map", "warning", text))
+    if early:
+        text = (
+            "The slices of this segmentation were not stored as the DICOM standard demands and would "
+            "appear shifted against each other. Their places were corrected. Compare the outlines with "
+            "the images."
+        )
+        warnings.append(DataWarning("shifted_frames", "warning", text))
     raw = RawImage(file.item, pieces[0].data, canonical, "nifti")
     dims = pieces[0].data.shape
     drawn_on = value_of(file.dataset, "ReferencedSeriesSequence")

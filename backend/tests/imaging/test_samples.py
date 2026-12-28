@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from imaging_helpers import codes, ingest
 from scipy import ndimage
+from skimage.measure import euler_number
 
 from neuroptra.imaging.geometry import apply_affine, same_grid
 from neuroptra.imaging.registration import register
@@ -28,6 +29,9 @@ from neuroptra.samples import build_sample
 from neuroptra.samples.cranial import second_visit
 from neuroptra.samples.export import write_dicom_zip, write_nifti_files
 from neuroptra.samples.images import uid
+from neuroptra.samples.shapes import Space
+from neuroptra.samples.spine import column
+from neuroptra.samples.vertebrae import LEVELS, vertebra
 from neuroptra.segmentation.catalogue import BY_KEY
 
 LAYERS = ("scalp", "temporalis_muscle", "skull", "dura", "brain")  # what a craniotomy cuts through
@@ -212,9 +216,28 @@ def test_building_twice_gives_the_same_case(cranial: SampleCase) -> None:
     assert np.array_equal(cranial.tractograms[0].points, again.tractograms[0].points)
 
 
+@pytest.mark.parametrize("index", [1, 3, 5])
+def test_a_vertebra_is_one_bone_with_one_ring(index: int) -> None:
+    """The whole spinal case takes longer to build; its tests are marked slow."""
+    frames, joints = column()
+    step, half = 1.25, (50, 70, 40)
+    x, y, z = (np.arange(-size, size + step, step, dtype=np.float32) for size in half)
+    center = frames[index].world((0.0, -24.0, -4.0)).astype(np.float32)
+    places = (x[:, None, None] + center[0], y[None, :, None] + center[1], z[None, None, :] + center[2])
+    bone = vertebra(Space(*places), LEVELS[index], frames[index], joints[index - 1], joints[index]) < 0
+    assert ndimage.label(bone, np.ones((3, 3, 3)))[1] == 1
+    assert euler_number(bone, connectivity=3) == 0  # one hole through it: the spinal canal
+    assert 40 < np.count_nonzero(bone) * step**3 / 1000 < 70  # ml
+    assert np.array_equal(bone, bone[::-1])  # left and right alike
+    body, canal = (frames[index].world((0.0, back, 0.0)) for back in (0.0, -LEVELS[index].depth / 2 - 9))
+    for place, expected in ((body, True), (canal, False)):
+        assert bone[tuple(np.rint((place - center + half) / step).astype(int))] == expected
+
+
 LUMBAR = ("vertebra_l1", "vertebra_l2", "vertebra_l3", "vertebra_l4", "vertebra_l5", "sacrum")
 
 
+@pytest.mark.slow
 def test_the_spinal_case_is_complete(spine: SampleCase) -> None:
     assert [volume.sequence for volume in spine.volumes] == ["CT", "T2"]
     assert spine.region == "spine_lumbar"
@@ -231,6 +254,7 @@ def test_the_spinal_case_is_complete(spine: SampleCase) -> None:
         assert item.data.shape == spine.volumes[index].dims and item.data.dtype == np.uint8
 
 
+@pytest.mark.slow
 def test_vertebrae_and_discs_are_separate(spine: SampleCase) -> None:
     parts = [mask(spine, name) > 0 for name in (*LUMBAR, "discs")]
     for one, two in itertools.combinations(parts[:-1], 2):
@@ -248,6 +272,7 @@ def test_vertebrae_and_discs_are_separate(spine: SampleCase) -> None:
     assert all(40 < part.sum() * volume.voxel_volume_mm3 / 1000 < 70 for part in parts[:5])  # ml
 
 
+@pytest.mark.slow
 def test_the_tumor_lies_in_the_dural_sac_behind_l2(spine: SampleCase) -> None:
     tumor, sac = mask(spine, "spinal_tumor") > 0, mask(spine, "spinal_canal") > 0
     assert (sac[tumor]).all()
@@ -259,6 +284,7 @@ def test_the_tumor_lies_in_the_dural_sac_behind_l2(spine: SampleCase) -> None:
     assert not (bone & (sac | (mask(spine, "nerve_roots") > 0))).any()
 
 
+@pytest.mark.slow
 def test_images_of_the_spine_show_what_the_masks_say(spine: SampleCase) -> None:
     ct, t2 = spine.volumes
     inner = ("spinal_cord", "nerve_roots", "spinal_tumor")

@@ -104,6 +104,7 @@ class Volume:
     warnings: list[DataWarning] = field(default_factory=list)
     source_files: list[Path] = field(default_factory=list)  # files to preserve verbatim
     deidentified: bool = False
+    derived_from: int | None = None  # index in IngestResult.volumes of the series it was calculated from
 
     @property
     def dims(self) -> tuple[int, int, int]:

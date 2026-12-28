@@ -52,10 +52,18 @@ _MAX_BYTES = 6 << 30
 _REASONS: dict[Kind, str] = {
     "empty": "The file is empty.",
     "archive": "This archive format is not supported. Use ZIP or upload the files directly.",
-    "picture": "Pictures are not medical images: they carry no position or scale. Upload the DICOM series.",
+    "picture": "Pictures are not medical images: they carry no position or scale.",
     "unknown": "The file is not in a format NeurOptra reads.",
 }
 _DOCUMENT = re.compile(r"\.(pdf|docx?|rtf|csv|tsv|html?|xml)$", re.IGNORECASE)
+_LISTED = 4  # files with the same fault that are listed one by one
+_MEDICAL = re.compile(
+    r"\.(dcm|dicom|ima|nii|nrrd|nhdr|mha|mhd|mg[hz]|mi[fh]|mnc|img|hdr|par|rec|stl|obj|ply|gltf|glb|"
+    r"vt[kpu]|tr[kx]|tck|gii|bvals?|bvecs?|seg|v3d|zip|gz|tar|7z|rar)$",
+    re.IGNORECASE,
+)
+# "DICOM/PAT00001/IM000012" or "00000031": names without an extension that scanners give to images
+_DICOM_NAME = re.compile(r"(?:^|[/\\])(?:[a-z]{0,5}[-_.]?\d{3,}|dicom[^/\\.]*[/\\][^.]*)$", re.IGNORECASE)
 _HEAD_WORDS = ("head", "brain", "skull", "orbit", "face", "sinus", "iac")
 _BODY_WORDS = ("spine", "lumbar", "thoracic", "cervical", "neck", "sacr", "chest", "abdomen", "pelvis")
 
@@ -99,7 +107,7 @@ def ingest_files(
             progress.report(0.1, "Recognizing the files")
         groups.setdefault(sniff(item.path), []).append(item)
     job = _Job(options, references, workdir, groups)
-    job.result.rejected += unpacked.rejected
+    job.result.rejected += _condensed(unpacked.rejected)
 
     _read_dicom(job, ScaledProgress(progress, 0.1, 0.65))
     _read_images(job, ScaledProgress(progress, 0.65, 0.8))
@@ -109,21 +117,75 @@ def ingest_files(
     for name, read in job.label_maps:
         _guard(job, name, partial(_add_masks, job, read))
     _warn_about_faces(job)
+    _name_leftovers(job, files)
+    progress.report(1.0, "Finishing the import")
+    return job.result
+
+
+def _condensed(entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """One line per reason where a reason applies to many files."""
+    names: dict[str, list[str]] = {}
+    for name, reason in entries:
+        names.setdefault(reason, []).append(name)
+    found = []
+    for reason, group in names.items():
+        if len(group) > _LISTED:
+            found.append((f"{group[0]} and {len(group) - 1:,} more", reason))
+        else:
+            found += [(name, reason) for name in group]
+    return found
+
+
+def _name_leftovers(job: _Job, chosen: list[Path]) -> None:
+    """Says what was not imported: by name where somebody could miss it, in one line otherwise.
+
+    A disc from a hospital holds pictures of every image and the files of a viewer program.
+    """
+    lines: list[tuple[str, str]] = []
+    pictures: dict[str, list[InputFile]] = {}
+    others: list[InputFile] = []
+    clutter: list[str] = []
     for kind, items in job.files.items():
         for item in items:
             if item.path in job.used:
                 continue
-            if kind in _REASONS:
-                job.reject(item.name, _REASONS[kind])
-            elif kind == "junk" and item.path in files and _DOCUMENT.search(item.name):
+            if kind == "picture":
+                extension = Path(item.name).suffix.lower()
+                pictures.setdefault(extension if len(extension) > 1 else "picture", []).append(item)
+            elif kind in ("unknown", "empty") and not _is_awaited(item.name):
+                others.append(item)
+            elif kind in _REASONS:
+                lines.append((item.name, _REASONS[kind]))
+            elif kind == "junk" and item.path in chosen and _DOCUMENT.search(item.name):
                 # Documents that come along in an archive are not worth a message, chosen ones are
-                job.reject(item.name, _REASONS["unknown"])
+                lines.append((item.name, _REASONS["unknown"]))
+            elif kind == "junk":
+                clutter.append(item.name.lower())
             elif kind in ("bval", "bvec"):
-                job.reject(
-                    item.name, "No diffusion series with matching gradient directions was uploaded with it."
-                )
-    progress.report(1.0, "Finishing the import")
-    return job.result
+                reason = "No diffusion series with matching gradient directions was uploaded with it."
+                lines.append((item.name, reason))
+    advice = "" if job.result.volumes else " Upload the DICOM series."
+    for extension, items in pictures.items():
+        reason = _REASONS["picture"] + advice
+        if len(items) <= _LISTED:
+            lines += [(item.name, reason) for item in items]
+        else:
+            lines.append((f"{len(items):,} {extension} files", reason))
+    if any(name.endswith((".exe", ".dll")) for name in clutter):
+        text = "Not medical images: a viewer program and what belongs to it."
+        lines.append((f"{len(others) + len(clutter):,} other files", text))
+    elif len(others) > _LISTED:
+        lines.append((f"{len(others):,} other files", "The files are not in a format NeurOptra reads."))
+    else:
+        lines += [
+            (item.name, _REASONS["unknown" if item.path.stat().st_size else "empty"]) for item in others
+        ]
+    job.result.rejected += _condensed(lines)
+
+
+def _is_awaited(name: str) -> bool:
+    """Whether somebody could expect a file to be an image, a model or the like, judging by its name."""
+    return bool(_MEDICAL.search(name) or _DICOM_NAME.search(name))
 
 
 def _guard(job: _Job, name: str, action: Any) -> None:

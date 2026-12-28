@@ -143,6 +143,44 @@ def test_other_kinds_of_dicom_segmentations(
     assert ("probability_map" in codes(result.warnings)) == (kind == "FRACTIONAL")
 
 
+def _packed(frames: np.ndarray, faulty: bool) -> bytes:
+    """Binary frames as pixel data: by the standard, or as a widespread faulty writer puts them."""
+    size, bits = frames[0].size, np.zeros(frames.size + 64, dtype=np.uint8)
+    byte = 0
+    for number, frame in enumerate(frames):
+        start = 8 * byte + number * size % 8 if faulty else number * size
+        bits[start : start + size] |= frame.reshape(-1)
+        byte += (size + 7) // 8 - (1 if (number + 1) * size % 8 else 0)
+    data = np.packbits(bits[: frames.size], bitorder="little").tobytes()
+    return data + b"\0" * (len(data) % 2)
+
+
+@pytest.mark.parametrize("faulty", [False, True])
+@pytest.mark.parametrize("columns", [57, 58, 59, 60, 61, 62, 63])
+def test_binary_frames_that_begin_within_a_byte(tmp_path: Path, columns: int, faulty: bool) -> None:
+    series = Series(tmp_path / "images", rows=49, columns=columns, spacing=(2.0, 2.0))
+    volume = only(ingest(series.write(), tmp_path / "first"))
+    masks = [
+        ("Ventricles", "ventricles", "#5fb8e8", ball(volume.dims, volume.affine, (4, 3, 2), 21)),
+        ("Tumor", "tumor", "#33cc77", ball(volume.dims, volume.affine, (-20, 10, -8), 13)),
+    ]
+    [(_, content)] = export_masks(masks, volume.affine, volume, volume.source_files, "dicom-seg", True)
+    ds = pydicom.dcmread(pydicom.filebase.DicomBytesIO(content))
+    frames = ds.pixel_array.astype(np.uint8)
+    used = (frames.size + 7) // 8
+    assert _packed(frames, False)[:used] == ds.PixelData[:used]  # the test packs like the library
+    ds.PixelData = _packed(frames, faulty)
+    ds.save_as(tmp_path / "seg.dcm")
+    result = ingest([tmp_path / "seg.dcm"], tmp_path / "work", [GridReference(volume.dims, volume.affine)])
+    assert [item.mask.name for item in result.masks] == ["Ventricles", "Tumor"]
+    for item, (_, _, _, expected) in zip(result.masks, masks, strict=True):
+        assert dice(item.mask.data, expected) > (0.995 if faulty else 0.9999)
+    # Only these remainders make the faulty writer go wrong
+    corrected = faulty and 49 * columns % 8 in (3, 5, 6, 7)
+    assert ("shifted_frames" in codes(result.warnings)) == corrected
+    assert all(bool(item.mask.limitations) == corrected for item in result.masks)
+
+
 def test_a_mask_from_the_same_upload_is_attached_to_its_series(tmp_path: Path) -> None:
     affine = np.diag([2.0, 2, 2, 1])
     affine[:3, 3] = [-40, -50, -30]

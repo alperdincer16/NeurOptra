@@ -19,6 +19,18 @@ from scipy import ndimage
 
 from neuroptra.imaging.archive import InputFile
 from neuroptra.imaging.classify import Acquisition, agent_given, as_strings, classify
+from neuroptra.imaging.derived import (
+    Content,
+    Origin,
+    average_of_directions,
+    cannot_be_negative,
+    connect,
+    content_of,
+    described,
+    is_calculated,
+    says_isotropic,
+    unit_key,
+)
 from neuroptra.imaging.dicom_deid import deidentify, replace_uid, write_deidentified
 from neuroptra.imaging.dicom_headers import (
     DicomFile,
@@ -42,7 +54,7 @@ from neuroptra.imaging.dicom_stack import (
 )
 from neuroptra.imaging.dicom_tags import number_of, text_of, value_of
 from neuroptra.imaging.geometry import LPS_TO_RAS, canonicalize, plane_of
-from neuroptra.imaging.naming import clean_description
+from neuroptra.imaging.naming import clean_description, mentions_contrast
 from neuroptra.imaging.types import (
     DataWarning,
     ImagingError,
@@ -57,11 +69,19 @@ from neuroptra.imaging.values import INT16
 log = logging.getLogger(__name__)
 
 _AIR = -1024.0
+_LISTED = 4  # series with the same fault that are listed one by one
 _LOSSY = ("1.2.840.10008.1.2.4.50", "1.2.840.10008.1.2.4.51", "1.2.840.10008.1.2.4.81")
 _LOCALIZER = re.compile(
     r"localizer|localiser|\bscout\b|\bsurvey\b|topogram|surview|scanogram|\b(?:3|three)?\s*-?pl(?:ane)?[\s_-]*loc|\bloc\b",
     re.IGNORECASE,
 )
+# RescaleType without spaces, and how the unit is shown
+_MR_UNITS = {
+    "10^-6MM^2/S": "10⁻⁶ mm²/s",
+    "10^-3MM^2/S": "10⁻³ mm²/s",
+    "MRAD": "mrad",
+    "RAD": "rad",
+}
 Pixels = npt.NDArray[Any]
 
 
@@ -123,14 +143,18 @@ def _decode_reason(path: Path, problem: Exception) -> str:
 
 
 def _grouped(entries: list[tuple[InputFile, str, str]]) -> list[tuple[str, str]]:
-    """One line per series and reason instead of one per file."""
-    groups: dict[tuple[str, str], list[InputFile]] = {}
+    """One line per series and reason, or one per reason if it applies to many series."""
+    reasons: dict[str, dict[str, list[InputFile]]] = {}
     for item, series, reason in entries:
-        groups.setdefault((series, reason), []).append(item)
+        reasons.setdefault(reason, {}).setdefault(series, []).append(item)
     found = []
-    for (_, reason), items in groups.items():
-        more = f" and {len(items) - 1} more" if len(items) > 1 else ""
-        found.append((f"{items[0].name}{more}", reason))
+    for reason, series_of in reasons.items():
+        groups = list(series_of.values())
+        if len(groups) > _LISTED:
+            groups = [[item for group in groups for item in group]]
+        for items in groups:
+            more = f" and {len(items) - 1:,} more" if len(items) > 1 else ""
+            found.append((f"{items[0].name}{more}", reason))
     return found
 
 
@@ -150,6 +174,7 @@ def read_dicom(
     result.warnings += _upload_warnings(headers)
 
     reader = _Reader(options, workdir / "clean" / "dicom", salt=options.uid_salt)
+    origins: list[Origin] = []
     total = max(len(stacks), 1)
     examinations = _examinations(headers)
     for number, stack in enumerate(stacks):
@@ -162,13 +187,96 @@ def read_dicom(
             continue
         if len(set(examinations.values())) > 1 and stack.first.file.study in examinations:
             volume.metadata["examination"] = examinations[stack.first.file.study]
+        origins.append(_origin(volume, len(result.volumes), stack))
         result.volumes.append(volume)
+    connect(origins)
     for file in headers.files:
         if (reason := reader.broken.get(file.item.path)) is not None:
             rejected.append((file.item, file.series, reason))
     result.segmentations = headers.segmentations
     result.rejected = _grouped(_unique(rejected))
     return result
+
+
+def _content(sets: list[list[Frame]]) -> Content | None:
+    """What the images of a volume show if it is not the plain signal."""
+    first = sets[0][0]
+    dataset = first.file.dataset
+    text = f"{text_of(dataset, 'SeriesDescription')} {text_of(dataset, 'ProtocolName')}"
+    content = content_of(first.image_type, first.unit, text)
+    weighted = [frames[0] for frames in sets if (frames[0].b_value or 0.0) > 0]
+    single = len({frame.b_value for frame in weighted}) == len(weighted) > 0
+    if (content is None or content.role == "part") and single and is_calculated(first.image_type):
+        where = Groups(dataset, first.index or 0).item("MRDiffusionSequence")
+        stated = text_of(where, "DiffusionDirectionality").upper() == "ISOTROPIC" or says_isotropic(text)
+        if stated or all(frame.b_vector is None for frame in weighted):
+            return average_of_directions(weighted[0].b_value if len(sets) == 1 else None)
+    return content
+
+
+def _origin(volume: Volume, index: int, stack: Stack) -> Origin:
+    """The header fields that tell which measurement a volume comes from."""
+    frame = stack.first
+    dataset = frame.file.dataset
+    acquisitions, instances, sources = set(), set(), set()
+    complete = True
+    for file in {id(frame.file): frame.file for frames in stack.frames for frame in frames}.values():
+        instances.add(file.sop_uid)
+        sources |= {text_of(item, "ReferencedSOPInstanceUID") for item in _source_images(file.dataset)}
+        moment = _moment(file.dataset)
+        complete &= moment is not None
+        if moment is not None:
+            acquisitions.add((text_of(file.dataset, "AcquisitionNumber"), *moment))
+    text = f"{text_of(dataset, 'SeriesDescription')} {text_of(dataset, 'ProtocolName')}"
+    agent = agent_given(_agent(dataset))
+    said = mentions_contrast(text)
+    return Origin(
+        volume,
+        index,
+        frame.file.series,
+        frame.file.study,
+        frame.file.frame_of_reference,
+        frame.image_type,
+        _content(stack.frames),
+        (number_of(dataset, "RepetitionTime"), frame.echo, number_of(dataset, "FlipAngle")),
+        frame.kernel,
+        frozenset(acquisitions) if complete else frozenset(),
+        frozenset(instances),
+        frozenset(source for source in sources if source),
+        [state for state in (said if said is not None else agent,) if state is not None],
+    )
+
+
+def _source_images(dataset: pydicom.Dataset) -> list[pydicom.Dataset]:
+    """The images an image was calculated from, where the header names them."""
+    found = list(value_of(dataset, "SourceImageSequence") or [])
+    for keyword in ("SharedFunctionalGroupsSequence", "PerFrameFunctionalGroupsSequence"):
+        for group in value_of(dataset, keyword) or []:
+            for item in value_of(group, "DerivationImageSequence") or []:
+                found += value_of(item, "SourceImageSequence") or []
+    return found
+
+
+def _moment(dataset: pydicom.Dataset) -> tuple[str, float] | None:
+    """Date and time of day (in seconds) of the acquisition, None if missing or erased."""
+    both = text_of(dataset, "AcquisitionDateTime")
+    day = both[:8] or text_of(dataset, "AcquisitionDate") or text_of(dataset, "StudyDate")
+    seconds = _clock(both[8:] or text_of(dataset, "AcquisitionTime"))
+    return (day, seconds) if seconds else None  # erased times are often written as zero
+
+
+def _clock(text: str) -> float | None:
+    """A DICOM time of day in seconds."""
+    match = re.match(r"(\d{2}):?(\d{2}):?(\d{2}(?:\.\d+)?)", text)
+    return round(3600 * int(match[1]) + 60 * int(match[2]) + float(match[3]), 3) if match else None
+
+
+def _agent(dataset: pydicom.Dataset) -> str | None:
+    """The contrast agent field, None if there is none."""
+    agent = value_of(dataset, "ContrastBolusAgent")
+    if agent is None and value_of(dataset, "ContrastBolusAgentSequence") is not None:
+        return "yes"
+    return None if agent is None else str(agent)
 
 
 def _unique(entries: list[tuple[InputFile, str, str]]) -> list[tuple[InputFile, str, str]]:
@@ -217,12 +325,12 @@ def _collect(files: list[DicomFile], stacks: list[Stack], rejected: list[tuple[I
     found: list[Stack] = []
     small: list[Frame] = []
     for group in groups:
-        for part in separate(group):
+        for part, name in separate(group):
             stack = to_stack(part)
             along = distances(stack.frames[0], stack.first.normal)
             numbers = np.array([frame.instance for frame in stack.frames[0]])
             for block in blocks(along, numbers):
-                piece = Stack([frames[block] for frames in stack.frames], list(stack.warnings))
+                piece = Stack([frames[block] for frames in stack.frames], list(stack.warnings), name)
                 if len(piece.frames[0]) < FEWEST_SLICES:
                     small += [frame for frames in piece.frames for frame in frames]
                 else:
@@ -283,7 +391,8 @@ def _build(stack: Stack, reader: _Reader, report: Callable[[float, str], None]) 
     is_ct = first.file.modality == "CT"
     if shifts is not None:
         warnings.append(_tilt_warning(sets[0], normal, is_ct))
-    data = _assemble(sets, pixels, plan, shifts, extra, is_ct)
+    masked = first.file.modality == "MR" and cannot_be_negative(first.image_type, first.unit)
+    data = _assemble(sets, pixels, plan, shifts, extra, is_ct, masked)
     data, sets = _drop_repeated(data, sets, warnings)
 
     lps = np.eye(4)
@@ -292,7 +401,7 @@ def _build(stack: Stack, reader: _Reader, report: Callable[[float, str], None]) 
     lps[:3, 2] = normal * plan.step
     lps[:3, 3] = origin
     data, affine = canonicalize(data, LPS_TO_RAS @ lps)
-    return _describe(np.ascontiguousarray(data), affine, sets, plan, reader, warnings)
+    return _describe(np.ascontiguousarray(data), affine, sets, plan, reader, warnings, stack.part)
 
 
 def _thickness(frame: Frame) -> float | None:
@@ -338,8 +447,11 @@ def _tilt_warning(frames: list[Frame], normal: npt.NDArray[np.float64], is_ct: b
     )
 
 
-def _physical(frame: Frame, stored: Pixels, is_ct: bool) -> tuple[Pixels, bool]:
-    """Rescaled values, and whether they are whole numbers."""
+def _physical(frame: Frame, stored: Pixels, is_ct: bool, masked: bool) -> tuple[Pixels, bool]:
+    """Rescaled values, and whether they are whole numbers.
+
+    ``masked`` stands for calculated images in which a stored zero means that there is no value.
+    """
     dataset = frame.file.dataset
     whole = (
         float(frame.slope).is_integer() and float(frame.intercept).is_integer() and stored.dtype.kind in "iu"
@@ -355,6 +467,10 @@ def _physical(frame: Frame, stored: Pixels, is_ct: bool) -> tuple[Pixels, bool]:
         outside = (stored >= low) & (stored <= high)
         if outside.any():
             values = np.where(outside, np.asarray(_AIR, dtype=values.dtype), values)
+    if masked and frame.intercept < 0:
+        # With the offset, places without a value would get a negative diffusion coefficient or
+        # brightness, which cannot exist, and another one in every slice with its own offset
+        values = np.where(stored == 0, np.asarray(0, dtype=values.dtype), values)
     return values, whole
 
 
@@ -365,6 +481,7 @@ def _assemble(
     shifts: npt.NDArray[np.float64] | None,
     extra: tuple[int, int],
     is_ct: bool,
+    masked: bool,
 ) -> Pixels:
     """Fills the regular grid, keeping whole numbers whole."""
     first = pixels[id(sets[0][0])]
@@ -386,7 +503,7 @@ def _assemble(
         for i, frame in enumerate(frames):
             if i not in wanted:
                 continue
-            values, whole = _physical(frame, pixels.pop(id(frame)), is_ct)
+            values, whole = _physical(frame, pixels.pop(id(frame)), is_ct, masked)
             all_whole &= whole
             if shifts is not None:
                 values = _shift(values, shifts[i], extra, fill, whole)
@@ -449,6 +566,7 @@ def _describe(
     plan: Layout,
     reader: _Reader,
     warnings: list[DataWarning],
+    part: str,
 ) -> Volume:
     """Header information that is useful and not identifying."""
     middle = sets[0][len(sets[0]) // 2]
@@ -461,9 +579,7 @@ def _describe(
     weights = tuple(sets[t][0].b_value for t in range(len(sets)))
     b_values = tuple(value for value in weights if value is not None)
     vectors = {frames[0].b_vector for frames in sets if frames[0].b_vector and (frames[0].b_value or 0) > 50}
-    agent = value_of(dataset, "ContrastBolusAgent")
-    if agent is None and value_of(dataset, "ContrastBolusAgentSequence") is not None:
-        agent = "yes"
+    agent = _agent(dataset)
     groups = Groups(dataset, middle.index or 0)
     timing = groups.item("MRTimingAndRelatedParametersSequence")
     tr = number_of(timing, "RepetitionTime") or number_of(dataset, "RepetitionTime")
@@ -484,7 +600,8 @@ def _describe(
             ti=ti,
             flip=flip,
             three_d=text_of(dataset, "MRAcquisitionType") == "3D",
-            agent=None if agent is None else str(agent),
+            agent=agent,
+            unit=middle.unit,
             angio=text_of(dataset, "AngioFlag").upper() == "Y",
             b_values=b_values,
             directions=len(vectors),
@@ -530,8 +647,15 @@ def _describe(
                 [round(-v[0], 4), round(-v[1], 4), round(v[2], 4)] if (v := frames[0].b_vector) else [0, 0, 0]
                 for frames in sets
             ]
-    elif len(sets) > 1 and tr and modality == "MR":
-        metadata["frame_spacing_s"] = round(tr / 1000.0, 4)
+    elif len(sets) > 1:
+        spacing, dynamic = _time_between(sets, tr)
+        metadata["frame_spacing_s"] = spacing
+        if not dynamic:
+            text = (
+                f"The series has {len(sets)} images at every position, and its header does not say how they "
+                "differ. They are shown as frames in the order of their numbers; this is not a time series."
+            )
+            warnings.append(DataWarning("unexplained_images", "warning", text))
     paths = list(dict.fromkeys(frame.file.item.path for frames in sets for frame in frames))
 
     def uid(value: str) -> str | None:
@@ -543,7 +667,7 @@ def _describe(
         modality,
         sequence,
         source,
-        description=_title(shown, options.deidentify),
+        description=_name(shown, options.deidentify, _content(sets), part),
         unit=unit,
         source_format="dicom",
         window=window,
@@ -559,6 +683,42 @@ def _describe(
     if options.sequence is not None:
         volume.sequence, volume.sequence_source = options.sequence, "user"
     return volume
+
+
+def _name(shown: pydicom.Dataset, deidentify: bool, content: Content | None, part: str) -> str:
+    """What the series is called, and what it shows where the name does not tell."""
+    title = _title(shown, deidentify)
+    if content is not None and content.role != "part":
+        return described(title, content.label, content.said)
+    return described(title, part)
+
+
+def _time_between(sets: list[list[Frame]], tr: float | None) -> tuple[float | None, bool]:
+    """Seconds between two time frames if they can be told, and whether these are time frames."""
+    images = [frames[0] for frames in sets]
+    clocks = []
+    for image in images:
+        content = Groups(image.file.dataset, image.index or 0).item("FrameContentSequence")
+        both = text_of(content, "FrameAcquisitionDateTime")
+        trigger = number_of(image.file.dataset, "TriggerTime")
+        moment = _moment(image.file.dataset) if image.index is None else None
+        clocks.append(
+            (
+                _clock(both[8:]),
+                moment[1] if moment is not None else None,
+                trigger / 1000.0 if trigger is not None else None,
+            )
+        )
+    for column in zip(*clocks, strict=True):
+        times = np.array([value for value in column if value is not None])
+        if len(times) == len(sets) and (np.diff(times) > 0).all():
+            return round(float(np.median(np.diff(times))), 4), True
+    numbered = len({image.temporal for image in images}) == len(sets)
+    echo_planar = "EP" in as_strings(value_of(images[0].file.dataset, "ScanningSequence"))
+    if numbered or echo_planar:
+        # Echo planar imaging takes one volume per repetition; other techniques need many
+        return (round(tr / 1000.0, 4) if echo_planar and tr else None), True
+    return None, False
 
 
 def _title(dataset: pydicom.Dataset, deidentify: bool) -> str:
@@ -604,7 +764,7 @@ def _unit(
     warnings: list[DataWarning],
 ) -> str:
     if modality != "CT":
-        return "a.u."
+        return _MR_UNITS.get(unit_key(frame.unit), "a.u.")
     stated = text_of(dataset, "RescaleType").upper()
     if stated in ("", "HU", "US") and not (frame.slope == 1.0 and frame.intercept == 0.0 and data.min() >= 0):
         return "HU"

@@ -175,6 +175,42 @@ def test_screenshots_dose_reports_and_mosaics_are_rejected_with_a_reason(tmp_pat
         assert result.rejected and len(result.rejected[0][1]) > 20, name
 
 
+@pytest.mark.parametrize(
+    ("sop_class", "hint"),
+    [
+        ("1.2.840.10008.5.1.4.1.1.481.3", "Convert them to a mask"),  # contours of radiotherapy planning
+        ("1.2.840.10008.5.1.4.1.1.481.2", "Radiotherapy"),
+        ("1.2.840.10008.5.1.4.1.1.104.1", "documents"),
+        ("1.2.840.10008.5.1.4.1.1.11.1", "Presentation"),
+        ("1.2.840.10008.5.1.4.1.1.66.5", "STL"),
+        ("1.2.840.10008.5.1.4.1.1.66.1", "registration"),
+        ("1.2.840.10008.5.1.4.1.1.1.1", "radiographs"),
+        ("1.2.840.10008.5.1.4.1.1.12.1", "angiography"),
+        ("1.2.840.10008.5.1.4.1.1.6.1", "Ultrasound"),
+    ],
+)
+def test_other_dicom_objects_are_named(tmp_path: Path, sop_class: str, hint: str) -> None:
+    def other(_: int, ds: Dataset) -> Dataset:
+        ds.SOPClassUID = ds.file_meta.MediaStorageSOPClassUID = sop_class
+        return ds
+
+    result = ingest(Series(tmp_path / "in").write(other)[:1], tmp_path / "work")
+    assert not result.volumes and not result.masks
+    assert [reason for _, reason in result.rejected if hint in reason], result.rejected
+
+
+def test_positron_emission_images_are_volumes(tmp_path: Path) -> None:
+    """Their object class begins with the digits of the class for plain radiographs."""
+
+    def pet(_: int, ds: Dataset) -> Dataset:
+        ds.SOPClassUID = ds.file_meta.MediaStorageSOPClassUID = "1.2.840.10008.5.1.4.1.1.128"
+        ds.Modality = "PT"
+        return ds
+
+    volume = only(ingest(Series(tmp_path / "in").write(pet), tmp_path / "work"))
+    assert (volume.modality, volume.sequence) == ("OTHER", "OTHER")
+
+
 def test_the_same_series_sent_twice_is_imported_once(tmp_path: Path) -> None:
     first = Series(tmp_path / "one")
     again = Series(

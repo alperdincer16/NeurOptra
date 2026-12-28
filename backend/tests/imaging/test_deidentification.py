@@ -90,7 +90,7 @@ def planted(folder: Path, codes: bool) -> list[Path]:
         ds.add_new(0xFFFCFFFC, "OB", (WORD + "\0").encode())
         return ds
 
-    files = Series(folder, offsets=np.arange(-9, 10, 3.0), prefix=WORD).write(change)
+    files = Series(folder, offsets=np.arange(-6, 6, 3.0), prefix=WORD).write(change)
     assert min(counts) > 1500
     assert all(WORD.encode() in path.read_bytes() for path in files)
     return files

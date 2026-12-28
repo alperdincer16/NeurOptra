@@ -28,9 +28,11 @@ _T1 = _any(
 )
 _T2 = re.compile(r"\bt2\w*")
 _RULES: tuple[tuple[re.Pattern[str], Sequence_], ...] = (
+    # Calculated from the diffusion coefficient, but not one: bright where that is low
+    (_any(r"\be{1,2}\s?adc\b", r"\bexp(?:onential)?\s?(?:adc|apparent)"), "OTHER"),
     (_any(r"\badc\w*", r"\bapparent diffusion"), "ADC"),
     (_any(r"\bcta\b", r"\bct\s?angio"), "CTA"),
-    (_any(r"\bdti\b", r"\btensor\b", r"\b\d+\s?dir(?:s|ections?)?\b"), "DTI"),
+    (_any(r"\bdti\b", r"\btensor\b", r"\b\d+\s?dir(?:s|ections?)?\b(?! (?:ap|pa|lr|rl|is|si)\b)"), "DTI"),
     (
         _any(
             r"\bdwi\w*|\bdiff(?:usion)?\b|\btracew?\b|\bresolve\b",
@@ -77,7 +79,7 @@ def sequence_from_text(text: str) -> Sequence_ | None:
     has_t1, has_t2 = bool(_T1.search(lowered)), bool(_T2.search(lowered))
     if re.search(r"\bt2\s?(?:\*|star)|\bt2s\b|\bhemo\b|\bgre\b(?!.*t[12])", lowered):
         return "OTHER"
-    if re.search(r"flair|\bdark\s?fluid\b", lowered) and (has_t2 or not has_t1):
+    if re.search(r"flair|\bt2f\b|\bdark\s?fluid\b", lowered) and (has_t2 or not has_t1):
         return "FLAIR"
     if has_t1 and not has_t2:
         return "T1C" if mentions_contrast(text) else "T1"
@@ -93,7 +95,8 @@ def sequence_from_text(text: str) -> Sequence_ | None:
 # Words that describe an acquisition and cannot identify anybody. Negations must be in the list:
 # dropping one would turn the meaning around.
 _VOCABULARY = (
-    "t1 t1w t2 t2w t1c t1c+ t1ce t1gd t2* t2star t2fs pd pdw flair dwi adc swi swan dti mra mrv ct cta ncct",
+    "t1 t1w t1n t2 t2w t2f t1c t1c+ t1ce t1gd t2* t2star t2fs pd pdw flair dwi adc swi swan dti mra mrv ct",
+    "cta ncct",
     "tof bold fmri trace tracew diffusion diff perfusion dsc dce asl rcbv rcbf fa ax axial axi tra trans",
     "transverse sag sagittal cor coronal obl oblique 2d 3d 4d iso isotropic se tse fse gre gr ge epi ep2d ir",
     "spgr fspgr bravo mprage mp2rage vibe space cube vista ciss fiesta haste stir tirm blade propeller",

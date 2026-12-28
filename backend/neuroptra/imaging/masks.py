@@ -348,7 +348,7 @@ def fit(
         return [_imported(label_map, item, item.data, carrier, None, None, []) for item in label_map.pieces]
 
     reference, upload, dims, target = chosen.reference, chosen.upload, chosen.dims, chosen.affine
-    result = []
+    result, transferred = [], False
     for piece in label_map.pieces:
         data, resampled = place(piece.data, label_map.affine, dims, target)
         notes = []
@@ -357,6 +357,7 @@ def fit(
             warnings.append(DataWarning("empty_mask", "warning", text))
             continue
         if resampled:
+            transferred = True
             before = np.count_nonzero(piece.data) * abs(np.linalg.det(label_map.affine[:3, :3]))
             after = np.count_nonzero(data) * abs(np.linalg.det(target[:3, :3]))
             change = 100 * (after / before - 1)
@@ -366,7 +367,7 @@ def fit(
             )
         volume = volumes[upload] if upload is not None else None
         result.append(_imported(label_map, piece, data, volume, reference, upload, notes))
-    if any(mask.mask.limitations for mask in result):
+    if transferred:
         warnings.append(
             DataWarning(
                 "mask_resampled",
@@ -378,6 +379,10 @@ def fit(
     return result
 
 
+# Warnings about a file that a reader of the mask must know as well
+_ABOUT_THE_OUTLINE = ("probability_map", "shifted_frames")
+
+
 def _imported(
     label_map: LabelMap,
     piece: Piece,
@@ -387,6 +392,7 @@ def _imported(
     upload: int | None,
     notes: list[str],
 ) -> ImportedMask:
+    notes = [item.message for item in label_map.warnings if item.code in _ABOUT_THE_OUTLINE] + notes
     mask = Mask(np.ascontiguousarray(data), piece.name, piece.structure, "imported", limitations=notes)
     return ImportedMask(mask, volume, reference, label_map.raw.item.path, upload)
 

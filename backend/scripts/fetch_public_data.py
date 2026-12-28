@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-HOST = "https://idc-open-data.s3.amazonaws.com"
+HOSTS = ("https://idc-open-data.s3.amazonaws.com", "https://idc-open-data-two.s3.amazonaws.com")
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,7 @@ class Study:
     source: str
     citation: str
     series: tuple[tuple[str, str], ...]  # folder name, series identifier in the archive
+    host: str = HOSTS[0]
 
 
 STUDIES = {
@@ -91,18 +92,34 @@ STUDIES = {
             ("seg_vertebrae", "6b3ec88e-10af-47ba-b22c-f95f8a857ac8"),
         ),
     ),
+    "ct-and-head-mr": Study(
+        "Whole-body CT and head MR of the same person, six days apart (for registration)",
+        179,
+        "CC BY 3.0, https://creativecommons.org/licenses/by/3.0/",
+        "ACRIN-NSCLC-FDG-PET, patient ACRIN-NSCLC-FDG-PET-099, https://doi.org/10.7937/tcia.2019.30ilqfcl",
+        "Kinahan P, Muzi M, Bialecki B, Herman B, Coombs L. Data from the ACRIN 6668 Trial NSCLC-FDG-PET. "
+        "The Cancer Imaging Archive, 2019.",
+        (
+            ("ct", "8db0b44e-21e4-4e8d-867c-e6fde1772bfa"),
+            ("t1", "fc2776d9-f42b-4c18-aaa6-2bb75daa135c"),
+            ("t1_sag", "2dd997fa-a419-455a-ac4f-abb502fc50e7"),
+            ("t1c_cor", "83d79ff8-0ff8-4933-b262-662b02910ac4"),
+            ("t2", "b792397f-0b0e-4e3e-9907-fd8827dfa195"),
+        ),
+        HOSTS[1],
+    ),
 }
 
 
 def get(url: str) -> bytes:
-    if not url.startswith(HOST + "/"):
+    if not url.startswith(tuple(f"{host}/" for host in HOSTS)):
         raise ValueError("Only the public archive is contacted.")
     with urllib.request.urlopen(url, timeout=120) as answer:  # noqa: S310 - fixed https host
         content: bytes = answer.read()
     return content
 
 
-def files_of(series: str) -> list[tuple[str, int]]:
+def files_of(host: str, series: str) -> list[tuple[str, int]]:
     """Keys and sizes of all files of a series."""
     found: list[tuple[str, int]] = []
     token = ""
@@ -110,7 +127,7 @@ def files_of(series: str) -> list[tuple[str, int]]:
         query = {"list-type": "2", "prefix": f"{series}/"}
         if token:
             query["continuation-token"] = token
-        page = get(f"{HOST}/?{urllib.parse.urlencode(query)}").decode("utf-8")
+        page = get(f"{host}/?{urllib.parse.urlencode(query)}").decode("utf-8")
         found += [
             (key, int(size))
             for key, size in re.findall(r"<Key>([^<]+)</Key>.*?<Size>(\d+)</Size>", page, re.DOTALL)
@@ -126,7 +143,7 @@ def download(study: Study, target: Path) -> int:
     """Loads the files that are not there yet. Returns the number of bytes on disk."""
     jobs: list[tuple[str, int, Path]] = []
     for folder, series in study.series:
-        files = files_of(series)
+        files = files_of(study.host, series)
         if not files:
             raise RuntimeError(f"The archive no longer holds the series {series}.")
         (target / folder).mkdir(parents=True, exist_ok=True)
@@ -135,7 +152,7 @@ def download(study: Study, target: Path) -> int:
     def load(job: tuple[str, int, Path]) -> int:
         key, size, path = job
         if not path.exists() or path.stat().st_size != size:
-            content = get(f"{HOST}/{urllib.parse.quote(key)}")
+            content = get(f"{study.host}/{urllib.parse.quote(key)}")
             if len(content) != size:
                 raise RuntimeError(f"{key} arrived incomplete. Run the command again.")
             path.write_bytes(content)
