@@ -95,6 +95,26 @@ def test_missing_slices_stay_empty_at_their_place(tmp_path: Path) -> None:
     assert "3" in found.message
 
 
+def test_a_series_that_lacks_every_fourth_slice_says_so(tmp_path: Path) -> None:
+    """Seen in a public archive: too many holes to leave them empty."""
+    series = Series(tmp_path / "in", scene=ramp)
+    files = series.write(lambda index, ds: None if index % 4 == 3 else ds)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert volume.dims[2] == 33 and errors(volume, ramp).max() <= 1.5
+    [found] = [warning for warning in volume.warnings if warning.code == "uneven_spacing"]
+    assert "8 of 33 slices seem to be missing" in found.message and "interpolated" in found.message
+
+
+def test_thicker_slices_in_one_part_are_not_called_missing(tmp_path: Path) -> None:
+    """A usual way to scan a head: thin slices through the base of the skull, thicker ones above."""
+    offsets = np.concatenate([np.arange(-45, 0, 2.5), np.arange(0, 50, 5.0)])
+    series = Series(tmp_path / "in", scene=ramp, offsets=offsets, header={"SliceThickness": "2.5"})
+    volume = only(ingest(series.write(), tmp_path / "work"))
+    assert errors(volume, ramp).max() <= 1.5
+    [found] = [warning for warning in volume.warnings if warning.code == "uneven_spacing"]
+    assert "missing" not in found.message and "2.50 to 5.00 mm" in found.message
+
+
 def test_uneven_spacing_is_resampled_and_reported(tmp_path: Path) -> None:
     offsets = np.concatenate([np.arange(-48, 0, 2.5), np.arange(0, 50, 5.0)])
     series = Series(tmp_path / "in", scene=ramp, offsets=offsets, header={"SliceThickness": "5"})

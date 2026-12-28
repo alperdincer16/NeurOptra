@@ -289,6 +289,11 @@ def layout(along: npt.NDArray[np.float64], thickness: float | None) -> Layout:
         f"The slices are {gaps.min():.2f} to {gaps.max():.2f} mm apart. They were interpolated to an even "
         f"spacing of {step:.2f} mm."
     )
+    wide = whole > 1
+    if regular.all() and not (wide[1:] & wide[:-1]).any():  # not just a part with thicker slices
+        missing = int(whole.sum()) + 1 - n
+        text = f"{missing} of {n + missing} slices seem to be missing, spread over the whole series. {text}"
+        text += " Upload the complete series if you have it."
     if empty:
         text += f" {empty} slices in wider gaps were left empty."
     return Layout(
