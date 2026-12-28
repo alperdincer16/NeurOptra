@@ -62,12 +62,12 @@ for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
       showHint(id);
       if (outlineDraft()?.tool !== id) setDraft(null);
       if (!layerObjects(id).length) toast.info(`No ${tissueNames[id]} surface in this step`, { description: `Build a surface from a segmentation of the ${tissueNames[id]} first, or show it if it is hidden.` });
-      aimAt(layerObjects(id).map((o) => o.mesh_id), layersAbove(LAYER_OF[id]));
+      aimAt(() => ({ targets: layerObjects(id).map((o) => o.mesh_id), above: layersAbove(LAYER_OF[id]) }));
     },
     deactivate() {
       stroke = null;
       dragging = null;
-      aimAt([], []);
+      aimAt(null);
       setDraft(null);
     },
     down(p) {

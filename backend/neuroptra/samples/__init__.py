@@ -15,5 +15,7 @@ def build_sample(name: str, progress: Progress) -> SampleCase:
 
         return cranial.build(progress)
     if name == "spine":
-        raise ImagingError("not_available", "This sample case is not available yet.")
+        from neuroptra.samples import spine
+
+        return spine.build(progress)
     raise ImagingError("unknown_sample", f"There is no sample case with the name '{name}'.")

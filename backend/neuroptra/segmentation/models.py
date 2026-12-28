@@ -157,6 +157,9 @@ class Model:
         elif about.format == "nnunet":
             found += ["dataset.json", "plans.json"]
             found += [f"fold_{fold}/{self.checkpoint}" for fold in about.folds]
+        else:
+            own = (part.removeprefix("{model}/") for part in about.command if part.startswith("{model}/"))
+            found += [name for name in own if (self.folder / name).is_file()]
         return list(dict.fromkeys(found))
 
 
@@ -401,7 +404,8 @@ def _sha256(path: Path) -> str:
 def check_files(model: Model) -> str:
     """Compares the files with the description. Returns one checksum that identifies them all."""
     total = hashlib.sha256()
-    for name in sorted(model.needed_files()):
+    # The description belongs to it: it says how the model is started and what its labels mean.
+    for name in sorted({DESCRIPTION, *model.needed_files()}):
         found = _sha256(model.folder / name)
         if model.about.files.get(name, found) != found:
             log.error("Model %s: the file %s differs from its checksum", model.about.id, name)

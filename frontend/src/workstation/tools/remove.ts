@@ -146,13 +146,13 @@ for (const piece of HANDPIECES) {
     activate() {
       setView({ hint: id === 'drill' ? 'Hold on the bone to drill; keep still to go deeper. Drag beside it to turn the view. Shift+wheel changes the size.' : 'Hold on the tumor to remove it, or choose a method on the right.' });
       if (!piece.targets().length) toast.info(piece.missing);
-      aimAt(piece.targets(), layersAbove(id === 'drill' ? 'bone' : 'tumor'));
+      aimAt(() => ({ targets: piece.targets(), above: layersAbove(id === 'drill' ? 'bone' : 'tumor') }));
     },
     deactivate() {
       if (held) clearInterval(held.timer);
       held = null;
       hovered = null;
-      aimAt([], []);
+      aimAt(null);
       void finish();
     },
     down(p) {
@@ -247,11 +247,11 @@ registerTool({
   cursor: (p) => (p.on === '3d' && p.hit ? 'crosshair' : 'grab'),
   activate() {
     setView({ hint: 'Click a lamina or spinous process to place the opening, then adjust it with the handles. Enter removes the bone.' });
-    aimAt(objectsOf(['bone']).map((o) => o.mesh_id), layersAbove('bone'));
+    aimAt(() => ({ targets: objectsOf(['bone']).map((o) => o.mesh_id), above: layersAbove('bone') }));
   },
   deactivate() {
     drag = null;
-    aimAt([], []);
+    aimAt(null);
     clearAccess();
   },
   down(p) {

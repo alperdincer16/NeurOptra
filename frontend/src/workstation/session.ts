@@ -241,23 +241,28 @@ export class MeshStore extends Emitter {
   /** Local versions that nothing has shown for a while, compressed without loss: they exist nowhere else */
   private readonly parked = new Map<string, Uint8Array<ArrayBuffer>>();
   private readonly errors = new Map<string, string>();
+  /** Former ids of stored versions; work that began before still asks for them */
+  private readonly renamed = new Map<string, string>();
   private readonly queue = new Queue(3);
   constructor(private readonly background: GeometryClient, private readonly signal: AbortSignal, private readonly budget = SURFACE_BUDGET) {
     super();
   }
 
+  private known(versionId: string): string {
+    return this.renamed.get(versionId) ?? versionId;
+  }
   /** What can be drawn now: possibly a preview, possibly nothing yet. */
   peek(versionId: string): Surface | null {
-    const surface = this.surfaces.get(versionId) ?? null;
+    const surface = this.surfaces.get(this.known(versionId)) ?? null;
     if (surface) surface.usedAt = performance.now();
     return surface;
   }
   error(versionId: string): string | null {
-    return this.errors.get(versionId) ?? null;
+    return this.errors.get(this.known(versionId)) ?? null;
   }
   /** Exact geometry if it is in memory. Never a preview. */
   exact(versionId: string): MeshData | null {
-    const surface = this.surfaces.get(versionId);
+    const surface = this.surfaces.get(this.known(versionId));
     return surface && !surface.preview ? surface.data : null;
   }
 
@@ -265,7 +270,10 @@ export class MeshStore extends Emitter {
   data(versionId: string): Promise<MeshData> {
     const exact = this.exact(versionId);
     if (exact) return Promise.resolve(exact);
-    return this.full.get(versionId) ?? this.unpark(versionId) ?? Promise.reject(new Error('This surface is no longer in memory. Reload the page.'));
+    const id = this.known(versionId);
+    // Stored in the meantime, and dropped from memory after that
+    if (id !== versionId && !this.full.has(id)) return this.load({ id, triangle_count: 0 }, 0);
+    return this.full.get(id) ?? this.unpark(id) ?? Promise.reject(new Error('This surface is no longer in memory. Reload the page.'));
   }
 
   /** Loads a version stored on the server, first as a preview when it is large. */
@@ -314,13 +322,14 @@ export class MeshStore extends Emitter {
     const prepared: PreparedMesh = await this.background.prepareMesh(data);
     if (this.signal.aborted) return;
     this.makeRoom();
-    this.surfaces.get(versionId)?.gpu.dispose();
+    const id = this.known(versionId);
+    this.surfaces.get(id)?.gpu.dispose();
     const gpu = new GpuMesh(data, prepared);
-    this.surfaces.set(versionId, { data, gpu, preview, usedAt: performance.now() });
+    this.surfaces.set(id, { data, gpu, preview, usedAt: performance.now() });
     this.emit();
     if (data.indices.length / 3 > LOD_TRIANGLES * 2) {
       const indices = await this.background.lodIndices(data, LOD_TRIANGLES);
-      if (this.surfaces.get(versionId)?.gpu === gpu) gpu.setLod(indices);
+      if (this.surfaces.get(this.known(id))?.gpu === gpu) gpu.setLod(indices);
     }
   }
 
@@ -328,6 +337,7 @@ export class MeshStore extends Emitter {
   rename(from: string, to: string): void {
     const surface = this.surfaces.get(from);
     const full = this.full.get(from);
+    this.renamed.set(from, to);
     if (surface) this.surfaces.set(to, surface);
     if (full) this.full.set(to, full);
     this.surfaces.delete(from);

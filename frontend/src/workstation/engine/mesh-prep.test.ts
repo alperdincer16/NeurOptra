@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { bvhOf, isClosed, prepareMesh } from './mesh-prep';
+import { bvhOf, isClosed, prepareMesh, withSides } from './mesh-prep';
 import type { MeshData } from '@/lib/geometry/mesh';
 
 function sphere(radius = 10, detail = 24): MeshData {
@@ -83,6 +83,22 @@ describe('prepareMesh', () => {
         expect(normal(edges!.indices[i + k]).dot(flat)).toBeGreaterThan(0.999);
       }
     }
+  });
+  it('keeps the sides apart on a simplified surface', () => {
+    const g = new THREE.BoxGeometry(10, 10, 10, 3, 3, 3);
+    const mesh = weld(new Float32Array(g.getAttribute('position').array), new Uint32Array(g.getIndex()!.array));
+    const prepared = prepareMesh(mesh);
+    const at = (x: number, y: number, z: number) => {
+      for (let v = 0; v < mesh.positions.length / 3; v++) if (new THREE.Vector3().fromArray(mesh.positions, v * 3).distanceTo(new THREE.Vector3(x, y, z)) < 1e-3) return v;
+      throw new Error('no such corner');
+    };
+    const [a, b, c, d] = [at(5, -5, -5), at(5, 5, -5), at(5, 5, 5), at(-5, 5, 5)];
+    // Two triangles across whole sides: one looks to +x, the other to +y
+    const lod = withSides(mesh, new Uint32Array([a, b, c, b, d, c]), prepared);
+    const total = mesh.positions.length / 3;
+    const normal = (v: number) => (v < total ? new THREE.Vector3().fromArray(prepared.shading, v * 4) : new THREE.Vector3().fromArray(prepared.edges!.shading, (v - total) * 4)).divideScalar(32767);
+    for (const v of lod.subarray(0, 3)) expect(normal(v).x).toBeGreaterThan(0.999);
+    for (const v of lod.subarray(3)) expect(normal(v).y).toBeGreaterThan(0.999);
   });
   it('leaves round surfaces alone, however coarse', () => {
     for (const detail of [6, 24]) {

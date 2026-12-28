@@ -17,6 +17,8 @@ export interface LiveObject {
   block?: { mesh: GpuMesh; min: Vec3; max: Vec3 };
 }
 
+type Aim = () => { targets: string[]; above: string[] };
+
 /** Deviation or thickness shown as colors on one surface version. */
 export interface HeatMap { versionId: string; values: Float32Array; /** Full color from here on, and pale colors below */ range: [number, number]; title: string }
 
@@ -27,10 +29,8 @@ export const live = {
   heat: null as HeatMap | null,
   /** Highlighted elements of the structure being edited; managed by state/edit.ts, survives `clearLive` */
   selection: null as THREE.Object3D | null,
-  /** Structures shown translucent for the moment */
-  faded: new Set<string>(),
-  /** Structures the active tool works on, shown solid */
-  raised: new Set<string>(),
+  /** What the active tool works on, shown solid, and what lies in front of it, shown translucent */
+  aim: null as Aim | null,
   /** Replaces the active step while the timeline plays or a video is recorded */
   playback: null as { objects: StageObject[]; camera: CameraState | null; meshes: Map<string, GpuMesh> } | null,
 };
@@ -39,13 +39,10 @@ export const live = {
 export function renameLive(map: ReadonlyMap<string, string>): void {
   const name = (id: string) => map.get(id) ?? id;
   live.objects = new Map([...live.objects].map(([id, object]) => [name(id), object]));
-  live.faded = new Set([...live.faded].map(name));
-  live.raised = new Set([...live.raised].map(name));
 }
-/** While a tool aims at a layer, that layer is solid and those above it are translucent. */
-export function aimAt(targets: string[], above: string[]): void {
-  live.raised = new Set(targets);
-  live.faded = new Set(above);
+/** Asked at every redraw, because an operation, undo or another step changes what is there. Null ends it. */
+export function aimAt(aim: Aim | null): void {
+  live.aim = aim;
   redrawScenes();
 }
 export function setLive(meshId: string, object: LiveObject | null): void {

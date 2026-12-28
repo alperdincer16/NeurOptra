@@ -226,19 +226,21 @@ export function drawSceneMarks(ctx: CanvasRenderingContext2D, pane: ScenePane, p
       if (p.visible) labels.push({ text: trajectory.preferred ? `${trajectory.name} · preferred` : trajectory.name, x: p.x, y: p.y - 16, color: trajectory.color, strong: trajectory.id === state.selectedTrajectory, at: p });
     }
   }
-  labels.push(...drawClearances(ctx, projection, stage));
+  labels.push(...drawClearances(ctx, projection, stage, pane.width < 700 ? 2 : 4));
   if (state.crosshair && !pane.source) drawCursor(ctx, projection, state.cursor);
   drawLabels(ctx, labels, pane.width, pane.height);
 }
 
-/** Shortest distances from the selected path to the structures marked as critical. */
-function drawClearances(ctx: CanvasRenderingContext2D, projection: ViewProjection, stage: PlanStage): Label[] {
+/** Shortest distances from the selected path to the critical structures close to it, or to the closest one. */
+const NEARBY_MM = 15;
+function drawClearances(ctx: CanvasRenderingContext2D, projection: ViewProjection, stage: PlanStage, most: number): Label[] {
   const { selectedTrajectory } = view();
   // Another step may not have the path at all.
   const analysis = stage.trajectories.some((t) => t.id === selectedTrajectory && t.visible) ? useAnalysis.getState().results[selectedTrajectory!] : null;
   if (!analysis) return [];
   const labels: Label[] = [];
-  for (const c of analysis.structures.filter((s) => s.critical).slice(0, 6)) {
+  const critical = analysis.structures.filter((s) => s.critical).sort((a, b) => a.marginMm - b.marginMm);
+  for (const c of critical.filter((s, i) => i === 0 || s.marginMm < NEARBY_MM).slice(0, most)) {
     const a = projection.project(c.onPath);
     const b = projection.project(c.onStructure);
     if (!a.visible || !b.visible) continue;

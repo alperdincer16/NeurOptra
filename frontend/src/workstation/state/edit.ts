@@ -13,8 +13,8 @@ import { hasSession, session } from '../session';
 import { redrawScenes } from '../views/panes';
 import { findMesh, useCase } from './case';
 import { canCorrect, commit, commitCorrection } from './operations';
-import { onFinalIds, stageObjectOf, usePlan, withFinalIds } from './plan';
-import { remapIds } from './plan-data';
+import { onFinalIds, stageObjectOf, usePlan } from './plan';
+import { remapIds, withFinalIds } from './ids';
 import { options } from './tool-options';
 import { useView, view } from './view';
 

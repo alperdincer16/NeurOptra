@@ -23,6 +23,9 @@ const RULES: [RegExp, Tissue][] = [
 ];
 export const tissueOf = (structure: string): Tissue => RULES.find(([rule]) => rule.test(structure))?.[1] ?? 'other';
 
+/** Taken out of the patient, or empty space: nothing to keep a distance from. */
+export const isLoose = (structure: string): boolean => /^(bone_flap|bone_piece|cavity)$/.test(structure);
+
 export function materialOf(structure: string): MaterialKey {
   const tissue = tissueOf(structure);
   return tissue === 'bone' ? 'bone' : tissue === 'vessel' || tissue === 'fluid' || tissue === 'instrument' ? 'glossy' : 'tissue';

@@ -2,7 +2,7 @@
 /** The steps of the plan in order, each a complete state of the anatomy, and what can be done with them. */
 import clsx from 'clsx';
 import { Camera, MoreHorizontal, Plus, RefreshCw, TriangleAlert } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, ContextMenu, Menu, SelectField, TextArea, toast, Tooltip, type MenuItem } from '@/components/ui';
 import type { PlanData, PlanStage, StageKind } from '@/lib/api/types';
 import { plural } from '@/lib/format';
@@ -26,9 +26,19 @@ export function Steps() {
     if (drag) changeData('Move step', (d) => moveStage(d, drag.id, drag.to));
     setDrag(null);
   };
+  const list = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    // The current step is always in view, also after it was added or chosen by key.
+    const box = list.current;
+    const card = box?.querySelector<HTMLElement>('[data-active]');
+    if (!box || !card) return;
+    const [from, to] = [card.offsetLeft - 10, card.offsetLeft + card.offsetWidth + 10];
+    if (from < box.scrollLeft) box.scrollLeft = from;
+    else if (to > box.scrollLeft + box.clientWidth) box.scrollLeft = to - box.clientWidth;
+  }, [data.active_stage_id, data.stages.length]);
   return (
     <div className="@container flex h-full">
-      <ol className="scroll-slim flex min-w-0 flex-1 items-start gap-2 overflow-x-auto p-2.5" aria-label="Steps of the plan" onDragOver={(e) => drag && e.preventDefault()} onDrop={drop}>
+      <ol ref={list} className="scroll-slim relative flex min-w-0 flex-1 items-start gap-2 overflow-x-auto p-2.5" aria-label="Steps of the plan" onDragOver={(e) => drag && e.preventDefault()} onDrop={drop}>
         {data.stages.map((stage, index) => (
           <StepCard
             key={stage.id}
@@ -84,6 +94,7 @@ function StepCard({ stage, index, data, readOnly, camera, marker, onDragStart, o
   return (
     <ContextMenu items={items}>
       <li
+        data-active={active || undefined}
         draggable={!first && !readOnly && !editing}
         onDragStart={onDragStart}
         onDragOver={onDragOver}

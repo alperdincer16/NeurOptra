@@ -50,6 +50,12 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
           <dd className="num text-right">{analysis ? formatMm(analysis.lengthMm) : '–'}</dd>
           <dt className="text-dim"><Tooltip title="Angle to the anatomical planes" description="Between the line from entry to target and the sagittal, coronal and axial plane."><span className="underline decoration-line-strong decoration-dotted underline-offset-2">Angles S / C / A</span></Tooltip></dt>
           <dd className="num text-right">{analysis ? `${analysis.angles.sagittal.toFixed(0)}° / ${analysis.angles.coronal.toFixed(0)}° / ${analysis.angles.axial.toFixed(0)}°` : '–'}</dd>
+          {analysis && t.purpose === 'surgical' && (
+            <>
+              <dt className="text-dim"><Tooltip title="From outside to the entry" description="What lies on the straight line in front of the entry point. It would block the view of a microscope and straight instruments."><span className="underline decoration-line-strong decoration-dotted underline-offset-2">From outside</span></Tooltip></dt>
+              <dd className={clsx('min-w-0 text-right', !analysis.before.length && 'text-ok')}>{analysis.before.length ? `through ${analysis.before.join(', ')}` : 'free'}</dd>
+            </>
+          )}
           {!straight && <><dt className="text-dim">Sharpest bend</dt><dd className="num text-right">{analysis?.bendDeg.toFixed(0)}°</dd></>}
         </dl>
         <div className="mt-3 space-y-1.5">
@@ -64,7 +70,7 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
         {!readOnly && (
           <div className="mt-2 flex flex-wrap gap-1.5">
             <Button size="sm" variant={editing ? 'primary' : 'secondary'} onClick={() => chooseTool(editing ? 'navigate' : t.purpose === 'surgical' ? 'trajectory' : t.purpose)}>{editing ? 'Done' : 'Move points'}</Button>
-            {center && t.purpose === 'surgical' && <Button size="sm" onClick={() => setPoint(t.points.length - 1, center)}>Target tumor center</Button>}
+            {center && t.purpose === 'surgical' && <Button size="sm" onClick={() => { setPoint(t.points.length - 1, center); setView({ cursor: center }); }}>Target tumor center</Button>}
             {t.purpose !== 'screw' && <Button size="sm" onClick={() => addBend(t)}>Add bend</Button>}
             {!straight && <Button size="sm" onClick={() => straighten(t)}>Straighten</Button>}
           </div>
@@ -72,7 +78,7 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
         {acpc && <AcPcCoordinates point={t.points[t.points.length - 1]} acpc={acpc} />}
       </Section>
 
-      {t.implant ? <ImplantSection trajectory={t} implant={t.implant} readOnly={readOnly} /> : <CorridorSection trajectory={t} readOnly={readOnly} />}
+      {t.implant ? <ImplantSection trajectory={t} implant={t.implant} readOnly={readOnly} /> : tool === 'corridor' && !readOnly ? null : <CorridorSection trajectory={t} readOnly={readOnly} />}
 
       <Section title="Nearby structures" id="ws-clearance" actions={analysis?.status === 'running' ? <Spinner size={13} label="Calculating" /> : undefined}>
         {critical.length > 0 && <div className="mb-2"><Banner tone="danger" title={`Conflict with ${critical.length === 1 ? critical[0].name.toLowerCase() : `${critical.length} critical structures`}`}>The path or its corridor cuts into a structure marked as critical.</Banner></div>}
@@ -88,6 +94,9 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
     </>
   );
 }
+
+/** Without a minus sign in front of zero */
+const oneDecimal = (v: number) => (Math.abs(v) < 0.05 ? 0 : v).toFixed(1);
 
 function ClearanceTable({ rows }: { rows: Clearance[] }) {
   return (
@@ -106,7 +115,7 @@ function ClearanceTable({ rows }: { rows: Clearance[] }) {
                 </button>
               </td>
               <td className="num py-1 text-right text-dim">{r.crossing ? `${r.crossing.count} fibers` : inside ? `${inside.toFixed(1)}` : r.open ? 'open' : ''}</td>
-              <td className={clsx('num py-1 text-right', tone)}>{r.inside.length ? 'crosses' : `${r.marginMm.toFixed(1)}`}</td>
+              <td className={clsx('num py-1 text-right', tone)}>{r.inside.length ? 'crosses' : oneDecimal(r.marginMm)}</td>
             </tr>
           );
         })}
@@ -176,7 +185,7 @@ function ScrewCheck({ trajectory }: { trajectory: Trajectory }) {
   return (
     <div className="mt-3 space-y-1 text-[13px]">
       {breach ? <Banner tone="danger" title="Breach">The screw enters {nearest.name.toLowerCase()} by {Math.abs(nearest.marginMm).toFixed(1)} mm.</Banner>
-        : nearest ? <Banner tone={nearest.marginMm < 2 ? 'warn' : 'ok'}>{nearest.marginMm.toFixed(1)} mm to {nearest.name.toLowerCase()}.</Banner>
+        : nearest ? <Banner tone={nearest.marginMm < 2 ? 'warn' : 'ok'}>{oneDecimal(nearest.marginMm)} mm to {nearest.name.toLowerCase()}.</Banner>
         : <Banner tone="info">Without a spinal canal or cord surface, a breach cannot be checked.</Banner>}
       <p className="text-dim">Axis in bone: <span className="num text-text">{inBone.toFixed(1)} of {analysis.lengthMm.toFixed(1)} mm</span></p>
     </div>

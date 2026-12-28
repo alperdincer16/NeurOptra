@@ -1,6 +1,7 @@
 /** What the server knows about the open case, plus meshes made here that are not stored yet. */
 import { create } from 'zustand';
 import { api, isJobActive, waitForJob } from '@/lib/api/client';
+import { finalId } from './ids';
 import type { Case, Job, Mesh, Plan, Registration, Segmentation, Series, StructureInfo, SystemCapabilities, Tractogram } from '@/lib/api/types';
 
 export interface CaseState {
@@ -34,7 +35,7 @@ export const caseId = (): string => {
   return id;
 };
 export const structureInfo = (key: string): StructureInfo | undefined => useCase.getState().structures.find((s) => s.key === key);
-export const findMesh = (id: string): Mesh | undefined => useCase.getState().meshes.find((mesh) => mesh.id === id);
+export const findMesh = (id: string): Mesh | undefined => useCase.getState().meshes.find((mesh) => mesh.id === finalId(id));
 export const findSeries = (id: string | null): Series | undefined => useCase.getState().series.find((series) => series.id === id);
 
 export async function loadCase(id: string, role: string): Promise<void> {

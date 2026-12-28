@@ -30,6 +30,9 @@ export interface SceneSource {
 const WIDGET = { size: 34, margin: 46 };
 
 /** The 3D view of one step. All 3D panes share the camera, so comparisons stay aligned. */
+/** Simplified surfaces have triangles of a few millimeters. */
+const COARSE_MM = 0.4;
+
 export class ScenePane extends Pane {
   private readonly renderer = new SceneRenderer(session().gpu);
   private gesture: Gesture = null;
@@ -75,6 +78,7 @@ export class ScenePane extends Pane {
     const state = view();
     const { meshes } = session();
     const items: SceneItem[] = [];
+    const aim = this.source || this.playing ? null : live.aim?.();
     for (const object of this.objects()) {
       const preview = this.source || this.playing ? undefined : live.objects.get(object.mesh_id);
       let mesh = preview?.mesh ?? this.playing?.meshes.get(object.mesh_id);
@@ -85,9 +89,9 @@ export class ScenePane extends Pane {
         mesh = surface.gpu;
       }
       const selected = !this.source && !this.playing && object.mesh_id === state.selectedMesh;
-      const aimed = !this.source && !this.playing;
-      const faded = aimed && live.faded.has(object.mesh_id);
-      const raised = aimed && live.raised.has(object.mesh_id);
+      const raised = aim?.targets.includes(object.mesh_id);
+      // Nothing left to aim at, nothing to look through
+      const faded = !!aim?.targets.length && aim.above.includes(object.mesh_id);
       const item: SceneItem = {
         id: object.mesh_id,
         mesh,
@@ -178,8 +182,11 @@ export class ScenePane extends Pane {
     const items = this.items();
     const ghosts = this.source || this.playing ? null : live;
     const { solids, glass } = decorations(this.stage);
+    const projection = this.projection(width, height, items);
+    // Up close, the missing triangles would show even in a small picture.
+    const coarse = !!options.coarse && projection.mmPerPixel(projection.state.target) > COARSE_MM;
     this.renderer.draw({
-      view: this.projection(width, height, items),
+      view: projection,
       background,
       items,
       solids: [...solids, ...(ghosts?.solids.values() ?? []), ...(ghosts?.selection ? [ghosts.selection] : [])],
@@ -187,7 +194,7 @@ export class ScenePane extends Pane {
       planes: this.slicePlanes(),
       volume: this.volumeRendering(),
       cutImage: this.cutImage(),
-      moving: this.moving || !!options.coarse,
+      moving: this.moving || coarse,
     }, width, height);
   }
 

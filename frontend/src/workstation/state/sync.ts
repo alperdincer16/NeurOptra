@@ -7,7 +7,8 @@ import type { Mesh, Plan, PlanData } from '@/lib/api/types';
 import { session } from '../session';
 import { caseId, findMesh, putPlan, useCase } from './case';
 import { applyIds, localVersions, openPlan, usePlan, type PlanDocument } from './plan';
-import { referencedIds, remapIds } from './plan-data';
+import { finalId, remapIds } from './ids';
+import { referencedIds } from './plan-data';
 import { useUi } from './ui';
 
 const QUIET_MS = 2500;
@@ -126,7 +127,7 @@ function storedParent(versionId: string | null, map: Map<string, string>): strin
     const known = map.get(id);
     if (known) return known;
     const local = localVersions.get(id);
-    if (!local) return id;
+    if (!local) return finalId(id);
     id = local.parent;
   }
   return null;
@@ -149,7 +150,7 @@ async function storeGeometry(document: PlanDocument): Promise<PlanDocument> {
       if (!mesh) continue;
       const created = await api.meshes.create(caseId(), {
         name: mesh.name, structure: mesh.structure, group: mesh.group, color: mesh.color, opacity: mesh.opacity, origin: 'simulation', plan_id: planId,
-        parent_mesh_id: mesh.parent_mesh_id ? (map.get(mesh.parent_mesh_id) ?? mesh.parent_mesh_id) : null, label: info.label,
+        parent_mesh_id: mesh.parent_mesh_id ? (map.get(mesh.parent_mesh_id) ?? finalId(mesh.parent_mesh_id)) : null, label: info.label,
       }, await encode(id));
       map.set(info.mesh_id, created.id);
       map.set(id, created.original_version.id);

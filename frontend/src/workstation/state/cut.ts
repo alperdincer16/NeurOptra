@@ -12,7 +12,7 @@ import { findMesh } from './case';
 import { commitEdit } from './edit';
 import { busy, commit } from './operations';
 import { onFinalIds, stageObjectOf } from './plan';
-import { remapIds } from './plan-data';
+import { remapIds } from './ids';
 import { options, setOptions } from './tool-options';
 import { transformMesh } from '@/lib/geometry/mesh';
 

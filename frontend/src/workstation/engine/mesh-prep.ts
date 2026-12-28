@@ -223,6 +223,40 @@ export function sharpEdges({ positions: p, indices }: MeshData, normals: Float32
   return changed && { source: new Uint32Array(source), shading: new Int16Array(added), indices: changed };
 }
 
+/**
+ * A simplified surface refers to the same vertices. Where they lie on a sharp edge, every corner
+ * takes the copy whose normal fits its triangle best.
+ */
+export function withSides({ positions: p }: MeshData, indices: Uint32Array, { edges, shading }: PreparedMesh): Uint32Array {
+  if (!edges) return indices;
+  const count = p.length / 3;
+  const first = new Int32Array(count).fill(-1);
+  const next = new Int32Array(edges.source.length);
+  edges.source.forEach((v, k) => {
+    next[k] = first[v];
+    first[v] = k;
+  });
+  const out = indices.slice();
+  for (let i = 0; i < indices.length; i += 3) {
+    if (first[indices[i]] < 0 && first[indices[i + 1]] < 0 && first[indices[i + 2]] < 0) continue;
+    const a = indices[i] * 3, b = indices[i + 1] * 3, c = indices[i + 2] * 3;
+    const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+    const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+    for (let corner = i; corner < i + 3; corner++) {
+      const v = indices[corner];
+      let best = shading[v * 4] * x + shading[v * 4 + 1] * y + shading[v * 4 + 2] * z;
+      for (let k = first[v]; k >= 0; k = next[k]) {
+        const fit = edges.shading[k * 4] * x + edges.shading[k * 4 + 1] * y + edges.shading[k * 4 + 2] * z;
+        if (fit <= best) continue;
+        best = fit;
+        out[corner] = count + k;
+      }
+    }
+  }
+  return out;
+}
+
 const DIRECTIONS = 96;
 function supportPoints(positions: Float32Array): Float32Array {
   const count = positions.length / 3;

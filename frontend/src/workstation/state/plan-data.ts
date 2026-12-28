@@ -142,31 +142,6 @@ export function adoptMeshes(data: PlanData, meshes: Mesh[], previous: Mesh[] = [
   return { ...data, stages, critical_mesh_ids: [...data.critical_mesh_ids.filter((id) => known.has(id)), ...missing.filter(isCriticalByDefault).map((mesh) => mesh.id)] };
 }
 
-/** Replaces ids wherever they occur. Ids are unique strings, so a value can only match on purpose. */
-export function remapIds<T>(value: T, map: ReadonlyMap<string, string>): T {
-  if (typeof value === 'string') return (map.get(value) ?? value) as T;
-  if (ArrayBuffer.isView(value)) return value;
-  if (Array.isArray(value)) {
-    if (typeof value[0] === 'number') return value;
-    let changed = false;
-    const next = value.map((item) => {
-      const mapped = remapIds(item, map);
-      changed ||= mapped !== item;
-      return mapped;
-    });
-    return changed ? (next as T) : value;
-  }
-  if (value && typeof value === 'object') {
-    let next: Record<string, unknown> | null = null;
-    for (const [key, item] of Object.entries(value)) {
-      const mapped = remapIds(item, map);
-      if (mapped !== item) (next ??= { ...(value as Record<string, unknown>) })[key] = mapped;
-    }
-    return (next ?? value) as T;
-  }
-  return value;
-}
-
 /** Every mesh and version a plan refers to. */
 export function referencedIds(data: PlanData): { meshes: Set<string>; versions: Set<string> } {
   const meshes = new Set<string>();

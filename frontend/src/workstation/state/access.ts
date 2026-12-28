@@ -12,11 +12,11 @@ import { solidMaterial } from '../engine/scene-renderer';
 import { joinMeshes, shadedGeometry } from '../engine/shapes';
 import { session } from '../session';
 import { findMesh } from './case';
-import { findTrajectory } from './objects';
+import { findTrajectory, updateTrajectory } from './objects';
 import { runOperation } from './operations';
 import { currentStage } from './plan';
 import { boxMatrix, laminectomy, makeCorridor, objectsOf, type LaminectomyParams, type SpineBox } from './surgery';
-import { options } from './tool-options';
+import { options, setOptions, type ToolOptions } from './tool-options';
 import { view } from './view';
 
 const glass = (mesh: MeshData, color: string, opacity: number, matrix?: number[]): THREE.Object3D => {
@@ -32,14 +32,35 @@ const glass = (mesh: MeshData, color: string, opacity: number, matrix?: number[]
 // ---------------------------------------------------------------- corridor
 
 export const corridorPath = (): Trajectory | undefined => findTrajectory(view().selectedTrajectory) ?? currentStage().trajectories.find((t) => t.purpose === 'surgical');
+type Size = Pick<ToolOptions['corridor'], 'shape' | 'entryMm' | 'targetMm'>;
+const hasOwn = (t: Trajectory): boolean => t.corridor.shape !== 'none';
+/** The size planned for a path belongs to the path. Without one, the tool's last size is used. */
+export function corridorSize(trajectory: Trajectory | undefined): Size {
+  if (!trajectory || !hasOwn(trajectory)) return options().corridor;
+  const { shape, entry_radius_mm, target_radius_mm } = trajectory.corridor;
+  return { shape: shape as Size['shape'], entryMm: entry_radius_mm * 2, targetMm: target_radius_mm * 2 };
+}
+export function resizeCorridor(trajectory: Trajectory, change: Partial<Size>): void {
+  if (hasOwn(trajectory)) updateTrajectory(trajectory.id, { corridor: withSize({ ...corridorSize(trajectory), ...change }) }, 'Change corridor');
+  else setOptions('corridor', change);
+  showCorridor();
+}
+const withSize = ({ shape, entryMm, targetMm }: Size): Trajectory['corridor'] => ({ shape, entry_radius_mm: entryMm / 2, target_radius_mm: (shape === 'cone' ? targetMm : entryMm) / 2 });
+/** While a corridor is being sized, margins count from its walls and not from the line in its middle. */
+export const withCorridor = (trajectory: Trajectory, tool: string): Trajectory =>
+  (tool === 'corridor' && trajectory.purpose === 'surgical' && !hasOwn(trajectory) ? { ...trajectory, corridor: withSize(options().corridor) } : trajectory);
+
 export function currentCorridor(): Corridor | null {
   const trajectory = corridorPath();
-  const { shape, entryMm, targetMm } = options().corridor;
-  return trajectory ? { path: trajectory.points, entryRadiusMm: entryMm / 2, targetRadiusMm: (shape === 'cone' ? targetMm : entryMm) / 2 } : null;
+  if (!trajectory) return null;
+  const { entry_radius_mm, target_radius_mm } = withSize(corridorSize(trajectory));
+  return { path: trajectory.points, entryRadiusMm: entry_radius_mm, targetRadiusMm: target_radius_mm };
 }
 export function showCorridor(): void {
   const corridor = currentCorridor();
-  if (view().tool !== 'corridor' || !corridor) return setGhost('glass', 'corridor', null);
+  const trajectory = corridorPath();
+  // A path with a corridor of its own is drawn with it anyway.
+  if (view().tool !== 'corridor' || !corridor || !trajectory || (hasOwn(trajectory) && trajectory.visible)) return setGhost('glass', 'corridor', null);
   setGhost('glass', 'corridor', glass(joinMeshes(corridorSolids(corridor).map((solid) => buildToolMesh(solid))), '#f2c14e', 0.35));
 }
 /** What a corridor goes through: brain and lesion margins, but never vessels or nerves by itself. */
@@ -52,7 +73,7 @@ export async function applyCorridor(): Promise<void> {
   const { method, channelMm, influence } = options().corridor;
   const { cut, follow } = corridorTargets();
   await runOperation(makeCorridor, { ...corridor, method, channelMm, influence, targets: cut.map((o) => o.mesh_id), follow: method === 'retraction' ? follow.map((o) => o.mesh_id) : [] }, method === 'retraction' ? 'Retracting' : 'Opening the corridor');
-  showCorridor();
+  setGhost('glass', 'corridor', null); // the opening itself is what matters now
 }
 
 // ------------------------------------------------------------------- spine

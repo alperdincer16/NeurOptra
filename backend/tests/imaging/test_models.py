@@ -102,6 +102,44 @@ def test_nothing_is_installed_by_default(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert models.model_registry() == []
 
 
+def _alive(pid: int) -> bool:
+    try:
+        # A killed process stays in the table until somebody asks for its exit code.
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses a function of Linux")
+def test_a_model_ends_with_the_process_that_started_it(tmp_path: Path) -> None:
+    """A worker that runs out of memory is killed and cannot clean up. The model must not live on."""
+    note = tmp_path / "pid"
+    waits = f"import os, time; open({str(note)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    starts = (
+        "import subprocess, sys; from neuroptra.segmentation.model_process import _guarded; "
+        f"subprocess.Popen(_guarded([sys.executable, '-c', {waits!r}]), start_new_session=True).wait()"
+    )
+    with subprocess.Popen([sys.executable, "-c", starts]) as worker:
+        deadline = time.monotonic() + 30
+        while not (note.exists() and note.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        model = int(note.read_text())
+        assert _alive(model)
+        worker.kill()
+    while _alive(model) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(model)
+
+
+def test_the_checksum_covers_program_and_description(install: Install) -> None:
+    place = install()
+    [entry] = models._entries()
+    assert entry.model
+    first = models.check_files(entry.model)
+    (place / "run.py").write_text(THRESHOLD.replace("900", "901"))
+    assert models.check_files(entry.model) != first
+
+
 def test_a_model_is_listed_and_offered_for_series_it_was_made_for(install: Install) -> None:
     install()
     assert _registry() == {

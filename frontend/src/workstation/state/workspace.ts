@@ -7,6 +7,7 @@ import { clearLive } from '../engine/live';
 import { gridCenter, gridOf } from '../engine/volume';
 import { closeSession, hasSession, openSession, session, type Session } from '../session';
 import { mainScene, redrawAll, redrawOverlays, redrawScenes, redrawSlices, slicePanes } from '../views/panes';
+import { withCorridor } from './access';
 import { analyzeTrajectory, resetAnalysis, useAnalysis } from './analysis';
 import { findMesh, findSeries, loadCase, resetCase, useCase } from './case';
 import { changePlan, currentStage, localVersions, openPlan, resetPlan, startReleasing, usePlan } from './plan';
@@ -17,7 +18,7 @@ import { save, startAutosave } from './sync';
 import { resetExposure } from './exposure';
 import { resetAcPc } from './stereotaxy';
 import { resetMeasures } from './measures';
-import { DEFAULTS, setOptions } from './tool-options';
+import { DEFAULTS, setOptions, useOptions } from './tool-options';
 import { resetTracts, useTracts } from './tracts';
 import { resetView, restoreView, savedView, setView, SLICE_KINDS, useView, view, type LayoutKey, type ViewState } from './view';
 
@@ -61,8 +62,8 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     restoreView(saved.view);
     if (!findSeries(view().seriesId)) setView({ seriesId: first?.id ?? null });
     if (view().fusion.seriesId && !findSeries(view().fusion.seriesId)) setView({ fusion: { ...view().fusion, seriesId: null } });
-    // The plan itself knows its last step, too; this one counts if it was noted for the same plan.
-    if (typeof saved.stageId === 'string' && remembered === plan?.id && plan?.data?.stages.some((s) => s.id === saved.stageId)) {
+    // The plan itself knows its last step, too; this one counts if the plan was not stored again since.
+    if (typeof saved.stageId === 'string' && remembered === plan?.id && saved.planRevision === (plan?.revision ?? 0) && plan?.data?.stages.some((s) => s.id === saved.stageId)) {
       changePlan('', (d) => ({ ...d, data: { ...d.data, active_stage_id: saved.stageId as string } }), { undoable: false });
       usePlan.setState({ status: 'saved' });
     }
@@ -144,8 +145,10 @@ function connect(current: Session): () => void {
       if (changed(SCENE_KEYS) || (imageShown && changed(SCENE_IMAGE_KEYS)) || (planes && state.cursor !== before.cursor)) redrawScenes();
       if (changed(OVERLAY_KEYS)) redrawOverlays();
       if (state.seriesId !== before.seriesId || state.hiddenMasks !== before.hiddenMasks) loadMasks();
+      if (state.tool !== before.tool || state.selectedTrajectory !== before.selectedTrajectory) queueAnalysis();
       linkSelection(state, before);
     }),
+    useOptions.subscribe((state, before) => state.corridor !== before.corridor && queueAnalysis()),
     usePlan.subscribe((state, before) => {
       if (state.document === before.document) return;
       redrawScenes();
@@ -211,8 +214,8 @@ export function queueAnalysis(): void {
   analysisTimer = setTimeout(() => {
     if (!hasSession()) return;
     const stage = currentStage();
-    const { selectedTrajectory } = view();
-    for (const trajectory of stage.trajectories) if (trajectory.visible || trajectory.id === selectedTrajectory) analyzeTrajectory(trajectory, stage);
+    const { selectedTrajectory, tool } = view();
+    for (const trajectory of stage.trajectories) if (trajectory.visible || trajectory.id === selectedTrajectory) analyzeTrajectory(withCorridor(trajectory, tool), stage);
   }, 350);
 }
 
@@ -237,7 +240,10 @@ function rememberWorkspace(caseId: string): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let since = 0;
   let last = '';
-  const content = () => ({ view: savedView(), planId: usePlan.getState().meta.id, stageId: usePlan.getState().document.data.active_stage_id });
+  const content = () => {
+    const { meta, document } = usePlan.getState();
+    return { view: savedView(), planId: meta.id, planRevision: meta.revision, stageId: document.data.active_stage_id };
+  };
   const store = () => {
     clearTimeout(timer);
     since = 0;

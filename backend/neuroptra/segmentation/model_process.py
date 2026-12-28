@@ -14,6 +14,7 @@ import math
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Iterator, Sequence
@@ -61,6 +62,20 @@ _PASSED_ON = (
     "OMP_NUM_THREADS",
     "MKL_NUM_THREADS",
 )
+# Started first, and replaced by the model at once. From then on Linux ends the model when the process
+# that started it is gone, even if that was killed and could not clean up.
+_GUARD = """
+import ctypes, os, signal, sys
+ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)  # PR_SET_PDEATHSIG
+if os.getppid() != int(sys.argv[1]):
+    os._exit(1)
+try:
+    os.execvp(sys.argv[2], sys.argv[2:])
+except OSError as problem:
+    print(problem, flush=True)
+    os._exit(127)
+"""
+_NOT_STARTED = 127
 CHECK = "Made by a trained model. Compare it with the images on every slice before you use it."
 
 
@@ -234,6 +249,12 @@ def _environment(work: Path) -> dict[str, str]:
     }
 
 
+def _guarded(command: list[str]) -> list[str]:
+    if sys.platform != "linux":
+        return command
+    return [sys.executable, "-I", "-S", "-c", _GUARD, str(os.getpid()), *command]
+
+
 def _run(command: list[str], model: Model, work: Path, progress: Progress) -> None:
     about = model.about
     record = work / "log.txt"
@@ -241,7 +262,7 @@ def _run(command: list[str], model: Model, work: Path, progress: Progress) -> No
     with record.open("wb") as sink:
         try:
             process = subprocess.Popen(  # noqa: S603 - a program the administrator has installed
-                command,
+                _guarded(command),
                 cwd=model.folder,
                 env=_environment(work),
                 stdin=subprocess.DEVNULL,
@@ -271,6 +292,8 @@ def _run(command: list[str], model: Model, work: Path, progress: Progress) -> No
     if code:
         lines = record.read_text(encoding="utf-8", errors="replace").splitlines()[-_LOG_LINES:]
         log.error("Model %s ended with code %d:\n%s", about.id, code, "\n".join(lines))
+        if code == _NOT_STARTED:
+            raise _failure(about, "It could not be started.")
         if any("out of memory" in line.lower() for line in lines) or code in (-signal.SIGKILL, 137):
             raise _failure(about, "It ran out of memory.")
         raise _failure(about, "It stopped with an error.")

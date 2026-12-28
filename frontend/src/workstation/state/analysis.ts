@@ -6,9 +6,10 @@ import { create } from 'zustand';
 import type { PlanStage, StageObject, Trajectory, Vec3 } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { transformMesh } from '@/lib/geometry/mesh';
-import { angleAt, dist, dot, isIdentity, normalize, pathLength, sub } from '@/lib/vec';
+import { along, angleAt, dist, dot, isIdentity, normalize, pathLength, sub } from '@/lib/vec';
 import { corridorRadius } from '../engine/shapes';
 import { session } from '../session';
+import { isLoose } from './anatomy';
 import { findMesh, useCase } from './case';
 import { planData } from './plan';
 import { tractToPath, tractView, useTracts } from './tracts';
@@ -41,8 +42,8 @@ export interface TrajectoryAnalysis {
   bendDeg: number;
   /** Direction from entry to target against the anatomical planes, in degrees */
   angles: { sagittal: number; axial: number; coronal: number };
-  /** Between the path and the surface normal of the first structure it enters */
-  entryAngleDeg: number | null;
+  /** What lies on the straight line in front of the entry point and would block view and instruments, from outside in */
+  before: string[];
   structures: Clearance[];
 }
 
@@ -61,6 +62,9 @@ export function clearRadius(trajectory: Trajectory, at: number): number {
   return Math.max(corridorRadius(trajectory, at), trajectory.implant ? trajectory.implant.diameter_mm / 2 : 0);
 }
 
+/** Far enough to leave the head or the back in every direction */
+const OUTSIDE_MM = 250;
+
 const analysisKey = (trajectory: Trajectory, objects: StageObject[], tracts: string[]): string =>
   JSON.stringify([trajectory.points, trajectory.corridor, trajectory.implant, objects.map((o) => [o.version_id, isIdentity(o.transform) ? 0 : o.transform]), tracts, planData().critical_mesh_ids]);
 
@@ -74,27 +78,31 @@ export function analyzeTrajectory(trajectory: Trajectory, stage: PlanStage): voi
   if (trajectory.points.length < 2) return;
   // Hidden parts of a structure that is shown as a whole would only repeat its result.
   const critical = new Set(planData().critical_mesh_ids);
-  const objects = stage.objects.filter((o) => (o.visible || critical.has(o.mesh_id)) && session().meshes.exact(o.version_id));
+  const objects = stage.objects.filter((o) => (o.visible || critical.has(o.mesh_id)) && !isLoose(findMesh(o.mesh_id)?.structure ?? '') && session().meshes.exact(o.version_id));
   const tracts = useCase.getState().tractograms.filter((t) => tractView(t.id).visible && useTracts.getState().loaded[t.id]);
   const key = analysisKey(trajectory, objects, tracts.map((t) => t.id));
   const before = useAnalysis.getState().results[trajectory.id];
   if (before?.key === key) return;
   const base: TrajectoryAnalysis = {
     key, status: 'running', error: null, lengthMm: pathLength(trajectory.points), bendDeg: bend(trajectory.points), angles: pathAngles(trajectory.points),
-    entryAngleDeg: before?.entryAngleDeg ?? null, structures: before?.structures ?? [],
+    before: before?.before ?? [], structures: before?.structures ?? [],
   };
   const put = (result: TrajectoryAnalysis) => useAnalysis.setState((s) => ({ results: { ...s.results, [trajectory.id]: result } }));
   put(base);
   void compute(trajectory, objects, tracts, critical).then(
-    (structures) => useAnalysis.getState().results[trajectory.id]?.key === key && put({ ...base, status: 'ready', structures }),
+    (found) => useAnalysis.getState().results[trajectory.id]?.key === key && put({ ...base, status: 'ready', ...found }),
     (error: unknown) => useAnalysis.getState().results[trajectory.id]?.key === key && put({ ...base, status: 'error', error: error instanceof Error ? error.message : 'The path could not be analyzed.' }),
   );
 }
 
-async function compute(trajectory: Trajectory, objects: StageObject[], tracts: { id: string; name: string; color: string }[], critical: Set<string>): Promise<Clearance[]> {
+async function compute(trajectory: Trajectory, objects: StageObject[], tracts: { id: string; name: string; color: string }[], critical: Set<string>): Promise<Pick<TrajectoryAnalysis, 'before' | 'structures'>> {
   const { background, meshes } = session();
   const { points } = trajectory;
   const out: Clearance[] = [];
+  const outwards = normalize(sub(points[0], points[1]));
+  // Starts a little off the entry point, which usually lies on a surface itself.
+  const ahead = [along(points[0], outwards, OUTSIDE_MM), along(points[0], outwards, 1.5)];
+  const blocking: { name: string; atMm: number }[] = [];
   for (const object of objects) {
     const mesh = findMesh(object.mesh_id);
     if (!mesh) continue;
@@ -102,6 +110,8 @@ async function compute(trajectory: Trajectory, objects: StageObject[], tracts: {
     const near = await background.pathClearance(points, data);
     const closed = meshes.peek(object.version_id)?.gpu.prepared.closed ?? false;
     const inside = closed ? await background.pathInside(points, data) : [];
+    const stretch = closed && object.visible ? (await background.pathInside(ahead, data)).find((part) => part.toMm - part.fromMm > 0.3) : undefined;
+    if (stretch) blocking.push({ name: mesh.name, atMm: stretch.fromMm });
     out.push({
       id: object.mesh_id, name: mesh.name, color: object.color, critical: critical.has(object.mesh_id), kind: 'mesh', distanceMm: inside.length ? 0 : near.distanceMm,
       marginMm: inside.length ? -clearRadius(trajectory, near.alongMm) : near.distanceMm - clearRadius(trajectory, near.alongMm),
@@ -112,13 +122,16 @@ async function compute(trajectory: Trajectory, objects: StageObject[], tracts: {
     const radius = Math.max(0.5, clearRadius(trajectory, 0));
     const near = tractToPath(tract.id, points, radius);
     if (!near) continue;
-    const along = dist(points[0], near.pointA);
+    const depth = dist(points[0], near.pointA);
     out.push({
-      id: tract.id, name: tract.name, color: tract.color, critical: true, kind: 'tract', distanceMm: near.distanceMm, marginMm: near.distanceMm - clearRadius(trajectory, along),
+      id: tract.id, name: tract.name, color: tract.color, critical: true, kind: 'tract', distanceMm: near.distanceMm, marginMm: near.distanceMm - clearRadius(trajectory, depth),
       onPath: near.pointA, onStructure: near.pointB, inside: [], crossing: { count: near.crossing, total: near.total }, open: true,
     });
   }
   // In the order the path meets them, then by distance.
   const first = (c: Clearance) => c.inside[0]?.fromMm ?? Infinity;
-  return out.sort((a, b) => first(a) - first(b) || a.marginMm - b.marginMm);
+  return {
+    before: blocking.sort((a, b) => a.atMm - b.atMm).map((b) => b.name),
+    structures: out.sort((a, b) => first(a) - first(b) || a.marginMm - b.marginMm),
+  };
 }

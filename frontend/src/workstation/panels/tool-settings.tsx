@@ -7,7 +7,7 @@ import type { SculptBrush, SelectionMode } from '@/lib/geometry/contract';
 import { formatCount, formatMeasure, formatPercent, formatVolume } from '@/lib/format';
 import { incisionPreset, INCISIONS } from '@/lib/surgery/presets';
 import { isIdentity, pathLength, rotationAbout, scale, translation } from '@/lib/vec';
-import { applyBox, applyCorridor, clearAccess, corridorPath, currentCorridor, placeBox, setBox, showCorridor, useSpineBox } from '../state/access';
+import { applyBox, applyCorridor, clearAccess, corridorPath, corridorSize, currentCorridor, placeBox, resizeCorridor, setBox, showCorridor, useSpineBox } from '../state/access';
 import { useCarving } from '../state/carving';
 import { useCase } from '../state/case';
 import { applyCut, cancelCut, showCut, useCut } from '../state/cut';
@@ -434,6 +434,7 @@ function CorridorSettings() {
     setOptions('corridor', change);
     showCorridor();
   };
+  const size = corridorSize(path);
   if (!path) return <Banner tone="info" title="Place a trajectory first" action={<Button size="sm" onClick={() => chooseTool('trajectory')}>Trajectory</Button>}>The corridor runs from its entry to its target.</Banner>;
   return (
     <>
@@ -441,9 +442,9 @@ function CorridorSettings() {
       <Segmented size="sm" ariaLabel="How the brain is opened" className="flex w-full" value={o.method} onChange={(method) => set({ method })} options={[
         { value: 'corticectomy', label: 'Corticectomy', tooltip: 'Corticectomy', description: 'Tissue inside the corridor is removed.' }, { value: 'retraction', label: 'Retraction', tooltip: 'Retraction', description: 'A narrow slit is opened by pushing tissue aside. Nothing but the slit is removed.' },
       ]} />
-      <Segmented size="sm" ariaLabel="Shape" className="flex w-full" value={o.shape} onChange={(shape) => set({ shape })} options={[{ value: 'cylinder', label: 'Tube' }, { value: 'cone', label: 'Cone' }]} />
-      <Slider label={o.shape === 'cone' ? 'Diameter at entry' : 'Diameter'} value={o.entryMm} min={3} max={60} step={1} format={mm} onChange={(entryMm) => set({ entryMm })} />
-      {o.shape === 'cone' && <Slider label="Diameter at target" value={o.targetMm} min={2} max={60} step={1} format={mm} onChange={(targetMm) => set({ targetMm })} />}
+      <Segmented size="sm" ariaLabel="Shape" className="flex w-full" value={size.shape} onChange={(shape) => resizeCorridor(path, { shape })} options={[{ value: 'cylinder', label: 'Tube' }, { value: 'cone', label: 'Cone' }]} />
+      <Slider label={size.shape === 'cone' ? 'Diameter at entry' : 'Diameter'} value={size.entryMm} min={2} max={60} step={0.5} format={mm} onChange={(entryMm) => resizeCorridor(path, { entryMm })} />
+      {size.shape === 'cone' && <Slider label="Diameter at target" value={size.targetMm} min={1} max={60} step={0.5} format={mm} onChange={(targetMm) => resizeCorridor(path, { targetMm })} />}
       {o.method === 'retraction' && (
         <>
           <Num label="Slit before retraction" value={o.channelMm} min={0.5} max={10} step={0.5} onChange={(channelMm) => set({ channelMm })} />
@@ -451,7 +452,7 @@ function CorridorSettings() {
         </>
       )}
       <Button size="sm" variant="primary" disabled={working} onClick={() => void applyCorridor()}>{o.method === 'retraction' ? 'Retract' : 'Open corridor'}</Button>
-      <Note>{o.method === 'retraction' ? 'Tissue is displaced by geometry alone. Stiffness, pressure and injury are not calculated.' : 'Vessels and nerves inside the corridor are not cut. Check them in the trajectory’s list of nearby structures.'}</Note>
+      <Note>{o.method === 'retraction' ? 'Tissue is displaced by geometry alone. Stiffness, pressure and injury are not calculated.' : 'Vessels and nerves inside the corridor are not cut. The list of nearby structures counts from its walls: a negative margin means that something lies inside.'}</Note>
     </>
   );
 }
@@ -482,7 +483,7 @@ function ResectSettings() {
       {o.method === 'aspirate' && <Slider label="Diameter" value={o.diameterMm} min={1} max={40} step={0.5} format={mm} onChange={(diameterMm) => set({ diameterMm })} />}
       {o.method === 'aspirate' && <Removed ml={lastRemovedMl} busy={active || writing} />}
       {o.method === 'debulk' && <Slider label="Remaining rim" value={o.rimMm} min={0.5} max={20} step={0.5} format={mm} onChange={(rimMm) => set({ rimMm })} />}
-      {o.method === 'exposed' && <Note>{path ? `Uses the corridor along “${path.name}”, with the size set for the Corridor tool.` : 'Place a trajectory first; the corridor follows it.'}</Note>}
+      {o.method === 'exposed' && <Note>{path ? `Uses the corridor along “${path.name}”, with the size of its corridor.` : 'Place a trajectory first; the corridor follows it.'}</Note>}
       {o.method !== 'aspirate' && <Button size="sm" variant="primary" disabled={!target || working || (o.method === 'exposed' && !path)} onClick={run}>Remove{name ? ` from ${name.length > 22 ? 'tumor' : name}` : ''}</Button>}
       {!target && <Note>{o.targets === 'selected' ? 'Select the structure to remove.' : 'There is no visible tumor in this step.'}</Note>}
       <Note>The border is the segmented one. Whether tissue can be removed safely is not something this simulation can tell.</Note>

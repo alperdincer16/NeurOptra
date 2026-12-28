@@ -14,7 +14,7 @@ import type { MeshData } from '@/lib/geometry/mesh';
 import { dot, perpendicular } from '@/lib/vec';
 import type { Sphere, ViewProjection } from './camera';
 import { asShown, screenQuad, type Gpu } from './gpu';
-import { bufferGeometryOf, bvhOf, type PreparedMesh } from './mesh-prep';
+import { bufferGeometryOf, bvhOf, withSides, type PreparedMesh } from './mesh-prep';
 import {
   capFragment, collectFragment, compositeFragment, compositeVertex, flatFragment, flatVertex, MATERIALS, planeFragment, planeVertex, stencilFragment, surfaceFragment, surfaceVertex, volumeFragment,
   type MaterialKey,
@@ -49,7 +49,7 @@ export class GpuMesh {
     this.lod?.dispose();
     this.lod = new THREE.BufferGeometry();
     for (const [name, attribute] of Object.entries(this.geometry.attributes)) this.lod.setAttribute(name, attribute);
-    this.lod.setIndex(new THREE.BufferAttribute(indices, 1));
+    this.lod.setIndex(new THREE.BufferAttribute(withSides(this.data, indices, this.prepared), 1));
     this.lod.boundingSphere = this.geometry.boundingSphere;
   }
   get bytes(): number {

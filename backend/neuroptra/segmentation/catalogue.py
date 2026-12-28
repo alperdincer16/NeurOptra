@@ -130,18 +130,38 @@ BY_KEY: dict[str, StructureInfo] = {item.key: item for item in STRUCTURES}
 
 
 # Words found in file and segment names. The first match wins, so specific entries come first.
-_NAME_RULES: tuple[tuple[str, str], ...] = (
+_FINDINGS: tuple[tuple[str, str], ...] = (
     (r"spin\w* tumou?r|intradural|cauda.*(tumou?r|mass)", "spinal_tumor"),
     (r"o?edema|flair hyper\w*", "edema"),
     (
         r"tumou?r|glioma|glioblastoma|\bgbm\b|meningioma|metasta\w*|lesion|\bmass\b|\bgtv\w*|enhancing",
         "tumor",
     ),
+)
+# Parts of the spine that are often named together with a level, such as "L4 pedicles"
+_SPINAL_PARTS: tuple[tuple[str, str], ...] = (
+    (r"nerve roots?|cauda equina|\b[clst]\d+ roots?\b|^roots?$", "nerve_roots"),
+    (r"(?<!optic )\bdis[ck]s?\b|intervertebral", "discs"),
+    (
+        r"(spinal|vertebral|cervical|thoracic|lumbar|sacral) canal|\bthecal|\bdural sac\b|^canal$",
+        "spinal_canal",
+    ),
+    (r"spinal cord|(?<!vocal )\bcord\b|\bconus\b|\bmyelon\b", "spinal_cord"),
+    (
+        r"\baorta\b|vena cava|\bivc\b|\biliac (arter|vein|vessel)|spinal (arter|vein|vessel)",
+        "spinal_vessels",
+    ),
+    (r"pedicles?\b", "pedicles"),
+    (r"\blamina(e|s)?\b(?! terminalis)", "laminae"),
+    (r"spinous", "spinous_processes"),
+    (r"transverse process\w*", "transverse_processes"),
+    (r"vertebral bod(y|ies)", "vertebral_bodies"),
+)
+_NAME_RULES: tuple[tuple[str, str], ...] = (
     (r"(venous|dural|sagittal|transverse|sigmoid|straight) sinus\w*", "venous_sinuses"),
-    (r"arter(y|ies|ial)|\bcta?a\b|circle of willis|\baorta\b|carotid|basilar", "arteries"),
+    (r"arter(y|ies|ial)|\bcta?a\b|circle of willis|carotid|basilar", "arteries"),
     (r"\bveins?\b|venous", "veins"),
     (r"optic|chiasm|cranial nerves?|trigemin\w*|facial nerve", "cranial_nerves"),
-    (r"nerve roots?|cauda equina|\broots?\b", "nerve_roots"),
     (r"cortico\s?spinal|\bcst\b|tracts?\b|fascicul\w*|arcuate|corona radiata", "white_matter_tracts"),
     (r"temporalis", "temporalis_muscle"),
     (r"subcutan\w*|\bfat\b", "subcutaneous_tissue"),
@@ -151,15 +171,7 @@ _NAME_RULES: tuple[tuple[str, str], ...] = (
     (r"\bdura\w*|mening(es|eal)", "dura"),
     (r"ventric\w*", "ventricles"),
     (r"cerebell\w*", "cerebellum"),
-    (r"brain ?stem|midbrain|\bpons\b|medulla", "brainstem"),
-    (r"\bdis[ck]s?\b|intervertebral", "discs"),
-    (r"spinal canal|thecal|\bcanal\b", "spinal_canal"),
-    (r"spinal cord|\bcord\b|conus", "spinal_cord"),
-    (r"pedicles?", "pedicles"),
-    (r"lamina\w*", "laminae"),
-    (r"spinous", "spinous_processes"),
-    (r"transverse process\w*", "transverse_processes"),
-    (r"vertebral bod(y|ies)", "vertebral_bodies"),
+    (r"brain ?stem|midbrain|\bpons\b|\bmedulla\b", "brainstem"),
     (r"sacr(um|al)", "sacrum"),
     (r"vertebra\w*|\bspine\b", "vertebrae"),
     (r"\bbrain\b|cerebr(um|al)|parenchyma", "brain"),
@@ -179,23 +191,25 @@ def _side(text: str) -> str | None:
     return None if found is None else ("left" if found.group(1).startswith("l") else "right")
 
 
+def _first_match(rules: tuple[tuple[str, str], ...], text: str) -> str | None:
+    return next((key for pattern, key in rules if re.search(pattern, text)), None)
+
+
 def structure_from_name(name: str) -> str:
     """Best guess of the structure behind a file or segment name; ``custom`` when unsure."""
     text = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
     if _ABSENT.search(text):
         return "custom"
-    for pattern, key in _NAME_RULES[:3]:
-        if re.search(pattern, text):
-            return key
+    if found := _first_match(_FINDINGS, text):
+        return found
     if (lobe := _LOBE.search(text)) and (side := _side(text)):
         return f"{'insular' if lobe.group(1) == 'insula' else lobe.group(1)}_lobe_{side}"
     if "hemisphere" in text and "cerebell" not in text and (side := _side(text)):
         return f"hemisphere_{side}"
+    if found := _first_match(_SPINAL_PARTS, text):
+        return found
     level = _LEVEL.search(text)
     # "T1" and "T2" are usually the image contrast, not a vertebra
     if level and (level.group(1) not in {"t1", "t2"} or "vertebra" in text):
         return level_key(level.group(1))
-    for pattern, key in _NAME_RULES[3:]:
-        if re.search(pattern, text):
-            return key
-    return "custom"
+    return _first_match(_NAME_RULES, text) or "custom"

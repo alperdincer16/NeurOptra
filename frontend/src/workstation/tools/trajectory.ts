@@ -84,7 +84,7 @@ for (const id of ['trajectory', 'screw', 'electrode'] as const) {
       if (!at) return false;
       if (!entry) {
         entry = at;
-        setView({ hint: 'Now click the target.' });
+        setView({ hint: 'Now click the target.', cursor: at }); // the slices show what lies under the point
         redrawOverlays();
         return;
       }
@@ -96,7 +96,7 @@ for (const id of ['trajectory', 'screw', 'electrode'] as const) {
       addTrajectory({ points: fitImplant({ points: [entry, at], implant }), purpose, implant, name: `${names[id]} ${count + 1}` });
       entry = null;
       hover = null;
-      setView({ hint: HINT[id] });
+      setView({ hint: HINT[id], cursor: at });
     },
     move(p) {
       if (!dragging) return;

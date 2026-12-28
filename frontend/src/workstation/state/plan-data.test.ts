@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Mesh, Operation, PlanData } from '@/lib/api/types';
-import { activeStage, adoptMeshes, duplicateStage, initialPlanData, insertStage, isOutdated, moveStage, referencedIds, remapIds, removeStage, stageStart, updateStage } from './plan-data';
+import { remapIds } from './ids';
+import { activeStage, adoptMeshes, duplicateStage, initialPlanData, insertStage, isOutdated, moveStage, referencedIds, removeStage, stageStart, updateStage } from './plan-data';
 
 const mesh = (id: string, structure: string, version = `${id}-v1`): Mesh =>
   ({ id, structure, plan_id: null, color: '#ffffff', opacity: 1, current_version: { id: version }, original_version: { id: `${id}-v1` } }) as unknown as Mesh;

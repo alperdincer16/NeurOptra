@@ -58,4 +58,14 @@ describe('surfaces in memory', () => {
     expect(['local-old', 'local-used', 'stored', 'local-new'].map((id) => store.exact(id) !== null)).toEqual([false, true, true, true]);
     await expect(store.data('local-old')).rejects.toThrow(/no longer in memory/);
   });
+
+  it('finds a stored version under its former id, too', async () => {
+    const store = new MeshStore(background, new AbortController().signal);
+    const mesh = sphereMesh([0, 0, 0], 5);
+    await store.put('local-a', mesh);
+    store.rename('local-a', 'A');
+    expect(store.peek('local-a')).toBe(store.peek('A'));
+    expect(await store.data('local-a')).toBe(mesh);
+    expect(await store.load({ id: 'local-a', triangle_count: 0 })).toBe(mesh);
+  });
 });

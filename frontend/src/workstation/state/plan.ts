@@ -5,8 +5,9 @@ import { renameLive } from '../engine/live';
 import { session } from '../session';
 import { stageObject } from './anatomy';
 import { findMesh, useCase } from './case';
+import { finalId, noteFinalIds, remapIds, withFinalIds } from './ids';
 import { setView, view } from './view';
-import { activeStage, initialPlanData, newId, now, referencedIds, remapIds, updateObject, updateStage } from './plan-data';
+import { activeStage, initialPlanData, newId, now, referencedIds, updateObject, updateStage } from './plan-data';
 
 export interface PlanMeta {
   /** Null until the plan is stored for the first time */
@@ -47,7 +48,7 @@ export const resetPlan = (): void => usePlan.setState(EMPTY, true);
 
 export const planData = (): PlanData => usePlan.getState().document.data;
 export const currentStage = (): PlanStage => activeStage(planData());
-export const stageObjectOf = (meshId: string): StageObject | undefined => currentStage().objects.find((object) => object.mesh_id === meshId);
+export const stageObjectOf = (meshId: string): StageObject | undefined => currentStage().objects.find((object) => object.mesh_id === finalId(meshId));
 /** For React: the active stage without re-rendering on unrelated plan changes. */
 export const useStage = (): PlanStage => usePlan((s) => activeStage(s.document.data));
 
@@ -72,7 +73,8 @@ let lastMerge = { key: '', at: 0 };
 
 export function changePlan(label: string, change: (document: PlanDocument) => PlanDocument, options: ChangeOptions = {}): void {
   usePlan.setState((state) => {
-    const document = change(state.document);
+    // What is written may have been computed while the plan was being stored.
+    const document = withFinalIds(change(state.document));
     if (document === state.document) return state;
     const at = performance.now();
     const merged = options.merge !== undefined && options.merge === lastMerge.key && at - lastMerge.at < 1500 && state.past.length > 0;
@@ -136,7 +138,7 @@ function versionStub(id: string, meshId: string, info: Omit<VersionInfo, 'mesh_i
 /** Registers changed geometry of an existing mesh and returns its local version id. */
 export async function addVersion(meshId: string, mesh: Parameters<ReturnType<typeof session>['meshes']['put']>[1], info: Omit<VersionInfo, 'mesh_id'>): Promise<string> {
   const id = `local-${newId()}`;
-  localVersions.set(id, { ...info, mesh_id: meshId });
+  localVersions.set(id, { ...info, mesh_id: finalId(meshId), parent: info.parent && finalId(info.parent) });
   await session().meshes.put(id, mesh);
   return id;
 }
@@ -186,9 +188,6 @@ export function startReleasing(): () => void {
   return () => clearInterval(timer);
 }
 
-const finalIds = new Map<string, string>();
-/** Work that was started before saving refers to ids that have been replaced since. */
-export const withFinalIds = <T>(value: T): T => (finalIds.size ? remapIds(value, finalIds) : value);
 const followers = new Set<(map: ReadonlyMap<string, string>) => void>();
 /** For state outside the plan that refers to structures or their versions. */
 export const onFinalIds = (follow: (map: ReadonlyMap<string, string>) => void): void => void followers.add(follow);
@@ -196,7 +195,7 @@ export const onFinalIds = (follow: (map: ReadonlyMap<string, string>) => void): 
 /** Stored objects got their final ids: replace the local ones everywhere, history included. */
 export function applyIds(map: ReadonlyMap<string, string>): void {
   if (!map.size) return;
-  map.forEach((to, from) => finalIds.set(from, to));
+  noteFinalIds(map);
   usePlan.setState((state) => {
     const entry = (e: HistoryEntry): HistoryEntry => ({ ...e, before: remapIds(e.before, map) });
     return { document: remapIds(state.document, map), past: state.past.map(entry), future: state.future.map(entry) };

@@ -6,13 +6,9 @@ from it, so that images and masks agree. Nothing here belongs to a real person.
 
 from __future__ import annotations
 
-import uuid
-from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 import numpy as np
-import numpy.typing as npt
 from scipy import ndimage
 from scipy.interpolate import PchipInterpolator
 from scipy.spatial.transform import Rotation
@@ -23,15 +19,13 @@ from neuroptra.imaging.types import (
     ImportedTractogram,
     Mask,
     Method,
-    Modality,
     Progress,
     SampleCase,
     Sequence_,
     Volume,
 )
 from neuroptra.samples.head import HEAD_LABELS, Head, load_head
-
-Image = npt.NDArray[np.float32]
+from neuroptra.samples.images import Image, ramp, sampled, texture, volume, with_noise
 
 MODEL = {"name": "Demonstration head model", "version": "1.0", "kind": "atlas", "params": {}}
 
@@ -80,23 +74,6 @@ _HOUNSFIELD = {
 _SCALE = 500.0  # brightness of the median of the brain in the stored images
 
 
-def _uid(name: str) -> str:
-    """A DICOM UID that is the same every time."""
-    return f"2.25.{uuid.uuid5(uuid.NAMESPACE_URL, f'neuroptra/samples/cranial/{name}').int}"
-
-
-def _texture(shape: tuple[int, ...], scale: float, seed: int) -> Image:
-    """Smooth random pattern with a standard deviation of one."""
-    values = np.random.default_rng(seed).standard_normal(shape, dtype=np.float32)
-    values = ndimage.gaussian_filter(values, scale, mode="wrap")
-    return values / values.std()
-
-
-def _ramp(values: Image, start: float, end: float) -> Image:
-    """0 below ``start``, 1 above ``end``."""
-    return np.clip((values - np.float32(start)) / np.float32(end - start), 0, 1)
-
-
 class _Tissue:
     """What all images have in common."""
 
@@ -117,14 +94,14 @@ class _Tissue:
         # Compact bone on the surface, marrow inside where the bone is thick enough
         skull = head.part("skull")
         depth = ndimage.distance_transform_edt(skull).astype(np.float32)
-        self.marrow = np.where(skull, _ramp(depth, 1.4, 2.4), 0).astype(np.float32)
-        self.marrow *= np.clip(0.75 + 0.2 * _texture(shape, 1.2, 11), 0, 1)
+        self.marrow = np.where(skull, ramp(depth, 1.4, 2.4), 0).astype(np.float32)
+        self.marrow *= np.clip(0.75 + 0.2 * texture(shape, 1.2, 11), 0, 1)
         self.skull = skull
         # Skin is darker than the fat below it
         surface = ndimage.distance_transform_edt(~self.outside).astype(np.float32)
         self.skin = head.part("scalp", "soft_tissue") & (surface < 2.2)
-        self.white = np.where(self.parenchyma, _ramp(head.t1, 0.88, 1.12), 0).astype(np.float32)
-        self.pattern = _texture(shape, 2.0, 12)
+        self.white = np.where(self.parenchyma, ramp(head.t1, 0.88, 1.12), 0).astype(np.float32)
+        self.pattern = texture(shape, 2.0, 12)
 
 
 def _mr(tissue: _Tissue, contrast: int) -> Image:
@@ -163,16 +140,9 @@ def _mr(tissue: _Tissue, contrast: int) -> Image:
     return image
 
 
-def _with_noise(image: Image, level: float, seed: int) -> npt.NDArray[np.int16]:
-    rng = np.random.default_rng(seed)
-    real = image + level * rng.standard_normal(image.shape, dtype=np.float32)
-    other = level * rng.standard_normal(image.shape, dtype=np.float32)
-    return np.rint(np.sqrt(real * real + other * other) * _SCALE).astype(np.int16)
-
-
 def _hounsfield(tissue: _Tissue) -> Image:
     head = tissue.head
-    fat = _ramp(head.t1, 0.80, 1.15)
+    fat = ramp(head.t1, 0.80, 1.15)
     image = np.where(tissue.outside | tissue.airway, -1000.0, 52.0 - 145.0 * fat).astype(np.float32)
     image[tissue.skin] = 45.0
     for name, value in _HOUNSFIELD.items():
@@ -183,14 +153,6 @@ def _hounsfield(tissue: _Tissue) -> Image:
     return ndimage.gaussian_filter(image, 0.4)
 
 
-def _sampled(image: Image, home: Affine, dims: Sequence[int], affine: Affine, fill: float) -> Image:
-    """Values of an image at the voxels of another grid."""
-    matrix = np.linalg.inv(home) @ affine
-    return ndimage.affine_transform(
-        image, matrix[:3, :3], matrix[:3, 3], output_shape=tuple(dims), order=1, mode="constant", cval=fill
-    )
-
-
 def second_visit() -> Affine:
     """Where the patient lay in the T2 examination: leads from its coordinates to those of the T1."""
     movement = np.eye(4)
@@ -198,34 +160,6 @@ def second_visit() -> Affine:
     center = np.array([0.0, -18.0, 8.0])
     movement[:3, 3] = center - movement[:3, :3] @ center + [3.0, -4.0, 5.0]
     return movement
-
-
-def _volume(
-    data: npt.NDArray[Any], affine: Affine, name: str, sequence: Sequence_, frame: str, **more: Any
-) -> Volume:
-    modality: Modality = "CT" if sequence == "CT" else "MR"
-    return Volume(
-        data=data,
-        affine=affine,
-        modality=modality,
-        sequence=sequence,
-        sequence_source="header",
-        description=name,
-        source_format="derived",
-        frame_of_reference_uid=_uid(frame),
-        study_uid=_uid(f"study/{frame}"),
-        series_uid=_uid(f"series/{name}"),
-        metadata={"synthetic": True},
-        warnings=[
-            DataWarning(
-                "synthetic_image",
-                "info",
-                "Synthetic image, computed for this demonstration. It does not show a real person.",
-            )
-        ],
-        deidentified=True,
-        **more,
-    )
 
 
 def _volumes(head: Head, progress: Progress) -> list[Volume]:
@@ -238,8 +172,8 @@ def _volumes(head: Head, progress: Progress) -> list[Volume]:
     )
     for number, (contrast, name, sequence) in enumerate(series):
         progress.report(0.15 + 0.15 * number, "Computing the MR images")
-        data = _with_noise(_mr(tissue, contrast), 0.022, 20 + number)
-        volumes.append(_volume(data, head.affine.copy(), name, sequence, "first visit"))
+        data = with_noise(_mr(tissue, contrast), 0.022, 20 + number, _SCALE)
+        volumes.append(volume("cranial", data, head.affine.copy(), name, sequence, "first visit"))
 
     progress.report(0.6, "Computing the T2 images")
     grid = np.diag([0.9, 0.9, 3.0, 1.0])
@@ -250,18 +184,21 @@ def _volumes(head: Head, progress: Progress) -> list[Volume]:
     for offset in (-1.0, 0.0, 1.0):  # a slice of 3 mm shows the average of what it covers
         shifted = grid.copy()
         shifted[2, 3] += offset
-        layers.append(_sampled(t2, head.affine, dims, movement @ shifted, 0.03))
-    data = _with_noise(np.mean(layers, axis=0), 0.018, 23)
-    volumes.append(_volume(data, grid, "T2 (synthetic)", "T2", "second visit", acquisition_plane="axial"))
+        layers.append(sampled(t2, head.affine, dims, movement @ shifted, 0.03))
+    data = with_noise(np.mean(layers, axis=0), 0.018, 23, _SCALE)
+    volumes.append(
+        volume("cranial", data, grid, "T2 (synthetic)", "T2", "second visit", acquisition_plane="axial")
+    )
 
     progress.report(0.75, "Computing the CT")
     grid = np.diag([0.75, 0.75, 1.0, 1.0])
     grid[:3, 3] = [-98.6, -135.4, -77.5]
     dims = (264, 316, 192)
-    data = _sampled(_hounsfield(tissue), head.affine, dims, grid, -1000.0)
-    data += 5.0 * _texture(dims, 0.55, 24)
+    data = sampled(_hounsfield(tissue), head.affine, dims, grid, -1000.0)
+    data += 5.0 * texture(dims, 0.55, 24)
     volumes.append(
-        _volume(
+        volume(
+            "cranial",
             np.rint(np.clip(data, -1024, 3071)).astype(np.int16),
             grid,
             "CT (synthetic)",
