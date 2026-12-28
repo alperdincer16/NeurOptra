@@ -109,7 +109,7 @@ python3 -m pytest -n 3
 | Marker | Meaning | How to run |
 |---|---|---|
 | (none) | Default suite | `python3 -m pytest -n 3` |
-| `slow` | More than about ten seconds, for example whole sample cases and registration of real data | `python3 -m pytest -m slow` |
+| `slow` | More than about ten seconds, for example whole sample cases and registrations of computed scans | `python3 -m pytest -m slow` |
 | `network` | Downloads public de-identified data first | `python3 scripts/fetch_public_data.py`, then `python3 -m pytest -m network` |
 | `real_library` | Runs the platform with the real imaging library instead of the stand-in | `python3 -m pytest -m real_library` |
 
@@ -147,6 +147,15 @@ NODE_PATH=$(npm root -g) NEUROPTRA_E2E_URL=http://localhost:3000 playwright test
 
 Use a production build (`npm run build && npm start`) rather than `npm run dev` for these tests: the
 development server recompiles pages while they run. The run takes several minutes.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs for every pull request and every push to `main`: the backend checks
+(`ruff`, the default suite on SQLite, `tests/platform` on PostgreSQL 16, the slow tests) and the
+frontend checks (types, lint, unit tests, production build). The browser tests run only when the
+workflow is started by hand with that option. The workflow has read permission only and uses no
+secrets. Its commands were run as written in a clean checkout; a run on GitHub itself had not
+happened when this was written.
 
 ## Extending
 
@@ -199,8 +208,21 @@ python3 -m alembic revision --autogenerate -m "what changes"
 python3 -m neuroptra.cli migrate
 ```
 
-Check the generated file by hand; the tests run the migrations on SQLite and, with `services`, on
-PostgreSQL.
+Check the generated file by hand; the tests run the migrations on SQLite and, with
+`NEUROPTRA_TEST_DATABASE_URL`, on PostgreSQL.
+
+### A package
+
+The backend installs from lock files with checksums. After a change of the dependencies in
+`backend/pyproject.toml`, write both again (a test checks that they name the same versions):
+
+```bash
+cd backend
+uv pip compile --universal --python-version 3.13 --generate-hashes --extra worker --extra s3 -o requirements.lock pyproject.toml
+uv pip compile --universal --python-version 3.13 --generate-hashes --extra worker --extra s3 --extra dev -c requirements.lock -o requirements-dev.lock pyproject.toml
+```
+
+The frontend is locked by `package-lock.json`; use `npm ci`, and `npm install <package>` to change it.
 
 ## Generated files
 
