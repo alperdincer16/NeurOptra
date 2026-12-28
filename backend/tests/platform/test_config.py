@@ -211,3 +211,17 @@ def test_the_example_lists_every_variable():
     for name, value in listed.items():
         if value and name.removeprefix("NEUROPTRA_") not in required:
             assert str(fields[name].default).lower() == value.strip('"').lower(), name
+
+
+def test_the_deployment_guide_explains_every_setting():
+    text = (BACKEND_DIR.parent / "docs" / "DEPLOYMENT.md").read_text()
+    rows = [line.strip("| ").split("|") for line in text.splitlines() if line.startswith("| `NEUROPTRA_")]
+    listed = {name.strip(" `"): (value.strip(" `"), meaning) for name, value, meaning in rows}
+    listed.pop("NEUROPTRA_API_URL")  # one of the web application
+    fields = {f"NEUROPTRA_{name.upper()}": field for name, field in Settings.model_fields.items()}
+    assert listed.keys() == fields.keys()
+    for name, (value, meaning) in listed.items():
+        assert meaning.strip(), name
+        default = fields[name].default
+        if name != "NEUROPTRA_VAR_DIR":  # shown as the place in the repository
+            assert value.lower() == ("" if default is None else str(default).lower()), name
