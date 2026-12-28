@@ -18,6 +18,13 @@ export const plans: HelpTopic = {
       ),
     },
     {
+      id: 'versions',
+      title: 'Earlier versions',
+      body: (
+        <p>Every save is kept as a version for 24 hours. After that the last version of each hour remains, and after 30 days the last one of each day. Return to one with <strong>Earlier versions</strong>, in the menu of a plan on the Plans tab, or on the tab <strong>History</strong> in the workstation. It is saved as a new version, so nothing is overwritten.</p>
+      ),
+    },
+    {
       id: 'branches',
       title: 'Compare alternatives',
       body: (

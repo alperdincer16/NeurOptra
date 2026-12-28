@@ -10,10 +10,10 @@ import { plural } from '@/lib/format';
 import { regionLabel } from '@/lib/labels';
 import { queries } from '@/lib/queries';
 import { useResource } from '@/lib/resource';
+import { describeSeries } from '@/lib/series';
 import { useStructures } from '@/lib/structures';
 import { useSubmit } from '@/lib/use-submit';
 import { Block, Loaded, type CaseTabProps } from './parts';
-import { describeSeries } from './upload-zone';
 
 const HEAD: Region[] = ['cranial', 'skull_base', 'posterior_fossa', 'functional'];
 /** The structures that a case is not about. Null if its region leaves that open. */

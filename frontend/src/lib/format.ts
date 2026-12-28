@@ -1,16 +1,17 @@
 /** Display formatting. Internal values are always mm, mm² and mm³. */
 import type { MeasurementUnit } from './api/types';
 
+/** In steps of 1,024, because the server counts its limits that way and calls the result GB as well. */
 export function formatBytes(bytes: number): string {
-  if (bytes < 1000) return `${bytes} B`;
-  const units = ['kB', 'MB', 'GB', 'TB'];
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
   let value = bytes;
   let unit = -1;
   do {
-    value /= 1000;
+    value /= 1024;
     unit += 1;
-  } while (value >= 999.5 && unit < units.length - 1);
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+  } while (value >= 1023.5 && unit < units.length - 1);
+  return `${value < 9.95 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
 }
 
 const dateFormat = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });

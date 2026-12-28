@@ -10,9 +10,9 @@ import { formatMm, formatPercent, formatRelative } from '@/lib/format';
 import { humanize, registrationModes } from '@/lib/labels';
 import { queries } from '@/lib/queries';
 import { refreshResources, setResource } from '@/lib/resource';
+import { describeSeries } from '@/lib/series';
 import { useSubmit } from '@/lib/use-submit';
 import { Fact } from './parts';
-import { describeSeries } from './upload-zone';
 
 const quality: Record<Registration['quality'], { label: string; tone: Tone }> = {
   good: { label: 'Checks passed', tone: 'ok' },

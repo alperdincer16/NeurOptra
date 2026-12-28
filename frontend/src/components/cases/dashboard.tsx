@@ -149,7 +149,7 @@ export function Dashboard() {
                   action={narrowed ? <Button onClick={clear}>Clear search and filters</Button> : mayCreate && status !== 'archived' ? <Button variant="primary" onClick={() => setCreating(true)}>New case</Button> : undefined}
                 >
                   {narrowed
-                    ? 'Search looks at the name, the identifier, the pathology, the procedure and the tags.'
+                    ? 'Search looks at the name, the identifier, the pathology, the procedure, the notes and the tags.'
                     : status === 'archived' ? 'Archive a case to take it off the list without deleting it.' : 'Your cases are archived. Choose Archived to see them.'}
                 </EmptyState>
               ) : (

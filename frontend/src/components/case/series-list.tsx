@@ -5,37 +5,56 @@ import { useState } from 'react';
 import { Badge, Button, confirm, IconButton, Menu, SelectField, Spinner, TextField, toast, type MenuItem } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Case, Segmentation, Sequence, Series } from '@/lib/api/types';
-import { formatBytes, formatCount, formatDateTime, plural } from '@/lib/format';
-import { modalityLabel, planeLabel, sequenceLabel, sequenceOptions, sourceFormatLabel } from '@/lib/labels';
+import { formatBytes, formatDateTime, plural } from '@/lib/format';
+import { modalityLabel, planeLabel, sequenceOptions, sourceFormatLabel } from '@/lib/labels';
 import { describeMetadata } from '@/lib/metadata';
 import { queries } from '@/lib/queries';
 import { peekResource, refreshResources, setResource } from '@/lib/resource';
+import { describeFrames, describeRange, describeSeries, seriesKind, seriesOrigin } from '@/lib/series';
 import { useDownload } from '@/lib/use-download';
 import { Fact, WarningList, type CaseTabProps } from './parts';
-import { describeSeries } from './upload-zone';
 
 const replaceSeries = (saved: Series) => setResource<Series[]>(queries.series(saved.case_id).key, (list) => list.map((entry) => (entry.id === saved.id ? saved : entry)));
 
+const warningOf = (series: Series, code: string) => series.warnings.find((warning) => warning.code === code);
+
 /** What the server says about a series whose position relative to the reference series is not known. */
-export const alignmentWarning = (series: Series) => series.warnings.find((warning) => warning.code === 'unregistered');
+export const alignmentWarning = (series: Series) => warningOf(series, 'unregistered');
+
+/** What the closed row says in words, because it decides how a series may be used. */
+function remarksOn(series: Series): { text: string; urgent: boolean }[] {
+  const remarks = [];
+  if (series.sequence_source === 'inferred' && !warningOf(series, 'contrast_taken_over')) {
+    remarks.push({ text: warningOf(series, 'contrast_unknown') ? 'It is not known whether contrast agent was given. Check it.' : 'The sequence is a guess. Check it.', urgent: true });
+  }
+  const unaligned = alignmentWarning(series);
+  if (unaligned?.severity === 'info') remarks.push({ text: 'Check whether it is aligned with the reference series.', urgent: false });
+  else if (unaligned) remarks.push({ text: 'Not aligned with the reference series.', urgent: true });
+  return remarks;
+}
+
+/** Warnings the row only counts. They are explained when it is opened. */
+const furtherWarnings = (series: Series): number =>
+  series.warnings.filter(({ code, severity }) => severity !== 'info' && code !== 'unregistered' && code !== 'contrast_unknown').length;
 
 export const seriesGeometry = (series: Series): string => `${series.dims.join(' × ')}, ${series.spacing.map((mm) => mm.toFixed(2)).join(' × ')} mm`;
 
 export function SeriesList({ item, mayEdit, series, onRegister }: CaseTabProps & { series: Series[]; onRegister: (moving: Series) => void }) {
   return (
     <ul className="border-t border-line">
-      {series.map((entry) => <SeriesRow key={entry.id} item={item} series={entry} mayEdit={mayEdit} several={series.length > 1} onRegister={() => onRegister(entry)} />)}
+      {series.map((entry) => <SeriesRow key={entry.id} item={item} series={entry} all={series} mayEdit={mayEdit} onRegister={() => onRegister(entry)} />)}
     </ul>
   );
 }
 
-function SeriesRow({ item, series, mayEdit, several, onRegister }: { item: Case; series: Series; mayEdit: boolean; several: boolean; onRegister: () => void }) {
+function SeriesRow({ item, series, all, mayEdit, onRegister }: { item: Case; series: Series; all: Series[]; mayEdit: boolean; onRegister: () => void }) {
   const [open, setOpen] = useState(false);
   const { busy, run } = useDownload();
   const isReference = item.reference_series_id === series.id;
-  const unaligned = alignmentWarning(series);
-  const notes = series.warnings.filter((warning) => warning.severity !== 'info' && warning !== unaligned).length;
+  const several = all.length > 1;
+  const warnings = furtherWarnings(series);
   const name = describeSeries(series);
+  const origin = seriesOrigin(series, all);
 
   const makeReference = async () => {
     try {
@@ -71,40 +90,37 @@ function SeriesRow({ item, series, mayEdit, several, onRegister }: { item: Case;
             <h3 className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <button type="button" className="inline-flex min-w-0 items-center gap-1 text-left font-medium hover:underline" onClick={() => setOpen(!open)} aria-expanded={open}>
                 <ChevronRight size={14} aria-hidden className={clsx('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
-                {sequenceLabel[series.sequence]}
+                {seriesKind(series)}
               </button>
               {isReference && <Badge tone="accent">Reference</Badge>}
-              {series.derived_from && <Badge tone="neutral">Derived</Badge>}
-              {notes > 0 && <Badge tone="warn">{plural(notes, 'warning')}</Badge>}
+              {warnings > 0 && <Badge tone="warn">{plural(warnings, 'warning')}</Badge>}
             </h3>
             <p className="truncate pl-[18px] text-[13px] text-dim" title={series.description}>{series.description || 'No description'}</p>
-            {series.sequence_source === 'inferred' && !open && (
-              <button type="button" className="block pl-[18px] text-left text-[13px] text-warn hover:underline" onClick={() => setOpen(true)}>Sequence was guessed from the image. Check it.</button>
-            )}
-            {unaligned && !open && (
-              <button type="button" className="block pl-[18px] text-left text-[13px] text-warn hover:underline" onClick={() => setOpen(true)}>
-                {unaligned.severity === 'info' ? 'Alignment with the reference series is unknown.' : 'Not aligned with the reference series.'}
-              </button>
-            )}
+            {origin && <p className="truncate pl-[18px] text-[13px] text-dim" title={origin}>{origin}</p>}
+            {!open && remarksOn(series).map(({ text, urgent }) => (
+              <button key={text} type="button" className={clsx('block pl-[18px] text-left text-[13px] hover:underline', urgent ? 'text-warn' : 'text-dim')} onClick={() => setOpen(true)}>{text}</button>
+            ))}
           </div>
           <div className="text-[13px] text-dim max-md:mt-1 max-md:pl-[18px]">
-            <p>{modalityLabel[series.modality]}, {sourceFormatLabel[series.source_format]}, {planeLabel[series.acquisition_plane]}{series.frames > 1 && `, ${series.frames} time points`}</p>
+            <p>{[modalityLabel[series.modality], sourceFormatLabel[series.source_format], planeLabel[series.acquisition_plane], describeFrames(series)].filter(Boolean).join(', ')}</p>
             <p className="num text-xs leading-5">{seriesGeometry(series)}</p>
             <p>{series.num_files > 0 && `${plural(series.num_files, 'file')}, `}{formatBytes(series.size_bytes)}</p>
           </div>
         </div>
         {busy ? <span className="flex size-8 items-center justify-center text-dim"><Spinner label="Preparing the download" /></span> : <Menu align="end" trigger={<IconButton label={`Actions for ${name}`}><MoreVertical size={16} aria-hidden /></IconButton>} items={items} />}
       </div>
-      {open && <SeriesDetails key={series.id} series={series} mayEdit={mayEdit} onRegister={unaligned && mayEdit && several ? onRegister : undefined} />}
+      {open && <SeriesDetails key={series.id} series={series} mayEdit={mayEdit} onRegister={alignmentWarning(series) && mayEdit && several ? onRegister : undefined} />}
     </li>
   );
 }
 
-const sourceText: Record<Series['sequence_source'], string> = {
-  header: 'Taken from the file header.',
-  inferred: 'Guessed from the image. Correct it if it is wrong: automatic segmentation chooses its method by the sequence.',
-  user: 'Set by hand.',
-};
+function explainSequence(series: Series): string {
+  if (series.sequence_source === 'user') return 'Set by hand.';
+  if (series.sequence_source === 'header') return 'Taken from the file header.';
+  return warningOf(series, 'contrast_taken_over')
+    ? 'Taken from the file header. Contrast agent is stated by another series of the same acquisition.'
+    : 'A guess, because the file does not say it clearly. Correct it if it is wrong: automatic segmentation chooses its method by the sequence.';
+}
 
 function SeriesDetails({ series, mayEdit, onRegister }: { series: Series; mayEdit: boolean; onRegister?: () => void }) {
   const [description, setDescription] = useState(series.description);
@@ -127,7 +143,7 @@ function SeriesDetails({ series, mayEdit, onRegister }: { series: Series; mayEdi
         {series.warnings.length > 0 && <WarningList warnings={series.warnings} />}
         {onRegister && <Button size="sm" onClick={onRegister}>Register this series</Button>}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <SelectField label="Sequence" value={series.sequence} disabled={!mayEdit || saving} onChange={(value) => void save({ sequence: value as Sequence })} options={sequenceOptions} hint={sourceText[series.sequence_source]} />
+          <SelectField label="Sequence" value={series.sequence} disabled={!mayEdit || saving} onChange={(value) => void save({ sequence: value as Sequence })} options={sequenceOptions} hint={explainSequence(series)} />
           <form onSubmit={(event) => { event.preventDefault(); void save({ description: description.trim() }); }}>
             <TextField label="Description" value={description} disabled={!mayEdit} maxLength={200} onChange={(event) => setDescription(event.target.value)} />
             {description.trim() !== series.description && <Button type="submit" size="sm" className="mt-2" loading={saving}>Save description</Button>}
@@ -135,7 +151,7 @@ function SeriesDetails({ series, mayEdit, onRegister }: { series: Series; mayEdi
         </div>
       </div>
       <dl className="grid grid-cols-2 content-start gap-x-6 gap-y-2.5 sm:grid-cols-3">
-        <Fact label="Intensity"><span className="num text-xs">{formatCount(Math.round(series.intensity.min))} to {formatCount(Math.round(series.intensity.max))}{series.unit && ` ${series.unit}`}</span></Fact>
+        <Fact label="Intensity"><span className="num text-xs">{describeRange(series)}</span></Fact>
         <Fact label="Stored as"><span className="num text-xs">{series.dtype}</span></Fact>
         <Fact label="Identifying fields">{series.deidentified ? 'Removed' : 'Not removed'}</Fact>
         <Fact label="Imported">{formatDateTime(series.created_at)}</Fact>

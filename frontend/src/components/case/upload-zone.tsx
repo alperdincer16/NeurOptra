@@ -6,7 +6,8 @@ import { Button, SelectField, Switch, toast } from '@/components/ui';
 import type { Case, Sequence, Series, UploadOptions } from '@/lib/api/types';
 import { formatBytes, plural } from '@/lib/format';
 import { fromDrop, fromInput, looksLikeMesh, type Selection } from '@/lib/files';
-import { sequenceLabel, sequenceOptions } from '@/lib/labels';
+import { sequenceOptions } from '@/lib/labels';
+import { describeSeries } from '@/lib/series';
 import { startUpload } from '@/lib/uploads';
 
 /** Calls back with files dropped anywhere on the page, and says whether files are being dragged over it. */
@@ -181,11 +182,4 @@ function Review({ item, series, selection, onAdd, onDone, over }: { item: Case; 
       </div>
     </div>
   );
-}
-
-/** Name of a series in running text. A description such as "CT head" already says what it is. */
-export function describeSeries({ sequence, description }: Series): string {
-  const kind = sequenceLabel[sequence];
-  const saysSo = description.toLowerCase().startsWith(kind.toLowerCase()) && !/^[\p{L}\p{N}]/u.test(description.slice(kind.length));
-  return saysSo ? description : [kind, description].filter(Boolean).join(', ');
 }

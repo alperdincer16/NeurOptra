@@ -1,27 +1,12 @@
 import Link from 'next/link';
 import { Kbd } from '@/components/ui';
-import { TOOLS, type ToolInfo } from '@/workstation/tools/catalog';
-import { Caution, HelpTable, type HelpTopic } from '../parts';
-
-/** Tools of one mode, taken from the catalog of the workstation so that names and keys always match. */
-function ToolTable({ groups }: { groups: ToolInfo['group'][] }) {
-  return (
-    <HelpTable
-      nameWidth="11rem"
-      head={['Tool', 'What it does', 'Key']}
-      rows={TOOLS.filter((tool) => groups.includes(tool.group)).map((tool) => [
-        <span key="name" className="inline-flex items-center gap-2 whitespace-nowrap"><tool.icon size={15} aria-hidden className="text-faint" />{tool.label}</span>,
-        tool.description,
-        tool.shortcut ? <Kbd key="key">{tool.shortcut}</Kbd> : null,
-      ])}
-    />
-  );
-}
+import { HelpTable, type HelpTopic } from '../parts';
+import { ToolTable } from '../tool-table';
 
 export const workstation: HelpTopic = {
   slug: 'workstation',
   title: 'Workstation',
-  summary: 'Slices, 3D view, editing tools and surgical simulation.',
+  summary: 'Slices and 3D view, measuring, and the tools for segmentations and models.',
   intro: <p>The workstation shows the images, the model and the plan of a case on one screen. All views share the same coordinates: the crosshair marks the same point in each of them.</p>,
   sections: [
     {
@@ -33,13 +18,15 @@ export const workstation: HelpTopic = {
             nameWidth="11rem"
             head={['Area', 'What it shows']}
             rows={[
+              ['At the top', 'The way back to the case, the mode, undo and redo, whether everything is saved, Layout, Export and help. Below it the tools of the mode'],
               ['Views', 'Axial, coronal and sagittal slices and the 3D view'],
-              ['Anatomy, on the left', 'Images, structures, trajectories, measurements and notes. Hide what you do not need, or make it transparent.'],
-              ['Properties, on the right', 'The settings of the active tool, the selected structure, and how the images are displayed'],
-              ['Below the views', 'The steps of the plan, other plans, saved views, the history of your changes, and comments'],
+              ['Anatomy, on the left', 'Images, structures, trajectories, fiber tracts, measurements and notes'],
+              ['Properties, on the right', 'The settings of the active tool, the selected object, and how the images are displayed'],
+              ['Timeline, below the views', 'The steps of the plan, other plans, saved views, the history of your changes, and comments'],
+              ['At the bottom edge', 'What the active tool expects next, and work that is still running'],
             ]}
           />
-          <p>Choose <strong>Layout</strong> at the top to arrange the views, to compare two series in the same plane, or to hide a panel. Drag the lines between the areas to resize them. <Kbd>Z</Kbd> enlarges the view you clicked last, and brings the others back.</p>
+          <p>Choose <strong>Layout</strong> to arrange the views, or to hide a panel. <strong>Compare images</strong> shows two series in the same plane, <strong>Compare steps</strong> two steps or plans in 3D. Drag the lines between the areas to resize them. <Kbd>Z</Kbd> enlarges the view you clicked last, and brings the others back.</p>
         </>
       ),
     },
@@ -53,7 +40,7 @@ export const workstation: HelpTopic = {
             <li><strong>Review</strong>: look at images and models, compare series, measure.</li>
             <li><strong>Segment</strong>: create and correct masks on the images and turn them into surfaces.</li>
             <li><strong>Edit model</strong>: correct the reconstructed surfaces themselves.</li>
-            <li><strong>Surgery</strong>: simulate incisions, craniotomy, drilling, resection and trajectories, step by step.</li>
+            <li><strong>Surgery</strong>: simulate the operation, step by step. It has <Link href="/help/surgery">a page of its own</Link>.</li>
           </ul>
         </>
       ),
@@ -71,27 +58,80 @@ export const workstation: HelpTopic = {
               ['Click with Navigate', 'Place the crosshair and select the structure', 'Place the crosshair'],
               ['Double-click with Navigate', 'Turn the model around this point from now on', ''],
               ['Right button, drag', 'Turn the model while a tool is active', 'Change contrast and brightness'],
-              ['Middle button, drag', 'Move the view', 'Move the image'],
+              ['Middle button, or Shift and right button, drag', 'Move the view', 'Move the image'],
               ['Wheel', 'Zoom', 'Scroll through the slices. With Ctrl: zoom'],
-              ['Alt and wheel', 'Change the size of the brush or burr', 'Change the size of the brush'],
+              ['Alt and wheel', 'Change the size of the brush, burr or outline', 'Change the size of the brush or burr'],
               ['Two fingers', 'Move, zoom and turn', 'Move and zoom'],
             ]}
           />
           <p>To see oblique slices, choose Navigate and drag one of the circles on the crosshair. <strong>Straighten oblique slices</strong> under Properties leads back.</p>
-          <p>Press <Kbd>?</Kbd> in the workstation for a list of all keyboard shortcuts. The line at the bottom of the screen says what the active tool expects next.</p>
+          <p>Press <Kbd>?</Kbd> in the workstation for a list of all keyboard shortcuts.</p>
         </>
       ),
     },
-    { id: 'view', title: 'Look around', body: <ToolTable groups={['view']} /> },
-    { id: 'measure', title: 'Measure', body: <ToolTable groups={['measure']} /> },
+    {
+      id: 'view',
+      title: 'Look around',
+      body: (
+        <>
+          <ToolTable groups={['view']} />
+          <p>The menu <strong>Views</strong> in the corner of the 3D view turns the model to each of its six sides, and to the surgeon’s line of sight in common approaches. It can also <strong>Show everything</strong> and switch to a <strong>Parallel projection</strong>, in which sizes do not depend on the distance. On the tab <strong>Views</strong> below, <strong>Save this view</strong> keeps a view under a name.</p>
+        </>
+      ),
+    },
+    {
+      id: 'images',
+      title: 'How the images are shown',
+      body: (
+        <>
+          <p>Click a series under <strong>Images</strong> on the left to make it the main image. <strong>Images on the slices</strong> on the right says how it is drawn:</p>
+          <HelpTable
+            nameWidth="12rem"
+            head={['Setting', 'What it does']}
+            rows={[
+              ['Window', 'Contrast and brightness. For CT there are presets such as Brain, Bone and Vessels.'],
+              ['Overlay', 'Shows a second series in color on the main image. It is only as accurate as the registration of the two.'],
+              ['Slab', 'Shows the maximum, the minimum or the average of several slices at once, for example for vessels.'],
+              ['Outlines of surfaces', 'Draws the surfaces of the 3D view on the slices.'],
+              ['Mask fill', 'How strongly masks are colored in.'],
+              ['Patient’s right', 'On the left of the screen, as radiologists are used to, or on the right.'],
+              ['Smooth between voxels', 'Off shows each voxel as it is stored.'],
+            ]}
+          />
+          <p>These settings change the picture, never the data.</p>
+        </>
+      ),
+    },
+    {
+      id: 'structures',
+      title: 'Structures in 3D',
+      body: (
+        <>
+          <p>Every row under <strong>Structures</strong> has an eye to hide the structure, its color, its name, a slider for opacity, and a lock that keeps tools from changing it. A dot marks what a surgical step changed or created. The menu of a row can isolate, rename, duplicate and remove the structure, and mark it as <strong>Critical structure</strong>, so that trajectories warn about it.</p>
+          <p>To look inside:</p>
+          <ul>
+            <li><strong>See through the layers</strong>, in the menu of the list, makes skin, muscle, bone, dura and brain translucent. <strong>Solid layers</strong> leads back.</li>
+            <li><strong>Clip planes</strong> on the right cut the scene open along a plane. The cut faces show the image. Nothing is removed from the structures.</li>
+            <li><strong>Image in 3D</strong> on the right adds the slices to the 3D view, or shows the image itself as <strong>Volume rendering</strong>.</li>
+          </ul>
+        </>
+      ),
+    },
+    {
+      id: 'measure',
+      title: 'Measure',
+      body: (
+        <>
+          <ToolTable groups={['measure']} />
+          <p>A measurement belongs to the step in which you take it. Click it to see its value on the right, whether it was taken on the original or on the simulated anatomy, and whether the structure has changed since. Volumes and surface areas need no tool: they are shown for the selected structure.</p>
+        </>
+      ),
+    },
     {
       id: 'check',
       title: 'Check a model against the images',
       body: (
-        <>
-          <p><strong>Outlines of surfaces</strong> under Properties draws the surfaces of the 3D view on the slices. Where an outline leaves the border that you see in the image, the model is wrong. Correct the segmentation and update the surface, or correct the surface itself.</p>
-          <p>An <strong>overlay</strong> shows a second series in color on the first one, for example a CT on an MRI. It can only be as accurate as the <Link href="/help/imaging">registration</Link> of the two.</p>
-        </>
+        <p>Turn on <strong>Outlines of surfaces</strong> and scroll through the slices. Where an outline leaves the border that you see in the image, the model is wrong. Correct the segmentation and update the surface, or correct the surface itself.</p>
       ),
     },
     {
@@ -100,7 +140,9 @@ export const workstation: HelpTopic = {
       body: (
         <>
           <ToolTable groups={['segment']} />
-          <p>Changes are saved by themselves as a new version of the segmentation. The surface follows when you choose <strong>Update surface</strong>.</p>
+          <p>Choose a segmentation in the list on the right first, or create an empty one with <strong>New</strong>. <strong>Automatic</strong> starts an automatic segmentation of the images shown. The brush can paint across several slices at once, spare other masks, and take only voxels with values in a range.</p>
+          <p><strong>Refine</strong> changes the whole mask: threshold, grow or shrink, smooth, keep only the largest parts, fill enclosed holes, fill the slices between two that you drew, and combine it with another mask.</p>
+          <p>Changes are saved by themselves as a new version of the segmentation. The surface follows when you choose <strong>Update surface</strong>. With <strong>Smoothing</strong> you decide how far it may move away from the voxels. When you have compared the result with the images, choose <strong>Approve</strong> or <strong>Reject</strong>.</p>
         </>
       ),
     },
@@ -110,51 +152,51 @@ export const workstation: HelpTopic = {
       body: (
         <>
           <ToolTable groups={['select', 'shape']} />
-          <p>An edit of a reconstruction applies to every step that shows the structure as reconstructed. The original stays in the list of versions. <strong>Compare</strong> beside it shows in colors how far the surface has moved.</p>
-        </>
-      ),
-    },
-    {
-      id: 'surgery',
-      title: 'Simulate surgery',
-      body: (
-        <>
-          <ToolTable groups={['access', 'remove', 'plan']} />
-          <p>Work from the outside to the inside. When you outline a craniotomy or an opening of the dura, <strong>Not exposed yet</strong> names the layers that still cover it and how much of the outline they hide.</p>
-        </>
-      ),
-    },
-    {
-      id: 'timeline',
-      title: 'Steps and alternatives',
-      body: (
-        <>
-          <p>The first step shows the anatomy as reconstructed. Surgery begins in a second one, and each further kind of work, such as the craniotomy after the skin incision, starts another. You can also add, rename, reorder and delete steps on the timeline.</p>
-          <p>When you change an earlier step, the later ones are marked as out of date. <strong>Update</strong> repeats their operations on the changed anatomy. Steps with work that cannot be repeated, such as sculpting, are left as they are, and NeurOptra names them.</p>
-          <p><strong>New alternative from here</strong>, in the menu of a step, makes another plan with the steps up to this one. The Plans tab below the views compares the figures of all plans, and the layout <strong>Compare steps</strong> shows two of them side by side.</p>
-        </>
-      ),
-    },
-    {
-      id: 'trajectories',
-      title: 'Check a trajectory',
-      body: (
-        <>
-          <p>For the selected trajectory, <strong>Nearby structures</strong> lists the distance from the edge of the corridor to each visible surface, and which structures it crosses. It warns when the path cuts into a structure that is marked as critical. Vessels, ventricles, fiber tracts, the brainstem, nerves, and the spinal cord and canal are marked from the start; you can change this in the menu of each structure.</p>
-          <p><strong>Views along the path</strong> shows what a probe, a microscope or an endoscope would see from there.</p>
-          <Caution><p>Only structures that exist as a model can be checked. Brain shift and the inaccuracy of images and registration are not included in the distances.</p></Caution>
+          <p>Select a structure to see what else can be done with it:</p>
+          <HelpTable
+            nameWidth="12rem"
+            head={['On the right', 'What it is for']}
+            rows={[
+              ['Selected region', 'Extrude, separate or delete the vertices, edges or faces you selected'],
+              ['Repair and optimize', 'Check the surface, close holes, smooth, and change the number of triangles'],
+              ['Separate and combine', 'Split loose parts, unite, subtract or intersect two structures, or turn the surface into a mask'],
+              ['Versions', 'Compare the shown version with another in colors, or use an earlier one'],
+            ]}
+          />
+          <p>An edit of a reconstruction applies to every step that shows the structure as reconstructed. The original stays in the list of versions. Every tool says how far the surface has moved, and warns when it is more than 1 mm.</p>
+          <p>Moving a structure, dividing it, and merging it with another are different: they belong to the step in which you do them and count as simulated, because the anatomy of the patient does not look like that.</p>
         </>
       ),
     },
     {
       id: 'saving',
-      title: 'Saving',
+      title: 'Saving and resuming',
       body: (
         <>
           <p>Your work is saved a few seconds after each change. The top bar shows <strong>Saved</strong>, or <strong>Not saved</strong> when the server cannot be reached. In that case your work stays in the window and is saved as soon as possible: leave the window open.</p>
-          <p>When you open the case again, it shows the plan, the step and the views where you stopped.</p>
+          <p>When you open the case again, it shows the plan, the step and the views where you stopped. Undo covers the last 200 changes since you opened the plan. For anything older, the tab <strong>History</strong> lists the saved versions.</p>
           <p>If somebody else has changed the same plan, NeurOptra asks what to do: keep your version as a new plan, or discard it and open theirs.</p>
           <p>In a case that was shared with you for viewing you can look around and measure, but nothing is stored.</p>
+        </>
+      ),
+    },
+    {
+      id: 'export',
+      title: 'Export',
+      body: (
+        <>
+          <HelpTable
+            nameWidth="8rem"
+            head={['Export', 'What you get']}
+            rows={[
+              ['Report', 'A PDF or a presentation with pictures of the steps you choose, or the measurements as CSV'],
+              ['Models', 'Surfaces as STL, OBJ, PLY or GLB, as they are in a step or as reconstructed'],
+              ['Masks', 'Segmentations as NIfTI, NRRD or DICOM SEG'],
+              ['Picture', 'The 3D view or all views as a PNG file, with a line that says whether the anatomy is simulated'],
+              ['Video', 'All steps of the plan or one turn around the model. It is made in your browser; nothing is uploaded.'],
+            ]}
+          />
+          <p>Exported files leave the protection of NeurOptra. See <Link href="/help/plans#report">Reports and tables</Link> and <Link href="/help/models#export">Export models</Link>.</p>
         </>
       ),
     },

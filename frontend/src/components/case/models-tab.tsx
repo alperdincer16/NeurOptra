@@ -9,11 +9,11 @@ import { formatCount, formatMeasure, formatMm, formatRelative, plural } from '@/
 import { originLabel } from '@/lib/labels';
 import { queries } from '@/lib/queries';
 import { refreshResources, setResource, useResource, type Query } from '@/lib/resource';
+import { describeSeries } from '@/lib/series';
 import { useStructures } from '@/lib/structures';
 import { useDownload } from '@/lib/use-download';
 import { NameDialog } from './name-dialog';
 import { Block, GroupedList, Loaded, PhiReminder, Swatch, type CaseTabProps } from './parts';
-import { describeSeries } from './upload-zone';
 
 const replace = (saved: Mesh) => setResource<Mesh[]>(queries.meshes(saved.case_id).key, (list) => list.map((entry) => (entry.id === saved.id ? saved : entry)));
 

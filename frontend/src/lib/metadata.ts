@@ -38,6 +38,7 @@ function tally(values: unknown[]): string {
 }
 
 function describe(key: string, value: unknown): string {
+  if (key === 'series_number') return String(value); // a name, not an amount
   if (key === 'b_values' && Array.isArray(value)) return tally(value);
   if (key === 'b_vectors_ras' && Array.isArray(value)) return plural(value.length, 'direction');
   if (Array.isArray(value)) return value.map(String).join(', ');

@@ -5,13 +5,14 @@ import { JobProgress, useCaseJobs } from '@/components/cases/jobs';
 import { Button, EmptyState } from '@/components/ui';
 import type { IngestResult, Job, Series } from '@/lib/api/types';
 import { formatDateTime } from '@/lib/format';
+import { importResult, needsAttention } from '@/lib/import-report';
 import { queries } from '@/lib/queries';
 import { useResource } from '@/lib/resource';
 import { useUploads } from '@/lib/uploads';
 import { Block, Loaded, type CaseTabProps } from './parts';
 import { RegisterDialog, RegistrationList } from './registration';
 import { alignmentWarning, SeriesList } from './series-list';
-import { ImportReport, InterruptedUpload, Outcome, UploadCard, useInterruptedUploads } from './upload-card';
+import { ImportFailure, ImportReport, InterruptedUpload, UploadCard, useInterruptedUploads } from './upload-card';
 import { UploadZone } from './upload-zone';
 
 export function ImagingTab(props: CaseTabProps) {
@@ -40,9 +41,7 @@ export function ImagingTab(props: CaseTabProps) {
         {uploads.map((view) => <UploadCard key={view.key} view={view} onInterrupted={interrupted.look} />)}
         {active.map((job) => <div key={job.id} className="rounded-lg border border-line bg-surface p-4"><JobProgress job={job} /></div>)}
         {report && <ImportReport title={`Import of ${formatDateTime(old.created_at)}`} result={report} onDismiss={() => setDismissed(old.id)} />}
-        {old?.status === 'failed' && (
-          <Outcome tone="danger" title={`The import of ${formatDateTime(old.created_at)} failed`} text={old.error ?? 'The server gave no reason.'} action={<Button size="sm" onClick={() => setDismissed(old.id)}>Dismiss</Button>} />
-        )}
+        {old?.status === 'failed' && <ImportFailure title={`The import of ${formatDateTime(old.created_at)} failed`} error={old.error} job={old} onDismiss={() => setDismissed(old.id)} />}
         {mayAdd && series.data && <UploadZone item={item} series={list} busy={active.length > 0 || uploads.some((view) => view.state !== 'done' && view.state !== 'failed')} />}
       </div>
 
@@ -63,7 +62,7 @@ export function ImagingTab(props: CaseTabProps) {
       {list.length > 1 && (
         <Block
           title="Registrations"
-          description="Series from different examinations have different coordinate systems. A registration aligns them; it only takes effect after a person has compared the images and accepted it."
+          description="Series from different examinations have different coordinate systems. A registration aligns them. It takes effect when you accept it. Then compare both series in the workstation; you can still reject it."
           actions={mayEdit && <Button size="sm" onClick={() => setMoving(list.find(alignmentWarning) ?? list.find((entry) => entry.id !== item.reference_series_id) ?? list[0])}>Register two series</Button>}
         >
           <Loaded resource={registrations} what="registrations">
@@ -78,7 +77,6 @@ export function ImagingTab(props: CaseTabProps) {
 
 /** The last import is worth showing after a reload only if something in it needs attention. */
 function reportOf(job: Job): IngestResult | null {
-  if (job.status !== 'done' || !job.result) return null;
-  const result = job.result as unknown as IngestResult;
-  return result.rejected?.length || result.warnings?.some((warning) => warning.severity !== 'info') ? result : null;
+  const result = job.status === 'done' ? importResult(job) : null;
+  return result && needsAttention(result) ? result : null;
 }

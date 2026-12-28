@@ -62,10 +62,14 @@ const severityIcon: Record<Severity, ReactNode> = {
   warning: <AlertTriangle size={14} aria-label="Warning" className="mt-[3px] shrink-0 text-warn" />,
   error: <XCircle size={14} aria-label="Problem" className="mt-[3px] shrink-0 text-danger" />,
 };
+const severityOrder: Severity[] = ['error', 'warning', 'info'];
+
+/** What somebody has to know about a result, the most serious first. */
 export function WarningList({ warnings, className }: { warnings: Warning[]; className?: string }) {
+  const sorted = [...warnings].sort((a, b) => severityOrder.indexOf(a.severity) - severityOrder.indexOf(b.severity));
   return (
     <ul className={clsx('space-y-1 text-[13px]', className)}>
-      {warnings.map((warning, index) => (
+      {sorted.map((warning, index) => (
         <li key={`${warning.code}-${index}`} className="flex gap-2">{severityIcon[warning.severity]}<span className="min-w-0">{warning.message}</span></li>
       ))}
     </ul>

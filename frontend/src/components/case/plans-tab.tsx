@@ -140,7 +140,7 @@ function Row({ item, mayEdit, plan, depth }: CaseTabProps & { plan: Plan; depth:
       <Dialog open={dialog === 'edit'} onOpenChange={close} title="Edit plan"><EditForm plan={plan} onDone={() => { setDialog(null); void refresh(); }} onCancel={() => setDialog(null)} /></Dialog>
       <NameDialog open={dialog === 'branch'} onOpenChange={close} title="Branch this plan" description="The branch starts with all steps of this plan. To branch from an earlier step, choose New alternative from here in the timeline of the workstation." action="Create branch" name={`${plan.name}, variant`} onSave={async (name) => { await api.plans.branch(plan.id, name); toast.success('Branch created', { description: name }); void refresh(); }} />
       <NameDialog open={dialog === 'duplicate'} onOpenChange={close} title="Duplicate this plan" action="Duplicate plan" name={`${plan.name} (copy)`} onSave={async (name) => { await api.plans.duplicate(plan.id, name); toast.success('Plan duplicated', { description: name }); void refresh(); }} />
-      <Dialog open={dialog === 'versions'} onOpenChange={close} title="Earlier versions" description={`${plan.name}. Every save is kept as a version.`}><Versions plan={plan} mayEdit={mayEdit} onRestored={() => { setDialog(null); void refresh(); }} /></Dialog>
+      <Dialog open={dialog === 'versions'} onOpenChange={close} title="Earlier versions" description={`${plan.name}. Every save of the last 24 hours is listed, then the last one of each hour, and after 30 days the last one of each day.`}><Versions plan={plan} mayEdit={mayEdit} onRestored={() => { setDialog(null); void refresh(); }} /></Dialog>
     </li>
   );
 }

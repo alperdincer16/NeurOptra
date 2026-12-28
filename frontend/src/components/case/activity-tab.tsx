@@ -8,8 +8,8 @@ import type { Names } from '@/lib/audit';
 import { useAuth } from '@/lib/auth';
 import { queries } from '@/lib/queries';
 import { useResource, type Query } from '@/lib/resource';
+import { describeSeries } from '@/lib/series';
 import { Block, Loaded, type CaseTabProps } from './parts';
-import { describeSeries } from './upload-zone';
 
 const PAGE = 50;
 

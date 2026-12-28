@@ -9,11 +9,12 @@ import { plans } from './topics/plans';
 import { segmentation } from './topics/segmentation';
 import { sharing } from './topics/sharing';
 import { start } from './topics/start';
+import { surgery } from './topics/surgery';
 import { workstation } from './topics/workstation';
 
 /** The user guide in reading order. */
 export const helpGroups: { title: string; topics: HelpTopic[] }[] = [
-  { title: 'Working with a case', topics: [start, cases, imaging, segmentation, models, workstation, plans, sharing] },
+  { title: 'Working with a case', topics: [start, cases, imaging, segmentation, models, workstation, surgery, plans, sharing] },
   { title: 'Account and institution', topics: [account, administration] },
   { title: 'Before you rely on a result', topics: [limitations] },
 ];

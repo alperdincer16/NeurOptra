@@ -14,7 +14,7 @@ export const cases: HelpTopic = {
         <>
           <p>Choose <strong>New case</strong>. A case needs an identifier and a name; region, pathology, procedure, tags and notes are optional but make it easier to find.</p>
           <p>
-            Identifier, name and notes are stored as you type them and appear in lists, reports and exports. Use a study code or a description such as “Left temporal glioma, awake”, not the name or the hospital number of the patient. If your institution permits identifying data, mark the case as containing it. The case then shows a badge everywhere, as a reminder for everyone who works with it.
+            Identifier, name and notes are stored as you type them and appear in lists, reports and exports. Use a study code or a description such as “Left temporal glioma, awake”, not the name or the hospital number of the patient. If your institution permits identifying data, turn on <strong>Contains identifying patient data</strong>. The case then shows a badge everywhere, as a reminder for everyone who works with it.
           </p>
         </>
       ),
@@ -62,7 +62,7 @@ export const cases: HelpTopic = {
     {
       id: 'storage',
       title: 'Storage',
-      body: <p>The cases you own count toward your storage, whoever added the files. <Link href="/settings?section=storage">Settings, Storage</Link> shows how much each of them takes. When the storage is full, uploads are refused until you delete something.</p>,
+      body: <p>The cases you own count toward your storage, whoever added the files. <Link href="/settings?section=storage">Settings, Storage</Link> shows how much each of them takes. When the storage is full, uploads are refused until you delete something. Sizes count in steps of 1,024: one gigabyte (GB) is 1,024 megabytes.</p>,
     },
   ],
 };

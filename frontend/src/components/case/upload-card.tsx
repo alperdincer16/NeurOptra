@@ -1,12 +1,12 @@
 'use client';
-import clsx from 'clsx';
-import { CircleAlert, CircleCheck, FileX2, TriangleAlert } from 'lucide-react';
+import { CircleAlert, CircleCheck, FileMinus2, FileX2, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { CancelJob, JobProgress } from '@/components/cases/jobs';
 import { Banner, Button, confirm, Progress } from '@/components/ui';
-import type { IngestResult, Upload } from '@/lib/api/types';
+import type { IngestResult, Job, Upload } from '@/lib/api/types';
 import { formatBytes, formatDateTime, plural } from '@/lib/format';
 import { baseName, type PickedFile, type Selection } from '@/lib/files';
+import { importResult, needsAttention, sortRejected } from '@/lib/import-report';
 import { detachUpload, discardInterrupted, findInterrupted, isTransferring, matchFiles, pauseUpload, removeUpload, resumeInterrupted, resumeUpload, type UploadView } from '@/lib/uploads';
 import { FileList } from './file-list';
 import { WarningList } from './parts';
@@ -69,12 +69,13 @@ export function UploadCard({ view, onInterrupted }: { view: UploadView; onInterr
   };
 
   if (view.state === 'done' && view.result) return <ImportReport result={view.result} onDismiss={() => void removeUpload(view.key)} />;
+  if (view.state === 'failed' && view.job) return <ImportFailure title="The files could not be imported" error={view.error} job={view.job} onDismiss={() => void removeUpload(view.key)} />;
   if (view.state === 'failed') {
     return (
       <Outcome
         tone="danger"
-        title={view.job ? 'The files could not be imported' : 'The upload stopped'}
-        text={<>{view.error}{!view.job && <> <span className="whitespace-nowrap">{count}, {formatBytes(view.sentBytes)} of {formatBytes(view.totalBytes)} arrived.</span></>}</>}
+        title="The upload stopped"
+        text={<>{view.error} <span className="whitespace-nowrap">{count}, {formatBytes(view.sentBytes)} of {formatBytes(view.totalBytes)} arrived.</span></>}
         action={(
           <>
             <Button size="sm" onClick={() => void removeUpload(view.key)}>{view.recovery ? 'Discard' : 'Dismiss'}</Button>
@@ -137,44 +138,71 @@ export function UploadCard({ view, onInterrupted }: { view: UploadView; onInterr
   );
 }
 
+const LISTED = 8;
+
+/** Files that are not part of the case, and why. One line can stand for many of them: "1,240 .jpg files". */
+function FileNotes({ title, icon, entries }: { title: string; icon: ReactNode; entries: IngestResult['rejected'] }) {
+  const [all, setAll] = useState(false);
+  const shown = all || entries.length <= LISTED ? entries : entries.slice(0, LISTED - 2);
+  if (!entries.length) return null;
+  return (
+    <div className="mt-4 text-[13px] first:mt-0">
+      <h4 className="flex items-center gap-2 font-medium">{icon}{title}</h4>
+      <ul className="mt-1">
+        {shown.map((item, index) => (
+          <li key={`${item.file}-${index}`} className="grid grid-cols-1 gap-x-4 border-t border-line py-1.5 sm:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
+            <span className="truncate" title={item.file} dir="auto">{baseName(item.file)}</span>
+            <span className="text-dim">{item.reason}</span>
+          </li>
+        ))}
+      </ul>
+      {entries.length > LISTED && <Button size="sm" variant="ghost" className="mt-1" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${entries.length}`}</Button>}
+    </div>
+  );
+}
+
+const missedIcon = <FileX2 size={14} aria-hidden className="text-warn" />;
+
 /** What became of the uploaded files, including those that were refused and why. */
 export function ImportReport({ result, onDismiss, title }: { result: IngestResult; onDismiss?: () => void; title?: string }) {
-  const [all, setAll] = useState(false);
   const made = [
     result.series_ids.length && plural(result.series_ids.length, 'series', 'series'),
     result.segmentation_ids.length && plural(result.segmentation_ids.length, 'segmentation'),
     result.mesh_ids.length && plural(result.mesh_ids.length, 'model'),
     result.tractogram_ids.length && plural(result.tractogram_ids.length, 'tractogram'),
   ].filter(Boolean);
-  const rejected = all ? result.rejected : result.rejected.slice(0, 5);
-  const notes = result.rejected.length > 0 || result.warnings.length > 0;
-  const serious = result.rejected.length > 0 || result.warnings.some((warning) => warning.severity !== 'info');
+  const { missed, notNeeded } = sortRejected(result.rejected);
+  const serious = needsAttention(result);
   return (
     <Outcome
-      tone={made.length ? (serious ? 'warn' : 'ok') : 'danger'}
-      title={title ?? (made.length ? `Imported ${made.join(', ')}` : 'Nothing could be imported')}
-      text={!made.length ? 'None of the files could be used.' : serious && 'Read the notes below before you rely on the result.'}
+      tone={serious ? 'warn' : 'ok'}
+      title={title ?? `Imported ${made.join(', ')}`}
+      text={serious && 'Read the notes below before you rely on the result.'}
       action={onDismiss && <Button size="sm" onClick={onDismiss}>Dismiss</Button>}
     >
-      {notes && (
+      {(result.rejected.length > 0 || result.warnings.length > 0) && (
         <>
           {result.warnings.length > 0 && <WarningList warnings={result.warnings} />}
-          {result.rejected.length > 0 && (
-            <div className={clsx('text-[13px]', result.warnings.length > 0 && 'mt-3')}>
-              <p className="flex items-center gap-2 font-medium"><FileX2 size={14} aria-hidden className="text-dim" />{plural(result.rejected.length, 'file')} not imported</p>
-              <ul className="mt-1">
-                {rejected.map((item, index) => (
-                  <li key={`${item.file}-${index}`} className="grid grid-cols-1 gap-x-4 border-t border-line py-1.5 sm:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
-                    <span className="truncate" title={item.file} dir="auto">{baseName(item.file)}</span>
-                    <span className="text-dim">{item.reason}</span>
-                  </li>
-                ))}
-              </ul>
-              {result.rejected.length > 5 && <Button size="sm" variant="ghost" className="mt-1" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${result.rejected.length}`}</Button>}
-            </div>
-          )}
+          <FileNotes title="Not imported" icon={missedIcon} entries={missed} />
+          <FileNotes title="Left out, not needed for planning" icon={<FileMinus2 size={14} aria-hidden className="text-dim" />} entries={notNeeded} />
         </>
       )}
+    </Outcome>
+  );
+}
+
+/** An import that brought nothing. The server names the reason, unless there are several or the files are of no known kind. */
+export function ImportFailure({ title, error, job, onDismiss }: { title: string; error: string | null; job: Job; onDismiss: () => void }) {
+  const result = importResult(job);
+  const files = result?.rejected ?? [];
+  return (
+    <Outcome
+      tone="danger"
+      title={title}
+      text={<>{error ?? 'The server gave no reason.'}{result && !files.length && ' NeurOptra reads DICOM, NIfTI, NRRD, surfaces, tracts and diffusion tables, but no text files or documents.'}</>}
+      action={<Button size="sm" onClick={onDismiss}>Dismiss</Button>}
+    >
+      {files.length > 1 && <FileNotes title="Not imported" icon={missedIcon} entries={files} />}
     </Outcome>
   );
 }

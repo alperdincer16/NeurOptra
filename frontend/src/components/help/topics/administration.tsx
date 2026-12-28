@@ -13,9 +13,9 @@ export const administration: HelpTopic = {
       title: 'Members and roles',
       body: (
         <>
-          <p>Invite people by email. The link works once, for the invited address only, until the date shown in the list.</p>
+          <p>Whoever registered the institution is its first administrator. Everybody else joins by invitation. Send one under <strong>Invitations</strong>: the link works once, for the invited address only, until the date shown in the list.</p>
           <HelpTable head={['Role', 'What it is for']} rows={roleOptions.map((role) => [role.label, role.description])} />
-          <p>An institution always keeps at least one active administrator.</p>
+          <p>Surgeon, Resident and Researcher have the same rights; the names only say what somebody does. An institution always keeps at least one active administrator.</p>
         </>
       ),
     },

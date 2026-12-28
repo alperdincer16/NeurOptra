@@ -1,19 +1,40 @@
 import Link from 'next/link';
-import type { HelpTopic } from '../parts';
+import { HelpTable, type HelpTopic } from '../parts';
 
 export const account: HelpTopic = {
   slug: 'account',
   title: 'Account and security',
-  summary: 'Sign-in, second factor, recovery codes and sessions.',
+  summary: 'Registration, sign-in, second factor, recovery codes and sessions.',
   intro: <p>Your account opens the door to patient data. These settings protect it.</p>,
   sections: [
+    {
+      id: 'create',
+      title: 'Create an account',
+      body: (
+        <>
+          <p>Open <Link href="/register">Create an account</Link> and say who will use it.</p>
+          <HelpTable
+            head={['Choice', 'What you get']}
+            nameWidth="9rem"
+            rows={[
+              ['Only me', 'A personal account. You can share cases with other people who have an account on this installation.'],
+              ['My institution', 'A new institution with you as its first administrator. You then invite colleagues and set the security policy.'],
+              ['I was invited', 'A place in an institution that sent you an invitation. Open the link in that email, or paste it here.'],
+            ]}
+          />
+          <p>NeurOptra then sends you an email. Open the link in it and choose <strong>Confirm email address</strong>; before that you cannot sign in. The link is valid for 48 hours. If nothing arrives, look in the spam folder or choose <strong>Send the link again</strong>.</p>
+          <p>An installation that has no mail server shows its messages on the page itself, under <strong>Development mail</strong>.</p>
+        </>
+      ),
+    },
     {
       id: 'password',
       title: 'Password',
       body: (
         <>
           <p>A password needs at least 12 characters, must not contain your email name, and must not be a common one. A sentence of several unrelated words works well.</p>
-          <p>If you forgot it, use <Link href="/forgot-password">Reset password</Link>. After five wrong attempts the account is locked for a while; waiting is enough to unlock it.</p>
+          <p>If you forgot it, choose <Link href="/forgot-password">Forgot password?</Link> on the sign-in page. The link you receive is valid for one hour. A new password ends all your sessions.</p>
+          <p>After five wrong attempts the account is locked for a while. Waiting is enough to unlock it.</p>
         </>
       ),
     },

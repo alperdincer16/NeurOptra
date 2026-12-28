@@ -43,6 +43,7 @@ export const limitations: HelpTopic = {
       body: (
         <ul>
           <li>A good value for the image similarity does not guarantee alignment at a particular point.</li>
+          <li>Two series that disagree about left and right are usually noticed. A single series that names the wrong side is not: check on which side a known finding lies.</li>
           <li>Between scans, the brain shifts, tumors grow, and the spine bends. A rigid registration cannot follow that.</li>
           <li>A deformable registration can invent plausible but wrong anatomy where one of the images shows something the other does not.</li>
         </ul>
@@ -55,10 +56,10 @@ export const limitations: HelpTopic = {
         <>
           <p>The simulation changes geometry. It does not know physics or physiology:</p>
           <ul>
-            <li>Tissue does not deform when it is touched, retracted or relieved. Brain shift, swelling and loss of cerebrospinal fluid are not simulated.</li>
+            <li>Flaps are folded and retracted brain is pushed aside by a geometric rule. Elasticity, tension, pressure and injury are not calculated. Nothing else moves: brain shift, swelling and loss of cerebrospinal fluid are not simulated.</li>
             <li>There is no bleeding, no perfusion and no function. The software does not know which tissue can be removed without harm.</li>
             <li>A path that is free in the model is not known to be safe in the patient. Structures that were not segmented are not taken into account.</li>
-            <li>Implants are simplified shapes. Bone quality and screw hold are not assessed.</li>
+            <li>Implants are simplified shapes. The check of a pedicle screw compares it with the model of the bone. Bone quality and screw hold are not assessed.</li>
           </ul>
         </>
       ),

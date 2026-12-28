@@ -10,12 +10,12 @@ import { formatDateTime, formatMeasure, formatPercent, formatRelative, plural } 
 import { algorithmKindLabel } from '@/lib/labels';
 import { queries } from '@/lib/queries';
 import { loadResource, refreshResources, setResource, useResource, type Query } from '@/lib/resource';
+import { describeSeries } from '@/lib/series';
 import { useStructures } from '@/lib/structures';
 import { useDownload } from '@/lib/use-download';
 import { AutoSegmentation, SegmentationReport } from './auto-segmentation';
 import { NameDialog } from './name-dialog';
 import { Block, Fact, GroupedList, Loaded, PhiReminder, Swatch, type CaseTabProps } from './parts';
-import { describeSeries } from './upload-zone';
 
 const replace = (saved: Segmentation) => setResource<Segmentation[]>(queries.segmentations(saved.case_id).key, (list) => list.map((entry) => (entry.id === saved.id ? saved : entry)));
 

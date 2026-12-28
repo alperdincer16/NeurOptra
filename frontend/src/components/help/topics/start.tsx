@@ -12,9 +12,14 @@ export const start: HelpTopic = {
       title: 'Try it with a sample case',
       body: (
         <>
-          <p>A sample case is the quickest way to see what the software does, and nothing in it can go wrong. The cranial case shows a right frontal glioma, the spinal one a tumor inside the dura at L2. Both are synthetic; the notes of each case say what was simplified or invented.</p>
+          <p>A sample case is the quickest way to see what the software does, and nothing in it can go wrong. Neither of the two shows a patient:</p>
+          <ul>
+            <li>The cranial case has a right frontal glioma. Brain, ventricles and the outline of the head come from the ICBM 152 average, which was made from the scans of many people. The tumor, the vessels and the nerves are invented.</li>
+            <li>The spinal case has a tumor inside the dura at L2. Everything in it was built from formulas with typical measures.</li>
+          </ul>
+          <p>The notes of each case say what was simplified. They are on the page of the case, under <strong>Details</strong>.</p>
           <ol>
-            <li>Open <Link href="/cases">Cases</Link> and choose <strong>Open the cranial sample case</strong> or <strong>Open the spine sample case</strong>.</li>
+            <li>Open <Link href="/cases">Cases</Link> and choose <strong>Open the cranial sample case</strong> or <strong>Open the spine sample case</strong>. Once you have cases, both are in the menu <strong>Sample cases</strong>.</li>
             <li>Wait until the case is prepared. You can leave the page meanwhile.</li>
             <li>Choose <strong>Open workstation</strong> to see the slices and the model side by side.</li>
           </ol>
@@ -31,8 +36,8 @@ export const start: HelpTopic = {
           <li><strong>Upload the images.</strong> Drag the study folder onto the Imaging tab. <Link href="/help/imaging">More about imaging</Link></li>
           <li><strong>Find the structures.</strong> Start an automatic segmentation, then check every result against the images. <Link href="/help/segmentation">More about segmentation</Link></li>
           <li><strong>Refine the models.</strong> Correct what is wrong in the workstation. <Link href="/help/models">More about models</Link></li>
-          <li><strong>Plan the approach.</strong> Build it step by step, compare alternatives, and measure. <Link href="/help/plans">More about plans</Link></li>
-          <li><strong>Save, share and export.</strong> Give a colleague access, or export models, a report or a presentation. <Link href="/help/sharing">More about sharing</Link></li>
+          <li><strong>Plan the approach.</strong> Simulate it step by step, compare alternatives, and measure. <Link href="/help/surgery">More about surgery</Link></li>
+          <li><strong>Share and export.</strong> Give a colleague access, or export models, a report or a presentation. Saving happens by itself. <Link href="/help/sharing">More about sharing</Link></li>
         </ol>
       ),
     },
@@ -41,9 +46,9 @@ export const start: HelpTopic = {
       title: 'What your computer needs',
       body: (
         <ul>
-          <li>A current version of Chrome, Edge, Firefox or Safari. The workstation draws with WebGL 2, which these browsers include. If it does not start, hardware acceleration may be turned off in the browser settings.</li>
+          <li>A current version of Chrome or Edge. NeurOptra was tested in Chromium, which both are built on. Current versions of Firefox and Safari have what the workstation needs as well, WebGL 2, but it was not tested in them. If the workstation does not start, hardware acceleration may be turned off in the settings of the browser.</li>
           <li>Enough memory for the images. A thin-slice CT is several hundred megabytes in memory, and every series you display adds to it.</li>
-          <li>A mouse with a wheel is recommended for the workstation. Everything else works on a tablet as well.</li>
+          <li>A mouse with a wheel and a large window are recommended for the workstation. The other pages fit the screen of a tablet as well.</li>
         </ul>
       ),
     },
