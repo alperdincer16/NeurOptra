@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from typing import Any
+
 import numpy as np
+import numpy.typing as npt
 import pydicom
 from pydicom.dataset import Dataset
 from pydicom.pixels import iter_pixels
@@ -48,6 +52,24 @@ def _spacing_between(frames: list[Frame], along: np.ndarray) -> float:  # type: 
     raise ImagingError("bad_geometry", "The slices of the segmentation are not evenly spaced.")
 
 
+def _planes(dataset: Dataset) -> Iterator[npt.NDArray[Any]]:
+    """The frames in the order of the file.
+
+    Binary frames follow each other without a gap, so a frame may begin within a byte. pydicom
+    decodes that only for all frames at once, which would need eight times the memory.
+    """
+    rows, columns = int(dataset.Rows), int(dataset.Columns)
+    size = rows * columns
+    if dataset.BitsAllocated != 1 or size % 8 == 0 or dataset.file_meta.TransferSyntaxUID.is_encapsulated:
+        yield from iter_pixels(dataset)
+        return
+    packed = np.frombuffer(dataset.PixelData, dtype=np.uint8)
+    for start in range(0, int(dataset.NumberOfFrames) * size, size):
+        bits = np.unpackbits(packed[start // 8 : (start + size + 7) // 8], bitorder="little")
+        # A file that ends too early leaves too few bits, which reshape refuses
+        yield bits[start % 8 : start % 8 + size].reshape(rows, columns)
+
+
 def read_segmentation(file: DicomFile, options: IngestOptions) -> LabelMap:
     """One mask per segment on the grid of the object. Slices without a frame are empty."""
     frames = frames_of(file)
@@ -69,7 +91,7 @@ def read_segmentation(file: DicomFile, options: IngestOptions) -> LabelMap:
     masks: dict[int, MaskArray] = {}
     try:
         dataset = pydicom.dcmread(file.item.path)
-        for frame, k, pixels in zip(frames, level, iter_pixels(dataset), strict=True):
+        for frame, k, pixels in zip(frames, level, _planes(dataset), strict=True):
             values = np.asarray(pixels).T
             if label_map:
                 present = [int(value) for value in np.unique(values) if value > 0]

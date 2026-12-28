@@ -256,6 +256,19 @@ class Capability:
 
 
 @dataclass(slots=True)
+class Companion:
+    """Another image of the same case, for algorithms that need more than one sequence.
+
+    Its place relative to the segmented series is known: they share the scanner's frame of
+    reference or the voxel grid, or a registration was accepted. Its affine leads to the
+    coordinates of the segmented series, so both can be compared position by position.
+    """
+
+    header: Volume  # without voxels
+    load: Callable[[], Volume]
+
+
+@dataclass(slots=True)
 class SegmentationOutcome:
     masks: list[Mask]
     skipped: list[tuple[str, str]]  # (structure, reason fit for the user)
@@ -316,8 +329,12 @@ def from_wire(raw: bytes, dims: Sequence[int], dtype: str) -> npt.NDArray[Any]:
 # neuroptra.segmentation.auto
 #   capabilities(volume_header: Volume, others: list[Volume]) -> list[Capability]
 #       Volumes may be passed without voxel data (``data`` is an empty array of the right
-#       shape via np.broadcast_to) because only headers are inspected.
-#   segment(volume: Volume, structures: list[str], progress: Progress) -> SegmentationOutcome
+#       shape via np.broadcast_to) because only headers are inspected. ``others`` are the
+#       images that ``segment`` would receive as companions.
+#   segment(volume: Volume, structures: list[str], progress: Progress,
+#           companions: Sequence[Companion] = (), workdir: Path | None = None) -> SegmentationOutcome
+#       ``workdir`` is an empty private directory for plain files; the caller removes it.
+#       Without it a temporary directory of the system is used.
 #   mask_quality(mask: MaskArray) -> dict   # components largest_component_fraction holes touches_border notes
 #   model_registry() -> list[dict]          # SystemCapabilities.models
 #

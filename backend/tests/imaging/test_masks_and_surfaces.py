@@ -34,6 +34,8 @@ def _sources(folder: Path) -> dict[str, tuple[Volume, list[Path]]]:
             folder / "oblique", orientation=np.concatenate([turn @ [0, 1, 0], turn @ [0, 0, -1]])
         ),
         "tilted": Series(folder / "tilted", orientation=tilt, direction=np.array([0, 0, 1.0]), **ct),  # type: ignore[arg-type]
+        # The number of pixels is not a multiple of 8: packed binary frames begin within a byte
+        "odd": Series(folder / "odd", rows=61, columns=47),
     }
     found = {name: item.write() for name, item in series.items()}
     found["enhanced"] = [enhanced(Series(folder / "enhanced"), folder / "enhanced.dcm")]
@@ -53,7 +55,7 @@ def _masks(volume: Volume) -> list[tuple[str, str, str, np.ndarray]]:
     ]
 
 
-@pytest.mark.parametrize("source", ["axial", "oblique", "tilted", "enhanced"])
+@pytest.mark.parametrize("source", ["axial", "oblique", "tilted", "enhanced", "odd"])
 @pytest.mark.parametrize(
     ("fmt", "combined"), [("nifti", False), ("nrrd", True), ("nrrd", False), ("dicom-seg", True)]
 )
@@ -252,8 +254,10 @@ def test_an_independent_reader_sees_the_right_place(tmp_path: Path, surface: Mes
     assert loaded.volume > 0
     [(_, glb)] = export_mesh([("A", surface, "#ff0000")], "glb", "RAS")
     scene = trimesh.load(trimesh.util.wrap_as_stream(glb), file_type="glb", force="scene")
-    middle = scene.bounds.mean(axis=0)  # meters, x to the left of the patient, y up, z to the front
-    np.testing.assert_allclose(middle, [-0.044, 0.008, 0.006], atol=2e-4)
+    # Meters, x to the left of the patient, y up, z to the front. The middle of the bounds would not do:
+    # the ball lies between two slices, so its poles are a single voxel and a disc of 31 voxels.
+    np.testing.assert_allclose(scene.to_geometry().center_mass, [-0.044, 0.008, 0.006], atol=5e-5)
+    np.testing.assert_allclose(scene.bounds.mean(axis=0), [-0.044, 0.008, 0.006], atol=1.5e-3 / 2)
 
 
 def test_unmarked_surfaces_are_taken_as_lps_and_say_so(tmp_path: Path, surface: MeshGeometry) -> None:
