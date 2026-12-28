@@ -7,7 +7,11 @@ import { assertMesh, normalizedPlane } from './validate';
 
 const NOTHING_LEFT = 'Nothing would be left of this object.';
 
-/** Volumes below this are rounding noise, not tissue (a cube with an edge of 5 micrometers) */
+/**
+ * Volumes below this are rounding noise, not tissue (a cube with an edge of 5 micrometers). What a
+ * cut removes is measured on the overlap itself: the difference between the volumes before and after
+ * is noise of this size for an object far from the origin, and would call an untouched object cut.
+ */
 const NOISE_MM3 = 1e-7;
 
 export type BooleanOperation = 'union' | 'subtract' | 'intersect';
@@ -24,11 +28,12 @@ export async function booleanMeshes(a: MeshData, b: MeshData, operation: Boolean
       if (common.isEmpty()) throw new GeometryError('empty_result', 'The two objects do not overlap, so they have nothing in common.');
       return fromManifold(common);
     }
-    const rest = keep(first.subtract(second));
-    if (rest.isEmpty()) throw new GeometryError('empty_result', `${NOTHING_LEFT} The second object covers it completely.`);
-    if (first.volume() - rest.volume() < NOISE_MM3) {
+    const common = keep(first.intersect(second));
+    if (common.isEmpty() || common.volume() < NOISE_MM3) {
       throw new GeometryError('empty_result', 'The two objects do not overlap, so nothing was removed.');
     }
+    const rest = keep(first.subtract(second));
+    if (rest.isEmpty()) throw new GeometryError('empty_result', `${NOTHING_LEFT} The second object covers it completely.`);
     return fromManifold(rest);
   });
 }
@@ -40,10 +45,11 @@ export async function subtractTools(target: MeshData, tools: ToolSolid[]): Promi
     const before = solid(target);
     const solids = tools.map((shape) => tool(shape));
     const removed = solids.length === 1 ? solids[0] : keep(wasm.Manifold.union(solids));
+    const overlap = keep(before.intersect(removed));
+    const removedMm3 = overlap.isEmpty() ? 0 : overlap.volume();
+    if (removedMm3 < NOISE_MM3) throw new GeometryError('empty_result', 'The tool does not touch this object, so nothing was removed.');
     const after = keep(before.subtract(removed));
     if (after.isEmpty()) throw new GeometryError('empty_result', NOTHING_LEFT);
-    const removedMm3 = before.volume() - after.volume();
-    if (removedMm3 < NOISE_MM3) throw new GeometryError('empty_result', 'The tool does not touch this object, so nothing was removed.');
     return { mesh: fromManifold(after), removedMm3 };
   });
 }

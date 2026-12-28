@@ -84,6 +84,27 @@ describe('opening a layer', () => {
     expect(withHoles.lostMm3 - lostMm3).toBeLessThan(2 * Math.PI * 36 * 6);
   });
 
+  it('leaves a lifted bone flap alone when the drill works elsewhere', async () => {
+    const outline = onSphere(openingOutline('circle', 60, 60), 85, side);
+    const cut: LayerCut = { ...outline, slits: [{ points: outline.points, closed: true, widthMm: 2 }], panels: [{ line: outline.points, hinged: false }], burrHoles: [], ...layer };
+    const flap = (await openLayer(skull, cut)).pieces[0].mesh;
+    const drill = Array.from({ length: 23 }, (_, k) => ({ kind: 'capsule' as const, a: [-83.6 - k * 0.5, 12.088, 8.624 - k * 0.3] as Vec3, b: [-84.1 - k * 0.5, 11.078, 8.106 - k * 0.3] as Vec3, radius: 2.5 }));
+    // Far from the origin the volumes before and after differ by rounding alone, for some positions more than for others.
+    for (let i = 0; i < 16; i++) {
+      const lifted = transformMesh(flap, translation([10.37 + i * 0.731, 8.68 - i * 0.377, 70.56 + i * 1.913]));
+      await expect(subtractTools(lifted, drill), `position ${i}`).rejects.toMatchObject({ code: 'empty_result', message: /does not touch/ });
+    }
+    // A drill that does reach it removes what the two have in common, also there.
+    const lift: Vec3 = [14.756, 6.418, 82.038];
+    const lifted = transformMesh(flap, translation(lift));
+    const through = [{ kind: 'capsule' as const, a: add(scale(side, 95), lift), b: add(scale(side, 70), lift), radius: 4 }];
+    const { mesh, removedMm3 } = await subtractTools(lifted, through);
+    closed(mesh);
+    expect(removedMm3).toBeGreaterThan(Math.PI * 16 * 6 * 0.9);
+    expect(removedMm3).toBeLessThan(Math.PI * 16 * 6 * 1.15);
+    expect(enclosedVolume(mesh)! + removedMm3).toBeCloseTo(enclosedVolume(lifted)!, 1);
+  });
+
   it('takes the layer under the outline, not another one further out', async () => {
     // A bar outside the vault, as the zygomatic arch.
     const bar = box([6, 60, 6], 4, [0, 0, 0]);
