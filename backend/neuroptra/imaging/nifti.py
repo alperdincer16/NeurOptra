@@ -17,6 +17,7 @@ import numpy.typing as npt
 
 from neuroptra.imaging.archive import InputFile
 from neuroptra.imaging.geometry import grid_distance_mm, shear_degrees, spacing_of
+from neuroptra.imaging.sniff import read_head
 from neuroptra.imaging.types import Affine, DataWarning, ImagingError
 from neuroptra.imaging.values import to_supported
 
@@ -131,26 +132,51 @@ def _orientation(header: Any, dims: tuple[int, ...]) -> tuple[Affine, list[DataW
 
 
 def _load(path: Path, voxels: Path | None) -> Any:
-    raw = _plain_bytes(path)
+    raw = plain_bytes(path)
     second = 540 in (int.from_bytes(raw[:4], "little"), int.from_bytes(raw[:4], "big"))
     try:
         if voxels is None:
             return (nib.Nifti2Image if second else nib.Nifti1Image).from_bytes(raw)
+        content = plain_bytes(voxels)
         files = {
             "header": nib.FileHolder(fileobj=io.BytesIO(raw)),
-            "image": nib.FileHolder(fileobj=io.BytesIO(_plain_bytes(voxels))),
+            "image": nib.FileHolder(fileobj=io.BytesIO(content)),
         }
-        if second:
-            return nib.Nifti2Pair.from_file_map(files)
-        is_nifti = raw[344:347] == b"ni1"
-        return (nib.Nifti1Pair if is_nifti else nib.AnalyzeImage).from_file_map(files)
+        kind = nib.Nifti2Pair if second else nib.Nifti1Pair if raw[344:347] == b"ni1" else nib.AnalyzeImage
+        image = kind.from_file_map(files)
+        size = image.header.get_data_dtype().itemsize * int(np.prod(image.shape))
+        if len(content) > image.dataobj.offset + size:
+            raise foreign_voxels()
+        return image
     except ImagingError:
         raise
     except Exception as problem:  # nibabel raises many types for damaged headers
         raise ImagingError("damaged_file", "The NIfTI header is damaged and could not be read.") from problem
 
 
-def _plain_bytes(path: Path) -> bytes:
+def foreign_voxels() -> ImagingError:
+    """A header and a data file of different sizes. Reading on would show a part of another image."""
+    return ImagingError(
+        "mismatched_data_file",
+        "The file with the voxels is larger than its header says, so the two do not belong together. "
+        "Upload both files as they were exported.",
+    )
+
+
+def frames_in(path: Path) -> int:
+    """How many images over time or direction a NIfTI or Analyze file announces, 0 if it is neither."""
+    head = read_head(path)[0]
+    layouts = {348: ("8h", 40), 540: ("8q", 16)}  # size of the header: type and place of its dimensions
+    for order in "<>":
+        size = struct.unpack_from(order + "i", head)[0] if len(head) >= 348 else 0
+        if size in layouts:
+            count, *dims = struct.unpack_from(order + layouts[size][0], head, layouts[size][1])
+            return int(dims[3]) if count >= 4 else 1
+    return 0
+
+
+def plain_bytes(path: Path) -> bytes:
+    """The content of a file that may be compressed."""
     raw = path.read_bytes()
     if raw[:2] != b"\x1f\x8b":
         return raw
@@ -217,7 +243,7 @@ def scrub_nifti(path: Path, target: Path) -> None:
 
     Voxels, geometry and scaling stay bit for bit the same.
     """
-    raw = bytearray(_plain_bytes(path))
+    raw = bytearray(plain_bytes(path))
     order = "<" if struct.unpack_from("<i", raw)[0] in (348, 540) else ">"
     version2 = struct.unpack_from(order + "i", raw)[0] == 540
     if version2:

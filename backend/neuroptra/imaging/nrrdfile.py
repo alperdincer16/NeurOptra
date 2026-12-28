@@ -10,7 +10,7 @@ import bz2
 import gzip
 import re
 import zlib
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -18,7 +18,8 @@ import numpy.typing as npt
 
 from neuroptra.imaging.archive import InputFile
 from neuroptra.imaging.geometry import spacing_of
-from neuroptra.imaging.nifti import RawImage, check_grid
+from neuroptra.imaging.nifti import RawImage, check_grid, foreign_voxels
+from neuroptra.imaging.partners import Partners
 from neuroptra.imaging.types import DataWarning, ImagingError
 from neuroptra.imaging.values import to_supported
 
@@ -90,18 +91,19 @@ def _vectors(text: str) -> list[npt.NDArray[np.float64] | None]:
 
 
 def _decode(raw: bytes, encoding: str, expected: int, skip: int, lines: int) -> bytes:
+    """The voxels and whatever follows them."""
     for _ in range(lines):
         raw = raw[raw.index(b"\n") + 1 :]
     encoding = encoding.lower()
     if encoding == "raw":
-        return raw[-expected:] if skip == -1 else raw[skip : skip + expected]
+        return raw[-expected:] if skip == -1 else raw[skip:]
     if skip > 0:
         raw = raw[skip:]
     try:
         if encoding in ("gzip", "gz"):
-            return gzip.decompress(raw)[:expected]
+            return gzip.decompress(raw)
         if encoding in ("bzip2", "bz2"):
-            return bz2.decompress(raw)[:expected]
+            return bz2.decompress(raw)
     except (EOFError, OSError, zlib.error, ValueError) as problem:
         raise ImagingError(
             "truncated_file", "The compressed voxel data is incomplete. Export the file again."
@@ -109,8 +111,8 @@ def _decode(raw: bytes, encoding: str, expected: int, skip: int, lines: int) -> 
     raise ImagingError("unsupported_encoding", f"NRRD files with '{encoding}' encoding are not supported.")
 
 
-def _detached(name: str, extra: list[str], siblings: list[InputFile]) -> list[InputFile]:
-    """The uploaded files that a header refers to, matched by base name only."""
+def _detached(item: InputFile, name: str, extra: list[str], partners: Partners) -> list[InputFile]:
+    """The uploaded files that a header names."""
     names = extra
     pattern = re.match(r"^(.*%0?\d*d\S*)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)", name)
     if pattern:
@@ -120,18 +122,15 @@ def _detached(name: str, extra: list[str], siblings: list[InputFile]) -> list[In
         names = [pattern.group(1) % n for n in range(first, last + (1 if step > 0 else -1), step)]
     elif not extra:
         names = [name]
-    by_name = {PurePosixPath(item.name.replace("\\", "/")).name.lower(): item for item in siblings}
-    found = []
-    for wanted in names:
-        base = PurePosixPath(wanted.replace("\\", "/")).name.lower()
-        if base not in by_name:
-            raise ImagingError(
-                "missing_data_file",
-                "The voxels of this file are stored in a second file that was not uploaded. Upload both "
-                "files together.",
-            )
-        found.append(by_name[base])
-    return found
+    return [partners.named(item, _as_utf8(wanted)) for wanted in names]
+
+
+def _as_utf8(text: str) -> str:
+    """Headers are read as Latin-1, which never fails. Most programs write names in UTF-8."""
+    try:
+        return text.encode("latin-1").decode("utf-8")
+    except UnicodeDecodeError:
+        return text
 
 
 def _segments(custom: dict[str, str]) -> list[tuple[str, int, int]]:
@@ -147,19 +146,19 @@ def _segments(custom: dict[str, str]) -> list[tuple[str, int, int]]:
     return found
 
 
-def data_files(item: InputFile, siblings: list[InputFile]) -> list[InputFile]:
+def data_files(item: InputFile, partners: Partners) -> list[InputFile]:
     """Files that belong to this header, so that they are not reported as unknown."""
     fields, _, extra = _parse(_split_header(item.path)[0])
     name = fields.get("data file") or fields.get("datafile")
     if not name:
         return []
     try:
-        return _detached(name, extra, siblings)
+        return _detached(item, name, extra, partners)
     except ImagingError:
         return []
 
 
-def read_nrrd(item: InputFile, siblings: list[InputFile]) -> RawImage:
+def read_nrrd(item: InputFile, partners: Partners) -> RawImage:
     """Reads an attached or detached NRRD file."""
     lines, rest = _split_header(item.path)
     fields, custom, extra = _parse(lines)
@@ -180,9 +179,13 @@ def read_nrrd(item: InputFile, siblings: list[InputFile]) -> RawImage:
     sources = [item.path]
     name = fields.get("data file") or fields.get("datafile")
     if name:
-        parts = _detached(name, extra, siblings)
+        parts = _detached(item, name, extra, partners)
         share = expected // len(parts)
-        raw = b"".join(_decode(p.path.read_bytes(), encoding, share, skip, skip_lines) for p in parts)
+        pieces = [_decode(part.path.read_bytes(), encoding, share, skip, skip_lines) for part in parts]
+        # A header that skips something describes a file of another kind, where more may follow
+        if not skip and not skip_lines and any(len(piece) > share for piece in pieces):
+            raise foreign_voxels()
+        raw = b"".join(piece[:share] for piece in pieces)
         sources += [part.path for part in parts]
     else:
         raw = _decode(rest, encoding, expected, skip, skip_lines)

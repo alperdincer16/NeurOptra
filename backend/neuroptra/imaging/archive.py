@@ -8,9 +8,11 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import stat
+import unicodedata
 import zipfile
 import zlib
 from dataclasses import dataclass, field
@@ -33,10 +35,15 @@ class Limits:
 
 @dataclass(frozen=True, slots=True)
 class InputFile:
-    """A file to import. ``name`` is what the user knows it by, including folders in an archive."""
+    """A file to import. ``name`` is what the user knows it by, including the folders that matter.
+
+    ``place`` is where it lay in the upload, with every folder and archive around it. Folders often
+    hold files of the same names, so this and not the name tells which files belong together.
+    """
 
     path: Path
     name: str
+    place: PurePosixPath
 
 
 @dataclass(slots=True)
@@ -71,6 +78,11 @@ def safe_name(name: str) -> str:
     return cleaned[-120:] or "file"
 
 
+def _place(path: str) -> PurePosixPath:
+    """A path in the one of two spellings for accents that most systems use."""
+    return PurePosixPath(unicodedata.normalize("NFC", path))
+
+
 def _is_unsafe(name: str) -> bool:
     parts = name.replace("\\", "/").split("/")
     return (
@@ -88,21 +100,22 @@ def _overlaps(archive: zipfile.ZipFile) -> bool:
     return False
 
 
-def _extract(path: Path, label: str, target: Path, budget: _Budget, depth: int, out: Unpacked) -> None:
+def _extract(zipped: InputFile, label: str, target: Path, budget: _Budget, depth: int, out: Unpacked) -> None:
+    """Writes the members of an archive to ``target``. ``label`` goes in front of their names."""
     try:
-        archive = zipfile.ZipFile(path)
+        archive = zipfile.ZipFile(zipped.path)
     except (zipfile.BadZipFile, OSError, ValueError):
-        out.rejected.append((label, "The ZIP file is damaged or incomplete."))
+        out.rejected.append((zipped.name, "The ZIP file is damaged or incomplete."))
         return
     with archive:
         if _overlaps(archive):
-            out.rejected.append((label, "The ZIP file is malformed and was not opened."))
+            out.rejected.append((zipped.name, "The ZIP file is malformed and was not opened."))
             return
         for info in archive.infolist():
             if info.is_dir():
                 continue
-            name = f"{label}/{info.filename}" if depth else info.filename
             parts = info.filename.replace("\\", "/").split("/")
+            name = label + "/".join(parts)
             if "__MACOSX" in parts or parts[-1].startswith("._"):
                 continue
             if _is_unsafe(info.filename):
@@ -129,34 +142,46 @@ def _extract(path: Path, label: str, target: Path, budget: _Budget, depth: int, 
                 destination.unlink(missing_ok=True)
                 out.rejected.append((name, "It could not be unpacked; the archive is damaged."))
                 continue
+            member = InputFile(destination, name, zipped.place / _place("/".join(parts)))
             if sniff(destination) == "zip":
                 if depth + 1 >= budget.limits.depth:
                     out.rejected.append(
                         (name, "Archives nested this deeply are not opened. Unpack it first.")
                     )
                 else:
-                    _extract(destination, name, target, budget, depth + 1, out)
+                    _extract(member, f"{name}/", target, budget, depth + 1, out)
                 destination.unlink(missing_ok=True)
                 continue
-            out.files.append(InputFile(destination, name))
+            out.files.append(member)
+
+
+def _as_uploaded(files: list[Path]) -> list[InputFile]:
+    """Files with their names, and with those folders that not all of them share."""
+    places = [path.absolute() for path in files]
+    shared = os.path.commonpath([place.parent for place in places]) if places else ""
+    return [
+        InputFile(path, place.relative_to(shared).as_posix(), _place(place.as_posix()))
+        for path, place in zip(files, places, strict=True)
+    ]
 
 
 def unpack(files: list[Path], workdir: Path, progress: Progress, limits: Limits | None = None) -> Unpacked:
     """Replaces ZIP files by their members; other files pass through."""
     limits = limits or Limits()
     out = Unpacked()
-    for index, path in enumerate(files):
+    for index, item in enumerate(_as_uploaded(files)):
+        path = item.path
         if sniff(path) != "zip":
-            out.files.append(InputFile(path, path.name))
+            out.files.append(item)
             continue
         progress.report(index / len(files), "Unpacking the archive")
         before = len(out.files)
         budget = _Budget(limits, path.stat().st_size)
         target = workdir / f"unpacked{index:03d}"
         try:
-            _extract(path, path.name, target, budget, 0, out)
+            _extract(item, f"{item.name}/" if len(files) > 1 else "", target, budget, 0, out)
         except _TooMuch as problem:
             shutil.rmtree(target, ignore_errors=True)
             del out.files[before:]
-            out.rejected.append((path.name, f"The archive was not opened: {problem}."))
+            out.rejected.append((item.name, f"The archive was not opened: {problem}."))
     return out

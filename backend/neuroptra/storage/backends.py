@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,6 +50,9 @@ class BlobStore(Protocol):
 
     def list(self, prefix: str) -> Iterator[tuple[str, datetime]]:
         """Keys below a prefix with the time they were written."""
+
+    def discard_drafts(self, before: datetime) -> None:
+        """Removes what processes were writing that died before the given time."""
 
     def check(self) -> None:
         """Raises when the store cannot be written to."""
@@ -114,14 +118,25 @@ class LocalStore:
         shutil.rmtree(directory)
         return count
 
-    def list(self, prefix: str) -> Iterator[tuple[str, datetime]]:
-        directory = self._path(prefix)
-        if not directory.is_dir():
-            return
+    @staticmethod
+    def _files(directory: Path) -> Iterator[tuple[Path, datetime]]:
         for path in sorted(directory.rglob("*")):
-            if path.is_file() and not path.name.startswith("."):
-                written = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue  # its case was deleted in the meantime
+            if stat.S_ISREG(info.st_mode):
+                yield path, datetime.fromtimestamp(info.st_mtime, UTC)
+
+    def list(self, prefix: str) -> Iterator[tuple[str, datetime]]:
+        for path, written in self._files(self._path(prefix)):
+            if not path.name.startswith("."):
                 yield path.relative_to(self._root).as_posix(), written
+
+    def discard_drafts(self, before: datetime) -> None:
+        for path, written in self._files(self._root):
+            if path.name.startswith(".") and written < before:
+                path.unlink(missing_ok=True)
 
     def check(self) -> None:
         probe = self._root / f".probe-{secrets.token_hex(4)}"
@@ -211,6 +226,9 @@ class S3Store:
     def list(self, prefix: str) -> Iterator[tuple[str, datetime]]:
         for item in self._objects(prefix):
             yield item["Key"].removeprefix(self._prefix), item["LastModified"]
+
+    def discard_drafts(self, before: datetime) -> None:
+        """Left to a lifecycle rule of the bucket, see docs/DEPLOYMENT.md."""
 
     def check(self) -> None:
         self._client.head_bucket(Bucket=self._bucket)

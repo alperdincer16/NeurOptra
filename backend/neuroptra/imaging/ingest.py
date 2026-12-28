@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import re
-import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
@@ -28,8 +27,17 @@ from neuroptra.imaging.masks import LabelMap, display_name, fit, is_mask, read_l
 from neuroptra.imaging.mesh_read import Kind as MeshKind
 from neuroptra.imaging.mesh_read import read_meshes, scrub_mesh
 from neuroptra.imaging.naming import clean_description, sequence_from_text
-from neuroptra.imaging.nifti import RawImage, read_gradients, read_nifti, read_sidecar, scrub_nifti
+from neuroptra.imaging.nifti import (
+    RawImage,
+    frames_in,
+    plain_bytes,
+    read_gradients,
+    read_nifti,
+    read_sidecar,
+    scrub_nifti,
+)
 from neuroptra.imaging.nrrdfile import data_files, read_nrrd, scrub_nrrd
+from neuroptra.imaging.partners import VOXELS, Partners
 from neuroptra.imaging.sniff import Kind, sniff
 from neuroptra.imaging.tract_read import read_tractogram, scrub_tractogram
 from neuroptra.imaging.types import (
@@ -64,8 +72,15 @@ _MEDICAL = re.compile(
 )
 # "DICOM/PAT00001/IM000012" or "00000031": names without an extension that scanners give to images
 _DICOM_NAME = re.compile(r"(?:^|[/\\])(?:[a-z]{0,5}[-_.]?\d{3,}|dicom[^/\\.]*[/\\][^.]*)$", re.IGNORECASE)
-_HEAD_WORDS = ("head", "brain", "skull", "orbit", "face", "sinus", "iac")
-_BODY_WORDS = ("spine", "lumbar", "thoracic", "cervical", "neck", "sacr", "chest", "abdomen", "pelvis")
+# Scans of the neck reach up to the face, those of the other parts do not
+_FACE = re.compile(
+    r"head|brain|skull|orbit|face|sinus|iac|neck|cervical|\bc[ -]?spine|\bct[ -]?spine|whole[ -]?body|"
+    r"kopf|sch(?:ä|ae)del|hals|hws"
+)
+_BELOW = re.compile(
+    r"spine|lumb|thora|sacr|chest|abdom|pelvi|lung|heart|liver|kidney|breast|prostate|colon|hip\b|knee|"
+    r"ankle|foot|shoulder|elbow|wrist|hand\b|extremity|bws|lws|becken"
+)
 
 
 @dataclass(slots=True)
@@ -74,6 +89,7 @@ class _Job:
     references: list[GridReference]
     workdir: Path
     files: dict[Kind, list[InputFile]]
+    partners: Partners
     result: IngestResult = field(default_factory=IngestResult)
     label_maps: list[tuple[str, Callable[[], LabelMap]]] = field(default_factory=list)  # read last
     used: set[Path] = field(default_factory=set)
@@ -106,7 +122,7 @@ def ingest_files(
         if number % 200 == 0:
             progress.report(0.1, "Recognizing the files")
         groups.setdefault(sniff(item.path), []).append(item)
-    job = _Job(options, references, workdir, groups)
+    job = _Job(options, references, workdir, groups, Partners(groups))
     job.result.rejected += _condensed(unpacked.rejected)
 
     _read_dicom(job, ScaledProgress(progress, 0.1, 0.65))
@@ -149,7 +165,12 @@ def _name_leftovers(job: _Job, chosen: list[Path]) -> None:
         for item in items:
             if item.path in job.used:
                 continue
-            if kind == "picture":
+            if kind in ("unknown", "archive", "junk", "picture") and VOXELS.search(item.name):
+                reason = (
+                    "This file holds voxels only. The header (.hdr) that describes them did not come with "
+                )
+                lines.append((item.name, reason + "it or could not be assigned."))
+            elif kind == "picture":
                 extension = Path(item.name).suffix.lower()
                 pictures.setdefault(extension if len(extension) > 1 else "picture", []).append(item)
             elif kind in ("unknown", "empty") and not _is_awaited(item.name):
@@ -162,7 +183,14 @@ def _name_leftovers(job: _Job, chosen: list[Path]) -> None:
             elif kind == "junk":
                 clutter.append(item.name.lower())
             elif kind in ("bval", "bvec"):
-                reason = "No diffusion series with matching gradient directions was uploaded with it."
+                reason = (
+                    "No diffusion series with as many images was found that certainly belongs to it. Both "
+                )
+                lines.append(
+                    (item.name, reason + "must lie in the same folder and should have the same name.")
+                )
+            elif item.path in job.partners.unclear:
+                reason = "It was not used, because several images of the same name could be meant."
                 lines.append((item.name, reason))
     advice = "" if job.result.volumes else " Upload the DICOM series."
     for extension, items in pictures.items():
@@ -221,42 +249,20 @@ def _read_dicom(job: _Job, progress: Progress) -> None:
 # ---------------------------------------------------------------------------- NIfTI and NRRD
 
 
-def _sibling(
-    job: _Job, item: InputFile, kinds: tuple[Kind, ...], extensions: tuple[str, ...]
-) -> InputFile | None:
-    """A file with the same folder and base name but another extension."""
-    base = item.name[: len(item.name) - len(item.name.replace("\\", "/").rsplit("/", 1)[-1])]
-    stem = stem_of(item.name).lower()
-    for kind in kinds:
-        for other in job.files.get(kind, []):
-            folder = other.name[: len(other.name) - len(other.name.replace("\\", "/").rsplit("/", 1)[-1])]
-            if other.path == item.path or folder != base or stem_of(other.name).lower() != stem:
-                continue
-            if not extensions or other.name.lower().endswith(extensions):
-                return other
-    return None
-
-
 def _read_images(job: _Job, progress: Progress) -> None:
     singles = [(item, "nifti") for item in job.files.get("nifti", [])]
     singles += [(item, "pair") for kind in ("nifti_header", "analyze") for item in job.files.get(kind, [])]
     singles += [(item, "nrrd") for item in job.files.get("nrrd", [])]
-    everything = [item for items in job.files.values() for item in items]
     for number, (item, kind) in enumerate(singles):
         progress.report(number / max(len(singles), 1), "Reading the images")
 
         def read(item: InputFile = item, kind: str = kind) -> None:
             activation = job.options.kind == "activation"
             if kind == "nrrd":
-                job.used.update(part.path for part in data_files(item, everything))
-                raw = read_nrrd(item, everything)
+                job.used.update(part.path for part in data_files(item, job.partners))
+                raw = read_nrrd(item, job.partners)
             elif kind == "pair":
-                voxels = _sibling(job, item, tuple(job.files), (".img", ".img.gz"))
-                if voxels is None:
-                    raise ImagingError(
-                        "missing_data_file",
-                        "This header needs its .img file with the voxels. Upload both files together.",
-                    )
+                voxels = job.partners.voxels(item)
                 job.used.add(voxels.path)
                 raw = read_nifti(item, voxels, statistic=activation)
             else:
@@ -272,7 +278,7 @@ def _read_images(job: _Job, progress: Progress) -> None:
 
 
 def _sidecar(job: _Job, item: InputFile) -> dict[str, Any]:
-    other = _sibling(job, item, ("sidecar",), ())
+    other = job.partners.description(item, "sidecar")
     if other is None:
         return {}
     job.used.add(other.path)
@@ -280,15 +286,12 @@ def _sidecar(job: _Job, item: InputFile) -> dict[str, Any]:
 
 
 def _gradients(job: _Job, item: InputFile, frames: int) -> tuple[list[float], list[list[float]]]:
-    """FSL gradient tables that belong to a 4-D image: same base name, or the only one that fits."""
-    found: dict[str, InputFile] = {}
-    for kind in ("bval", "bvec"):
-        match = _sibling(job, item, (kind,), ())
-        items = job.files.get(kind, [])
-        if match is None and len(items) == 1:
-            match = items[0]
-        if match is not None:
-            found[kind] = match
+    """FSL gradient tables of a 4-D image: those of the same name, or else the only ones in its folder,
+    where FSL calls them bvals and bvecs, unless another image there has as many frames."""
+    kinds: tuple[Kind, ...] = ("bval", "bvec")
+    found = {kind: table for kind in kinds if (table := job.partners.description(item, kind))}
+    if not found and all(frames_in(other.path) != frames for other in job.partners.other_images(item)):
+        found = {kind: table for kind in kinds if (table := job.partners.folder_table(item, kind))}
     if not found:
         return [], []
     values, directions = read_gradients(
@@ -296,7 +299,7 @@ def _gradients(job: _Job, item: InputFile, frames: int) -> tuple[list[float], li
     )
     if any(count not in (0, frames) for count in (len(values), len(directions))):
         return [], []
-    job.used.update(item.path for item in found.values())
+    job.used.update(table.path for table in found.values())
     return values, directions
 
 
@@ -471,7 +474,7 @@ def _preserve(job: _Job, raw: RawImage) -> list[Path]:
         header = job.copy_path(".hdr")
         scrub_nifti(first, header)
         voxels = header.with_suffix(".img")
-        shutil.copyfile(others[0], voxels)
+        voxels.write_bytes(plain_bytes(others[0]))
         return [header, voxels]
     target = job.copy_path(".nii.gz" if compressed else ".nii")
     scrub_nifti(first, target)
@@ -490,14 +493,13 @@ def _add_masks(job: _Job, read: Callable[[], LabelMap]) -> None:
 
 def _read_surfaces(job: _Job, progress: Progress) -> None:
     kinds: tuple[MeshKind, ...] = ("stl", "obj", "ply", "gltf", "glb")
-    everything = [item for items in job.files.values() for item in items]
     found = [(item, kind) for kind in kinds for item in job.files.get(kind, [])]
     volumes = [GridReference(volume.dims, volume.affine) for volume in job.result.volumes]
     for number, (item, kind) in enumerate(found):
         progress.report(number / len(found), "Reading the surface models")
 
         def read(item: InputFile = item, kind: MeshKind = kind) -> None:
-            meshes, used = read_meshes(item, kind, everything, job.options, job.references or volumes)
+            meshes, used = read_meshes(item, kind, job.partners, job.options, job.references or volumes)
             job.used.update(used)
             if job.options.deidentify:
                 extension = ".glb" if kind == "gltf" else f".{kind}"
@@ -535,11 +537,11 @@ def _warn_about_faces(job: _Job) -> None:
         return
     for volume in job.result.volumes:
         text = f"{volume.description} {volume.metadata.get('body_part', '')}".lower()
-        spine = any(word in text for word in _BODY_WORDS) and not any(word in text for word in _HEAD_WORDS)
+        below = _BELOW.search(text) and not _FACE.search(text)
         if (
             volume.modality in ("MR", "CT")
             and max(volume.spacing) <= 3.0
-            and not spine
+            and not below
             and volume.frames == 1
         ):
             job.result.warnings.append(

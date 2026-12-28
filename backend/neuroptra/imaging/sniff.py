@@ -44,7 +44,7 @@ _JUNK_NAMES = re.compile(
 _NUMBERS = re.compile(rb"^[\s0-9eE+.\-,]+$")
 
 
-def _read_head(path: Path) -> tuple[bytes, bool]:
+def read_head(path: Path) -> tuple[bytes, bool]:
     """First bytes of the content, looking through gzip compression."""
     with path.open("rb") as handle:
         head = handle.read(_HEAD)
@@ -157,7 +157,7 @@ def sniff(path: Path) -> Kind:
     name = path.name
     if path.stat().st_size == 0:
         return "junk" if _JUNK_NAMES.match(name) else "empty"
-    head, compressed = _read_head(path)
+    head, compressed = read_head(path)
     if head[:4] in (b"PK\x03\x04", b"PK\x05\x06"):
         return "archive" if compressed else "zip"
     if head[:6] == b"7z\xbc\xaf\x27\x1c" or head[:4] == b"Rar!" or head[257:262] == b"ustar":

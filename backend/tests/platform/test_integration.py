@@ -80,6 +80,14 @@ def nifti(data: np.ndarray, affine: np.ndarray) -> bytes:
     return gzip.compress(image.to_bytes(), 1)
 
 
+def nifti_pair(data: np.ndarray, affine: np.ndarray) -> tuple[bytes, bytes]:
+    """The same as two files, the header and the voxels."""
+    files = {kind: io.BytesIO() for kind in ("header", "image")}
+    image = nib.Nifti1Pair(data, affine)
+    image.to_file_map({kind: nib.FileHolder(fileobj=file) for kind, file in files.items()})
+    return files["header"].getvalue(), files["image"].getvalue()
+
+
 def read_nifti(content: bytes) -> tuple[np.ndarray, np.ndarray]:
     image = nib.Nifti1Image.from_bytes(gzip.decompress(content) if content[:2] == b"\x1f\x8b" else content)
     return np.asarray(image.dataobj), image.affine
@@ -247,6 +255,23 @@ def test_a_dicom_series_loses_the_name_of_the_patient(alice, rt):
     for name in names:
         assert name not in shown, name
         assert not any(name.encode() in content for content in (*kept, exported.content)), name
+
+
+def test_an_image_in_two_files_needs_both_from_one_folder(alice):
+    """Folders can differ in upper and lower case only. A header fits the voxels of any scan of its size."""
+    bright = scene(places(DIMS, oblique()))
+    header, bright_voxels = nifti_pair(bright, oblique())
+    other_header, dark_voxels = nifti_pair(bright // 2, oblique())
+    halves = {"visit/T1.hdr": header, "Visit/T1.img": dark_voxels}
+    alice.upload(alice.case(), halves, "failed")
+
+    whole = halves | {"visit/T1.img": bright_voxels, "Visit/T1.hdr": other_header}
+    result = alice.upload(alice.case(), whole)["result"]
+    first, second = (alice.get(f"/series/{series_id}").json() for series_id in result["series_ids"])
+    expected = scene(in_world(first))
+    for image in (voxels(alice, first), voxels(alice, second)):
+        assert np.array_equal(image, expected) or np.array_equal(image, expected // 2)
+    assert not np.array_equal(voxels(alice, first), voxels(alice, second))
 
 
 def test_two_scans_are_brought_together(alice):

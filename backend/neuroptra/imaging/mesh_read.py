@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import io
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import unquote
 
 import numpy as np
 import numpy.typing as npt
@@ -20,6 +20,7 @@ import numpy.typing as npt
 from neuroptra.imaging.archive import InputFile
 from neuroptra.imaging.geometry import GLTF_TO_RAS, apply_affine, world_bounds
 from neuroptra.imaging.masks import display_name, stem_of
+from neuroptra.imaging.partners import Partners
 from neuroptra.imaging.types import (
     DataWarning,
     GridReference,
@@ -121,20 +122,20 @@ def _read_ply(path: Path) -> tuple[list[_Part], bytes]:
 
 
 class _UploadedFiles:
-    """Gives the glTF reader files of the same upload and nothing else."""
+    """Gives the glTF reader the files of the upload that the model names, and nothing else."""
 
-    def __init__(self, siblings: Iterable[InputFile]) -> None:
-        self._files = {PurePosixPath(item.name.replace("\\", "/")).name: item.path for item in siblings}
+    def __init__(self, item: InputFile, partners: Partners) -> None:
+        self._item, self._partners = item, partners
         self.used: set[Path] = set()
 
     def get(self, name: str) -> bytes:
-        path = self._files.get(PurePosixPath(name.replace("\\", "/")).name)
-        if path is None:
-            raise ImagingError(
-                "missing_data_file", "This glTF file refers to a second file that was not uploaded with it."
-            )
+        if name == "model.gltf":  # asked for in place of a model that the reader does not understand
+            raise ImagingError("damaged_file", "The surface file is damaged or uses an unusual variant.")
+        path = self._partners.named(self._item, unquote(name)).path
         self.used.add(path)
         return path.read_bytes()
+
+    __getitem__ = get
 
     def namespaced(self, namespace: str) -> _UploadedFiles:
         return self
@@ -144,7 +145,10 @@ def _read_gltf(item: InputFile, kind: Kind, resolver: _UploadedFiles) -> list[_P
     import trimesh
 
     with item.path.open("rb") as handle:
-        scene = trimesh.load(handle, file_type=kind, resolver=resolver, process=False, force="scene")
+        # Only the shape is imported, so a missing picture for its surface does no harm
+        scene = trimesh.load(
+            handle, file_type=kind, resolver=resolver, process=False, force="scene", skip_materials=True
+        )
     parts = []
     order = {name: number for number, name in enumerate(scene.geometry)}  # as in the file
     for node in sorted(scene.graph.nodes_geometry, key=lambda node: (order[scene.graph[node][1]], str(node))):
@@ -294,12 +298,12 @@ def _outside(geometry: MeshGeometry, references: list[GridReference]) -> bool:
 def read_meshes(
     item: InputFile,
     kind: Kind,
-    siblings: Iterable[InputFile],
+    partners: Partners,
     options: IngestOptions,
     references: list[GridReference],
 ) -> tuple[list[ImportedMesh], set[Path]]:
     """All surfaces of a file, and the other files it needed."""
-    resolver = _UploadedFiles(siblings)
+    resolver = _UploadedFiles(item, partners)
     comment = b""
     try:
         if kind == "stl":

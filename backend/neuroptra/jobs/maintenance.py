@@ -126,7 +126,7 @@ def _plan_history(rt: Runtime) -> None:
 
 
 def _orphan_files(rt: Runtime) -> None:
-    """Files without a row, left by processes that died between writing a file and its row."""
+    """Files without a row, left by processes that died while writing a file or before writing its row."""
     limit = clock.utcnow() - _ORPHAN_AGE
     batch: list[tuple[str, str]] = []
 
@@ -146,6 +146,7 @@ def _orphan_files(rt: Runtime) -> None:
             sweep()
     if batch:
         sweep()
+    rt.store.discard_drafts(limit)
 
 
 def _work_area(rt: Runtime) -> None:

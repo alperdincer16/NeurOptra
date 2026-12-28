@@ -102,7 +102,7 @@ class LabelMap:
 
 
 _EXTENSIONS = re.compile(
-    r"\.(?:seg\.nrrd|nii\.gz|nii|nrrd|nhdr|hdr|img|stl|obj|ply|gltf|glb|trk|tck|dcm|bval|bvec|json)$",
+    r"\.(?:seg\.nrrd|nii\.gz|nii|nrrd|nhdr|(?:hdr|img)(?:\.gz)?|stl|obj|ply|gltf|glb|trk|tck|dcm|bval|bvec|json)$",
     re.IGNORECASE,
 )
 

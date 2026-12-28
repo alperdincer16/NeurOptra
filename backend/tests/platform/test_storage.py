@@ -6,13 +6,16 @@ import os
 import random
 import subprocess
 import sys
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
 from support import SECRETS, test_settings
 
+from neuroptra import clock
 from neuroptra.config import BACKEND_DIR, generate_master_key
 from neuroptra.db import new_id
+from neuroptra.jobs import maintenance
 from neuroptra.models import Blob, CaseKey
 from neuroptra.runtime import Runtime
 from neuroptra.security.keys import UnknownKeyError
@@ -311,7 +314,31 @@ def test_uploaded_names_cannot_leave_the_directory(tmp_path):
 
 
 def test_equal_names_stay_apart():
-    assert unique_names(["a/IM1", "a/IM1", "A/im1", "a"]) == ["a/IM1", "a/IM1 (2)", "a/im1 (3)", "a (2)"]
+    names = ["a/IM1", "a/IM1", "A/im1", "a"]
+    assert unique_names(names) == ["a/IM1", "a/IM1 (2)", "A (2)/im1", "a (3)"]
+    disc = ["disc/DICOMDIR", "disc/S1/IM1", "disc/S1/IM2", "disc/S2/IM1", "disc/s2/raw/IM1", "note.txt"]
+    assert unique_names(disc) == disc
+
+
+def test_only_files_of_the_same_folder_end_up_in_the_same_folder():
+    """Otherwise half of one pair of files could meet the other half of another pair."""
+    assert unique_names(["a/T1.hdr", "A/T1.img"]) == ["a/T1.hdr", "A (2)/T1.img"]
+    long = "x" * 300  # is cut, and the difference is in what is cut off
+    deep = "/".join("d" * 20)  # only the last folders are kept
+    folders = [
+        *("", "a/", "A/", "a/b/", "A/b/", "a/B/", "A/B/c/", "f/", "F/", "a\\b/"),
+        *(f"{long}1/", f"{long}2/", f"{long}1/a/", f"{long}2/a/", f"1/{deep}/", f"2/{deep}/"),
+        *("é/", "e\u0301/", " /", ".../", "../", "/", "\x01/", "C:/", "folder/", "Folder (2)/"),
+    ]
+    pair = ("T1.hdr", "T1.img")
+    for order in (folders, folders[::-1]):
+        safe = unique_names(["f", *(folder + file for folder in order for file in pair)])
+        assert len({name.casefold() for name in safe}) == len(safe)
+        places = [name.casefold().rpartition("/") for name in safe[1:]]
+        assert [file for *_, file in places] == [file.casefold() for file in pair] * len(folders)
+        headers, voxels = ([folder for folder, *_ in places[start::2]] for start in (0, 1))
+        assert headers == voxels
+        assert len(set(headers)) == len(folders)
 
 
 def test_work_directories_are_private_and_vanish(tmp_path):
@@ -347,6 +374,25 @@ with WorkArea(Path({str(tmp_path)!r})).directory("ingest") as path:
         assert WorkArea(tmp_path).sweep() == 1
         assert (path / "mine").exists()  # the work of a living process is left alone
     assert list(tmp_path.rglob("scan.dcm")) == []
+
+
+def test_files_that_belong_to_nothing_are_removed_after_a_day(alice, rt):
+    """A process that is killed leaves a file without a row, or one that is only half written."""
+    case = alice.case()
+    assert alice.series(case)
+    kept = {key for key, _ in rt.store.list("cases")}
+    lost = f"cases/{case}/{new_id()}"
+    rt.store.put(lost, [b"no row"])
+    draft = rt.settings.local_storage_dir / "cases" / case / f".{new_id()}.0123456789ab"
+    draft.write_bytes(b"half")
+
+    assert maintenance.cleanup(rt) == []
+    assert {key for key, _ in rt.store.list("cases")} == kept | {lost}  # somebody may be about to use it
+    assert draft.exists()
+    clock.shift(timedelta(hours=25))
+    assert maintenance.cleanup(rt) == []
+    assert {key for key, _ in rt.store.list("cases")} == kept
+    assert not draft.exists()
 
 
 def test_blobs_belong_to_their_case(rt, alice, bob):
