@@ -11,7 +11,7 @@ import zlib
 import pytest
 from fake_imaging import image_file
 from sqlalchemy.exc import DataError
-from support import Browser, plan_with, wire
+from support import EMPTY_PLAN, Browser, plan_with, wire
 
 from neuroptra import engine, logs
 from neuroptra.middleware import SECURITY_HEADERS
@@ -147,7 +147,7 @@ def test_a_larger_limit_only_for_those_who_may(alice, bob, app):
     """The limit of a mask or a plan is raised after the check of who is asking."""
     case = alice.case()
     plan = alice.plan(case)
-    body = json.dumps({"revision": 1, "data": {"schema": 1, "stages": [], "x": "y" * 3 * MB}})
+    body = json.dumps({"revision": 1, "data": EMPTY_PLAN | {"x": "y" * 3 * MB}})
     headers = {"Content-Type": "application/json"}
     for browser, status in ((Browser(app), 401), (bob, 404), (alice, 200)):
         browser.put(f"/plans/{plan['id']}", content=body, headers=headers, status=status)

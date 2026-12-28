@@ -31,11 +31,17 @@ from neuroptra.storage.vault import CaseVault
 
 MAX_BYTES = 10 * 1024 * 1024
 _IN_LIST = 500
+# The workstation reads these lists from every stage and could not show a plan without one of them
+STAGE_LISTS = ("objects", "operations", "measurements", "annotations", "trajectories", "clips")
 
 Data = dict[str, Any]
 
 
 # ------------------------------------------------------------------------------- the document
+
+
+def _is_list_of(kind: type, value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, kind) for item in value)
 
 
 def _objects(value: Any) -> list[Data]:
@@ -58,24 +64,36 @@ def version_references(data: Data) -> set[str]:
         for operation in _objects(stage.get("operations")):
             for change in _objects(operation.get("changes")):
                 found.update((change.get("before_version_id"), change.get("after_version_id")))
+            # A version that was chosen by hand before the operation; repeating the operation needs it
+            for state in _objects(operation.get("hand")):
+                found.add(state.get("version_id"))
         for measurement in _objects(stage.get("measurements")):
             if isinstance(ids := measurement.get("mesh_version_ids"), list):
                 found.update(item for item in ids if isinstance(item, str))
     return {item for item in found if isinstance(item, str) and item}
 
 
-def pack(data: Data) -> bytes:
-    """Checks the envelope and compresses the document."""
+def _check_envelope(data: Data) -> None:
+    """What the workstation relies on. Anything else in the document is stored as it is."""
     if data.get("schema") != 1:
         raise invalid("This plan was made with another version of NeurOptra (schema 1 is expected).")
-    stages = data.get("stages")
-    if not isinstance(stages, list):
-        raise invalid("The plan has no list of stages.")
-    ids = [stage.get("id") if isinstance(stage, dict) else None for stage in stages]
+    for name, kind in (("stages", dict), ("viewpoints", dict), ("critical_mesh_ids", str)):
+        if not _is_list_of(kind, data.get(name)):
+            raise invalid(f"The plan needs a valid list '{name}'.")
+    ids = [stage.get("id") for stage in data["stages"]]
     if any(not isinstance(item, str) or not 0 < len(item) <= 100 for item in ids):
         raise invalid("Every stage needs an id.")
     if len(set(ids)) != len(ids):
         raise invalid("Two stages of the plan have the same id.")
+    for number, stage in enumerate(data["stages"], 1):
+        for name in STAGE_LISTS:
+            if not _is_list_of(dict, stage.get(name)):
+                raise invalid(f"Stage {number} of the plan needs a valid list '{name}'.")
+
+
+def pack(data: Data) -> bytes:
+    """Checks the envelope and compresses the document."""
+    _check_envelope(data)
     try:
         raw = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
     except ValueError as exc:

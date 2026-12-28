@@ -15,6 +15,7 @@ from support import EMPTY_PLAN, plan_with
 from neuroptra import clock
 from neuroptra.jobs import maintenance
 from neuroptra.models import Blob, MeshVersion, PlanVersion
+from neuroptra.services.plans import STAGE_LISTS
 
 
 def stage(number: int, *objects: tuple[dict, dict], **values) -> dict:
@@ -90,21 +91,45 @@ def test_saving_at_the_same_moment(alice, rt):
     assert read(alice, plan)["revision"] == 2
 
 
-@pytest.mark.parametrize(
-    "data",
-    [
-        {},
-        {"schema": 2, "stages": []},
-        {"schema": 1},
-        {"schema": 1, "stages": {}},
-        {"schema": 1, "stages": [{}]},
-        {"schema": 1, "stages": [{"id": ""}]},
-        {"schema": 1, "stages": ["x"]},
-        {"schema": 1, "stages": [{"id": "a"}, {"id": "a"}]},
-    ],
-)
-def test_the_envelope_is_checked(alice, data):
-    alice.post(f"/cases/{alice.case()}/plans", {"name": "x", "data": data}, 422)
+def test_the_envelope_is_checked(alice):
+    """The workstation could not open the case any more if one of these were stored."""
+    case = alice.case()
+    good = plan_with(stage(1))
+    first = good["stages"][0]
+    plan = alice.plan(case, good)
+    bad = [{}, good | {"schema": 2}, good | {"stages": [first, first]}]
+    bad += [good | {"stages": [first | {"id": value}]} for value in (None, 1, "", "x" * 101)]
+    bad += [
+        good | {name: value} for name in ("stages", "viewpoints") for value in (None, {}, "x", [None], ["x"])
+    ]
+    bad += [good | {"critical_mesh_ids": value} for value in (None, {}, "x", [None], [1])]
+    bad += [
+        good | {"stages": [first | {"id": "s0"}, first | {name: value}]}
+        for name in STAGE_LISTS
+        for value in (None, {}, "x", [None], ["x"])
+    ]
+    bad += [
+        {key: value for key, value in good.items() if key != name}
+        for name in good
+        if name != "active_stage_id"
+    ]
+    bad += [
+        good | {"stages": [{key: value for key, value in first.items() if key != name}]}
+        for name in ("id", *STAGE_LISTS)
+    ]
+    for data in bad:
+        refusal = alice.post(f"/cases/{case}/plans", {"name": "x", "data": data}, 422).json()
+        assert refusal["code"] == save(alice, plan, 422, data=data)["code"] == "validation_error"
+    assert len(alice.get(f"/cases/{case}/plans").json()) == 1 and read(alice, plan)["revision"] == 1
+
+
+def test_what_the_server_does_not_know_is_kept(alice):
+    """The workstation may add to its document without a change of the server."""
+    adjusted = [{"mesh_id": "m1", "source": "hand"}]
+    data = plan_with(
+        stage(1, adjusted=adjusted, operations=[{"id": "o1", "hand": [{"mesh_id": "m1"}]}]), acpc=None
+    )
+    assert read(alice, alice.plan(alice.case(), data))["data"] == data
 
 
 def test_only_geometry_of_the_case_can_be_used(alice, bob):

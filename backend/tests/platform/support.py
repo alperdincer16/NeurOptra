@@ -24,6 +24,7 @@ from neuroptra.meshing.codec import encode_npmg
 from neuroptra.models import Institution, OutboxEmail, User
 from neuroptra.runtime import Runtime
 from neuroptra.schemas.plans import PlanIn
+from neuroptra.services.plans import STAGE_LISTS
 
 POSTGRES = os.environ.get("NEUROPTRA_TEST_DATABASE_URL")
 SECRETS = {"secret_key": generate_secret_key(), "master_key": generate_master_key()}
@@ -270,6 +271,8 @@ def tamper(rt: Runtime, statement: str, **values: Any) -> None:
 
 
 def plan_with(*stages: dict[str, Any], **values: Any) -> dict[str, Any]:
-    data = EMPTY_PLAN | {"stages": list(stages), "active_stage_id": stages[0]["id"] if stages else None}
+    """A plan with these stages. Lists that they leave out are empty."""
+    whole = [{name: [] for name in STAGE_LISTS} | stage for stage in stages]
+    data = EMPTY_PLAN | {"stages": whole, "active_stage_id": stages[0]["id"] if stages else None}
     PlanIn.model_validate({"name": "x", "data": data | values})  # a mistake in a test, not in the API
     return data | values

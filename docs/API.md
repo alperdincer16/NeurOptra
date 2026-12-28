@@ -186,6 +186,11 @@ reference_series_id?: string, mesh_space: "auto"|"RAS"|"LPS" = "auto", mesh_unit
 Accepted, detected **by content**: DICOM (any extension, single, multi-frame, compressed), ZIP (nested
 folders), NIfTI-1/2, NRRD/NHDR, STL, OBJ, PLY, GLTF/GLB, TRK, TCK, FSL `bval`/`bvec`.
 
+Files that belong together (`.hdr` and `.img`, `.nhdr` and its data file, `.gltf` and `.bin`, an image
+and its `bval`/`bvec` or JSON description) must lie in the same folder of the same upload or archive.
+If it is not certain which files belong together, the image is rejected with the reason; it is never
+joined with data from another folder.
+
 Ingest `Job.result = {series_ids, segmentation_ids, mesh_ids, tractogram_ids, rejected: [{file, reason}], warnings: Warning[]}`
 where `Warning = {code, severity: "info"|"warning"|"error", message}`.
 
@@ -307,8 +312,12 @@ length_mm: {min, mean, max}, created_at}`
 `Plan = {id, case_id, name, description, approach, parent_plan_id: string|null, parent_stage_id: string|null,
 revision: int, stage_count, is_preferred: bool, created_by: {id, full_name}, created_at, updated_at, data: PlanData|null}`
 
-`PlanData` is defined in `frontend/src/lib/api/types.ts`; the server validates the envelope (`schema: 1`,
-`stages` array, every referenced `mesh_version_id` belongs to the case) and a 10 MB limit.
+`PlanData` is defined in `frontend/src/lib/api/types.ts`. The server checks what the workstation cannot do
+without and refuses anything else with 422: `schema: 1`; the lists `stages`, `viewpoints` and
+`critical_mesh_ids`; in every stage an `id` of its own (1 to 100 characters) and the lists `objects`,
+`operations`, `measurements`, `annotations`, `trajectories` and `clips`, whose entries are objects. Every mesh
+version that the plan refers to must belong to the case (422 `unknown_mesh_version` with `missing`). Other keys
+are allowed anywhere and stored as they are. The document may have up to 10 MB (413 `plan_too_large`).
 
 | Method | Path | Notes |
 |---|---|---|
