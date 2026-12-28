@@ -316,8 +316,8 @@ def test_a_plan_keeps_the_geometry_it_shows(alice, modeled):
     for plan in (first, second):
         body = {"revision": 1, "data": plan_with(stage)}
         alice.put(f"/plans/{plan['id']}", body, 200)
-    alice.delete(f"/plans/{first['id']}")
+    alice.delete(f"/plans/{first['id']}?revision=2")
     assert len(gzip.compress(alice.get(f"/mesh-versions/{version['id']}/geometry").content)) > 0
-    alice.delete(f"/plans/{second['id']}")
+    alice.delete(f"/plans/{second['id']}?revision=2")
     alice.get(f"/mesh-versions/{version['id']}/geometry", 404)
     assert alice.get(f"/meshes/{mesh['id']}").json()["version_count"] == 1

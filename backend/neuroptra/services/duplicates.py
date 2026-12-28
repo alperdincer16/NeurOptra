@@ -30,7 +30,7 @@ from neuroptra.models import (
     User,
 )
 from neuroptra.runtime import Runtime
-from neuroptra.services import plans
+from neuroptra.services import builds, plans
 from neuroptra.services.plans import clone
 from neuroptra.storage.backends import BlobMissingError
 from neuroptra.storage.vault import (
@@ -165,6 +165,7 @@ class Duplicate:
         # Simulated geometry and deleted meshes come along only where a copied plan needs them
         meshes = rows(Mesh, Mesh.created_at)
         surfaces = rows(MeshVersion, MeshVersion.mesh_id, MeshVersion.number)
+        self._parents = {item.id: item.parent_version_id for item in surfaces}
         needed_meshes = {item.mesh_id for item in surfaces if item.id in needed}
         self._meshes = [
             mesh
@@ -178,7 +179,7 @@ class Duplicate:
             item
             for item in surfaces
             if item.mesh_id in kept
-            and (item.kind != "simulated" or item.id in needed or item.id in first_and_current)
+            and (builds.may_be_current(item) or item.id in needed or item.id in first_and_current)
         ]
 
         used = {source.thumbnail_blob_id}
@@ -242,15 +243,29 @@ class Duplicate:
         for item in self._meshes:
             meshes[item.id].parent_mesh_id = self._ids.get(item.parent_mesh_id or "")
         links = ("mesh_id", "plan_id", "geometry_blob_id", "preview_blob_id")
-        surfaces = {item.id: self._again(item, *links, parent_version_id=None) for item in self._surfaces}
+        surfaces = {
+            # What a surface was built from names the series
+            item.id: self._again(
+                item, *links, parent_version_id=None, quality=plans.remap(item.quality, self._ids)
+            )
+            for item in self._surfaces
+        }
         self._add(db, surfaces.values())
         for item in self._surfaces:
-            surfaces[item.id].parent_version_id = self._ids.get(item.parent_version_id or "")
+            surfaces[item.id].parent_version_id = self._made_from(item)
 
         for item in self._plans:
             self._insert_document(db, item)
         db.flush()
         return case
+
+    def _made_from(self, version: MeshVersion) -> str | None:
+        """The parent of a version. Where that is a step of a plan that is not copied, what the step was made
+        from: a correction still rests on the voxels behind it, see builds.Versions."""
+        parent = version.parent_version_id
+        while parent is not None and parent not in self._ids:
+            parent = self._parents.get(parent)
+        return self._ids.get(parent or "")
 
     def _registration(self, series: Series) -> str | None:
         """A registration that does not exist any more is still named: that is how a deformed copy

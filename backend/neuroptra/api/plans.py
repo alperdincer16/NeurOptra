@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import load_only
 
@@ -15,6 +15,7 @@ from neuroptra.api.responses import download, json_document
 from neuroptra.deps import CaseEdit, CaseView, ItemContext, PlanEdit, PlanView
 from neuroptra.errors import conflict
 from neuroptra.models import Plan, PlanVersion
+from neuroptra.schemas.common import MAX_INT
 from neuroptra.schemas.plans import (
     PlanBranchIn,
     PlanDuplicateIn,
@@ -26,6 +27,7 @@ from neuroptra.schemas.plans import (
     ReportRequest,
 )
 from neuroptra.services import masks, plans
+from neuroptra.services.quota import require_room_for_plans
 
 router = APIRouter(tags=["Plans"])
 
@@ -40,6 +42,11 @@ def _with_data(
 ) -> Response:
     document = plans.present(plan, plans.unpack(plans.current(ctx.db, plan).data))
     return json_document(request, document, status_code=status)
+
+
+def _require_room(ctx: CaseEdit | ItemContext[Plan]) -> None:
+    """After a revision was added."""
+    require_room_for_plans(ctx.db, ctx.rt.settings, ctx.case.owner_id)
 
 
 @router.get("/cases/{case_id}/plans")
@@ -70,6 +77,7 @@ def create_plan(ctx: CaseEdit, raw: Annotated[bytes, Depends(_new_plan)], reques
         data=body.data,
         author=ctx.user,
     )
+    _require_room(ctx)
     ctx.audit("plan.created", "plan", plan.id)
     ctx.touch()
     return _with_data(ctx, plan, request, 201)
@@ -84,11 +92,13 @@ async def _changed_plan(request: Request, ctx: PlanEdit) -> bytes:
     return await bodies.read(request, _PLAN_BYTES)
 
 
-def _refuse_stale(plan: Plan, revision: int) -> None:
+def _refuse_stale(
+    plan: Plan, revision: int, advice: str = "Load their version, or save yours as a branch."
+) -> None:
     if plan.revision != revision:
         raise conflict(
             "revision_conflict",
-            "Somebody else saved this plan in the meantime. Load their version, or save yours as a branch.",
+            f"Somebody else saved this plan in the meantime. {advice}",
             current_revision=plan.revision,
         )
 
@@ -117,6 +127,7 @@ def save_plan(ctx: PlanEdit, raw: Annotated[bytes, Depends(_changed_plan)]) -> P
         plans.prefer(ctx.db, plan, values["is_preferred"])
         logged = True
     plans.revise(ctx.db, plan, body.data, ctx.user)
+    _require_room(ctx)
     if logged:
         detail = {"revision": plan.revision, "preferred": plan.is_preferred}
         ctx.audit("plan.updated", "plan", plan.id, detail)
@@ -125,8 +136,10 @@ def save_plan(ctx: PlanEdit, raw: Annotated[bytes, Depends(_changed_plan)]) -> P
 
 
 @router.delete("/plans/{plan_id}", status_code=204)
-def delete_plan(ctx: PlanEdit) -> None:
+def delete_plan(ctx: PlanEdit, revision: Annotated[int, Query(ge=1, le=MAX_INT)]) -> None:
+    """``revision`` is the one the person has seen: deleting takes all revisions along."""
     plan = ctx.lock()
+    _refuse_stale(plan, revision, "Look at their version before you delete it.")
     plans.remove(ctx.db, ctx.vault, plan)
     ctx.audit("plan.deleted", "plan", plan.id, {"revisions": plan.revision})
     ctx.touch()
@@ -141,6 +154,7 @@ def branch_plan(body: PlanBranchIn, ctx: PlanEdit, request: Request) -> Response
     source = ctx.lock()
     stage_id = body.from_stage_id
     plan = plans.copy(ctx.db, source, name=body.name, author=ctx.user, branch=True, from_stage_id=stage_id)
+    _require_room(ctx)
     ctx.audit("plan.branched", "plan", plan.id, {"from_plan": source.id, "from_stage": stage_id})
     ctx.touch()
     return _with_data(ctx, plan, request, 201)
@@ -150,6 +164,7 @@ def branch_plan(body: PlanBranchIn, ctx: PlanEdit, request: Request) -> Response
 def duplicate_plan(body: PlanDuplicateIn, ctx: PlanEdit, request: Request) -> Response:
     source = ctx.lock()
     plan = plans.copy(ctx.db, source, name=body.name, author=ctx.user, branch=False)
+    _require_room(ctx)
     ctx.audit("plan.duplicated", "plan", plan.id, {"from_plan": source.id})
     ctx.touch()
     return _with_data(ctx, plan, request, 201)
@@ -188,6 +203,7 @@ def restore_plan(body: PlanRestoreIn, ctx: PlanEdit, request: Request) -> Respon
     data = plans.unpack(plans.revision(ctx.db, plan, body.revision).data)
     if body.revision != plan.revision:
         plans.revise(ctx.db, plan, data, ctx.user)
+        _require_room(ctx)
         detail = {"revision": plan.revision, "restored_revision": body.revision}
         ctx.audit("plan.restored", "plan", plan.id, detail)
         ctx.touch()

@@ -1,0 +1,313 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast, useToasts } from '@/components/ui/feedback';
+import type { MeshData } from '@/lib/geometry/mesh';
+import { mergeMeshes as joined } from '@/lib/geometry/parts';
+import { connect, type WorkerLike } from '@/lib/geometry/rpc';
+import { icosphere } from '@/lib/geometry/testing/shapes';
+import { translation } from '@/lib/vec';
+import { watchCalls } from '../calculations';
+import { session } from '../session';
+import '../tools/edit';
+import { toolById } from '../tools/types';
+import { editable, setSelection } from './edit';
+import { addStep, openBench, place, scenePane, showStep, structure } from './edit.fixtures';
+import { checkSurface, combineMeshes, mergeMeshes, restoreVersion, separateParts, separateRegion, smoothMesh } from './mesh-tools';
+import { busy, commit, defineOperation, pending, runOperation, updateFollowing, useBusy } from './operations';
+import { changeStage, currentStage, planData } from './plan';
+import { applyCut, previewCut } from './cut';
+import { resect } from './surgery';
+import { setOptions } from './tool-options';
+import { setView } from './view';
+
+vi.mock('../session', async (original) => {
+  const bench = { current: null as unknown };
+  return { ...(await original<typeof import('../session')>()), bench, hasSession: () => bench.current !== null, session: () => bench.current };
+});
+
+const tumor = icosphere(10, 8);
+const nodule = icosphere(4, 8, [30, 0, 0]);
+/** Asks the geometry engine for a surface, and could go on without it */
+const forgiving = defineOperation<{ id: string }>({
+  type: 'test-forgiving', replayable: true,
+  async run(context, { id }) {
+    const mesh = await context.mesh(id);
+    const smooth = await session().geometry.smooth(mesh, { method: 'taubin', iterations: 5, strength: 0.5 }).catch(() => mesh);
+    return { label: 'Change', changes: [{ meshId: id, mesh: { ...smooth } }] };
+  },
+});
+
+let asked: string[] = [];
+/**
+ * From here on the engine of the tools does not answer `method` any more, or nothing at all, as when
+ * a calculation never ends. Its calls are counted, as in the workstation.
+ */
+function hang(method?: string): void {
+  asked = [];
+  const engine = session().geometry as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const worker = (): WorkerLike => {
+    let hear = (_event: { data: unknown }): void => undefined;
+    return {
+      postMessage(message) {
+        const { id, method: name, args } = message as { id: number; method: string; args: unknown[] };
+        asked.push(name);
+        if (method && name !== method) void engine[name](...args).then((result) => hear({ data: { id, ok: true, result } }));
+      },
+      terminate: () => undefined,
+      addEventListener: (type: string, listener: typeof hear) => { if (type === 'message') hear = listener; },
+    };
+  };
+  Object.assign(session(), { geometry: watchCalls(connect(worker)) });
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  for (const kind of ['info', 'success', 'warn', 'error'] as const) vi.spyOn(toast, kind).mockImplementation(() => undefined);
+  useToasts.setState({ items: [] });
+  useBusy.setState({ label: null, stop: null });
+});
+
+describe('a calculation that the user waits for', () => {
+  const erase = () => {
+    setView({ tool: 'erase' });
+    setOptions('erase', { radiusMm: 4 });
+    const pane = scenePane([0, 0, 300], [0, 0, 0]);
+    toolById('erase')!.down!(pane.at([0, 0, 10]));
+    toolById('erase')!.up!(pane.at([0, 0, 10]));
+  };
+  const cut = () => {
+    setView({ tool: 'cut' });
+    setOptions('cut', { method: 'plane' });
+    const pane = scenePane([0, 0, 300], [0, 0, 0]);
+    const tool = toolById('cut')!;
+    tool.down!(pane.at([0, -40, 0]));
+    tool.move!(pane.at([0, 40, 0]), 0, 0);
+    tool.up!(pane.at([0, 40, 0]));
+  };
+
+  it.each<[string, () => unknown]>([
+    ['Smoothing', () => smoothMesh('taubin', 5, 0.5)],
+    ['Erasing', erase],
+    ['Preparing the cut', cut],
+    ['Separating the region', () => {
+      setSelection(currentStage().objects[0], { mode: 'face', elements: Uint32Array.of(0, 1, 2) });
+      return separateRegion();
+    }],
+    ['Separating loose parts', () => separateParts()],
+    ['Combining', () => combineMeshes('nodule', 'union')],
+    ['Merging', () => mergeMeshes('nodule')],
+    ['Checking the surface', () => checkSurface(currentStage().objects[0])],
+    ['Resecting', () => runOperation(resect, { meshId: 'tumor', method: 'debulk', rimMm: 3, corridor: null, around: [] }, 'Resecting')],
+    // Also when the operation would go on without the part that failed
+    ['Changing', () => runOperation(forgiving, { id: 'tumor' }, 'Changing')],
+  ])('can be stopped: %s', async (label, start) => {
+    await openBench({ tumor, nodule });
+    hang();
+    const before = planData();
+    void start();
+    expect(useBusy.getState().label).toBe(label);
+    await vi.waitFor(() => expect(asked).not.toHaveLength(0));
+    useBusy.getState().stop!();
+    await vi.waitFor(() => expect(useBusy.getState()).toMatchObject({ label: null, stop: null }));
+
+    expect(vi.mocked(toast.info).mock.calls).toEqual([[`${label} was stopped`, { description: 'Nothing was changed.' }]]);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.warn).not.toHaveBeenCalled();
+    expect(planData()).toBe(before);
+  });
+
+  it('can be stopped while the following steps are updated, and leaves them all as they were', async () => {
+    await openBench({ tumor });
+    const anatomy = currentStage();
+    for (const name of ['First', 'Second']) {
+      addStep(name);
+      await runOperation(forgiving, { id: 'tumor' }, 'Changing');
+    }
+    place(anatomy.id, 'tumor', { transform: translation([5, 0, 0]) });
+    showStep(anatomy.id);
+    hang();
+    const before = planData();
+    const running = updateFollowing(anatomy.id);
+    await vi.waitFor(() => expect(asked).not.toHaveLength(0));
+    useBusy.getState().stop!();
+    expect(await running).toBeNull();
+    expect(toast.info).toHaveBeenLastCalledWith('Updating the following steps was stopped', { description: 'Nothing was changed.' });
+    expect(planData()).toBe(before);
+  });
+
+  describe('ends at once, also when a removed part is being joined with the resection cavity', () => {
+    // A part of the tumor was taken out before. The brain around both is opened along with what is taken out now.
+    const parts = { tumor, cavity: icosphere(3, 8, [9, 0, 0]), brain: icosphere(30, 10) };
+    const meshes = [structure('tumor'), structure('cavity', { parent_mesh_id: 'tumor' }), structure('brain')];
+    const debulk = { meshId: 'tumor', method: 'debulk', rimMm: 3, corridor: null, around: ['brain'] } as const;
+    const stopJoining = async (running: Promise<unknown>) => {
+      await vi.waitFor(() => expect(asked).toContain('boolean'));
+      const before = planData();
+      useBusy.getState().stop!();
+      expect(await running).toBeNull();
+      expect(asked.at(-1)).toBe('boolean');
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(planData()).toBe(before);
+    };
+
+    it('in the step that is shown', async () => {
+      await openBench(parts, meshes);
+      hang('boolean');
+      await stopJoining(runOperation(resect, { ...debulk, around: [...debulk.around] }, 'Resecting'));
+      expect(toast.info).toHaveBeenLastCalledWith('Resecting was stopped', { description: 'Nothing was changed.' });
+    });
+
+    it('in a step that is updated', async () => {
+      await openBench(parts, meshes);
+      const anatomy = currentStage();
+      addStep('Resection');
+      await runOperation(resect, { ...debulk, around: [...debulk.around] }, 'Resecting');
+      place(anatomy.id, 'tumor', { transform: translation([1, 0, 0]) });
+      showStep(anatomy.id);
+      hang('boolean');
+      await stopJoining(updateFollowing(anatomy.id));
+      expect(toast.info).toHaveBeenLastCalledWith('Updating the following steps was stopped', { description: 'Nothing was changed.' });
+    });
+  });
+
+  it('keeps strokes that a tool had held back until then when it is stopped', async () => {
+    await openBench({ tumor, nodule });
+    pending.current = {
+      async finish() {
+        pending.current = null;
+        await commit('drill', { label: 'Drill', changes: [{ meshId: 'nodule', mesh: icosphere(3, 8, [30, 0, 0]) }] });
+      },
+      drop: () => undefined,
+    };
+    hang();
+    const running = smoothMesh('taubin', 5, 0.5);
+    await vi.waitFor(() => expect(asked).toEqual(['smooth']));
+    useBusy.getState().stop!();
+    await running;
+    expect(currentStage().operations.map((o) => o.label)).toEqual(['Drill']);
+    expect(currentStage().objects.map((o) => o.version_id === `${o.mesh_id}-v1`)).toEqual([true, false]);
+  });
+
+  it('cannot be stopped any more once its result is being stored', async () => {
+    const { meshes } = await openBench({ tumor });
+    const stored = Promise.withResolvers<void>();
+    const put = meshes.put.bind(meshes);
+    const storing = vi.spyOn(meshes, 'put').mockImplementation(async (...args) => {
+      await stored.promise;
+      return put(...args);
+    });
+    await previewCut('tumor', { a: icosphere(8, 8), b: icosphere(3, 8, [9, 0, 0]) }, editable()!.start);
+    setOptions('cut', { result: 'remove' });
+    const running = applyCut();
+    await vi.waitFor(() => expect(storing).toHaveBeenCalled());
+    useBusy.getState().stop!();
+    expect(toast.info).toHaveBeenLastCalledWith('This cannot be stopped right now', { description: 'A surface is being loaded or the result is being stored.' });
+    stored.resolve();
+    await running;
+    expect(currentStage().objects[0].version_id).not.toBe('tumor-v1');
+  });
+
+  it('offers to stop it in a message that goes away as soon as it has ended', async () => {
+    vi.mocked(toast.info).mockRestore();
+    await openBench({ tumor });
+    vi.useFakeTimers();
+    try {
+      const work = Promise.withResolvers<void>();
+      const running = busy('Resecting', () => work.promise);
+      await vi.advanceTimersByTimeAsync(5100);
+      expect(useToasts.getState().items.map((item) => [item.title, item.action?.label])).toEqual([['Resecting is taking a while', 'Stop']]);
+      work.resolve();
+      await running;
+      expect(useToasts.getState().items).toEqual([]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(useToasts.getState().items).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe('offers to stop it', () => {
+    /** The engine of the workstation, which ends a calculation when it is told to */
+    const slowly = async () => {
+      vi.mocked(toast.info).mockRestore();
+      const bench = await openBench({ tumor });
+      const calls: (() => void)[] = [];
+      const quality = () => new Promise<void>((resolve) => { calls.push(resolve); });
+      Object.assign(bench, { geometry: watchCalls({ quality }) });
+      vi.useFakeTimers();
+      return { ...bench, calculate: () => session().geometry.quality(tumor), end: () => calls.shift()!() };
+    };
+    const offers = () => useToasts.getState().items.map((item) => `${item.title} | ${item.action?.label}`);
+    afterEach(() => vi.useRealTimers());
+
+    it('only while something is being calculated', async () => {
+      const { calculate, end } = await slowly();
+      const [loaded, stored] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      const running = busy('Smoothing', async () => {
+        await loaded.promise;
+        await calculate();
+        await stored.promise;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(useBusy.getState()).toMatchObject({ label: 'Smoothing', stop: null });
+      expect(offers()).toEqual([]);
+
+      loaded.resolve();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(useBusy.getState().stop).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(4900);
+      expect(offers()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(offers()).toEqual(['Smoothing is taking a while | Stop']);
+
+      end();
+      await vi.advanceTimersByTimeAsync(400);
+      expect(useBusy.getState()).toMatchObject({ label: 'Smoothing', stop: null });
+      expect(offers()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(offers()).toEqual([]);
+      stored.resolve();
+      await running;
+    });
+
+    it('not while it only waits for the server', async () => {
+      const { meshes } = await slowly();
+      const loaded = Promise.withResolvers<MeshData>();
+      vi.spyOn(meshes, 'load').mockReturnValue(loaded.promise);
+      const running = restoreVersion({ id: 'tumor-v2', kind: 'edited', number: 2 }, 'tumor');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(useBusy.getState()).toMatchObject({ label: 'Restoring the version', stop: null });
+      expect(offers()).toEqual([]);
+      loaded.resolve(tumor);
+      await running;
+    });
+
+    it('with the same button while one calculation follows another', async () => {
+      const { calculate, end } = await slowly();
+      const buttons: unknown[] = [];
+      const unsubscribe = useBusy.subscribe(({ stop }, before) => { if (stop !== before.stop) buttons.push(stop); });
+      const running = busy('Smoothing', async () => {
+        for (let i = 0; i < 3; i++) await calculate();
+      });
+      for (let i = 0; i < 3; i++) {
+        await vi.advanceTimersByTimeAsync(1000);
+        end();
+      }
+      await running;
+      unsubscribe();
+      expect(buttons).toEqual([expect.any(Function), null]);
+    });
+  });
+
+  it('lets no other one start, and says which one is running', async () => {
+    await openBench({ tumor: joined([tumor, nodule]) });
+    hang();
+    const running = separateParts();
+    changeStage('Rename', (stage) => ({ ...stage, name: 'Anatomy' }));
+    await smoothMesh('taubin', 5, 0.5);
+    expect(toast.info).toHaveBeenLastCalledWith('Please wait', { description: '“Separating loose parts” is still running.' });
+    await vi.waitFor(() => expect(asked).toEqual(['separate']));
+    useBusy.getState().stop!();
+    await running;
+    expect(currentStage()).toMatchObject({ name: 'Anatomy', operations: [] });
+  });
+});

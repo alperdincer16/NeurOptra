@@ -1,5 +1,5 @@
 /** Pure operations on the plan document. Nothing here knows about the server or the screen. */
-import type { HandMark, HandState, Mesh, PlanData, PlanStage, StageKind, StageObject } from '@/lib/api/types';
+import type { HandMark, HandState, Mesh, Operation, PlanData, PlanStage, StageKind, StageObject } from '@/lib/api/types';
 import { IDENTITY } from '@/lib/vec';
 import { stageObject } from './anatomy';
 
@@ -112,6 +112,23 @@ export function duplicateStage(data: PlanData, id: string): PlanData {
   return { ...data, stages: data.stages.toSpliced(at + 1, 0, copy), active_stage_id: copy.id };
 }
 
+/**
+ * An operation along a line that an earlier one has cut, such as the flap along an incision, leaves
+ * the length of the cut to that one. When the stage of the cut goes, the skin of the later stage
+ * still has the cut in it: its length goes over, until the stage is computed again.
+ */
+function takeOverCut(stage: PlanStage, gone: Operation[]): PlanStage {
+  const lengthOf = (operation: Operation) => operation.metrics.find((metric) => metric.key === 'incision_length');
+  const operations = stage.operations.map((operation) => {
+    if (operation.type !== 'incision' || lengthOf(operation)) return operation;
+    const line = JSON.stringify(operation.params.line);
+    const cut = gone.find((o) => o.type === 'incision' && JSON.stringify(o.params.line) === line);
+    const length = cut && lengthOf(cut);
+    return length ? { ...operation, metrics: [length, ...operation.metrics] } : operation;
+  });
+  return operations.every((operation, i) => operation === stage.operations[i]) ? stage : { ...stage, operations };
+}
+
 /** The first stage is the anatomy itself and stays. */
 export function removeStage(data: PlanData, id: string): PlanData {
   const at = stageIndex(data, id);
@@ -120,7 +137,7 @@ export function removeStage(data: PlanData, id: string): PlanData {
   // A stage in which nothing was done leaves no trace: those built on it continue from its base.
   const relink = (stage: PlanStage): PlanStage =>
     !gone.operations.length && !gone.adjusted?.length && stage.based_on?.stage_id === id && stage.based_on.updated_at === gone.updated_at ? { ...stage, based_on: gone.based_on } : stage;
-  const stages = data.stages.toSpliced(at, 1).map(relink);
+  const stages = data.stages.toSpliced(at, 1).map((stage) => takeOverCut(relink(stage), gone.operations));
   return { ...data, stages, active_stage_id: data.active_stage_id === id ? stages[at - 1].id : data.active_stage_id };
 }
 
@@ -144,6 +161,67 @@ export function isOutdated(data: PlanData, stage: PlanStage): boolean {
   return data.stages.slice(base + 1, own).some((between) => between.operations.length > 0 || !!between.adjusted?.length);
 }
 
+/**
+ * No stage has this time: a stage built on it is out of date until it is computed again. It is
+ * stored with the plan, so that the report marks the same stages.
+ */
+const NEVER = '';
+const outOfDate = (stage: PlanStage): PlanStage =>
+  stage.based_on && stage.based_on.updated_at !== NEVER ? { ...stage, based_on: { ...stage.based_on, updated_at: NEVER } } : stage;
+/** Whether an operation of the stage worked on one of these versions. */
+const workedOn = (stage: PlanStage, versions: ReadonlySet<string>): boolean =>
+  stage.operations.some((operation) => operation.changes.some((change) => change.before_version_id !== null && versions.has(change.before_version_id)));
+/**
+ * Whether the operations of a stage began with another version of a structure than the stage it is
+ * built on shows. A version or a fold set by hand before an operation is none of these: it is set
+ * again when the stage is computed again.
+ */
+function beganElsewhere(stages: PlanStage[], stage: PlanStage): boolean {
+  const base = stages.find((s) => s.id === stage.based_on?.stage_id);
+  if (!base) return false;
+  const seen = new Set<string>();
+  return stage.operations.some(({ hand, changes }) => {
+    for (const state of hand ?? []) if (state.version_id || state.reconstruction || state.fold) seen.add(state.mesh_id);
+    return changes.some(({ mesh_id, before_version_id }) => {
+      if (seen.has(mesh_id)) return false;
+      seen.add(mesh_id);
+      const shown = base.objects.find((o) => o.mesh_id === mesh_id);
+      return !!before_version_id && !!shown && shown.version_id !== before_version_id;
+    });
+  });
+}
+
+/** The version of a structure that the plan started from. Null where the first stage shows it changed, by an operation or by hand. */
+export function startingVersion(data: PlanData, meshId: string): string | null {
+  const [first] = data.stages;
+  if (first.adjusted?.some((mark) => mark.mesh_id === meshId && mark.version)) return null;
+  if (first.operations.some((operation) => operation.changes.some((change) => change.mesh_id === meshId))) return null;
+  return first.objects.find((o) => o.mesh_id === meshId)?.version_id ?? null;
+}
+
+/**
+ * Puts another version of a structure into every stage that shows the version `from` of it. Stages
+ * whose operations worked on `from` are out of date from then on. All others stay as up to date, or
+ * out of date, as they were.
+ */
+export function exchangeVersion(data: PlanData, meshId: string, from: string, to: string, at = now()): PlanData {
+  const shows = (stage: PlanStage): boolean => stage.objects.some((o) => o.mesh_id === meshId && o.version_id === from);
+  const before = new Map(data.stages.filter(shows).map((stage) => [stage.id, stage.updated_at]));
+  const worked = new Set([from]);
+  const stages = data.stages.map((stage): PlanStage => {
+    const next = workedOn(stage, worked) ? outOfDate(stage) : stage;
+    if (!before.has(stage.id)) return next;
+    const base = next.based_on;
+    return {
+      ...next,
+      updated_at: at,
+      based_on: base && before.get(base.stage_id) === base.updated_at ? { ...base, updated_at: at } : base,
+      objects: next.objects.map((o) => (o.mesh_id === meshId && o.version_id === from ? { ...o, version_id: to } : o)),
+    };
+  });
+  return { ...data, stages };
+}
+
 const lookOf = ({ visible, opacity, color, wireframe, locked, material }: StageObject): string => JSON.stringify([visible, opacity, color, wireframe, locked, material ?? null]);
 
 /**
@@ -156,10 +234,16 @@ const lookOf = ({ visible, opacity, color, wireframe, locked, material }: StageO
  * The case can change meanwhile as well (a surface job ends), which `adoptMeshes` writes into
  * every step without touching `updated_at`. Those changes are kept: a structure the case gained
  * stays, one it lost stays away, and a reconstruction that was replaced stays replaced wherever
- * the computation did not change that object itself.
+ * the computation did not change that object itself. Where it did, the step was computed from a
+ * surface that is gone, and is out of date again.
  */
 export function mergeUpdated(current: PlanStage[], before: PlanStage[], computed: PlanStage[]): { stages: PlanStage[]; skipped: string[] } {
   const skipped: string[] = [];
+  const replaced = new Set<string>();
+  for (const was of before) {
+    const now = current.find((stage) => stage.id === was.id)?.objects ?? [];
+    for (const old of was.objects) if (now.some((o) => o.mesh_id === old.mesh_id && o.version_id !== old.version_id)) replaced.add(old.version_id);
+  }
   const stages = current.map((stage) => {
     const at = before.findIndex((s) => s.id === stage.id);
     if (at < 0 || computed[at] === before[at]) return stage;
@@ -188,7 +272,8 @@ export function mergeUpdated(current: PlanStage[], before: PlanStage[], computed
     }
     const computedIds = new Set(done.objects.map((o) => o.mesh_id));
     for (const own of stage.objects) if (!earlier.has(own.mesh_id) && !computedIds.has(own.mesh_id)) objects.push(own); // the case gained it meanwhile
-    return { ...stage, objects, operations: done.operations, based_on: done.based_on, adjusted: done.adjusted, updated_at: done.updated_at };
+    const merged = { ...stage, objects, operations: done.operations, based_on: done.based_on, adjusted: done.adjusted, updated_at: done.updated_at };
+    return workedOn(merged, replaced) ? outOfDate(merged) : merged;
   });
   return { stages, skipped };
 }
@@ -209,6 +294,11 @@ export function stageStart(stage: PlanStage): StageObject[] {
  * Follows changes of the case: new anatomy appears in every stage, deleted anatomy disappears,
  * and corrected reconstructions replace the version they were made from. Anatomy the plan already
  * knows is never put back: where a stage lacks it, it was removed there.
+ *
+ * What the operations of a stage made of a surface that was replaced stays as it is: the stage is
+ * out of date until it is computed again. Its `updated_at` stays, too, for the case is not the
+ * user's hand (see `mergeUpdated`). Plans in which that happened before this was marked are
+ * recognized by the versions their operations began with.
  */
 export function adoptMeshes(data: PlanData, meshes: Mesh[], previous: Mesh[] = []): PlanData {
   const anatomy = meshes.filter((mesh) => mesh.plan_id === null);
@@ -216,20 +306,19 @@ export function adoptMeshes(data: PlanData, meshes: Mesh[], previous: Mesh[] = [
   const familiar = referencedIds(data).meshes;
   const missing = anatomy.filter((mesh) => !familiar.has(mesh.id));
   const before = new Map(previous.map((mesh) => [mesh.id, mesh.current_version.id]));
-  let changed = false;
-  const stages = data.stages.map((stage) => {
+  const replaced = new Set<string>();
+  const followed = data.stages.map((stage) => {
     const objects = stage.objects.filter((object) => known.has(object.mesh_id) || object.mesh_id.startsWith('local-')).map((object) => {
       const mesh = meshes.find((m) => m.id === object.mesh_id);
-      const replaced = mesh && mesh.current_version.id !== object.version_id && before.get(mesh.id) === object.version_id;
-      if (!replaced) return object;
-      changed = true;
+      if (!mesh || mesh.current_version.id === object.version_id || before.get(mesh.id) !== object.version_id) return object;
+      replaced.add(object.version_id);
       return { ...object, version_id: mesh.current_version.id };
     });
-    if (!missing.length && objects.length === stage.objects.length && !changed) return stage;
-    changed = true;
-    return { ...stage, objects: [...objects, ...missing.map((mesh) => stageObject(mesh, anatomy))] };
+    const same = !missing.length && objects.length === stage.objects.length && objects.every((object, i) => object === stage.objects[i]);
+    return same ? stage : { ...stage, objects: [...objects, ...missing.map((mesh) => stageObject(mesh, anatomy))] };
   });
-  if (!changed) return data;
+  const stages = followed.map((stage) => (workedOn(stage, replaced) || beganElsewhere(followed, stage) ? outOfDate(stage) : stage));
+  if (stages.every((stage, i) => stage === data.stages[i])) return data;
   return { ...data, stages, critical_mesh_ids: [...data.critical_mesh_ids.filter((id) => known.has(id)), ...missing.filter(isCriticalByDefault).map((mesh) => mesh.id)] };
 }
 

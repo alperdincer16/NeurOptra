@@ -40,7 +40,8 @@ function contact(pane: ScenePane, x: number, y: number, targets: string[]): Cont
       const leaves = hits.slice(i + 1).find((h) => h.back)?.distance ?? Infinity;
       let at = hits[i].distance;
       let normal = hits[i].normal;
-      for (let guard = 0; guard < 16; guard++) {
+      // A line that has left a hole does not enter it again.
+      for (let holes = removed.length; holes > 0; holes--) {
         const p = along(ray.origin, ray.direction, at + 1e-3);
         const hole = removed.find((c) => dist(p, onAxis(c, p)) < c.radius);
         if (!hole) break;
@@ -80,18 +81,18 @@ let held: Held | null = null;
 let hovered: ToolPointer | null = null;
 
 const DRILL_HINT = 'Hold on the bone to drill; keep still to go deeper. Drag beside it to turn the view. Shift+wheel changes the size.';
-/** Why the drill does not cut where it is held, while a depth limit is set */
-const STOPPED = {
+/** While a depth limit is set: why the drill does not cut where it is held, or that it cuts there without a limit */
+const LIMIT_HINTS = {
   sight: 'Depth limit reached. The depth is measured along the line of sight, from the surface as it was before drilling.',
-  slice: 'Depth limit reached. On slices the depth is measured square to the slice, from the surface as it was before drilling.',
+  slice: 'The depth limit does not apply on slices. The drill cuts where you hold it.',
   loading: 'Loading the surface from before drilling. The depth limit is measured from it.',
   failed: 'The surface from before drilling could not be loaded, so the depth limit cannot be checked. Set the depth limit to 0 to drill without it.',
 };
-let stopped: keyof typeof STOPPED | null = null;
-function say(reason: keyof typeof STOPPED | null): void {
-  if (reason === stopped) return;
-  stopped = reason;
-  setView({ hint: reason ? STOPPED[reason] : DRILL_HINT });
+let said: keyof typeof LIMIT_HINTS | null = null;
+function say(about: keyof typeof LIMIT_HINTS | null): void {
+  if (about === said) return;
+  said = about;
+  setView({ hint: about ? LIMIT_HINTS[about] : DRILL_HINT });
 }
 
 /**
@@ -121,8 +122,10 @@ function bite(tool: Handpiece): void {
   const targets = tool.targets();
   let center: Vec3;
   let axis: Vec3;
-  /** How far the bite goes below what the tool touches; on slices the tool is put where the pointer is */
+  /** How far the bite goes below what the tool touches */
   let feed = 0;
+  // On a slice the tool is put where the pointer is. Nothing there tells from which side the bone is approached, so there is no depth to limit.
+  const limit = p.on === 'slice' ? 0 : tool.depth();
   if (p.on === 'slice') {
     center = p.world;
     axis = scale(p.pane.plane()!.normal, -1);
@@ -135,7 +138,6 @@ function bite(tool: Handpiece): void {
     axis = p.pane.projection().rayAt(p.x, p.y).direction;
   }
   let made: Bite | null = { center, from: held.last && dist(held.last, center) < radius * 3 ? held.last : null };
-  const limit = tool.depth();
   if (limit > 0) {
     const before = surfacesBeforeDrilling(targets);
     // A limit that cannot be checked is not passed over: the drill waits for the surface, or says why it does not cut.
@@ -143,10 +145,10 @@ function bite(tool: Handpiece): void {
     made = limitedBite((at, from) => tool.shape(at, from, axis), made, axis, feed, limit, before);
     if (!made) {
       held.last = null;
-      return void say(p.on === 'slice' ? 'slice' : 'sight');
+      return void say('sight');
     }
   }
-  say(null);
+  say(p.on === 'slice' && tool.depth() > 0 ? 'slice' : null);
   carve(targets, tool.shape(made.center, made.from, axis), tool.label(), tool.id === 'resect' ? 'resection' : useCase.getState().case?.region?.startsWith('spine') ? 'bone_removal' : 'skull_base_drilling');
   held.last = made.center;
 }
@@ -187,7 +189,7 @@ for (const piece of HANDPIECES) {
     targets: () => (piece.targets().length ? piece.targets() : null),
     cursor: (p) => (works() && (p.on === 'slice' || p.hit) ? 'none' : 'grab'),
     activate() {
-      stopped = null;
+      said = null;
       setView({ hint: id === 'drill' ? DRILL_HINT : 'Hold on the tumor to remove it, or choose a method on the right.' });
       if (!piece.targets().length) toast.info(piece.missing);
       aimAt(() => ({ targets: piece.targets(), above: layersAbove(id === 'drill' ? 'bone' : 'tumor') }));
@@ -196,7 +198,7 @@ for (const piece of HANDPIECES) {
       if (held) clearInterval(held.timer);
       held = null;
       hovered = null;
-      stopped = null;
+      said = null;
       aimAt(null);
       void finish();
     },

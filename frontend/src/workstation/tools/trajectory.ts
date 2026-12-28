@@ -1,6 +1,6 @@
 /** Placing and adjusting straight or bent paths: approaches, depth electrodes and pedicle screws. */
 import type { Implant, Trajectory, Vec3 } from '@/lib/api/types';
-import { along, dist, dot, lerp, normalize, sub } from '@/lib/vec';
+import { add, along, dist, dot, lerp, normalize, sub } from '@/lib/vec';
 import { tissueOf } from '../state/anatomy';
 import { findMesh, useCase } from '../state/case';
 import { addTrajectory, findTrajectory, updateTrajectory } from '../state/objects';
@@ -15,7 +15,8 @@ import { registerTool, type Tool, type ToolPointer } from './types';
 
 let entry: Vec3 | null = null;
 let hover: Vec3 | null = null;
-let dragging: { id: string; index: number; key: string; depth: number } | null = null;
+/** What keeps a dragged point at its depth: in 3D its distance from the camera, on a slice its offset from the point of the slice under the pointer */
+let dragging: { id: string; index: number; key: string; depth: number; offset: Vec3 } | null = null;
 
 const HINT = { trajectory: 'Click the entry point, then the target. Drag a point to adjust the path.', screw: 'Click the entry point on the bone, then a point along the pedicle.', electrode: 'Click the entry point, then the target of the electrode tip.' };
 
@@ -34,17 +35,26 @@ export function fitImplant(trajectory: Pick<Trajectory, 'points' | 'implant'>): 
   return [points[0], along(points[0], normalize(sub(points[1], points[0])), implant.length_mm)];
 }
 
-/** Screen position of the points of the selected trajectory in the pane under the pointer. */
-function handles(p: ToolPointer): { id: string; index: number; x: number; y: number }[] {
+/** The points of the selected trajectory in the pane under the pointer: how far each is from the pointer, in pixels, and from the slice or, in 3D, from the viewer. */
+function handles(p: ToolPointer): { id: string; index: number; off: number; depth: number }[] {
   const trajectory = findTrajectory(view().selectedTrajectory);
   if (!trajectory?.visible) return [];
+  const handle = (index: number, at: { x: number; y: number }, depth: number) => ({ id: trajectory.id, index, off: Math.hypot(at.x - p.x, at.y - p.y), depth });
   return trajectory.points.flatMap((point, index) => {
-    if (p.on === 'slice') return { id: trajectory.id, index, ...p.pane.toPane(point) };
+    if (p.on === 'slice') {
+      const s = p.pane.toPane(point);
+      return handle(index, s, Math.abs(s.depth));
+    }
     const s = p.pane.projection().project(point);
-    return s.visible ? { id: trajectory.id, index, x: s.x, y: s.y } : [];
+    return s.visible ? handle(index, s, s.depth) : [];
   });
 }
-const handleAt = (p: ToolPointer) => handles(p).filter((h) => Math.hypot(h.x - p.x, h.y - p.y) < (p.touch ? 22 : 11)).sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0] ?? null;
+/** The point under the pointer. Where a view along the path shows several in one place it is the one in the slice, or next to it, and in 3D the one in front. */
+function handleAt(p: ToolPointer) {
+  const reached = handles(p).filter((h) => h.off < (p.touch ? 22 : 11));
+  const nearest = Math.min(...reached.map((h) => h.off));
+  return reached.filter((h) => h.off < nearest + 2).sort((a, b) => a.depth - b.depth)[0] ?? null;
+}
 
 /** In 3D the ray usually meets the skin first; for a target the tumor behind it is what is meant. */
 function targetOf(p: ToolPointer): Vec3 | null {
@@ -76,8 +86,9 @@ for (const id of ['trajectory', 'screw', 'electrode'] as const) {
       if (handle && !entry) {
         const point = findTrajectory(handle.id)!.points[handle.index];
         const pane = p.on === '3d' ? p.pane.projection() : null;
-        // Distance from the camera, so that a point dragged in 3D stays at its depth.
-        dragging = { id: handle.id, index: handle.index, key: newId(), depth: pane ? dot(sub(point, pane.rayAt(p.x, p.y).origin), pane.rayAt(p.x, p.y).direction) : 0 };
+        // A slice shows every point of the path where it projects, also one far in front of it or behind it. That is no reason to bring it into the slice.
+        const offset: Vec3 = p.on === 'slice' ? sub(point, p.world) : [0, 0, 0];
+        dragging = { id: handle.id, index: handle.index, key: newId(), depth: pane ? dot(sub(point, pane.rayAt(p.x, p.y).origin), pane.rayAt(p.x, p.y).direction) : 0, offset };
         return;
       }
       const at = entry ? targetOf(p) : pointOf(p);
@@ -103,7 +114,7 @@ for (const id of ['trajectory', 'screw', 'electrode'] as const) {
       const trajectory = findTrajectory(dragging.id);
       if (!trajectory) return;
       let at: Vec3 | null;
-      if (p.on === 'slice') at = p.world;
+      if (p.on === 'slice') at = add(p.world, dragging.offset);
       else if (dragging.index === 0 && p.hit) at = p.hit.point;
       else {
         const ray = p.pane.projection().rayAt(p.x, p.y);

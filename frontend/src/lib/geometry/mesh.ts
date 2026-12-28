@@ -17,7 +17,7 @@ export function emptyMesh(): MeshData {
 
 export interface Bounds { min: Vec3; max: Vec3 }
 
-export function boundsOf(mesh: MeshData): Bounds {
+export function boundsOf(mesh: MeshData | { readonly positions: Float64Array }): Bounds {
   const min: Vec3 = [Infinity, Infinity, Infinity];
   const max: Vec3 = [-Infinity, -Infinity, -Infinity];
   const p = mesh.positions;

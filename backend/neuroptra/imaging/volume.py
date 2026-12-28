@@ -18,16 +18,17 @@ from neuroptra.imaging.types import Affine, ImagingError, Volume
 _SAMPLE = 4_000_000  # voxels are subsampled beyond this many for percentiles
 
 
-def _values(volume: Volume) -> npt.NDArray[np.float32]:
+def _values(volume: Volume) -> npt.NDArray[np.float64]:
+    """A sample of the voxels, in double precision: the sum of two large values may be too large for less."""
     flat = np.asarray(volume.data).reshape(-1)
     stride = max(flat.size // _SAMPLE, 1)
-    values = flat[::stride].astype(np.float32)
-    finite: npt.NDArray[np.float32] = values[np.isfinite(values)]
+    values = flat[::stride].astype(np.float64)
+    finite: npt.NDArray[np.float64] = values[np.isfinite(values)]
     return finite
 
 
 def intensity_summary(volume: Volume) -> dict[str, float]:
-    """Exact minimum and maximum, and percentiles over all voxels."""
+    """Exact minimum and maximum, and percentiles over all voxels that have a value."""
     if volume.data.size == 0:
         raise ImagingError("empty_volume", "The image contains no voxels.")
     values = _values(volume)
@@ -35,11 +36,14 @@ def intensity_summary(volume: Volume) -> dict[str, float]:
         return {"min": 0.0, "max": 0.0, "p01": 0.0, "p50": 0.0, "p99": 0.0}
     p01, p50, p99 = np.percentile(values, [1, 50, 99])
     data = volume.data
-    low, high = (np.nanmin(data), np.nanmax(data)) if data.dtype.kind == "f" else (data.min(), data.max())
+    low, high = data.min(), data.max()
+    if not np.isfinite([low, high]).all():
+        valid = np.isfinite(data)
+        low, high = data.min(where=valid, initial=np.inf), data.max(where=valid, initial=-np.inf)
     return {"min": float(low), "max": float(high), "p01": float(p01), "p50": float(p50), "p99": float(p99)}
 
 
-def _foreground(values: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]:
+def _foreground(values: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     """Values above the air background of an MR image."""
     top = float(np.percentile(values, 99))
     low = float(np.percentile(values, 1))

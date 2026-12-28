@@ -1,13 +1,24 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from '@/components/ui';
 import type { Mesh, PlanData } from '@/lib/api/types';
+import type { MeshData } from '@/lib/geometry/mesh';
+import { mergeMeshes } from '@/lib/geometry/parts';
+import { box, flipped, icosphere, translated, warped } from '@/lib/geometry/testing/shapes';
+import { openBench, resetBench, serveSurface } from './analysis.fixtures';
 import { useCase } from './case';
-import { resections, REPLACED_NOTICE, type Size } from './measures';
-import { resetPlan, usePlan } from './plan';
+import { compareWith, measureObject, overlapNote, resections, REPLACED_NOTICE, resetMeasures, sizeOf, useMeasures, type Size } from './measures';
+import { currentStage, planData, resetPlan, usePlan } from './plan';
 import { initialPlanData, insertStage, updateStage } from './plan-data';
+
+// A workstation without a browser: see analysis.fixtures.ts
+vi.mock('../session', async (original) => {
+  const bench = { current: null as unknown };
+  return { ...(await original<typeof import('../session')>()), bench, hasSession: () => bench.current !== null, session: () => bench.current };
+});
 
 const mesh = (id: string, structure: string, versionId: string, more: Partial<Mesh> = {}): Mesh =>
   ({ id, name: id, structure, plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: versionId, sha256: '' }, original_version: { id: `${id}-v1`, sha256: '' }, ...more }) as unknown as Mesh;
-const size = (ml: number): Size => ({ areaMm2: 0, volumeMm3: ml * 1000 });
+const size = (ml: number, overlapMl = 0): Size => ({ areaMm2: 0, volumeMm3: ml * 1000, overlapMm3: overlapMl * 1000 });
 /** Version 1 of the tumor has 20 mL. The plan resects it to 4 mL. Version 2, 30 mL, came later. */
 const SIZES: Record<string, Size> = { 'tumor-v1': size(20), 'tumor-v2': size(30), 'tumor-resected': size(4) };
 
@@ -25,7 +36,7 @@ describe('extent of resection in a step', () => {
   it('is measured against the tumor as the first step of the plan shows it', () => {
     useCase.setState({ meshes: [mesh('brain', 'brain', 'brain-v1'), mesh('tumor', 'tumor', 'tumor-v1')] });
     const data = plan();
-    expect(rows(data, 1)).toEqual([{ meshId: 'tumor', name: 'tumor', color: '#ffffff', originalMm3: 20000, residualMm3: 4000, extent: 0.8, replaced: false }]);
+    expect(rows(data, 1)).toEqual([{ meshId: 'tumor', name: 'tumor', color: '#ffffff', originalMm3: 20000, residualMm3: 4000, extent: 0.8, replaced: false, overlapping: false }]);
     expect(rows(data, 0)[0]).toMatchObject({ originalMm3: 20000, residualMm3: 20000, extent: 0, replaced: false });
   });
 
@@ -51,5 +62,123 @@ describe('extent of resection in a step', () => {
     const { rows: unknown, needed } = resections(data, data.stages[1], { 'tumor-v2': size(30), 'tumor-resected': size(4) });
     expect(unknown[0]).toMatchObject({ originalMm3: null, residualMm3: 4000, extent: null });
     expect(needed.map((o) => o.version_id)).toEqual(['tumor-v1']);
+  });
+
+  it('is marked when a part of the tumor counts more than once in a volume', () => {
+    useCase.setState({ meshes: [mesh('brain', 'brain', 'brain-v1'), mesh('tumor', 'tumor', 'tumor-v1')] });
+    const data = plan();
+    const row = (sizes: Record<string, Size>) => resections(data, data.stages[1], { ...SIZES, ...sizes }).rows[0];
+    expect(row({ 'tumor-v1': size(20, 3) })).toMatchObject({ originalMm3: 20000, extent: 0.8, overlapping: true });
+    expect(row({ 'tumor-resected': size(4, 1) })).toMatchObject({ residualMm3: 4000, extent: 0.8, overlapping: true });
+    expect(row({ brain: size(1400, 5) }).overlapping).toBe(false);
+  });
+
+  it('asks whether parts overlap in the surfaces the server has measured, and shows their figures meanwhile', () => {
+    const stored = (id: string, ml: number) => ({ id, sha256: 'a', area_cm2: 40, volume_ml: ml });
+    useCase.setState({ meshes: [mesh('tumor', 'tumor', '', { current_version: stored('tumor-v1', 20), original_version: stored('tumor-resected', 4) } as Partial<Mesh>)] });
+    const data = plan();
+    const { rows: shown, needed } = resections(data, data.stages[1], {});
+    expect(shown[0]).toMatchObject({ originalMm3: 20000, residualMm3: 4000, extent: 0.8, overlapping: false });
+    expect(needed.map((o) => o.version_id)).toEqual(['tumor-v1', 'tumor-resected']);
+  });
+});
+
+describe('a volume that counts what parts of a surface share more than once', () => {
+  /** 20 mm wide, half of it in the other one */
+  const cubes = mergeMeshes([box([20, 20, 20]), translated(box([20, 20, 20]), [10, 0, 0])]);
+  const open = async (tumor: MeshData, version = {}) => {
+    resetBench();
+    resetMeasures();
+    await openBench({ tumor }, { meshes: { tumor: { current_version: { id: 'tumor-v1', ...version } } as unknown as Partial<Mesh> } });
+    return currentStage().objects[0];
+  };
+
+  it('comes with a note, also in another size', async () => {
+    const object = await open(cubes);
+    expect(sizeOf(object)).toBeNull();
+    const measured = (await measureObject(object))!;
+    expect(measured.volumeMm3).toBeCloseTo(16_000, 0);
+    expect(overlapNote(measured)).toBe('Parts of this surface overlap: about 4.00 mL counts more than once in the volume.');
+    expect(sizeOf(object)).toBe(measured);
+    expect(resections(planData(), currentStage(), useMeasures.getState().sizes)).toMatchObject({ rows: [{ overlapping: true }], needed: [] });
+    const half = await measureObject({ ...object, transform: [0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1] });
+    expect(overlapNote(half!)).toBe('Parts of this surface overlap: about 0.50 mL counts more than once in the volume.');
+  });
+
+  it('is too small where cavities overlap, and the note says so', async () => {
+    const cavity = flipped(box([10, 10, 10]));
+    const measured = (await measureObject(await open(mergeMeshes([box([20, 20, 20]), translated(cavity, [-2, 0, 0]), translated(cavity, [3, 0, 0])]))))!;
+    // 8 mL without the 1.5 mL that the two enclose
+    expect(measured.volumeMm3).toBeCloseTo(6000, 0);
+    expect(overlapNote(measured)).toBe('Cavities of this surface overlap or reach out of it: the volume is about 0.50 mL too small.');
+    expect(resections(planData(), currentStage(), useMeasures.getState().sizes).rows[0].overlapping).toBe(true);
+    expect(overlapNote({ areaMm2: 0, volumeMm3: 48, overlapMm3: -9.2 })).toBe('Cavities of this surface overlap or reach out of it: the volume is about 9.2 mm³ too small.');
+    expect(overlapNote({ areaMm2: 0, volumeMm3: 1_465_373.6, overlapMm3: -1.4 })).toBeNull();
+  });
+
+  it('is too small where parts are inside out, and the note says what to do', async () => {
+    const solid = box([20, 20, 20]);
+    const other = translated(solid, [30, 0, 0]);
+    const measured = (await measureObject(await open(mergeMeshes([solid, translated(solid, [60, 0, 0]), flipped(other)]), { sha256: 'a', area_cm2: 72, volume_ml: 8 })))!;
+    expect(measured.volumeMm3).toBeCloseTo(8000, 6);
+    expect(overlapNote(measured)).toBe('Parts of this surface are inside out and subtract from the volume. Use Repair to turn them the right way.');
+    expect(resections(planData(), currentStage(), useMeasures.getState().sizes).rows[0].overlapping).toBe(true);
+    // everything the wrong way round: the figure is right
+    expect(overlapNote((await measureObject(await open(flipped(mergeMeshes([solid, other])))))!)).toBeNull();
+  });
+
+  it('is told from the solid parts, cavities and open surfaces of others', async () => {
+    const solid = box([20, 20, 20]);
+    for (const other of [solid, mergeMeshes([solid, flipped(icosphere(5, 4))]), mergeMeshes([solid, translated(solid, [20, 0, 0])]), { ...cubes, indices: cubes.indices.slice(3) }]) {
+      const measured = await measureObject(await open(other));
+      expect(measured!.overlapMm3).toBe(0);
+      expect(overlapNote(measured!)).toBeNull();
+    }
+  });
+
+  it('is found in surfaces the server has measured, whose figures stay', async () => {
+    const object = await open(cubes, { sha256: 'a', area_cm2: 48.1, volume_ml: 16.01 });
+    const known = sizeOf(object)!;
+    expect(known.volumeMm3).toBeCloseTo(16_010, 6);
+    const measured = await measureObject(object);
+    expect(measured).toMatchObject(known);
+    expect(measured!.overlapMm3! / 4000).toBeCloseTo(1, 3);
+    expect(sizeOf(object)).toBe(measured);
+  });
+
+  it('gets no note when the figure would be the same without it', () => {
+    expect(overlapNote({ areaMm2: 0, volumeMm3: 1_465_373.6, overlapMm3: 1.4 })).toBeNull();
+    expect(overlapNote({ areaMm2: 0, volumeMm3: 48, overlapMm3: 6.25 })).toBe('Parts of this surface overlap: about 6.3 mm³ counts more than once in the volume.');
+    expect(overlapNote({ areaMm2: 0, volumeMm3: 48 })).toBeNull();
+    expect(overlapNote({ areaMm2: 0, volumeMm3: null, overlapMm3: 0 })).toBeNull();
+  });
+});
+
+describe('a hidden structure whose surface nothing has loaded yet', () => {
+  const tumor = icosphere(10, 4);
+  beforeEach(async () => {
+    resetBench();
+    resetMeasures();
+    const meshes = await openBench({ tumor }, { notLoaded: ['tumor'], hidden: ['tumor'] });
+    expect(meshes.exact('tumor-v1')).toBeNull();
+  });
+
+  it('is loaded to compare it with another version', async () => {
+    // The other version is 1 mm larger all around
+    serveSurface('tumor-v0', warped(tumor, (x, y, z) => [x * 1.1, y * 1.1, z * 1.1]));
+    await compareWith('tumor', 'tumor-v0');
+    const { deviation } = useMeasures.getState();
+    expect(deviation).toMatchObject({ versionId: 'tumor-v1', referenceId: 'tumor-v0' });
+    expect(deviation!.maxMm).toBeGreaterThan(0.9);
+    expect(deviation!.maxMm).toBeLessThan(1.01);
+  });
+
+  it('says so when the surface cannot be loaded, instead of doing nothing', async () => {
+    resetBench();
+    const said = vi.spyOn(toast, 'error').mockImplementation(() => undefined);
+    await openBench({ tumor }, { gone: ['tumor'] });
+    await compareWith('tumor', 'tumor-v0');
+    expect(useMeasures.getState().deviation).toBeNull();
+    expect(said).toHaveBeenCalledWith('The versions could not be compared', expect.objectContaining({ message: 'The surface is not available.' }));
   });
 });

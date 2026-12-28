@@ -10,7 +10,7 @@ import { modalityLabel, planeLabel, sequenceOptions, sourceFormatLabel } from '@
 import { describeMetadata } from '@/lib/metadata';
 import { queries } from '@/lib/queries';
 import { peekResource, refreshResources, setResource } from '@/lib/resource';
-import { describeFrames, describeRange, describeSeries, seriesKind, seriesOrigin } from '@/lib/series';
+import { describeFrames, describeRange, describeSeries, isMoved, seriesKind, seriesOrigin } from '@/lib/series';
 import { useDownload } from '@/lib/use-download';
 import { Fact, WarningList, type CaseTabProps } from './parts';
 
@@ -67,13 +67,20 @@ function SeriesRow({ item, series, all, mayEdit, onRegister }: { item: Case; ser
     }
   };
 
+  const moved = isMoved(series);
+  const volume = (name: string, format: 'nifti' | 'nrrd'): MenuItem => ({
+    label: moved ? `${name} (ZIP)` : name,
+    description: moved ? 'As scanned, with its position in the case in a second file' : undefined,
+    icon: <Download size={15} aria-hidden />,
+    onSelect: () => void run(format, () => api.series.download(series.id, format)),
+  });
   const items: MenuItem[] = [
     { label: 'Use as reference', icon: <LocateFixed size={15} aria-hidden />, disabled: !mayEdit || isReference, onSelect: () => void makeReference() },
     { label: isReference ? 'Register another series to this one' : 'Register to another series', icon: <Spline size={15} aria-hidden />, disabled: !mayEdit || !several, onSelect: onRegister },
     { kind: 'separator' },
     { kind: 'label', label: 'Download' },
-    { label: 'NIfTI volume', icon: <Download size={15} aria-hidden />, onSelect: () => void run('nifti', () => api.series.download(series.id, 'nifti')) },
-    { label: 'NRRD volume', icon: <Download size={15} aria-hidden />, onSelect: () => void run('nrrd', () => api.series.download(series.id, 'nrrd')) },
+    volume('NIfTI volume', 'nifti'),
+    volume('NRRD volume', 'nrrd'),
     { label: 'Original files (ZIP)', icon: <Download size={15} aria-hidden />, disabled: series.source_format === 'derived', onSelect: () => void run('original', () => api.series.download(series.id, 'original')) },
     { kind: 'separator' },
     { label: 'Delete series', icon: <Trash2 size={15} aria-hidden />, danger: true, disabled: !mayEdit, onSelect: () => void deleteSeries(series) },

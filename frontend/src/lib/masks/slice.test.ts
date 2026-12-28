@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { cross, dot, invertAffine, normalize, sub, transformPoint, type Vec3 } from '@/lib/vec';
-import { brushVoxels, gridAxes, layerAxis, layerDrift, outlineVoxels, sliceLayer, voxelCenterNear, type VoxelGrid, type VoxelSet } from './slice';
+import { along, cross, dot, invertAffine, normalize, rotate, sub, transformPoint, type Vec3 } from '@/lib/vec';
+import { brushVoxels, gridAxes, layerAxis, layerDrift, outlineVoxels, sliceLayer, voxelCenterNear, voxelOnSlice, type VoxelGrid, type VoxelSet } from './slice';
 
 type Triad = [Vec3, Vec3, Vec3];
 const STRAIGHT: Triad = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
@@ -39,33 +39,6 @@ describe('the voxel layer of a slice', () => {
     expect(sliceLayer(g, world(g, [3, 4, 12.6]), [0, 0, 1]).at(9, 9, 9)).toBe(13);
   });
 
-  it('has exactly one voxel in every line across a tilted plane, and no gaps', () => {
-    for (const [degrees, spacing] of [[3, [1, 1, 1]], [10, [1, 1, 1]], [37, [0.9, 0.9, 3]], [6, [0.5, 0.5, 5]], [20, [0.5, 0.5, 5]]] as [number, Vec3][]) {
-      const g = grid([48, 48, 40], spacing, tilted(degrees), [-11, -9, -13]);
-      for (const normal of [[0, 0, 1], [0, 1, 0]] as Vec3[]) {
-        const through = world(g, [24.3, 23.8, 19.6]);
-        const layer = sliceLayer(g, through, normal);
-        const [b, c] = ([0, 1, 2] as const).filter((a) => a !== layer.axis);
-        const taken = voxels(brushVoxels(g, through, through, 9, normal));
-        // One voxel per line, and the plane passes through that voxel's stretch of the line.
-        const lines = new Map<string, number>();
-        for (const v of taken) {
-          expect(lines.has(`${v[b]},${v[c]}`)).toBe(false);
-          lines.set(`${v[b]},${v[c]}`, v[layer.axis]);
-          expect(Math.abs(dot(sub(world(g, v), through), normal))).toBeLessThanOrEqual(layer.halfMm + 1e-5);
-        }
-        // The disc is covered: every line of voxels takes up this much of the plane.
-        const lineMm2 = (spacing[0] * spacing[1] * spacing[2]) / (2 * layer.halfMm);
-        expect(Math.abs(taken.length * lineMm2 - Math.PI * 81) / (Math.PI * 81)).toBeLessThan(0.12);
-        // Neighboring lines differ by one voxel at most.
-        for (const [key, index] of lines) {
-          const [vb, vc] = key.split(',').map(Number);
-          for (const other of [`${vb + 1},${vc}`, `${vb},${vc + 1}`]) if (lines.has(other)) expect(Math.abs(lines.get(other)! - index)).toBeLessThanOrEqual(1);
-        }
-      }
-    }
-  });
-
   it('runs its lines along the axis that leads farthest across the plane, and names the layers by direction', () => {
     // Long voxels, tilted by 20 degrees, seen on the coronal plane: a step along the long axis crosses the
     // plane by 1.7 mm, one along the anterior-posterior axis by 0.47 mm.
@@ -76,6 +49,111 @@ describe('the voxel layer of a slice', () => {
     expect(layerAxis(grid([40, 40, 12], [0.5, 0.5, 5], tilted(6)).worldFromVoxel, [0, 1, 0])).toBe(1);
     expect(layerAxis(g.worldFromVoxel, [0, 0, 1])).toBe(2);
     expect(layerAxis(g.worldFromVoxel, [-1, 0, 0])).toBe(0);
+  });
+});
+
+describe('what a tool takes on a slice', () => {
+  interface Plane { right: Vec3; up: Vec3; normal: Vec3; center: Vec3 }
+  /** Distance between two pixels in mm. */
+  const PIXEL = 0.15;
+  /**
+   * The voxels a pane shows around the middle of a plane. The rule is that of the shader
+   * (engine/slice-renderer.ts): a pixel shows the voxel whose cell it lies in.
+   */
+  function shown(g: VoxelGrid, { center, right, up }: Plane, halfMm: number): Vec3[] {
+    const seen = new Map<string, Vec3>();
+    const n = Math.round(halfMm / PIXEL);
+    for (let y = -n; y <= n; y++) for (let x = -n; x <= n; x++) {
+      const voxel = transformPoint(g.voxelFromWorld, along(along(center, right, (x + 0.37) * PIXEL), up, (y + 0.41) * PIXEL)).map((q) => Math.floor(q + 0.5)) as Vec3;
+      if (voxel.every((v, a) => v >= 0 && v < g.dims[a])) seen.set(voxel.join(), voxel);
+    }
+    return [...seen.values()];
+  }
+  /** Whether a plane runs through the cell of a voxel. */
+  function cuts(g: VoxelGrid, { center, normal }: Plane, [i, j, k]: Vec3): boolean {
+    const sides = [-0.5, 0.5].flatMap((a) => [-0.5, 0.5].flatMap((b) => [-0.5, 0.5].map((c) => dot(sub(world(g, [i + a, j + b, k + c]), center), normal))));
+    return Math.min(...sides) < 0 && Math.max(...sides) > 0;
+  }
+  /**
+   * A tool that works on an area of a slice takes every voxel the slice shows whose center lies inside
+   * it, seen from the front, none whose center lies outside it, and none that the slice does not show.
+   * `inside` is how many mm a place on the slice lies inside the area, negative outside. Returns how
+   * many centers lie inside.
+   */
+  function expectWhatIsShown(g: VoxelGrid, plane: Plane, set: VoxelSet, inside: (x: number, y: number) => number): number {
+    const taken = voxels(set);
+    const has = new Set(taken.map((v) => v.join()));
+    let within = 0;
+    const missing: string[] = [];
+    const beside: string[] = [];
+    for (const voxel of shown(g, plane, 9)) {
+      const center = sub(world(g, voxel), plane.center);
+      const deep = inside(dot(center, plane.right), dot(center, plane.up));
+      if (deep > 1e-9) within++;
+      if (deep > 1e-9 && !has.has(voxel.join())) missing.push(voxel.join());
+      if (deep < -1e-9 && has.has(voxel.join())) beside.push(voxel.join());
+    }
+    expect({ missing, beside, unseen: taken.filter((v) => !cuts(g, plane, v)) }).toEqual({ missing: [], beside: [], unseen: [] });
+    return within;
+  }
+
+  const spacings: Vec3[] = [[1, 1, 1], [0.5, 0.5, 3], [0.5, 0.5, 5]];
+  const cases = spacings.flatMap((spacing) => [0, 0.4, 2, 6, 20, 37].map((degrees) => [spacing.join(' x '), degrees, spacing] as const));
+  /** Three panes on a grid that is turned about the left-right axis and by half as much about the front-back one. */
+  function panes(spacing: Vec3, degrees: number): { g: VoxelGrid; planes: Plane[] } {
+    const turn = (v: Vec3) => rotate(rotate(v, [1, 0, 0], (degrees * Math.PI) / 180), [0, 1, 0], (degrees * Math.PI) / 360);
+    const dims = spacing.map((mm) => Math.ceil(44 / mm)) as Vec3;
+    const g = grid(dims, spacing, STRAIGHT.map(turn) as Triad, [-11.3, -9.1, -13.7]);
+    const center = world(g, dims.map((n, a) => n / 2 + [0.21, -0.34, 0.13][a]) as Vec3);
+    return { g, planes: [
+      { right: [-1, 0, 0], up: [0, 1, 0], normal: [0, 0, 1], center },
+      { right: [-1, 0, 0], up: [0, 0, 1], normal: [0, -1, 0], center },
+      { right: [0, 1, 0], up: [0, 0, 1], normal: [1, 0, 0], center },
+    ] };
+  }
+
+  it.each(cases)('is what the slice shows under the brush: %s mm, tilted by %d degrees', (_name, degrees, spacing) => {
+    const { g, planes } = panes(spacing, degrees);
+    for (const plane of planes) {
+      const within = expectWhatIsShown(g, plane, brushVoxels(g, plane.center, plane.center, 5.5, plane.normal), (x, y) => 5.5 - Math.hypot(x, y));
+      expect(within).toBeGreaterThan(10);
+      // A stroke of 6 mm to the right and 2 mm up, 6 mm wide.
+      const from = along(along(plane.center, plane.right, -3), plane.up, -1);
+      const to = along(along(plane.center, plane.right, 3), plane.up, 1);
+      expectWhatIsShown(g, plane, brushVoxels(g, from, to, 3, plane.normal), (x, y) => {
+        const t = Math.min(1, Math.max(0, ((x + 3) * 6 + (y + 1) * 2) / 40));
+        return 3 - Math.hypot(x + 3 - 6 * t, y + 1 - 2 * t);
+      });
+    }
+  });
+
+  it.each(cases)('is what the slice shows inside an outline: %s mm, tilted by %d degrees', (_name, degrees, spacing) => {
+    // An angle: 13 mm high and wide, its arms 7 mm thick.
+    const corners: [number, number][] = [[-6, -6.5], [7, -6.5], [7, 0.5], [1, 0.5], [1, 6.5], [-6, 6.5]];
+    const inside = (x: number, y: number) => {
+      const box = (left: number, bottom: number, right: number, top: number) => Math.min(x - left, right - x, y - bottom, top - y);
+      return Math.max(box(-6, -6.5, 7, 0.5), box(-6, -6.5, 1, 6.5));
+    };
+    const { g, planes } = panes(spacing, degrees);
+    for (const plane of planes) {
+      const points = corners.map(([x, y]) => along(along(plane.center, plane.right, x), plane.up, y));
+      expect(expectWhatIsShown(g, plane, outlineVoxels(g, points, plane), inside)).toBeGreaterThan(10);
+      // Corners from a slice in front of this one: the outline is filled on the slice in view.
+      const before = points.map((point) => along(point, plane.normal, 2.4));
+      expectWhatIsShown(g, plane, outlineVoxels(g, before, plane), inside);
+    }
+  });
+
+  it.each(cases)('is the voxel under the pointer when the brush is thinner than a voxel: %s mm, tilted by %d degrees', (_name, degrees, spacing) => {
+    const { g, planes } = panes(spacing, degrees);
+    let seed = 5;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (const plane of planes) for (let n = 0; n < 60; n++) {
+      const point = along(along(plane.center, plane.right, 16 * random() - 8), plane.up, 16 * random() - 8);
+      const under = transformPoint(g.voxelFromWorld, point).map((q) => Math.floor(q + 0.5)) as Vec3;
+      expect(voxels(brushVoxels(g, point, point, 1e-4, plane.normal))).toEqual([under]);
+      expect(voxelOnSlice(g, point, plane.normal)).toEqual(under);
+    }
   });
 });
 

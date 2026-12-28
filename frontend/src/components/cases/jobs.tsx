@@ -50,8 +50,11 @@ export function CancelJob({ job, onCancelled, variant }: { job: Job; onCancelled
   return <Button size="sm" variant={variant} loading={cancelling} onClick={() => void cancel()}>Cancel</Button>;
 }
 
-/** `compact` leaves out what kind of job it is and the button, for places that show both themselves. */
-export function JobProgress({ job, compact, onCancelled }: { job: Job; compact?: boolean; onCancelled?: () => void }) {
+/**
+ * `compact` leaves out what kind of job it is and the button, for places that show both themselves.
+ * Only somebody who may change the case can cancel a job, and nobody while the case is archived.
+ */
+export function JobProgress({ job, compact, mayCancel = true, onCancelled }: { job: Job; compact?: boolean; mayCancel?: boolean; onCancelled?: () => void }) {
   const stage = job.status === 'queued' ? 'Waiting for a free worker' : job.stage || jobLabel[job.kind];
   return (
     <div className="min-w-0" aria-live="off">
@@ -61,7 +64,7 @@ export function JobProgress({ job, compact, onCancelled }: { job: Job; compact?:
       </div>
       <div className="flex items-center gap-3">
         <Progress value={job.progress} label={`${jobLabel[job.kind]}, ${stage}`} />
-        {!compact && <CancelJob job={job} variant="ghost" onCancelled={onCancelled} />}
+        {!compact && mayCancel && <CancelJob job={job} variant="ghost" onCancelled={onCancelled} />}
       </div>
     </div>
   );

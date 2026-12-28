@@ -156,7 +156,7 @@ def test_the_quota_also_holds_when_the_bytes_arrive(alice, app, database_url, tm
     part, rest = os.urandom(MIB), os.urandom(megabyte - MIB)
     alice.chunk(one["id"], first, 0, part)
     refusal = alice.chunk(two["id"], second, 0, os.urandom(MIB), 413).json()
-    assert refusal["code"] == "quota_exceeded" and "storage of this account is full" in refusal["detail"]
+    assert refusal["code"] == "quota_exceeded" and "owner of this case is full" in refusal["detail"]
     assert stored(small) == 1  # what was refused left neither a row nor a file
 
     alice.chunk(one["id"], first, 0, part)  # repeating what is there takes no room

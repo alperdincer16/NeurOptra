@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import Annotated
 from urllib.parse import unquote
@@ -30,7 +31,9 @@ from neuroptra.schemas.imaging import (
 )
 from neuroptra.services import masks, removal
 from neuroptra.services.masks import StoredMask
+from neuroptra.services.placement import Placement
 from neuroptra.services.plans import clone
+from neuroptra.services.quota import require_room
 from neuroptra.services.values import one_line
 
 router = APIRouter(tags=["Segmentations"])
@@ -48,6 +51,7 @@ def list_segmentations(ctx: CaseView) -> list[SegmentationOut]:
 @router.post("/cases/{case_id}/segmentations/auto", status_code=202)
 def segment_automatically(body: AutoSegmentIn, ctx: CaseEdit) -> JobOut:
     series = series_of_case(ctx, body.series_id)
+    Placement(ctx.db, ctx.case).require_reviewed(series)
     wanted = list(dict.fromkeys(body.structures))
     known = {item.key for item in engine.structures()}
     if unknown := [key for key in wanted if key not in known]:
@@ -66,6 +70,7 @@ def segment_automatically(body: AutoSegmentIn, ctx: CaseEdit) -> JobOut:
 def create_segmentation(body: SegmentationIn, ctx: CaseEdit) -> SegmentationOut:
     """An empty mask to draw in."""
     series = series_of_case(ctx, body.series_id)
+    Placement(ctx.db, ctx.case).require_reviewed(series)
     ctx.db.commit()
     made = masks.create(
         masks.store_empty(ctx.storing(), series),
@@ -78,6 +83,7 @@ def create_segmentation(body: SegmentationIn, ctx: CaseEdit) -> SegmentationOut:
     )
     ctx.lock_case()
     segmentation = made.insert(ctx.db)
+    require_room(ctx.db, ctx.rt.settings, ctx.case.owner_id)
     ctx.audit("segmentation.created", "segmentation", segmentation.id, {"structure": body.structure})
     ctx.touch()
     return masks.present(ctx.db, [segmentation])[0]
@@ -92,13 +98,14 @@ def read_segmentation(ctx: SegmentationView) -> SegmentationOut:
 def update_segmentation(body: SegmentationPatch, ctx: SegmentationEdit) -> SegmentationOut:
     values = bodies.sent(body, required=("name", "structure", "color", "review_status", "reviewed_version"))
     segmentation = ctx.lock()
-    seen = values.pop("reviewed_version", None)
-    if seen is not None and seen != segmentation.version:
-        # A review is a statement about voxels: it must not land on voxels the reviewer has not seen
+    seen = values.pop("reviewed_version", None), values.pop("reviewed_structure", None)
+    now = segmentation.version, segmentation.structure
+    if any(was is not None and was != is_ for was, is_ in zip(seen, now, strict=True)):
+        # A review says that these voxels are this structure. It must not land on voxels that the
+        # reviewer has not seen, nor on another structure
         raise conflict(
             "version_conflict",
-            "This segmentation was changed in the meantime. Look at its current version before you "
-            "review it.",
+            "This segmentation was changed in the meantime. Look at it again before you review it.",
             current_version=segmentation.version,
         )
     changed = {name: value for name, value in values.items() if getattr(segmentation, name) != value}
@@ -183,14 +190,13 @@ def _baseline(db: Session, segmentation_id: str) -> SegmentationVersion | None:
     return db.scalars(query.order_by(SegmentationVersion.version.desc()).limit(1)).first()
 
 
-def _canvas(ctx: SegmentationEdit, x_base_version: Annotated[int, Header(ge=1, le=2**31 - 1)]) -> _Canvas:
+def _canvas(ctx: SegmentationEdit) -> _Canvas:
     db = ctx.db
     series = db.get_one(Series, ctx.item.series_id)
     current = masks.version_of(db, ctx.item)
     baseline = _baseline(db, ctx.item.id)
     blob = db.get(Blob, baseline.blob_id) if baseline else None
     db.commit()
-    _refuse_stale(current.version, x_base_version)
     return _Canvas(series, current, baseline, blob)
 
 
@@ -205,7 +211,8 @@ def _provenance(
 
     What was estimated from an average anatomy stays ``estimated`` when a person corrects it: the
     rest of it was still not seen in the images, and the models and reports made from it must go
-    on saying so. The changed share tells that a person worked on it, and how much.
+    on saying so. The changed share tells that a person worked on it, and how much. Only when no
+    voxel of the estimate is left does nothing in the mask come from it any more.
     """
     baseline = canvas.baseline
     if baseline is None or canvas.baseline_blob is None:
@@ -213,8 +220,9 @@ def _provenance(
     if baseline.sha256 == stored.sha256:
         return baseline.method, None  # every change was taken back
     before = masks.to_array(ctx.vault.read(canvas.baseline_blob, size=canvas.series.voxels), canvas.series)
-    share = masks.changed_share(before, masks.to_array(raw, canvas.series))
-    return ("estimated" if baseline.method == "estimated" else "edited"), share
+    after = masks.to_array(raw, canvas.series)
+    estimated = baseline.method == "estimated" and bool(np.any(before & after))
+    return ("estimated" if estimated else "edited"), masks.changed_share(before, after)
 
 
 @router.put(
@@ -229,13 +237,16 @@ def save_mask(
 ) -> SegmentationOut:
     if len(raw) and int(np.frombuffer(raw, dtype=np.uint8).max()) > 1:
         raise invalid("A mask may only contain the values 0 and 1.")
+    if hashlib.sha256(raw).hexdigest() == canvas.current.sha256:
+        # Nothing was changed, or the same mask comes once more because the first answer got lost. It is
+        # the current version then, although the client cannot know that
+        _refuse_stale(ctx.lock().version, canvas.current.version)
+        return _present(ctx)
+    _refuse_stale(canvas.current.version, x_base_version)
     stored = masks.store(ctx.storing(), raw, canvas.series)
     method, share = _provenance(ctx, canvas, raw, stored)
     segmentation = ctx.lock()
     _refuse_stale(segmentation.version, x_base_version)
-    if stored.sha256 == canvas.current.sha256:
-        ctx.vault.discard()  # nothing was changed
-        return _present(ctx)
     version = masks.add_version(
         ctx.db,
         segmentation,
@@ -245,6 +256,7 @@ def save_mask(
         note=one_line(unquote(x_edit_note), 500) or None if x_edit_note else None,
         edited_fraction=share,
     )
+    require_room(ctx.db, ctx.rt.settings, ctx.case.owner_id)
     ctx.audit("segmentation.edited", "segmentation", segmentation.id, {"version": version.version})
     ctx.touch()
     return _present(ctx)
@@ -255,13 +267,14 @@ def save_mask(
 
 @router.get("/segmentations/{segmentation_id}/versions")
 def list_versions(ctx: SegmentationView) -> list[SegmentationVersionOut]:
+    series = ctx.db.get_one(Series, ctx.item.series_id)
     query = select(SegmentationVersion).where(SegmentationVersion.segmentation_id == ctx.item.id)
     return [
         SegmentationVersionOut(
             version=item.version,
             method=item.method,  # type: ignore[arg-type]
             voxel_count=item.voxel_count,
-            volume_ml=item.volume_ml,
+            volume_ml=masks.world_volume_ml(item.voxel_count, series),
             note=item.note,
             created_at=item.created_at,
             created_by=masks.person(item.author),
@@ -334,7 +347,7 @@ def duplicate(ctx: SegmentationEdit) -> SegmentationOut:
     db.flush()
     for number, (version, blob) in enumerate(zip(kept, copies, strict=True), 1):
         db.add(clone(version, segmentation_id=segmentation.id, version=number, blob_id=blob.id))
-    db.flush()
+    require_room(db, ctx.rt.settings, ctx.case.owner_id)
     ctx.audit("segmentation.duplicated", "segmentation", source.id, {"copy": segmentation.id})
     ctx.touch()
     return masks.present(db, [segmentation])[0]
@@ -346,6 +359,7 @@ def build_mesh(body: MeshOptions, ctx: SegmentationEdit) -> JobOut:
         raise invalid(
             "This segmentation is empty. Draw something before you build a model.", code="empty_mask"
         )
+    Placement(ctx.db, ctx.case).require_reviewed(ctx.db.get_one(Series, ctx.item.series_id))
     job = ctx.rt.runner.submit(
         ctx.db,
         case_id=ctx.case.id,

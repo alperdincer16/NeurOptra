@@ -70,14 +70,15 @@ def test_several_models_come_with_a_manifest(alice):
     manifest = json.loads(files.pop("manifest.json"))
     assert len(files) == 2 and "not a medical device" in manifest["notice"]
     first, second = manifest["models"]
-    assert first["kind"] == "simulated" and second["kind"] == "original"
+    assert first["kind"] == "simulated" and second["kind"] == "simulated"  # the plan has moved it
+    assert first["stored_kind"] == "simulated" and second["stored_kind"] == "original"
     assert second["volume_ml"] == pytest.approx(0.006)
     assert set(first["files"] + second["files"]) == set(files) and manifest["unit"] == "mm"
     moved = stl_points(files[second["files"][0]])
     assert moved.min(axis=0).tolist() == [100, 0, 0] and moved.max(axis=0).tolist() == [101, 2, 3]
 
     [entry] = alice.get(f"/cases/{case}/audit?action=export.models").json()["items"]
-    detail = {"format": "stl", "coordinates": "RAS", "models": 2, "original": 1, "simulated": 1}
+    detail = {"format": "stl", "coordinates": "RAS", "models": 2, "simulated": 2}
     assert entry["detail"] == detail
 
 

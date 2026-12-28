@@ -7,7 +7,6 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query, Request, Response
 from sqlalchemy import select
 
-from neuroptra import engine
 from neuroptra.api import bodies
 from neuroptra.api.responses import download, immutable
 from neuroptra.db import Session
@@ -24,6 +23,7 @@ from neuroptra.schemas.imaging import (
     SeriesPatch,
 )
 from neuroptra.services import exports, images, removal
+from neuroptra.services.companions import Companions
 from neuroptra.services.placement import Placement
 from neuroptra.services.wording import plural
 
@@ -146,6 +146,7 @@ def register_series(body: RegisterSeriesIn, ctx: SeriesEdit) -> JobOut:
             "The reference series defines the coordinate system of the case and cannot be moved. Register "
             "the other series to it instead, or choose another reference series first.",
         )
+    Placement(ctx.db, ctx.case).require_reviewed(ctx.item, fixed)
     job = ctx.rt.runner.submit(
         ctx.db,
         case_id=ctx.case.id,
@@ -215,8 +216,6 @@ def _check_still_there(db: Session, registration: Registration) -> None:
 @router.get("/series/{series_id}/segmentation-capabilities")
 def list_capabilities(ctx: SeriesView) -> list[CapabilityOut]:
     """What can be segmented automatically here, and why the rest cannot."""
-    companions = Placement(ctx.db, ctx.case).companions(ctx.item)
+    companions = Companions(ctx.db, ctx.case, ctx.item)
     ctx.db.commit()
-    others = [images.header(series, affine=affine) for series, affine in companions]
-    found = engine.capabilities(images.header(ctx.item), others)
-    return [CapabilityOut.model_validate(item) for item in found]
+    return [CapabilityOut.model_validate(item) for item in companions.capabilities()]

@@ -70,9 +70,13 @@ export interface MeshQuality {
   manifold: boolean;
   /** Pairs of intersecting, non-adjacent triangles; null when not checked */
   selfIntersections: number | null;
+  /** Parts whose triangles face inwards although they are no cavity: their volume is subtracted */
+  insideOutParts: number;
   areaMm2: number;
-  /** Null when the surface is not closed */
+  /** Sum over all parts, cavities subtracted, so what overlapping parts share counts more than once. Null when the surface is not closed */
   volumeMm3: number | null;
+  /** About how much `volumeMm3` counts wrongly because parts or cavities overlap or cavities reach out (overlap.ts). Null when not checked or without a volume */
+  overlapMm3: number | null;
   edgeLengthMm: { min: number; mean: number; max: number };
   /** Smallest triangle angle over the mesh, and the share of triangles below 15 degrees */
   minAngleDeg: number;
@@ -125,10 +129,10 @@ export interface RepairReport {
 }
 
 export interface GeometryApi {
-  // ---- solids: all of them throw GeometryError('not_solid') for open or non-manifold input
+  // ---- solids: all of them throw GeometryError('not_solid') for open or non-manifold input, and when a part of it is inside out
   checkSolid(mesh: MeshData): Promise<SolidCheck>;
   boolean(a: MeshData, b: MeshData, operation: 'union' | 'subtract' | 'intersect'): Promise<MeshData>;
-  /** target minus the union of the tools */
+  /** target minus the union of the tools. Where parts of the target overlap, `removedMm3` counts what they share more than once, as its volume does */
   subtractTools(target: MeshData, tools: ToolSolid[]): Promise<{ mesh: MeshData; removedMm3: number }>;
   /** Cuts without kerf: both parts share the identical cut surface and add up to the target */
   splitBySolid(target: MeshData, cutter: MeshData): Promise<{ inside: MeshData; outside: MeshData }>;
@@ -144,7 +148,13 @@ export interface GeometryApi {
   carveEnd(session: number): Promise<void>;
 
   // ---- analysis
-  measure(mesh: MeshData): Promise<{ areaMm2: number; volumeMm3: number | null }>;
+  /**
+   * The volume is the sum over all parts, cavities subtracted. `overlapMm3` is about how much larger that is than the
+   * space inside the surface: 0 for sound ones, positive where parts overlap, negative where cavities do and with
+   * `insideOut`, when parts are inside out and subtract from the volume. One that is so as a whole has the right volume.
+   */
+  measure(mesh: MeshData): Promise<{ areaMm2: number; volumeMm3: number | null; overlapMm3: number; insideOut: boolean }>;
+  /** `selfIntersections` also checks the surface against itself: crossing triangles and overlapping volume */
   quality(mesh: MeshData, options?: { selfIntersections?: boolean }): Promise<MeshQuality>;
   deviation(mesh: MeshData, reference: MeshData): Promise<Deviation>;
   clearance(a: MeshData, b: MeshData): Promise<ClosestPair>;

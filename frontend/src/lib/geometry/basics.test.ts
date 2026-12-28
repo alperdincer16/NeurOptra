@@ -30,7 +30,7 @@ describe('measuring', () => {
     expect(measureMesh(flipped(ball)).volumeMm3).toBeCloseTo(signedVolume(ball), 3);
     expect(measureMesh(soup(ball)).volumeMm3).toBeCloseTo(signedVolume(ball), 3);
     expect(measureMesh(tube(5, 10, 20, 4)).volumeMm3).toBeNull();
-    expect(measureMesh(emptyMesh())).toEqual({ areaMm2: 0, volumeMm3: 0 });
+    expect(measureMesh(emptyMesh())).toEqual({ areaMm2: 0, volumeMm3: 0, overlapMm3: 0, insideOut: false });
   });
   it('tells what keeps a surface from being closed', () => {
     expect(isClosed(box([1, 1, 1]))).toBe(true);

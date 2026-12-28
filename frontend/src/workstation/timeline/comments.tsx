@@ -2,7 +2,7 @@
 /** Comments of the case, with the place in the anatomy and the step they refer to. */
 import clsx from 'clsx';
 import { Check, MapPin, RotateCcw, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button, Checkbox, confirm, IconButton, Spinner, TextArea, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Comment } from '@/lib/api/types';
@@ -11,11 +11,12 @@ import { formatDateTime, formatRelative } from '@/lib/format';
 import { queries } from '@/lib/queries';
 import { setResource, useResource } from '@/lib/resource';
 import { formatPoint } from '@/lib/vec';
-import { useCase } from '../state/case';
+import { refreshPlans, useCase } from '../state/case';
 import { usePlan, useStage } from '../state/plan';
-import { save } from '../state/sync';
+import { hasUnsaved, save } from '../state/sync';
 import { setView, useView, view } from '../state/view';
 import { switchPlan } from '../state/workspace';
+import { commentPlace } from './comment-place';
 import { player } from './player';
 
 const put = (caseId: string, saved: Comment) =>
@@ -29,6 +30,7 @@ export function Comments() {
   const all = comments.data ?? [];
   const shown = all.filter((c) => resolved || !c.resolved).toSorted((a, b) => b.created_at.localeCompare(a.created_at));
   const closed = all.filter((c) => c.resolved).length;
+  const fresh = useKnownPlans(shown);
   return (
     <div className="flex h-full">
       <div className="flex min-w-0 flex-1 flex-col">
@@ -36,7 +38,7 @@ export function Comments() {
           {comments.loading && <li className="flex items-center gap-2 p-3 text-[13px] text-dim"><Spinner size={13} />Loading comments</li>}
           {comments.error && <li className="p-3 text-[13px] text-danger">Comments could not be loaded. {comments.error.message}</li>}
           {comments.data && !shown.length && <li className="p-3 text-[13px] text-dim">{all.length ? 'All comments are resolved.' : 'No comments yet. Everyone with access to the case can read them.'}</li>}
-          {shown.map((c) => <Entry key={c.id} caseId={id} comment={c} mayComment={mayComment} />)}
+          {shown.map((c) => <Entry key={c.id} caseId={id} comment={c} mayComment={mayComment} fresh={fresh} />)}
         </ul>
         {closed > 0 && <div className="border-t border-line px-3 py-1.5"><Checkbox checked={resolved} onChange={setResolved} label={`Show ${closed} resolved`} /></div>}
       </div>
@@ -45,19 +47,33 @@ export function Comments() {
   );
 }
 
-function Entry({ caseId, comment: c, mayComment }: { caseId: string; comment: Comment; mayComment: boolean }) {
+/** Others may have made a plan since the list of plans was read: it is read again before a plan counts as deleted. True when that is done. */
+function useKnownPlans(comments: Comment[]): boolean {
+  const plans = useCase((s) => s.plans);
+  const open = usePlan((s) => s.meta.id);
+  const unknown = [...new Set(comments.map((c) => c.anchor?.plan_id).filter((id) => id && id !== open && !plans.some((plan) => plan.id === id)))].sort().join(' ');
+  const [checked, setChecked] = useState('');
+  useEffect(() => {
+    if (unknown) refreshPlans().then(() => setChecked(unknown), () => undefined);
+  }, [unknown]);
+  return checked === unknown;
+}
+
+function Entry({ caseId, comment: c, mayComment, fresh }: { caseId: string; comment: Comment; mayComment: boolean; fresh: boolean }) {
   const { user } = useAuth((s) => s.auth) ?? { user: null };
   const owner = useCase((s) => s.case?.owner.id === user?.id);
   const plans = useCase((s) => s.plans);
   const planId = usePlan((s) => s.meta.id);
   const stages = usePlan((s) => s.document.data.stages);
   const { anchor } = c;
-  const plan = anchor?.plan_id && anchor.plan_id !== planId ? plans.find((p) => p.id === anchor.plan_id) : undefined;
-  const stage = stages.find((s) => s.id === anchor?.stage_id);
-  const place = [plan?.name, stage && `Step ${stages.indexOf(stage) + 1}, ${stage.name}`, anchor?.point && formatPoint(anchor.point)].filter(Boolean).join(' · ');
+  const place = commentPlace(anchor, { id: planId, stages }, plans, fresh);
   const go = async () => {
-    if (plan) await switchPlan(plan.id, anchor?.stage_id);
-    else if (stage) player.show(stage.id);
+    try {
+      if (place.planId && !(await switchPlan(place.planId, place.stageId ?? undefined))) return;
+    } catch (error) {
+      return void toast.error('The plan was not opened', error);
+    }
+    if (!place.planId && place.stageId) player.show(place.stageId);
     if (anchor?.point) setView({ cursor: anchor.point });
   };
   const act = async (failed: string, task: () => Promise<void>) => {
@@ -86,7 +102,8 @@ function Entry({ caseId, comment: c, mayComment }: { caseId: string; comment: Co
         </span>
       </div>
       <p className="whitespace-pre-wrap break-words">{c.body}</p>
-      {place && <button type="button" onClick={() => void go()} className="mt-0.5 inline-flex items-center gap-1 text-xs text-accent hover:underline"><MapPin size={12} aria-hidden />{place}</button>}
+      {place.lost && <p className="mt-0.5 text-xs text-faint">{place.lost}</p>}
+      {place.text && <button type="button" onClick={() => void go()} className="mt-0.5 inline-flex items-center gap-1 text-xs text-accent hover:underline"><MapPin size={12} aria-hidden />{place.text}</button>}
     </li>
   );
 }
@@ -102,10 +119,11 @@ function Composer({ caseId }: { caseId: string }) {
     if (!body.trim() || sending) return;
     setSending(true);
     try {
-      // Others can only find the step when it is stored.
       await save();
       const { id } = usePlan.getState().meta;
-      put(caseId, await api.collaboration.comment(caseId, { body: body.trim(), anchor: { ...(id ? { plan_id: id, stage_id: stage.id } : {}), ...(pinned ? { point: view().cursor } : {}) } }));
+      // Others can only find the step when it is stored.
+      const step = hasUnsaved() ? {} : { stage_id: stage.id };
+      put(caseId, await api.collaboration.comment(caseId, { body: body.trim(), anchor: { ...(id ? { plan_id: id, ...step } : {}), ...(pinned ? { point: view().cursor } : {}) } }));
       setBody('');
     } catch (error) {
       toast.error('The comment was not added', error);

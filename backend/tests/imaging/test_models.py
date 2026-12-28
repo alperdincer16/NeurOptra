@@ -152,6 +152,7 @@ def test_a_model_is_listed_and_offered_for_series_it_was_made_for(install: Insta
         "reason": "",
         "license": "Test only",
         "intended_use": "Tests",
+        "source": None,  # its description does not name one
     }
     assert models.offers(_volume()) == {"edema": "bright", "tumor": "bright"}
     assert models.offers(_volume("T2")) == {}

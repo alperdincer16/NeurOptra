@@ -122,7 +122,7 @@ function StepCard({ stage, index, data, readOnly, camera, marker, onDragStart, o
           {stage.operations.length > 0 && <span className="num absolute bottom-1 right-1 rounded-sm bg-[#0a101bcc] px-1 text-[11px] text-[#c5d0e0]" title={plural(stage.operations.length, 'operation')}>{stage.operations.length}</span>}
         </button>
         {outdated && (
-          <Tooltip title="Built on an earlier state" description="A step before this one was changed, moved or deleted. Update this step to carry the change over.">
+          <Tooltip title="Built on an earlier state" description="A step before this one was changed, moved or deleted, or a surface that this step was made from was replaced. Update this step to carry the change over.">
             <span className="absolute left-1 top-1 flex size-5 items-center justify-center rounded-sm bg-[#0a101bcc] text-[#e5ab4f]" tabIndex={0} aria-label="Built on an earlier state"><TriangleAlert size={13} /></span>
           </Tooltip>
         )}

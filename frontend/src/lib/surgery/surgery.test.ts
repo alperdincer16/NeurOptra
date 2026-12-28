@@ -85,19 +85,20 @@ describe('opening a layer', () => {
     expect(withHoles.lostMm3 - lostMm3).toBeLessThan(2 * Math.PI * 36 * 6);
   });
 
+  /** Area of the triangles whose corners all lie at such a distance from the center: the outer or the inner surface without the walls of a cut. */
+  const surface = ({ positions: p, indices: t }: MeshData, on: (radius: number) => boolean, center: Vec3 = [0, 0, 0]): number => {
+    let area = 0;
+    for (let i = 0; i < t.length; i += 3) {
+      const [a, b, c] = [0, 1, 2].map((k): Vec3 => [p[t[i + k] * 3], p[t[i + k] * 3 + 1], p[t[i + k] * 3 + 2]]);
+      if ([a, b, c].every((q) => on(dist(q, center)))) area += Math.hypot(...cross(sub(b, a), sub(c, a))) / 2;
+    }
+    return area;
+  };
+  const outside = (radius: number) => radius > 84.9;
+  const inside = (radius: number) => radius < 79.1;
+
   it('counts the kerf and the burr holes as part of the opening', async () => {
     const outline = onSphere(openingOutline('circle', 56, 56), 85, side);
-    /** Area of the triangles whose corners all lie at such a distance from the center: the outer or the inner surface without the walls of a cut. */
-    const surface = ({ positions: p, indices: t }: MeshData, on: (radius: number) => boolean): number => {
-      let area = 0;
-      for (let i = 0; i < t.length; i += 3) {
-        const [a, b, c] = [0, 1, 2].map((k): Vec3 => [p[t[i + k] * 3], p[t[i + k] * 3 + 1], p[t[i + k] * 3 + 2]]);
-        if ([a, b, c].every((q) => on(Math.hypot(...q)))) area += Math.hypot(...cross(sub(b, a), sub(c, a))) / 2;
-      }
-      return area;
-    };
-    const outside = (radius: number) => radius > 84.9;
-    const inside = (radius: number) => radius < 79.1;
     const design = async (kerfMm: number, holes: number) => {
       const at = Array.from({ length: holes }, (_, i) => Math.round((i / holes) * outline.points.length) % outline.points.length);
       const burrHoles = at.map((k) => ({ center: outline.points[k], normal: outline.normals[k], radiusMm: 6 }));
@@ -123,6 +124,129 @@ describe('opening a layer', () => {
     // The flap itself is what the outline encloses.
     expect(drilled.panelAreaMm2 / capArea(85, 28 / 85)).toBeCloseTo(1, 2);
     expect(drilled.panelAreaMm2).toBeCloseTo(sawn.panelAreaMm2, 6);
+  });
+
+  /** A cut in the shell, with the areas it says it opened against what the two surfaces really lost. */
+  const measured = async (from: MeshData, cut: LayerCut) => {
+    const opening = await openLayer(from, cut);
+    return { ...opening, outer: opening.areaMm2 / (surface(from, outside) - surface(opening.rest, outside)), inner: opening.innerAreaMm2 / (surface(from, inside) - surface(opening.rest, inside)) };
+  };
+  const sawn = (diameterMm: number, kerfMm: number, axis: Vec3, holes = 0, holeMm = 14): LayerCut => {
+    const outline = onSphere(openingOutline('circle', diameterMm, diameterMm), 85, axis);
+    const at = Array.from({ length: holes }, (_, i) => Math.round((i / holes) * outline.points.length));
+    return { ...outline, slits: [{ points: outline.points, closed: true, widthMm: kerfMm }], panels: [{ line: outline.points, hinged: false }], burrHoles: at.map((k) => ({ center: outline.points[k], normal: outline.normals[k], radiusMm: holeMm / 2 })), ...layer };
+  };
+  const right = (ratio: number, what: string) => {
+    expect(ratio, what).toBeGreaterThan(0.99);
+    expect(ratio, what).toBeLessThan(1.01);
+  };
+
+  it('measures burr holes that reach far beyond the outline', async () => {
+    for (const [cut, name] of [[sawn(40, 1, side, 4, 20), 'four holes of 20 mm around 40 mm'], [sawn(50, 2, side, 3, 30), 'three holes of 30 mm around 50 mm']] as const) {
+      const { outer, inner } = await measured(skull, cut);
+      right(outer, `${name}, outside`);
+      right(inner, `${name}, inside`);
+    }
+  });
+
+  it('measures burr holes without an outline, wherever they lie on the head', async () => {
+    const holes = (normals: Vec3[], diameterMm: number): LayerCut => ({ points: normals.map((n) => scale(n, 85)), normals, slits: [], panels: [], burrHoles: normals.map((normal) => ({ center: scale(normal, 85), normal, radiusMm: diameterMm / 2 })), ...layer });
+    const beside = (...at: [number, number][]) => onSphere(at, 85, side).normals;
+    const cases: Record<string, LayerCut> = {
+      'one of 14 mm': holes([side], 14), 'a small one of 6 mm': holes([side], 6), 'three of 30 mm': holes(beside([0, 0], [35, 0], [0, 45]), 30),
+      // Two on the left and one right across: no direction shows all of them.
+      'on both sides': holes([normalize([-1, 0.2, 0]), normalize([-1, -0.2, 0]), [1, 0, 0]], 14),
+      'overlapping': holes(beside([0, 0], [9, 0], [18, 0]), 14),
+    };
+    for (const [name, cut] of Object.entries(cases)) {
+      const { outer, inner, areaMm2 } = await measured(skull, cut);
+      right(outer, `${name}, outside`);
+      right(inner, `${name}, inside`);
+      if (name === 'one of 14 mm') expect(areaMm2 / 100).toBeCloseTo(1.54, 2);
+    }
+  });
+
+  it('counts only the bone that a cut opens, not what is open already', async () => {
+    const first = await openLayer(skull, sawn(50, 2, side));
+    // Beside the first opening and partly in it, and all around it.
+    const [next] = onSphere([[30, 0]], 85, side).normals;
+    for (const [cut, name] of [[sawn(50, 2, next), 'beside'], [sawn(60, 2, side), 'around']] as const) {
+      const { outer, inner, panelAreaMm2 } = await measured(first.rest, cut);
+      right(outer, `${name}, outside`);
+      right(inner, `${name}, inside`);
+      // The outline itself encloses what it encloses.
+      expect(panelAreaMm2 / capArea(85, (name === 'beside' ? 25 : 30) / 85)).toBeCloseTo(1, 2);
+    }
+    const second = await openLayer(first.rest, sawn(50, 2, next));
+    expect((first.innerAreaMm2 + second.innerAreaMm2) / 100).toBeCloseTo(30.7, 0);
+
+  });
+
+  it('does not take the wall of an earlier cut for the surface of the bone', async () => {
+    // The walls of a burr hole are parallel, those of a craniotomy are not: seen from the point below the outline, one of the two stands in the light.
+    const drill = (axis: Vec3, diameterMm: number): LayerCut => ({ points: [scale(axis, 85)], normals: [axis], slits: [], panels: [], burrHoles: [{ center: scale(axis, 85), normal: axis, radiusMm: diameterMm / 2 }], ...layer });
+    const around = await measured((await openLayer(skull, drill(side, 20))).rest, sawn(60, 2, side));
+    right(around.outer, 'craniotomy around a burr hole, outside');
+    right(around.inner, 'craniotomy around a burr hole, inside');
+
+    // On the edge of a craniotomy, through which other bone can be seen far below.
+    const [edge] = onSphere([[29, 0]], 85, side).normals;
+    const opened = mergeMeshes([(await openLayer(skull, sawn(50, 2, side))).rest, shell(40, 34, 10)]);
+    const beside = await measured(opened, drill(edge, 14));
+    right(beside.outer, 'burr hole on the edge, outside');
+    right(beside.inner, 'burr hole on the edge, inside');
+    expect(beside.areaMm2 / (Math.PI * 49)).toBeLessThan(0.8);
+  });
+
+  describe('that is thicker than the cut may be deep', () => {
+    const bit = (axis: Vec3, diameterMm: number): LayerCut => ({ points: [scale(axis, 85)], normals: [axis], slits: [], panels: [], burrHoles: [{ center: scale(axis, 85), normal: axis, radiusMm: diameterMm / 2 }], ...layer });
+
+    it('opens nothing on the inner surface when the cut ends in the bone', async () => {
+      const thick = shell(85, 75);
+      const cuts: Record<string, LayerCut> = { 'one burr hole': bit(side, 14), 'a circle': sawn(50, 2, side), 'a circle with burr holes': sawn(50, 2, side, 2) };
+      for (const [name, cut] of Object.entries(cuts)) {
+        const through = await openLayer(thick, cut);
+        const blind = await openLayer(thick, { ...cut, maxDepthMm: 5 });
+        // The inner table is whole, as deep as the outer one is open.
+        expect(surface(blind.rest, (radius) => radius < 75.1) / surface(thick, (radius) => radius < 75.1), name).toBeCloseTo(1, 6);
+        expect(blind.innerAreaMm2, name).toBe(0);
+        expect(blind.areaMm2 / through.areaMm2, name).toBeCloseTo(1, 3);
+        expect(through.innerAreaMm2, name).toBeGreaterThan(140);
+      }
+    });
+
+    it('opens the inner surface where the bone is thin enough, and only there', async () => {
+      // Bone of 6 mm on one side of the outline and 14 mm on the other.
+      const across = normalize(cross([0, 0, 1], side));
+      const middle = scale(across, 12);
+      const cavity = flipped(icosphere(75, 40));
+      const uneven = mergeMeshes([icosphere(85, 40), { positions: cavity.positions.map((v, i) => v + middle[i % 3]), indices: cavity.indices }]);
+      const within = (radius: number) => radius < 75.05;
+      const next = (mm: number) => onSphere([[mm, 0]], 85, side).normals[0];
+      const holes: LayerCut = { ...bit(side, 14), points: [-20, 0, 20].map((mm) => scale(next(mm), 85)), normals: [-20, 0, 20].map(next), burrHoles: [-20, 0, 20].map((mm) => ({ center: scale(next(mm), 85), normal: next(mm), radiusMm: 7 })) };
+      for (const [cut, name] of [[sawn(60, 2, side, 2), 'bone flap'], [holes, 'burr holes']] as const) {
+        const opening = await openLayer(uneven, { ...cut, maxDepthMm: 9.4 });
+        const lost = surface(uneven, within, middle) - surface(opening.rest, within, middle);
+        const whole = (await openLayer(uneven, cut)).innerAreaMm2;
+        expect(lost / whole, name).toBeGreaterThan(0.2);
+        expect(lost / whole, name).toBeLessThan(0.8);
+        expect(opening.innerAreaMm2 / lost, name).toBeGreaterThan(0.95);
+        expect(opening.innerAreaMm2 / lost, name).toBeLessThan(1.05);
+      }
+    });
+  });
+
+  it('cuts a ridge between two openings of which nothing but steep sides is left', async () => {
+    // 4 mm wide at its foot and 11 mm high, seen from below.
+    const corners = [-30, 30].flatMap((z): Vec3[] => [[74, -1.5, z], [74, 2.5, z], [85, 0.5, z]]);
+    const ridge: MeshData = { positions: Float32Array.from(corners.flat()), indices: Uint32Array.from([0, 1, 2, 3, 5, 4, 0, 3, 4, 0, 4, 1, 1, 4, 5, 1, 5, 2, 2, 5, 3, 2, 3, 0]) };
+    closed(ridge);
+    const outline = onSphere(openingOutline('circle', 20, 20), 85, [1, 0, 0]);
+    const opening = await openLayer(ridge, { ...outline, slits: [{ points: outline.points, closed: true, widthMm: 2 }], panels: [{ line: outline.points, hinged: false }], burrHoles: [], ...layer });
+    closed(opening.rest);
+    expect(opening.pieces).toHaveLength(1);
+    expect(enclosedVolume(opening.rest)! + opening.pieces[0].volumeMm3 + opening.lostMm3).toBeCloseTo(enclosedVolume(ridge)!, 1);
+    for (const value of [opening.areaMm2, opening.innerAreaMm2, opening.panelAreaMm2, opening.thicknessMm]) expect(value).toBeGreaterThan(0);
   });
 
   it('leaves a lifted bone flap alone when the drill works elsewhere', async () => {
@@ -217,6 +341,31 @@ describe('opening a layer', () => {
       await expect(openLayer(cut.rest, { ...line, slits: [slit], panels: [], ...limits }, 'Scalp')).rejects.toThrow('The cut does not reach Scalp.');
     });
 
+    it('makes a cut that is asked for unless the line is open only where nothing has opened the layer along it', async () => {
+      const scalp = shell(92, 86, 20);
+      const limits = { burrHoles: [], gapMm: 2, maxDepthMm: 30 };
+      const flap: LayerCut = { ...line, slits: [{ ...slit, unlessOpen: 'mostly' }], panels: [panel], ...limits };
+      const once = await openLayer(scalp, { ...line, slits: [slit], panels: [panel], ...limits });
+      expect(once.slits).toBe(1);
+      const cut = await openLayer(scalp, { ...line, slits: [slit], panels: [], ...limits });
+      const later = await openLayer(cut.rest, flap);
+      expect(later.slits).toBe(0);
+      expect(later.lostMm3).toBeLessThan(1);
+      // Where the last third of the line is still closed, it depends on how much of the line has to be open.
+      const begun = await openLayer(scalp, { ...line, slits: [{ ...slit, points: line.points.slice(0, Math.round(line.points.length * 0.7)) }], panels: [], ...limits });
+      const slits = async (skin: MeshData, unlessOpen: 'mostly' | 'throughout') => (await openLayer(skin, { ...line, slits: [{ ...slit, unlessOpen }], panels: [], ...limits })).slits;
+      expect([await slits(begun.rest, 'mostly'), await slits(begun.rest, 'throughout'), await slits(cut.rest, 'throughout')]).toEqual([0, 1, 0]);
+      // On skin that is closed, and where another cut, 4 mm wide, only crosses the line of 189 mm twice.
+      const crossing = onSphere(Array.from({ length: 25 }, (_, i): [number, number] => [i * 5 - 60, 0]), 92, side);
+      const crossed = await openLayer(scalp, { ...crossing, slits: [{ points: crossing.points, closed: false, widthMm: 4 }], panels: [], ...limits });
+      for (const [skin, share] of [[scalp, 1], [crossed.rest, 1 - 8 / 189]] as const) {
+        const alone = await openLayer(skin, flap);
+        expect(alone.slits).toBe(1);
+        expect(alone.lostMm3 / once.lostMm3).toBeCloseTo(share, 2);
+        closed(alone.pieces[0].mesh);
+      }
+    });
+
     it('ends the flap of a filled head at the skull, also where the old cut lies open', async () => {
       // Skin as one filled body, as from a mask of the head, with the skull inside it as the floor of the layer.
       const head = icosphere(92, 40);
@@ -233,6 +382,71 @@ describe('opening a layer', () => {
       expect(later.thicknessMm).toBeCloseTo(once.thicknessMm, 1);
       expect(enclosedVolume(later.rest)! + later.pieces[0].volumeMm3).toBeCloseTo(enclosedVolume(cut.rest)!, 0);
     });
+
+    it('knows the line for open on a large head that is flat at the temple and filled, without a skull inside', async () => {
+      // 150 x 190 x 220 mm. The point below the outline from which the skin is measured lies more than 120 mm deep.
+      const axes: Vec3 = [75, 95, 110];
+      const round = icosphere(1, 48);
+      const head: MeshData = { positions: round.positions.map((v, i) => v * axes[i % 3]), indices: round.indices };
+      const points = Array.from({ length: 120 }, (_, i): Vec3 => {
+        const a = ((-50 + (280 * i) / 119) * Math.PI) / 180;
+        const [y, z] = [Math.cos(a) * 50, Math.sin(a) * 50];
+        return [75 * Math.sqrt(1 - (y / 95) ** 2 - (z / 110) ** 2), y, z];
+      });
+      const temple = { points, normals: points.map((p) => normalize([p[0] / 75 ** 2, p[1] / 95 ** 2, p[2] / 110 ** 2])) };
+      expect(chartFor(temple.points, temple.normals).radius).toBeGreaterThan(122);
+      const blade = { points, closed: false, widthMm: 1.5 };
+      const base = { line: points, hinged: true };
+      const limits = { burrHoles: [], gapMm: 2, maxDepthMm: 30 };
+      const once = await openLayer(head, { ...temple, slits: [blade], panels: [base], ...limits });
+      const cut = await openLayer(head, { ...temple, slits: [blade], panels: [], ...limits });
+      const later = await openLayer(cut.rest, { ...temple, slits: [{ ...blade, unlessOpen: 'mostly' }], panels: [base], ...limits });
+      expect(later.slits).toBe(0);
+      expect(later.lostMm3).toBeLessThan(1);
+      closed(later.rest);
+      closed(later.pieces[0].mesh);
+      // The same flap as in one go, down to 30 mm and not to twice that along the line.
+      expect(later.pieces[0].volumeMm3 / once.pieces[0].volumeMm3).toBeCloseTo(1, 2);
+      expect(later.panelAreaMm2 / once.panelAreaMm2).toBeCloseTo(1, 2);
+      expect(later.thicknessMm).toBeCloseTo(once.thicknessMm, 1);
+      // A blade that is drawn along the open line all the same finds nothing to take away.
+      const again = await openLayer(cut.rest, { ...temple, slits: [blade], panels: [base], ...limits });
+      expect(again.lostMm3).toBeLessThan(5);
+    });
+  });
+
+  it('frees all of a flap whose base lies far from the line, as the forehead from a bicoronal incision', async () => {
+    // A long head. The incision runs from ear to ear over its top, and the base of the flap between the same points 60 degrees further forward.
+    const axes: Vec3 = [70, 105, 90];
+    const oval = (m: MeshData): MeshData => ({ positions: m.positions.map((v, i) => (v * axes[i % 3]) / 90), indices: m.indices });
+    const level = (p: Vec3) => Math.hypot(p[0] / axes[0], p[1] / axes[1], p[2] / axes[2]);
+    const scalp = mergeMeshes([oval(icosphere(90, 30)), flipped(oval(icosphere(84, 30)))]);
+    const over = (tilt: number): Vec3[] => Array.from({ length: 61 }, (_, i) => {
+      const a = ((i * 3 - 90) * Math.PI) / 180;
+      const d: Vec3 = [Math.sin(a), Math.cos(a) * Math.sin(tilt), Math.cos(a) * Math.cos(tilt)];
+      return scale(d, 1 / level(d));
+    });
+    const [line, base] = [over(0), over(Math.PI / 3)];
+    const { positions: p, indices: t } = scalp;
+    let between = 0;
+    for (let i = 0; i < t.length; i += 3) {
+      const [a, b, c] = [0, 1, 2].map((k): Vec3 => [p[t[i + k] * 3], p[t[i + k] * 3 + 1], p[t[i + k] * 3 + 2]]);
+      const middle = scale(add(add(a, b), c), 1 / 3);
+      if (level(middle) > 0.97 && middle[1] > 0 && middle[1] * Math.cos(Math.PI / 3) < middle[2] * Math.sin(Math.PI / 3)) between += Math.hypot(...cross(sub(b, a), sub(c, a))) / 2;
+    }
+
+    const cut: LayerCut = {
+      points: line, normals: line.map((q) => normalize([q[0] / axes[0] ** 2, q[1] / axes[1] ** 2, q[2] / axes[2] ** 2])),
+      slits: [{ points: line, closed: false, widthMm: 1.5 }], panels: [{ line, closing: base.slice(1, -1).reverse(), hinged: true }], burrHoles: [], ...layer,
+    };
+    const { pieces, panelAreaMm2 } = await openLayer(scalp, cut);
+    expect(panelAreaMm2 / between).toBeCloseTo(1, 1);
+    // The inner surface of the scalp is smaller by about as much as the edges of the flap add.
+    expect(surfaceArea(pieces[0].mesh) / (2 * between)).toBeCloseTo(1, 1);
+
+    // A small muscle under the line is cut as well, however little of the flap it takes up.
+    const muscle = transformMesh(icosphere(10, 8), translation(line[12]));
+    expect((await openLayer(muscle, cut)).pieces[0].volumeMm3 / enclosedVolume(muscle)!).toBeCloseTo(0.5, 1);
   });
 
   it('opens thin dura with crossing incisions into four flaps', async () => {

@@ -40,6 +40,7 @@ function CredentialsStep() {
   // not confirmed yet, so that nobody can find out which addresses have an account. The way out
   // for somebody who has not confirmed theirs is therefore offered with every such answer.
   const refused = error?.code === 'invalid_credentials';
+  const sendLink = () => resend.submit(async () => setResent((await api.auth.resendVerification(email.trim())).message), { email: !isEmail(email) && 'Enter your email address.' });
 
   return (
     <>
@@ -53,7 +54,7 @@ function CredentialsStep() {
             <span className="mt-2 block">
               {resent ?? 'Registered a short time ago? Confirm your email address first. The link is in the message we sent you.'}
               {!resent && (
-                <button type="button" disabled={resend.pending} className="mt-1 block font-medium text-accent hover:underline" onClick={() => void resend.submit(async () => setResent((await api.auth.resendVerification(email.trim())).message))}>
+                <button type="button" disabled={resend.pending} className="mt-1 block font-medium text-accent hover:underline" onClick={() => void sendLink()}>
                   Send a new link
                 </button>
               )}
@@ -75,7 +76,7 @@ function CredentialsStep() {
           });
         }}
       >
-        <TextField label="Email" type="email" name="email" autoComplete="username" autoFocus value={email} onChange={(event) => setEmail(event.target.value)} error={fieldError('email')} />
+        <TextField label="Email" type="email" name="email" autoComplete="username" autoFocus value={email} onChange={(event) => setEmail(event.target.value)} error={fieldError('email') ?? resend.fieldError('email')} />
         <div>
           <PasswordField label="Password" name="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} error={fieldError('password')} />
           <p className="mt-1.5 text-right text-[13px]"><Link href="/forgot-password" className={authLink}>Forgot password?</Link></p>

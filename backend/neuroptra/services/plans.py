@@ -1,15 +1,16 @@
 """Surgical plans: validation, revisions, branches (docs/API.md section 11).
 
-The document of a plan belongs to the workstation. The server checks its envelope and every
-reference to geometry, and keeps each saved state as a revision.
+The document of a plan belongs to the workstation. The server checks what the workstation relies
+on and every reference to geometry, and keeps each saved state as a revision.
 """
 
 from __future__ import annotations
 
 import json
+import sys
 import zlib
-from collections.abc import Iterable, Mapping
-from datetime import timedelta
+from collections.abc import Callable, Iterable, Mapping
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 from sqlalchemy import delete, func, or_, select, update
@@ -31,17 +32,136 @@ from neuroptra.storage.vault import CaseVault
 
 MAX_BYTES = 10 * 1024 * 1024
 _IN_LIST = 500
-# The workstation reads these lists from every stage and could not show a plan without one of them
-STAGE_LISTS = ("objects", "operations", "measurements", "annotations", "trajectories", "clips")
 
 Data = dict[str, Any]
+Check = Callable[[Any], bool]
+
+
+# ------------------------------------------------------------------ what the workstation relies on
+
+
+def _is(kind: type) -> Check:
+    return lambda value: isinstance(value, kind)
+
+
+def _number(value: Any) -> bool:
+    """A finite one. From JSON, Python also reads NaN, Infinity and integers beyond any float."""
+    known = isinstance(value, int | float) and not isinstance(value, bool)
+    return known and abs(value) <= sys.float_info.max
+
+
+def _moment(value: Any) -> bool:
+    try:
+        datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _list(check: Check, least: int = 0, most: int = sys.maxsize) -> Check:
+    return lambda value: isinstance(value, list) and least <= len(value) <= most and all(map(check, value))
+
+
+def _with(**needed: Check) -> Check:
+    """An object that has these. What else it has does not matter."""
+    return lambda value: isinstance(value, dict) and all(needed[key](value.get(key)) for key in needed)
+
+
+def _or_none(*checks: Check) -> Check:
+    return lambda value: value is None or any(check(value) for check in checks)
+
+
+_text = _is(str)
+_label = _or_none(_text)
+_point = _list(_number, 3, 3)
+# A pane without a size has a camera that is not finite. JSON writes null there, which does no harm
+_vector = _list(_or_none(_number), 3, 3)
+_camera = _or_none(_with(position=_vector, target=_vector, up=_vector))
+_screw = _with(kind=lambda value: value == "screw", diameter_mm=_number, length_mm=_number)
+_electrode = _with(
+    kind=lambda value: value == "electrode",
+    diameter_mm=_number,
+    contacts=_number,
+    contact_length_mm=_number,
+    contact_spacing_mm=_number,
+)
+
+# The workstation reads these without looking whether they are there. It stops at a plan without one of
+# them, and as it opens the last plan of a case by itself, nobody could open the case any more.
+ENTRIES: dict[str, dict[str, Check]] = {
+    "objects": {
+        "mesh_id": _text,
+        "version_id": _text,
+        "visible": _is(bool),
+        "opacity": lambda value: _number(value) and 0 <= value <= 1,
+        "color": _text,
+        "transform": _list(_number, 16, 16),
+    },
+    "operations": {
+        "label": _label,
+        "params": _with(),
+        "changes": _list(_with(before_version_id=_or_none(_text), after_version_id=_or_none(_text))),
+        "metrics": _list(_with(label=_label)),
+    },
+    "measurements": {
+        "label": _label,
+        "points": _list(_point),
+        "value": _number,
+        "mesh_version_ids": _list(_text),
+        "created_at": _moment,
+    },
+    "annotations": {"text": _text, "point": _point},
+    "trajectories": {
+        "name": _text,
+        "color": _text,
+        "points": _list(_point, 2),
+        "corridor": _with(),
+        "implant": _or_none(_screw, _electrode),
+    },
+    "clips": {"name": _label, "normal": _vector, "scope": _or_none(_list(_text))},
+}
+STAGE_LISTS = tuple(ENTRIES)
+_STAGE: dict[str, Check] = {
+    "id": lambda value: isinstance(value, str) and 0 < len(value) <= 100,
+    "name": _label,
+    "camera": _camera,
+    **{name: _list(_with()) for name in STAGE_LISTS},
+}
+_PLAN: dict[str, Check] = {
+    "stages": _list(_with()),
+    "viewpoints": _list(_with()),
+    "critical_mesh_ids": _list(_text),
+    "acpc": _or_none(_with(ac=_point, pc=_point, midline=_point)),
+}
+_VIEWPOINT: dict[str, Check] = {"name": _label, "camera": _camera}
+
+
+def _require(part: Data, needed: Mapping[str, Check], where: str) -> None:
+    for name, check in needed.items():
+        if not check(part.get(name)):
+            raise invalid(f"{where} needs a valid '{name}'.")
+
+
+def check_document(data: Data) -> None:
+    """Refuses a plan that the workstation could not open. Everything else in it is stored as it is.
+
+    For what comes in. A plan that is stored already is given out and copied as it is.
+    """
+    if data.get("schema") != 1:
+        raise invalid("This plan was made with another version of NeurOptra (schema 1 is expected).")
+    _require(data, _PLAN, "The plan")
+    for number, stage in enumerate(data["stages"], 1):
+        _require(stage, _STAGE, f"Stage {number} of the plan")
+        for name, needed in ENTRIES.items():
+            for position, entry in enumerate(stage[name], 1):
+                _require(entry, needed, f"Entry {position} of '{name}' in stage {number} of the plan")
+    for position, viewpoint in enumerate(data["viewpoints"], 1):
+        _require(viewpoint, _VIEWPOINT, f"Entry {position} of 'viewpoints' in the plan")
+    if len({stage["id"] for stage in data["stages"]}) != len(data["stages"]):
+        raise invalid("Two stages of the plan have the same id.")
 
 
 # ------------------------------------------------------------------------------- the document
-
-
-def _is_list_of(kind: type, value: Any) -> bool:
-    return isinstance(value, list) and all(isinstance(item, kind) for item in value)
 
 
 def _objects(value: Any) -> list[Data]:
@@ -73,27 +193,8 @@ def version_references(data: Data) -> set[str]:
     return {item for item in found if isinstance(item, str) and item}
 
 
-def _check_envelope(data: Data) -> None:
-    """What the workstation relies on. Anything else in the document is stored as it is."""
-    if data.get("schema") != 1:
-        raise invalid("This plan was made with another version of NeurOptra (schema 1 is expected).")
-    for name, kind in (("stages", dict), ("viewpoints", dict), ("critical_mesh_ids", str)):
-        if not _is_list_of(kind, data.get(name)):
-            raise invalid(f"The plan needs a valid list '{name}'.")
-    ids = [stage.get("id") for stage in data["stages"]]
-    if any(not isinstance(item, str) or not 0 < len(item) <= 100 for item in ids):
-        raise invalid("Every stage needs an id.")
-    if len(set(ids)) != len(ids):
-        raise invalid("Two stages of the plan have the same id.")
-    for number, stage in enumerate(data["stages"], 1):
-        for name in STAGE_LISTS:
-            if not _is_list_of(dict, stage.get(name)):
-                raise invalid(f"Stage {number} of the plan needs a valid list '{name}'.")
-
-
 def pack(data: Data) -> bytes:
-    """Checks the envelope and compresses the document."""
-    _check_envelope(data)
+    """The document as it is stored, compressed."""
     try:
         raw = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
     except ValueError as exc:
@@ -220,6 +321,7 @@ def create(
     data: Data,
     author: User,
 ) -> Plan:
+    check_document(data)
     plan = _insert(db, case_id=case_id, name=name, description=description, approach=approach, author=author)
     _first_revision(db, plan, data, author)
     return plan
@@ -230,6 +332,7 @@ def revise(db: Session, plan: Plan, data: Data | None, author: User) -> None:
     if data is None:
         packed, stage_count = current(db, plan).data, plan.stage_count
     else:
+        check_document(data)
         packed, stage_count = pack(data), len(data["stages"])
         _remember_geometry(db, plan.id, check_references(db, plan.case_id, data))
     plan.revision += 1

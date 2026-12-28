@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import struct
 import zipfile
 from typing import Any
@@ -244,16 +245,16 @@ def test_a_single_model_file_says_what_it_is(models):
     """Its name and its header are all that a file has once it is passed on."""
     expected = {
         "original": ("NP-0042 Skull.stl", "KIND=original; SOURCE=automated"),
-        "edited": ("NP-0042 Skull_edited.stl", "KIND=edited; SOURCE=automated"),
-        "opened": ("NP-0042 Skull_simulated.stl", "KIND=simulated; SOURCE=automated"),
-        # A plan that moves a model simulates, as the workstation says of it
-        "moved": ("NP-0042 Skull_simulated.stl", "KIND=simulated; SOURCE=automated"),
+        "edited": ("NP-0042 Skull_edited_v2.stl", "KIND=edited; SOURCE=automated"),
+        "opened": ("NP-0042 Skull_simulated_v3.stl", "KIND=simulated; SOURCE=automated"),
+        # A plan that moves a model simulates, as the workstation says of it. The digits say where to
+        "moved": (r"NP-0042 Skull_simulated_v1_moved_\d{6}.stl", "KIND=simulated; SOURCE=automated"),
         "nerve": ("NP-0042 Facial_nerve_estimated.stl", "KIND=original; SOURCE=estimated"),
-        "flap": ("NP-0042 Bone_flap_simulated.stl", "KIND=simulated; SOURCE=simulation"),
+        "flap": ("NP-0042 Bone_flap_simulated_v1.stl", "KIND=simulated; SOURCE=simulation"),
     }
     for what, (name, marks) in expected.items():
         response = models.export(getattr(models, what))
-        assert file_name_of(response) == name
+        assert re.fullmatch(name, file_name_of(response))
         header = stl_header(response.content)
         assert header == f"NeurOptra, research only; SPACE=RAS; UNIT=mm; {marks}" and len(header) <= 80
     assert b"SPACE=LPS; UNIT=mm; KIND=simulated" in models.export(models.opened, space="LPS").content[:80]
@@ -261,11 +262,11 @@ def test_a_single_model_file_says_what_it_is(models):
 
 def test_every_format_carries_the_marks(models):
     ply = models.export(models.opened, format="ply")
-    assert file_name_of(ply) == "NP-0042 Skull_simulated.ply"
+    assert file_name_of(ply) == "NP-0042 Skull_simulated_v3.ply"
     head = ply.content[: ply.content.index(b"end_header")].decode("ascii").splitlines()
     assert head[2:4] == [
         "comment NeurOptra, research only; SPACE=RAS; UNIT=mm",
-        "comment KIND=simulated; SOURCE=automated",
+        "comment KIND=simulated; SOURCE=automated; VERSION=3",
     ]
 
     files = archive(models.export(models.opened, models.nerve, format="obj", combined=True).content)
@@ -273,41 +274,41 @@ def test_every_format_carries_the_marks(models):
     assert lines[:5] == [
         "# NeurOptra, research only; SPACE=RAS; UNIT=mm",
         "mtllib models.mtl",
-        "# KIND=simulated; SOURCE=automated",
-        "o Skull_simulated",
-        "usemtl Skull_simulated",
+        "# KIND=simulated; SOURCE=automated; VERSION=3",
+        "o Skull_simulated_v3",
+        "usemtl Skull_simulated_v3",
     ]
     at = lines.index("o Facial_nerve_estimated")
     assert lines[at - 1] == "# KIND=original; SOURCE=estimated"
 
     glb = models.export(models.opened, format="glb")
-    assert file_name_of(glb) == "NP-0042 Skull_simulated.glb"
+    assert file_name_of(glb) == "NP-0042 Skull_simulated_v3.glb"
     document = glb_document(glb.content)
     assert document["asset"]["extras"] == {"space": "RAS", "unit": "mm", "use": "research only"}
     node = document["nodes"][0]
-    assert node["name"] == "Skull, simulated"
-    assert node["extras"] == {"kind": "simulated", "source": "automated"}
+    assert node["name"] == "Skull, simulated v3"
+    assert node["extras"] == {"kind": "simulated", "source": "automated", "version": "3"}
 
 
 def test_a_joined_file_says_when_it_mixes_original_and_simulated_surfaces(models):
     """STL and PLY hold one surface, so what was joined cannot be told apart in the file."""
     joined = models.export(models.original, models.opened, models.nerve, combined=True)
-    assert file_name_of(joined) == "NP-0042 models_partly_estimated_partly_simulated.stl"
+    assert re.fullmatch(r"NP-0042 models_partly_estimated_partly_simulated_\d{6}\.stl", file_name_of(joined))
     header = stl_header(joined.content)
     assert header == "NeurOptra, research only; SPACE=RAS; UNIT=mm; KIND=original+simulated"
 
     ply = models.export(models.original, models.opened, models.nerve, combined=True, format="ply")
-    assert b"comment KIND=original+simulated; SOURCE=automated+estimated\n" in ply.content[:400]
+    assert b"comment KIND=original+simulated; SOURCE=automated+estimated; STATE=" in ply.content[:400]
 
     simulated = models.export(models.opened, models.flap, combined=True)
-    assert file_name_of(simulated) == "NP-0042 models_simulated.stl"
+    assert re.fullmatch(r"NP-0042 models_simulated_\d{6}\.stl", file_name_of(simulated))
     plain = models.export(models.original, models.original, combined=True)
     assert file_name_of(plain) == "NP-0042 models.stl"
 
     glb = models.export(models.original, models.opened, combined=True, format="glb")
-    assert file_name_of(glb) == "NP-0042 models_partly_simulated.glb"
+    assert re.fullmatch(r"NP-0042 models_partly_simulated_\d{6}\.glb", file_name_of(glb))
     names = [node["name"] for node in glb_document(glb.content)["nodes"][:2]]
-    assert names == ["Skull", "Skull, simulated"]
+    assert names == ["Skull", "Skull, simulated v3"]
 
 
 def test_the_label_survives_a_long_name_and_tells_two_states_of_a_model_apart(models):
@@ -317,7 +318,7 @@ def test_the_label_survives_a_long_name_and_tells_two_states_of_a_model_apart(mo
     first, second = (entry["files"][0] for entry in manifest["models"])
     assert first != second and len(files) == 2
     assert first == f"{STEM[:80]}.stl".replace(" ", "_")
-    assert second == "Left_temporal_glioma_resection_cavity_after_second_look_with_residual_simulated.stl"
+    assert second == "Left_temporal_glioma_resection_cavity_after_second_look_with_resid_simulated_v3.stl"
     assert [entry["kind"] for entry in manifest["models"]] == ["original", "simulated"]
 
 
@@ -412,7 +413,9 @@ def test_masks_of_a_series_that_is_not_aligned_promise_no_place(alice):
     body = {"segmentation_ids": ids, "format": "nifti", "combined": False}
     files = archive(alice.post(f"/cases/{case}/exports/segmentations", body, 200).content)
     [entry] = json.loads(files["manifest.json"])["series"]
-    assert entry["to_world_rows"] is None and "not aligned with the reference series" in entry["coordinates"]
+    assert "not aligned with the reference series" in entry["coordinates"]
+    assert entry["aligned"] is False and "not confirmed" in entry["coordinates"]
+    assert np.allclose(entry["to_world_rows"], np.eye(4))  # where its models are built all the same
 
 
 def test_models_say_that_they_lie_in_the_case_world(registered):

@@ -7,8 +7,9 @@ import { connect, type WorkerLike } from '@/lib/geometry/rpc';
 import { icosphere, translated } from '@/lib/geometry/testing/shapes';
 import { IDENTITY, translation } from '@/lib/vec';
 import { session } from '../session';
-import { commitEdit, editable, setSelection, stoppable, useEdit } from './edit';
+import { commitEdit, editable, setSelection, useEdit } from './edit';
 import { addStep, openBench, place, shownIn, showStep } from './edit.fixtures';
+import { stoppable } from './operations';
 import { applyIds, changeStage, currentStage, planData, undo } from './plan';
 
 vi.mock('../session', async (original) => {

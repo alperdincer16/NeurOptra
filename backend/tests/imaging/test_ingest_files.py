@@ -364,7 +364,7 @@ def test_the_files_of_a_hospital_disc_are_summed_up(tmp_path: Path, packed: bool
 def test_a_few_unknown_files_are_named(tmp_path: Path) -> None:
     entries = {"t1.nii.gz": nifti_bytes(), "notes.txt": b"hello", "scan.xyz": b"\1\2\3" * 50}
     result = ingest([zipped(tmp_path / "a.zip", entries)], tmp_path / "a")
-    assert [name for name, _ in result.rejected] == ["scan.xyz"]
+    assert [name for name, _ in result.rejected] == ["scan.xyz", "1 other file"]
     entries = {"t1.nii.gz": nifti_bytes()} | {f"part{n}.xyz": b"\1\2\3" * 50 for n in range(30)}
     result = ingest([zipped(tmp_path / "b.zip", entries)], tmp_path / "b")
     assert result.rejected == [("30 other files", "The files are not in a format NeurOptra reads.")]

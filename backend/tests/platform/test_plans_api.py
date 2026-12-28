@@ -53,7 +53,7 @@ def test_a_plan_from_start_to_end(alice):
     back = alice.post(f"/plans/{plan['id']}/restore", {"revision": 1}, 200).json()
     assert back["revision"] == 4 and back["data"] == plan["data"]
     alice.post(f"/plans/{plan['id']}/restore", {"revision": 9}, 404)
-    alice.delete(f"/plans/{plan['id']}")
+    alice.delete(f"/plans/{plan['id']}?revision=4")
     alice.get(f"/plans/{plan['id']}", 404)
 
 
@@ -134,13 +134,14 @@ def test_what_the_server_does_not_know_is_kept(alice):
 
 def test_only_geometry_of_the_case_can_be_used(alice, bob):
     case, other = alice.case(), alice.case()
-    mesh, foreign = alice.mesh(other), bob.mesh(bob.case())
+    own, mesh, foreign = alice.mesh(case), alice.mesh(other), bob.mesh(bob.case())
     places = (
         lambda v: stage(1, (v, v["original_version"])),
         lambda v: stage(
             1,
             objects=[
-                {"mesh_id": "x", "version_id": None, "flap": {"rest_version_id": v["original_version"]["id"]}}
+                {"mesh_id": own["id"], "version_id": own["original_version"]["id"]}
+                | {"flap": {"rest_version_id": v["original_version"]["id"]}}
             ],
         ),
         lambda v: stage(
@@ -228,7 +229,7 @@ def test_a_branch_departs_from_a_stage(alice, surgery):
     assert [item["id"] for item in data["stages"]] == ["s1", "s2"] and data["active_stage_id"] == "s2"
     shown = data["stages"][1]["objects"]
     # Geometry of the case stays the same, objects of the plan are copied
-    assert shown[0] == {"mesh_id": anatomy["id"], "version_id": resected["id"], "visible": True}
+    assert (shown[0]["mesh_id"], shown[0]["version_id"]) == (anatomy["id"], resected["id"])
     assert shown[1]["mesh_id"] not in ("", flap["id"]) and data["critical_mesh_ids"][0] == shown[1]["mesh_id"]
     copy = alice.get(f"/meshes/{shown[1]['mesh_id']}").json()
     assert copy["plan_id"] == branch["id"] and copy["name"] == "Flap"
@@ -242,14 +243,14 @@ def test_a_branch_departs_from_a_stage(alice, surgery):
 def test_deleting_a_plan_takes_its_objects_along(alice, surgery, rt):
     case, anatomy, resected, flap, plan = surgery
     branch = alice.post(f"/plans/{plan['id']}/branch", {"name": "Branch"}, 201).json()
-    alice.delete(f"/plans/{plan['id']}")
+    alice.delete(f"/plans/{plan['id']}?revision={plan['revision']}")
     alice.get(f"/meshes/{flap['id']}", 404)
     # What the branch shows is still there, also the files both have shared
     data = read(alice, branch)["data"]
     for item in data["stages"][1]["objects"]:
         alice.get(f"/mesh-versions/{item['version_id']}/geometry")
     assert read(alice, branch)["parent_plan_id"] is None
-    alice.delete(f"/plans/{branch['id']}")
+    alice.delete(f"/plans/{branch['id']}?revision=1")
     with rt.db.read() as db:
         assert db.scalars(select(MeshVersion.id)).all() == [anatomy["original_version"]["id"]]
         assert db.scalar(select(func.count()).select_from(Blob)) == 1

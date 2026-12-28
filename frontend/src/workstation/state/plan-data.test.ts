@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Mesh, Operation, PlanData, StageObject } from '@/lib/api/types';
+import type { Mesh, Operation, PlanData, PlanStage, StageObject } from '@/lib/api/types';
 import { remapIds } from './ids';
-import { activeStage, adoptMeshes, clearAdjusted, duplicateStage, handOf, initialPlanData, insertStage, isOutdated, markAdjusted, mergeUpdated, moveStage, placeByHand, referencedIds, removeStage, stageStart, updateObject, updateStage } from './plan-data';
+import { activeStage, adoptMeshes, clearAdjusted, duplicateStage, exchangeVersion, handOf, initialPlanData, insertStage, isOutdated, markAdjusted, mergeUpdated, moveStage, placeByHand, referencedIds, removeStage, stageStart, startingVersion, updateObject, updateStage } from './plan-data';
 
 const mesh = (id: string, structure: string, version = `${id}-v1`): Mesh =>
   ({ id, structure, plan_id: null, color: '#ffffff', opacity: 1, current_version: { id: version }, original_version: { id: `${id}-v1` } }) as unknown as Mesh;
@@ -29,6 +29,33 @@ describe('plan data', () => {
     expect(new Set(data.stages.map((s) => s.id)).size).toBe(4);
     data = removeStage(data, data.active_stage_id!);
     expect(activeStage(data).name).toBe('Craniotomy');
+  });
+
+  it('leaves the length of a cut with the flap that was reflected along it when the incision goes', () => {
+    const metric = (key: string, value: number) => ({ key, label: key, value, unit: 'mm' as const, basis: 'simulated' as const });
+    const line = [[0, 0, 0], [30, 0, 0], [30, 40, 0]];
+    const incision = (params: Record<string, unknown>, ...metrics: Operation['metrics']): Operation => ({ ...operation([]), type: 'incision', params, metrics });
+    const steps: [string, Operation][] = [
+      ['Cut', incision({ line, flap: false }, metric('incision_length', 70), metric('layer_thickness', 6))],
+      ['Flap', incision({ line, flap: true, cutBefore: true }, metric('layer_thickness', 6), metric('flap_area', 6))],
+      // Along another line, cut and reflected in one go.
+      ['Another flap', incision({ line: line.slice(1), flap: true }, metric('incision_length', 40), metric('flap_area', 1))],
+      ['Craniotomy', operation([])],
+    ];
+    let data = initialPlanData(meshes);
+    for (const [name, done] of steps) {
+      data = insertStage(data, activeStage(data).id, name, 'custom');
+      data = updateStage(data, activeStage(data).id, (stage) => ({ ...stage, operations: [done] }));
+    }
+    const [, cut, flap, another, craniotomy] = data.stages;
+    const left = removeStage(data, cut.id).stages;
+    expect(left.map((stage) => stage.name)).toEqual(['Initial anatomy', 'Flap', 'Another flap', 'Craniotomy']);
+    // The skin of that step still has the cut in it.
+    expect(left[1].operations[0].metrics).toEqual([metric('incision_length', 70), metric('layer_thickness', 6), metric('flap_area', 6)]);
+    expect(left.slice(2)).toEqual([another, craniotomy]);
+    // Nothing goes over from a step that holds no incision, or from the flap to the incision.
+    expect(removeStage(data, craniotomy.id).stages[2]).toBe(flap);
+    expect(removeStage(data, flap.id).stages[1]).toBe(cut);
   });
 
   it('flags stages built on something that changed later', () => {
@@ -248,5 +275,126 @@ describe('plan data', () => {
     const stage = markAdjusted(markAdjusted(activeStage(initialPlanData(meshes)), 'skull', 'reset'), 'art', 'moved');
     expect(clearAdjusted(stage, ['skull']).adjusted).toEqual([{ mesh_id: 'art', moved: true }]);
     expect(handOf(clearAdjusted(stage, ['skull', 'art']))).toBeUndefined();
+  });
+});
+
+describe('steps made from another surface than the one below them', () => {
+  const anatomy = [...meshes, mesh('tumor', 'tumor')];
+  const rebuilt = [...meshes, mesh('tumor', 'tumor', 'tumor-v2')];
+  const versionOf = (data: PlanData, stage: number, meshId: string) => data.stages[stage].objects.find((o) => o.mesh_id === meshId)?.version_id;
+  const outdated = (data: PlanData) => data.stages.map((stage) => isOutdated(data, stage));
+  /** What a step looks like after its operation gave a structure another version. */
+  const work = (stage: PlanStage, meshId: string, from: string, to: string, hand?: Operation['hand']): PlanStage =>
+    ({ ...updateObject(stage, meshId, { version_id: to }), operations: [{ ...operation([{ mesh_id: meshId, before_version_id: from, after_version_id: to }]), ...(hand && { hand }) }] });
+  /** The anatomy, a craniotomy and the resection of a tumor; each step was built on the one before it. */
+  function planned(): PlanData {
+    let data = initialPlanData(anatomy);
+    data = insertStage(data, data.stages[0].id, 'Craniotomy', 'craniotomy');
+    data = updateStage(data, data.stages[1].id, (stage) => work(stage, 'skull', 'skull-v1', 'skull-open'));
+    data = insertStage(data, data.stages[1].id, 'Resection', 'resection');
+    // Each time is another one, as when the steps are made one after the other.
+    data = { ...data, stages: data.stages.map((stage, i) => ({ ...stage, updated_at: `t${i}`, based_on: i ? { stage_id: data.stages[i - 1].id, updated_at: `t${i - 1}` } : null })) };
+    return updateStage(data, data.stages[2].id, (stage) => work(stage, 'tumor', 'tumor-v1', 'tumor-rest'));
+  }
+
+  it('marks the step that worked on a surface which the case replaced while the plan was open', () => {
+    const data = planned();
+    expect(outdated(data)).toEqual([false, false, false]);
+    const adopted = adoptMeshes(data, rebuilt, anatomy);
+    // The first step moves on to the new surface. The resection still shows what was left of the old one.
+    expect([0, 1, 2].map((stage) => versionOf(adopted, stage, 'tumor'))).toEqual(['tumor-v2', 'tumor-v2', 'tumor-rest']);
+    expect(outdated(adopted)).toEqual([false, false, true]);
+    // Computing steps again tells by these times what was changed by hand meanwhile.
+    expect(adopted.stages.map((stage) => stage.updated_at)).toEqual(['t0', 't1', 't2']);
+    expect(adoptMeshes(adopted, rebuilt, rebuilt)).toBe(adopted);
+    // Another surface that the case replaces later does not take the mark away.
+    const later = adoptMeshes(adopted, [mesh('skull', 'skull'), mesh('brain', 'brain', 'brain-v2'), ...rebuilt.slice(2)], rebuilt);
+    expect(versionOf(later, 2, 'brain')).toBe('brain-v2');
+    expect(outdated(later)).toEqual([false, false, true]);
+
+    // Run again on the new surface, the step is up to date.
+    const again = updateStage(later, later.stages[2].id, (stage) => ({ ...work(stage, 'tumor', 'tumor-v2', 'tumor-rest-2'), based_on: { stage_id: later.stages[1].id, updated_at: 't1' }, updated_at: 't3' }));
+    expect(outdated(again)).toEqual([false, false, false]);
+    expect(adoptMeshes(again, rebuilt, rebuilt)).toBe(again);
+  });
+
+  it('marks what was computed from a surface that the case replaced meanwhile', () => {
+    const data = planned();
+    const before = data.stages;
+    const computed = before.with(2, { ...work(before[2], 'tumor', 'tumor-v1', 'tumor-rest-1b'), based_on: { stage_id: before[1].id, updated_at: 't1' }, updated_at: 'computed' });
+    const merged = (current: PlanData): PlanData => ({ ...current, stages: mergeUpdated(current.stages, before, computed).stages });
+    expect(outdated(merged(data))).toEqual([false, false, false]);
+    const result = merged(adoptMeshes(data, rebuilt, anatomy));
+    expect([0, 2].map((stage) => versionOf(result, stage, 'tumor'))).toEqual(['tumor-v2', 'tumor-rest-1b']);
+    expect(outdated(result)).toEqual([false, false, true]);
+    // A surface that this step did not work on may have been replaced.
+    const other = merged(adoptMeshes(data, [mesh('skull', 'skull'), mesh('brain', 'brain', 'brain-v2'), ...anatomy.slice(2)], anatomy));
+    expect(versionOf(other, 2, 'brain')).toBe('brain-v2');
+    expect(outdated(other)).toEqual([false, false, false]);
+  });
+
+  it('keeps the mark when another structure is corrected after the one the step was made from', () => {
+    const skull = exchangeVersion(planned(), 'skull', 'skull-v1', 'skull-v2', 'c1');
+    expect([0, 1, 2].map((stage) => versionOf(skull, stage, 'skull'))).toEqual(['skull-v2', 'skull-open', 'skull-open']);
+    expect(outdated(skull)).toEqual([false, true, false]);
+    // The craniotomy shows the tumor unchanged, and so do the steps around it.
+    const both = exchangeVersion(skull, 'brain', 'brain-v1', 'brain-v2', 'c2');
+    expect([0, 1, 2].map((stage) => versionOf(both, stage, 'brain'))).toEqual(['brain-v2', 'brain-v2', 'brain-v2']);
+    expect(outdated(both)).toEqual([false, true, false]);
+  });
+
+  it('leaves steps as up to date, or out of date, as they were when what they are built on changes in the same way', () => {
+    const data = planned();
+    const corrected = exchangeVersion(data, 'brain', 'brain-v1', 'brain-v2', 'c1');
+    expect(outdated(corrected)).toEqual([false, false, false]);
+    expect(corrected.stages.map((stage) => stage.updated_at)).toEqual(['c1', 'c1', 'c1']);
+    // Something was moved by hand in the first step, which put the second one out of date.
+    const moved = updateStage(data, data.stages[0].id, (stage) => ({ ...markAdjusted(stage, 'art', 'moved'), updated_at: 'by hand' }));
+    expect(outdated(moved)).toEqual([false, true, false]);
+    expect(outdated(exchangeVersion(moved, 'brain', 'brain-v1', 'brain-v2', 'c1'))).toEqual([false, true, false]);
+    // A step that is put back to where it was built is up to date again, corrected or not.
+    const last = data.stages[2].id;
+    const aside = moveStage(data, last, 1);
+    expect(outdated(aside)).toEqual([false, true, true]);
+    expect(outdated(moveStage(exchangeVersion(aside, 'brain', 'brain-v1', 'brain-v2', 'c1'), last, 2))).toEqual([false, false, false]);
+  });
+
+  it('marks a step that worked on the surface also when it shows the reconstruction again', () => {
+    const data = planned();
+    // The user puts the tumor back in the resection step; a cavity made from it stays there.
+    const reset = updateStage(data, data.stages[2].id, (stage) => placeByHand(stage, [{ mesh_id: 'tumor', reconstruction: true }], () => 'tumor-v1'));
+    const corrected = exchangeVersion(reset, 'tumor', 'tumor-v1', 'tumor-v2', 'c1');
+    expect(versionOf(corrected, 2, 'tumor')).toBe('tumor-v2');
+    expect(outdated(corrected)).toEqual([false, false, true]);
+    expect(outdated(adoptMeshes(reset, rebuilt, anatomy))).toEqual([false, false, true]);
+  });
+
+  it('finds such steps in a plan that was stored without the mark', () => {
+    // The first step has moved on to version 2, the resection was made from version 1, and nothing says so.
+    const data = planned();
+    const stored = { ...data, stages: data.stages.map((stage, i) => (i < 2 ? updateObject(stage, 'tumor', { version_id: 'tumor-v2' }) : stage)) };
+    expect(outdated(stored)).toEqual([false, false, false]);
+    expect(outdated(adoptMeshes(stored, rebuilt))).toEqual([false, false, true]);
+    // The plan as it should be stays the same.
+    expect(adoptMeshes(data, anatomy)).toBe(data);
+    // Also when the case has another surface by now, as long as the steps agree among themselves.
+    expect(adoptMeshes(data, rebuilt)).toBe(data);
+    // Versions set by hand before the operation are set again before it is repeated. A position is no version.
+    const byHand = (hand: NonNullable<Operation['hand']>) => adoptMeshes(updateStage(data, data.stages[2].id, (stage) => work(stage, 'tumor', 'tumor-other', 'tumor-rest', hand)), anatomy);
+    expect(outdated(byHand([{ mesh_id: 'tumor', version_id: 'tumor-other' }]))).toEqual([false, false, false]);
+    expect(outdated(byHand([{ mesh_id: 'tumor', reconstruction: true }]))).toEqual([false, false, false]);
+    expect(outdated(byHand([{ mesh_id: 'tumor', transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1] as StageObject['transform'] }]))).toEqual([false, false, true]);
+  });
+
+  it('knows the version a plan started from, as long as the first step shows it unchanged', () => {
+    const data = planned();
+    expect(startingVersion(data, 'tumor')).toBe('tumor-v1');
+    expect(startingVersion(data, 'gone')).toBeNull();
+    const first = data.stages[0].id;
+    expect(startingVersion(updateStage(data, first, (stage) => work(stage, 'tumor', 'tumor-v1', 'tumor-cut')), 'tumor')).toBeNull();
+    expect(startingVersion(updateStage(data, first, (stage) => placeByHand(stage, [{ mesh_id: 'tumor', version_id: 'tumor-sim' }], () => null)), 'tumor')).toBeNull();
+    // Moved, or put back to the reconstruction of the time, it is still the reconstruction.
+    expect(startingVersion(updateStage(data, first, (stage) => placeByHand(stage, [{ mesh_id: 'tumor', reconstruction: true }], () => 'tumor-v1')), 'tumor')).toBe('tumor-v1');
+    expect(startingVersion(updateStage(data, first, (stage) => markAdjusted(stage, 'tumor', 'moved')), 'tumor')).toBe('tumor-v1');
   });
 });

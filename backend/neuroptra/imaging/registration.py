@@ -717,7 +717,7 @@ def register(fixed: Volume, moving: Volume, mode: Mode, progress: Progress) -> R
     """Finds where the moving image lies in the fixed one.
 
     ``matrix`` maps moving RAS to fixed RAS. In the deformable mode it is the affine part, and
-    ``resampled`` holds the deformed moving image on the grid of the fixed one.
+    ``resampled`` holds the deformed moving image on the grid of the fixed one, unless the checks failed.
     """
     if mode not in ("rigid", "affine", "deformable"):
         raise ImagingError("bad_option", "The registration must be rigid, affine or deformable.")
@@ -785,8 +785,8 @@ def _deformable(
     verdict: _Verdict,
     progress: Progress,
     start: float,
-) -> Volume:
-    """Adds a B-spline deformation in both directions, checks it, and applies the forward one."""
+) -> Volume | None:
+    """Adds a B-spline deformation in both directions, checks it, and applies the forward one if it passed."""
     a = _cut_out(one, apply_affine(np.linalg.inv(matrix), other.points), 20.0)
     b = _cut_out(other, apply_affine(matrix, a.points), 30.0)
     warps = []
@@ -832,6 +832,8 @@ def _deformable(
         f"changes local volumes by factors of {ratio.min():.2f} to {ratio.max():.2f}.",
     )
     verdict.look_for_a_chance_fit()
+    if verdict.failed:
+        return None
     progress.report(start + 0.5, "Deforming the images")
     return _apply(fixed, moving, warps[0], ScaledProgress(progress, start + 0.5, 1.0))
 

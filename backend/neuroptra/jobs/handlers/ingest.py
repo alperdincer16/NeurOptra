@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 import numpy.typing as npt
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from neuroptra import engine, logs
 from neuroptra.db import Session, lock_row
 from neuroptra.imaging.types import (
     DataWarning,
     GridReference,
+    ImagingError,
     ImportedMask,
+    ImportedMesh,
     IngestOptions,
     IngestResult,
     MeshGeometry,
@@ -23,7 +28,8 @@ from neuroptra.imaging.types import (
     Volume,
 )
 from neuroptra.jobs.execution import Finish, JobContext, JobFailed
-from neuroptra.models import Case, Job, Series, Upload, UploadFile
+from neuroptra.jobs.handlers import room
+from neuroptra.models import Case, Job, Series, Upload
 from neuroptra.runtime import Runtime
 from neuroptra.schemas.cases import UploadOptions
 from neuroptra.services import images, masks, surfaces, tracts, uploads
@@ -36,27 +42,18 @@ from neuroptra.services.values import matrix, plain_json
 from neuroptra.storage.vault import read_uid_salt
 
 GIB = 1024**3
+T = TypeVar("T")
 
-# ----------------------------------------------------- what remains of the names of files
+# --------------------------------------------------------- the report on files that were not imported
 #
-# Names of files and folders often hold the name of the patient or a date of birth ("MUSTERMANN_MAX_
-# 19620512/MRT_Kopf/IM0001"). When an upload is de-identified, neither the report of its import nor
-# its record keeps them. What may be told is how many files a line stands for and of which type they
-# are: the ending of a name if it is one of a known format. Any other ending may be a part of a name.
-_ENDING = re.compile(
-    r"\.(?:seg\.nrrd|(?:nii|hdr|img|raw|tar)\.gz|dcm|dicom|ima|nii|nrrd|nhdr|mh[ad]|mg[hz]|mi[fh]|mnc|img|hdr"
-    r"|par|rec|raw|stl|obj|ply|gltf|glb|vt[kpu]|tr[kx]|tck|gii|bvals?|bvecs?|json"
-    r"|pdf|docx?|rtf|csv|tsv|html?|xml|txt|jpe?g|png|bmp|gif|tiff?|zip|gz|tar|tgz|7z|rar)$",
-    re.IGNORECASE,
-)
+# The report on a de-identified upload keeps no names of files (see services/uploads.py). It tells how
+# many files a line stands for and of which type they are. The page that sent the files still knows their
+# names and finds the right ones by their places in the upload, which say nothing about a patient.
+
 _NUMBER = r"([0-9][0-9,]{0,11})"
-_COUNTED = re.compile(_NUMBER + r" (\.\S+|picture|other) files")  # the library about many files at once
+_COUNTED = re.compile(_NUMBER + r" (\.\S+|picture|other) files?")  # the library about many files at once
 _AND_MORE = re.compile(r"(.*) and " + _NUMBER + " more", re.DOTALL)
-
-
-def _ending(name: str) -> str:
-    found = _ENDING.search(name)
-    return found.group(0).lower() if found else ""
+_PLACES = 24  # that a line tells at most; a page names the first few files and counts the others
 
 
 def _number(text: str) -> int:
@@ -74,34 +71,69 @@ def _meant(label: str) -> tuple[str, int, int]:
         label, more = group.group(1), _number(group.group(2))
     if counted := _COUNTED.fullmatch(label):
         kind = counted.group(2).lower()
-        known = kind in ("picture", "other") or _ENDING.fullmatch(kind)
+        known = kind in ("picture", "other") or uploads.known_ending(kind) == kind
         return (kind if known else ""), _number(counted.group(1)), more
-    return _ending(label), 1, more
+    return uploads.known_ending(label), 1, more
 
 
-def without_names(rejected: list[dict[str, str]]) -> list[dict[str, str]]:
+def _line(label: str, reason: str, files: Iterable[Any] = ()) -> dict[str, Any]:
+    """A line as the library puts it, with the places of its files as far as the library can trace them.
+
+    ``positions`` are those of uploaded files. ``archives`` are those of archives that hold the other
+    files, or ``partial``, some of them, as long as the place of a single file is unknown.
+    """
+    line: dict[str, Any] = {"file": label, "reason": reason}
+    traced = [file for file in files if file.index is not None]
+    if positions := {file.index for file in traced if not file.packed}:
+        line["positions"] = positions
+    if archives := {file.index for file in traced if file.packed}:
+        line["archives"] = archives
+        _, count, more = _meant(label)
+        line["partial"] = len(traced) < count + more
+    return line
+
+
+@dataclass(slots=True)
+class _Sum:
+    """The files of one type that were refused for one reason."""
+
+    count: int = 0
+    more: int = 0  # others that came with them, whose type is not known
+    positions: set[int] = field(default_factory=set)
+    archives: set[int] = field(default_factory=set)
+    complete: bool = True  # whether all of them are at these places
+
+
+def without_names(rejected: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The files that were not imported and why, without what they were called."""
-    sums: dict[tuple[str, str], tuple[int, int]] = {}
+    sums: dict[tuple[str, str], _Sum] = {}
     for item in rejected:
         kind, count, more = _meant(item["file"])
         if not kind:  # the type of none of them is known, so they are counted together
             count, more = count + more, 0
-        before = sums.get((kind, item["reason"]), (0, 0))
-        sums[kind, item["reason"]] = before[0] + count, before[1] + more
-    found = []
-    for (kind, reason), (count, more) in sums.items():
-        files = "file" if count == 1 else "files"
-        if kind.startswith("."):
-            label = f"{count:,} {files} of type {kind}"
-        else:  # pictures and other files as the library sums them up, or files of no known type
-            label = f"{count:,} {kind} {files}" if kind else f"{count:,} {files}"
-        found.append({"file": f"{label} and {more:,} more" if more else label, "reason": reason})
-    return found
+        found = sums.setdefault((kind, item["reason"]), _Sum())
+        found.count += count
+        found.more += more
+        positions, archives = item.get("positions", ()), item.get("archives", ())
+        found.positions.update(positions)
+        found.archives.update(archives)
+        found.complete &= not item.get("partial") if archives else len(positions) == count + more
+    return [_summary(kind, reason, found) for (kind, reason), found in sums.items()]
 
 
-def neutral_name(position: int, name: str) -> str:
-    """What the record of a de-identified upload calls a file once its data is gone."""
-    return f"file_{position + 1:04d}{_ending(name)}"
+def _summary(kind: str, reason: str, found: _Sum) -> dict[str, Any]:
+    files = "file" if found.count == 1 else "files"
+    if kind.startswith("."):
+        label = f"{found.count:,} {files} of type {kind}"
+    else:  # pictures and other files as the library sums them up, or files of no known type
+        label = f"{found.count:,} {kind} {files}" if kind else f"{found.count:,} {files}"
+    line: dict[str, Any] = {"file": f"{label} and {found.more:,} more" if found.more else label}
+    line["reason"] = reason
+    places = {"positions": found.positions, "archives": found.archives}
+    told: dict[str, Any] = {name: sorted(known)[:_PLACES] for name, known in places.items() if known}
+    if found.archives and not found.complete:
+        told["partial"] = True
+    return line | {"count": found.count + found.more, **told} if told else line
 
 
 def _library_options(
@@ -127,9 +159,12 @@ class _Import:
         self.context = context
         self.known = known
         self.options = options
-        self.rejected: list[dict[str, str]] = []
+        self.sources: dict[Path, Any] = {}  # the uploaded file behind a file the library names
+        self.rejected: list[dict[str, Any]] = []
+        self.refused: set[tuple[str, tuple[Path, ...]]] = set()
         self.warnings: list[DataWarning] = []
         self.images: list[NewSeries] = []
+        self.origins: list[tuple[Series, Series]] = []  # a calculated series and the one it was made from
         self.grids: list[NewSeries] = []  # images that only exist to carry a mask
         self.masks: list[NewSegmentation] = []
         self.meshes: list[NewMesh] = []
@@ -145,89 +180,109 @@ class _Import:
             progress.report(0.75 + 0.24 * done / steps, stage)
             done += 1
 
-        self.rejected += [{"file": name, "reason": reason} for name, reason in found.rejected]
+        self.sources = getattr(found, "sources", {})
+        self.rejected += [_line(*entry, getattr(entry, "files", ())) for entry in found.rejected]
         self.warnings += found.warnings
-        by_volume: dict[int, NewSeries] = {}
+        stored: dict[int, NewSeries | None] = {}  # by the volume, None if it could not be stored
         for volume in found.volumes:
             step("Encrypting the images")
-            if (item := self._store_volume(volume)) is not None:
-                by_volume[id(volume)] = item
-                self.images.append(item)
+            if (image := self._store_volume(volume, volume.source_files)) is not None:
+                self.images.append(image)
+            stored[id(volume)] = image
+        for volume in found.volumes:
+            if volume.derived_from is not None:
+                image, origin = stored[id(volume)], stored[id(found.volumes[volume.derived_from])]
+                if image is not None and origin is not None:
+                    self.origins.append((image.row, origin.row))
         for mask in found.masks:
             step("Encrypting the segmentations")
-            self._store_mask(mask, found.volumes, by_volume)
+            self._store_mask(mask, found.volumes, stored)
+        carrying = {item.row.series_id for item in self.masks}
+        self.grids = [item for item in self.grids if item.row.id in carrying]  # empty without their masks
         world = self._mesh_placement()
         for mesh in found.meshes:
             step("Checking the models")
-            self.warnings += mesh.warnings
-            geometry = MeshGeometry(_moved(mesh.geometry.vertices, world), mesh.geometry.faces)
-            if len(geometry.vertices) * 12 + len(geometry.faces) * 12 > self._settings.max_geometry_bytes:
-                self._reject(mesh.source_file, "The model has too many triangles to be displayed.")
-                continue
-            self.meshes.append(
-                surfaces.create(
-                    surfaces.store(self.context.vault, geometry),
-                    case_id=self.context.claim.case_id,
-                    name=mesh.name,
-                    structure=engine.structure_from_name(mesh.name),
-                    origin="imported",
-                    label="Imported",
-                    author=self.context.user_id,
-                )
-            )
+            if (model := self._store_mesh(mesh, world)) is not None:
+                self.meshes.append(model)
+                self.warnings += mesh.warnings
         for number, tractogram in enumerate(found.tractograms):
             step("Encrypting the tracts")
-            self.warnings += tractogram.warnings
-            points = _moved(tractogram.points, world)
-            self.tractograms.append(
-                tracts.create(
-                    self.context.vault, tractogram, points, author=self.context.user_id, number=number
-                )
+            create = partial(
+                tracts.create,
+                self.context.vault,
+                tractogram,
+                _moved(tractogram.points, world),
+                author=self.context.user_id,
+                number=number,
             )
+            if (tract := self._stored(create, [tractogram.source_file])) is not None:
+                self.tractograms.append(tract)
+                self.warnings += tractogram.warnings
 
     @property
     def _settings(self) -> Any:
         return self.context.rt.settings
 
-    def _reject(self, path: Path, reason: str) -> None:
-        self.rejected.append({"file": path.name, "reason": reason})
+    def _reject(self, reason: str, files: Sequence[Path]) -> None:
+        """Reports an object that is not stored, by the files it came from. Several can come from one."""
+        if (reason, tuple(files)) in self.refused:
+            return
+        self.refused.add((reason, tuple(files)))
+        names = [source.name if (source := self.sources.get(path)) else path.name for path in files]
+        label = names[0] if names else "An image"
+        if len(names) > 1:
+            label += f" and {len(names) - 1:,} more"
+        known = [self.sources[path] for path in files if path in self.sources]
+        self.rejected.append(_line(label, reason, known))
 
-    def _store_volume(self, volume: Volume) -> NewSeries | None:
+    def _stored(self, store: Callable[[], T], files: Sequence[Path]) -> T | None:
+        """Stores one object. If it has a fault, that is reported and does not cost the others."""
+        try:
+            return store()
+        except engine.EngineUnavailableError:
+            raise  # not the fault of a file
+        except ImagingError as problem:
+            self._reject(problem.message, files)
+            return None
+
+    def _store_volume(self, volume: Volume, files: Sequence[Path]) -> NewSeries | None:
         if volume.data.nbytes > self._settings.max_volume_mb * 1024**2:
-            name = volume.source_files[0].name if volume.source_files else volume.description
-            self.rejected.append(
-                {
-                    "file": name,
-                    "reason": f"The image needs {volume.data.nbytes / GIB:.1f} GB of memory; this server "
-                    f"accepts up to {self._settings.max_volume_mb / 1024:.1f} GB. Crop or downsample it.",
-                }
+            self._reject(
+                f"The image needs {volume.data.nbytes / GIB:.1f} GB of memory; this server accepts up to "
+                f"{self._settings.max_volume_mb / 1024:.1f} GB. Crop or downsample it.",
+                files,
             )
             return None
-        return images.store(self.context.vault, volume, created_by=self.context.user_id)
+        return self._stored(
+            partial(images.store, self.context.vault, volume, created_by=self.context.user_id), files
+        )
 
-    def _store_mask(self, item: ImportedMask, volumes: list[Volume], by_volume: dict[int, NewSeries]) -> None:
+    def _store_mask(
+        self, item: ImportedMask, volumes: list[Volume], stored: dict[int, NewSeries | None]
+    ) -> None:
+        files = [item.source_file]
         if item.reference_index is not None:
             series = self.known[item.reference_index]
         else:
-            volume = item.volume
-            if item.upload_volume_index is not None:
-                volume = volumes[item.upload_volume_index]
+            among_images = item.upload_volume_index is not None
+            volume = volumes[item.upload_volume_index] if among_images else item.volume
             if volume is None:
-                self._reject(item.source_file, "The mask does not fit any series of this case.")
+                self._reject("The mask does not fit any series of this case.", files)
                 return
-            if id(volume) not in by_volume:
-                if item.upload_volume_index is not None:
-                    self._reject(item.source_file, "The image this mask belongs to could not be imported.")
-                    return
-                stored = self._store_volume(volume)
-                if stored is None:
-                    return
-                by_volume[id(volume)] = stored
-                self.grids.append(stored)
-            series = by_volume[id(volume)].row
+            if id(volume) not in stored:
+                grid = stored[id(volume)] = self._store_volume(volume, files)
+                if grid is not None:
+                    self.grids.append(grid)
+            home = stored[id(volume)]
+            if home is None:
+                if among_images:
+                    self._reject("The image this mask belongs to could not be imported.", files)
+                return
+            series = home.row
         mask = item.mask
-        self.masks.append(
-            masks.create(
+
+        def store() -> NewSegmentation:
+            return masks.create(
                 masks.store_array(self.context.vault, mask.data, series),
                 series,
                 name=mask.name,
@@ -236,7 +291,28 @@ class _Import:
                 author=self.context.user_id,
                 source=mask,
             )
-        )
+
+        if (segmentation := self._stored(store, files)) is not None:
+            self.masks.append(segmentation)
+
+    def _store_mesh(self, mesh: ImportedMesh, world: npt.NDArray[np.float64] | None) -> NewMesh | None:
+        geometry = MeshGeometry(_moved(mesh.geometry.vertices, world), mesh.geometry.faces)
+        if len(geometry.vertices) * 12 + len(geometry.faces) * 12 > self._settings.max_geometry_bytes:
+            self._reject("The model has too many triangles to be displayed.", [mesh.source_file])
+            return None
+
+        def store() -> NewMesh:
+            return surfaces.create(
+                surfaces.store(self.context.vault, geometry),
+                case_id=self.context.claim.case_id,
+                name=mesh.name,
+                structure=engine.structure_from_name(mesh.name),
+                origin="imported",
+                label="Imported",
+                author=self.context.user_id,
+            )
+
+        return self._stored(store, [mesh.source_file])
 
     def _mesh_placement(self) -> npt.NDArray[np.float64] | None:
         """Surfaces and tracts follow the series they were made from, if the person named one."""
@@ -247,13 +323,17 @@ class _Import:
     # ---------------------------------------------------------------------------------- end
 
     def result(self) -> dict[str, Any]:
+        if self.options.deidentify:
+            rejected = without_names(self.rejected)
+        else:
+            rejected = [{"file": item["file"], "reason": item["reason"]} for item in self.rejected]
         result: dict[str, Any] = plain_json(
             {
                 "series_ids": [item.row.id for item in (*self.images, *self.grids)],
                 "segmentation_ids": [item.row.id for item in self.masks],
                 "mesh_ids": [item.row.id for item in self.meshes],
                 "tractogram_ids": [item.row.id for item in self.tractograms],
-                "rejected": without_names(self.rejected) if self.options.deidentify else self.rejected,
+                "rejected": rejected,
                 "warnings": [images.warning_json(warning) for warning in self.warnings],
             }
         )
@@ -273,6 +353,8 @@ class _Import:
                 "together with their images."
             )
         rows = [item.insert(db) for item in (*self.images, *self.grids)]
+        for series, origin in self.origins:
+            series.derived_from = origin.id
         if placement.reference is None and rows:
             candidates = rows[: len(self.images)] or rows
             case.reference_series_id = images.choose_reference(candidates).id
@@ -281,6 +363,7 @@ class _Import:
             item.insert(db)
         if not self.options.deidentify:
             case.contains_phi = True
+        meant = [_meant(item["file"]) for item in self.rejected]
         self.context.audit(
             db,
             case,
@@ -292,10 +375,15 @@ class _Import:
                 "segmentations": len(self.masks),
                 "meshes": len(self.meshes),
                 "tractograms": len(self.tractograms),
-                "rejected_files": len(self.rejected),
+                "rejected_files": sum(count + more for _, count, more in meant),
                 "deidentified": self.options.deidentify,
             },
         )
+        # The uploaded files are used up now, which makes room for what was made of them
+        upload = lock_row(db, Upload, self.context.params["upload_id"])
+        if upload is not None:
+            uploads.discard_chunks(db, self.context.rt.store, upload)
+        room.require(self.context.rt, db, case)
         return self.result()
 
     def _warn_about_repetition(self, placement: Placement) -> None:
@@ -325,6 +413,7 @@ def run(context: JobContext) -> Finish:
         upload = db.get(Upload, context.params["upload_id"])
         if upload is None:
             raise JobFailed("The uploaded files are no longer available. Upload them again.")
+        room.check(rt, db, db.get_one(Case, context.claim.case_id))
         names = [Path(file.name) for file in upload.files]
         options = UploadOptions.model_validate(upload.options)
         query = select(Series).where(Series.case_id == context.claim.case_id)
@@ -367,20 +456,5 @@ def after_end(rt: Runtime, db: Session, job: Job, ending: str) -> None:
     if upload is None or upload.job_id != job.id:
         return
     upload.status = {"done": "done", "cancelled": "aborted"}.get(ending, "failed")
-    if ending != "server_problem":
+    if ending in ("cancelled", "bad_data"):  # an import that is done has used them up itself
         uploads.discard_chunks(db, rt.store, upload)
-        if upload.options.get("deidentify", True):
-            _forget_names(db, upload)
-
-
-def _forget_names(db: Session, upload: Upload) -> None:
-    """The record of a de-identified upload stays, but not under the names of its files.
-
-    Until its data is gone the names are needed: another attempt reads the files by them.
-    """
-    files = select(UploadFile.id, UploadFile.position, UploadFile.name).where(
-        UploadFile.upload_id == upload.id
-    )
-    renamed = [{"id": id_, "name": neutral_name(position, name)} for id_, position, name in db.execute(files)]
-    if renamed:
-        db.execute(update(UploadFile), renamed)

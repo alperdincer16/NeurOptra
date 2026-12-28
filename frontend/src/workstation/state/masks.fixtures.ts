@@ -26,7 +26,7 @@ export function fakeGpu(): Gpu {
 export interface FakeSession {
   masks: MaskStore;
   images: { peek: (seriesId: string | null, frame?: number) => unknown; load: (series: Series, frame?: number) => Promise<unknown>; state: () => null };
-  background: { editMask: (mask: Uint8Array, dims: Vec3, spacing: Vec3, operation: MaskOperation) => Promise<Uint8Array | null> };
+  geometry: { editMask: (mask: Uint8Array, dims: Vec3, spacing: Vec3, operation: MaskOperation) => Promise<Uint8Array | null> };
   signal: AbortSignal;
 }
 /** What `session()` returns in a test. `images` holds no image until a test says otherwise; mask operations run here, not in a worker. */
@@ -35,7 +35,7 @@ export function fakeSession(): FakeSession {
   const session: FakeSession = {
     masks: new MaskStore(fakeGpu(), signal),
     images: { peek: () => null, load: () => new Promise(() => undefined), state: () => null },
-    background: {
+    geometry: {
       async editMask(mask, dims, spacing, operation) {
         if (operation.kind === 'smooth') return ops.smooth(mask, dims, spacing, operation.sigmaMm);
         if (operation.kind === 'erode') return ops.erode(mask, dims, spacing, operation.mm);

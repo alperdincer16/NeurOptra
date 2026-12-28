@@ -10,7 +10,7 @@ import gzip
 import math
 import re
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,7 +18,7 @@ import numpy as np
 import numpy.typing as npt
 
 from neuroptra.imaging.archive import InputFile, inflated
-from neuroptra.imaging.geometry import spacing_of
+from neuroptra.imaging.geometry import is_usable, spacing_of
 from neuroptra.imaging.naming import clean_description
 from neuroptra.imaging.nifti import MAX_IMAGE_BYTES, RawImage, check_grid, foreign_voxels
 from neuroptra.imaging.partners import Partners
@@ -46,8 +46,14 @@ _SPACES = {
     "left-posterior-superior": (-1, -1, 1),
     "lps": (-1, -1, 1),
 }
-_VECTOR = re.compile(r"\(([^)]*)\)|none", re.IGNORECASE)
+_VECTOR = re.compile(r"\(([^()]*)\)|none", re.IGNORECASE)
+# Data files that are counted through, as in "slice%03d.raw 1 40 1". The name comes from the file, so there
+# is one number in it, and neither the number nor the text around it can be long
+_COUNTED = re.compile(
+    r"([^%]{0,255}%0?\d{0,2}d[^%\s]{0,255})\s+(-?\d{1,9})\s+(-?\d{1,9})\s+(-?\d{1,9})", re.ASCII
+)
 _MAX_HEADER = 4 << 20
+_MOST_AXES = 16  # of the format
 _PACKED: dict[str, Literal["gzip", "bzip2"]] = {
     "gzip": "gzip",
     "gz": "gzip",
@@ -61,7 +67,16 @@ def _split_header(path: Path) -> tuple[list[str], bytes]:
     raw = path.read_bytes()
     match = re.search(rb"\r?\n\r?\n", raw[:_MAX_HEADER])
     text = raw[: match.start()] if match else raw[:_MAX_HEADER]
-    return text.decode("latin-1").splitlines(), raw[match.end() :] if match else b""
+    # Divided before it is decoded: text knows more signs that end a line, and bytes of them occur in letters
+    return [_text(line) for line in text.splitlines()], raw[match.end() :] if match else b""
+
+
+def _text(line: bytes) -> str:
+    """Most programs write names in UTF-8. The format says nothing, and Latin-1 never fails."""
+    try:
+        return line.decode("utf-8")
+    except UnicodeDecodeError:
+        return line.decode("latin-1")
 
 
 def _parse(lines: list[str]) -> tuple[dict[str, str], dict[str, str], list[str]]:
@@ -127,29 +142,33 @@ def _decode(raw: bytes, encoding: str, expected: int, skip: int, lines: int) -> 
 
 
 def _detached(item: InputFile, name: str, extra: list[str], partners: Partners) -> list[InputFile]:
-    """The uploaded files that a header names."""
-    names = extra
-    pattern = re.match(r"^(.*%0?\d*d\S*)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)", name)
-    if pattern:
-        first, last, step = (int(pattern.group(n)) for n in (2, 3, 4))
-        if step == 0 or abs((last - first) // step) > 100_000:
-            raise ImagingError("bad_header", "The NRRD header lists its data files in an unusable way.")
-        names = [pattern.group(1) % n for n in range(first, last + (1 if step > 0 else -1), step)]
-    elif not extra:
-        names = [name]
-    return [partners.named(item, _as_utf8(wanted)) for wanted in names]
+    """The uploaded files that a header names. Names are made and looked up one by one."""
+    names: Iterable[str] = extra or [name]
+    counted = _COUNTED.match(name)
+    if counted:
+        first, last, step = (int(counted.group(n)) for n in (2, 3, 4))
+        numbers = range(first, last + (1 if step > 0 else -1), step) if step else ()
+        names = (counted.group(1) % number for number in numbers)
+    found: dict[Path, InputFile] = {}
+    for wanted in names:
+        part = partners.named(item, wanted)  # ends here if the file was not uploaded
+        if part.path in found:
+            raise _unusable_list()  # a small file could stand for any amount of data
+        found[part.path] = part
+    if not found:
+        raise _unusable_list()
+    return list(found.values())
 
 
-def _as_utf8(text: str) -> str:
-    """Headers are read as Latin-1, which never fails. Most programs write names in UTF-8."""
-    try:
-        return text.encode("latin-1").decode("utf-8")
-    except UnicodeDecodeError:
-        return text
+def _unusable_list() -> ImagingError:
+    return ImagingError("bad_header", "The NRRD header lists its data files in an unusable way.")
 
 
-def _segments(custom: dict[str, str]) -> list[tuple[str, int, int]]:
-    """(name, label, layer) of each segment in a 3D Slicer segmentation."""
+def _segments(custom: dict[str, str]) -> list[tuple[str, str | None, int, int]]:
+    """(name, structure, label, layer) of each segment in a 3D Slicer segmentation.
+
+    The structure is what NeurOptra noted when it wrote the file, or None.
+    """
     found = []
     for key in custom:
         if match := re.fullmatch(r"Segment(\d+)_ID", key):
@@ -157,7 +176,8 @@ def _segments(custom: dict[str, str]) -> list[tuple[str, int, int]]:
             label = int(custom.get(prefix + "LabelValue", "1") or 1)
             layer = int(custom.get(prefix + "Layer", match.group(1)) or 0)
             name = custom.get(prefix + "Name") or custom[key]
-            found.append((name, label, layer))
+            noted = re.search(r"(?:^|\|)NeurOptra\.Structure:(\w+)", custom.get(prefix + "Tags", ""))
+            found.append((name, noted[1] if noted else None, label, layer))
     return found
 
 
@@ -183,7 +203,7 @@ def _layout(fields: dict[str, str]) -> tuple[list[int], np.dtype[Any], str]:
         raise ImagingError("bad_header", "The NRRD header is incomplete or not supported.") from problem
     if dtype.itemsize > 1:
         dtype = dtype.newbyteorder(">" if fields.get("endian", "little").lower() == "big" else "<")
-    if min(sizes) < 1 or math.prod(sizes) * dtype.itemsize > 16 << 30:
+    if len(sizes) > _MOST_AXES or min(sizes) < 1 or math.prod(sizes) * dtype.itemsize > 16 << 30:
         raise ImagingError("bad_header", "The NRRD header states an impossible size.")
     return sizes, dtype, encoding
 
@@ -223,6 +243,19 @@ def read_nrrd(item: InputFile, partners: Partners) -> RawImage:
     return _assemble(item, data, fields, custom, [item.path, *parts])
 
 
+def _check_kind(kind: str, components: int, diffusion: bool) -> None:
+    """Refuses an axis along which there is not one image after the other, as the NIfTI reader does.
+
+    Colors, vectors and tensors would come out as gray images that show no such thing. ITK calls the
+    directions of diffusion images a vector as well. A true one has no more than four components.
+    """
+    if components == 1 or kind in _FRAMES or (kind == "vector" and (diffusion or components > 4)):
+        return
+    if kind == "complex" or kind.endswith("-color"):
+        raise ImagingError("bad_voxels", "Color and complex-valued images are not supported.")
+    raise ImagingError("vector_image", "Vector and tensor images are not supported.")
+
+
 def _assemble(
     item: InputFile,
     data: npt.NDArray[Any],
@@ -232,9 +265,9 @@ def _assemble(
 ) -> RawImage:
     warnings: list[DataWarning] = []
     directions = _vectors(fields.get("space directions", ""))
+    kinds = fields.get("kinds", "").lower().split()
     if len(directions) != data.ndim:
         spacings = [float(part) for part in fields.get("spacings", "").split()] or [1.0] * data.ndim
-        kinds = fields.get("kinds", "").lower().split()
         spatial = [n for n in range(data.ndim) if not kinds or kinds[n] in ("domain", "space")][:3]
         directions = [None] * data.ndim
         for position, axis in enumerate(spatial):
@@ -249,6 +282,10 @@ def _assemble(
         raise ImagingError("not_a_volume", "The file does not hold a three-dimensional image.")
     if min(data.shape[axis] for axis in axes) < 2:
         raise ImagingError("not_a_volume", "The file holds a single slice, not a volume.")
+    segments = _segments(custom)
+    diffusion = custom.get("modality", "").upper() == "DWMRI"
+    if others and not segments and len(kinds) == data.ndim:
+        _check_kind(kinds[others[0]], data.shape[others[0]], diffusion)
     space = fields.get("space", "").lower().removesuffix("-time").removesuffix("t")
     signs = _SPACES.get(space)
     affine = np.eye(4)
@@ -256,7 +293,7 @@ def _assemble(
     origin = _vectors(fields.get("space origin", ""))
     if origin and origin[0] is not None:
         affine[:3, 3] = origin[0]
-    if abs(np.linalg.det(affine[:3, :3])) < 1e-9:
+    if not is_usable(affine):
         raise ImagingError("bad_header", "The NRRD header describes an impossible voxel geometry.")
     if signs is None or not known:
         warnings.append(
@@ -270,24 +307,23 @@ def _assemble(
     affine = np.diag([*(signs or (1, 1, 1)), 1.0]) @ affine
     ordered = np.moveaxis(data, others, [-1] * len(others)) if others else data
     result = RawImage(item, ordered, affine, "nrrd", source_files=sources)
-    segments = _segments(custom)
     if segments:
         result.intent = "label"
         if others:
             result.layers = [
-                (ordered[..., layer], label, name)
-                for name, label, layer in segments
-                if layer < ordered.shape[3]
+                (ordered[..., layer], label, name, structure)
+                for name, structure, label, layer in segments
+                if 0 <= layer < ordered.shape[3]
             ]
             result.data = ordered[..., 0]
         else:
-            result.segments = {label: name for name, label, _ in segments}
+            result.segments = {label: (name, structure) for name, structure, label, _ in segments}
     elif others and ordered.shape[3] == 1:
         result.data = ordered[..., 0]
     result.data, value_warnings = to_supported(np.asarray(result.data))
     result.warnings = warnings + value_warnings + check_grid(affine, result.data.shape)
     result.metadata["orientation_source"] = "header" if signs is not None and known else "none"
-    if custom.get("modality", "").upper() == "DWMRI":
+    if diffusion:
         result.metadata["diffusion"] = True
         if (value := custom.get("DWMRI_b-value")) is not None:
             largest = float(value)
@@ -304,10 +340,14 @@ def _assemble(
 
 # What a cleaned copy may say. A field or key that is not listed here is left out, and so is a value that
 # is not made of numbers and of words of the format: any other text may name the patient.
-_PLAIN_NUMBER = re.compile(r"[-+]?(?:(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?|nan|inf(?:inity)?)", re.IGNORECASE)
+_PLAIN_NUMBER = re.compile(
+    r"[-+]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?|nan|inf(?:inity)?)", re.IGNORECASE | re.ASCII
+)
 _SPACE_NAMES = {f"{name}{time}" for name in _SPACES for time in ("", "-time", "t")} | {
     f"{name}{time}" for name in ("scanner-xyz", "3d-right-handed", "3d-left-handed") for time in ("", "-time")
 }
+# Kinds of an axis along which one image follows the other. A file may leave them out
+_FRAMES = ("list", "time", "domain", "space", "scalar", "stub", "none", "???")
 _KINDS = (
     r"domain|space|time|list|point|vector|covariant-vector|normal|stub|scalar|complex|quaternion|none|\?\?\?"
     r"|[234]-vector|3-gradient|3-normal|(?:3|rgb|hsv|xyz|4|rgba)-color|[23]d-(?:masked-)?(?:symmetric-)?matrix"
@@ -420,5 +460,5 @@ def scrub_nrrd(path: Path, data: list[Path], target: Path) -> None:
     fields = _parse(lines)[0]
     voxels = _stored(fields, rest, data)
     plain = fields["encoding"].lower() == "raw"
-    header = "\n".join(_cleaned(lines, "raw" if plain else "gzip")).encode("latin-1") + b"\n\n"
+    header = "\n".join(_cleaned(lines, "raw" if plain else "gzip")).encode() + b"\n\n"
     target.write_bytes(header + (voxels if plain else gzip.compress(voxels, 6, mtime=0)))

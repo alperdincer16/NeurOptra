@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 USE = (
     "NeurOptra is not a medical device. It has no regulatory clearance and no clinical validation. "
     "This document must not be used to diagnose a patient, or to decide on, plan or guide a treatment."
@@ -36,6 +38,23 @@ PRIVACY = (
     "This file is no longer protected by NeurOptra. A face can be reconstructed from a head scan, and "
     "pictures may show text that is part of the images."
 )
+
+
+def of_trajectories(chapters: Collection[str]) -> str:
+    """Stands at the table of trajectories, which people could take for the result of a check."""
+    if "measurements" not in chapters:
+        return "How close a path comes to critical structures is not in this report."
+    return (
+        "How close a path comes to critical structures is not in this table. Only margins that were kept in "
+        "a step are reported, among the measurements."
+    )
+
+
+def of_path(margin_kept: bool, chapters: Collection[str]) -> str:
+    """Stands at a path of which the report has no margin. It would look better than one with a conflict."""
+    if margin_kept or "measurements" not in chapters:
+        return ""
+    return "No margin to a critical structure was kept"
 
 
 def listed(*, coarsest_mm: float | None, registered: bool, implants: bool) -> list[tuple[str, str]]:

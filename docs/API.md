@@ -29,8 +29,9 @@ A running backend serves the generated OpenAPI document at `/api/openapi.json`
 * Volumes are stored and served re-ordered to closest-canonical RAS+ axes. No resampling happens;
   an oblique acquisition keeps its obliquity in `affine`.
 * `Series.affine`: 4×4 row-major, voxel → series RAS.
-* `Series.to_world`: 4×4 row-major, series RAS → case world. Identity for the reference series and for
-  series sharing its DICOM FrameOfReferenceUID; otherwise set by an accepted registration.
+* `Series.to_world`: 4×4 row-major, series RAS → case world. Identity for the reference series and for the
+  rest of its examination: series with the same DICOM FrameOfReferenceUID or, where a file names none, with
+  the same voxel grid. Otherwise set by an accepted registration.
 * voxel → case world is therefore `to_world · affine`.
 * Segmentation masks share dims and affine of their `series_id`.
 
@@ -84,14 +85,16 @@ time (default 12 h). Background polling must not keep a session alive: requests 
 do not refresh `last_seen`. An expired session answers 401 with code `session_expired`; no session is 401
 `not_authenticated`.
 
-`AuthState = {status, user: User|null, csrf_token: string|null, idle_timeout_seconds: int, expires_at: string|null}`
-with `status`: `anonymous` | `mfa_required` | `mfa_enrollment_required` | `authenticated`.
+`AuthState = {status, user: User|null, csrf_token: string|null, idle_timeout_seconds: int, expires_at: string|null,
+registration: "open"|"invitation"}` with `status`: `anonymous` | `mfa_required` | `mfa_enrollment_required` |
+`authenticated`. `registration` says whether anybody can create an account here, also to somebody without a session.
 The two intermediate states only grant access to the endpoints needed to complete them; all others answer
 401 with the name of the state as the code. `user` is null while a code is still required. `expires_at` is
 the absolute end of the session, whatever the person does; the idle timeout comes on top.
 
-`User = {id, email, full_name, title: string|null, specialty: string|null, role, institution: {id, name}|null,
-email_verified, mfa_enabled, created_at}`
+`User = {id, email, full_name, title: string|null, specialty: string|null, affiliation: string|null, role,
+institution: {id, name}|null, email_verified, mfa_enabled, created_at}`. `affiliation` is what the person says about their
+place of work. It gives no access; only the membership in an `institution` does.
 
 Roles: `admin` (administers the institution; **no implicit access to patient cases**), `surgeon`,
 `resident`, `researcher`, `viewer` (can never modify anything). Users without an institution are
@@ -108,7 +111,7 @@ individual accounts with role `surgeon`.
 | GET | /auth/session | `AuthState` (always 200; `anonymous` when there is none) |
 | POST | /auth/forgot-password | `{email}` → 202 `{message}`, whether or not there is such an account |
 | POST | /auth/reset-password | `{token, password}` → `{message}`; revokes all sessions. 400 `invalid_token`, 422 `weak_password` (the link stays valid) |
-| GET | /auth/invitations/{token} | `{email, institution_name, role, expires_at}`. Used, withdrawn or expired: 404 `invalid_invitation` |
+| GET | /auth/invitations/{token} | `{email, institution_name, role, expires_at, archived_retention_days: int\|null}`. The last one says after how many days the institution destroys archived cases; for cases that somebody brings along, the days count from the day they join. Used, withdrawn or expired: 404 `invalid_invitation` |
 
 With an `invite_token`, `email` must be the invited address. If it already has an account, `password` is
 the current password of that account, which then moves to the institution: 409 `account_exists` if the
@@ -129,10 +132,10 @@ Argon2id.
 
 | Method | Path | Body → Response |
 |---|---|---|
-| GET / PATCH | /account | `User`; PATCH `{full_name?, title?, specialty?}` |
+| GET / PATCH | /account | `User`; PATCH `{full_name?, title?, specialty?, affiliation?}` |
 | POST | /account/password | `{current_password, new_password}` → `{message}`; revokes other sessions. 422 `invalid_password` if the current one is wrong, `weak_password` for the new one |
 | POST | /account/mfa/setup | `{password}` → `{secret, otpauth_uri, qr_svg}`. 422 `validation_error` for the field `password` without one, `invalid_password` if it is wrong. Not needed within ten minutes after signing in, when the session waits for a second factor that the institution requires. 409 `mfa_already_enabled`: another phone needs the second factor to be turned off first |
-| POST | /account/mfa/confirm | `{code}` → `{recovery_codes: string[10], auth: AuthState}`. 422 `invalid_code`, 409 `no_pending_setup` |
+| POST | /account/mfa/confirm | `{code}` → `{recovery_codes: string[10], auth: AuthState}`, and an email to the owner. 422 `invalid_code`, 409 `no_pending_setup` |
 | POST | /account/mfa/disable | `{password, code}` → `{message}`; 403 `mfa_required_by_institution` if policy forbids it, 409 `mfa_not_enabled`, 422 `invalid_password` or `invalid_code` |
 | POST | /account/mfa/recovery-codes | `{code}` → `{recovery_codes}`; the earlier ones no longer work. 409 `mfa_not_enabled`, 422 `invalid_code` |
 | GET | /account/sessions | `[{id, created_at, last_seen, ip, user_agent, current}]` |
@@ -151,12 +154,12 @@ Everybody else gets 403 `admin_only`.
 | Method | Path | Body → Response |
 |---|---|---|
 | GET | /institution | `{id, name, created_at, member_count, case_count, storage_bytes, settings}` |
-| PATCH | /institution/settings | `Settings = {idle_timeout_minutes: 5..240, require_mfa: bool, allow_external_sharing: bool, max_share_days: int\|null, archived_retention_days: int\|null, force_deidentification: bool}` |
+| PATCH | /institution/settings | `Settings = {idle_timeout_minutes: 5..240, require_mfa: bool, allow_external_sharing: bool, max_share_days: int\|null, archived_retention_days: int\|null, force_deidentification: bool}`. 409 `mfa_not_enabled` when an administrator without a second factor turns `require_mfa` on |
 | GET | /institution/members | `[User & {disabled, last_login_at, case_count}]` |
 | PATCH | /institution/members/{user_id} | `{role?, disabled?}`; an institution always keeps one active admin (409 `last_admin`) |
 | POST | /institution/members/{user_id}/reset-mfa | `User & {…}` as above. Turns off the second factor of a member who lost it, ends all their sessions and sends them an email. 409 `own_account` for oneself, `mfa_not_enabled` |
-| POST | /institution/members/{user_id}/transfer-cases | `{to_user_id}` → `{transferred: n}`. Only for a disabled member (409 `member_active`). The new owner is an active member who is not a `viewer`. Each case gets an entry in the audit trail |
-| GET / POST | /institution/invitations | `[{id, email, role, expires_at, created_at}]`; POST `{email, role}` → 201, replaces an earlier invitation of this address. 409 `already_member`, 503 `email_unavailable`, 429 `too_many_invitations` with `Retry-After`: three per hour for an address, whoever invites it, and 50 per hour for an institution |
+| POST | /institution/members/{user_id}/transfer-cases | `{to_user_id}` → `{transferred: n}`. Only for a disabled member (409 `member_active`). The new owner is an active member who is not a `viewer`. Each case gets an entry in the audit trail, and the person whose cases they were gets an email with their number |
+| GET / POST | /institution/invitations | `[{id, email, role, expires_at, created_at}]`; POST `{email, role}` → 201, replaces an earlier invitation of this address. 409 `already_member`, 503 `email_unavailable`, 429 `too_many_invitations` with `Retry-After`: an institution sends three per hour to an address, and 50 per hour in all |
 | DELETE | /institution/invitations/{id} | 204. 404 if it was accepted, replaced or withdrawn already |
 | GET | /institution/audit | query `action?, user_id?, before?, limit=100` → `Page<AuditEntry>` |
 | GET | /institution/audit/verify | `{ok, checked, first_broken_id}` verifies the hash chain |
@@ -199,14 +202,18 @@ create one (403 `read_only_role`).
 | GET | /cases/facets | query `status` as above → `{regions: [{value,count}], pathologies: [...], procedures: [...], modalities: [...]}` |
 | POST | /cases | `{case_identifier, name, contains_phi?, pathology?, region?, procedure?, notes?, tags?}` → 201 `Case` |
 | POST | /cases/sample | `{sample: "cranial"\|"spine"}` → 202 `{case: Case, job: Job}` |
-| GET / PATCH | /cases/{id} | `Case`; GET records the visit, except with `X-Background: 1`. PATCH any editable field, `status` (owner only), or `reference_series_id` (409 `reference_in_use` if that would displace models, tracts or plans) |
+| GET / PATCH | /cases/{id} | `Case`; GET records the visit, except with `X-Background: 1`. PATCH any editable field, `status` (owner only; 409 `jobs_running` for archiving while a job is still working in the case), or `reference_series_id` (409 `reference_in_use` if that would displace models, tracts or plans). While the case is archived, only `status` |
 | DELETE | /cases/{id} | owner only. Requires `?confirm=<case_identifier>`, else 422 `confirmation_required`. Destroys the case's encryption key, then its files and rows. 204 |
-| POST | /cases/{id}/duplicate | `{name?, case_identifier?, include_plans: bool = false}` → 201 `Case`. The copy belongs to the caller. Shares, comments, the audit trail and earlier revisions of plans stay with the original. 413 `quota_exceeded` |
-| GET / PUT | /cases/{id}/thumbnail | PNG or WebP, max 1 MB and 4096 × 4096 pixels (422 `bad_picture`). Without a saved picture, GET answers with the one of the reference series, or 404 |
+| POST | /cases/{id}/duplicate | `{name?, case_identifier?, include_plans: bool = false}` → 201 `Case`. The copy belongs to the caller. Shares, comments, the audit trail and earlier revisions of plans stay with the original. 413 `quota_exceeded`, also when the documents of the copied plans do not fit into the caller's space for plans; 409 `conflict` when the case kept changing while it was copied |
+| GET / PUT | /cases/{id}/thumbnail | PNG or WebP, max 1 MB and 4096 × 4096 pixels (422 `bad_picture`, 413 `quota_exceeded`). Without a saved picture, GET answers with the one of the reference series, or 404 |
 | GET / PUT | /cases/{id}/workspace | per-user JSON (layout, active plan and stage, windows), max 256 KB. `{}` when unset |
 
 The audit trail notes that somebody uses a case (`case.accessed`), once in 15 minutes per person. Seeing it
 in the list of cases, with its thumbnail, does not count as use.
+
+An archived case cannot be changed. Every request that needs edit access and changes something in it answers
+403 `case_archived`, also for the owner. Viewing, commenting, exporting, copying, sharing and deleting the case
+go on working. The one exception is DELETE /uploads/{id}: giving up an upload adds nothing and deletes its parts.
 
 ## 5. Uploads
 
@@ -219,7 +226,7 @@ Resumable and chunked. Chunks are encrypted at rest the moment they arrive. All 
 | GET | /uploads/{id} | `Upload` |
 | PUT | /uploads/{id}/files/{file_id}/chunks/{index} | raw bytes; optional `X-Chunk-SHA256` (mismatch 422 `checksum_mismatch`). Idempotent. 204. 413 `quota_exceeded` when the storage of the owner has filled up since the upload was announced |
 | POST | /uploads/{id}/complete | 202 `Job` (kind `ingest`). Asking again returns the same job. 409 `incomplete_upload` with `missing: [{file_id, name, chunks: int[]}]` |
-| DELETE | /uploads/{id} | 204. Also stops the import if it is running |
+| DELETE | /uploads/{id} | 204. Also stops the import if it is running. Possible while the case is archived, too |
 
 `Upload = {id, case_id, status: "receiving"|"processing"|"done"|"failed"|"aborted", chunk_size,
 files: [{id, name, size, chunks, received: int[]}], options, expires_at}`
@@ -242,6 +249,15 @@ reference_series_id?: string, mesh_space: "auto"|"RAS"|"LPS" = "auto", mesh_unit
 Accepted, detected **by content**: DICOM (any extension, single, multi-frame, compressed), ZIP (nested
 folders), NIfTI-1/2, NRRD/NHDR, STL, OBJ, PLY, GLTF/GLB, TRK, TCK, FSL `bval`/`bvec`.
 
+A surface file may have up to 8,000,000 triangles, 24,000,000 points and 1,000 separate surfaces, a tract file up
+to 5,000,000 streamlines and 60,000,000 points; one with more is rejected with the reason. So are GLTF files with
+compressed geometry (Draco, meshopt), and surfaces with points that are no numbers or lie more than a kilometer
+away. If the header of a surface has the marks `KIND` and `SOURCE` of an export of NeurOptra, the words `estimated`,
+`edited` and `simulated` become part of its name. Where the marks say nothing, the words are taken from the name
+of the file or of the surface in it. A joined file has them with `partly`; if it says nowhere how its surfaces
+were made, the surface has the note `sources_unknown`. The note `facing_unknown` says that a surface has too many
+closed parts that face inward to find out which of them are cavities, so its volume may be wrong.
+
 Files that belong together (`.hdr` and `.img`, `.nhdr` and its data file, `.gltf` and `.bin`, an image
 and its `bval`/`bvec` or JSON description) must lie in the same folder of the same upload or archive.
 If it is not certain which files belong together, the image is rejected with the reason; it is never
@@ -250,6 +266,12 @@ joined with data from another folder.
 Ingest `Job.result = {series_ids, segmentation_ids, mesh_ids, tractogram_ids, rejected: [{file, reason}], warnings: Warning[]}`
 where `Warning = {code, severity: "info"|"warning"|"error", message}`. Many files that were refused for the same
 reason share one entry of `rejected`, whose `file` is then a description such as `120 other files`.
+
+The report on a de-identified upload names no files: `file` only says how many they are and of which type, as in
+`3 files of type .nii`. So that whoever sent them can tell which ones are meant, an entry can have `count`, the
+number of its files, `positions`, their places in the `files` of the upload (from 0), and `archives`, the places
+of the ZIP files that hold its other files. Both lists end after 24 places. With `partial: true` the place of some
+files is not known; these archives then hold at least one of them.
 
 ## 6. Series
 
@@ -271,9 +293,13 @@ derived_from: string|null, registration_id: string|null, created_at}`
   `projection`, `map`, `average` or `phase` (calculated by the scanner), `activation` (with `statistic`),
   `label_map` (with `labels`; the image was made to carry the masks of an uploaded label map).
   `metadata.derived_from` then describes the series it was calculated from, if that came with the same upload.
-* `derived_from` is something else: the id of the series that a deformable registration resampled.
+* `derived_from` is something else: the id of the series that a deformable registration resampled, or of the series of the
+  same upload from which the images were calculated (a reformat, a projection, a map). It is null if that series is not in
+  the case.
 * `warnings` ends with `unregistered` as long as the place of the series relative to the reference series is
-  not known. `severity` is `warning` if the headers contradict each other, else `info`.
+  not known. `severity` is `warning` if the headers contradict each other, else `info`. The copy that a
+  deformable registration made has it until that registration is accepted; until then the copy can only be
+  looked at (409 `registration_unreviewed` for everything that would build on it).
 
 **Order.** `GET /cases/{id}/series` lists the examinations in the order they arrived, and the series of each by
 their number.
@@ -282,7 +308,7 @@ their number.
 is deleted: anatomical images with one time point first; then the best resolution, in steps of half a
 millimeter; then acquired images before reformats, projections and other calculated ones; then by sequence
 (`T1C`, `T1`, `CTA`, `CT`, `T2`, `FLAIR`, `MRA`, `MRV`, `PD`, `SWI`, `OTHER`); then the one with more voxels. The user
-can choose another one (`PATCH /cases/{id}`).
+can choose another one (`PATCH /cases/{id}`), but no deformed copy whose registration was not accepted.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -308,13 +334,16 @@ images are kept from a result whose checks failed.
 | GET | /cases/{id}/registrations | `Registration[]`, newest first |
 | PATCH | /registrations/{id} | `{status: "accepted"\|"rejected"}`, see below |
 
-* Accepting `rigid` or `affine` sets `to_world` of the moving series. Series of the same frame of reference
-  move along, unless the fixed series is one of them; so do series that were registered to it. Another
-  registration that placed this series before goes back to `unreviewed`. Rejecting takes the placement back.
+* Accepting `rigid` or `affine` sets `to_world` of the moving series. The rest of its examination moves along,
+  unless the fixed series belongs to it: series of the same frame of reference or, where a file names none, on
+  the same voxel grid. Once series on one grid lie in different places, only those of the same upload do. Series
+  that were registered to it move along, too. Another registration that placed this series before goes back to
+  `unreviewed`. Rejecting takes the placement back.
 * Accepting `deformable` keeps the resampled series, which lies on the grid of the fixed one. Rejecting deletes
   it (409 `in_use` if segmentations were drawn on it); afterwards it cannot be accepted (409 `result_deleted`).
 * 409 `registration_failed` for `quality: "failed"`, `registration_cycle` if the fixed series was itself placed
-  relative to the moving one, `reference_series` as above.
+  relative to the moving one, `reference_series` as above, `registration_unreviewed` if the fixed series is a
+  deformed copy that nobody has accepted.
 
 ## 7. Jobs
 
@@ -338,8 +367,9 @@ edited_fraction: number|null, reviewed_by: {id, full_name}|null, reviewed_at, me
 mesh_outdated: bool, created_at, updated_at}`
 
 * `method`: `automated` (algorithm working on this patient's voxels), `estimated` (inferred from an atlas or
-  a geometric rule, not directly seen in the image), `manual`, `edited` (automated, estimated or imported,
-  then corrected by a person), `imported`.
+  a geometric rule, not directly seen in the image), `manual`, `edited` (automated or imported, then corrected
+  by a person), `imported`. A corrected estimate stays `estimated`, with its `edited_fraction`, as long as one
+  voxel of the estimate is left in it, and becomes `edited` after that.
 * `volume_ml` is measured in case world, like the volume of a model. It equals the volume in the scan unless
   an accepted affine registration has changed the size of the series; then `limitations` ends with a sentence
   that names the difference in percent and the volume in the scan.
@@ -358,15 +388,21 @@ mesh_outdated: bool, created_at, updated_at}`
 | POST | /cases/{id}/segmentations/auto | `{series_id, structures: StructureKey[], build_meshes: bool = true}` → 202 `Job`, result `{segmentation_ids, mesh_ids, skipped: [{structure, reason}]}` |
 | GET | /cases/{id}/segmentations | `Segmentation[]` |
 | POST | /cases/{id}/segmentations | `{series_id, name, structure, color?}` → 201, an empty mask |
-| GET / PATCH / DELETE | /segmentations/{id} | PATCH `{name?, structure?, color?, review_status?}`. DELETE keeps a model that was built from it, with `segmentation_id: null` |
+| GET / PATCH / DELETE | /segmentations/{id} | PATCH `{name?, structure?, color?, review_status?, reviewed_version?, reviewed_structure?}`. The last two say which version and which structure the reviewer looked at; when one of them was changed since, the answer is 409 `version_conflict` with `current_version`. DELETE keeps a model that was built from it, with `segmentation_id: null` |
 | GET | /segmentations/{id}/mask?version= | Mask bytes, header `X-Mask-Version` |
-| PUT | /segmentations/{id}/mask | Mask bytes; headers `X-Base-Version` (409 `version_conflict` with `current_version` if stale) and optional `X-Edit-Note` (percent-encoded). → `Segmentation`. Unchanged voxels make no new version |
+| PUT | /segmentations/{id}/mask | Mask bytes; headers `X-Base-Version` (409 `version_conflict` with `current_version` if stale) and optional `X-Edit-Note` (percent-encoded). → `Segmentation`. A mask that equals the current one makes no new version and is never refused as stale, so that a save whose answer was lost can be sent again |
 | POST | /segmentations/{id}/duplicate | 201 `Segmentation`. The copy of an edited one starts with the unedited version, so that `edited_fraction` stays true |
-| GET | /segmentations/{id}/versions | `[{version, method, voxel_count, volume_ml, note, created_at, created_by}]`, newest first |
+| GET | /segmentations/{id}/versions | `[{version, method, voxel_count, volume_ml, note, created_at, created_by}]`, newest first. `volume_ml` as above, in case world |
 | POST | /segmentations/{id}/revert | `{version}` → `Segmentation` (as a new version) |
-| POST | /segmentations/{id}/mesh | `MeshOptions` → 202 `Job`, result `{mesh_id, mesh_version_id}`. If there is a model already, it gets an `edited` version that becomes current. Without a voxel: 422 `empty_mask` |
+| POST | /segmentations/{id}/mesh | `MeshOptions` → 202 `Job`, result `{mesh_id, mesh_version_id, replaced_correction}`. If there is a model already, it gets an `edited` version that becomes current. `replaced_correction` is the number of the version that was current until then if a person had corrected that one, else null; `quality.notes` of the new version names it too. Without a voxel: 422 `empty_mask` |
 
 `MeshOptions = {smoothing: "none"|"light"|"standard" = "standard", max_deviation_mm?: number}`
+
+* The copy that a deformable registration made can be segmented, drawn on and built from once its registration is
+  accepted; until then, the answer is 409 `registration_unreviewed`, and automatic segmentation does not use it as
+  a second image. If accepting it would make a structure possible, the `reason` of the capability or of the skipped
+  structure says so.
+* Creating, saving and duplicating a mask need free storage (413 `quota_exceeded`).
 
 ## 9. Meshes
 
@@ -381,23 +417,27 @@ original_version: MeshVersion, current_version: MeshVersion, version_count, outd
 vertex_count, triangle_count, volume_ml: number|null, area_cm2, watertight, manifold, bounds: [[x,y,z],[x,y,z]],
 quality: object, deviation: {max_mm, mean_mm, tolerance_mm}|null, created_at, created_by}`
 
-* `original` versions are written once and can never be replaced or deleted while the case exists.
+* `original` versions are written once and can never be replaced. They are deleted only together with their mesh.
 * `edited` is a correction of the reconstruction and becomes `current_version`. `simulated` is a surgical step
   and never becomes `current_version`, whatever the mesh comes from.
 * `volume_ml` is null when the surface is not closed. All metrics are recomputed by the server.
 * `deviation` compares an `original` version with the voxel surface and an `edited` one with the original. It
-  is null for `simulated` versions, which are meant to differ, and for surfaces that were not built from voxels.
+  is null for `simulated` versions, which are meant to differ, for surfaces that were not built from voxels,
+  and for a version that could not be compared within 60 seconds; `quality.notes` says so then.
 * `outdated` has the same meaning as `mesh_outdated` of a segmentation.
 * The geometry must have triangles (422 `empty_mesh`) and may have up to 512 MB (`NEUROPTRA_MAX_GEOMETRY_MB`).
+* A new mesh, a new version and a mask made from a mesh need free storage (413 `quota_exceeded`).
+* A model built from a series that an affine registration has resized says so in `quality.notes`, like the mask,
+  and so does every correction of it by hand, also one that is made from a surgical step.
 
 | Method | Path | Notes |
 |---|---|---|
 | GET | /cases/{id}/meshes?plan_id= | case-level meshes, plus those of the plan when given |
 | POST | /cases/{id}/meshes | multipart: `meta` = JSON `{name, structure, group?, color, opacity?, origin: "simulation"\|"imported", plan_id?, parent_mesh_id?, label}`, `geometry` = NPMG (gzip allowed) → 201 `Mesh`. `simulation` needs a `plan_id` (422 `plan_required`) |
-| GET / PATCH / DELETE | /meshes/{id} | PATCH `{name?, structure?, group?, color?, opacity?}`. DELETE of an imaging-derived mesh: owner only. A deleted mesh is no longer listed, but its geometry stays readable for the plans that show it |
+| GET / PATCH / DELETE | /meshes/{id} | PATCH `{name?, structure?, group?, color?, opacity?}`. DELETE of an imaging-derived mesh: owner only. A deleted mesh is no longer listed, but its geometry stays readable for the plans that show it. Its versions and files are removed a day later at the earliest, once no plan refers to one of them in any revision |
 | GET | /meshes/{id}/versions | `MeshVersion[]`, newest first |
-| POST | /meshes/{id}/versions | multipart: `meta` = JSON `{kind: "edited"\|"simulated", label, plan_id?, parent_version_id}`, `geometry` → 201 `MeshVersion`. `simulated` needs a `plan_id` (422 `plan_required`); `edited` ignores it, because corrections belong to the case. A geometry that the mesh already has returns the existing version with 200, for `edited` never a simulated one; with `edited` that version becomes current |
-| POST | /meshes/{id}/restore | `{version_id}` → `Mesh`. Makes an `original` or `edited` version current; 409 `simulated_version` for others |
+| POST | /meshes/{id}/versions | multipart: `meta` = JSON `{kind: "edited"\|"simulated", label, plan_id?, parent_version_id, base_version_id?}`, `geometry` → 201 `MeshVersion`. `simulated` needs a `plan_id` (422 `plan_required`); `edited` ignores it, because corrections belong to the case. A geometry that the mesh already has returns the existing version with 200, for `edited` never a simulated one; with `edited` that version becomes current. `base_version_id` is the current version that the client knows: if another one is current by now, an `edited` version is refused with 409 `version_conflict` and `current_version_id`, and nothing is stored |
+| POST | /meshes/{id}/restore | `{version_id, base_version_id?}` → `Mesh`. Makes an `original` or `edited` version current; 409 `simulated_version` for others, and `version_conflict` as above |
 | GET | /mesh-versions/{id}/geometry?lod=0\|1 | NPMG bytes. `lod=1` is a preview of at most 20 000 triangles for progressive loading; never use it for measurement or editing |
 | POST | /meshes/{id}/voxelize | `{series_id, version_id?, name}` → 201 `Segmentation` (mesh → mask), from the current version by default. The surface must be closed (422 `mesh_not_closed`) and enclose a voxel (422 `empty_mask`). From a `simulated` version, `method` is `manual` and `limitations` says so |
 
@@ -416,12 +456,28 @@ length_mm: {min, mean, max}, created_at}`
 `Plan = {id, case_id, name, description, approach, parent_plan_id: string|null, parent_stage_id: string|null,
 revision: int, stage_count, is_preferred: bool, created_by: {id, full_name}, created_at, updated_at, data: PlanData|null}`
 
-`PlanData` is defined in `frontend/src/lib/api/types.ts`. The server checks what the workstation cannot do
-without and refuses anything else with 422: `schema: 1`; the lists `stages`, `viewpoints` and
-`critical_mesh_ids`; in every stage an `id` of its own (1 to 100 characters) and the lists `objects`,
-`operations`, `measurements`, `annotations`, `trajectories` and `clips`, whose entries are objects. Every mesh
-version that the plan refers to must belong to the case (422 `unknown_mesh_version` with `missing`). Other keys
-are allowed anywhere and stored as they are. The document may have up to 10 MB (413 `plan_too_large`).
+`PlanData` is defined in `frontend/src/lib/api/types.ts`. The workstation opens the last plan of a case by itself,
+and it stops at a plan that lacks something it relies on. The server refuses such a plan with 422 and says which
+entry of which stage needs what:
+
+| In | Needed |
+|---|---|
+| the plan | `schema: 1`, the lists `stages`, `viewpoints` and `critical_mesh_ids` |
+| a stage | an `id` of its own (1 to 100 characters) and the lists `objects`, `operations`, `measurements`, `annotations`, `trajectories` and `clips`, whose entries are objects |
+| `objects` | the texts `mesh_id`, `version_id` and `color`, `visible`, `opacity` (0 to 1), `transform` (16 numbers) |
+| `operations` | `params`, `changes`, `metrics` |
+| `measurements` | `points` (can be empty), `value`, `mesh_version_ids`, `created_at` |
+| `annotations` | `text`, `point` |
+| `trajectories` | `name`, `color`, `corridor`, at least two `points`; an `implant`, if there is one, with its `kind` and its sizes |
+| `clips` | `normal` |
+| `camera` and `acpc`, unless null | `position`, `target` and `up`; `ac`, `pc` and `midline` |
+
+A point has three numbers, and numbers are finite. Everything else may be missing. Other keys are allowed anywhere
+and stored as they are. This is checked for what is sent or restored; a plan that is stored already is read, branched
+and copied as it is. Every mesh version that the plan refers to must belong to the case (422 `unknown_mesh_version`
+with `missing`). The document may have up to 10 MB (413 `plan_too_large`).
+All revisions of the plans in the cases of one account together may be as large as its storage for files
+(413 `quota_exceeded`). They are counted separately, so that a full storage keeps nobody from saving a plan.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -431,7 +487,7 @@ are allowed anywhere and stored as they are. The document may have up to 10 MB (
 | PUT | /plans/{id} | `{revision, name?, description?, approach?, is_preferred?, data?}` → `Plan` with `data: null`, because the caller has just sent it. 409 `revision_conflict` with `current_revision` when `revision` is stale. At most one plan of a case is preferred |
 | POST | /plans/{id}/branch | `{name, from_stage_id?}` → 201 `Plan` (stages up to and including `from_stage_id`; 422 `unknown_stage` if there is none) |
 | POST | /plans/{id}/duplicate | `{name}` → 201 `Plan` |
-| DELETE | /plans/{id} | 204; its simulated meshes go with it, except those that other plans use |
+| DELETE | /plans/{id}?revision= | 204; its simulated meshes go with it, except those that other plans use. `revision` is required (422 without it): 409 `revision_conflict` with `current_revision` when somebody has saved the plan since |
 | GET | /plans/{id}/versions | `[{revision, created_at, created_by, stage_count}]` |
 | POST | /plans/{id}/restore | `{revision}` → `Plan` (as a new revision) |
 | POST | /plans/{id}/report | `ReportRequest` → `application/pdf` |
@@ -442,8 +498,20 @@ are allowed anywhere and stored as they are. The document may have up to 10 MB (
 (422 `bad_picture`). `sections` chooses from `summary`, `stages`, `trajectories`, `measurements`, `structures`,
 `imaging`, `notes` and `limitations`. An empty list means all. The limitations are always included, and so is
 the list “Before you rely on this plan” right after the opening. A picture with a `stage_id` gets the words
-“Simulated surgical plan.” or “Reconstruction from medical images.” before its caption. Measurements,
-structures and operations are read from the stored plan, not from the request.
+“Simulated surgical plan.”, “Imported models.” or “Reconstruction from medical images.” before its caption;
+the last one can say in addition “partly estimated” and “with imported models”. A step that shows no surface gets
+the last one, too, and one from which something was taken out the first, also after that structure was deleted. Measurements,
+structures and operations are read from the stored plan, not from the request. Source, review and volume of a structure
+are those of the version that the plan shows, and `Not known` where nothing tells.
+
+“Before you rely on this plan” names among others every step from the first one that is out of date, steps that were
+made from a surface that has been replaced since, structures of which the plan shows another reconstruction than
+the case has now, those of which nothing says how they were made or whether they were reviewed, and those whose images
+have been deleted. Of the margins of a path, a report has only those that somebody kept in a step; the table of
+trajectories says for a path without any that no margin to a critical structure was kept. A kept margin or
+distance whose path or structure has changed or was moved since says so behind its label, for example “(out of date: the
+path has changed since)”. In a plan that was saved before the places of structures were stored with measurements, it is
+“(may be out of date: the structure has been moved)”. The same holds for `measurements.csv`.
 
 **Revisions.** Every PUT is one, and the workstation saves by itself. Kept are the first and the current
 revision, all of the last 24 hours, the last of each hour for 30 days, and then the last of each day.
@@ -461,36 +529,51 @@ prescribes otherwise.
 | POST | /cases/{id}/exports/models | `{items: [{mesh_version_id, name?, color?, transform?: number[16] column-major}], format: "stl"\|"obj"\|"ply"\|"glb", space: "RAS"\|"LPS", combined: bool}` → one file, or a ZIP with `manifest.json`. Too many triangles for one export: 422 `export_too_large` |
 | POST | /cases/{id}/exports/segmentations | `{segmentation_ids, format: "nifti"\|"nrrd"\|"dicom-seg", combined: bool}` → file or ZIP. `dicom-seg` needs a series that was imported from DICOM (422 `no_dicom_source`) |
 | GET | /plans/{id}/measurements.csv | CSV. The first column has the identifier of the case, and another one tells original from simulated anatomy |
-| POST | /cases/{id}/exports/log | `{kind: "screenshot"\|"video", detail?}` → 204, audits exports produced in the browser. Of `detail` it keeps `format`, `view`, `content` (`3d`, `panes`, `turn` or `plan`), the numbers `width`, `height`, `seconds`, `frames`, `count` and `steps`, and `plan_id` and `stage_id`. Everything else is dropped, free text above all |
+| POST | /cases/{id}/exports/log | `{kind: "screenshot"\|"video", detail?}` → 204, audits exports produced in the browser. Of `detail` it keeps `format`, `view`, `content` (`3d`, `panes`, `turn` or `plan`), the numbers `width`, `height`, `seconds`, `frames`, `count`, `steps` and `step` (the position of the step, from 1), and `plan_id` and `stage_id`. For a picture with a second step beside the first, `compared_plan_id`, `compared_stage_id` and `compared_step` name that one. Everything else is dropped, free text above all |
 
-**Models** lie in case world, the coordinates of the reference series. GLB is written in metres, +Y up, as the
+**Models** lie in case world, the coordinates of the reference series. Those of a series that is not aligned lie
+where NeurOptra has placed that series, which nobody has confirmed. GLB is written in metres, +Y up, as the
 format requires, with a root node transform from RAS millimetres. STL, OBJ and PLY say in their header or
 comment `NeurOptra, research only; SPACE=RAS; UNIT=mm; KIND=…; SOURCE=…`, with `SPACE=RAS` or `SPACE=LPS`.
 `KIND` is `original`, `edited` or `simulated`, and `SOURCE` how the structure was found; a file with several
-structures joins the words with `+`. The header of an STL file has 80 bytes and holds as many of these marks as
-fit. In a GLB file they are in the `extras` of each node. The name of a model that is not a plain
-reconstruction ends with `, estimated`, `, edited` or `, simulated`, in the name of the file and inside it.
-In `manifest.json`, a model that the plan has moved has `transform_rows` besides the `kind` of its stored
-version.
+structures joins the words with `+`. Where they apply, more marks follow: `VERSION=n` for an edited or simulated
+surface, `MOVED=yes`, `ALIGNED=no` and `OUTDATED=yes` (the last two say `partly` in a joined file if they hold for some of
+its surfaces). `STATE=nnnnnn` is a number that differs for every state and place of the surfaces; a moved surface has it, and
+a joined file that is not all original. `SOURCE=unknown` means that nothing tells how a surface was made.
+The header of an STL file has 80 bytes and holds as many of these marks as fit, and never `STATE`. Of several sources that
+do not fit it names one with a plus sign, an estimate before all others: `SOURCE=estimated+`. After several kinds there is no
+room for a source, and only the name tells it. In a GLB file the marks are in the `extras` of each node.
+
+The name of a model that is not a plain reconstruction says so at its end, in the name of the file and inside it:
+`, estimated`, `, source unknown`, `, edited v2`, `, simulated v3`, `, moved 483920`, `, not aligned`, `, outdated`, or `, partly …`
+for a joined file, which ends with the number of its state. A long case identifier is shortened in the middle, never this end.
+
+In `manifest.json`, `kind` is what the file shows and `stored_kind` that of the stored version: a reconstruction
+that the plan has only moved is `simulated` with `stored_kind: "original"` and `transform_rows`. `aligned` and `outdated`
+are true, false, or null where nothing tells; for a build before the present one, `outdated` is true or null. A sentence
+`coordinates` is there if a model does not lie in case world, or if nothing says whether it does. `source_method` is that of
+the exported version, `unknown` where nothing tells, and null for imported and simulated surfaces.
 
 **Masks** stay voxel for voxel on the grid of their series and in its coordinates. `manifest.json` names for each
-series `coordinates` (a sentence) and `to_world_rows`: the matrix from the series to case world, 4 × 4, row by
-row, or null if the series is not aligned. A single file of a series that a registration has moved comes in a
-ZIP with this list.
+series `aligned`, `coordinates` (a sentence) and `to_world_rows`: the matrix from the series to case world, 4 × 4, row
+by row. For a series that is not aligned it leads to where NeurOptra puts its models, and the sentence says that this
+place is not confirmed. Each mask has `volume_ml`, the volume that the application shows, and `volume_in_scan_ml`, that of
+the voxels in the file; they differ after an affine registration, and `limitations` says so. A single file of a series
+that a registration has moved comes in a ZIP with this list.
 
 ## 13. Collaboration
 
 | Method | Path | Notes |
 |---|---|---|
 | GET | /cases/{id}/shares | `[{id, user: {id, email, full_name}, permission, expires_at, created_at}]`, for everybody who sees the case |
-| POST | /cases/{id}/shares | owner only. `{email, permission: "view"\|"edit", expires_at?}` → 201; changes the share if this person has one. The grantee must be a verified user (404 `no_such_user`); outside the owner's institution only if its settings allow it (403 `external_sharing_disabled`). Nobody is notified |
+| POST | /cases/{id}/shares | owner only. `{email, permission: "view"\|"edit", expires_at?}` → 201; changes the share if this person has one. The grantee must be a verified user (404 `no_such_user`); outside the owner's institution only if its settings allow it (403 `external_sharing_disabled`). After 20 of these refusals within an hour 429 `too_many_attempts` with `Retry-After`. A wrong `expires_at` is refused before the address is looked up. The answer is the share with `notified`: whether an email went out. It goes out for a new share, not for a changed one, names the email address of the owner and nothing about the case, and is limited to one a day for the same case and person and to five a day from one owner to one person. Without a mail server nobody is notified |
 | PATCH / DELETE | /shares/{id} | PATCH `{permission?, expires_at?}`, owner only. DELETE: the owner, or the person it was given to |
 | GET / POST | /cases/{id}/comments | `Comment = {id, user: {id, full_name}, body, anchor: {plan_id?, stage_id?, point?: [x,y,z]}\|null, resolved, created_at}` |
 | PATCH / DELETE | /comments/{id} | PATCH `{body?, resolved?}`; body only by its author (403 `not_the_author`), `resolved` by everybody who may comment. DELETE: its author or the owner of the case |
 | GET | /cases/{id}/audit | query `action?, before?, limit=100` → `Page<AuditEntry>`, owner only |
 
 `max_share_days` of the owner's institution limits `expires_at`: a later end or none becomes the latest one
-allowed. A share stops working when it expires, and as soon as the institution forbids sharing outside.
+allowed, also when only the permission changes. A share stops working when it expires, and as soon as the institution forbids sharing outside.
 
 ## 14. System
 
@@ -510,15 +593,15 @@ configured, and one that works in the background also not while no worker is run
 |---|---|
 | 400 | `bad_request`, `invalid_gzip`, `invalid_token` |
 | 401 | `not_authenticated`, `session_expired`, `invalid_credentials`, `mfa_required`, `mfa_enrollment_required` |
-| 403 | The case: `owner_only`, `view_only`, `read_only_role`, `not_the_author`, `external_sharing_disabled`. The account: `account_disabled`, `invitation_required`, `admin_only`, `mfa_required_by_institution`. The request: `csrf_failed` |
+| 403 | The case: `owner_only`, `view_only`, `read_only_role`, `case_archived` (nothing in it can be changed until its owner makes it active again), `not_the_author`, `external_sharing_disabled`. The account: `account_disabled`, `invitation_required`, `admin_only`, `mfa_required_by_institution`. The request: `csrf_failed` |
 | 404 | `not_found`, `invalid_invitation`, `no_such_user` |
 | 405 | `method_not_allowed` |
-| 409 | Somebody else was faster: `revision_conflict`, `version_conflict`, `conflict` (what the request refers to was changed or deleted at the same moment). Images: `in_use`, `reference_in_use`, `reference_series`, `registration_failed`, `registration_cycle`, `result_deleted`, `no_original`. Models: `simulated_version`. Uploads: `incomplete_upload`, `upload_closed`. Accounts: `account_exists`, `already_member`, `other_institution`, `last_admin`, `own_account`, `member_active`, `mfa_already_enabled`, `mfa_not_enabled`, `no_pending_setup`, `no_code_needed` |
+| 409 | Somebody else was faster: `revision_conflict`, `version_conflict`, `conflict` (what the request refers to was changed or deleted at the same moment). The case: `jobs_running` (it cannot be archived while something is still being imported or calculated in it). Images: `in_use`, `reference_in_use`, `reference_series`, `registration_failed`, `registration_unreviewed`, `registration_cycle`, `result_deleted`, `no_original`. Models: `simulated_version`. Uploads: `incomplete_upload`, `upload_closed`. Accounts: `account_exists`, `already_member`, `other_institution`, `last_admin`, `own_account`, `member_active`, `mfa_already_enabled`, `mfa_not_enabled`, `no_pending_setup`, `no_code_needed` |
 | 410 | `upload_expired` |
 | 413 | `payload_too_large`, `plan_too_large`, `too_many_files`, `file_too_large`, `upload_too_large`, `quota_exceeded` |
 | 415 | `unsupported_encoding` (a request body that is compressed with anything but gzip) |
 | 422 | `validation_error`, `invalid_value`, `confirmation_required`, `weak_password`, `invalid_password`, `invalid_code`, `checksum_mismatch`, `empty_upload`, `empty_mask`, `empty_mesh`, `too_large`, `plan_required`, `unknown_mesh_version`, `unknown_stage`, `bad_picture`, `export_too_large`, and the codes of the imaging library when a request uses it directly, such as `mesh_not_closed`, `bad_mesh` and `no_dicom_source` |
-| 429 | `locked` and `too_many_invitations`, with `Retry-After`. The reverse proxy of `deploy/` adds `too_many_requests` |
+| 429 | `locked`, `too_many_invitations` and `too_many_attempts` (sharing with addresses that cases cannot be shared with), with `Retry-After`. The reverse proxy of `deploy/` adds `too_many_requests` |
 | 500 | `internal_error` (`detail` names the number of the request in the log), `stored_file_damaged` |
 | 503 | `database_unavailable`, `email_unavailable`, `engine_unavailable` (a part of the program is not installed). The reverse proxy of `deploy/` adds `unavailable` |
 

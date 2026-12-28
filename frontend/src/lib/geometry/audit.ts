@@ -1,8 +1,9 @@
 /** Is a surface closed, manifold and consistently oriented, and if not, what is wrong with it? */
-import { buildEdgeTable, findComponents, isCollapsed, type EdgeTable } from './connectivity';
+import { buildEdgeTable, isCollapsed, type EdgeTable } from './connectivity';
 import { GeometryError, type SolidCheck } from './contract';
 import { findBoundaryLoops } from './loops';
 import { vertexCount, type MeshData } from './mesh';
+import { measureParts, partsInsideOut, type PartSizes } from './outward';
 import { buildTopology } from './topology';
 import { plural } from './validate';
 import { mergeEqualVertices, applyMerge } from './weld';
@@ -53,12 +54,18 @@ export function isClosed(mesh: MeshData): boolean {
  * neighbors repeat their vertices, the mesh with exactly coinciding vertices merged. Null when
  * the surface is open either way.
  */
-export function closedForm(mesh: MeshData): MeshData | null {
-  if (isClosed(mesh)) return mesh;
+export const closedForm = (mesh: MeshData): MeshData | null => closeUp(mesh)?.mesh ?? null;
+
+/** The closed form together with its edges */
+function closeUp(mesh: MeshData): { mesh: MeshData; table: EdgeTable } | null {
+  if (mesh.indices.length === 0) return null;
+  const table = buildEdgeTable(mesh.indices, vertexCount(mesh));
+  if (auditEdges(mesh.indices, table).unbalanced === 0) return { mesh, table };
   const merge = mergeEqualVertices(mesh.positions);
   if (merge.count === vertexCount(mesh)) return null;
   const welded = applyMerge(mesh, merge);
-  return isClosed(welded) ? welded : null;
+  const joined = buildEdgeTable(welded.indices, merge.count);
+  return auditEdges(welded.indices, joined).unbalanced === 0 ? { mesh: welded, table: joined } : null;
 }
 
 /** Six times the volume under each component's triangles, summed per component around a common origin */
@@ -95,15 +102,54 @@ export function signedVolume(mesh: MeshData): number {
 
 /** Checks whether a mesh can take part in Boolean operations and says in plain words what prevents it */
 export function checkSolidity(mesh: MeshData, what = 'This surface'): SolidCheck {
-  if (mesh.indices.length === 0) return { solid: false, problem: `${what} is empty.` };
-  const closed = closedForm(mesh);
-  if (!closed) return { solid: false, problem: describeOpenings(mesh, what) };
-  const { count, ofTriangle } = findComponents(closed.indices, vertexCount(closed));
+  const problem = examine(mesh, what).problem;
+  return { solid: problem === null, problem };
+}
+
+/** The closed form of a mesh that passes this check, or a GeometryError with the reason */
+export function requireSolid(mesh: MeshData, what = 'This surface'): MeshData {
+  const { closed, problem } = examine(mesh, what);
+  if (problem === null) return closed;
+  throw new GeometryError('not_solid', problem);
+}
+
+function examine(mesh: MeshData, what: string): { closed: MeshData; problem: null } | { closed: MeshData | null; problem: string } {
+  if (mesh.indices.length === 0) return { closed: null, problem: `${what} is empty.` };
+  const closed = closeUp(mesh);
+  if (!closed) return { closed, problem: describeOpenings(mesh, what) };
+  return { closed: closed.mesh, problem: describeVolume(closed.mesh, measureParts(closed.mesh, closed.table), what) };
+}
+
+/** Volume that no figure shows. Smoothing and rounding leave specks this small in reconstructed surfaces. */
+const UNSEEN_MM3 = 1;
+
+/** Why a closed surface is not a solid all the same: a part is inside out, or it encloses nothing */
+function describeVolume(closed: MeshData, parts: PartSizes, what: string): string | null {
   let total = 0;
-  for (const volume of componentVolumes(closed, ofTriangle, count)) total += volume;
-  if (total < 0) return { solid: false, problem: `${what} is inside out. Use Repair to turn it the right way.` };
-  if (total === 0) return { solid: false, problem: `${what} is flat and encloses no volume. Use Thicken to give it a thickness.` };
-  return { solid: true, problem: null };
+  let negative = 0;
+  for (const volume of parts.volume) {
+    total += volume;
+    if (volume < 0) negative -= volume;
+  }
+  const unseen = Math.min(UNSEEN_MM3, (total + 2 * negative) / 100);
+  if (negative > unseen) {
+    // Most parts with a negative volume are cavities. That of the others would be subtracted from nothing.
+    const turned = partsInsideOut(closed, parts);
+    let wrong = 0;
+    let right = 0;
+    parts.volume.forEach((volume, part) => {
+      if (!turned?.[part]) right += Math.abs(volume);
+      else if (volume < 0) wrong -= volume;
+    });
+    if (turned && wrong > unseen) {
+      if (right <= unseen) return `${what} is inside out. Use Repair to turn it the right way.`;
+      const many = turned.reduce((sum, isTurned) => sum + isTurned, 0);
+      if (many === 1) return `${what} has a part that is inside out. Use Repair to turn it the right way.`;
+      return `${what} has ${plural(many, 'part')} that are inside out. Use Repair to turn them the right way.`;
+    }
+  }
+  if (total > 0) return null;
+  return negative > unseen ? `${what} encloses no volume.` : `${what} is flat and encloses no volume. Use Thicken to give it a thickness.`;
 }
 
 function describeOpenings(mesh: MeshData, what: string): string {

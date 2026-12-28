@@ -73,6 +73,19 @@ test('an institution is registered, staffed and administered', async ({ page, re
   await expect(status(other, 'Case shared')).toContainText(until);
   await expect(other.getByRole('button', { name: `Until ${until}` })).toBeVisible();
 
+  // Somebody lost the phone and the recovery codes: after an administrator removed the second factor, the password alone is enough.
+  const call = await connect(other);
+  const { secret } = await call('POST', '/account/mfa/setup', { data: { password: resident.password } });
+  await call('POST', '/account/mfa/confirm', { data: { code: oneTimeCode(secret) } });
+  await page.goto('/admin');
+  await page.getByRole('button', { name: `Actions for ${resident.name}` }).click();
+  await page.getByRole('menuitem', { name: 'Remove second factor' }).click();
+  await page.getByRole('dialog', { name: 'Remove the second factor of this member?' }).getByRole('button', { name: 'Remove second factor' }).click();
+  await expect(status(page, 'Second factor removed')).toBeVisible();
+  await other.goto('/cases');
+  await expect(other).toHaveURL(/\/login/);
+  await openCases(other, resident);
+
   // A colleague leaves: the account is disabled, then the cases get a new owner.
   // Cases of somebody who is still active cannot be taken over.
   await page.goto('/admin');
@@ -98,6 +111,7 @@ test('an institution is registered, staffed and administered', async ({ page, re
   // The audit log knows all of it and is intact.
   await page.goto('/admin?section=audit');
   const entry = (action) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: action, exact: true }) });
+  await expect(entry('Second factor of a member removed')).toContainText(resident.name);
   await expect(entry('Account disabled')).toContainText(resident.name);
   await expect(entry('Case transferred')).toContainText(`to ${admin.name}`);
   await expect(entry('Sign-in refused')).toContainText('account disabled');
@@ -116,23 +130,52 @@ test('an institution is registered, staffed and administered', async ({ page, re
   await expect(page.getByRole('heading', { name: 'AI models' })).toBeVisible();
 });
 
-test('a required second factor has to be set up before going on', async ({ page, request }) => {
+test('a required second factor has to be set up before going on', async ({ page, request, browser }) => {
   const admin = await createAccount(request, person('Sven Aune'), { institution: `Clinic ${run}` });
+  const member = person('Ulla Krohn');
   await openCases(page, admin);
-  await page.goto('/admin?section=policy');
-  await page.getByRole('switch', { name: 'Require a second factor' }).click();
-  await page.getByRole('button', { name: 'Save policy' }).click();
 
-  // The rule also applies to the one who made it.
-  await expect(page.getByRole('heading', { name: 'Set up a second factor' })).toBeVisible();
-  await page.goto('/cases');
-  await expect(page.getByRole('heading', { name: 'Set up a second factor' })).toBeVisible();
+  // Whoever requires one needs one first.
+  await page.goto('/admin?section=policy');
+  const rule = page.getByRole('switch', { name: 'Require a second factor' });
+  await expect(rule).toBeDisabled();
+  await page.getByRole('link', { name: 'Settings, Security' }).click();
   await page.getByRole('button', { name: 'Set up second factor' }).click();
-  const secret = await page.locator('code').innerText();
-  await page.getByLabel(/Enter the code/).fill(oneTimeCode(secret));
-  await page.getByRole('checkbox', { name: 'I have saved these codes' }).check();
-  await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page).toHaveURL(/\/cases$/);
+  const dialog = page.getByRole('dialog', { name: 'Set up second factor' });
+  await dialog.getByLabel('Password', { exact: true }).fill(admin.password);
+  await dialog.getByRole('button', { name: 'Continue' }).click();
+  const secret = await dialog.locator('code').innerText();
+  await dialog.getByLabel(/Enter the code/).fill(oneTimeCode(secret));
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByText('Signing in needs your authenticator app or a recovery code.')).toBeVisible();
+  await page.goto('/admin?section=policy');
+  await rule.click();
+  await page.getByRole('button', { name: 'Save policy' }).click();
+  await expect(status(page, 'Policy saved')).toBeVisible();
+
+  // A member without one cannot go on. The password was given a moment ago and is not asked for again.
+  const call = await connect(page);
+  await call('POST', '/institution/invitations', { data: { email: member.email, role: 'resident' } });
+  const elsewhere = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const other = await elsewhere.newPage();
+  await other.goto(await mailLink(request, member.email, /invite|join/i));
+  await other.getByLabel('Full name').fill(member.name);
+  await other.getByLabel('Password', { exact: true }).fill(member.password);
+  await other.getByRole('checkbox').check();
+  await other.getByRole('button', { name: 'Create account' }).click();
+  await expect(other.getByRole('heading', { name: 'Account created' })).toBeVisible();
+  await signIn(other, member);
+  await expect(other.getByRole('heading', { name: 'Set up a second factor' })).toBeVisible();
+  await other.goto('/cases');
+  await expect(other.getByRole('heading', { name: 'Set up a second factor' })).toBeVisible();
+  await other.getByRole('button', { name: 'Set up second factor' }).click();
+  const theirs = await other.locator('code').innerText();
+  await other.getByLabel(/Enter the code/).fill(oneTimeCode(theirs));
+  await other.getByRole('checkbox', { name: 'I have saved these codes' }).check();
+  await other.getByRole('button', { name: 'Continue' }).click();
+  await expect(other).toHaveURL(/\/cases$/);
+  await elsewhere.close();
 
   // And it cannot be turned off again.
   await page.goto('/settings?section=security');

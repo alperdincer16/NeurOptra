@@ -1,0 +1,132 @@
+"""The volume of surfaces whose parts share space (meshing/overlap.py)."""
+
+from __future__ import annotations
+
+import manifold3d
+import numpy as np
+import pytest
+
+from neuroptra.imaging.types import MeshGeometry
+from neuroptra.meshing import overlap, topology
+from neuroptra.meshing.build import mesh_metrics
+
+Solid = manifold3d.Manifold
+
+
+def ball(radius: float, *center: float) -> manifold3d.Manifold:
+    return Solid.sphere(radius, 64).translate(center or (0, 0, 0))
+
+
+def shell(outside: float, inside: float, *center: float) -> manifold3d.Manifold:
+    """A hollow ball: a solid and the cavity in it are two parts of its surface."""
+    return (Solid.sphere(outside, 64) - Solid.sphere(inside, 64)).translate(center or (0, 0, 0))
+
+
+def surface(*solids: manifold3d.Manifold) -> MeshGeometry:
+    """One surface with the surfaces of all of these, which do not know of each other."""
+    points: list[np.ndarray] = []
+    triangles: list[np.ndarray] = []
+    before = 0
+    for solid in solids:
+        mesh = solid.to_mesh64()
+        points.append(np.asarray(mesh.vert_properties)[:, :3])
+        triangles.append(np.asarray(mesh.tri_verts) + before)
+        before += len(points[-1])
+    return topology.as_geometry(np.concatenate(points), np.concatenate(triangles))
+
+
+def union(*solids: manifold3d.Manifold) -> float:
+    """The space inside at least one of them, exactly."""
+    return Solid.batch_boolean(list(solids), manifold3d.OpType.Add).volume()
+
+
+SHARING = {
+    "two balls": (ball(10), ball(10, 12, 1, 2)),
+    "they hardly meet": (ball(10), ball(10, 19, 0, 0)),
+    "one inside the other": (ball(10), ball(4, 2, 1, 2)),
+    "three balls": (ball(10), ball(10, 9, 0, 0), ball(10, 4, 8, 0)),
+    "cubes in line": (Solid.cube((10, 10, 10)), Solid.cube((10, 10, 10)).translate((5, 0, 0))),
+    # What one cavity takes away is there again in the other shell
+    "two shells": (shell(30, 20), shell(30, 20, 6, 3, 4)),
+    "a ball in the wall of a shell": (shell(30, 20), ball(8, 0, 0, 25), ball(5, 0, 3, 2)),
+}
+
+
+@pytest.mark.parametrize("solids", SHARING.values(), ids=SHARING)
+def test_what_parts_of_a_surface_share_counts_once(solids):
+    total, inside = sum(solid.volume() for solid in solids), union(*solids)
+    geometry = surface(*solids)
+    assert topology.measure(geometry).volume_mm3 == pytest.approx(total, rel=1e-6)  # as they are, one by one
+    # Whatever way the triangles face, as long as all of them do it
+    for faces in (geometry.faces, geometry.faces[:, ::-1]):
+        metrics = mesh_metrics(MeshGeometry(geometry.vertices, faces))
+        assert metrics.extra["overlap_mm3"] == pytest.approx(total - inside, rel=2e-3)
+        assert metrics.volume_mm3 == pytest.approx(inside, rel=2e-4)
+
+
+APART = {
+    "one part": (ball(10),),
+    "apart": (ball(10), ball(5, 40, 0, 0), ball(5, 40, 30, 0)),
+    "in the corners of its box": (ball(10), ball(2, 9.5, 9.5, 9.5), ball(2, -9.5, 9.5, 9.5)),
+    "a cavity": (shell(20, 15),),
+    "a ball in a cavity": (shell(20, 15), ball(9, 1, 2, 3)),
+    # The corners of the second one are rounded to other numbers than those of the first
+    "sharing a wall": (
+        Solid.cube((10, 10, 10)).rotate((17, 29, 41)).translate((90, 80, 70)),
+        Solid.cube((10, 10, 10)).translate((10, 0, 0)).rotate((17, 29, 41)).translate((90, 80, 70)),
+    ),
+}
+
+
+@pytest.mark.parametrize("solids", APART.values(), ids=APART)
+def test_parts_that_share_nothing_are_not_said_to_overlap(solids):
+    geometry = surface(*solids)
+    metrics = mesh_metrics(geometry)
+    assert "overlap_mm3" not in metrics.extra
+    assert metrics.volume_mm3 == topology.measure(geometry).volume_mm3
+
+
+def test_nothing_is_searched_where_no_parts_can_meet(monkeypatch):
+    """Most surfaces have one part, or parts beside each other."""
+    monkeypatch.setattr(overlap.raster, "ways_through", None)
+    for solids in (APART["one part"], APART["apart"]):
+        assert mesh_metrics(surface(*solids)).volume_mm3 > 0
+    # An open surface has no volume
+    opened = surface(*SHARING["two balls"])
+    assert mesh_metrics(MeshGeometry(opened.vertices, opened.faces[1:])).volume_mm3 is None
+
+
+def test_very_many_parts_are_searched_as_a_whole(monkeypatch):
+    grid = [ball(1, 3 * x, 3 * y, 3 * z) for x in range(3) for y in range(3) for z in range(3)]
+    solids = (*grid, Solid.cube((3, 1, 1)))
+    want = mesh_metrics(surface(*solids)).extra["overlap_mm3"]
+    assert want == pytest.approx(sum(solid.volume() for solid in solids) - union(*solids), rel=2e-3)
+    monkeypatch.setattr(overlap, "_PARTS", 20)
+    assert mesh_metrics(surface(*solids)).extra["overlap_mm3"] == pytest.approx(want, rel=2e-2)
+    assert "overlap_mm3" not in mesh_metrics(surface(*grid)).extra
+
+
+def comb(prongs: int) -> manifold3d.Manifold:
+    pitch = 100 / prongs
+    outline = [(101.0, 5.0), (101.0, 0.0), (-1.0, 0.0), (-1.0, 5.0)]
+    for left in np.arange(prongs) * pitch:
+        right = left + pitch / 2
+        outline += [(left, 5.0), (left, 100.0), (right, 100.0), (right, 5.0)]
+    return Solid.extrude(manifold3d.CrossSection([np.array(outline[::-1])]), 1.0)
+
+
+def test_a_search_that_would_take_too_long_ends_with_no_figure(monkeypatch):
+    """The exact union of these two needs gigabytes, and ends the whole process when it does not get them."""
+    crossed = surface(comb(400), comb(400).rotate((0, 0, 90)).translate((100, 0, 0.5)))
+    total = topology.measure(crossed).volume_mm3
+    metrics = mesh_metrics(crossed)
+    assert metrics.components == 2 and metrics.extra["overlap_mm3"] is None and metrics.volume_mm3 == total
+
+    # Fewer rays do where the first number is too many
+    balls = surface(*SHARING["two balls"])
+    want = mesh_metrics(balls).extra["overlap_mm3"]
+    monkeypatch.setattr(overlap, "_PAIRS", 100_000)
+    fewer = mesh_metrics(balls).extra["overlap_mm3"]
+    assert fewer != want and fewer == pytest.approx(want, rel=2e-3)
+    monkeypatch.setattr(overlap, "_PAIRS", 1000)
+    assert mesh_metrics(balls).extra["overlap_mm3"] is None

@@ -8,16 +8,19 @@ import type { FlapPose, HandState, Matrix4Elements, OperationMetric, PlanStage, 
 import { toast } from '@/components/ui';
 import { GeometryError } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
+import { CallStopped } from '@/lib/geometry/rpc';
 import { foldFlap, type FlapFold } from '@/lib/surgery/flap';
 import { IDENTITY } from '@/lib/vec';
+import { onCalculating, stopCalculation } from '../calculations';
 import { clearLive } from '../engine/live';
 import { session } from '../session';
 import { worldMesh } from './analysis';
 import { tissueOf, type Tissue } from './anatomy';
 import { findMesh, useCase } from './case';
-import { withFinalIds } from './ids';
+import { finalId, withFinalIds } from './ids';
 import { addMesh, addVersion, caseVersion, changePlan, currentStage, planData, usePlan, type NewMesh, type PlanDocument } from './plan';
-import { clearAdjusted, createStage, handOf, markAdjusted, mergeUpdated, newId, now, placeByHand, STAGE_KINDS, stageIndex, updateObject, updateStage } from './plan-data';
+import { clearAdjusted, createStage, exchangeVersion, handOf, markAdjusted, mergeUpdated, newId, now, placeByHand, STAGE_KINDS, stageIndex, updateObject, updateStage } from './plan-data';
+import { CHANGED, objectIn, sayWhere, stageNow, stepHere, stillShown, type Shown } from './target';
 import { useUi } from './ui';
 import { view } from './view';
 import { mainScene } from '../views/panes';
@@ -83,18 +86,23 @@ export const operationType = (type: string): OperationType | undefined => regist
  */
 export const pending: { current: { finish(): Promise<void>; drop(): void } | null } = { current: null };
 
-export const useBusy = create<{ label: string | null; since: number }>(() => ({ label: null, since: 0 }));
+/** `stop` ends the task. It is there while something is being calculated, because only that can be stopped. */
+export const useBusy = create<{ label: string | null; since: number; stop: (() => void) | null }>(() => ({ label: null, since: 0, stop: null }));
 
-/** Runs one task at a time with a visible label; failures become a message. */
-export async function busy<R>(label: string, task: () => Promise<R>): Promise<R | null> {
+/**
+ * Runs one task at a time with a visible label; failures become a message. The user can stop it
+ * while it calculates, see `stoppable`.
+ */
+export async function busy<R>(label: string, task: (going: () => void) => Promise<R>): Promise<R | null> {
   if (useBusy.getState().label) {
     toast.info('Please wait', { description: `“${useBusy.getState().label}” is still running.` });
     return null;
   }
   useBusy.setState({ label, since: performance.now() });
   try {
+    // Strokes that a tool still holds back are not part of the task: stopping it does not lose them.
     await pending.current?.finish();
-    return await task();
+    return await stoppable(label, task);
   } catch (error) {
     if (!session().signal.aborted) toast.error(`${label} did not work`, error);
     return null;
@@ -103,7 +111,61 @@ export async function busy<R>(label: string, task: () => Promise<R>): Promise<R 
   }
 }
 
-export function contextFor(objects: StageObject[]): OperationContext {
+const OFFER_STOP_AFTER_MS = 5000;
+const OFFER_STOP_FOR_MS = 15_000;
+/**
+ * Runs a task that the user waits for. While the geometry engine calculates for it, the user can
+ * stop it: the engine is restarted and nothing is changed. When that takes long, a message says so.
+ * A task that goes on after an error of the engine asks with `going` whether it still may, before it
+ * writes.
+ */
+export async function stoppable<R>(what: string, task: (going: () => void) => Promise<R>): Promise<R | null> {
+  const { geometry } = session();
+  let ended = false;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout>;
+  let calculation = new AbortController();
+  const stop = (): void => {
+    if (ended) return void toast.info(`${what} has already ended`);
+    if (stopCalculation(geometry)) stopped = true;
+    else toast.info('This cannot be stopped right now', { description: 'A surface is being loaded or the result is being stored.' });
+  };
+  const offer = (): void => {
+    // The offer goes when there is nothing left to stop.
+    toast.info(`${what} is taking a while`, { description: 'You can wait or stop it. Stopping changes nothing.', action: { label: 'Stop', run: stop }, durationMs: OFFER_STOP_FOR_MS, signal: calculation.signal });
+    timer = setTimeout(offer, OFFER_STOP_FOR_MS);
+  };
+  const withdraw = (): void => {
+    clearTimeout(timer);
+    calculation.abort();
+    useBusy.setState({ stop: null });
+  };
+  const unwatch = onCalculating(geometry, (calculating) => {
+    if (!calculating) return withdraw();
+    calculation = new AbortController();
+    timer = setTimeout(offer, OFFER_STOP_AFTER_MS);
+    useBusy.setState({ stop });
+  });
+  try {
+    return await task(() => {
+      if (stopped) throw new CallStopped();
+    });
+  } catch (error) {
+    if (!(error instanceof CallStopped)) throw error;
+    toast.info(`${what} was stopped`, { description: 'Nothing was changed.' });
+    return null;
+  } finally {
+    ended = true;
+    unwatch();
+    withdraw();
+  }
+}
+
+/**
+ * `read` collects the structures whose surface the operation asks for. With `going`, an operation
+ * that was stopped does not get to the next one, also when it carries on after an error.
+ */
+export function contextFor(objects: StageObject[], read?: Set<string>, going?: () => void): OperationContext {
   const cache = new Map<string, Promise<MeshData>>();
   const find = (meshId: string) => {
     const object = objects.find((o) => o.mesh_id === meshId);
@@ -113,6 +175,8 @@ export function contextFor(objects: StageObject[]): OperationContext {
   return {
     objects,
     mesh(meshId) {
+      going?.();
+      read?.add(meshId);
       let mesh = cache.get(meshId);
       if (!mesh) {
         const object = find(meshId);
@@ -130,37 +194,46 @@ export function contextFor(objects: StageObject[]): OperationContext {
   };
 }
 
-/** Runs an operation on the active step and commits it. Returns false when nothing changed. */
+/**
+ * Runs an operation on the step that is shown and commits it there, also when another step is
+ * chosen meanwhile. Returns null when nothing was changed.
+ */
 export async function runOperation<P extends object>(operation: OperationType<P>, params: P, busyLabel: string, step = operation.step): Promise<OperationResult | null> {
-  const stage = currentStage();
-  return busy(busyLabel, async () => {
-    const result = await operation.run(contextFor(stage.objects), params);
-    if (currentStage().id !== stage.id) throw new Error('The step was changed while the operation was running. Try again.');
-    await commit(operation.type, { step, ...result, params: { ...(params as Record<string, unknown>), ...result.params } });
+  const here = stepHere();
+  return busy(busyLabel, async (going) => {
+    const stage = here();
+    const wanted = withFinalIds(params);
+    const read = new Set<string>();
+    const result = await operation.run(contextFor(stage.objects, read, going), wanted);
+    going();
+    touchedBy(result).forEach((id) => read.add(id));
+    await commit(operation.type, { step, ...result, params: { ...(wanted as Record<string, unknown>), ...result.params } }, stage.id, stage.objects.filter((o) => read.has(o.mesh_id)));
     result.notes?.forEach((note) => toast.info(note));
     return result;
   });
 }
+/** Structures that a result changes or takes out of the step */
+const touchedBy = ({ changes, removed }: OperationResult): string[] => [...(changes ?? []).map((change) => change.meshId), ...(removed ?? [])];
 
-/** Writes new geometry into a step. The previous versions stay as they are. */
-export async function applyResult(stage: PlanStage, type: string, result: OperationResult, reuse: string[] = []): Promise<PlanStage> {
-  const changes: PlanStage['operations'][number]['changes'] = [];
-  let { objects } = stage;
-  for (const change of result.changes ?? []) {
-    const object = objects.find((o) => o.mesh_id === change.meshId);
-    if (!object) continue;
-    const versionId = await addVersion(change.meshId, change.mesh, { kind: 'simulated', label: result.label, parent: object.version_id });
-    changes.push({ mesh_id: change.meshId, before_version_id: object.version_id, after_version_id: versionId });
-    objects = objects.map((o) =>
-      o === object ? { ...o, version_id: versionId, transform: IDENTITY, flap: change.flap === undefined ? (o.flap ?? null) : change.flap, visible: change.hidden ? false : o.visible, opacity: change.solid ? 1 : o.opacity } : o,
-    );
+/** New geometry of a result as it was put into the store: a version for each change, null where the step lacks the structure, and what was created. */
+interface Stored { versions: (string | null)[]; created: StageObject[] }
+/** Stores new geometry for a step. The previous versions stay as they are, and so does the step. */
+async function store(stage: PlanStage, result: OperationResult, reuse: string[] = []): Promise<Stored> {
+  const latest = new Map(stage.objects.map((o) => [o.mesh_id, o.version_id]));
+  const versions: Stored['versions'] = [];
+  for (const { meshId, mesh } of result.changes ?? []) {
+    const parent = latest.get(meshId);
+    const id = parent === undefined ? null : await addVersion(meshId, mesh, { kind: 'simulated', label: result.label, parent });
+    if (id) latest.set(meshId, id);
+    versions.push(id);
   }
+  const created: StageObject[] = [];
   for (const [i, creation] of (result.created ?? []).entries()) {
     const { mesh, fold, transform, hidden, material, ...spec } = creation;
     // A step that is computed again keeps the objects it created before, with their colors and names.
     const known = reuse[i] && findMesh(reuse[i]) ? reuse[i] : null;
     let object: StageObject = known
-      ? { ...(objects.find((o) => o.mesh_id === known) ?? (await blankObject(known))), version_id: await addVersion(known, mesh, { kind: 'simulated', label: result.label, parent: null }), flap: null }
+      ? { ...(stage.objects.find((o) => o.mesh_id === known) ?? blankObject(known)), version_id: await addVersion(known, mesh, { kind: 'simulated', label: result.label, parent: null }), flap: null }
       : { ...(await addMesh(spec, mesh)), visible: !hidden, ...(material ? { material } : {}) };
     object = { ...object, transform: transform ?? IDENTITY };
     if (fold) {
@@ -168,6 +241,24 @@ export async function applyResult(stage: PlanStage, type: string, result: Operat
       const folded = await addVersion(object.mesh_id, foldFlap(mesh, fold), { kind: 'simulated', label: result.label, parent: rest });
       object = { ...object, version_id: folded, flap: { ...fold, rest_version_id: rest } };
     }
+    created.push(object);
+  }
+  return { versions, created };
+}
+/** A step with a stored result in it. Whatever the result does not touch stays as the step has it. */
+function withResult(stage: PlanStage, type: string, result: OperationResult, { versions, created }: Stored): PlanStage {
+  const changes: PlanStage['operations'][number]['changes'] = [];
+  let { objects } = stage;
+  for (const [i, change] of (result.changes ?? []).entries()) {
+    const object = objects.find((o) => o.mesh_id === change.meshId);
+    const versionId = versions[i];
+    if (!object || !versionId) continue;
+    changes.push({ mesh_id: change.meshId, before_version_id: object.version_id, after_version_id: versionId });
+    objects = objects.map((o) =>
+      o === object ? { ...o, version_id: versionId, transform: IDENTITY, flap: change.flap === undefined ? (o.flap ?? null) : change.flap, visible: change.hidden ? false : o.visible, opacity: change.solid ? 1 : o.opacity } : o,
+    );
+  }
+  for (const object of created) {
     changes.push({ mesh_id: object.mesh_id, before_version_id: null, after_version_id: object.version_id });
     objects = [...objects.filter((o) => o.mesh_id !== object.mesh_id), object];
   }
@@ -191,7 +282,7 @@ export async function applyResult(stage: PlanStage, type: string, result: Operat
     operations: [...stage.operations, { id: newId(), type, label: result.label, at: now(), params: result.params ?? {}, changes, metrics: result.metrics ?? [], ...(hand ? { hand } : {}) }],
   };
 }
-async function blankObject(meshId: string): Promise<StageObject> {
+function blankObject(meshId: string): StageObject {
   const mesh = findMesh(meshId);
   return {
     mesh_id: meshId, version_id: '', visible: true, opacity: mesh?.opacity ?? 1, color: mesh?.color ?? '#cccccc', wireframe: false, locked: false, transform: IDENTITY, flap: null,
@@ -208,30 +299,40 @@ function startsStep(stage: PlanStage, step: StageKind | undefined): step is Stag
   return useUi.getState().autoSteps && stage.operations.length > 0 && stage.kind !== step && stage.kind !== 'custom';
 }
 
-/** `stageId`: the step the result belongs to, when work was finished after another one was chosen. */
-export async function commit(type: string, outcome: OperationResult, stageId = currentStage().id): Promise<void> {
-  const result = withFinalIds(outcome);
-  if (!result.changes?.length && !result.created?.length && !result.removed?.length) return;
-  const before = planData().stages.find((s) => s.id === stageId);
-  if (!before) throw new Error('The step this belongs to has been deleted.');
+/**
+ * Writes a result into the step it was made in, or into a new step after that one, as one change
+ * that can be undone. `read`: the structures as the tool read them there; the ones the result
+ * changes count as they are now when the tool does not say. The result is refused when the step
+ * shows them otherwise by the time it is stored. Whatever else happened in the step meanwhile
+ * stays. Returns the step that was written.
+ */
+export async function commit(type: string, outcome: OperationResult, stageId = currentStage().id, read: readonly Shown[] = []): Promise<PlanStage | null> {
+  if (!outcome.changes?.length && !outcome.created?.length && !outcome.removed?.length) return null;
+  const before = stageNow(stageId);
+  const made = withFinalIds(outcome);
+  const touched = touchedBy(made);
+  const known = withFinalIds(read);
+  const basis: Shown[] = [...known, ...before.objects.filter((o) => touched.includes(o.mesh_id) && !known.some((k) => k.mesh_id === o.mesh_id))];
+  if (made.changes?.some(({ meshId }) => !basis.some((o) => o.mesh_id === meshId))) throw new Error(CHANGED);
+  stillShown(before, basis);
+  const stored = withFinalIds(await store(before, made));
+
+  // From here on nothing waits: the result goes into the step as it is at this moment.
+  const stage = stageNow(stageId);
+  stillShown(stage, basis);
+  const result = withFinalIds(made);
   const { step } = result;
-  if (startsStep(before, step)) {
-    const stage = await applyResult({ ...createStage(STAGE_KINDS[step].label, step, before), camera: mainScene()?.camera() ?? view().camera }, type, result);
-    if (currentStage().id === stageId) clearLive();
-    changePlan(result.label, (document) => {
-      const { data } = document;
-      return { ...document, data: { ...data, stages: data.stages.toSpliced(stageIndex(data, stageId) + 1, 0, stage), active_stage_id: data.active_stage_id === stageId ? stage.id : data.active_stage_id } };
-    });
-    return;
-  }
-  const stage = await applyResult(before, type, result);
+  const next = startsStep(stage, step)
+    ? withResult({ ...createStage(STAGE_KINDS[step].label, step, stage), camera: mainScene()?.camera() ?? view().camera }, type, result, stored)
+    : withResult(stage, type, result, stored);
   if (currentStage().id === stageId) clearLive();
-  // What was set by hand no longer holds for the objects this operation made, in the step as it is now.
-  const made = stage.operations.at(-1)!.changes.map((change) => change.mesh_id);
-  changePlan(result.label, (document) => ({
-    ...document,
-    data: updateStage(document.data, stage.id, (now_) => ({ ...clearAdjusted(now_, made), objects: stage.objects, operations: stage.operations, updated_at: stage.updated_at })),
-  }));
+  changePlan(result.label, (document) => {
+    const { data } = document;
+    if (next.id === stageId) return { ...document, data: updateStage(data, stageId, () => next) };
+    return { ...document, data: { ...data, stages: data.stages.toSpliced(stageIndex(data, stageId) + 1, 0, next), active_stage_id: data.active_stage_id === stageId ? next.id : data.active_stage_id } };
+  });
+  sayWhere(next, stageId);
+  return next;
 }
 
 /**
@@ -240,17 +341,21 @@ export async function commit(type: string, outcome: OperationResult, stageId = c
  */
 export async function refold(meshId: string, change: Partial<FlapFold>, stageId: string = currentStage().id): Promise<void> {
   const stage = planData().stages.find((s) => s.id === stageId);
-  const object = stage?.objects.find((o) => o.mesh_id === meshId);
-  if (!stage || !object?.flap) return;
+  const object = stage && objectIn(stage, meshId);
+  if (!object?.flap) return;
   const { rest_version_id, ...before } = object.flap;
   const fold = { ...before, ...change };
   const rest = await session().meshes.load({ id: rest_version_id, triangle_count: 0 }, 0);
   const versionId = await addVersion(meshId, foldFlap(rest, fold), { kind: 'simulated', label: `Reflected ${Math.round(fold.angle_deg)}°`, parent: rest_version_id });
-  if (currentStage().id === stage.id) clearLive();
-  changePlan(`Reflect ${findMesh(meshId)?.name ?? 'flap'}`, (document) => ({
+  // The cut, or the fold before this one, may have been undone meanwhile. A flap that was only moved is folded where it is.
+  const shown = objectIn(stageNow(stageId), meshId);
+  if (shown?.version_id !== finalId(object.version_id) || shown.flap?.rest_version_id !== finalId(rest_version_id)) throw new Error(CHANGED);
+  if (currentStage().id === stageId) clearLive();
+  const id = finalId(meshId);
+  changePlan(`Reflect ${findMesh(id)?.name ?? 'flap'}`, (document) => ({
     ...document,
-    data: updateStage(document.data, stage.id, (s) => markAdjusted({ ...s, updated_at: now(), objects: s.objects.map((o) => (o.mesh_id === meshId ? { ...o, version_id: versionId, flap: { ...fold, rest_version_id } } : o)) }, meshId, 'folded')),
-  }), { merge: `fold:${meshId}` });
+    data: updateStage(document.data, stageId, (s) => markAdjusted({ ...updateObject(s, id, { version_id: versionId, flap: { ...fold, rest_version_id } }), updated_at: now() }, id, 'folded')),
+  }), { merge: `fold:${id}` });
 }
 
 /**
@@ -290,29 +395,32 @@ export function canCorrect(object: StageObject): boolean {
 
 /**
  * Replaces a reconstruction by a corrected one, in every step that shows it unchanged. The
- * original stays available as version 1; steps built on the old shape are flagged.
+ * original stays available as version 1; steps built on the old shape are flagged. Refused when
+ * the reconstruction is another one by the time the new one is stored. `check` is asked then as
+ * well and throws when what the correction was made from is gone. Returns the new version.
  */
-export async function commitCorrection(meshId: string, mesh: MeshData, label: string): Promise<void> {
+export async function commitCorrection(meshId: string, mesh: MeshData, label: string, check?: () => void): Promise<string | null> {
   const before = baseVersion(meshId);
-  if (!before) return;
-  replaceReconstruction(meshId, await addVersion(meshId, mesh, { kind: 'edited', label, parent: before }), label);
+  if (!before) return null;
+  const versionId = await addVersion(meshId, mesh, { kind: 'edited', label, parent: before });
+  check?.();
+  if (baseVersion(meshId) !== finalId(before)) throw new Error(CHANGED);
+  replaceReconstruction(meshId, versionId, label);
+  return versionId;
 }
-/** Makes another version of a structure its reconstruction, wherever the current one is shown unchanged. */
-export function replaceReconstruction(meshId: string, versionId: string, label: string): void {
-  const before = baseVersion(meshId);
-  if (!before || before === versionId) return;
+/**
+ * Makes another version of a structure its reconstruction, in every step that shows `shown` of it:
+ * the current reconstruction, or the older one that a plan started from. Steps whose operations
+ * worked on that one are flagged.
+ */
+export function replaceReconstruction(meshId: string, versionId: string, label: string, shown = baseVersion(meshId)): void {
+  if (!shown || shown === versionId) return;
   clearLive();
-  changePlan(label, (document) => {
-    const at = now();
-    const touched = new Set<string>();
-    const stages = document.data.stages.map((stage) => {
-      if (!stage.objects.some((o) => o.mesh_id === meshId && o.version_id === before)) return stage;
-      touched.add(stage.id);
-      const base = stage.based_on && touched.has(stage.based_on.stage_id) ? { ...stage.based_on, updated_at: at } : stage.based_on;
-      return { ...stage, based_on: base, updated_at: at, objects: stage.objects.map((o) => (o.mesh_id === meshId && o.version_id === before ? { ...o, version_id: versionId } : o)) };
-    });
-    return { corrected: { ...document.corrected, [meshId]: versionId }, data: { ...document.data, stages } };
-  });
+  changePlan(label, (document) => ({
+    // What counts as the reconstruction already is no correction that the case has to be told.
+    corrected: versionId === baseVersion(meshId, document) ? document.corrected : { ...document.corrected, [meshId]: versionId },
+    data: exchangeVersion(document.data, meshId, shown, versionId),
+  }));
 }
 
 /**
@@ -322,7 +430,7 @@ export function replaceReconstruction(meshId: string, versionId: string, label: 
  * before the operations that followed it, and at the end.
  */
 export async function updateFollowing(fromStageId: string): Promise<{ updated: string[]; kept: string[]; changed: string[] } | null> {
-  return busy('Updating the following steps', async () => {
+  return busy('Updating the following steps', async (going) => {
     const start = planData().stages;
     let stages = start;
     const updated: string[] = [];
@@ -349,9 +457,10 @@ export async function updateFollowing(fromStageId: string): Promise<{ updated: s
       };
       for (const operation of stage.operations) {
         next = await applyHand(next, operation.hand, stage.objects);
-        const result = await operationType(operation.type)!.run(contextFor(next.objects), operation.params);
+        const result = await operationType(operation.type)!.run(contextFor(next.objects, undefined, going), operation.params);
+        going();
         const reuse = operation.changes.filter((c) => c.before_version_id === null).map((c) => c.mesh_id);
-        next = await applyResult(next, operation.type, { ...result, params: { ...operation.params, ...result.params } }, reuse);
+        next = withResult(next, operation.type, { ...result, params: { ...operation.params, ...result.params } }, await store(next, result, reuse));
         next = {
           ...next,
           objects: next.objects.map((o) => {
@@ -363,11 +472,14 @@ export async function updateFollowing(fromStageId: string): Promise<{ updated: s
       stages = stages.with(i, await applyHand(next, handOf(stage), stage.objects));
       updated.push(stage.name);
     }
-    // The plan may have changed while this was computing: only what was computed is written.
+    // The plan may have changed while this was computing: only what was computed is written. Its new
+    // structures may have their final ids by now, which the steps this started from do not know.
     let changed: string[] = [];
     if (updated.length) {
+      const before = withFinalIds(start);
+      const computed = stages.map((stage, i) => (stage === start[i] ? before[i] : withFinalIds(stage)));
       changePlan('Update following steps', (document) => {
-        const merged = mergeUpdated(document.data.stages, start, stages);
+        const merged = mergeUpdated(document.data.stages, before, computed);
         changed = merged.skipped;
         return { ...document, data: { ...document.data, stages: merged.stages } };
       });

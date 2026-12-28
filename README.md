@@ -25,7 +25,7 @@ Every surface stays tied to the images it came from, and no step overwrites the 
 | Registration | Rigid, affine and deformable registration of series, with an error estimate that you accept or reject |
 | Segmentation | Automatic methods where the images support them (see below), brush, eraser, contours, region growing, thresholds, morphology, Boolean operations, review states |
 | Surfaces | Masks to closed surfaces in patient coordinates, versions, deviation from the original |
-| Mesh editing | Selection, sculpting, cutting, Booleans, extrusion, hole filling, remeshing, simplification, repair, transforms, all as real geometry in a Web Worker |
+| Mesh editing | Selection, sculpting, cutting, Booleans, extrusion, hole filling, remeshing, simplification, repair, transforms, all as real geometry; the long calculations run in a Web Worker |
 | Surgery | Skin incisions and flaps, muscle, craniotomy with burr holes, drilling, dural opening, corridors, resection with extent of resection, trajectories and electrodes with distances to critical structures. Spinal steps (laminectomy, pedicle screws with a breach check) exist, but work on the spine is on hold: they were tried on the computed sample case only and were not part of the independent review |
 | Plans | A timeline of steps that never overwrites earlier ones, branches, comparison, playback |
 | Output | Surfaces (STL, OBJ, PLY, glTF), masks (NIfTI, NRRD, DICOM SEG), screenshots, video, PDF report, PowerPoint, CSV |
@@ -39,7 +39,7 @@ NeurOptra says in the interface when a function is not available. In short:
 |---|---|
 | Tumor, edema, vessels, nerves and other structures without a classical method | A trained model that you install yourself. NeurOptra ships no weights. `docs/AI_MODELS.md` describes the adapter for nnU-Net and MONAI models and how a model is declared. A GPU worker is advisable. |
 | Structures that the images cannot show (for example bone in MR) | Other images. Where a method can only estimate, the result is labeled *Estimated*. Nothing is invented. |
-| Fiber tracts and activation maps | Import of a tractography or an fMRI result computed elsewhere; NeurOptra does not compute them from raw DTI or fMRI. It measures how far fibers are from a planned path, the tumor and the cavity. Activation maps are only shown on the images. |
+| Fiber tracts and activation maps | Import of a tractography or an fMRI result computed elsewhere; NeurOptra does not compute them from raw DTI or fMRI. It measures how far fibers are from a planned path, the tumor and the cavity. An activation map is shown on the images; a threshold turns it into a mask and a surface, which is measured like any other structure. |
 | Tissue behavior (brain shift, retraction forces, bleeding) | Not simulated. Retraction and flaps are geometric. A biomechanical model would be new work. |
 | Production operation | PostgreSQL, Redis and Celery workers, object storage, a reverse proxy with TLS, mail, backups: `docs/DEPLOYMENT.md`. |
 | Use with patients | Clinical validation, a quality system and regulatory work that have not been done. |

@@ -109,9 +109,7 @@ SERIES = (256, 256, 160)
 MEMORY = {
     "inside_at_voxels": 1.5,  # its result: one byte
     "winding_at_voxels": 1.5,  # its result: one byte, unless a ray crosses the surface more than 127 times
-    # Asks for the winding numbers and makes its mask of them in two steps: three bytes. One byte as
-    # soon as it asks for what is inside.
-    "mask_from_mesh": 3.5,
+    "mask_from_mesh": 1.5,  # its result: one byte. It asks for what is inside, not for winding numbers
 }
 
 

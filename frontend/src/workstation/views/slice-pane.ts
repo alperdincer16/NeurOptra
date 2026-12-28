@@ -3,7 +3,7 @@ import { formatMeasure } from '@/lib/format';
 import { along, directionLetters, dot, scale, sub } from '@/lib/vec';
 import { contourPath, planeContour } from '../engine/contour';
 import type { MaskLayer, SlicePlane, VolumeLayer } from '../engine/slice-renderer';
-import { gridCorners, gridMiddle, gridOf, stepSlices, type Grid } from '../engine/volume';
+import { betweenSlices, gridCorners, gridMiddle, gridOf, stepSlices, type Grid } from '../engine/volume';
 import { session } from '../session';
 import { findSeries, useCase } from '../state/case';
 import { currentStage } from '../state/plan';
@@ -23,6 +23,14 @@ type Gesture = 'tool' | 'cursor' | 'pan' | 'window' | 'tilt' | null;
 export function compareSeries(state: Pick<ViewState, 'seriesId' | 'compareSeriesId'> = view(), all: Series[] = useCase.getState().series): Series | undefined {
   return all.find((series) => series.id === state.compareSeriesId) ?? all.find((series) => series.id !== state.seriesId);
 }
+
+/** Whether a series is the one that the second pane shows. */
+export function inSecondPane(series: Pick<Series, 'id'>, state: Pick<ViewState, 'layout' | 'seriesId' | 'compareSeriesId'> = view()): boolean {
+  return state.layout === 'images' && compareSeries(state)?.id === series.id;
+}
+
+/** The way along which the slices of a pane count up: towards superior, anterior or right, from whichever side it is seen. */
+export const countingDirection = (normal: Vec3): Vec3 => scale(normal, normal[0] + normal[1] + normal[2] >= 0 ? 1 : -1);
 
 /** Movement of the wheel that makes one slice where it arrives in small parts, as from a touchpad. */
 const WHEEL_STEP = 40;
@@ -100,9 +108,7 @@ export class SlicePane extends Pane {
    * the series, every step ends on an acquired slice; see `stepSlices`. Without a series, a step is one millimeter.
    */
   scroll(slices: number): void {
-    const { normal } = sliceAxes(this.kind);
-    // Upwards in the list of slices is always towards superior, anterior or right.
-    const direction = scale(normal, normal[0] + normal[1] + normal[2] >= 0 ? 1 : -1);
+    const direction = countingDirection(sliceAxes(this.kind).normal);
     const { series } = this;
     setView({ cursor: series ? stepSlices(gridOf(series), view().cursor, direction, slices) : along(view().cursor, direction, slices) });
   }
@@ -264,7 +270,10 @@ export class SlicePane extends Pane {
     const load = session().images.state(series.id, Math.min(state.frame, series.frames - 1));
     const name = series.sequence === 'OTHER' ? series.description : series.sequence;
     if (w > 220) drawText(ctx, name.slice(0, 26), 10, 34, { color: '#a3b2c9' });
-    if (image && image.texture.reduction > 1 && w > 260) drawText(ctx, `shown at 1/${image.texture.reduction} resolution`, 10, 50, { color: '#e5ab4f' });
+    const reduced = !!image && image.texture.reduction > 1 && w > 260;
+    if (reduced) drawText(ctx, `shown at 1/${image.texture.reduction} resolution`, 10, 50, { color: '#e5ab4f' });
+    // The picture is then a mix of the two. A slab is one of many slices, and its thickness is written on the other side.
+    if (image && state.smooth && state.slab.mode === 'none' && betweenSlices(gridOf(series), state.cursor, plane.normal)) drawText(ctx, 'between two slices', 10, reduced ? 66 : 50, { color: '#a3b2c9' });
     if (!image) {
       const text = load?.status === 'error' ? load.message : `Loading image ${load?.status === 'loading' ? `${Math.round(load.progress * 100)}%` : ''}`;
       drawText(ctx, text, w / 2, h / 2 - 14, { font: `12px ${SANS}`, align: 'center', color: load?.status === 'error' ? '#f0847c' : '#a3b2c9' });

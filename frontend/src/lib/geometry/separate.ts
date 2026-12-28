@@ -6,7 +6,7 @@ import { GeometryError } from './contract';
 import { windingNumber } from './intersections';
 import { surfaceArea } from './measure';
 import { vertexCount, type MeshData } from './mesh';
-import { mergeMeshes, subsetMesh } from './parts';
+import { mergeMeshes, splitByLabel, subsetMesh } from './parts';
 import { assertMesh, assertSelection, faceFlags } from './validate';
 import { mergeEqualVertices } from './weld';
 
@@ -108,45 +108,6 @@ function connectedPieces(mesh: MeshData): { ofTriangle: Uint32Array; count: numb
     ofTriangle[t] = label[root];
   }
   return { ofTriangle, count };
-}
-
-/** One compact mesh per label, in time linear in the size of the mesh whatever the number of labels */
-export function splitByLabel(mesh: MeshData, { ofTriangle, count }: { ofTriangle: Uint32Array; count: number }): MeshData[] {
-  const { indices, positions } = mesh;
-  const start = new Uint32Array(count + 1);
-  for (let t = 0; t < ofTriangle.length; t++) start[ofTriangle[t] + 1]++;
-  for (let i = 0; i < count; i++) start[i + 1] += start[i];
-  const cursor = start.slice(0, count);
-  const order = new Uint32Array(ofTriangle.length);
-  for (let t = 0; t < ofTriangle.length; t++) order[cursor[ofTriangle[t]]++] = t;
-  const renumbered = new Uint32Array(positions.length / 3);
-  const members = new Uint32Array(positions.length / 3);
-  const stamp = new Uint32Array(positions.length / 3).fill(NONE);
-  const parts: MeshData[] = [];
-  for (let i = 0; i < count; i++) {
-    const partIndices = new Uint32Array(3 * (start[i + 1] - start[i]));
-    let used = 0;
-    for (let k = start[i], out = 0; k < start[i + 1]; k++) {
-      for (let c = 3 * order[k]; c < 3 * order[k] + 3; c++) {
-        const v = indices[c];
-        if (stamp[v] !== i) {
-          stamp[v] = i;
-          members[used] = v;
-          renumbered[v] = used++;
-        }
-        partIndices[out++] = renumbered[v];
-      }
-    }
-    const partPositions = new Float32Array(3 * used);
-    for (let v = 0; v < used; v++) {
-      const from = 3 * members[v];
-      partPositions[3 * v] = positions[from];
-      partPositions[3 * v + 1] = positions[from + 1];
-      partPositions[3 * v + 2] = positions[from + 2];
-    }
-    parts.push({ positions: partPositions, indices: partIndices });
-  }
-  return parts;
 }
 
 function boundsInclude({ positions }: MeshData, point: Float32Array): boolean {

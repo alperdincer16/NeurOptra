@@ -92,18 +92,26 @@ export function EmptyState({ icon, title, children, action }: { icon?: ReactNode
 // ---------------------------------------------------------------- toasts
 
 interface ToastItem { id: number; tone: 'info' | 'ok' | 'warn' | 'danger'; title: string; description?: string; action?: { label: string; run: () => void } }
-const useToasts = create<{ items: ToastItem[] }>(() => ({ items: [] }));
+export const useToasts = create<{ items: ToastItem[] }>(() => ({ items: [] }));
 let toastId = 0;
 const dismiss = (id: number) => useToasts.setState((s) => ({ items: s.items.filter((item) => item.id !== id) }));
 
-function show(tone: ToastItem['tone'], title: string, options: { description?: string; action?: ToastItem['action']; durationMs?: number } = {}) {
+interface ToastOptions {
+  description?: string;
+  action?: ToastItem['action'];
+  durationMs?: number;
+  /** Takes the message away as soon as it no longer holds, e.g. the offer to stop something that is over */
+  signal?: AbortSignal;
+}
+function show(tone: ToastItem['tone'], title: string, options: ToastOptions = {}) {
+  if (options.signal?.aborted) return;
   const id = ++toastId;
   useToasts.setState((s) => ({ items: [...s.items.slice(-3), { id, tone, title, description: options.description, action: options.action }] }));
   // Errors stay until dismissed: they usually need to be read twice.
   const duration = options.durationMs ?? (tone === 'danger' ? 0 : 5000);
   if (duration > 0) setTimeout(() => dismiss(id), duration);
+  options.signal?.addEventListener('abort', () => dismiss(id), { once: true });
 }
-type ToastOptions = Parameters<typeof show>[2];
 export const toast = {
   info: (title: string, options?: ToastOptions) => show('info', title, options),
   success: (title: string, options?: ToastOptions) => show('ok', title, options),

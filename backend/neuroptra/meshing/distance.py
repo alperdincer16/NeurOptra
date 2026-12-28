@@ -9,11 +9,15 @@ group that cannot be closer is skipped as a whole.
 The result is the distance to a real point of the surface, so it is never too small. It is too large
 by at most ``MARGIN_MM`` plus ``MARGIN`` times the distance. Memory does not depend on how far apart
 the points and the surface are: at most ``_PAIRS`` pairs are worked on at once.
+
+Time does depend on the surface. Where long triangles lie across each other, no group can be skipped,
+and a few thousand of them take minutes. A search can therefore be given a moment at which it ends.
 """
 
 from __future__ import annotations
 
 import math
+import time
 from typing import Any
 
 import numpy as np
@@ -30,11 +34,18 @@ _THREADS = 2
 _NEAREST = (16, 128)  # pieces proposed by the k-d tree, more for a few leftovers
 _NEARBY = 4.0  # and how far it looks for them, in sizes of the largest piece
 _BLOCK = 50_000  # points searched together
+# Distances a k-d tree may have to look at for them. That takes half a second when its points are in one
+# place, and up to ten times as long when they lie on a sphere around the points of the other surface.
+_LOOKS = 200_000_000
 _OVERVIEW = 3  # levels above the last one that give the first idea of a distance
 _PAIRS = 1_000_000  # pairs of a point and a group, about 150 bytes each
 _PIECES = 2_000_000  # pieces a surface is cut into at most
 _TOGETHER = 8  # neighboring pieces that share one measurement far from the other surface
 _FAR = 0.125  # far means that they extend over at most this part of the distance
+
+
+class OutOfTime(Exception):  # an outcome, not an accident
+    """A search did not end before the moment it was given."""
 
 
 def _limit(best: Points) -> Points:
@@ -108,6 +119,8 @@ class _Pieces:
     ``corners`` are further points of the surface that queries often coincide with.
     """
 
+    until = math.inf  # when a search has to end, on the clock of time.monotonic
+
     def __init__(
         self, centers: Points, normals: Points, radii: Points, corners: Points | None = None
     ) -> None:
@@ -122,10 +135,30 @@ class _Pieces:
         """Distance of each point to the piece in the same row."""
         raise NotImplementedError
 
+    def _check_time(self) -> None:
+        """Between steps of a second or less, or of a few seconds for the largest surfaces."""
+        if time.monotonic() > self.until:
+            raise OutOfTime
+
+    def _closest(self, tree: cKDTree, query: Points, count: int, reach: float) -> tuple[Points, Index]:
+        """Distances to the closest points of a tree, infinite where fewer are in reach, and which they are.
+
+        A tree cannot divide points in the same place, and looks at all of them for every query. So it is
+        never asked for more at once than it could answer in time if all its points were in one place.
+        """
+        distance, point = np.empty((len(query), count)), np.empty((len(query), count), dtype=np.int64)
+        step = min(_BLOCK, _LOOKS // tree.n + 1)
+        for start in range(0, len(query), step):
+            self._check_time()
+            part = slice(start, start + step)
+            found = tree.query(query[part], k=count, distance_upper_bound=reach, workers=_THREADS)
+            distance[part], point[part] = (values.reshape(-1, count) for values in found)
+        return distance, point
+
     def _search(self, points: npt.NDArray[Any], enough: float) -> Points:
         query = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         # Edited surfaces are mostly identical with the original, and that is quickly found out
-        result, _ = self._known.query(query, k=1, distance_upper_bound=MARGIN_MM, workers=_THREADS)
+        result = self._closest(self._known, query, 1, MARGIN_MM)[0][:, 0]
         rest = np.flatnonzero(np.isinf(result))
         for start in range(0, len(rest), _BLOCK):
             part = rest[start : start + _BLOCK]
@@ -149,8 +182,7 @@ class _Pieces:
         """Distances to the pieces with the closest centers, and how far away all others are at least."""
         count = min(count, len(self._centers))
         reach = _NEARBY * self._reach
-        distance, piece = self._tree.query(query, k=count, distance_upper_bound=reach, workers=_THREADS)
-        distance, piece = distance.reshape(-1, count), piece.reshape(-1, count)
+        distance, piece = self._closest(self._tree, query, count, reach)
         best = np.minimum(best, distance[:, 0])  # the centers are part of the surface
         some = np.flatnonzero(np.isfinite(distance[:, 0]))
         if some.size:
@@ -184,6 +216,7 @@ class _Pieces:
             best[far], _ = groups.overview.query(query[far], k=1, workers=_THREADS)
         waiting = [(0, np.arange(len(query)), np.zeros(len(query), dtype=np.int64))]
         while waiting:
+            self._check_time()
             level, row, group = waiting.pop()
             last = level == groups.depth
             width = groups.members.shape[1] if last else 4
@@ -227,11 +260,14 @@ def _cut(corners: Points, largest: float) -> tuple[Points, Index]:
 
 
 class SurfaceDistance(_Pieces):
-    """Distances to a triangle mesh."""
+    """Distances to a triangle mesh. A search that is not done at ``until`` raises :class:`OutOfTime`."""
 
-    def __init__(self, vertices: npt.NDArray[Any], faces: npt.NDArray[Any]) -> None:
+    def __init__(
+        self, vertices: npt.NDArray[Any], faces: npt.NDArray[Any], *, until: float = math.inf
+    ) -> None:
         if len(faces) == 0:
             raise ValueError("The surface has no triangles.")
+        self.until = until
         self._vertices = np.asarray(vertices, dtype=np.float64)
         self._faces = np.asarray(faces, dtype=np.int64)
         corners = self._vertices[self._faces]

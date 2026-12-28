@@ -26,7 +26,8 @@ export const workstation: HelpTopic = {
               ['At the bottom edge', 'What the active tool expects next, and work that is still running'],
             ]}
           />
-          <p>Choose <strong>Layout</strong> to arrange the views, or to hide a panel. <strong>Compare images</strong> shows two series in the same plane; choose the second one on the right, under <strong>Second pane</strong>. <strong>Compare steps</strong> shows two steps or plans in 3D. Drag the lines between the areas to resize them. <Kbd>Z</Kbd> enlarges the view you clicked last, and brings the others back.</p>
+          <p>Choose <strong>Layout</strong> to arrange the views, or to hide a panel. <strong>Compare images</strong> shows two series in the same plane; choose the second one on the right, under <strong>Second pane</strong>. <strong>Compare steps</strong> shows two steps or plans in 3D. Drag the lines between the areas to resize them. <Kbd>Z</Kbd> enlarges the view you clicked last, and brings the others back. <strong>Only the views</strong>, or <Kbd>Shift</Kbd> <Kbd>Z</Kbd>, puts away all bars and panels until you choose <strong>Show all controls</strong> at the bottom edge.</p>
+          <p>In a small window, such as on a tablet, the workstation opens with the views alone. The three buttons at the top open a panel; those at the sides then lie over the views, one at a time.</p>
         </>
       ),
     },
@@ -64,6 +65,7 @@ export const workstation: HelpTopic = {
               ['Two fingers', 'Move, zoom and turn', 'Move and zoom'],
             ]}
           />
+          <p>The slider at the right edge of a slice moves by whole slices as well. <strong>Between two slices</strong> on a pane means that the crosshair lies between two of them and the picture is a mix of both.</p>
           <p>To see oblique slices, choose Navigate and drag one of the circles on the crosshair. <strong>Straighten oblique slices</strong> under Properties leads back.</p>
           <p>Press <Kbd>?</Kbd> in the workstation for a list of all keyboard shortcuts.</p>
         </>
@@ -75,7 +77,8 @@ export const workstation: HelpTopic = {
       body: (
         <>
           <ToolTable groups={['view']} />
-          <p>The menu <strong>Views</strong> in the corner of the 3D view turns the model to each of its six sides, and to the surgeon’s line of sight in common approaches. It can also <strong>Show everything</strong> and switch to a <strong>Parallel projection</strong>, in which sizes do not depend on the distance. On the tab <strong>Views</strong> below, <strong>Save this view</strong> keeps a view under a name.</p>
+          <p>The menu <strong>Views</strong> in the corner of the 3D view shows the whole model from each of its six sides, and in the surgeon’s line of sight in common approaches. It can also <strong>Show everything</strong> and switch to a <strong>Parallel projection</strong>, in which sizes do not depend on the distance. On the tab <strong>Views</strong> below, <strong>Save this view</strong> keeps a view under a name.</p>
+          <p>The selected structure and the one under the pointer are named. <strong>Names of structures</strong> on the right, or <Kbd>Shift</Kbd> and <Kbd>L</Kbd>, names all structures in view. Exported pictures have the names that you see; reports and videos have none.</p>
         </>
       ),
     },
@@ -89,8 +92,9 @@ export const workstation: HelpTopic = {
             nameWidth="12rem"
             head={['Setting', 'What it does']}
             rows={[
+              ['Volume', 'Appears for a series with several volumes, such as diffusion, perfusion or functional MRI: which one is shown.'],
               ['Window', 'Contrast and brightness. For CT there are presets such as Brain, Bone and Vessels.'],
-              ['Overlay', 'Shows a second series in color on the main image. It is only as accurate as the registration of the two.'],
+              ['Overlay', 'Shows a second series in color on the main image. Its name stands on the slices. It is only as accurate as the registration of the two.'],
               ['Slab', 'Shows the maximum, the minimum or the average of several slices at once, for example for vessels.'],
               ['Outlines of surfaces', 'Draws the surfaces of the 3D view on the slices.'],
               ['Mask fill', 'How strongly masks are colored in.'],
@@ -107,12 +111,13 @@ export const workstation: HelpTopic = {
       title: 'Structures in 3D',
       body: (
         <>
-          <p>Every row under <strong>Structures</strong> has an eye to hide the structure, its color, its name, a slider for opacity, and a lock that keeps tools from changing it. A dot marks what a surgical step changed or created. The menu of a row can isolate, rename, duplicate and remove the structure, and mark it as <strong>Critical structure</strong>, so that trajectories warn about it.</p>
+          <p>Every row under <strong>Structures</strong> has an eye to hide the structure, its color, its name, a slider for opacity, and a lock that keeps tools from changing it. The menu of a row can isolate, rename, duplicate and remove the structure, move it to another group of the list, and mark it as <strong>Critical structure</strong>, so that trajectories warn about it.</p>
+          <p>A dot marks what a surgical step changed or created, and <strong>est.</strong> an estimate. A warning sign means that the structure was drawn on a series that is not aligned with the reference series, or that its mask was changed or its series moved after the surface was made. A line above the list counts the structures that nobody has compared with the images; <strong>Review</strong> leads to them.</p>
           <p>To look inside:</p>
           <ul>
             <li><strong>See through the layers</strong>, in the menu of the list, makes skin, muscle, bone, dura and brain translucent. <strong>Solid layers</strong> leads back.</li>
             <li><strong>Clip planes</strong> on the right cut the scene open along a plane. The cut faces show the image. Nothing is removed from the structures.</li>
-            <li><strong>Image in 3D</strong> on the right adds the slices to the 3D view, or shows the image itself as <strong>Volume rendering</strong>.</li>
+            <li><strong>Image in 3D</strong> on the right adds the slices to the 3D view, or shows the image itself as <strong>Volume rendering</strong>. A click on it sets the crosshair on what you see there.</li>
             <li><strong>Light</strong> on the right sets how bright the surfaces are lit, and whether the light comes from the camera or stays above the patient’s head.</li>
           </ul>
         </>
@@ -142,10 +147,10 @@ export const workstation: HelpTopic = {
       body: (
         <>
           <ToolTable groups={['segment']} />
-          <p>Choose a segmentation in the list on the right first, or create an empty one with <strong>New</strong>. <strong>Automatic</strong> starts an automatic segmentation of the images shown. The brush can paint across several slices at once, spare other masks, and take only voxels with values in a range.</p>
-          <p><strong>Refine</strong> changes the whole mask: threshold, grow or shrink, smooth, keep only the largest parts, fill enclosed holes, fill the slices between two that you drew, and combine it with another mask. Smoothing removes thin and small parts and says so. To fill slices, the ones on screen have to show whole layers of the image; <strong>Align slices</strong> turns them that way.</p>
-          <p>Changes are saved by themselves as a new version of the segmentation. The surface follows when you choose <strong>Update surface</strong>. With <strong>Smoothing</strong> you decide how far it may move away from the voxels. When you have compared the result with the images, choose <strong>Approve</strong> or <strong>Reject</strong>.</p>
-          <p>If the same segmentation was changed elsewhere while you edited it, nothing is overwritten. Your edits stay in the window until you choose <strong>Keep as new segmentation</strong> or <strong>Discard edits</strong>.</p>
+          <p>Choose a segmentation in the list on the right first, or create an empty one with <strong>New</strong>. <strong>Automatic</strong> starts an automatic segmentation of the images shown. The brush can paint across several slices at once, spare other masks, and take only voxels with values in a range. The range is that of the image the segmentation belongs to.</p>
+          <p><strong>Refine</strong> changes the whole mask: threshold, grow or shrink, smooth, keep only the largest parts, fill enclosed holes, fill the slices between two that you drew, and combine it with another mask. Smoothing removes thin and small parts and says so. To fill slices, the ones on screen have to show whole layers of the image; <strong>Align slices</strong> turns them that way. Erase what you outlined before that.</p>
+          <p>Changes are saved by themselves as a new version of the segmentation. The surface follows when you choose <strong>Update surface</strong>. <strong>Smoothing</strong> decides how much of the voxel steps remains visible; at every setting the surface stays within 0.6 of the longest voxel edge. When you have compared the result with the images, choose <strong>Approve</strong> or <strong>Reject</strong>.</p>
+          <p>If the same segmentation was changed or deleted elsewhere while you edited it, nothing is overwritten. Your edits stay in the window until you choose <strong>Keep as new segmentation</strong> or <strong>Discard edits</strong>.</p>
         </>
       ),
     },
@@ -161,12 +166,12 @@ export const workstation: HelpTopic = {
             head={['On the right', 'What it is for']}
             rows={[
               ['Selected region', 'Extrude, separate or delete the vertices, edges or faces you selected'],
-              ['Repair and optimize', 'Check the surface, close holes, smooth, and change the number of triangles'],
+              ['Repair and optimize', 'Check the surface for holes, overlapping parts and parts that are inside out; repair it, close holes, smooth, and change the number of triangles'],
               ['Separate and combine', 'Split loose parts; unite, subtract or intersect two structures, hidden ones too; merge solids that do not overlap; turn the surface into a mask where the step shows it'],
               ['Versions', 'Compare the shown version with another in colors, or use an earlier one'],
             ]}
           />
-          <p>An edit of a reconstruction applies to every step that shows the structure as reconstructed. The original stays in the list of versions. Every tool says how far the surface has moved, and warns when it is more than 1 mm. A long calculation offers <strong>Stop</strong>; stopping changes nothing.</p>
+          <p>An edit of a reconstruction applies to every step that shows the structure as reconstructed. The original stays in the list of versions. The tools say how far the surface has moved where that can be measured, and warn when it is more than 1 mm or when the volume changes by more than 5%; an open structure is measured as if its openings were closed. While something is being calculated, you can end it with <strong>Stop</strong> in the note at the top of the views; stopping changes nothing. Loading, saving and work of the server cannot be stopped.</p>
           <p>Moving a structure, dividing it, and merging it with another are different: they belong to the step in which you do them and count as simulated, because the anatomy of the patient does not look like that.</p>
         </>
       ),
@@ -176,7 +181,7 @@ export const workstation: HelpTopic = {
       title: 'Saving and resuming',
       body: (
         <>
-          <p>Your work is saved a few seconds after each change. The top bar shows <strong>Saved</strong>, or <strong>Not saved</strong> when the server cannot be reached. In that case your work stays in the window and is saved as soon as possible: leave the window open. A segmentation that was changed elsewhere is not saved by itself; it waits for your decision.</p>
+          <p>Your work is saved a few seconds after each change. The top bar shows <strong>Saved</strong>, or <strong>Not saved</strong> when the server cannot be reached. In that case your work stays in the window and is saved as soon as possible: leave the window open. A segmentation that was changed or deleted elsewhere is not saved by itself; it waits for your decision.</p>
           <p>When you open the case again, it shows the plan, the step and the views where you stopped. Undo covers the last 200 changes since you opened the plan. For anything older, the tab <strong>History</strong> lists the saved versions.</p>
           <p>If somebody else has changed the same plan, NeurOptra asks what to do: keep your version as a new plan, or discard it and open theirs.</p>
           <p>In a case that was shared with you for viewing you can look around and measure, but nothing is stored.</p>
@@ -195,10 +200,11 @@ export const workstation: HelpTopic = {
               ['Report', 'A PDF or a presentation with pictures of the steps you choose, or the measurements as CSV'],
               ['Models', 'Surfaces as STL, OBJ, PLY or GLB, as they are in a step, or as reconstructed with your corrections'],
               ['Masks', 'Segmentations as NIfTI, NRRD or DICOM SEG'],
-              ['Picture', 'The 3D view or all views as a PNG file, with a line that says whether the anatomy is simulated'],
+              ['Picture', 'The 3D view or all views as a PNG file, with a line that says what it shows: a reconstruction, imported models or a simulated plan'],
               ['Video', 'All steps of the plan or one turn around the model. It is made in your browser; nothing is uploaded.'],
             ]}
           />
+          <p>An export waits until all surfaces, fiber tracts, images and masks that it shows have been loaded. When it holds structures that nobody has compared with the images, or that somebody rejected, the window says so first, and <strong>Review</strong> leads to them.</p>
           <p>Exported files leave the protection of NeurOptra. See <Link href="/help/plans#report">Reports and tables</Link> and <Link href="/help/models#export">Export models</Link>.</p>
         </>
       ),

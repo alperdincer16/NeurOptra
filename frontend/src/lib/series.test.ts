@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { Series } from './api/types';
-import { describeFrames, describeRange, describeSeries, seriesOrigin } from './series';
+import type { Matrix4Rows, Series } from './api/types';
+import { describeFrames, describeRange, describeSeries, isMoved, seriesOrigin } from './series';
 
 const series = (part: Partial<Series>) => ({ id: 'a', description: '', sequence: 'T1', source_format: 'dicom', frames: 1, metadata: {}, derived_from: null, ...part }) as Series;
 
@@ -40,5 +40,20 @@ describe('naming a series', () => {
     expect(range(-1024, 3071.4, 'HU')).toBe('-1,024 to 3,071 HU');
     expect(range(0, 2143, '10⁻⁶ mm²/s')).toBe('0 to 2,143 × 10⁻⁶ mm²/s');
     expect(range(0, 0.874, '')).toBe('0 to 0.87');
+  });
+});
+
+describe('where a series lies', () => {
+  const at = (x: number, scale = 1): Matrix4Rows => [[scale, 0, 0, x], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
+
+  it('is where it was scanned until a registration moves it', () => {
+    expect(isMoved({ to_world: at(0) })).toBe(false);
+    expect(isMoved({ to_world: at(0.4) })).toBe(true);
+    expect(isMoved({ to_world: at(0, 1.01) })).toBe(true);
+  });
+
+  it('follows the server in what is only rounding', () => {
+    expect(isMoved({ to_world: at(5e-7) })).toBe(false);
+    expect(isMoved({ to_world: at(2e-6) })).toBe(true);
   });
 });

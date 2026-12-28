@@ -145,14 +145,16 @@ def test_the_checksum_of_a_command_without_listed_files_covers_what_it_may_read(
     assert models.check_files(model) != second
 
 
-def test_listed_files_still_decide_what_the_checksum_covers(installed: Path) -> None:
-    """Whoever names the files says what the model is. A log next to them is not."""
+def test_files_that_are_not_listed_count_as_well(installed: Path) -> None:
+    """A result must tell every state of a model from the others. Only a listed file can be called wrong."""
     (installed / "run.py").write_text("")
     (installed / "weights.bin").write_bytes(b"trained")
     model = _described(installed, files={"weights.bin": hashlib.sha256(b"trained").hexdigest()})
     assert models.checked_files(model) == [models.DESCRIPTION, "run.py", "weights.bin"]
     first = models.check_files(model)
-    (installed / "last-run.log").write_text("done")
+    (installed / "network.py").write_text("# run.py imports it")
+    assert models.check_files(model) != first
+    (installed / "network.py").unlink()
     assert models.check_files(model) == first
     (installed / "weights.bin").write_bytes(b"other weights")
     with pytest.raises(ImagingError, match="were changed after it was installed"):
@@ -562,6 +564,7 @@ def test_dense_parts_inside_the_skull_are_named_when_nothing_says_contrast_agent
 
 def test_a_plain_ct_says_nothing_about_vessels() -> None:
     volume, tissue = _head_ct()
+    volume.metadata["contrast_agent"] = False  # what the header says of a series without contrast agent
     [skull] = auto.segment(volume, ["skull"], NullProgress()).masks
     assert skull.confidence is not None and skull.confidence[0] > 0.99
     assert not any("contrast" in text or "Dense parts" in text for text in skull.limitations)

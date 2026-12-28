@@ -48,7 +48,7 @@ export const start: HelpTopic = {
         <ul>
           <li>A current version of Chrome or Edge. NeurOptra was tested in Chromium, which both are built on. Current versions of Firefox and Safari have what the workstation needs as well, WebGL 2, but it was not tested in them. If the workstation does not start, hardware acceleration may be turned off in the settings of the browser.</li>
           <li>Enough memory for the images. A thin-slice CT is several hundred megabytes in memory, and every series you display adds to it.</li>
-          <li>A mouse with a wheel and a large window are recommended for the workstation. The other pages fit the screen of a tablet as well.</li>
+          <li>A mouse with a wheel and a large window are recommended for the workstation. It also opens on a tablet, where the panels lie over the views, but it is made for a mouse and a keyboard. The other pages fit the screen of a tablet as well.</li>
         </ul>
       ),
     },

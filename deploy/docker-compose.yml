@@ -82,7 +82,15 @@ services:
       context: ../frontend
       dockerfile: ../deploy/web.Dockerfile
     environment:
-      NEXT_PUBLIC_SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+      SITE_OPERATOR: ${SITE_OPERATOR:-}
+      SITE_DATA_PROTECTION_CONTACT: ${SITE_DATA_PROTECTION_CONTACT:-}
+      SITE_LEGAL_BASIS: ${SITE_LEGAL_BASIS:-}
+      SITE_HOSTING: ${SITE_HOSTING:-}
+      SITE_BACKUP_PERIOD: ${SITE_BACKUP_PERIOD:-}
+      SITE_SUPERVISORY_AUTHORITY: ${SITE_SUPERVISORY_AUTHORITY:-}
+      SITE_LIABILITY: ${SITE_LIABILITY:-}
+      SITE_APPLICABLE_LAW: ${SITE_APPLICABLE_LAW:-}
     tmpfs: [/tmp]
     networks: [pages]
     healthcheck:

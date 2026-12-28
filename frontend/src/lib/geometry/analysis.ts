@@ -31,9 +31,10 @@ export interface CorridorProfile {
 /** The place where a corridor comes closest to something. `pointA` lies on the center line, `pointB` on the other object. */
 export interface CorridorClearance extends ClosestPair {
   /**
-   * Smallest gap between the wall of the corridor and the other object, each of its points
-   * compared with the radius at its own depth. Negative when the corridor reaches into the
-   * object, down to minus the radius where the center line passes through it.
+   * Smallest distance between the wall of the corridor and the other object, at a right angle to
+   * the wall also where the corridor narrows or widens. Negative when the object reaches into the
+   * corridor: then it is how far its deepest point lies behind the wall, on the center line the
+   * radius for a tube and a little less for a cone.
    * `distanceMm` is the distance from the center line at the same place.
    */
   marginMm: number;
@@ -110,9 +111,9 @@ class Closest {
 }
 
 /**
- * Gap between a point and the wall of one leg: its distance from the leg minus the radius at the
- * depth of the point. Beyond the ends of the leg the radius of that end counts, so that the
- * corridor is rounded there. Kept in `best` when it is the smallest so far.
+ * Gap between a point and the wall of one leg: the distance to the nearest place of the wall,
+ * negative within the leg. At both ends the wall closes as a half ball with the radius of that
+ * end. It changes by 1 mm per millimeter at most. Kept in `best` when it is the smallest so far.
  */
 function offer(best: Closest, leg: Leg, x: number, y: number, z: number): number {
   const dx = x - leg.px;
@@ -125,7 +126,13 @@ function offer(best: Closest, leg: Leg, x: number, y: number, z: number): number
   const fz = leg.pz + at * leg.az;
   const distance = Math.sqrt((x - fx) * (x - fx) + (y - fy) * (y - fy) + (z - fz) * (z - fz));
   const radius = leg.radius + leg.slope * at;
-  const margin = distance - radius;
+  let margin = distance - radius;
+  if (leg.slope !== 0) {
+    const rx = dx - depth * leg.ax;
+    const ry = dy - depth * leg.ay;
+    const rz = dz - depth * leg.az;
+    margin = slantedGap(leg, depth, Math.sqrt(rx * rx + ry * ry + rz * rz));
+  }
   if (margin < best.margin) {
     best.margin = margin;
     best.distance = distance;
@@ -142,9 +149,29 @@ function offer(best: Closest, leg: Leg, x: number, y: number, z: number): number
 }
 
 /**
+ * The gap to a leg that narrows or widens, for a point at a depth along its line and a distance
+ * `across` from it. Measured across the line it would be too large: at a right angle to it, at
+ * another depth, a slanting wall is closer. `open` leaves out the half ball at the narrow end;
+ * without it the leg is convex, and so is the gap along any line that stays outside.
+ */
+function slantedGap({ length, radius, slope }: Leg, depth: number, across: number, open = false): number {
+  // The nearest place of the straight wall, one of its rims included
+  const foot = Math.min(length, Math.max(0, (depth + slope * (across - radius)) / (1 + slope * slope)));
+  const down = depth - foot;
+  const off = across - radius - slope * foot;
+  const over = depth < 0 ? depth : depth > length ? depth - length : 0;
+  if (open && over * slope < 0) return Math.sqrt(down * down + Math.max(0, off) * Math.max(0, off));
+  const wall = Math.sqrt(down * down + off * off);
+  const gap = Math.sqrt(over * over + across * across) - (radius + slope * (depth - over));
+  return gap < 0 ? Math.max(gap, -wall) : Math.min(gap, wall);
+}
+
+/**
  * The places within the edge from a to b where the gap to a leg can be smallest; its two ends are
  * left to the caller. Along the edge the gap is convex in each of the three regions of a leg
  * (before it, beside it, beyond it), so these are the region borders and one place per region.
+ * Where the nearest place of a slanting wall is its rim, or changes between the wall and the half
+ * ball, no formula gives the place: it is searched for.
  */
 function offerEdge(best: Closest, leg: Leg, ax: number, ay: number, az: number, bx: number, by: number, bz: number): void {
   const ex = bx - ax;
@@ -171,11 +198,12 @@ function offerEdge(best: Closest, leg: Leg, ax: number, ay: number, az: number, 
   const lz = ez - deeper * leg.az;
   const alpha = lx * lx + ly * ly + lz * lz;
   const beta = rx * lx + ry * ly + rz * lz;
+  const gamma = rx * rx + ry * ry + rz * rz;
   const widening = leg.slope * deeper;
+  let beside = 0;
   if (alpha > widening * widening) {
-    const gamma = rx * rx + ry * ry + rz * rz;
-    const u = (widening * Math.sqrt(Math.max(0, alpha * gamma - beta * beta) / (alpha - widening * widening)) - beta) / alpha;
-    if (u > 0 && u < 1) offer(best, leg, ax + u * ex, ay + u * ey, az + u * ez);
+    beside = Math.min(1, Math.max(0, (widening * Math.sqrt(Math.max(0, alpha * gamma - beta * beta) / (alpha - widening * widening)) - beta) / alpha));
+    if (beside > 0 && beside < 1) offer(best, leg, ax + beside * ex, ay + beside * ey, az + beside * ez);
   }
   // Before and beyond the leg: the distance from its end point
   const squared = ex * ex + ey * ey + ez * ez;
@@ -184,48 +212,104 @@ function offerEdge(best: Closest, leg: Leg, ax: number, ay: number, az: number, 
     if (toStart > 0 && toStart < 1) offer(best, leg, ax + toStart * ex, ay + toStart * ey, az + toStart * ez);
     const toEnd = toStart + (leg.length * deeper) / squared;
     if (toEnd > 0 && toEnd < 1) offer(best, leg, ax + toEnd * ex, ay + toEnd * ey, az + toEnd * ez);
+    // A rim, or a place where the nearest wall changes, on either side of the place beside the leg
+    if (leg.slope !== 0) {
+      const gap = (u: number): number => slantedGap(leg, depth + u * deeper, Math.sqrt(Math.max(0, gamma + u * (2 * beta + u * alpha))), true);
+      for (const [from, to] of [[0, beside], [beside, 1]]) {
+        if (from === to) continue;
+        const u = lowest(gap, from, to, 1e-7 / Math.sqrt(squared));
+        offer(best, leg, ax + u * ex, ay + u * ey, az + u * ez);
+      }
+    }
   }
+}
+
+const GOLDEN = (Math.sqrt(5) - 1) / 2;
+
+/** Where between two numbers a function that falls and then rises is lowest (golden section) */
+function lowest(of: (at: number) => number, from: number, to: number, within: number): number {
+  let low = from;
+  let high = to;
+  let u = high - GOLDEN * (high - low);
+  let v = low + GOLDEN * (high - low);
+  let first = of(u);
+  let second = of(v);
+  // After eighty steps nothing but rounding is left
+  for (let step = 0; step < 80 && high - low > within; step++) {
+    if (first < second) {
+      high = v;
+      v = u;
+      second = first;
+      u = high - GOLDEN * (high - low);
+      first = of(u);
+    } else {
+      low = u;
+      u = v;
+      first = second;
+      v = low + GOLDEN * (high - low);
+      second = of(v);
+    }
+  }
+  return first < second ? u : v;
 }
 
 const cut = new Float64Array(6);
 
-/** Where the plane through one end of a leg cuts a triangle: the point of that cut nearest to the end */
-function offerCut(best: Closest, leg: Leg, corners: Float32Array, o: number, depth: number): void {
+/**
+ * The points of a triangle that lie nearest to the line of a leg at their depth form a straight
+ * line: the cut of the plane through the leg that stands at a right angle on the triangle.
+ */
+function offerMiddle(best: Closest, leg: Leg, corners: Float32Array, o: number): void {
+  const ux = corners[o + 3] - corners[o];
+  const uy = corners[o + 4] - corners[o + 1];
+  const uz = corners[o + 5] - corners[o + 2];
+  const vx = corners[o + 6] - corners[o];
+  const vy = corners[o + 7] - corners[o + 1];
+  const vz = corners[o + 8] - corners[o + 2];
+  const nx = uy * vz - uz * vy;
+  const ny = uz * vx - ux * vz;
+  const nz = ux * vy - uy * vx;
+  // Normal of that plane. For a triangle square to the leg it is nothing but rounding: all of it lies at one depth.
+  const mx = leg.ay * nz - leg.az * ny;
+  const my = leg.az * nx - leg.ax * nz;
+  const mz = leg.ax * ny - leg.ay * nx;
   let found = 0;
   for (let k = 0; k < 9 && found < 2; k += 3) {
     const n = (k + 3) % 9;
-    const from = (corners[o + k] - leg.px) * leg.ax + (corners[o + k + 1] - leg.py) * leg.ay + (corners[o + k + 2] - leg.pz) * leg.az - depth;
-    const to = (corners[o + n] - leg.px) * leg.ax + (corners[o + n + 1] - leg.py) * leg.ay + (corners[o + n + 2] - leg.pz) * leg.az - depth;
+    const from = mx * (corners[o + k] - leg.px) + my * (corners[o + k + 1] - leg.py) + mz * (corners[o + k + 2] - leg.pz);
+    const to = mx * (corners[o + n] - leg.px) + my * (corners[o + n + 1] - leg.py) + mz * (corners[o + n + 2] - leg.pz);
     if (from < 0 === to < 0) continue;
     const u = from / (from - to);
     for (let axis = 0; axis < 3; axis++) cut[3 * found + axis] = corners[o + k + axis] + u * (corners[o + n + axis] - corners[o + k + axis]);
     found++;
   }
   // A triangle that only touches the plane does so in a corner or along an edge
-  if (found < 2) return;
-  const ex = cut[3] - cut[0];
-  const ey = cut[4] - cut[1];
-  const ez = cut[5] - cut[2];
-  const squared = ex * ex + ey * ey + ez * ez;
-  const endX = leg.px + depth * leg.ax;
-  const endY = leg.py + depth * leg.ay;
-  const endZ = leg.pz + depth * leg.az;
-  const u = squared > 0 ? Math.min(1, Math.max(0, ((endX - cut[0]) * ex + (endY - cut[1]) * ey + (endZ - cut[2]) * ez) / squared)) : 0;
-  offer(best, leg, cut[0] + u * ex, cut[1] + u * ey, cut[2] + u * ez);
+  if (found === 2) offerEdge(best, leg, cut[0], cut[1], cut[2], cut[3], cut[4], cut[5]);
 }
 
 /**
- * The smallest gap between one triangle and one leg. Beside a leg the gap has no smallest value
- * inside a flat triangle except where the center line passes through it; before and beyond the
- * leg it is the distance from the end point. That leaves the corners, the edges, the cuts of the
- * planes through the two ends, the points nearest to the ends, and the crossing.
+ * The smallest gap between one triangle and one leg. At one depth the gap is smallest where the
+ * triangle comes closest to the line of the leg. That leaves the corners, the edges and the line
+ * of those places, and for a triangle square to the leg, which lies at one depth, the crossing
+ * and the points nearest to the two ends.
  */
 function offerTriangle(best: Closest, leg: Leg, corners: Float32Array, o: number, nearest: NearestPoint): void {
+  // The gap changes by 1 mm per millimeter at most, so the middle tells whether anything here can be closer
+  const cx = (corners[o] + corners[o + 3] + corners[o + 6]) / 3;
+  const cy = (corners[o + 1] + corners[o + 4] + corners[o + 7]) / 3;
+  const cz = (corners[o + 2] + corners[o + 5] + corners[o + 8]) / 3;
+  let reach = 0;
+  for (let k = 0; k < 9; k += 3) {
+    const [x, y, z] = [corners[o + k] - cx, corners[o + k + 1] - cy, corners[o + k + 2] - cz];
+    reach = Math.max(reach, x * x + y * y + z * z);
+  }
+  if (offer(best, leg, cx, cy, cz) - Math.sqrt(reach) >= best.margin) return;
   for (let k = 0; k < 9; k += 3) {
     const n = (k + 3) % 9;
     offer(best, leg, corners[o + k], corners[o + k + 1], corners[o + k + 2]);
     offerEdge(best, leg, corners[o + k], corners[o + k + 1], corners[o + k + 2], corners[o + n], corners[o + n + 1], corners[o + n + 2]);
   }
+  offerMiddle(best, leg, corners, o);
   const qx = leg.px + leg.length * leg.ax;
   const qy = leg.py + leg.length * leg.ay;
   const qz = leg.pz + leg.length * leg.az;
@@ -234,8 +318,6 @@ function offerTriangle(best: Closest, leg: Leg, corners: Float32Array, o: number
     const at = planeParameter(corners, o, leg.px, leg.py, leg.pz, qx, qy, qz);
     offer(best, leg, leg.px + at * (qx - leg.px), leg.py + at * (qy - leg.py), leg.pz + at * (qz - leg.pz));
   }
-  offerCut(best, leg, corners, o, 0);
-  offerCut(best, leg, corners, o, leg.length);
   offerNearest(best, leg, corners, o, nearest, leg.px, leg.py, leg.pz);
   offerNearest(best, leg, corners, o, nearest, qx, qy, qz);
 }
@@ -292,8 +374,10 @@ function visitNear(tree: TriangleTree, box: Float64Array, reach: () => number, v
 /**
  * How close a corridor comes to a surface. The corridor is the solid around the path whose
  * radius changes evenly from point to point, rounded at bends and at both ends. Every point of
- * the surface is compared with the radius at its own depth, so a wide entry is not judged by a
- * narrow target or the other way round. For a bare line this is the distance of the path.
+ * the surface is compared with the wall beside it, so a wide entry is not judged by a narrow
+ * target or the other way round. For a bare line this is the distance of the path. Inside the
+ * corridor each straight step of the path counts on its own: at the inner side of a bend a point
+ * can lie a little deeper than the margin says.
  */
 export function corridorClearance(profile: CorridorProfile, mesh: MeshData): CorridorClearance {
   const legs = legsOf(profile);
@@ -321,7 +405,7 @@ export function corridorClearance(profile: CorridorProfile, mesh: MeshData): Cor
       box[3] = leg.px + (leg.ax > 0 ? to : from) * leg.ax;
       box[4] = leg.py + (leg.ay > 0 ? to : from) * leg.ay;
       box[5] = leg.pz + (leg.az > 0 ? to : from) * leg.az;
-      // Nothing in the part of space this piece answers for is closer to it than its box, and the corridor is no wider there
+      // What is closer to the wall of this piece than the best place so far lies within that gap and the radius of its line
       const widest = Math.max(leg.radius + leg.slope * from, leg.radius + leg.slope * to);
       visitNear(tree, box, () => best.margin + widest, (i) => {
         if (seen[i] === index + 1) return;
@@ -379,8 +463,8 @@ export interface FiberCrossing extends CorridorClearance {
 /**
  * How close a corridor comes to the fibers of a tract, and how many of them pass through it.
  * The fibers are lines from each stored point to the next, and each place of a fiber is compared
- * with the radius at its own depth. Around a path thinner than `reachMm` a fiber counts when it
- * comes that close to the center line. Null for a tract without points.
+ * with the wall beside it, as for a surface. Around a path thinner than `reachMm` a fiber counts
+ * when it comes that close to the center line. Null for a tract without points.
  */
 export function corridorFibers(profile: CorridorProfile, points: Float32Array, offsets: Uint32Array, reachMm = 0.5): FiberCrossing | null {
   const legs = legsOf(profile);
@@ -399,10 +483,9 @@ export function corridorFibers(profile: CorridorProfile, points: Float32Array, o
 /**
  * Finds the smallest gap between the fibers and the corridor, in `best`, and counts the fibers
  * whose gap is not positive. A stretch between two stored points is only worked out where it can
- * matter: the gap changes by no more than a known amount per millimeter.
+ * matter: the gap changes by 1 mm per millimeter at most.
  */
 function scanFibers(legs: Leg[], points: Float32Array, offsets: Uint32Array, best: Closest | null, count: boolean): number {
-  const steepest = Math.sqrt(1 + Math.max(...legs.map((leg) => leg.slope * leg.slope)));
   const boxes = legs.map((leg) => {
     const end = [leg.px + leg.length * leg.ax, leg.py + leg.length * leg.ay, leg.pz + leg.length * leg.az];
     const start = [leg.px, leg.py, leg.pz];
@@ -448,7 +531,7 @@ function scanFibers(legs: Leg[], points: Float32Array, offsets: Uint32Array, bes
       for (const leg of legs) here = Math.min(here, offer(own, leg, x, y, z));
       if (i > from) {
         const length = Math.sqrt((x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz));
-        const between = (before + here - steepest * length) / 2;
+        const between = (before + here - length) / 2;
         const counts = count && own.margin > 0 && between <= 0;
         const closer = best !== null && between < Math.min(own.margin, best.margin);
         if (counts || closer) for (const leg of legs) offerEdge(own, leg, px, py, pz, x, y, z);

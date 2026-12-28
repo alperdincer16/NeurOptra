@@ -14,7 +14,7 @@ export const cases: HelpTopic = {
         <>
           <p>Choose <strong>New case</strong>. A case needs an identifier and a name; region, pathology, procedure, tags and notes are optional but make it easier to find.</p>
           <p>
-            Identifier, name and notes are stored as you type them and appear in lists, reports and exports. Use a study code or a description such as “Left temporal glioma, awake”, not the name or the hospital number of the patient. If your institution permits identifying data, turn on <strong>Contains identifying patient data</strong>. The case then shows a badge everywhere, as a reminder for everyone who works with it.
+            Identifier, name and notes are stored as you type them and appear in lists, reports and exports. Use a study code or a description such as “Left temporal glioma, awake”, not the name or the hospital number of the patient. If your institution permits identifying data, turn on <strong>Contains identifying patient data</strong>. The case then carries a badge in the list, on its page and in the workstation, and everybody is reminded before they share it or export something from it.
           </p>
         </>
       ),
@@ -54,15 +54,17 @@ export const cases: HelpTopic = {
               ['Who can do it', 'The owner', 'The owner, after typing the identifier of the case'],
             ]}
           />
+          <p>A case cannot be archived while something is still being imported or calculated in it. Wait until it has finished, or cancel it, and then archive the case. An upload that is still on its way is put on hold when the case is archived. <strong>Discard</strong> deletes what has already arrived; otherwise the server deletes it after a day. Before that, the upload can go on once the case was moved back to active.</p>
           <p>Each case is encrypted with its own key. Deleting a case destroys that key first, which makes every stored file unreadable at once. Backups made by your institution follow their own schedule.</p>
-          <p>An institution can have archived cases deleted automatically after a number of days. Your administrator can tell you whether that is the case.</p>
+          <p>An institution can have archived cases deleted automatically after a number of days. Your administrator can tell you whether that is the case. For cases that you archived before joining the institution, the days count from the day you joined.</p>
+          <p>A single surface that you delete leaves the list at once, and plans that show it lose it the next time they are opened. It counts toward the storage until the server removes its files: after a day, or later if a plan or an earlier version of a plan still refers to it.</p>
         </>
       ),
     },
     {
       id: 'storage',
       title: 'Storage',
-      body: <p>The cases you own count toward your storage, whoever added the files. <Link href="/settings?section=storage">Settings, Storage</Link> shows how much each of them takes. When the storage is full, uploads are refused until you delete something. Sizes count in steps of 1,024: one gigabyte (GB) is 1,024 megabytes.</p>,
+      body: <p>The cases you own count toward your storage, whoever added the files. <Link href="/settings?section=storage">Settings, Storage</Link> shows how much each of them takes. When the storage is full, uploads and new masks, models and changed surfaces are refused until you delete something. Plans can still be saved, but not new shapes that a surgical step makes. Sizes count in steps of 1,024: one gigabyte (GB) is 1,024 megabytes.</p>,
     },
   ],
 };

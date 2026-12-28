@@ -2,14 +2,18 @@
 import * as THREE from 'three';
 import type { Annotation, Measurement, PlanStage, Trajectory, Vec3 } from '@/lib/api/types';
 import { formatMeasure } from '@/lib/format';
-import { along, centroid, dot } from '@/lib/vec';
+import { along, centroid, dot, lerp } from '@/lib/vec';
 import type { ViewProjection } from '../engine/camera';
 import { clipObject, solidMaterial } from '../engine/scene-renderer';
 import { corridorMesh, implantParts, shadedGeometry, smallContour, sphereMesh, sweep } from '../engine/shapes';
 import type { SlicePlane } from '../engine/slice-renderer';
 import type { MeshData } from '@/lib/geometry/mesh';
-import { useAnalysis } from '../state/analysis';
+import { withCorridor } from '../state/access';
+import { meetsLine, openSurface, type Clearance } from '../state/analysis';
 import { useCase } from '../state/case';
+import { currentAnalysis } from '../state/current-analysis';
+import { isEstimated, keptLabel } from '../state/kept';
+import { marginTone } from '../state/margins';
 import { currentStage } from '../state/plan';
 import { markedAcPc } from '../state/stereotaxy';
 import { tractObject, tractPoints, tractView, useTracts } from '../state/tracts';
@@ -226,30 +230,44 @@ export function drawSceneMarks(ctx: CanvasRenderingContext2D, pane: ScenePane, p
       if (p.visible) labels.push({ text: trajectory.preferred ? `${trajectory.name} · preferred` : trajectory.name, x: p.x, y: p.y - 16, color: trajectory.color, strong: trajectory.id === state.selectedTrajectory, at: p });
     }
   }
-  labels.push(...drawClearances(ctx, projection, stage, pane.width < 700 ? 2 : 4));
+  labels.push(...drawClearances(ctx, projection, pane, pane.width < 700 ? 2 : 4));
   if (state.crosshair && !pane.source) drawCursor(ctx, projection, state.cursor);
   drawLabels(ctx, labels, pane.width, pane.height);
 }
 
 /** Shortest distances from the selected path to the critical structures close to it, or to the closest one. */
 const NEARBY_MM = 15;
-function drawClearances(ctx: CanvasRenderingContext2D, projection: ViewProjection, stage: PlanStage, most: number): Label[] {
-  const { selectedTrajectory } = view();
+/** The tones of the panel of the path */
+const TONE_COLORS = { danger: '#f0847c', warn: '#e5ab4f', ok: '#8fd694' };
+function drawClearances(ctx: CanvasRenderingContext2D, projection: ViewProjection, { stage, source }: ScenePane, most: number): Label[] {
+  const { selectedTrajectory, tool } = view();
   // Another step may not have the path at all.
-  const analysis = stage.trajectories.some((t) => t.id === selectedTrajectory && t.visible) ? useAnalysis.getState().results[selectedTrajectory!] : null;
+  const trajectory = stage.trajectories.find((t) => t.id === selectedTrajectory && t.visible);
+  // A corridor that is still being sized is seen in the pane of the active step only. A picture of the step has the path without it.
+  const analysis = trajectory && currentAnalysis(source ? trajectory : withCorridor(trajectory, tool), stage);
   if (!analysis) return [];
   const labels: Label[] = [];
   const critical = analysis.structures.filter((s) => s.critical).sort((a, b) => a.marginMm - b.marginMm);
   for (const c of critical.filter((s, i) => i === 0 || s.marginMm < NEARBY_MM).slice(0, most)) {
-    const a = projection.project(c.onPath);
+    // As long as the margin: from the wall of the corridor or implant, or from the path when it has no width.
+    // Where the path meets the surface at a point, rounding can leave a margin above 0 beside a distance of 0.
+    const a = projection.project(c.marginMm > 0 && c.distanceMm > 0 ? lerp(c.onStructure, c.onPath, c.marginMm / c.distanceMm) : c.onPath);
     const b = projection.project(c.onStructure);
     if (!a.visible || !b.visible) continue;
-    const color = c.marginMm < 0 ? '#f0847c' : c.marginMm < 5 ? '#e5ab4f' : '#8fd694';
+    const color = TONE_COLORS[marginTone(c)];
     strokeLine(ctx, [a, b], color, { width: 1.4, dash: [3, 4] });
     const middle = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-    if (view().labels) labels.push({ text: c.inside.length ? `passes through ${c.name}` : `${c.name} ${formatMeasure(c.distanceMm, 'mm')}`, ...middle, color, at: middle });
+    if (view().labels) labels.push({ text: clearanceText(c), ...middle, color, at: middle });
   }
   return labels;
+}
+/** The margin with what the panel of the path says of it. A picture has no panel beside it, so what limits the figure follows as in a margin that is kept. */
+const clearanceText = (c: Clearance): string => keptLabel(marginText(c), { estimated: isEstimated(c.id), open: openSurface(c), fibers: c.crossing });
+/** The figure of the panel, in words where the path meets the structure */
+function marginText(c: Clearance): string {
+  if (meetsLine(c)) return `passes through ${c.name}`;
+  if (c.marginMm >= 0) return `${c.name} ${formatMeasure(c.marginMm, 'mm')}`;
+  return c.marginMm > -0.05 ? `touches ${c.name}` : `cuts ${formatMeasure(-c.marginMm, 'mm')} into ${c.name}`;
 }
 
 function drawCursor(ctx: CanvasRenderingContext2D, projection: ViewProjection, cursor: Vec3): void {

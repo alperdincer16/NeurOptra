@@ -270,9 +270,24 @@ def tamper(rt: Runtime, statement: str, **values: Any) -> None:
         assert db.execute(text(statement), values).rowcount == 1
 
 
+# What the server needs in every entry of a stage, for tests that are about something else
+_ENTRIES: dict[str, dict[str, Any]] = {
+    "objects": {"visible": True, "opacity": 1, "color": "#c05050", "transform": [*([1, 0, 0, 0, 0] * 3), 1]},
+    "operations": {"params": {}, "changes": [], "metrics": []},
+    "measurements": {"points": [], "value": 1, "mesh_version_ids": [], "created_at": "2026-01-01"},
+    "trajectories": {"name": "Path", "color": "#f2c14e", "points": [[0, 0, 60], [0, 0, 0]], "corridor": {}},
+}
+
+
 def plan_with(*stages: dict[str, Any], **values: Any) -> dict[str, Any]:
-    """A plan with these stages. Lists that they leave out are empty."""
-    whole = [{name: [] for name in STAGE_LISTS} | stage for stage in stages]
-    data = EMPTY_PLAN | {"stages": whole, "active_stage_id": stages[0]["id"] if stages else None}
+    """A plan with these stages. Lists that they leave out are empty, and their entries are made complete."""
+
+    def whole(stage: dict[str, Any]) -> dict[str, Any]:
+        return stage | {
+            name: [_ENTRIES.get(name, {}) | entry for entry in stage.get(name, [])] for name in STAGE_LISTS
+        }
+
+    first = stages[0]["id"] if stages else None
+    data = EMPTY_PLAN | {"stages": [whole(stage) for stage in stages], "active_stage_id": first}
     PlanIn.model_validate({"name": "x", "data": data | values})  # a mistake in a test, not in the API
     return data | values

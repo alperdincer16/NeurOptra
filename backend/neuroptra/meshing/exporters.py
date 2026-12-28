@@ -114,11 +114,17 @@ def _stl(geometry: MeshGeometry, space: Space, marks: Marks) -> bytes:
     lengths = np.linalg.norm(normals, axis=1, keepdims=True)
     record["normal"] = np.divide(normals, lengths, out=np.zeros_like(normals), where=lengths > 0)
     record["corners"] = points[geometry.faces]
-    # The header must not begin with "solid", which would mark a text file
+    # The header must not begin with "solid", which would mark a text file. Its 80 bytes hold as many
+    # whole marks as fit. One that names several things ("automated+estimated") can still name one of them
+    # and say that there are more: "estimated+". That is the one which people must not take for the others
     header = _head(space)
-    for key, value in marks.items():  # as many whole ones as its 80 bytes hold
-        if len(header) + len(key) + len(value) + 3 <= 80:
-            header += f"; {key}={value}"
+    for key, value in marks.items():
+        named = value.split("+")
+        one = next((word for word in ("estimated", "unknown") if word in named), named[0])
+        for words in (value, f"{one}+") if len(named) > 1 else (value,):
+            if len(header) + len(key) + len(words) + 3 <= 80:
+                header += f"; {key}={words}"
+                break
     return header.encode("ascii").ljust(80, b" ") + struct.pack("<I", len(record)) + record.tobytes()
 
 

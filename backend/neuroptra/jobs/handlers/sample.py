@@ -8,6 +8,7 @@ from neuroptra import engine
 from neuroptra.db import Session
 from neuroptra.imaging.types import ScaledProgress
 from neuroptra.jobs.execution import Finish, JobContext
+from neuroptra.jobs.handlers import room
 from neuroptra.models import Case
 from neuroptra.schemas.common import Region
 from neuroptra.services import building, images, masks, tracts
@@ -19,6 +20,8 @@ from neuroptra.services.values import one_line
 
 def run(context: JobContext) -> Finish:
     vault, progress, user_id = context.vault, context.progress, context.user_id
+    with context.rt.db.read() as db:
+        room.check(context.rt, db, db.get_one(Case, context.claim.case_id))
     sample = engine.build_sample(context.params["sample"], ScaledProgress(progress, 0.0, 0.4))
 
     series = []
@@ -68,6 +71,7 @@ def run(context: JobContext) -> Finish:
         placement.place_new(rows)
         for item in (*segmentations, *meshes, *tractograms):
             item.insert(db)
+        room.require(context.rt, db, case)
         return {
             "series_ids": [row.id for row in rows],
             "segmentation_ids": [item.row.id for item in segmentations],

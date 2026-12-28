@@ -518,8 +518,8 @@ class Mesh(Base):
     origin: Mapped[str] = mapped_column(String(12))  # imaging | imported | simulation
     original_version_id: Mapped[str] = mapped_column(Id)
     current_version_id: Mapped[str] = mapped_column(Id)
-    # What the surface was last built from. It is outdated once the mask or the position of
-    # its series no longer matches.
+    # What the surface was last built from, whichever version is current. Each version keeps in its
+    # quality what it was built from itself, see services/builds.py.
     source_method: Mapped[str | None] = mapped_column(String(12))
     source_mask_sha256: Mapped[str | None] = mapped_column(Hash)
     source_to_world: Mapped[list[list[float]] | None] = mapped_column(JsonColumn)
@@ -534,6 +534,8 @@ class Mesh(Base):
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, default=clock.utcnow)
     # Out of use, but there for the plans that show it. The cleanup removes it once none does.
     deleted_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+
+    reviewer: Mapped[User | None] = relationship(foreign_keys=[reviewed_by], lazy="joined")
 
 
 class MeshVersion(Base):

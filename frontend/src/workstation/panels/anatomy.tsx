@@ -18,6 +18,7 @@ import {
 import { setTractView, useTracts, DEFAULT_TRACT_VIEW } from '../state/tracts';
 import { setView, useView } from '../state/view';
 import { lookAlong } from '../views/look';
+import { inSecondPane } from '../views/slice-pane';
 
 export function AnatomyPanel() {
   const hasTracts = useCase((s) => s.tractograms.length > 0);
@@ -123,7 +124,7 @@ function ImageRow({ series }: { series: Series }) {
       <RowMenu label={`Actions for ${name}`} items={[
         { label: 'Show as main image', onSelect: () => setView({ seriesId: series.id, frame: 0 }) },
         { label: overlaid ? 'Remove overlay' : 'Overlay on the main image', disabled: active, onSelect: () => setView({ fusion: { ...fusion, seriesId: overlaid ? null : series.id } }) },
-        { label: 'Compare side by side', checked: compareSeriesId === series.id && layout === 'images', disabled: active, onSelect: () => setView({ compareSeriesId: series.id, layout: 'images' }) },
+        { label: 'Compare side by side', checked: inSecondPane(series, { seriesId, compareSeriesId, layout }), disabled: active, onSelect: () => setView({ compareSeriesId: series.id, layout: 'images' }) },
       ]} />
     </Row>
   );

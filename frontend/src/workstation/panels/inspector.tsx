@@ -27,7 +27,7 @@ export function Inspector() {
           {measurement && <MeasurementPanel key={measurement.id} measurement={measurement} />}
           {trajectory && <TrajectoryPanel key={trajectory.id} trajectory={trajectory} />}
           {mesh && object && <MeshProperties key={mesh.id} mesh={mesh} object={object} />}
-          {v.mode === 'surgery' ? <SurgerySummary /> : v.mode === 'review' && stage.operations.length > 0 && <ResectionSection />}
+          {v.mode === 'surgery' ? <SurgerySummary /> : v.mode === 'review' && <ResectionSection />}
         </>
       )}
       <ImageSettings />

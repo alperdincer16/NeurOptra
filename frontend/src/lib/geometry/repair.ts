@@ -1,4 +1,5 @@
 /** Turning broken surfaces into clean ones without changing their shape. */
+import { isClosed } from './audit';
 import { buildEdgeTable, isCollapsed, NONE, nextCorner, previousCorner, type EdgeTable } from './connectivity';
 import { GeometryError, type RepairOptions, type RepairReport } from './contract';
 import { separateFans } from './cutting';
@@ -8,7 +9,7 @@ import { closeLoops, findHoles } from './fill';
 import { resolveSeams, type Seams } from './junctions';
 import { vertexCount, type MeshData } from './mesh';
 import { findInsideOut, largestVolume, measureParts } from './outward';
-import { compactMesh, subsetMesh } from './parts';
+import { compactMesh, subsetMesh, turnTriangles } from './parts';
 import { joinOpenVertices } from './seams';
 import { topologyOf } from './topology';
 import { assertMesh } from './validate';
@@ -17,6 +18,8 @@ import { assertMesh } from './validate';
  * Repairs in this order: open edges are joined where their points coincide, repeated triangles
  * and parts removed, triangles turned the same way and outwards, surfaces separated where more
  * than two triangles meet, triangles without area removed, small parts dropped, holes closed.
+ * In a closed surface, parts that are inside out are turned before anything is compared, since
+ * only then the walls of solids that touch fit together.
  *
  * Points move by no more than the weld tolerance. The report compares the result with the input
  * and not with steps in between, so repairing a repaired surface again reports nothing.
@@ -73,6 +76,7 @@ function repairConnections(mesh: MeshData, tolerance: number, fixOrientation: bo
     state = { ...before, indices: joined };
     state = keepTriangles(state, (t) => !isCollapsed(joined, 3 * t));
     report.removedDegenerate += (joined.length - state.indices.length) / 3;
+    if (round === 0 && fixOrientation && isClosed(state)) state = turnOutwards(state);
     const duplicates = findDuplicates(state.indices, vertexCount(state));
     if (duplicates.count > 0) {
       report.removedDuplicateTriangles += duplicates.count;
@@ -101,16 +105,10 @@ function repairConnections(mesh: MeshData, tolerance: number, fixOrientation: bo
   const net = compareVertices(state.original, state.indices, vertexCount(mesh));
   report.weldedVertices = net.merged;
   report.resolvedNonManifoldVertices = net.separated;
-  let result: MeshData = compactMesh(state.positions, state.indices);
-  if (fixOrientation) {
-    const insideOut = findInsideOut(result);
-    if (insideOut) {
-      state = turnOver({ ...state, ...result }, insideOut);
-      result = { positions: state.positions, indices: state.indices };
-    }
-  }
+  state = { ...state, ...compactMesh(state.positions, state.indices) };
+  if (fixOrientation) state = turnOutwards(state);
   report.flippedTriangles = state.flip.reduce((sum, turned) => sum + turned, 0);
-  return result;
+  return { positions: state.positions, indices: state.indices };
 }
 
 /** The surface between the steps of a repair */
@@ -142,20 +140,14 @@ function keepTriangles(state: Triangles, keep: (triangle: number) => boolean): T
 
 function turnOver(state: Triangles, flags: Uint8Array): Triangles {
   if (!flags.includes(1)) return state;
-  const indices = state.indices.slice();
-  const original = state.original.slice();
-  const flip = state.flip.slice();
-  for (let t = 0; t < flags.length; t++) {
-    if (!flags[t]) continue;
-    flip[t] ^= 1;
-    for (const corners of [indices, original]) {
-      const held = corners[3 * t + 1];
-      corners[3 * t + 1] = corners[3 * t + 2];
-      corners[3 * t + 2] = held;
-    }
-  }
-  return { positions: state.positions, indices, original, flip };
+  const { positions, indices, original, flip } = state;
+  return { positions, indices: turnTriangles(indices, flags), original: turnTriangles(original, flags), flip: flip.map((turned, t) => turned ^ flags[t]) };
 }
+
+const turnOutwards = (state: Triangles): Triangles => {
+  const insideOut = findInsideOut(state);
+  return insideOut ? turnOver(state, insideOut) : state;
+};
 
 /** Whether both stages have the same triangles and join them in the same places */
 function isSame(before: Triangles, after: Triangles): boolean {

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { signedVolume } from './audit';
 import type { RepairReport } from './contract';
 import { emptyMesh, type MeshData } from './mesh';
+import { measureParts } from './outward';
 import { mergeMeshes } from './parts';
 import { repairMesh } from './repair';
+import { demonstrationHead } from './testing/head';
 import { inspect, solidProblems } from './testing/inspect';
 import { box, brainlike, flipped, icosphere, randomizer, sheet, soup, torus, translated, tube, withoutFaces } from './testing/shapes';
 
@@ -68,6 +70,20 @@ describe('repairMesh', () => {
       expect(mesh).toEqual(repairMesh(shell).mesh);
     }
   });
+  it('turns real anatomy as a whole, with its cavities and all loose pieces', () => {
+    // folds that touch themselves leave pieces without a thickness, which have no inside
+    const solids = (mesh: MeshData): number[] => [...measureParts(mesh).volume].filter((volume) => Math.abs(volume) > 0.01);
+    for (const [key, surface] of demonstrationHead()) {
+      const right = repairMesh(surface);
+      const { mesh, report } = repairMesh(flipped(surface));
+      expect(right.report.flippedTriangles, key).toBe(0);
+      expect(report.flippedTriangles, key).toBeGreaterThan(0.998 * (surface.indices.length / 3));
+      expect(mesh.indices.length, key).toBe(right.mesh.indices.length);
+      const [turned, expected] = [solids(mesh), solids(right.mesh)];
+      expect(turned.length, key).toBe(expected.length);
+      turned.forEach((volume, i) => expect(volume, key).toBeCloseTo(expected[i], 3));
+    }
+  });
   it('separates what touches and removes what is there twice', () => {
     const cube = box([10, 10, 10], 3);
     const [face, edge, corner] = [[10, 0, 0], [10, 10, 0], [10, 10, 10]].map((offset) => repairMesh(mergeMeshes([cube, translated(cube, offset as [number, number, number])])));
@@ -78,9 +94,11 @@ describe('repairMesh', () => {
     const joined = repairMesh({ ...cube, indices: Uint32Array.of(...cube.indices, ...cube.indices.slice(0, 12)) });
     expect(joined.report).toEqual({ ...nothing, removedDuplicateTriangles: 4 });
     expect(solidProblems(joined.mesh)).toEqual([]);
-    const twice = repairMesh(mergeMeshes([cube, cube]));
-    expect(signedVolume(twice.mesh)).toBeCloseTo(1000, 1);
-    expect(twice.report.removedDuplicateTriangles).toBe(cube.indices.length / 3);
+    for (const second of [cube, flipped(cube)]) {
+      const twice = repairMesh(mergeMeshes([cube, second]));
+      expect(signedVolume(twice.mesh)).toBeCloseTo(1000, 1);
+      expect(twice.report.removedDuplicateTriangles).toBe(cube.indices.length / 3);
+    }
   });
   it('removes fins, flat triangles, dust and unused vertices', () => {
     const ball = icosphere(10, 8);

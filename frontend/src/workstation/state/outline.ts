@@ -275,7 +275,8 @@ export async function applyOutline(): Promise<boolean> {
     const arms = draft.arms ?? [];
     done = await runOperation(openDura, { meshId, line, normals, kind, arms: kind === 'cruciate' ? draft.controls.slice(1, 5) : arms.map((a) => a.point), armNormals: arms.map((a) => a.normal), angleDeg, bendMm: bendRadiusMm }, 'Opening the dura');
   }
-  if (!done) return false;
+  // An outline that changed nothing stays, to be moved to another place.
+  if (!done?.changes?.length) return false;
   setDraft(null);
   // The new piece is selected, so that its angle can be adjusted right away.
   const piece = currentStage().objects.findLast((x) => x.visible && findMesh(x.mesh_id)?.parent_mesh_id === meshId && (x.flap || findMesh(x.mesh_id)?.structure === 'bone_flap'));
@@ -283,15 +284,12 @@ export async function applyOutline(): Promise<boolean> {
   return true;
 }
 
-/** The latest incision up to this step that was only cut open, to turn it into a flap. */
+/** The latest incision up to this step that was only cut open, to turn it into a flap. One that found its line open has cut nothing. */
 function openIncision(): Operation | null {
   const { stages } = planData();
   const at = stages.indexOf(currentStage());
-  for (const stage of stages.slice(0, at + 1).reverse()) {
-    const found = stage.operations.findLast((op) => op.type === 'incision');
-    if (found) return (found.params as unknown as IncisionParams).flap ? null : found;
-  }
-  return null;
+  const found = stages.slice(0, at + 1).flatMap((stage) => stage.operations).findLast((op) => op.type === 'incision' && op.changes.length > 0);
+  return found && !(found.params as unknown as IncisionParams).flap ? found : null;
 }
 export const lastIncision = (): IncisionParams | null => (openIncision()?.params as unknown as IncisionParams | undefined) ?? null;
 export async function reflectLastIncision(): Promise<void> {

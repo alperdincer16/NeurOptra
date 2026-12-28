@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import re
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,7 +14,6 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import pydicom
-from pydicom.pixels import iter_pixels
 from pydicom.uid import UID
 from scipy import ndimage
 
@@ -40,7 +40,11 @@ from neuroptra.imaging.dicom_headers import (
     frames_of,
     image_type_of,
     read_headers,
+    require_memory,
+    with_pixels,
+    without_conversion_note,
 )
+from neuroptra.imaging.dicom_pixels import UNDECODABLE, CodedImage, compressed_with_loss, decoded
 from neuroptra.imaging.dicom_stack import (
     FEWEST_SLICES,
     Layout,
@@ -57,6 +61,7 @@ from neuroptra.imaging.dicom_tags import number_of, text_of, value_of
 from neuroptra.imaging.geometry import LPS_TO_RAS, canonicalize, plane_of
 from neuroptra.imaging.naming import body_part, clean_description, mentions_contrast
 from neuroptra.imaging.types import (
+    Cancelled,
     DataWarning,
     ImagingError,
     IngestOptions,
@@ -65,13 +70,14 @@ from neuroptra.imaging.types import (
     ScaledProgress,
     Volume,
 )
-from neuroptra.imaging.values import INT16
+from neuroptra.imaging.values import INT16, without_invalid
 
 log = logging.getLogger(__name__)
 
 _AIR = -1024.0
 _LISTED = 4  # series with the same fault that are listed one by one
-_LOSSY = ("1.2.840.10008.1.2.4.50", "1.2.840.10008.1.2.4.51", "1.2.840.10008.1.2.4.81")
+_LONGEST = 5000.0  # mm between two slices of a volume: no patient and no scanner is that long
+_PACKED = 10  # how many times larger than its files an image can be: more than lossless compression gains
 _LOCALIZER = re.compile(
     r"localizer|localiser|\bscout\b|\bsurvey\b|topogram|surview|scanogram|\b(?:3|three)?\s*-?pl(?:ane)?[\s_-]*loc|\bloc\b",
     re.IGNORECASE,
@@ -100,28 +106,62 @@ class _Reader:
 
     options: IngestOptions
     folder: Path
+    room: int  # bytes that the volumes still to come may take together
     copies: dict[Path, Path] = field(default_factory=dict)
     broken: dict[Path, str] = field(default_factory=dict)
+    lossy: dict[Path, bool | None] = field(default_factory=dict)  # by compression; None: not known
     salt: bytes = b""
+
+    def require(self, size: int) -> None:
+        """Refuses a volume that needs more memory than is allowed, or than the ones before it have left."""
+        require_memory(size, self.options.max_volume_mb << 20)
+        if size > self.room:
+            raise ImagingError(
+                "too_large",
+                "The image needs too much memory together with the other series of this upload. Upload it "
+                "by itself.",
+            )
 
     def decode(self, file: DicomFile, indices: list[int]) -> dict[int, Pixels]:
         """The requested frames as [column, row] arrays of stored values."""
         path = file.item.path
         try:
-            dataset = pydicom.dcmread(path, force=True)
+            dataset = with_pixels(path)
             if "TransferSyntaxUID" not in dataset.file_meta:
                 dataset.file_meta.TransferSyntaxUID = _implied_syntax(dataset)
-            found = dict(zip(indices, iter_pixels(dataset, indices=indices), strict=True))
+            images: list[CodedImage] = []
+            found = dict(zip(indices, decoded(dataset, indices, images), strict=True))
+            self.lossy[path] = compressed_with_loss(dataset, images)
+        except MemoryError:  # says nothing about the file
+            raise
+        except ImagingError as problem:
+            self.broken[path] = problem.message
+            return {}
         except Exception as problem:  # every codec fails in its own way
             log.info("Pixel data could not be decoded: %s", type(problem).__name__)
             self.broken[path] = _decode_reason(path, problem)
             return {}
-        if self.options.deidentify and path not in self.copies:
-            self.folder.mkdir(parents=True, exist_ok=True)
-            target = self.folder / f"IM{len(self.copies) + 1:05d}.dcm"
-            write_deidentified(dataset, target, self.salt)
-            self.copies[path] = target
+        if self.options.deidentify and path not in self.copies and not self._copied(dataset, path):
+            return {}
         return {index: np.asarray(pixels).T for index, pixels in found.items()}
+
+    def _copied(self, dataset: pydicom.Dataset, path: Path) -> bool:
+        """Writes the cleaned copy of a file. Without one, its images are not used."""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        target = self.folder / f"IM{len(self.copies) + 1:05d}.dcm"
+        try:
+            without_conversion_note(dataset)  # the cleaning would leave the word "enhanced" of it
+            write_deidentified(dataset, target, self.salt)
+        except OSError:  # the disk, not the file
+            raise
+        except Exception as problem:
+            log.info("A cleaned copy could not be written: %s", type(problem).__name__)
+            self.broken[path] = (
+                "The DICOM header is damaged or incomplete, so personal data could not be removed from it."
+            )
+            return False
+        self.copies[path] = target
+        return True
 
 
 def _implied_syntax(dataset: pydicom.Dataset) -> UID:
@@ -137,7 +177,7 @@ def _decode_reason(path: Path, problem: Exception) -> str:
     if "expected" in text and ("length" in text or "bytes" in text):
         return "The file is incomplete: it ends before the last pixel."
     if "unable to decompress" in text or "unable to decode" in text:
-        return "The image compression could not be decoded; the file is damaged or uses a rare variant."
+        return UNDECODABLE
     if "pixel data" in text and ("no" in text or "missing" in text):
         return "The file holds no image."
     return "The pixels of the file could not be read; it is probably incomplete."
@@ -164,17 +204,25 @@ def read_dicom(
 ) -> DicomResult:
     """Reads all DICOM files of an upload."""
     result = DicomResult()
-    headers = read_headers(items, ScaledProgress(progress, 0.0, 0.3).report)
+    most = options.max_volume_mb << 20
+    headers = read_headers(items, ScaledProgress(progress, 0.0, 0.3).report, most)
     rejected = headers.rejected
     stacks: list[Stack] = []
     series: dict[str, list[DicomFile]] = {}
     for file in headers.files:
         series.setdefault(file.series, []).append(file)
     for files in series.values():
-        _collect(files, stacks, rejected)
+        try:
+            _collect(files, stacks, rejected)
+        except Exception as problem:
+            reason = _reason(problem)
+            rejected += [(file.item, file.series, reason) for file in files]
     result.warnings += _upload_warnings(headers)
 
-    reader = _Reader(options, workdir / "clean" / "dicom", salt=options.uid_salt)
+    # All volumes stay in memory until the upload is read. A large study needs what its files hold; a small
+    # upload gets no more than a single image, however many of them it announces
+    room = max(most, _PACKED * sum(file.item.path.stat().st_size for file in headers.files))
+    reader = _Reader(options, workdir / "clean" / "dicom", room, salt=options.uid_salt)
     origins: list[Origin] = []
     total = max(len(stacks), 1)
     examinations = _examinations(headers)
@@ -182,21 +230,41 @@ def read_dicom(
         part = ScaledProgress(progress, 0.3 + 0.7 * number / total, 0.3 + 0.7 * (number + 1) / total)
         try:
             volume = _build(stack, reader, part.report)
-        except ImagingError as problem:
+            origin = _origin(volume, len(result.volumes), stack)
+        except (Cancelled, OSError):
+            raise
+        except Exception as problem:
+            reason = _reason(problem)
             used = {id(frame.file): frame.file for frames in stack.frames for frame in frames}
-            rejected += [(file.item, file.series, problem.message) for file in used.values()]
+            # A file that is damaged itself is named with its own fault
+            rejected += [
+                (file.item, file.series, reader.broken.get(file.item.path, reason)) for file in used.values()
+            ]
             continue
         if len(set(examinations.values())) > 1 and stack.first.file.study in examinations:
             volume.metadata["examination"] = examinations[stack.first.file.study]
-        origins.append(_origin(volume, len(result.volumes), stack))
+        reader.room -= volume.data.nbytes
+        origins.append(origin)
         result.volumes.append(volume)
     connect(origins)
     for file in headers.files:
-        if (reason := reader.broken.get(file.item.path)) is not None:
-            rejected.append((file.item, file.series, reason))
+        if (fault := reader.broken.get(file.item.path)) is not None:
+            rejected.append((file.item, file.series, fault))
     result.segmentations = headers.segmentations
     result.rejected = _grouped(_unique(rejected))
     return result
+
+
+def _reason(problem: Exception) -> str:
+    """What to say about a file or a series that could not be read, whatever went wrong with it."""
+    if isinstance(problem, ImagingError):
+        return problem.message
+    where = traceback.extract_tb(problem.__traceback__)[-1]
+    kind = type(problem).__name__
+    log.error("DICOM images could not be read: %s in %s, line %s", kind, where.name, where.lineno)
+    if isinstance(problem, MemoryError):
+        return "The images are too large to be opened here."
+    return "The images are damaged or use an unusual variant of the format."
 
 
 def _content(sets: list[list[Frame]]) -> Content | None:
@@ -315,8 +383,8 @@ def _collect(files: list[DicomFile], stacks: list[Stack], rejected: list[tuple[I
     for file in files:
         try:
             frames += frames_of(file)
-        except ImagingError as problem:
-            rejected.append((file.item, file.series, problem.message))
+        except Exception as problem:
+            rejected.append((file.item, file.series, _reason(problem)))
     if not frames:
         return
     description = (
@@ -356,7 +424,42 @@ def _collect(files: list[DicomFile], stacks: list[Stack], rejected: list[tuple[I
 # --------------------------------------------------------------------------- building a volume
 
 
+@dataclass(slots=True)
+class _Grid:
+    """Where the slices of a volume go."""
+
+    plan: Layout  # along the normal
+    shifts: npt.NDArray[np.float64] | None  # sideways, in pixels
+    extra: tuple[int, int]  # columns and rows that the shifts add
+    origin: npt.NDArray[np.float64]
+
+
+def _grid(sets: list[list[Frame]], reader: _Reader) -> _Grid:
+    """The regular grid for the slices, refused if a volume on it needs more memory than allowed.
+
+    All of it follows from the headers, so it is settled before an image is decoded: a few kilobytes can
+    announce images of any size, and small images far apart need a grid as large.
+    """
+    first = sets[0][0]
+    apart = np.abs([frame.position - first.position for frame in sets[0]])
+    if not apart.max() <= _LONGEST:  # said this way around because it may not be a number
+        raise ImagingError(
+            "bad_geometry",
+            f"The slices lie more than {_LONGEST / 1000:g} m apart, so the positions in their headers cannot "
+            "be right.",
+        )
+    shifts, extra, origin = lateral(sets[0], first.normal)
+    # Two bytes hold whole numbers, unless the values turn out to be too large for them
+    whole = all(_whole_scale(frame) for frames in sets for frame in frames)
+    level = (first.file.columns + extra[0]) * (first.file.rows + extra[1]) * len(sets) * (2 if whole else 4)
+    reader.require(level * len(sets[0]))
+    plan = layout(distances(sets[0], first.normal), _thickness(first))
+    reader.require(level * plan.count)
+    return _Grid(plan, shifts, extra, origin)
+
+
 def _build(stack: Stack, reader: _Reader, report: Callable[[float, str], None]) -> Volume:
+    grid = _grid(stack.frames, reader)
     wanted: dict[int, tuple[DicomFile, list[Frame]]] = {}
     for frames in stack.frames:
         for frame in frames:
@@ -383,27 +486,25 @@ def _build(stack: Stack, reader: _Reader, report: Callable[[float, str], None]) 
         warnings.append(DataWarning("undecodable_images", "error", text))
         if len(sets[0]) < FEWEST_SLICES:
             raise ImagingError("damaged_file", "Too few images of the series could be decoded.")
+        grid = _grid(sets, reader)
 
     first = sets[0][0]
-    thickness = _thickness(first)
     normal = first.normal
-    plan = layout(distances(sets[0], normal), thickness)
-    warnings += plan.warnings
-    shifts, extra, origin = lateral(sets[0], normal)
+    warnings += grid.plan.warnings
     is_ct = first.file.modality == "CT"
-    if shifts is not None:
+    if grid.shifts is not None:
         warnings.append(_tilt_warning(sets[0], normal, is_ct))
     masked = first.file.modality == "MR" and cannot_be_negative(first.image_type, first.unit)
-    data = _assemble(sets, pixels, plan, shifts, extra, is_ct, masked)
+    data = _assemble(sets, pixels, grid, is_ct, masked, reader, warnings)
     data, sets = _drop_repeated(data, sets, warnings)
 
     lps = np.eye(4)
     lps[:3, 0] = first.along_columns * first.spacing[0]
     lps[:3, 1] = first.along_rows * first.spacing[1]
-    lps[:3, 2] = normal * plan.step
-    lps[:3, 3] = origin
+    lps[:3, 2] = normal * grid.plan.step
+    lps[:3, 3] = grid.origin
     data, affine = canonicalize(data, LPS_TO_RAS @ lps)
-    return _describe(np.ascontiguousarray(data), affine, sets, plan, reader, warnings, stack.part)
+    return _describe(np.ascontiguousarray(data), affine, sets, grid.plan, reader, warnings, stack.part)
 
 
 def _thickness(frame: Frame) -> float | None:
@@ -425,43 +526,63 @@ def _tilt_warning(frames: list[Frame], normal: npt.NDArray[np.float64], is_ct: b
     )
 
 
-def _physical(frame: Frame, stored: Pixels, is_ct: bool, masked: bool) -> tuple[Pixels, bool]:
-    """Rescaled values, and whether they are whole numbers.
+def _whole_scale(frame: Frame) -> bool:
+    return float(frame.slope).is_integer() and float(frame.intercept).is_integer()
 
-    ``masked`` stands for calculated images in which a stored zero means that there is no value.
+
+def _physical(frame: Frame, stored: Pixels, is_ct: bool, masked: bool) -> tuple[Pixels, bool, bool]:
+    """Rescaled values, whether they are whole numbers, and whether some became too large for float32.
+
+    Those are infinite. ``masked`` stands for calculated images in which a stored zero means that there is
+    no value.
     """
-    dataset = frame.file.dataset
-    whole = (
-        float(frame.slope).is_integer() and float(frame.intercept).is_integer() and stored.dtype.kind in "iu"
-    )
+    outside = _padded(frame.file.dataset, stored) if is_ct else None
+    if outside is not None:
+        # The number that fills them has no meaning, and is often the largest that there is
+        stored = np.where(outside, stored.dtype.type(0), stored)
+    whole = _whole_scale(frame) and stored.dtype.kind in "iu"
+    if whole:
+        # Up to here every whole number has a value of its own in float32, which larger ones have not
+        largest = max(abs(int(stored.min())), abs(int(stored.max())), 1)
+        whole = largest * abs(frame.slope) + abs(frame.intercept) <= 1 << 24
+    lost = False
     if whole:
         values: Pixels = stored.astype(np.int32) * int(frame.slope) + int(frame.intercept)
     else:
-        values = (stored.astype(np.float64) * frame.slope + frame.intercept).astype(np.float32)
-    padding = number_of(dataset, "PixelPaddingValue")
-    if is_ct and padding is not None:
-        limit = number_of(dataset, "PixelPaddingRangeLimit")
-        low, high = sorted((padding, padding if limit is None else limit))
-        outside = (stored >= low) & (stored <= high)
-        if outside.any():
-            values = np.where(outside, np.asarray(_AIR, dtype=values.dtype), values)
+        with np.errstate(over="ignore", invalid="ignore"):
+            values = (stored.astype(np.float64) * frame.slope + frame.intercept).astype(np.float32)
+        lost = bool((np.isinf(values) & np.isfinite(stored)).any())
+    if outside is not None:
+        values = np.where(outside, np.asarray(_AIR, dtype=values.dtype), values)
     if masked and frame.intercept < 0:
         # With the offset, places without a value would get a negative diffusion coefficient or
         # brightness, which cannot exist, and another one in every slice with its own offset
         values = np.where(stored == 0, np.asarray(0, dtype=values.dtype), values)
-    return values, whole
+    return values, whole, lost
+
+
+def _padded(dataset: pydicom.Dataset, stored: Pixels) -> npt.NDArray[np.bool_] | None:
+    """Where an image is filled up because nothing was measured there. None if that is nowhere."""
+    padding = number_of(dataset, "PixelPaddingValue")
+    if padding is None:
+        return None
+    limit = number_of(dataset, "PixelPaddingRangeLimit")
+    low, high = sorted((padding, padding if limit is None else limit))
+    outside = (stored >= low) & (stored <= high)
+    return outside if outside.any() else None
 
 
 def _assemble(
     sets: list[list[Frame]],
     pixels: dict[int, Pixels],
-    plan: Layout,
-    shifts: npt.NDArray[np.float64] | None,
-    extra: tuple[int, int],
+    grid: _Grid,
     is_ct: bool,
     masked: bool,
+    reader: _Reader,
+    warnings: list[DataWarning],
 ) -> Pixels:
     """Fills the regular grid, keeping whole numbers whole."""
+    plan, shifts, extra = grid.plan, grid.shifts, grid.extra
     first = pixels[id(sets[0][0])]
     shape = first.shape[0] + extra[0], first.shape[1] + extra[1], plan.count, len(sets)
     fill = _AIR if is_ct else 0.0
@@ -476,18 +597,19 @@ def _assemble(
         for k, parts in enumerate(plan.weights):
             if parts:
                 data[:, :, k] = 0
-    all_whole = True
+    all_whole, scaled_up = True, False
     for t, frames in enumerate(sets):
         for i, frame in enumerate(frames):
             if i not in wanted:
                 continue
-            values, whole = _physical(frame, pixels.pop(id(frame)), is_ct, masked)
-            all_whole &= whole
+            values, whole, lost = _physical(frame, pixels.pop(id(frame)), is_ct, masked)
+            all_whole, scaled_up = all_whole and whole, scaled_up or lost
             if shifts is not None:
                 values = _shift(values, shifts[i], extra, fill, whole)
             if data.dtype == np.int16 and not (
                 whole and INT16.min <= values.min() and values.max() <= INT16.max
             ):
+                reader.require(2 * data.nbytes)
                 data = data.astype(np.float32)
             for k, weight in wanted[i]:
                 if weight == 1.0:
@@ -496,9 +618,18 @@ def _assemble(
                     data[:, :, k, t] += weight * values.astype(np.float32)
     if blended and all_whole and np.abs(data).max() <= INT16.max:
         data = np.rint(data).astype(np.int16)
+    reader.require(data.nbytes)
+    data, notes = without_invalid(data, fill, scaled_up=scaled_up)
+    if scaled_up and data.min() == data.max():
+        raise ImagingError(
+            "bad_voxels", "The scale in the headers makes the values of the series too large to be used."
+        )
+    warnings += notes
     if not is_ct and text_of(sets[0][0].file.dataset, "PhotometricInterpretation").upper() == "MONOCHROME1":
-        low, high = data.min(), data.max()  # low values are meant to be bright; turn the scale around
-        data = ((data - low) * -1 + high).astype(data.dtype) if data.dtype.kind == "f" else _invert(data)
+        # Low values are meant to be bright; turn the scale around. By halves, because the way from the
+        # lowest value to the highest can be too long for float32
+        middle = data.min() / 2 + data.max() / 2
+        data = 2 * (middle - data / 2) if data.dtype.kind == "f" else _invert(data)
     return data[..., 0] if len(sets) == 1 else data
 
 
@@ -595,7 +726,8 @@ def _describe(
     if modality != "CT" and text_of(dataset, "PhotometricInterpretation").upper() == "MONOCHROME1":
         window = None
     unit = _unit(modality, dataset, data, middle, warnings)
-    _content_warnings(dataset, middle, options, warnings)
+    paths = list(dict.fromkeys(frame.file.item.path for frames in sets for frame in frames))
+    _content_warnings(dataset, middle, options, {reader.lossy.get(path) for path in paths}, warnings)
 
     syntax = dataset.file_meta.get("TransferSyntaxUID")
     metadata: dict[str, Any] = {
@@ -634,11 +766,15 @@ def _describe(
                 "differ. They are shown as frames in the order of their numbers; this is not a time series."
             )
             warnings.append(DataWarning("unexplained_images", "warning", text))
-    paths = list(dict.fromkeys(frame.file.item.path for frames in sets for frame in frames))
 
     def uid(value: str) -> str | None:
         return (replace_uid(value, reader.salt) if options.deidentify else value) or None
 
+    # The part says only that the kernel tells it from others: the kernel itself is free text, like the title
+    kernel = value_of(shown, "ConvolutionKernel") or ""
+    kernel = (kernel if isinstance(kernel, str) else " ".join(map(str, kernel)))[:32].strip()
+    part = part.replace("kernel", f"kernel {kernel}" if kernel else "")
+    part = ", ".join(word for word in part.split(", ") if word)
     volume = Volume(
         data,
         affine,
@@ -759,8 +895,13 @@ def _unit(
 
 
 def _content_warnings(
-    dataset: pydicom.Dataset, frame: Frame, options: IngestOptions, warnings: list[DataWarning]
+    dataset: pydicom.Dataset,
+    frame: Frame,
+    options: IngestOptions,
+    lossy: set[bool | None],
+    warnings: list[DataWarning],
 ) -> None:
+    """Notes what the images themselves show. ``lossy`` holds what is known about their compression."""
     if text_of(dataset, "BurnedInAnnotation").upper() == "YES":
         warnings.append(
             DataWarning(
@@ -770,14 +911,22 @@ def _content_warnings(
                 "cannot be removed automatically. Look through the slices before sharing this series.",
             )
         )
-    syntax = str(dataset.file_meta.get("TransferSyntaxUID", ""))
-    if text_of(dataset, "LossyImageCompression") == "01" or syntax in _LOSSY:
+    if True in lossy:
         warnings.append(
             DataWarning(
                 "lossy_compression",
                 "warning",
                 "The images were compressed with loss before they were uploaded. Fine structures and "
                 "intensity values may be altered.",
+            )
+        )
+    elif None in lossy:
+        warnings.append(
+            DataWarning(
+                "compression_unstated",
+                "info",
+                "The images were stored with a compression that can lose detail. Their header does not say "
+                "whether it did.",
             )
         )
     tilt = number_of(dataset, "GantryDetectorTilt")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 from collections.abc import Sequence
 
-from neuroptra.reports.content import Report, StepReport, Structure, Trajectory
+from neuroptra.reports.content import NOT_KNOWN, Report, StepReport, Structure, Trajectory
 from neuroptra.reports.deck import (
     ACCENT,
     BOTTOM,
@@ -34,6 +34,7 @@ from neuroptra.reports.deck import (
     row_heights,
     shortened,
 )
+from neuroptra.reports.limitations import of_trajectories
 from neuroptra.reports.pictures import Picture
 from neuroptra.services.plan_content import Operation, Value, Vec3
 from neuroptra.services.wording import amount, day, plural, position
@@ -160,7 +161,7 @@ def _overview(slide: Slide, report: Report, x: float, width: float) -> None:
     for entry in report.steps:
         step = entry.step
         name = [Run(step.name, bold=True)]
-        if step.outdated:
+        if step.doubt:
             name.append(Run("  Out of date", WARN))
         labels = ", ".join(dict.fromkeys(operation.label for operation in step.operations))
         shown = shortened(labels, 12, width - 40, 30) if labels else ""
@@ -209,7 +210,7 @@ def _fitting(rows: Sequence[Sequence[Cell]], widths: Sequence[float], size: floa
 def _step(deck: Deck, report: Report, entry: StepReport) -> None:
     step = entry.step
     marks = [f"Marked in the model: {text}" for text in step.annotations]
-    written = step.operations or step.notes or marks or step.outdated
+    written = step.operations or step.notes or marks or step.doubt
     if not (written or entry.pictures):
         return  # the summary lists it; an empty slide would say nothing more
     above = f"Step {step.number} of {len(report.steps)}"
@@ -229,9 +230,8 @@ def _step(deck: Deck, report: Report, entry: StepReport) -> None:
         slide.write(words, x, y, width, height, size, gap=gap)
         y += height + 11
 
-    if step.outdated:
-        words = "Built on an earlier state of another step. The result may no longer fit."
-        write([[Run("Out of date. ", WARN, bold=True), Run(words)]])
+    if step.doubt:
+        write([[Run("Out of date. ", WARN, bold=True), Run(step.doubt)]])
     if step.notes:
         write(_paragraphs(shortened(step.notes, size, width, 90 if pictured else 120, 4)), gap=4)
     for text in marks[:3]:
@@ -282,7 +282,7 @@ def _trajectories(deck: Deck, report: Report) -> None:
     words = (
         "Positions in millimeters in the coordinates of the reference images: R/L right/left, "
         "A/P anterior/posterior, S/I superior/inferior. Angles are those of the straight line from entry "
-        "to target."
+        f"to target. {of_trajectories(report.chapters)}"
     )
     heads = ["Trajectory", "Entry", "Target", "Length", "Angle to plane", "Corridor or implant"]
     widths = [244.0, 96.0, 96.0, 82.0, 130.0, 216.0]
@@ -313,6 +313,7 @@ def _trajectory(item: Trajectory, stereotactic: bool) -> list[Cell]:
             Run(path.name, bold=True),
             Run("Preferred", ACCENT, bold=True) if path.preferred else "",
             Run(about, DIM, scale=0.9),
+            Run(item.remark, WARN, scale=0.9) if item.remark else "",
         ),
         place(path.points[0]),
         place(path.points[-1]),
@@ -373,7 +374,7 @@ def _structure(item: Structure) -> list[Cell]:
     name = [Run(item.name, bold=True)]
     if item.anatomy.lower() != item.name.lower():
         name.append(Run(f"  {item.anatomy}", DIM, scale=0.9))
-    colors = {"Approved": OK, "Rejected": DANGER, "Unreviewed": WARN}
+    colors = {"Approved": OK, "Rejected": DANGER, "Unreviewed": WARN, NOT_KNOWN: WARN}
     return [
         _cell(name, Run("Critical structure", DANGER, scale=0.9) if item.critical else ""),
         _cell(item.source),

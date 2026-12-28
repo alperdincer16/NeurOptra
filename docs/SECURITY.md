@@ -52,21 +52,25 @@ Paths are relative to `backend/neuroptra/` unless they start with another direct
   owner of an existing account gets an email instead. An address that was never confirmed gets the answer
   of a wrong password, and the page offers a new confirmation link with every refused sign-in. Two hints
   remain: whoever holds the link of an invitation learns that the invited address has an account, and
-  somebody who is signed in learns it when they share a case with an address.
-  `api/auth.py`, `services/accounts.py`
+  somebody who is signed in learns it when they share a case with an address. Sharing answers that an
+  address has no usable account at most 20 times per hour, and each such answer is recorded, without the
+  address. `api/auth.py`, `services/accounts.py`, `services/sharing.py`
 - **Links in emails** contain 256 random bits, work once and expire: confirming an address after 48 hours,
   a new password after 60 minutes, invitations after 7 days. The database has only their hash. An address
-  gets at most three messages of a kind per hour, invitations included, whoever sends them, and an
-  institution sends at most 50 invitations per hour. The email of an invitation does not carry the name of
-  the institution, because anybody can register one under any name. An invitation that is replaced or
-  withdrawn stops working at once.
+  gets at most three messages of a kind per hour. For invitations the count is one per institution, so
+  that a stranger who registers one cannot use up the messages of another, and an institution sends at
+  most 50 per hour in all. The email about a shared case names the address of the owner and nothing about
+  the case, and one person gets at most five a day from the same owner. The email of an invitation does
+  not carry the name of the institution, because anybody can register one under any name. An invitation
+  that is replaced or withdrawn stops working at once.
 - **Second factor**: codes of an authenticator app (TOTP), each accepted once. The secret is encrypted
   with the master key. Ten recovery codes work once each and are stored as hashes. An institution can
   demand it; open sessions then stop working until it is set up. Turning it on takes the password, so that
   an open session on an unattended screen is not enough to lock its owner out. The only exception is an
-  institution that demands it, within ten minutes after signing in. `security/totp.py`
+  institution that demands it, within ten minutes after signing in. An administrator who demands it needs
+  one first. `security/totp.py`, `services/accounts.py`
 - Changing the password signs out all other devices. The owner gets an email about a new password, a
-  second factor that was turned off, and a used recovery code.
+  second factor that was turned on or off, and a used recovery code.
 
 ### Sessions and requests from other websites
 
@@ -92,6 +96,11 @@ Paths are relative to `backend/neuroptra/` unless they start with another direct
 | Role `viewer`, with any share or as the owner | yes | no | no | no |
 | Administrator of the institution, without a share | no | no | no | no |
 
+Nobody can change an archived case, not even its owner, until the owner makes it active again. The server
+checks this for every request that changes something, and once more right before it stores the result. Only an
+upload that was still on its way can be given up, which deletes what has arrived of it. A case cannot be
+archived while a job is still working in it, so that nothing is added to it afterwards.
+
 - **Institutions** are joined by invitation only. Moving an existing account into one takes its password
   and, where it has one, its second factor. Sharing with people outside is off until an
   administrator allows it, and turning it off again ends it at once. Shares can expire; the institution
@@ -104,7 +113,8 @@ Paths are relative to `backend/neuroptra/` unless they start with another direct
 - **Cases of somebody who left**: an administrator can give them to another member, but only after the
   account was disabled. Every case that moves leaves an entry that says who moved it, from whom and to
   whom. This also means that an administrator can disable an account, move its cases to themselves and
-  enable it again. The trail shows it and the person is signed out, but no message is sent to them.
+  enable it again. The trail shows it, the person is signed out, and an email tells them how many cases
+  were moved, if a mail server is set up.
 
 ### Encryption
 
@@ -130,14 +140,22 @@ Paths are relative to `backend/neuroptra/` unless they start with another direct
   checksum. The storage of an account is checked when an upload is announced and again for every piece
   that arrives. Pieces are encrypted when they arrive. `services/uploads.py`
 - ZIP archives are unpacked with limits for size, number, nesting and compression. Links, overlapping
-  entries and passwords are refused. Names from outside are cleaned and never used as paths.
-  `imaging/archive.py`, `storage/names.py`
+  entries and passwords are refused. Names from outside are cleaned and never used as paths. Many small
+  archives in one upload are judged together, like one large archive. `imaging/archive.py`, `storage/names.py`
+- What a file announces is checked before memory is reserved for it. A DICOM series is measured by its headers
+  before an image is decoded and refused above `NEUROPTRA_MAX_VOLUME_MB`; a compressed image must have the size
+  that its header announces. The masks of one file may number 1,000 and take 3 GiB together. The list of data
+  files in an NRRD header is followed file by file and may not name a file twice.
+  `imaging/dicom_headers.py`, `imaging/dicom_pixels.py`, `imaging/masks.py`, `imaging/nrrdfile.py`
+- A damaged file, or one object that cannot be stored, costs only itself. The report names it with the reason, and
+  the rest of the upload is imported. `jobs/handlers/ingest.py`
 - Compressed requests are unpacked piece by piece and refused as soon as they get too large.
   `middleware.py`
 - **De-identification** is on by default, and an institution can enforce it. In DICOM files, only
   attributes from a list of technical ones stay; everything else, also what is private or unknown, goes.
   Descriptions are reduced to technical words, and the unique numbers are replaced. Free text in NIfTI and
-  NRRD headers is removed. The stored original is the cleaned file. Text that is burned into the image and
+  NRRD headers is removed. The names of the files are replaced as soon as the import has used them or the upload
+  is given up. The stored original is the cleaned file. Text that is burned into the image and
   **the face in a thin scan of the head stay**; the import warns about both where it can.
   `imaging/dicom_deid.py`, `imaging/nifti.py`
 
@@ -189,6 +207,8 @@ They run with `python3 -m pytest tests/platform` in `backend/`, against SQLite o
 | `test_accounts.py` | Registration, links, passwords, no hints about accounts in answer, work or time, cookies, rotation, CSRF, idle and absolute end, locks, second factor, recovery codes, password reset |
 | `test_institutions.py` | Joining by invitation only, administrators, the last administrator, rules for sharing, second factor and de-identification, retention |
 | `test_review_security.py` | What a review found: cases of active colleagues, moving an account with a second factor, floods of invitations, unconfirmed addresses, the password at the setup of the second factor, the storage limit while bytes arrive, registration by invitation only |
+| `test_followup_access.py` | What a second review found: archived cases on every address, the storage period after joining an institution, models that were deleted, finding out accounts by sharing, copies made while the case changes |
+| `test_followup_plans.py` | The same for models and plans: corrections and deletions that meet the work of somebody else, the storage limit for models and plans, also when many are sent at once, comparisons of surfaces that take too long |
 | `test_collaboration.py` | Sharing, changing and ending access, comments |
 | `test_audit.py` | Ten ways to tamper with the trail, the triggers of the database, many writers at once, what is recorded and what is not |
 | `test_storage.py` | Encryption: every kind of tampering, moving files between cases, destroyed keys, replacing the master key, nothing readable on the disk. Names that try to leave the directory, work directories after a crash. Local files and a simulated S3 |
@@ -205,6 +225,9 @@ They run with `python3 -m pytest tests/platform` in `backend/`, against SQLite o
 |---|---|
 | `backend/tests/imaging/test_deidentification.py` | Plants names, dates and numbers in DICOM and NIfTI files and searches every byte of the result for them |
 | `backend/tests/imaging/test_ingest_files.py` | ZIP archives: names that try to leave the directory, links, passwords, overlapping entries, and contents that expand without end |
+| `backend/tests/imaging/test_followup_dicomread_library.py`, `test_followup_segfiles_library.py` | DICOM images, segmentations and NRRD files that announce or hold more than they should, damaged files, values that cannot be stored |
+| `backend/tests/imaging/test_followup_surffiles_library.py` | Surface and tract files that announce more than they hold or more than a worker can take, that point outside of their own data, or that are made to take very long; damaged files, deeply nested JSON, points that are no numbers, compressed GLTF; names in the cleaned copies |
+| `backend/tests/imaging/test_followup_names_library.py`, `backend/tests/platform/test_followup_names.py` | Names of files in reports and records, signs that control a screen, very long texts in files, one bad file among good ones, the storage limit of imports |
 | `frontend/e2e/session.spec.cjs` | The end of an unused session, signing out in all tabs, links that try to lead to another website |
 | `frontend/e2e/accounts.spec.cjs`, `admin.spec.cjs`, `sharing.spec.cjs` | Accounts, second factor, rules of the institution and sharing in a real browser |
 | `frontend/e2e/pages.spec.cjs` | The Content Security Policy of every page |
@@ -216,14 +239,14 @@ of each container, and that logs contain no codes and no names.
 ## Known gaps
 
 1. **No independent review and no penetration test.** Before patient data is stored, have both done.
-2. **Files are read by large libraries** (for DICOM, compressed images, NIfTI, surfaces) in the process of
-   the worker, which has the master key and access to the database. A fault in one of them could let a
+2. **Files are read by large libraries** (for DICOM, compressed images, NIfTI, the headers of tract files) in
+   the process of the worker, which has the master key and access to the database. A fault in one of them could let a
    prepared file do harm. The containers keep it away from the internet and from the rest of the server,
    but not from the other cases. A process of its own without keys for this step would be better.
 3. **Registration is open by default.** A new account sees nothing of others, but can use up storage
-   (`NEUROPTRA_STORAGE_QUOTA_GB` per account) and computing time. `NEUROPTRA_REGISTRATION=invitation`
-   limits it to people who were invited by an institution; `neuroptra create-admin` then makes the first
-   administrator of each institution.
+   (`NEUROPTRA_STORAGE_QUOTA_GB` per account, which also holds for surfaces, masks and plans) and computing
+   time. `NEUROPTRA_REGISTRATION=invitation` limits it to people who were invited by an institution;
+   `neuroptra create-admin` then makes the first administrator of each institution.
 4. **No fair share of the workers.** One person can start many jobs, and others wait. Signed-in people
    have no limit for the number of requests.
 5. **The keys are in the environment** of the API and the workers. Key management services and hardware
@@ -234,9 +257,11 @@ of each container, and that logs contain no codes and no names.
    that looks right. Download it regularly (administration, audit log) and keep the file somewhere else.
 8. **The trail does not say which images somebody looked at**, only that they opened the case, at most
    once in 15 minutes for each person and case. Lists and previews are not recorded.
-9. **Names of files that could not be imported** are shown in the report of the import and stay in the
-   database with it. They can contain the name of a patient. So can everything that people type: names of
-   cases, notes, comments.
+9. **Names of files are stored if the removal of identifying fields is turned off**, in the record of the upload
+   and, for files that could not be imported, in its report. They can contain the name of a patient. With the
+   removal, the report names no files, and the names in the record are replaced (`file_0001.nii`) as soon as the
+   import has used the files or the upload is given up; until then they are needed to continue an interrupted
+   upload. What people type stays as it is: names of cases, notes, comments.
 10. The policy for scripts is strict, the one for styles is not (`'unsafe-inline'`), because the pages set
     colors and positions that way.
 11. Uploaded files are not searched for viruses. They are never run, but the original can be downloaded

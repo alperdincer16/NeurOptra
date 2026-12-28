@@ -8,6 +8,7 @@ from neuroptra import engine
 from neuroptra.db import Session, new_id
 from neuroptra.imaging.types import ScaledProgress, Volume
 from neuroptra.jobs.execution import Finish, JobContext, JobFailed
+from neuroptra.jobs.handlers import room
 from neuroptra.models import Case, Registration, Series
 from neuroptra.services import images
 from neuroptra.services.values import finite, plain_json, rows
@@ -27,8 +28,10 @@ def run(context: JobContext) -> Finish:
     with rt.db.read() as db:
         moving = db.get(Series, params["moving_series_id"])
         fixed = db.get(Series, params["fixed_series_id"])
-    if moving is None or fixed is None:
-        raise JobFailed(SERIES_GONE)
+        if moving is None or fixed is None:
+            raise JobFailed(SERIES_GONE)
+        if params["mode"] == "deformable":  # the others store no images
+            room.check(rt, db, db.get_one(Case, moving.case_id))
     progress.report(0.01, "Loading the images")
     fixed_volume = _first_frame(images.load(rt.db, vault, fixed))
     progress.report(0.05, "Loading the images")
@@ -75,6 +78,8 @@ def run(context: JobContext) -> Finish:
             resampled.row.to_world = target.to_world  # it lies on the grid of the fixed series
             registration.resampled_series_id = resampled.insert(db).id
         db.add(registration)
+        if resampled is not None:
+            room.require(rt, db, case)
         db.flush()
         context.audit(
             db,

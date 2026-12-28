@@ -12,12 +12,14 @@ const methods: Record<SegmentationMethod, { label: string; tone: Tone; meaning: 
   automated: { label: 'Automated', tone: 'auto', meaning: 'Found by an algorithm in this patient’s images. Needs human review.' },
   estimated: { label: 'Estimated', tone: 'warn', meaning: 'Inferred from an atlas or a geometric rule, not directly seen in the images.' },
   manual: { label: 'Manual', tone: 'ok', meaning: 'Drawn by a person.' },
-  edited: { label: 'Edited', tone: 'ok', meaning: 'Produced by an algorithm, then changed by a person.' },
+  edited: { label: 'Edited', tone: 'ok', meaning: 'Produced by an algorithm or loaded from a file, then changed by a person.' },
   imported: { label: 'Imported', tone: 'neutral', meaning: 'Loaded from a file. NeurOptra did not verify how it was made.' },
 };
-export function MethodBadge({ method }: { method: SegmentationMethod }) {
+/** `onSurface`: beside the badge of a surface, where “Edited” alone would seem to be about the surface and not its mask. */
+export function MethodBadge({ method, onSurface = false }: { method: SegmentationMethod; onSurface?: boolean }) {
   const m = methods[method];
-  return <Tooltip title={m.label} description={m.meaning}><span className="inline-flex" tabIndex={0}><Badge tone={m.tone}>{m.label}</Badge></span></Tooltip>;
+  const label = onSurface && method === 'edited' ? 'Mask edited' : m.label;
+  return <Tooltip title={label} description={m.meaning}><span className="inline-flex" tabIndex={0}><Badge tone={m.tone}>{label}</Badge></span></Tooltip>;
 }
 
 const reviews: Record<ReviewStatus, { label: string; tone: Tone; meaning: string }> = {
@@ -31,8 +33,9 @@ export function ReviewBadge({ status }: { status: ReviewStatus }) {
 }
 
 const kinds: Record<MeshVersion['kind'], { label: string; tone: Tone; meaning: string }> = {
-  original: { label: 'Original', tone: 'accent', meaning: 'The reconstruction exactly as derived from the images. It is never changed.' },
-  edited: { label: 'Edited', tone: 'ok', meaning: 'A person changed the reconstruction. The original is kept.' },
+  // Not “as derived from the images”: the segmentation it was built from can be estimated or changed by hand.
+  original: { label: 'Original', tone: 'accent', meaning: 'The surface exactly as it was built from the segmentation. It is never changed.' },
+  edited: { label: 'Edited', tone: 'ok', meaning: 'A person changed this surface or had it built again from the segmentation. The original is kept.' },
   simulated: { label: 'Simulated', tone: 'sim', meaning: 'Changed by a simulated surgical step. This is not the patient’s anatomy.' },
 };
 export function KindBadge({ kind, origin }: { kind: MeshVersion['kind']; origin?: Mesh['origin'] }) {

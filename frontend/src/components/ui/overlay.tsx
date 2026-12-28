@@ -123,23 +123,39 @@ export function ConfirmHost() {
 // ------------------------------------------------------------------ menus
 
 export type MenuItem =
-  | { kind?: 'item'; label: ReactNode; icon?: ReactNode; shortcut?: string; onSelect: () => void; disabled?: boolean; danger?: boolean; checked?: boolean }
+  | {
+      kind?: 'item';
+      label: ReactNode;
+      /** Below the label: why the entry is off, or what is special about it */
+      description?: ReactNode;
+      icon?: ReactNode;
+      shortcut?: string;
+      onSelect: () => void;
+      disabled?: boolean;
+      danger?: boolean;
+      checked?: boolean;
+    }
   | { kind: 'separator' }
   | { kind: 'label'; label: ReactNode };
 
 const menuBox = 'z-[75] min-w-48 rounded-lg border border-line-strong bg-raised p-1 shadow-popover';
-const menuRow = 'flex cursor-pointer select-none items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm outline-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-45 data-[highlighted]:bg-accent-soft';
+const menuRow = 'flex cursor-pointer select-none items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm outline-none data-[disabled]:cursor-not-allowed data-[highlighted]:bg-accent-soft';
 
 function renderItems(items: MenuItem[], parts: Pick<typeof RadixMenu, 'Item' | 'Separator' | 'Label' | 'CheckboxItem'>) {
   const icons = items.some((item) => (item.kind ?? 'item') === 'item' && 'label' in item && ('icon' in item || 'checked' in item));
   return items.map((item, index) => {
     if (item.kind === 'separator') return <parts.Separator key={index} className="my-1 h-px bg-line" />;
     if (item.kind === 'label') return <parts.Label key={index} className="px-2.5 pb-0.5 pt-1.5 text-xs text-faint">{item.label}</parts.Label>;
+    // An entry that is off fades, but not the words that say why.
+    const faded = item.disabled ? 'opacity-45' : undefined;
     const content = (
       <>
-        {icons && <span className="flex size-4 items-center justify-center text-dim">{item.checked ? '✓' : item.icon}</span>}
-        <span className="flex-1">{item.label}</span>
-        {item.shortcut && <Kbd>{item.shortcut}</Kbd>}
+        {icons && <span className={clsx('flex size-4 items-center justify-center text-dim', faded)}>{item.checked ? '✓' : item.icon}</span>}
+        <span className="flex-1">
+          <span className={faded}>{item.label}</span>
+          {item.description && <span className="block max-w-56 text-[13px] leading-snug text-dim">{item.description}</span>}
+        </span>
+        {item.shortcut && <span className={faded}><Kbd>{item.shortcut}</Kbd></span>}
       </>
     );
     const className = clsx(menuRow, item.danger && 'text-danger');

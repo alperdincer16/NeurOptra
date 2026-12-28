@@ -3,8 +3,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Banner, buttonClass, Button, Spinner, TextField } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
-import type { Role } from '@/lib/api/types';
-import { formatDate } from '@/lib/format';
+import { formatDate, plural } from '@/lib/format';
 import { roleInfo } from '@/lib/labels';
 import { isEmail, passwordProblem, useSubmit } from '@/lib/use-submit';
 import { AuthHeading, authLink } from './auth-heading';
@@ -146,7 +145,20 @@ export function ResetPassword({ token }: { token?: string }) {
   );
 }
 
-interface Invited { email: string; institution_name: string; role: Role; expires_at: string }
+type Invited = Awaited<ReturnType<typeof api.auth.invitation>>;
+
+/**
+ * What becomes of archived cases that move into an institution with their owner, if it deletes them.
+ * The form for a new account says it too: with the right password it moves an account that exists.
+ */
+function RetentionNotice({ days, existing }: { days: number | null; existing: boolean }) {
+  if (!days) return null;
+  return (
+    <Banner tone={existing ? 'warn' : 'info'} title={`Archived cases are deleted after ${plural(days, 'day')}`}>
+      {existing ? 'This rule of the institution also applies to the cases you bring along.' : 'This is a rule of the institution. If you already have an account with this address, it also applies to the cases you bring along.'} For those that are archived already, the days count from the day you join. To keep a case, sign in and move it back to active before you join.
+    </Banner>
+  );
+}
 
 /**
  * Joins an institution. A new colleague creates an account; somebody who already uses NeurOptra
@@ -246,9 +258,10 @@ export function AcceptInvite({ token }: { token?: string }) {
           </Banner>
         )}
         <TextField label="Email" type="email" value={invitation.email} readOnly hint="The invitation is tied to this address." autoComplete="username" />
+        <RetentionNotice days={invitation.archived_retention_days} existing={existing} />
         {existing ? (
           <>
-            <PasswordField key="current" label="Your current password" autoComplete="current-password" autoFocus hint="Your cases, settings and password stay as they are. The administrators of the institution can disable your account and then transfer your cases to another member." value={password} onChange={(event) => setPassword(event.target.value)} error={fieldError('password')} />
+            <PasswordField key="current" label="Your current password" autoComplete="current-password" autoFocus hint="Your settings and password stay as they are, and your cases come along. From then on the rules of the institution apply to them. Its administrators can disable your account and then transfer your cases to another member." value={password} onChange={(event) => setPassword(event.target.value)} error={fieldError('password')} />
             {needsCode && (
               <TextField label="Code from the app, or a recovery code" autoComplete="one-time-code" autoFocus className="[&_input]:num" value={code} onChange={(event) => setCode(event.target.value)} error={fieldError('code')} />
             )}

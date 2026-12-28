@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 from typing import Annotated
 
-import numpy as np
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import select
 
@@ -39,14 +38,14 @@ from neuroptra.schemas.imaging import (
     TractogramPatch,
     VoxelizeIn,
 )
-from neuroptra.services import images, masks, removal, surfaces, tracts
+from neuroptra.services import builds, masking, masks, removal, surfaces, tracts
+from neuroptra.services.quota import require_room
 
 router = APIRouter()
-_KIND = {"original": "", "edited": ", edited", "simulated": ", simulated"}
 
 
 def _present(ctx: ItemContext[Mesh]) -> MeshOut:
-    return surfaces.present(ctx.db, [ctx.item])[0]
+    return surfaces.present(ctx.db, [ctx.item], last_build=False)[0]
 
 
 def _plan_of_case(ctx: CaseContext, plan_id: str) -> Plan:
@@ -74,7 +73,7 @@ def list_meshes(ctx: CaseView, plan_id: Annotated[str | None, Query(max_length=6
         plan = ctx.db.get(Plan, plan_id)
         if plan is None or plan.case_id != ctx.case.id:
             raise not_found("plan")
-    return surfaces.present(ctx.db, surfaces.list_of(ctx.db, ctx.case.id, plan_id))
+    return surfaces.present(ctx.db, surfaces.list_of(ctx.db, ctx.case.id, plan_id), last_build=False)
 
 
 async def _new_mesh(request: Request, ctx: CaseEdit) -> tuple[str, bytes]:
@@ -110,10 +109,11 @@ def create_mesh(ctx: CaseEdit, form: Annotated[tuple[str, bytes], Depends(_new_m
     )
     ctx.lock_case()
     mesh = made.insert(ctx.db)
+    require_room(ctx.db, ctx.rt.settings, ctx.case.owner_id)
     if meta.origin == "imported":  # simulated objects appear in the trail with their plan
         ctx.audit("mesh.created", "mesh", mesh.id, {"origin": "imported"})
     ctx.touch()
-    return surfaces.present(ctx.db, [mesh])[0]
+    return surfaces.present(ctx.db, [mesh], last_build=False)[0]
 
 
 @router.get("/meshes/{mesh_id}", tags=["Meshes"])
@@ -123,16 +123,63 @@ def read_mesh(ctx: MeshView) -> MeshOut:
 
 @router.patch("/meshes/{mesh_id}", tags=["Meshes"])
 def update_mesh(body: MeshPatch, ctx: MeshEdit) -> MeshOut:
-    values = bodies.sent(body, required=("name", "structure", "group", "color", "opacity"))
+    fields = ("name", "structure", "group", "color", "opacity", "owner_only")
+    values = bodies.sent(body, required=(*fields, "review_status", "reviewed_version_id"))
+    review, seen = values.pop("review_status", None), values.pop("reviewed_version_id", None)
+    if review is not None and seen is None:
+        raise invalid("Say which version was looked at.", field="reviewed_version_id")
     mesh = ctx.lock()
-    if fields := sorted(name for name, value in values.items() if getattr(mesh, name) != value):
-        for name in fields:
-            setattr(mesh, name, values[name])
-        ctx.audit("mesh.updated", "mesh", mesh.id, {"fields": fields})
-        mesh.updated_at = clock.utcnow()
-        ctx.touch()
-        ctx.db.flush()
+    changed = sorted(name for name, value in values.items() if getattr(mesh, name) != value)
+    if "owner_only" in changed:
+        ctx.require("owner")
+    elif changed:
+        surfaces.require_right(mesh, ctx.case, ctx.user.id)
+    if review is not None:
+        _refuse_review(ctx, review, seen)
+    for name in changed:
+        setattr(mesh, name, values[name])
+    if "structure" in changed:
+        surfaces.withdraw_approval(mesh)  # it was for another structure
+    if changed:
+        ctx.audit("mesh.updated", "mesh", mesh.id, {"fields": changed})
+    approved = mesh.reviewed_version_id == mesh.current_version_id
+    if review is not None and approved != (review == "approved"):
+        surfaces.withdraw_approval(mesh)
+        if not approved:
+            mesh.reviewed_version_id = mesh.current_version_id
+            mesh.reviewer, mesh.reviewed_at = ctx.user, clock.utcnow()
+        version = ctx.db.get_one(MeshVersion, mesh.current_version_id)
+        action = "mesh.review_withdrawn" if approved else "mesh.approved"
+        ctx.audit(action, "mesh", mesh.id, {"version": version.number})
+    elif not changed:
+        return _present(ctx)
+    mesh.updated_at = clock.utcnow()
+    ctx.touch()
+    ctx.db.flush()
     return _present(ctx)
+
+
+def _refuse_review(ctx: ItemContext[Mesh], review: str, seen: str | None) -> None:
+    """A review of its own is for a surface that somebody has corrected. ``seen`` is the one on the screen."""
+    mesh = ctx.item
+    if seen != mesh.current_version_id:
+        raise conflict(
+            "version_conflict",
+            "This model was changed in the meantime. Look at it again before you review it.",
+            current_version_id=mesh.current_version_id,
+        )
+    reason = None
+    if mesh.segmentation_id is None:
+        reason = "This surface was not made from a segmentation, so there is nothing to compare it with."
+    elif builds.is_build(mesh, ctx.db.get_one(MeshVersion, mesh.current_version_id)):
+        reason = "This surface is the one built from its segmentation. Review the segmentation instead."
+    elif review == "approved" and _present(ctx).outdated:
+        reason = (
+            "This surface is out of date: its segmentation was changed, or the images were moved. Build it "
+            "again, or correct it, before you approve it."
+        )
+    if reason is not None:
+        raise invalid(reason, field="review_status")
 
 
 @router.delete("/meshes/{mesh_id}", status_code=204, tags=["Meshes"])
@@ -140,6 +187,7 @@ def delete_mesh(ctx: MeshEdit) -> None:
     if ctx.item.origin == "imaging":
         ctx.require("owner")
     mesh = ctx.lock()
+    surfaces.require_right(mesh, ctx.case, ctx.user.id)
     removal.meshes(ctx.db, [mesh.id])
     ctx.audit("mesh.deleted", "mesh", mesh.id, {"origin": mesh.origin, "structure": mesh.structure})
     ctx.touch()
@@ -160,9 +208,23 @@ async def _new_version(request: Request, ctx: MeshEdit) -> tuple[str, bytes]:
     return await bodies.read_form(request, file="geometry", limit=ctx.rt.settings.max_geometry_bytes)
 
 
+def _lock_to_replace(ctx: ItemContext[Mesh], known: str | None) -> Mesh:
+    """For what makes another version current. ``known`` is the one the client wants to replace."""
+    mesh = ctx.lock()
+    surfaces.require_right(mesh, ctx.case, ctx.user.id)
+    if known is not None and known != mesh.current_version_id:
+        raise conflict(
+            "version_conflict",
+            "Somebody else changed this model in the meantime. Look at its current version before you "
+            "replace it.",
+            current_version_id=mesh.current_version_id,
+        )
+    return mesh
+
+
 def _reuse(ctx: ItemContext[Mesh], digest: str, kind: str) -> MeshVersion | None:
     """The version that already has this geometry. A correction makes it the current one."""
-    existing = surfaces.same_geometry(ctx.db, ctx.item.id, digest, kind)
+    existing = surfaces.same_geometry(ctx.db, ctx.item.id, digest, current=kind == "edited")
     if existing is not None and kind == "edited" and ctx.item.current_version_id != existing.id:
         ctx.item.current_version_id = existing.id
         ctx.item.updated_at = clock.utcnow()
@@ -194,23 +256,27 @@ def create_version(
         raise invalid("This mesh has no such version.", field="parent_version_id")
     original = db.get_one(MeshVersion, ctx.item.original_version_id)
     original_blob = db.get_one(Blob, original.geometry_blob_id)
+    notes = surfaces.size_notes(db, parent) if meta.kind == "edited" else ()
     db.commit()
 
     raw, geometry = _geometry_form(form, ctx)
     digest = hashlib.sha256(raw).hexdigest()
-    ctx.lock()
+
+    def lock() -> Mesh:
+        # A surgical step does not become current, so it replaces nothing
+        return _lock_to_replace(ctx, meta.base_version_id) if meta.kind == "edited" else ctx.lock()
+
+    lock()
     if (existing := _reuse(ctx, digest, meta.kind)) is not None:
         response.status_code = 200
         return surfaces.present_version(existing)
     db.commit()
 
-    stored = surfaces.store(ctx.storing(), geometry, raw=raw)
+    stored = surfaces.store(ctx.storing(), geometry, raw=raw, notes=notes)
     if meta.kind == "edited":
-        # Simulated steps are not compared: they are meant to differ, and it can take seconds
-        stored.deviation = engine.mesh_deviation(
-            geometry, surfaces.read_geometry(ctx.vault, original_blob), surfaces.CORRECTION_TOLERANCE_MM
-        )
-    mesh = ctx.lock()
+        # Simulated steps are not compared: they are meant to differ, and it can take a minute
+        surfaces.compare(stored, geometry, surfaces.read_geometry(ctx.vault, original_blob))
+    mesh = lock()  # nothing held the model since it was looked at above
     if (existing := _reuse(ctx, digest, meta.kind)) is not None:  # a parallel request was faster
         ctx.vault.discard()
         response.status_code = 200
@@ -225,6 +291,7 @@ def create_version(
         plan_id=meta.plan_id,
         parent_version_id=parent.id,
     )
+    require_room(db, ctx.rt.settings, ctx.case.owner_id)
     if meta.kind == "edited":
         ctx.audit("mesh.edited", "mesh", mesh.id, {"version": version.number})
     ctx.touch()
@@ -233,11 +300,11 @@ def create_version(
 
 @router.post("/meshes/{mesh_id}/restore", tags=["Meshes"])
 def restore_version(body: RestoreMeshIn, ctx: MeshEdit) -> MeshOut:
-    mesh = ctx.lock()
+    mesh = _lock_to_replace(ctx, body.base_version_id)
     version = ctx.db.get(MeshVersion, body.version_id)
     if version is None or version.mesh_id != mesh.id:
         raise invalid("This mesh has no such version.", field="version_id")
-    if version.kind == "simulated":
+    if not builds.may_be_current(version):
         raise conflict(
             "simulated_version",
             "This version shows a surgical step. Only the original and its corrections can be made current.",
@@ -265,49 +332,22 @@ def read_geometry(
 
 @router.post("/meshes/{mesh_id}/voxelize", status_code=201, tags=["Meshes"])
 def voxelize(body: VoxelizeIn, ctx: MeshEdit) -> SegmentationOut:
-    """Turns a closed surface into a mask on the grid of a series."""
+    """Turns a closed surface into a mask on the grid of a series, if it lies at the right place there."""
     db, mesh = ctx.db, ctx.item
     series = series_of_case(ctx, body.series_id)
     version = db.get(MeshVersion, body.version_id or mesh.current_version_id)
     if version is None or version.mesh_id != mesh.id:
         raise invalid("This mesh has no such version.", field="version_id")
-    blob = db.get_one(Blob, version.geometry_blob_id)
+    shown = masking.describe(db, ctx.case, mesh, version, series)
     db.commit()
-    geometry = surfaces.read_geometry(ctx.vault, blob)
-    mask = engine.mask_from_mesh(geometry, series.dims, images.world_affine(series))
-    if not np.any(mask):
-        raise invalid("The surface does not enclose any voxel of this series.", code="empty_mask")
-    made = masks.create(
-        masks.store_array(ctx.storing(), mask, series),
-        series,
-        name=body.name,
-        structure=mesh.structure,
-        method=_method_of(mesh, version),
-        author=ctx.user.id,
-        color=mesh.color,
-        note=f"Made from the model {mesh.name}, version {version.number}{_KIND[version.kind]}",
-    )
-    if version.kind == "simulated":
-        made.row.limitations = [
-            "Made from a simulated surface. It shows the result of a surgical step, not the anatomy in the "
-            "images."
-        ]
+    made = masking.make(ctx.storing(), shown, series)
     ctx.lock_case()
-    segmentation = made.insert(db)
+    segmentation = made.insert(db, name=body.name, author=ctx.user.id)
+    require_room(db, ctx.rt.settings, ctx.case.owner_id)
     detail = {"mesh_id": mesh.id, "mesh_version": version.number, "kind": version.kind}
     ctx.audit("segmentation.created", "segmentation", segmentation.id, detail)
     ctx.touch()
     return masks.present(db, [segmentation])[0]
-
-
-def _method_of(mesh: Mesh, version: MeshVersion) -> str:
-    """How the anatomy in a surface was found, in the words used for segmentations."""
-    if version.kind == "simulated":
-        return "manual"
-    if mesh.origin == "imported":
-        return "imported" if version.kind == "original" else "edited"
-    source = mesh.source_method or "manual"
-    return "edited" if version.kind == "edited" and source != "manual" else source
 
 
 # ----------------------------------------------------------------------------- tractograms

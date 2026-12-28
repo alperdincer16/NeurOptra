@@ -341,6 +341,74 @@ export function growRegion(data: ArrayLike<number>, dims: Vec3, spacing: Vec3, s
   return { mask, count, truncated: false };
 }
 
+/** The voxels of one layer across an axis. */
+function layerOf(mask: Mask, dims: Vec3, axis: Axis, index: number): Mask {
+  const step = strides(dims);
+  const [a, b] = ([0, 1, 2] as Axis[]).filter((x) => x !== axis);
+  const out = new Uint8Array(dims[a] * dims[b]);
+  for (let j = 0, o = 0; j < dims[b]; j++) for (let i = 0; i < dims[a]; i++, o++) out[o] = mask[i * step[a] + j * step[b] + index * step[axis]];
+  return out;
+}
+
+/**
+ * Whether a gap that `interpolateSlices` would fill lies between steps of a staircase. An outline drawn
+ * on a slice that runs across the layers lies in several of them, a strip of it in each. The last strip
+ * of one such outline and the first of the next lie at opposite edges of the structure, and what is
+ * filled between them is no part of it. A strip gives itself away because it hardly overlaps the layer
+ * beside it, or lies at the very edge of what the adjoining layers cover, and because the way across the
+ * gap leads back. A structure that wanders goes on across the gap as it goes on from layer to layer.
+ */
+export function gapBetweenSteps(mask: Mask, dims: Vec3, spacing: Vec3, axis: Axis): boolean {
+  const [a, b] = ([0, 1, 2] as Axis[]).filter((x) => x !== axis);
+  /** Middle of an area in mm. */
+  const middle = (area: Mask): [number, number] => {
+    let x = 0;
+    let y = 0;
+    for (let o = 0; o < area.length; o++) if (area[o]) {
+      x += o % dims[a];
+      y += Math.floor(o / dims[a]);
+    }
+    const count = countVoxels(area);
+    return [(x / count) * spacing[a], (y / count) * spacing[b]];
+  };
+  /** How far an area extends from its middle along a direction: the standard deviation in mm. */
+  const spread = (area: Mask, dx: number, dy: number): number => {
+    const [mx, my] = middle(area);
+    let sum = 0;
+    for (let o = 0; o < area.length; o++) if (area[o]) sum += (((o % dims[a]) * spacing[a] - mx) * dx + (Math.floor(o / dims[a]) * spacing[b] - my) * dy) ** 2;
+    return Math.sqrt(sum / countVoxels(area));
+  };
+  /** How much of the smaller one of two layers lies over the other. */
+  const overlap = (one: Mask, other: Mask): number => countVoxels(one.map((v, o) => v & other[o])) / Math.min(countVoxels(one), countVoxels(other));
+  /** Whether the last layer of `below` and the first of `above`, which would be joined, are such strips. */
+  const steps = (below: Mask[], above: Mask[]): boolean => {
+    const [end, start] = [below[below.length - 1], above[0]];
+    const covers = [below, above].map((layers) => layers.reduce((all, layer) => all.map((v, o) => v | layer[o])));
+    const [e, s, from, to] = [end, start, ...covers].map(middle);
+    // How far the two are off, sideways, from where the outlines as a whole lie.
+    const off = [e[0] - from[0] - s[0] + to[0], e[1] - from[1] - s[1] + to[1]];
+    const length = Math.hypot(...off);
+    // A shift by a voxel is no evidence, and neither is one that the way across the gap continues.
+    if (length <= 1.5 * Math.max(spacing[a], spacing[b]) || (s[0] - e[0]) * off[0] + (s[1] - e[1]) * off[1] >= 0) return false;
+    // The less a layer overlaps the one beside it, the less of a shift gives it away. The outermost can be a sliver within the next one, so that one is asked as well.
+    const least = Math.min(1, ...[below.slice(-3), above.slice(0, 3)].flatMap((layers) => layers.slice(1).map((layer, n) => overlap(layers[n], layer))));
+    return length > 1.4 * least * least * Math.max(...covers.map((cover) => spread(cover, off[0] / length, off[1] / length)));
+  };
+  /** The layers with voxels before the last gap, and those after it. */
+  let below: Mask[] = [];
+  let above: Mask[] = [];
+  for (let index = 0; index <= dims[axis]; index++) {
+    const layer = index < dims[axis] ? layerOf(mask, dims, axis, index) : null;
+    if (layer?.includes(1)) above.push(layer);
+    else if (above.length) {
+      if (below.length && steps(below, above)) return true;
+      below = above;
+      above = [];
+    }
+  }
+  return false;
+}
+
 /**
  * Fills the empty slices between outlined ones along an axis: signed distances of both
  * neighbors are blended, after moving their centers onto each other, so that a structure that
@@ -350,14 +418,9 @@ export function interpolateSlices(mask: Mask, dims: Vec3, spacing: Vec3, axis: A
   const step = strides(dims);
   const [a, b] = ([0, 1, 2] as Axis[]).filter((x) => x !== axis);
   const [na, nb, n] = [dims[a], dims[b], dims[axis]];
-  const slice = (index: number): Mask => {
-    const out = new Uint8Array(na * nb);
-    for (let j = 0, o = 0; j < nb; j++) for (let i = 0; i < na; i++, o++) out[o] = mask[i * step[a] + j * step[b] + index * step[axis]];
-    return out;
-  };
   const drawn: { index: number; field: Float32Array; center: [number, number] }[] = [];
   for (let index = 0; index < n; index++) {
-    const s = slice(index);
+    const s = layerOf(mask, dims, axis, index);
     let count = 0;
     let ca = 0;
     let cb = 0;
@@ -417,6 +480,22 @@ export function unpack(bits: Uint8Array, length: number): Mask {
   for (let i = 0; i < length; i++) out[i] = (bits[i >> 3] >> (i & 7)) & 1;
   return out;
 }
+
+/** Whether two masks of the same size hold the same voxels. */
+export function sameVoxels(a: Mask, b: Mask): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+/** A mask as bits, from its first voxel to its last one: small enough to keep several of them. */
+export interface PackedMask { first: number; length: number; bits: Uint8Array }
+export function packMask(mask: Mask): PackedMask {
+  const first = mask.indexOf(1);
+  if (first < 0) return { first, length: 0, bits: new Uint8Array(0) };
+  const end = mask.lastIndexOf(1) + 1;
+  return { first, length: end - first, bits: pack(mask.subarray(first, end)) };
+}
+export const samePacked = (a: PackedMask, b: PackedMask): boolean => a.first === b.first && a.length === b.length && sameVoxels(a.bits, b.bits);
 
 /** What the quality check of a mask reports. */
 export function inspect(mask: Mask, dims: Vec3): { components: number; largestFraction: number; holes: number; touchesBorder: boolean } {

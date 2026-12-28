@@ -2,11 +2,10 @@
 import * as THREE from 'three';
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
-import type { Matrix4Elements, PlanStage, StageObject } from '@/lib/api/types';
+import type { Matrix4Elements, StageObject } from '@/lib/api/types';
 import type { Selection, SelectionMode } from '@/lib/geometry/contract';
 import { transformMesh, type MeshData } from '@/lib/geometry/mesh';
 import { selection as select } from '@/lib/geometry/selection';
-import { CallStopped, stopCalls } from '@/lib/geometry/rpc';
 import { topologyOf } from '@/lib/geometry/topology';
 import { isIdentity } from '@/lib/vec';
 import { live } from '../engine/live';
@@ -15,8 +14,9 @@ import { hasSession, session } from '../session';
 import { redrawScenes } from '../views/panes';
 import { findMesh, useCase } from './case';
 import { canCorrect, commit, commitCorrection } from './operations';
-import { currentStage, onFinalIds, planData, stageObjectOf, usePlan } from './plan';
-import { finalId, remapIds, withFinalIds } from './ids';
+import { currentStage, onFinalIds, stageObjectOf, usePlan } from './plan';
+import { finalId, remapIds } from './ids';
+import { objectIn, sayWhere, startedOn, stillShown, type EditStart, type Shown } from './target';
 import { options } from './tool-options';
 import { useView, view } from './view';
 
@@ -24,9 +24,7 @@ interface EditState { meshId: string | null; versionId: string | null; selection
 export const useEdit = create<EditState>(() => ({ meshId: null, versionId: null, selection: null }));
 onFinalIds((map) => useEdit.setState((s) => ({ meshId: remapIds(s.meshId, map), versionId: remapIds(s.versionId, map) })));
 
-/** Where a tool read the surface it changes: the step, and what that step showed of the structure. */
-export interface EditStart { stageId: string; versionId: string; transform: Matrix4Elements }
-
+export const sayLocked = (object: StageObject): void => toast.info(`“${findMesh(object.mesh_id)?.name}” is locked`, { description: 'Unlock it in the list on the left to change it.' });
 /** The selected structure if it may be edited; otherwise says why not. */
 export function editable(quiet = false): { object: StageObject; data: MeshData; start: EditStart } | null {
   const { selectedMesh } = view();
@@ -37,7 +35,7 @@ export function editable(quiet = false): { object: StageObject; data: MeshData; 
   if (useCase.getState().readOnly) return say('You can view this case but not change it.');
   const object = selectedMesh ? stageObjectOf(selectedMesh) : undefined;
   if (!object) return say('Select a structure first', 'Click it in 3D or in the list on the left.');
-  if (object.locked) return say(`“${findMesh(object.mesh_id)?.name}” is locked`, 'Unlock it in the list on the left to change it.');
+  if (object.locked) return quiet ? null : (sayLocked(object), null);
   const { meshes } = session();
   const data = meshes.exact(object.version_id);
   if (!data) {
@@ -52,7 +50,8 @@ export function editable(quiet = false): { object: StageObject; data: MeshData; 
 
 export function setSelection(object: Pick<StageObject, 'mesh_id' | 'version_id'> | null, selection: Selection | null): void {
   const some = object && selection?.elements.length ? selection : null;
-  useEdit.setState({ meshId: some ? object!.mesh_id : null, versionId: some ? object!.version_id : null, selection: some });
+  // Saving may have given the structure or its version the final id since the tool took hold of it.
+  useEdit.setState({ meshId: some ? finalId(object!.mesh_id) : null, versionId: some ? finalId(object!.version_id) : null, selection: some });
   refreshSelection();
 }
 /** Selection on the version that is shown now; null when it belongs to an older shape. */
@@ -147,55 +146,22 @@ export function watchSelection(): () => void {
 
 // ----------------------------------------------------------------- writing
 
-const CHANGED = 'The structure was changed while the tool was running. Try again.';
-/**
- * The structure in the step an edit was started in, as long as that step still shows what the
- * tool read. Otherwise the result belongs to a shape that is gone, and must not be written.
- */
-export function startedOn(id: string, start: EditStart): { stage: PlanStage; object: StageObject } {
-  const { stageId, versionId, transform } = withFinalIds(start);
-  const stage = planData().stages.find((s) => s.id === stageId);
-  if (!stage) throw new Error('The step this belongs to has been deleted.');
-  const object = stage.objects.find((o) => o.mesh_id === finalId(id));
-  if (!object || object.version_id !== versionId || object.transform.some((v, i) => v !== transform[i])) throw new Error(CHANGED);
-  return { stage, object };
-}
-
 /**
  * The surface where the step shows it. Tools work on that, so that the lengths they take and
  * report are millimeters in the world, also for a structure that was scaled by hand.
  */
 export const inWorld = (data: MeshData, transform: Matrix4Elements): MeshData => (isIdentity(transform) ? data : transformMesh(data, transform));
 
-const OFFER_STOP_AFTER_MS = 5000;
-const OFFER_STOP_FOR_MS = 15_000;
 /**
- * Runs a calculation of the geometry engine that the user waits for. When it takes long, the user
- * can stop it: the engine is restarted and nothing is changed.
+ * After an edit was stored: what is marked on the surface it was made from belongs to the new one,
+ * or to nothing when the elements are others now (`keep` false). What the user marked meanwhile on
+ * another structure stays, and so does everything when the step that is shown does not show the edit.
  */
-export async function stoppable(what: string, task: () => Promise<void>): Promise<void> {
-  let running = true;
-  let timer: ReturnType<typeof setTimeout>;
-  const stop = (): void => {
-    // The offer can still be on the screen when the calculation is over.
-    if (!running) return void toast.info(`${what} has already ended`);
-    // Only the engine can be stopped, not the loading before it works and not the storing after it.
-    if (!stopCalls(session().geometry)) toast.info('This cannot be stopped right now', { description: 'A surface is being loaded or the result is being stored.' });
-  };
-  const offer = (): void => {
-    toast.info(`${what} is taking a while`, { description: 'You can wait or stop it. Stopping changes nothing.', action: { label: 'Stop', run: stop }, durationMs: OFFER_STOP_FOR_MS });
-    timer = setTimeout(offer, OFFER_STOP_FOR_MS);
-  };
-  timer = setTimeout(offer, OFFER_STOP_AFTER_MS);
-  try {
-    await task();
-  } catch (error) {
-    if (!(error instanceof CallStopped)) throw error;
-    toast.info(`${what} was stopped`, { description: 'Nothing was changed.' });
-  } finally {
-    running = false;
-    clearTimeout(timer);
-  }
+export function followSelection(read: Shown, versionId: string, keep: boolean): void {
+  const marked = useEdit.getState();
+  const now = stageObjectOf(read.mesh_id);
+  if (!marked.selection || !now || now.version_id !== finalId(versionId)) return;
+  if (marked.meshId === now.mesh_id && marked.versionId === finalId(read.version_id)) setSelection(keep ? now : null, marked.selection);
 }
 
 interface EditOptions {
@@ -207,29 +173,34 @@ interface EditOptions {
   start?: EditStart;
   /** Takes the given surface to the world, when it is not in the coordinates the object had at the start */
   placed?: Matrix4Elements;
+  /** Other structures the surface was made from, as the tool read them in the step */
+  read?: readonly Shown[];
 }
 /**
  * Stores an edited surface in the step the edit was started in: as an edit of the reconstruction
  * while the structure is still untouched by surgery, as a simulated change after that. Refuses
- * when that step no longer shows what the tool read. Returns what the step shows afterwards,
- * which is where the next edit starts.
+ * when that step no longer shows what the tool read. Returns what was written, which is where
+ * the next edit starts.
  */
-export async function commitEdit(id: string, mesh: MeshData, label: string, { type = 'edit', keepSelection = false, simulated = false, start, placed }: EditOptions = {}): Promise<EditStart> {
-  const meshId = withFinalIds(id);
-  const shown = stageObjectOf(meshId);
+export async function commitEdit(id: string, mesh: MeshData, label: string, { type = 'edit', keepSelection = false, simulated = false, start, placed, read = [] }: EditOptions = {}): Promise<EditStart> {
+  const shown = stageObjectOf(id);
   if (!start && !shown) throw new Error('The structure is no longer in this step.');
-  const { stage, object } = startedOn(meshId, start ?? { stageId: currentStage().id, versionId: shown!.version_id, transform: shown!.transform });
-  const before = keepSelection ? useEdit.getState().selection : null;
+  const from = start ?? { stageId: currentStage().id, versionId: shown!.version_id, transform: shown!.transform };
+  const { stage, object } = startedOn(id, from);
+  const { mesh_id: meshId } = object;
   const matrix = placed ?? object.transform;
   const world = isIdentity(matrix) ? mesh : transformMesh(mesh, matrix);
-  if (!simulated && canCorrect(object)) await commitCorrection(meshId, world, label);
-  else await commit(type, { label, params: { mesh_id: meshId }, changes: [{ meshId, mesh: world }] }, stage.id);
-  const after = planData().stages.find((s) => s.id === stage.id)?.objects.find((o) => o.mesh_id === meshId);
-  if (!after) throw new Error('The step this belongs to has been deleted.');
-  if (after.version_id === object.version_id) throw new Error(CHANGED);
-  const now = stageObjectOf(meshId);
-  // The selection belongs to what is shown: it follows only when that is the new surface.
-  if (now?.version_id === after.version_id) setSelection(before ? now : null, before);
-  else if (currentStage().id !== stage.id) toast.info(`The change was made in “${stage.name}”`, { description: 'That is the step the tool was started in.' });
-  return { stageId: stage.id, versionId: after.version_id, transform: after.transform };
+  const corrected = !simulated && canCorrect(object) ? await commitCorrection(meshId, world, label, () => stillShown(startedOn(id, from).stage, read)) : null;
+  let after: EditStart;
+  if (corrected) {
+    after = { ...from, versionId: corrected };
+    // A correction holds in every step with the reconstruction, so possibly in the one that is shown as well.
+    if (stageObjectOf(meshId)?.version_id !== finalId(corrected)) sayWhere(stage, stage.id);
+  } else {
+    const written = (await commit(type, { label, params: { mesh_id: meshId }, changes: [{ meshId, mesh: world }] }, stage.id, [object, ...read]))!;
+    const { version_id: versionId, transform } = objectIn(written, meshId)!;
+    after = { stageId: written.id, versionId, transform };
+  }
+  followSelection(object, after.versionId, keepSelection);
+  return after;
 }

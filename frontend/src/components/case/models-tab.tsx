@@ -2,13 +2,14 @@
 import clsx from 'clsx';
 import { Box, ChevronRight, Download, MoreVertical, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { Badge, Button, Checkbox, confirm, Dialog, EmptyState, IconButton, KindBadge, Menu, ReviewBadge, Segmented, SelectField, Switch, toast, type MenuItem } from '@/components/ui';
-import { api } from '@/lib/api/client';
+import { archivedReason } from '@/components/cases/case-parts';
+import { Badge, Button, Checkbox, confirm, Dialog, EmptyState, IconButton, KindBadge, Menu, MethodBadge, ReviewBadge, Segmented, SelectField, Switch, toast, type MenuItem } from '@/components/ui';
+import { api, ApiError } from '@/lib/api/client';
 import type { Mesh, MeshVersion, Tractogram } from '@/lib/api/types';
 import { formatCount, formatMeasure, formatMm, formatRelative, plural } from '@/lib/format';
-import { originLabel } from '@/lib/labels';
+import { originLabel, sourceLabel } from '@/lib/labels';
 import { queries } from '@/lib/queries';
-import { refreshResources, setResource, useResource, type Query } from '@/lib/resource';
+import { loadResource, refreshResources, setResource, useResource, type Query } from '@/lib/resource';
 import { describeSeries } from '@/lib/series';
 import { useStructures } from '@/lib/structures';
 import { useDownload } from '@/lib/use-download';
@@ -75,12 +76,13 @@ export function ModelsTab(props: CaseTabProps) {
 
 const volumeOf = (version: MeshVersion) => (version.volume_ml === null ? 'open surface' : formatMeasure(version.volume_ml, 'mL'));
 
-function Row({ mesh, mayEdit, isOwner, selected, onSelect, onExport }: CaseTabProps & { mesh: Mesh; selected: boolean; onSelect: (on: boolean) => void; onExport: () => void }) {
+function Row({ item, mesh, mayEdit, isOwner, selected, onSelect, onExport }: CaseTabProps & { mesh: Mesh; selected: boolean; onSelect: (on: boolean) => void; onExport: () => void }) {
   const { label } = useStructures();
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const current = mesh.current_version;
-  const mayDelete = mesh.origin === 'imaging' ? isOwner : mayEdit;
+  // In an active case. What was reconstructed from the images can be deleted by the owner alone.
+  const couldDelete = isOwner || (item.permission !== 'view' && mesh.origin !== 'imaging');
   const structure = label(mesh.structure);
 
   const remove = async () => {
@@ -88,7 +90,7 @@ function Row({ mesh, mayEdit, isOwner, selected, onSelect, onExport }: CaseTabPr
       title: 'Delete this model?',
       danger: true,
       confirmLabel: 'Delete model',
-      body: `${mesh.name} is deleted with its original and ${plural(mesh.version_count, 'version')}. Plans that show it lose it. The segmentation it was made from stays.`,
+      body: `${mesh.name} is deleted for everyone, with its original${mesh.version_count > 1 ? ` and ${plural(mesh.version_count - 1, 'later version')}` : ''}. Plans that show it lose it the next time they are opened. Its files are removed after a day at the earliest, once no plan and no earlier version of a plan refers to them.${mesh.segmentation_id ? ' The segmentation it was made from stays.' : ''}`,
     });
     if (!ok) return;
     try {
@@ -104,7 +106,7 @@ function Row({ mesh, mayEdit, isOwner, selected, onSelect, onExport }: CaseTabPr
     { label: 'Export', icon: <Download size={15} aria-hidden />, onSelect: onExport },
     { label: 'Rename', icon: <Pencil size={15} aria-hidden />, disabled: !mayEdit, onSelect: () => setRenaming(true) },
     { kind: 'separator' },
-    { label: 'Delete model', icon: <Trash2 size={15} aria-hidden />, danger: true, disabled: !mayDelete, onSelect: () => void remove() },
+    { label: 'Delete model', icon: <Trash2 size={15} aria-hidden />, danger: true, disabled: !mayEdit || !couldDelete, description: couldDelete ? archivedReason(item) : undefined, onSelect: () => void remove() },
   ];
 
   return (
@@ -122,6 +124,7 @@ function Row({ mesh, mayEdit, isOwner, selected, onSelect, onExport }: CaseTabPr
           </div>
           <div className="flex flex-wrap gap-1.5 max-md:pl-[18px]">
             <KindBadge kind={current.kind} origin={mesh.origin} />
+            {mesh.origin !== 'simulation' && mesh.source_method && <MethodBadge method={mesh.source_method} onSurface />}
             {mesh.review_status && <ReviewBadge status={mesh.review_status} />}
             {mesh.outdated && <Badge tone="warn">Outdated</Badge>}
           </div>
@@ -137,7 +140,7 @@ function Row({ mesh, mayEdit, isOwner, selected, onSelect, onExport }: CaseTabPr
   );
 }
 
-function Details({ mesh, mayEdit }: { mesh: Mesh; mayEdit: boolean }) {
+export function Details({ mesh, mayEdit }: { mesh: Mesh; mayEdit: boolean }) {
   const { original_version: original, current_version: current } = mesh;
   const changed = original.id !== current.id;
   const all: { label: string; read: (version: MeshVersion) => string }[] = [
@@ -175,7 +178,7 @@ function Details({ mesh, mayEdit }: { mesh: Mesh; mayEdit: boolean }) {
           </tbody>
         </table>
         <p className="mt-2 text-[13px] text-dim">
-          {originLabel[mesh.origin]}. {original.deviation && `The original was compared with the edge of the segmented voxels, allowing ${formatMm(original.deviation.tolerance_mm)}. `}
+          {mesh.origin === 'imaging' && mesh.source_method ? sourceLabel[mesh.source_method] : originLabel[mesh.origin]}. {original.deviation && `The original was compared with the edge of the segmented voxels, allowing ${formatMm(original.deviation.tolerance_mm)}. `}
           {changed && 'The current version was compared with the original.'}
           {mesh.outdated && ' The segmentation has changed since this model was built; rebuild it on the Segmentation tab.'}
         </p>
@@ -222,10 +225,12 @@ function Versions({ mesh, mayEdit }: { mesh: Mesh; mayEdit: boolean }) {
   const restore = async (version: MeshVersion) => {
     setRestoring(version.id);
     try {
-      replace(await api.meshes.restore(mesh.id, version.id));
+      // Refused when another version than the one shown here as current is current by now.
+      replace(await api.meshes.restore(mesh.id, version.id, mesh.current_version.id));
       toast.success(version.kind === 'original' ? 'Original restored' : `Version ${version.number} restored`, { description: 'The other versions are kept.' });
     } catch (cause) {
       toast.error('The version was not restored', cause);
+      if (cause instanceof ApiError && cause.status === 409) void loadResource(queries.meshes(mesh.case_id), true);
     } finally {
       setRestoring(null);
     }

@@ -9,10 +9,11 @@ from neuroptra import engine
 from neuroptra.db import Session
 from neuroptra.imaging.types import Companion, ImagingError, ScaledProgress
 from neuroptra.jobs.execution import Finish, JobContext, JobFailed
+from neuroptra.jobs.handlers import room
 from neuroptra.models import Case, Series
 from neuroptra.services import building, images, masks
+from neuroptra.services.companions import WAITING, Companions
 from neuroptra.services.masks import NewSegmentation
-from neuroptra.services.placement import Placement
 from neuroptra.services.surfaces import NewMesh
 
 SERIES_GONE = "The series was deleted in the meantime."
@@ -24,14 +25,14 @@ def run(context: JobContext) -> Finish:
         series, case = db.get(Series, params["series_id"]), db.get(Case, context.claim.case_id)
         if series is None or case is None:
             raise JobFailed(SERIES_GONE)
-        others = Placement(db, case).companions(series)
-    companions = [
+        others = Companions(db, case, series)
+        room.check(rt, db, case)
+    companions = []
+    for other, affine in others.used:
+        header = images.header(other, affine=affine)
+        header.metadata["whereabouts"] = others.whereabouts(other)
         # Read when the algorithm asks for it: most need one image, and each may take gigabytes
-        Companion(
-            images.header(other, affine=affine), partial(images.load, rt.db, vault, other, affine=affine)
-        )
-        for other, affine in others
-    ]
+        companions.append(Companion(header, partial(images.load, rt.db, vault, other, affine=affine)))
     progress.report(0.02, "Loading the images")
     volume = images.load(rt.db, vault, series)
     end = 0.6 if params["build_meshes"] else 0.95
@@ -42,7 +43,11 @@ def run(context: JobContext) -> Finish:
         )
     del volume
 
-    skipped = [{"structure": key, "reason": reason} for key, reason in outcome.skipped]
+    kept_back = others.kept_back() if outcome.skipped else set()
+    skipped = [
+        {"structure": key, "reason": f"{reason} {WAITING}" if key in kept_back else reason}
+        for key, reason in outcome.skipped
+    ]
     results: list[tuple[NewSegmentation, NewMesh | None]] = []
     share = (0.98 - end) / max(len(outcome.masks), 1)
     for number, mask in enumerate(outcome.masks):
@@ -80,6 +85,8 @@ def run(context: JobContext) -> Finish:
             segmentation.insert(db)
             if mesh is not None:
                 mesh.insert(db)
+        if results:
+            room.require(rt, db, case)
         context.audit(
             db,
             case,

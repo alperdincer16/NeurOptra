@@ -14,7 +14,7 @@ the only basis of a surgical decision.
 | What | Result |
 |---|---|
 | Position and value of imported voxels | Identical to an independent reader in 3,472 of 3,472 slices (positions within 0.007 mm) |
-| Masks from DICOM segmentations | Volume and center identical to the raw frames; within 0.3 % and 0.1 mm where the mask had to be put onto the grid of the image |
+| Masks from DICOM segmentations | Volume and center identical to the raw frames; within 0.3 % and 0.1 mm where the mask had to be put onto the grid of the image. Drawn on the tilted slices of a CT: centers within 0.3 mm on generated scans |
 | Rigid registration, known movement | 0.0 to 0.3 mm mean error on computed scans |
 | Rigid registration, MR series of one head | Found in 100 of 100 pairs. Detours over a third series end 0.3 to 0.6 mm away (median of each person), 1.4 mm at most; with slices 12 mm apart up to 3.0 mm |
 | Rigid registration, MR and CT of one head | Found in 11 of 11 pairs of two persons (detours: median 1.2 mm, at most 2.7 mm). **Failed in 9 of 9 pairs of a third one, whose CT ends 7 cm below the top of the head**, and reported as failed |
@@ -101,6 +101,18 @@ center of mass are identical (0.000 %, less than 0.001 mm). Two masks (brain and
 another grid than the image and had to be put onto it. This changed their volume by +0.27 % and +0.29 %
 and moved their centers by 0.01 and 0.09 mm. The masks say so in the interface.
 
+Segmentations that were drawn on the tilted slices of a CT were tried with generated scans: two balls with a
+radius of 9 mm, pixels of 2 × 2.5 mm, slices 3 mm apart, tilted by 8, 15 and −12 degrees, with empty slices
+stored or left out, uploaded together with the images or later. Such a mask is put onto the upright grid of the
+images at the nearest voxel. Its centers were 0.02 to 0.29 mm off (Dice 0.943 to 0.971, volume 0.977 to 1.028 of
+the true ball, and unchanged by the transfer). At 30 degrees they were at most 0.35 mm off.
+
+Many segmentation files do not say how far their slices are apart. Evenly spaced outlines up to 10.5 mm apart are
+taken for neighbors, so a mask from a scan with gaps between its slices stays whole (generated scans with 3 mm
+slices every 6 mm and 1 mm slices every 5 mm: voxel for voxel on their own series). On the series that the file
+names, every outline is copied as it is. Slices between two outlines stay empty, and the import says how many
+there are.
+
 ### Generated files with known content
 
 The tests write DICOM files in which the value of each voxel follows from its position in the patient. A
@@ -112,8 +124,16 @@ swapped axis, a mirrored image or a shift by one voxel makes them fail.
 | Slices numbered in a wrong order | Sorted by position; the numbers are ignored |
 | Missing slices, damaged files | The gap stays empty at its place, with an error message that counts the slices |
 | Many slices missing (more than a fifth), or uneven distances between slices | Resampled to even distances, with a warning |
-| Tilted gantry (−20°, 8°, 15°) | Resampled to an upright grid, with a warning |
-| Several blocks, orientations, echoes, b-values, points in time, or magnitude and phase in one series | Separate series, or frames in order |
+| Thin slices through the base of the skull and thicker ones above, up to 10 mm | One volume over the whole length, resampled to the thin distance, with a warning. A slice that is missing besides is named, and its place stays empty |
+| A diffusion or dynamic series that lacks an image | The volume it belongs to is left out, with a warning. If the header does not tell the volumes apart, one volume is kept and the warning says so |
+| A table position of a CT that was scanned twice | One volume; the second images are left out, with a warning |
+| Tilted gantry (−20°, 8°, 15°) | Resampled to an upright grid, with a warning. A DICOM segmentation that was drawn on the tilted slices moves with them, at the nearest voxel |
+| A segmentation whose examination is not in the case | Kept on its own grid, with a warning; it is not laid onto a scan of another examination |
+| A segmentation whose series is missing, and nothing in the files tells whether it was drawn on another one | Placed by its coordinates, with a warning |
+| Outlines on some slices only | The slices between them stay empty, with a warning that counts them |
+| A mask that reaches beyond the chosen series | Cut at the border, with a warning that gives the share of its volume |
+| NRRD files with colors, vectors or tensors | Refused with the reason |
+| Several blocks, orientations, echoes, b-values, points in time, magnitude and phase, or acquisitions and kernels of a CT in one series | Separate series whose names say what tells them apart, or frames in order |
 | Multi-frame ("enhanced") files | Same result as single frames |
 | Rescaling per slice, unsigned values, MONOCHROME1 | Same physical values, 16-bit whole numbers where nothing is lost |
 | Compression without loss (RLE, JPEG, JPEG-LS, JPEG 2000) and other transfer syntaxes | Identical voxels |
@@ -160,11 +180,18 @@ sequence name may get lost.
 ### Known limits of the import
 
 * Whether contrast agent was given is often missing in the header. NeurOptra then relies on words such as
-  "post" or "Gd" in the description. Without them, an enhanced T1 is labeled T1.
+  "post" or "Gd" in the description, but not where a treatment follows, as in "post resection". Without them,
+  an enhanced T1 is labeled T1.
 * NIfTI and NRRD files rarely say which sequence they hold. Without a JSON file next to them, the file name
   is the only hint, and the label says so.
-* A file without orientation is imported with an error message. Its left and right are unknown.
+* An image without orientation is imported with an error message. Its left and right are unknown. A mask
+  without orientation is refused, unless it is clear which image of the same kind it belongs to voxel by voxel:
+  the series that the user named, or the only image without orientation in the same upload.
+* A CT is labeled CT angiography by its name (CTA, angio). Without a contrast agent in the header the label is
+  marked as a guess.
 * Resampled series (tilted gantry, uneven distances) contain interpolated values.
+* A slice that is missing exactly where the thickness of the slices changes is bridged by interpolation without
+  being named. If every second slice of a stretch is missing, NeurOptra only says that the distances are uneven.
 * A wrong voxel size or position in the header cannot be noticed.
 
 ## Registration
@@ -390,11 +417,13 @@ strict limit.
 
 | Files | Tested with | Result |
 |---|---|---|
-| Masks: NIfTI, NRRD, DICOM SEG | Axial, oblique, tilted and multi-frame sources; overlapping masks | Identical voxels, names and structures |
+| Masks: NIfTI, NRRD, DICOM SEG | Axial, oblique, tilted and multi-frame sources; overlapping masks | Identical voxels for files that NeurOptra wrote, and in NRRD and DICOM SEG also names (in any script) and structures. A NIfTI file with several masks holds only numbers; names and structures stand in the JSON file beside it |
 | Surfaces: STL, OBJ, PLY, GLB | Both coordinate conventions (RAS and LPS), several models | Identical coordinates; STL and GLB also checked with another reader |
 | Streamlines: TRK, TCK | Generated lines and the cranial case | Positions within 0.0001 mm |
 | Both demonstration cases: NIfTI, and the CT as DICOM | Complete cases | Identical voxels |
 
+* When identifying fields are removed, a name in a language that NeurOptra does not know becomes "Segment 1" and so
+  on. The structure stays.
 * A DICOM segmentation can only be written for a series that came from DICOM.
 * STL, OBJ and PLY do not define a coordinate system. NeurOptra writes a remark into its own files. Files
   without one are taken as LPS in millimeters, as 3D Slicer does, with a warning.

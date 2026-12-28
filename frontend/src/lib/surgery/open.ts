@@ -4,15 +4,22 @@ import { fromManifold, withManifold, type Manifold, type ManifoldScope } from '@
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { add, along, centroid, cross, dist, dot, lerp, norm, normalize, perpendicular, scale, sub } from '@/lib/vec';
-import { chartFor, fromChart, measureLayer, openingArea, sampleLayer, solidIntervals, toChart, type LayerMap, type Point2, type Shape } from './chart';
-import { flatten, layerCutter, region, track } from './cutter';
+import { chartFor, fromChart, measureLayer, openingArea, sampleLayer, solidIntervals, toChart, type Covered, type LayerMap, type Point2, type Side } from './chart';
+import { flatten, getsThrough, layerCutter, region, track, UNDER_MM } from './cutter';
 import { foldFor, type FlapFold } from './flap';
 
+export interface Slit {
+  points: Vec3[];
+  closed: boolean;
+  widthMm: number;
+  /** Left out when an earlier cut has opened the layer along this line: along most of it, or all along it */
+  unlessOpen?: 'mostly' | 'throughout';
+}
 export interface LayerCut {
   /** Points on the surface with outward normals; they define which layer is meant and how it curves */
   points: Vec3[];
   normals: Vec3[];
-  slits: { points: Vec3[]; closed: boolean; widthMm: number }[];
+  slits: Slit[];
   /** Closed loops that come free. With a hinge the piece stays attached between the last point of `line` and its first one, by way of `closing` */
   panels: { line: Vec3[]; closing?: Vec3[]; hinged: boolean }[];
   burrHoles: { center: Vec3; normal: Vec3; radiusMm: number }[];
@@ -36,9 +43,12 @@ export interface LayerOpening {
   /**
    * Of the opening, on the outer and on the inner surface of the layer. The opening is everything the cut takes out of
    * the layer: the pieces that come free or fold away, the path of the blade or saw at its full width, and the burr holes.
+   * Where the layer was open before, nothing is taken out.
    */
   areaMm2: number;
   innerAreaMm2: number;
+  /** Of the inner surface under the opening, what stays closed: the layer is thicker there than the cut may be deep, and the cut ends inside it */
+  closedMm2: number;
   /** Of the outer surface inside the outlines of the pieces alone: up to the middle of the blade, without burr holes */
   panelAreaMm2: number;
   /** Longest extent of the opening and the one across it, along the surface */
@@ -48,6 +58,8 @@ export interface LayerOpening {
   thicknessMm: number;
   /** The mesh was filled and has been given a wall of the requested thickness */
   hollowed: boolean;
+  /** How many of the slits were made: all but those along which the layer was open and that were to be left out then */
+  slits: number;
 }
 /** What is needed to fold a flap; the angle and bend are chosen later. */
 export interface Hinge { hinge: [Vec3, Vec3]; outward: Vec3; towards: Vec3; minBendMm: number }
@@ -60,18 +72,22 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     const hollowed = !!cut.wallMm && filled.volume() / filled.surfaceArea() > cut.wallMm * 1.5;
     const target = hollowed ? keep(filled.subtract(scope.solid(inwards(mesh, cut.wallMm!), name))) : filled;
     const chart = chartFor(cut.points, cut.normals);
-    const layer = measureLayer(hollowed ? fromManifold(target) : mesh, chart, cut.points, cut);
+    // The base of a flap can lie far from the line, as the forehead from a bicoronal incision.
+    const others = [...cut.burrHoles.flatMap((hole) => rimOf(hole)), ...cut.panels.flatMap((panel) => panel.closing ?? [])];
+    const layer = measureLayer(hollowed ? fromManifold(target) : mesh, chart, cut.points, { ...cut, beside: others });
     if (layer.coverage < 0.05) throw new GeometryError('empty_result', `The line does not lie on ${name}.`);
     const before = target.volume();
 
-    const tracks = cut.slits.map((slit) => track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm));
+    const slits = cut.slits.filter((slit) => !isOpenAlong(layer, slit));
+    const tracks = slits.map((slit) => track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm));
     const blades: Manifold[] = tracks.map((path) => layerCutter(scope, layer, path));
-    for (const hole of cut.burrHoles) blades.push(burrHole(scope, mesh, hole, cut));
+    const bits = cut.burrHoles.map((hole) => bitFor(mesh, hole, cut));
+    for (const { center, normal, radiusMm, endMm } of bits) blades.push(scope.tool({ kind: 'frustum', a: along(center, normal, 5), b: along(center, normal, -endMm), radiusA: radiusMm, radiusB: radiusMm }));
     let rest = blades.length ? keep(target.subtract(blades.length > 1 ? keep(wasm.Manifold.union(blades)) : blades[0])) : target;
     if (blades.length && before - rest.volume() < 1e-3) {
       // A blade that runs in a cut made before finds nothing to remove, and the pieces along it come free all the same.
       // The layer is then right beside its path; where it is not, the blade has not reached it.
-      const beside = cut.panels.length ? cut.slits.map((slit) => layerCutter(scope, layer, track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm * 2))) : [];
+      const beside = cut.panels.length ? slits.map((slit) => layerCutter(scope, layer, track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm * 2))) : [];
       if (!beside.some((wide) => keep(target.intersect(wide)).volume() > 1e-3)) throw new GeometryError('empty_result', `The cut does not reach ${name}.`);
     }
     let lostMm3 = before - rest.volume();
@@ -95,27 +111,95 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     crumbs += tidy.count;
 
     // A bit keeps its width through the layer; the walls of the other cuts run towards the apex, as the chart does.
-    const opened = (on: 'outer' | 'inner'): Shape[] => [...regions, ...tracks, ...cut.burrHoles.map((hole) => [bitOutline(layer, hole, on)])];
+    const opened = (on: Side): Covered[] => [
+      ...[...regions, ...tracks].map((shape): Covered => (on === 'outer' ? { shape } : { shape, reaches: (u, v) => getsThrough(layer, u, v) })),
+      ...bits.map((bit) => openedByBit(layer, bit, on)),
+    ];
+    const areas = regions.length || tracks.length ? areasOf(layer, opened) : holesAreas(mesh, cut, bits);
     return {
-      rest: tidy.mesh, pieces, lostMm3, crumbs, hollowed,
-      areaMm2: openingArea(layer, opened('outer')), innerAreaMm2: openingArea(layer, opened('inner'), 'inner'), panelAreaMm2: openingArea(layer, regions),
-      ...extent(opened('outer').flat(2) as Point2[]), thicknessMm: meanThickness(layer, regions.length ? regions : tracks),
+      rest: tidy.mesh, pieces, lostMm3, crumbs, hollowed, slits: slits.length, ...areas, panelAreaMm2: openingArea(layer, regions.map((shape) => ({ shape }))),
+      ...extent(opened('outer').flatMap(({ shape }) => shape.flat())), thicknessMm: meanThickness(layer, regions.length ? regions : tracks, Math.max(cut.maxDepthMm, THICKNESS_TO_MM)),
     };
   });
 }
 
-/** Where the bit of a burr hole passes the outer or the inner surface of the layer, on the chart. */
-function bitOutline(layer: LayerMap, hole: LayerCut['burrHoles'][number], on: 'outer' | 'inner'): Point2[] {
-  const { u, v } = toChart(layer.chart, hole.center);
-  const depth = on === 'inner' ? sampleLayer(layer, layer.outer, u, v) - sampleLayer(layer, layer.inner, u, v) : 0;
+/**
+ * Whether an earlier cut has opened the layer along a line as far as `unlessOpen` asks: it is missing on
+ * the line where it lies beside it. Where it does not lie beside the line either, the line runs past it.
+ */
+function isOpenAlong(layer: LayerMap, { points, widthMm, unlessOpen }: Slit): boolean {
+  if (!unlessOpen) return false;
+  const line = flatten(layer.chart, points);
+  const aside = widthMm / 2 + 1;
+  let near = 0;
+  let open = 0;
+  for (const [i, [u, v]] of line.entries()) {
+    const [a, b] = [line[Math.max(0, i - 1)], line[Math.min(line.length - 1, i + 1)]];
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    const [x, y] = [(-(b[1] - a[1]) / l) * aside, ((b[0] - a[0]) / l) * aside];
+    if (!layer.has('outer', u + x, v + y) && !layer.has('outer', u - x, v - y)) continue;
+    near++;
+    if (!layer.has('outer', u, v)) open++;
+  }
+  return unlessOpen === 'mostly' ? open > near / 2 : near > 0 && open === near;
+}
+
+type Hole = LayerCut['burrHoles'][number];
+/** The bit of a burr hole. It ends this far below the middle of the hole */
+interface Bit extends Hole { endMm: number }
+/** Points around the bit of a burr hole, as high as the middle of the hole. */
+function rimOf(hole: Hole): Vec3[] {
   const axis = normalize(hole.normal);
-  const middle = along(hole.center, axis, -depth);
   const a = perpendicular(axis);
   const b = cross(axis, a);
-  return flatten(layer.chart, Array.from({ length: 32 }, (_, i) => {
-    const angle = (i / 32) * Math.PI * 2;
-    return add(middle, add(scale(a, Math.cos(angle) * hole.radiusMm), scale(b, Math.sin(angle) * hole.radiusMm)));
-  }));
+  return Array.from({ length: 64 }, (_, i) => {
+    const angle = (i / 64) * Math.PI * 2;
+    return add(hole.center, add(scale(a, Math.cos(angle) * hole.radiusMm), scale(b, Math.sin(angle) * hole.radiusMm)));
+  });
+}
+/** Where the bit of a burr hole passes the outer or the inner surface of the layer, on the chart. */
+function bitOutline(layer: LayerMap, hole: Hole, on: Side): Point2[] {
+  const axis = normalize(hole.normal);
+  let rim = rimOf(hole);
+  // Along the bit each point goes to the surface, which lies elsewhere on the chart than the point it is looked up for.
+  for (let round = 0; round < 4; round++) {
+    rim = rim.map((p) => {
+      const { u, v } = toChart(layer.chart, p);
+      return along(p, axis, dot(sub(fromChart(layer.chart, u, v, sampleLayer(layer, layer[on], u, v)), p), axis));
+    });
+  }
+  return flatten(layer.chart, rim);
+}
+/** What a bit opens of the outer or the inner surface of the layer: of the inner one only where the layer ends above the end of the bit. */
+function openedByBit(layer: LayerMap, bit: Bit, on: Side): Covered {
+  const shape = [bitOutline(layer, bit, on)];
+  const axis = normalize(bit.normal);
+  return on === 'outer' ? { shape } : { shape, reaches: (u, v) => dot(sub(fromChart(layer.chart, u, v, sampleLayer(layer, layer.end, u, v)), bit.center), axis) >= -bit.endMm };
+}
+type Areas = Pick<LayerOpening, 'areaMm2' | 'innerAreaMm2' | 'closedMm2'>;
+/** What cuts open of the layer where the others before them have not opened it. */
+function areasOf(layer: LayerMap, cuts: (on: Side) => Covered[], before: (on: Side) => Covered[] = () => []): Areas {
+  const anyDepth = (list: Covered[]): Covered[] => list.map(({ shape }) => ({ shape }));
+  const innerAreaMm2 = openingArea(layer, cuts('inner'), 'inner', { before: before('inner') });
+  const underMm2 = openingArea(layer, anyDepth(cuts('inner')), 'inner', { before: anyDepth(before('inner')) });
+  return { areaMm2: openingArea(layer, cuts('outer'), 'outer', { before: before('outer') }), innerAreaMm2, closedMm2: Math.max(0, underMm2 - innerAreaMm2) };
+}
+/** One point does not tell how the surface curves. From a point this close below it, other bone further down is not taken for the layer. */
+const HOLE_APEX_MM = 60;
+/**
+ * What burr holes without an outline open of the outer and of the inner surface. They can lie on
+ * opposite sides of the head, which no chart shows together, so each has its own. Where holes
+ * overlap, the surface counts once.
+ */
+function holesAreas(mesh: MeshData, cut: LayerCut, bits: Bit[]): Areas {
+  const sum: Areas = { areaMm2: 0, innerAreaMm2: 0, closedMm2: 0 };
+  for (const [i, bit] of bits.entries()) {
+    const layer = measureLayer(mesh, chartFor([bit.center], [bit.normal], HOLE_APEX_MM), [bit.center], { ...cut, stepMm: 1, beside: rimOf(bit) });
+    const others = bits.slice(0, i).filter((other) => dist(other.center, bit.center) < other.radiusMm + bit.radiusMm);
+    const areas = areasOf(layer, (on) => [openedByBit(layer, bit, on)], (on) => others.map((other) => openedByBit(layer, other, on)));
+    for (const key of ['areaMm2', 'innerAreaMm2', 'closedMm2'] as const) sum[key] += areas[key];
+  }
+  return sum;
 }
 
 /** The surface moved inwards by a small distance, with corners kept sharp. */
@@ -144,7 +228,7 @@ function inwards(mesh: MeshData, mm: number): MeshData {
   return { positions, indices: t };
 }
 
-function burrHole(scope: ManifoldScope, mesh: MeshData, hole: LayerCut['burrHoles'][number], limits: Pick<LayerCut, 'gapMm' | 'maxDepthMm'>): Manifold {
+function bitFor(mesh: MeshData, hole: Hole, limits: Pick<LayerCut, 'gapMm' | 'maxDepthMm'>): Bit {
   const above = 12;
   const start = along(hole.center, hole.normal, above);
   const down = scale(hole.normal, -1);
@@ -162,7 +246,7 @@ function burrHole(scope: ManifoldScope, mesh: MeshData, hole: LayerCut['burrHole
     depth = Math.max(depth, Math.min(end - above, limits.maxDepthMm));
   }
   if (depth <= 0) throw new GeometryError('empty_result', 'A burr hole does not meet the bone. Move the outline or change the number of holes.');
-  return scope.tool({ kind: 'frustum', a: along(hole.center, hole.normal, 5), b: along(hole.center, down, depth + 0.6), radiusA: hole.radiusMm, radiusB: hole.radiusMm });
+  return { ...hole, endMm: depth + UNDER_MM };
 }
 
 /** Drops tiny separate solids. Cavities (inner shells) count negative and always stay. */
@@ -242,7 +326,11 @@ function extent(points: Point2[]): { lengthMm: number; widthMm: number } {
   }
   return best;
 }
-function meanThickness(layer: LayerMap, regions: Point2[][][]): number {
+/** How deep the thickness of a layer is measured at least, also when the cut may not be as deep. */
+const THICKNESS_TO_MM = 25;
+/** Of the layer itself, down to where it ends or to `deepest`: a cut that ends inside it does not make it thinner. */
+function meanThickness(layer: LayerMap, regions: Point2[][][], deepest: number): number {
+  const ends = layer.end.map((end, at) => Math.max(end, layer.outer[at] - deepest));
   const points = regions.flat(2) as Point2[];
   let sum = 0;
   let count = 0;
@@ -250,7 +338,7 @@ function meanThickness(layer: LayerMap, regions: Point2[][][]): number {
   for (const [u, v] of points)
     for (const t of [0.3, 0.6, 0.9]) {
       const [x, y] = [cu + (u - cu) * t, cv + (v - cv) * t];
-      sum += sampleLayer(layer, layer.outer, x, y) - sampleLayer(layer, layer.inner, x, y);
+      sum += sampleLayer(layer, layer.outer, x, y) - sampleLayer(layer, ends, x, y);
       count++;
     }
   return count ? sum / count : 0;

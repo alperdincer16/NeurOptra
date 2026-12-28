@@ -4,7 +4,7 @@ import { Box, Check, ChevronRight, Copy, Download, MoreVertical, Pencil, SquareD
 import { useRef, useState } from 'react';
 import { JobProgress, trackJob, useCaseJobs } from '@/components/cases/jobs';
 import { Badge, Button, Checkbox, confirm, Dialog, EmptyState, IconButton, Menu, MethodBadge, ReviewBadge, SelectField, Switch, toast, type MenuItem } from '@/components/ui';
-import { api } from '@/lib/api/client';
+import { api, ApiError } from '@/lib/api/client';
 import type { Job, ReviewStatus, Segmentation, Series } from '@/lib/api/types';
 import { formatDateTime, formatMeasure, formatPercent, formatRelative, plural } from '@/lib/format';
 import { algorithmKindLabel } from '@/lib/labels';
@@ -44,7 +44,7 @@ export function SegmentationTab(props: CaseTabProps) {
     <div ref={top} className="scroll-mt-28">
       {(active.length > 0 || report) && (
         <div className="mt-5 space-y-3">
-          {active.map((job) => <div key={job.id} className="rounded-lg border border-line bg-surface p-4"><JobProgress job={job} /></div>)}
+          {active.map((job) => <div key={job.id} className="rounded-lg border border-line bg-surface p-4"><JobProgress job={job} mayCancel={mayEdit} /></div>)}
           {report && <SegmentationReport job={report} onDismiss={() => setReport(null)} />}
         </div>
       )}
@@ -96,11 +96,13 @@ function Row({ segmentation, series, mayEdit, selected, onSelect, onExport }: { 
 
   const review = async (review_status: ReviewStatus) => {
     try {
-      replace(await api.segmentations.update(segmentation.id, { review_status }));
+      // What this row says about the segmentation. The server takes a review only while it is still true.
+      replace(await api.segmentations.update(segmentation.id, { review_status, reviewed_version: segmentation.version, reviewed_structure: segmentation.structure }));
       void refreshResources(queries.meshes(segmentation.case_id).key);
       toast.success(review_status === 'approved' ? 'Segmentation approved' : review_status === 'rejected' ? 'Segmentation rejected' : 'Review withdrawn', { description: segmentation.name });
     } catch (cause) {
       toast.error('The review was not saved', cause);
+      if (cause instanceof ApiError && cause.status === 409) void loadResource(queries.segmentations(segmentation.case_id), true);
     }
   };
   const duplicate = async () => {

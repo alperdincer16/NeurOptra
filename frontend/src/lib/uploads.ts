@@ -12,6 +12,7 @@
  * File names can contain patient names and therefore never go into the browser's storage.
  */
 import { create } from 'zustand';
+import { toast } from '@/components/ui/feedback';
 import { api, ApiError, request, waitForJob } from './api/client';
 import type { IngestResult, Job, Upload, UploadOptions } from './api/types';
 import { useAuth } from './auth';
@@ -70,6 +71,8 @@ let counter = 0;
 
 const running = (state: UploadState) => state === 'starting' || state === 'uploading' || state === 'waiting' || state === 'finishing';
 export const isTransferring = (view: UploadView): boolean => running(view.state) || view.state === 'paused';
+/** Whether the rest could still be sent, because nothing is over yet or it only stopped. The server keeps what has arrived. */
+export const canContinue = ({ state, recovery }: Pick<UploadView, 'state' | 'recovery'>): boolean => running(state) || state === 'paused' || (state === 'failed' && recovery !== null);
 
 async function sha256(data: ArrayBuffer): Promise<string | null> {
   // Only offered on HTTPS and localhost. Without it the server still checks the length.
@@ -116,7 +119,12 @@ class Transfer {
     this.setState('starting');
     this.error = null;
     try {
-      this.adopt(await api.uploads.create(this.caseId, this.files.map(({ name, size }) => ({ name, size })), this.options));
+      const upload = await api.uploads.create(this.caseId, this.files.map(({ name, size }) => ({ name, size })), this.options);
+      if (this.removed) {
+        void deleteReceived(upload.id).catch(() => undefined); // canceled meanwhile, and nothing has arrived yet
+        return;
+      }
+      this.adopt(upload);
       this.setState('uploading');
       this.pump();
     } catch (cause) {
@@ -162,13 +170,19 @@ class Transfer {
     useUploads.setState(({ uploads }) => ({ uploads: uploads.filter((view) => view.key !== this.key) }));
   }
 
-  /** Takes it off the list. What the server has received so far is deleted. */
+  /** Takes it off the list. What the server has received so far is deleted. If that fails, it says so, and the upload stays, but paused. */
   async remove(): Promise<void> {
-    this.detach();
-    if (this.server && !this.job) {
-      forget(this.server.id);
-      await api.uploads.abort(this.server.id).catch(() => undefined); // it expires by itself otherwise
+    if (this.server && canContinue({ state: this.state, recovery: this.recovery })) {
+      this.pause(); // nothing more may arrive meanwhile
+      try {
+        await deleteReceived(this.server.id);
+      } catch (cause) {
+        toast.error(NOT_DELETED, cause);
+        // Somebody who may no longer change the case can do nothing more about it. The files expire by themselves.
+        if (!(cause instanceof ApiError && cause.status === 403)) return;
+      }
     }
+    this.detach();
   }
 
   get isRunning(): boolean {
@@ -475,9 +489,25 @@ export function resumeInterrupted(upload: Upload, sources: (File | null)[]): voi
   new Transfer(upload.case_id, sources, upload.files, upload.options).continueWith(upload);
 }
 
+/** Deletes what the server has received. If that fails, it says so, and the upload stays an interrupted one. */
 export async function discardInterrupted(id: string): Promise<void> {
+  await deleteReceived(id).catch((cause: unknown) => toast.error(NOT_DELETED, cause));
+}
+
+/** Whether this browser still remembers an upload that no transfer of this window goes on with. */
+export const isInterrupted = (id: string): boolean =>
+  remembered().some((item) => item.id === id) && ![...transfers.values()].some((transfer) => transfer.uploadId === id);
+
+const NOT_DELETED = 'The files were not deleted from the server';
+
+async function deleteReceived(id: string): Promise<void> {
+  try {
+    await api.uploads.abort(id);
+  } catch (cause) {
+    // Nothing is left to delete of an upload that the server no longer knows.
+    if (!(cause instanceof ApiError && (cause.status === 404 || cause.status === 410))) throw cause;
+  }
   forget(id);
-  await api.uploads.abort(id).catch(() => undefined);
 }
 
 /** Uploads of this case that a reload or a closed window cut off and that the server still keeps. */

@@ -194,7 +194,9 @@ class SegmentationPatch(Model):
     structure: Slug | None = None
     color: Color | None = None
     review_status: ReviewStatus | None = None
-    reviewed_version: Counter | None = None  # the version the reviewer looked at
+    # What the reviewer looked at
+    reviewed_version: Counter | None = None
+    reviewed_structure: Slug | None = None
 
 
 class SegmentationVersionOut(Model):
@@ -260,16 +262,22 @@ class MeshOut(Model):
     opacity: float
     origin: Literal["imaging", "imported", "simulation"]
     source_method: Method | None
+    source_edited_fraction: float | None
     review_status: ReviewStatus | None
+    changed_since_review: bool
+    reviewed_by: PersonRef | None
+    reviewed_at: datetime | None
+    owner_only: bool
     original_version: MeshVersionOut
     current_version: MeshVersionOut
+    reconstruction_ids: list[str]
     version_count: int
     outdated: bool
     created_at: datetime
     updated_at: datetime
 
 
-Group = Annotated[Line, StringConstraints(max_length=64, strip_whitespace=True)]
+Group =Annotated[Line, StringConstraints(max_length=64, strip_whitespace=True)]
 Label = Annotated[Line, StringConstraints(max_length=200, strip_whitespace=True)]
 
 
@@ -291,6 +299,9 @@ class MeshPatch(Model):
     group: Group | None = None
     color: Color | None = None
     opacity: Unit | None = None
+    owner_only: bool | None = None
+    review_status: Literal["approved", "unreviewed"] | None = None
+    reviewed_version_id: Id | None = None  # what the reviewer looked at
 
 
 class MeshVersionMeta(Model):
@@ -298,10 +309,12 @@ class MeshVersionMeta(Model):
     label: Label = ""
     plan_id: Id | None = None
     parent_version_id: Id
+    base_version_id: Id | None = None  # the current version, as far as the client knows
 
 
 class RestoreMeshIn(Model):
     version_id: Id
+    base_version_id: Id | None = None
 
 
 class VoxelizeIn(Model):

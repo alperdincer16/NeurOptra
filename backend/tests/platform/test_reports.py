@@ -32,7 +32,7 @@ def picture(size: tuple[int, int] = (64, 40), color: str = "navy", kind: str = "
 
 def operation(type_: str, label: str, params: dict, metrics: list[dict], changes: list[dict]) -> dict:
     values = [{"basis": "simulated", "unit": "mm"} | metric for metric in metrics]
-    return {"id": label, "type": type_, "label": label, "at": "2026-12-20T10:00:00Z", "params": params} | {
+    return {"id": label, "type": type_, "label": label, "at": "2026-05-04T10:00:00Z", "params": params} | {
         "metrics": values,
         "changes": changes,
     }
@@ -49,7 +49,7 @@ def measurement(id_: str, label: str, value: float, unit: str, basis: str, *vers
         "basis": basis,
         "source": "model" if versions else "image",
         "mesh_version_ids": list(versions),
-        "created_at": "2026-12-20T10:00:00Z",
+        "created_at": "2026-05-04T10:00:00Z",
     }
 
 
@@ -130,7 +130,8 @@ class Planned:
         return plan_with(*stages, critical_mesh_ids=[self.tumor["id"]])
 
     def save(self) -> None:
-        body = {"revision": self.plan["revision"], "data": self.data, "is_preferred": True}
+        whole = plan_with(*self.data["stages"], critical_mesh_ids=self.data["critical_mesh_ids"])
+        body = {"revision": self.plan["revision"], "data": whole, "is_preferred": True}
         self.plan = self.browser.put(f"/plans/{self.plan['id']}", body, 200).json()
 
     def ask(self, kind: str, status: int = 200, browser: Any = None, **values: Any) -> Any:

@@ -36,7 +36,8 @@ cranial workflow.
 | Scalp and an estimated skull (without its base) from a T1 with slices of 3 mm or less | Done; refused on thicker slices and where the bone is not seen on both sides; see `docs/validation/segmentation.md` |
 | Tumor and edema | Manual tools, or a trained model that you install; no classical method yet |
 | Vessels from CTA, MRA and MRV | Thresholds and region growing by hand; no automatic method |
-| Cranial nerves, dura, dural sinuses | By hand or by import |
+| Dura | An estimate from a head CT with thin slices; otherwise by hand or by import |
+| Cranial nerves, dural sinuses | By hand or by import |
 | Spine from CT: vertebrae, levels, canal | On hold. Not automatic; the spinal sample case brings its own masks |
 | Trained models (nnU-Net, MONAI) | Adapter done and tried with real model runs; no weights are shipped |
 
@@ -69,7 +70,7 @@ cranial workflow.
 | Spine: laminectomy, hemilaminectomy, laminotomy, laminoplasty, facetectomy, durotomy, canal measures | Done on the sample case; further work on hold |
 | Pedicle screws with dimensions, breach check and grade | Done on the sample case; further work on hold |
 | Tractography: import, display, distance of the fibers to planned paths, tumor, residual tumor and cavity | Done for imported results |
-| Activation maps | Import and display on the images; no measurements |
+| Activation maps | Import and display on the images. A threshold turns a map into a mask and a surface, which is measured like any other structure |
 | Timeline of non-destructive steps, branches, comparison, playback | Done |
 
 ## Phase 5: Rehearsal and collaboration

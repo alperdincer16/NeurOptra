@@ -3,13 +3,15 @@
 import { Download } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
 import { Button, Checkbox, Dialog, NumberField, Progress, Segmented, SelectField, TabPanel, Tabs, TextArea, toast } from '@/components/ui';
+import type { PlanStage } from '@/lib/api/types';
 import { formatMeasure, plural } from '@/lib/format';
 import { useCase } from '../state/case';
 import {
-  exportable, exportMasks, exportMeasurements, exportModels, exportPicture, exportReport, exportVideo, REPORT_SECTIONS,
-  type ModelExport, type ModelFormat, type PictureSpec, type ReportSpec,
+  exportable, exportMasks, exportMeasurements, exportModels, exportPicture, exportReport, exportVideo, listed, REPORT_SECTIONS,
+  type ExportItem, type ModelExport, type ModelFormat, type PictureSpec, type ReportSpec,
 } from '../state/exports';
 import { usePlan, useStage } from '../state/plan';
+import { useView } from '../state/view';
 import { videoSeconds } from '../timeline/recorder';
 import { SCENE_BACKGROUND } from '../views/scene-pane';
 
@@ -121,9 +123,9 @@ function Report(props: TabProps) {
           <Checkbox label={<span className="text-[13px]">Slices as shown now</span>} checked={spec.slices} onChange={(slices) => set({ slices })} />
         </div>
       </Row>
-      <TextArea label="Notes" rows={2} maxLength={4000} value={spec.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="Shown at the end of the report" />
+      <TextArea label="Notes" rows={2} maxLength={4000} value={spec.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="Shown at the beginning of the report" />
       {progress !== null && <Progress value={progress} label={progress < 0.8 ? 'Drawing the steps' : 'Writing the report'} />}
-      <Finish note="Lists how every structure was made, what has been reviewed, and the known limitations.">
+      <Finish note="Always names what nobody has reviewed, estimates, and the known limitations.">
         <Button disabled={props.busy} onClick={() => void run('Measurements', exportMeasurements)}>Measurements (CSV)</Button>
         <Button variant="primary" icon={<Download size={15} />} loading={props.busy} onClick={() => void make()}>{spec.format === 'pdf' ? 'Create report' : 'Create presentation'}</Button>
       </Finish>
@@ -139,11 +141,28 @@ const FORMATS: { value: ModelFormat; label: string; description: string }[] = [
   { value: 'ply', label: 'PLY', description: 'Geometry processing, 3D Slicer' },
   { value: 'glb', label: 'GLB (glTF)', description: 'Viewers and presentations, with colors and opacity' },
 ];
+/**
+ * Size and place of the models in a file. A model of a registered series does not lie where its own
+ * images have it. The reference series is only claimed for models that are known to lie in its coordinates.
+ */
+export function modelNote(format: ModelFormat, images: boolean, models: ExportItem[] = []): string {
+  const size = `True to size, ${format === 'glb' ? 'in meters as the format requires' : 'in millimeters'}`;
+  if (!images) return `${size}, in the coordinates that the models came with.`;
+  const say = (place: ExportItem['place'], sentence: (names: string, many: boolean) => string): string => {
+    const names = models.filter((model) => model.place === place).map((model) => model.name);
+    return names.length ? ` ${sentence(listed(names), names.length > 1)}` : '';
+  };
+  return `${size}${!models.length || models.some((model) => model.place === 'known') ? ', in the coordinates of the reference series' : ''}.`
+    + say('unaligned', (names, many) => `${names} ${many ? 'are' : 'is'} not aligned with the reference series.`)
+    + say('changed', (names, many) => `${names} ${many ? 'were' : 'was'} built before the segmentation or the place of the series changed.`)
+    + say('unknown', (names, many) => `Nothing says whether ${names} ${many ? 'fit' : 'fits'} the images.`);
+}
 
 function Models(props: TabProps) {
   const stage = useStage();
   const run = useExport(props);
-  const meshes = useCase((s) => s.meshes);
+  // What is said about a model depends on its segmentation and its series as well.
+  const { meshes, case: current } = useCase();
   const [source, setSource] = useState<ModelExport['source']>('step');
   const items = exportable(source, stage);
   const [chosen, setChosen] = useState<string[]>(() => items.filter((i) => i.visible).map((i) => i.id));
@@ -168,7 +187,7 @@ function Models(props: TabProps) {
         <SelectField label="Coordinates" value={space} disabled={format === 'glb'} onChange={(v) => setSpace(v as ModelExport['space'])} options={[{ value: 'RAS', label: 'RAS (3D Slicer, FreeSurfer)' }, { value: 'LPS', label: 'LPS (DICOM, ITK)' }]} hint={format === 'glb' ? 'Set by the format: meters, with Y up' : undefined} />
       </div>
       <Checkbox checked={combined} onChange={setCombined} label="Join everything in one file" description={format === 'stl' ? 'STL cannot name parts: they can no longer be told apart.' : 'The structures stay separate parts of that file.'} />
-      <Finish note={`${format === 'glb' ? 'True to size, in meters as the format requires.' : 'True to size, in millimeters, in the coordinates of the images.'} ${face ? 'It includes the skin surface: a person can be recognizable by it.' : ''}`}>
+      <Finish note={`${modelNote(format, !!current?.reference_series_id, items.filter((item) => ids.includes(item.id)))} ${face ? 'The export includes the skin surface: a person can be recognizable by it.' : ''}`}>
         <Button variant="primary" icon={<Download size={15} />} loading={props.busy} disabled={!ids.length} onClick={() => void run(plural(ids.length, 'structure'), () => exportModels({ source, meshIds: ids, format, space, combined }))}>Export {plural(ids.length, 'structure')}</Button>
       </Finish>
     </div>
@@ -202,7 +221,7 @@ function Masks(props: TabProps) {
         error={usable ? undefined : 'At least one of these masks was drawn on images that did not come as DICOM.'}
       />
       <Checkbox checked={combined} onChange={setCombined} label="One file for each image series" description="Masks of the same series are stored together, each with its own label." />
-      <Finish note="Voxel for voxel on the grid of the images they were drawn on.">
+      <Finish note="Voxel for voxel on the grid of the images they were drawn on. Masks of a registered series come as a ZIP with manifest.json, which holds the transform to the coordinates of the models.">
         <Button variant="primary" icon={<Download size={15} />} loading={props.busy} disabled={!ids.length || !usable} onClick={() => void run(plural(ids.length, 'mask'), () => exportMasks(ids, format, combined))}>Export {plural(ids.length, 'mask')}</Button>
       </Finish>
     </div>
@@ -220,11 +239,15 @@ const BACKGROUNDS = [
   { value: SCENE_BACKGROUND, label: 'Dark' },
   { value: '#ffffff', label: 'White' },
 ];
-/** A face can be recognized from its surface alone, without any name. */
-const useFaceShown = (): boolean => {
-  const objects = useStage().objects;
+/**
+ * A face can be recognized from its surface alone, without any name. `asOnScreen` leaves out what
+ * the 3D view hides because another structure is shown alone.
+ */
+const useFaceShown = (stages: PlanStage[], asOnScreen: boolean): boolean => {
   const meshes = useCase((s) => s.meshes);
-  return objects.some((o) => o.visible && o.opacity > 0.3 && meshes.some((m) => m.id === o.mesh_id && FACE.test(m.structure)));
+  const isolated = useView((s) => (asOnScreen ? s.isolated : null));
+  const shown = stages.flatMap((stage) => stage.objects).filter((o) => o.visible && o.opacity > 0.3 && (!isolated || isolated.includes(o.mesh_id)));
+  return shown.some((o) => meshes.some((m) => m.id === o.mesh_id && FACE.test(m.structure)));
 };
 const FACE = /^(scalp|subcutaneous_tissue)$/;
 const FACE_NOTE = 'The skin surface is shown: a person can be recognizable by it.';
@@ -239,7 +262,7 @@ function Picture(props: TabProps) {
   const [size, setSize] = useState('1920x1080');
   const [background, setBackground] = useState(SCENE_BACKGROUND);
   const [marks, setMarks] = useState(true);
-  const face = useFaceShown();
+  const face = useFaceShown([useStage()], true);
   return (
     <div className="flex flex-col gap-4">
       <Row label="Content">
@@ -252,7 +275,7 @@ function Picture(props: TabProps) {
           <Checkbox checked={marks} onChange={setMarks} label="Measurements, notes and orientation" />
         </>
       )}
-      <Finish note={`A line at the bottom says whether the picture shows a reconstruction or a simulated operation. ${face ? FACE_NOTE : ''}`}>
+      <Finish note={`A line at the bottom says what the picture shows: a reconstruction, imported models or a simulated plan. ${face ? FACE_NOTE : ''}`}>
         <Button variant="primary" icon={<Download size={15} />} loading={props.busy} onClick={() => void run('Picture', () => exportPicture({ what, ...sizeOf(size), background, marks }))}>Save picture</Button>
       </Finish>
     </div>
@@ -271,7 +294,7 @@ function Video(props: TabProps) {
   const [speed, setSpeed] = useState('1');
   const [progress, setProgress] = useState<number | null>(null);
   const abort = useRef<AbortController | null>(null);
-  const face = useFaceShown();
+  const face = useFaceShown(kind === 'turn' ? [stage] : stages, kind === 'turn');
   const length = videoSeconds({ kind, stages, seconds, speed: Number(speed) });
   const make = () => run('Video', async () => {
     abort.current = new AbortController();

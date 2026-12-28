@@ -16,14 +16,22 @@ from neuroptra import clock
 from neuroptra.db import Session
 from neuroptra.deps import ItemContext
 from neuroptra.errors import invalid
-from neuroptra.models import Case, Mesh, MeshVersion, Plan, Registration
+from neuroptra.models import Case, Mesh, Plan, Registration
 from neuroptra.reports import limitations
-from neuroptra.reports.pictures import RECONSTRUCTION, SIMULATED_PLAN, Picture
-from neuroptra.schemas.imaging import MeshOut
+from neuroptra.reports.pictures import (
+    IMPORTED_MODELS,
+    PARTLY_ESTIMATED,
+    RECONSTRUCTION,
+    SIMULATED_PLAN,
+    WITH_IMPORTED_MODELS,
+    Picture,
+)
+from neuroptra.schemas.imaging import MeshOut, MeshVersionOut
 from neuroptra.services import plan_content, plans, surfaces
 from neuroptra.services.exports import mesh_names
 from neuroptra.services.placement import Placement
 from neuroptra.services.plan_content import Path, PlanContent, Step, Value
+from neuroptra.services.provenance import Provenance, Version, trace, versions_of
 from neuroptra.services.wording import METHOD, REGION, REVIEW, SEQUENCE, amount, plural, structure
 
 SECTIONS = (
@@ -36,6 +44,7 @@ SECTIONS = (
     "notes",
     "limitations",
 )
+NOT_KNOWN = "Not known"  # said of what is stored nowhere
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +107,7 @@ class Trajectory:
     path: Path
     entry_acpc: plan_content.Vec3 | None
     target_acpc: plan_content.Vec3 | None
+    remark: str  # what the report does not tell about it
 
 
 @dataclass(slots=True)
@@ -205,6 +215,27 @@ def _changed(now: list[Resection], before: list[Resection]) -> list[Resection]:
 # ------------------------------------------------------------------------------- structures
 
 
+def _starting_from(content: PlanContent, versions: dict[str, Version]) -> dict[str, Version]:
+    """The version of each structure that the plan is built on, by the id of the mesh.
+
+    It is the one in the first step that has the structure or, where that step shows what a simulation
+    has made of a reconstruction, the reconstruction. The case can have another one by now.
+    """
+    found: dict[str, Version] = {}
+    for step in content.steps:
+        for item in step.objects:
+            base = shown = versions.get(item.version_id)
+            while base is not None and base.kind == "simulated":
+                base = versions.get(base.parent_version_id or "")
+            if shown is not None:
+                found.setdefault(item.mesh_id, base or shown)
+    return found
+
+
+def _capital(words: str) -> str:
+    return words[:1].upper() + words[1:]
+
+
 def _numbers(steps: Iterable[int]) -> str:
     listed = [str(number) for number in dict.fromkeys(steps)]
     if len(listed) == 1:
@@ -232,46 +263,61 @@ def _state(mesh: MeshOut, content: PlanContent) -> str:
     if not parts:
         placed = [item for step in content.steps for item in step.objects if item.mesh_id == mesh.id]
         parts.append("hidden" if placed and not any(item.visible for item in placed) else "unchanged")
-    text = ", ".join(parts)
-    return text[:1].upper() + text[1:]
+    return _capital(", ".join(parts))
 
 
-def _structures(
-    meshes: Sequence[MeshOut], content: PlanContent, volumes: dict[str, float | None], critical: set[str]
-) -> list[Structure]:
-    first: dict[str, plan_content.Placed] = {}
-    for step in content.steps:
-        for item in step.objects:
-            first.setdefault(item.mesh_id, item)
-    result = []
-    for mesh in meshes:
-        created = mesh.origin == "simulation"
-        placed = first.get(mesh.id)
-        version_id = placed.version_id if placed else mesh.current_version.id
-        volume = volumes.get(version_id)
-        result.append(
-            Structure(
-                name=mesh.name,
-                anatomy=structure(mesh.structure),
-                color=mesh.color,
-                source=_source(mesh),
-                review="" if created else REVIEW.get(mesh.review_status or "", "Not applicable"),
-                volume="Open surface" if volume is None else amount(volume, "mL"),
-                state=_state(mesh, content),
-                critical=mesh.id in critical,
-                created=created,
-            )
+@dataclass(frozen=True, slots=True)
+class _Basis:
+    """The surface of a structure that the plan is built on, with what is known about the images behind it.
+
+    The case can have another one by now, which was made in another way and reviewed since.
+    """
+
+    mesh: MeshOut
+    version: Version | MeshVersionOut
+    known: Provenance
+
+    @property
+    def created(self) -> bool:
+        return self.mesh.origin == "simulation"
+
+    @property
+    def source(self) -> str:
+        """Where the structure comes from."""
+        if self.created:
+            return "Simulation"
+        source = METHOD.get(self.known.method or "", NOT_KNOWN)
+        if self.version.kind == "edited" and source != "Edited":
+            return f"{source}, model edited"
+        return source
+
+    @property
+    def review(self) -> str:
+        """That of its segmentation, whose present state is the one that somebody has reviewed."""
+        if self.created:
+            return ""
+        if self.mesh.review_status is None:
+            return "Not applicable"
+        if self.known.outdated is None:
+            return NOT_KNOWN
+        return REVIEW["unreviewed" if self.known.outdated else self.mesh.review_status]
+
+
+def _structures(bases: Sequence[_Basis], content: PlanContent) -> list[Structure]:
+    return [
+        Structure(
+            name=item.mesh.name,
+            anatomy=structure(item.mesh.structure),
+            color=item.mesh.color,
+            source=item.source,
+            review=item.review,
+            volume="Open surface" if (volume := item.version.volume_ml) is None else amount(volume, "mL"),
+            state=_state(item.mesh, content),
+            critical=item.mesh.id in content.critical,
+            created=item.created,
         )
-    return result
-
-
-def _source(mesh: MeshOut) -> str:
-    if mesh.origin == "simulation":
-        return "Simulation"
-    source = METHOD.get(mesh.source_method or "", "Imported")
-    if mesh.current_version.kind == "edited" and source != "Edited":
-        return f"{source}, model edited"
-    return source
+        for item in bases
+    ]
 
 
 # ----------------------------------------------------------------------------------- images
@@ -315,34 +361,68 @@ def _listed(names: Sequence[str], limit: int = 8) -> str:
     return f"{shown} and {len(names) - limit} more" if len(names) > limit else shown
 
 
+def _out_of_date(steps: Sequence[Step]) -> list[str]:
+    """Names the steps that no longer fit: those whose base has changed, and all that follow the first."""
+    outdated = [step.number for step in steps if step.outdated]
+    if not outdated:
+        return []
+    verb = "was" if len(outdated) == 1 else "were"
+    words = (
+        f"{_capital(_numbers(outdated))} {verb} built on an earlier state of another step that has changed "
+        "since."
+    )
+    following = [step.number for step in steps if step.follows and not step.outdated]
+    if following:
+        verb = "builds" if len(following) == 1 else "build"
+        words += f" {_capital(_numbers(following))} {verb} on step {outdated[0]}."
+    result = "result" if len(outdated) + len(following) == 1 else "results"
+    return [f"{words} The {result} may no longer fit."]
+
+
 def _checks(
-    content: PlanContent, meshes: Sequence[MeshOut], series: Sequence[ImageSeries], case: Case
+    content: PlanContent, bases: Sequence[_Basis], series: Sequence[ImageSeries], case: Case
 ) -> list[str]:
     """What has to be settled before anybody relies on this plan."""
-    found = []
-    if outdated := [step.number for step in content.steps if step.outdated]:
-        verb = "was" if len(outdated) == 1 else "were"
-        numbers = _numbers(outdated)
+    found = _out_of_date(content.steps)
+    anatomy = [item for item in bases if not item.created]
+    reviews: dict[str, list[str]] = {}
+    for item in anatomy:
+        reviews.setdefault(item.review, []).append(item.mesh.name)
+    if other := [
+        item.mesh.name
+        for item in anatomy
+        if item.version.kind != "simulated" and item.version.id != item.mesh.current_version.id
+    ]:
         found.append(
-            f"{numbers[:1].upper()}{numbers[1:]} {verb} built on an earlier state of another step that has "
-            "changed since. The result may no longer fit."
+            f"The plan shows another reconstruction than the case has now: {_listed(other)}. "
+            "Volume, source and review in this report are those of the one in the plan."
         )
-    anatomy = [mesh for mesh in meshes if mesh.origin != "simulation"]
-    if rejected := [mesh.name for mesh in anatomy if mesh.review_status == "rejected"]:
+    if rejected := reviews.get(REVIEW["rejected"]):
         found.append(f"Rejected in review, but still part of the plan: {_listed(rejected)}.")
-    if open_ := [mesh.name for mesh in anatomy if mesh.review_status == "unreviewed"]:
+    if open_ := reviews.get(REVIEW["unreviewed"]):
         found.append(f"Nobody has reviewed {plural(len(open_), 'structure')}: {_listed(open_)}.")
-    if old := [mesh.name for mesh in anatomy if mesh.outdated]:
+    if unsure := reviews.get(NOT_KNOWN):
+        found.append(f"Nothing says whether the reconstruction in the plan was reviewed: {_listed(unsure)}.")
+    if old := [item.mesh.name for item in anatomy if item.known.outdated]:
         found.append(f"The segmentation was changed after the model was built: {_listed(old)}.")
-    if estimated := [mesh.name for mesh in anatomy if mesh.source_method == "estimated"]:
+    if estimated := [item.mesh.name for item in anatomy if item.known.method == "estimated"]:
         found.append(
             f"Estimated from an average anatomy, not seen in the images: {_listed(estimated)}. "
             "A mass or edema can displace the real structure."
         )
+    if unknown := [item.mesh.name for item in anatomy if item.known.method is None]:
+        found.append(
+            f"Nothing says how the reconstruction in the plan was made: {_listed(unknown)}. "
+            "It may have been estimated from an average anatomy."
+        )
     if away := [item.name for item in series if item.position == "Not aligned"]:
         found.append(f"Not aligned with the reference images: {_listed(away)}.")
     if case.reference_series_id is None and not series:
-        found.append("The case has no images. All structures were imported or created by hand.")
+        lost = [item.mesh.name for item in anatomy if item.mesh.origin == "imaging"]
+        words = f"These structures were made from images that have been deleted: {_listed(lost)}."
+        found.append(
+            f"The case has no images. {words if lost else 'All structures were imported or created by hand.'}"
+        )
     return found
 
 
@@ -360,15 +440,56 @@ def _facts(case: Case, plan: Plan, content: PlanContent) -> list[tuple[str, str]
     return [(label, value) for label, value in facts if value]
 
 
-def _shown(step: Step, simulated: set[str], reconstructed: set[str]) -> str:
-    """What a picture of the step shows. The workstation writes the same onto the pictures it saves.
+def _operated(step: Step, content: PlanContent, origins: dict[str, str]) -> bool:
+    """Whether a structure from the images was taken out of the step, or changed by one of its operations."""
+    touched = {
+        mesh_id for operation in step.operations for mesh_id in (*operation.changed, *operation.removed)
+    }
+    # The workstation puts all anatomy into every step: where a step lacks some, it was taken out. Once its
+    # model was deleted no step has it any more, but the operation that took it out is still there
+    gone = {item.mesh_id for other in content.steps for item in other.objects}
+    for earlier in content.steps[: step.number]:
+        gone.update(mesh_id for operation in earlier.operations for mesh_id in operation.removed)
+    touched |= gone - {item.mesh_id for item in step.objects}
+    # A model that is not known at all comes from the images, unless the plan has made it
+    made = {mesh_id for other in content.steps for item in other.operations for mesh_id in item.created}
+    return any(
+        origins.get(mesh_id, "simulation" if mesh_id in made else "imaging") == "imaging"
+        for mesh_id in touched
+    )
 
-    A surface is simulated when a step of a plan has made, changed or moved it.
+
+def _shown(
+    step: Step,
+    content: PlanContent,
+    origins: dict[str, str],
+    simulated: set[str],
+    known: dict[str, Provenance],
+) -> str:
+    """What a picture of the step shows, in the words that the workstation writes onto its pictures.
+
+    It shows a plan as soon as anything in it is not in the images: a surface that a step of the plan
+    has made, changed or moved, the solid of a planned implant or corridor, or the state in which a
+    step has left a reconstructed structure that it changed or took out. Without a visible surface it
+    shows the images themselves.
     """
-    for item in step.objects:
-        if item.visible and (item.moved or item.version_id in simulated or item.mesh_id not in reconstructed):
-            return SIMULATED_PLAN
-    return RECONSTRUCTION
+    visible = [item for item in step.objects if item.visible]
+    kinds = {origins.get(item.mesh_id, "simulation") for item in visible}
+    if (
+        step.shows_solid
+        or "simulation" in kinds
+        or any(item.moved or item.version_id in simulated for item in visible)
+        or _operated(step, content, origins)
+    ):
+        return SIMULATED_PLAN
+    if kinds == {"imported"}:
+        return IMPORTED_MODELS
+    words = RECONSTRUCTION
+    if any(known[item.version_id].method == "estimated" for item in visible if item.version_id in known):
+        words += PARTLY_ESTIMATED
+    if "imported" in kinds:
+        words += WITH_IMPORTED_MODELS
+    return words
 
 
 def gather(
@@ -379,11 +500,11 @@ def gather(
     names = mesh_names(db, case.id)
     content = plan_content.read(data)
 
-    columns = select(MeshVersion.id, MeshVersion.mesh_id, MeshVersion.volume_ml, MeshVersion.kind)
-    rows = db.execute(columns.where(MeshVersion.case_id == case.id)).all()
-    volumes: dict[str, float | None] = {row[0]: row[2] for row in rows}
-    owners = {row[0]: names.get(row[1], "") for row in rows}
-    simulated = {row[0] for row in rows if row[3] == "simulated"}
+    versions = versions_of(db, case.id)
+    volumes: dict[str, float | None] = {row.id: row.volume_ml for row in versions.values()}
+    owners = {row.id: names.get(row.mesh_id, "") for row in versions.values()}
+    simulated = {row.id for row in versions.values() if row.kind == "simulated"}
+    started = _starting_from(content, versions)
 
     # The plan can still show a model that was deleted from the case after it was made
     query = select(Mesh).where(Mesh.case_id == case.id, Mesh.plan_id.is_(None) | (Mesh.plan_id == plan.id))
@@ -401,23 +522,27 @@ def gather(
         if mesh.id in placed | touched or (not placed and mesh.deleted_at is None and mesh.plan_id is None)
     ]
     presented = surfaces.present(db, used)
+    based = {mesh.id: started.get(mesh.id, mesh.current_version) for mesh in presented}
+    shown = {item.version_id for step in content.steps for item in step.objects}
+    known = trace(db, case, shown | {version.id for version in based.values()})
+    bases = [_Basis(mesh, based[mesh.id], known[based[mesh.id].id]) for mesh in presented]
 
-    known = {step.id for step in content.steps}
+    step_ids = {step.id for step in content.steps}
     by_step: dict[str, list[Picture]] = {}
     general = []
     for stage_id, picture in pictures:
-        if stage_id in known:
+        if stage_id in step_ids:
             by_step.setdefault(str(stage_id), []).append(picture)
         else:
             general.append(picture)
 
     resections = _resections(content, meshes, volumes)
-    reconstructed = {mesh.id for mesh in meshes if mesh.origin != "simulation"}
+    origins = {mesh.id: mesh.origin for mesh in meshes}
     steps = [
         StepReport(
             step,
             [
-                replace(picture, shows=_shown(step, simulated, reconstructed))
+                replace(picture, shows=_shown(step, content, origins, simulated, known))
                 for picture in by_step.get(step.id, [])
             ],
             _changed(now, before),
@@ -430,12 +555,11 @@ def gather(
             path,
             plan_content.from_midcommissural_point(path.points[0], commissures) if commissures else None,
             plan_content.from_midcommissural_point(path.points[-1], commissures) if commissures else None,
+            limitations.of_path(path.margin_kept, wanted),
         )
         for path in content.trajectories
     ]
     series = _series(db, case)
-    marked = data.get("critical_mesh_ids")
-    critical = {item for item in marked if isinstance(item, str)} if isinstance(marked, list) else set()
     return Report(
         title=plan.name,
         case_name=case.name,
@@ -459,9 +583,9 @@ def gather(
         trajectories=trajectories,
         original=[value for value in content.measurements if not value.simulated],
         simulated=[value for value in content.measurements if value.simulated],
-        structures=_structures(presented, content, volumes, critical),
+        structures=_structures(bases, content),
         series=series,
-        checks=_checks(content, presented, series, case),
+        checks=_checks(content, bases, series, case),
         limitations=limitations.listed(
             coarsest_mm=max((item.coarsest_mm for item in series), default=None),
             registered=any(item.position.startswith("Registered") for item in series),

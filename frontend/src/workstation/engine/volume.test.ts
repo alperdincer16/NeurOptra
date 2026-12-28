@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import type { Series, Vec3 } from '@/lib/api/types';
-import { transformPoint } from '@/lib/vec';
+import { along, dot, transformPoint } from '@/lib/vec';
 import type { Gpu } from './gpu';
-import { gridCenter, gridMiddle, gridOf, parallelAxis, sliceDistance, stepSlices, textureFromWorld, Volume, VolumeTexture, type Grid } from './volume';
+import { betweenSlices, gridCenter, gridMiddle, gridOf, parallelAxis, sliceDistance, sliceRange, stepSlices, textureFromWorld, toSlice, Volume, VolumeTexture, type Grid } from './volume';
 
 const I4 = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
 const series = (dims: Vec3, spacing: Vec3, origin: Vec3 = [-100, -90, -70]): Series => ({
@@ -108,6 +108,119 @@ describe('steps from slice to slice', () => {
     // 24 slices: the middle lies between slice 11 and 12, and the pane is fitted around it.
     expect(index(straight, gridMiddle(straight))).toEqual([127.5, 127.5, 11.5].map((v) => expect.closeTo(v, 9)));
     expect(index(straight, gridCenter(straight))).toEqual([127, 127, 11].map((v) => expect.closeTo(v, 9)));
+  });
+});
+
+describe('a slider over the slices', () => {
+  /**
+   * The positions that a browser offers for a range input. It works with the texts of the attributes: the first value
+   * is `min`, the last one the highest `min + k * step` that is not above `max`.
+   */
+  function offered(grid: Grid, direction: Vec3): number[] {
+    const { min, max, step } = sliceRange(grid, direction);
+    const values: number[] = [];
+    for (let k = 0; min + k * step <= max; k++) values.push(min + k * step);
+    return values;
+  }
+
+  it('offers every acquired slice and nothing between two of them', () => {
+    const cases: [Vec3, Vec3, Vec3][] = [
+      [[256, 256, 24], [0.9, 0.9, 6], [-115, -115, -43]], // FLAIR
+      [[256, 256, 30], [0.9, 0.9, 5], [-114.7, -113.2, -61.35]], // T2
+      [[512, 512, 200], [0.488281, 0.488281, 0.625], [-124.7, -125.1, -33.4]], // CT
+      [[176, 256, 256], [1, 1, 1], [-88, -128, -128]], // T1
+      [[320, 320, 1], [0.6875, 0.6875, 3], [-110, -110, 12]], // one slice only
+    ];
+    for (const [dims, spacing, origin] of cases) {
+      const grid = gridOf(series(dims, spacing, origin));
+      for (const [axis, up] of ([[1, 0, 0], [0, 1, 0], [0, 0, 1]] as Vec3[]).entries()) {
+        for (const direction of [up, up.map((v) => -v) as Vec3]) {
+          const values = offered(grid, direction);
+          expect(values, `${dims.join()}, axis ${axis}`).toHaveLength(dims[axis]);
+          values.forEach((value, i) => {
+            const index = transformPoint(grid.voxelFromWorld, along([0, 0, 0], direction, value))[axis];
+            expect(index).toBeCloseTo(direction[axis] > 0 ? i : dims[axis] - 1 - i, 6);
+          });
+        }
+      }
+    }
+  });
+
+  it('puts the crosshair on the slice it is set to, and leads from there to each of its neighbors', () => {
+    const grid = gridOf(series([256, 256, 24], [0.9, 0.9, 6], [-115, -115, -43]));
+    const up: Vec3 = [0, 0, 1];
+    const { min, max, step } = sliceRange(grid, up);
+    const slice = (p: Vec3) => transformPoint(grid.voxelFromWorld, p)[2];
+    /** What the browser makes of the position of the crosshair: the nearest value that the slider offers. */
+    const shown = (p: Vec3) => min + Math.round((Math.min(max, Math.max(min, dot(p, up))) - min) / step) * step;
+    // A drag to a place on the track: the values come as texts with a limited number of digits.
+    const placed = toSlice(grid, transformPoint(grid.worldFromVoxel, [100.2, 90.7, 3.4]), up, Number((min + 11 * step).toPrecision(6)));
+    expect(slice(placed)).toBeCloseTo(11, 9);
+    expect(transformPoint(grid.voxelFromWorld, placed).slice(0, 2)).toEqual([expect.closeTo(100.2, 9), expect.closeTo(90.7, 9)]);
+    // The arrow keys, all the way up and down again
+    let at = transformPoint(grid.worldFromVoxel, [100, 90, 0]);
+    for (const [way, last] of [[1, 23], [-1, 0]]) {
+      for (let i = 0; i < 23; i++) {
+        const before = slice(at);
+        at = toSlice(grid, at, up, shown(at) + way * step);
+        expect(slice(at) - before).toBeCloseTo(way, 9);
+      }
+      expect(slice(at)).toBeCloseTo(last, 9);
+    }
+    // From between two slices, where a click in another pane has put it, a key press leads to a slice, too. It is the
+    // next one, as with the wheel, although the browser counts from the nearest one.
+    for (const k of [11.02, 11.2, 11.4, 11.5, 11.6, 11.8, 11.98]) {
+      for (const way of [1, -1]) {
+        const start = transformPoint(grid.worldFromVoxel, [100, 90, k]);
+        const next = slice(toSlice(grid, start, up, shown(start) + way * step));
+        expect(Math.abs(next - Math.round(next))).toBeLessThan(1e-9);
+        expect(Math.sign(next - k), `from ${k}`).toBe(way);
+        expect(next, `from ${k}`).toBeCloseTo(way > 0 ? 12 : 11, 9);
+        expect(next, `from ${k}`).toBeCloseTo(slice(stepSlices(grid, start, up, way)), 9);
+      }
+      // Dragged farther it goes where the thumb is.
+      const start = transformPoint(grid.worldFromVoxel, [100, 90, k]);
+      for (const to of [9, 14, 0, 23]) expect(slice(toSlice(grid, start, up, min + to * step)), `from ${k} to ${to}`).toBeCloseTo(to, 9);
+    }
+  });
+
+  it('covers the slices of a tilted gantry in a pane that is tilted like them, and the whole image elsewhere', () => {
+    const [c, s] = [Math.cos(0.2), Math.sin(0.2)];
+    const tilted = gridOf({ ...series([64, 64, 20], [0.5, 0.5, 3]), affine: [[0.5, 0, 0, -16], [0, 0.5 * c, 0, -16], [0, 0.5 * s, 3, -30], [0, 0, 0, 1]] });
+    const across: Vec3 = [0, -s, c];
+    const values = offered(tilted, across);
+    expect(values).toHaveLength(20);
+    // The same position for every voxel of a layer
+    for (const [i, value] of values.entries()) expect(dot(transformPoint(tilted.worldFromVoxel, [7, 50, i]), across)).toBeCloseTo(value, 6);
+    // A straight pane has no acquired slices: the steps are one voxel long and lead from one end of the image to the other.
+    const up: Vec3 = [0, 0, 1];
+    const { min, max, step } = sliceRange(tilted, up);
+    const heights = [0, 63].flatMap((j) => [0, 19].map((k) => transformPoint(tilted.worldFromVoxel, [0, j, k])[2]));
+    expect(step).toBeCloseTo(sliceDistance(tilted, up), 9);
+    expect(min).toBeLessThanOrEqual(Math.min(...heights));
+    expect(max).toBeGreaterThanOrEqual(Math.max(...heights) - 1e-9);
+  });
+});
+
+describe('a position between two slices', () => {
+  const grid = gridOf(series([256, 256, 24], [0.9, 0.9, 6]));
+  const at = (k: number) => transformPoint(grid.worldFromVoxel, [100.2, 90.7, k]);
+
+  it('is known where the plane is parallel to the slices', () => {
+    for (const direction of [[0, 0, 1], [0, 0, -1]] as Vec3[]) {
+      for (const k of [11.002, 11.3, 11.5, 11.998, 0.4, 22.6]) expect(betweenSlices(grid, at(k), direction), `slice ${k}`).toBe(true);
+      // On a slice, up to rounding errors
+      for (const k of [0, 11, 11.0005, 10.9995, 23]) expect(betweenSlices(grid, at(k), direction), `slice ${k}`).toBe(false);
+      // Before the first and after the last slice there is one slice at most, not two.
+      for (const k of [-3, -0.5, -0.4, 23.4, 23.5, 40]) expect(betweenSlices(grid, at(k), direction), `slice ${k}`).toBe(false);
+    }
+    // The other two directions have slices of their own.
+    expect(betweenSlices(grid, at(11), [1, 0, 0])).toBe(true);
+    expect(betweenSlices(grid, transformPoint(grid.worldFromVoxel, [100, 90.7, 11.5]), [1, 0, 0])).toBe(false);
+  });
+
+  it('is not claimed for a tilted plane, which cuts through many slices', () => {
+    expect(betweenSlices(grid, at(11.5), [0, Math.sin(0.1), Math.cos(0.1)])).toBe(false);
   });
 });
 

@@ -42,6 +42,10 @@ _JUNK_NAMES = re.compile(
     re.IGNORECASE,
 )
 _NUMBERS = re.compile(rb"^[\s0-9eE+.\-,]+$")
+# How a glTF model describes itself. The rest of the JSON can be of any size and depth, so it is not
+# read to recognize it. The reader of surfaces does that, where a damaged file costs only itself
+_GLTF = re.compile(rb'"asset"\s*:\s*\{[^{}]*"version"\s*:')
+_LONGEST_SIDECAR = 10_000_000  # bytes
 
 
 def read_head(path: Path) -> tuple[bytes, bool]:
@@ -96,12 +100,35 @@ def _is_bare_dicom(head: bytes) -> bool:
     return False
 
 
-def _is_binary_stl(path: Path, head: bytes) -> bool:
-    if len(head) < 84:
+def is_binary_stl(path: Path, head: bytes) -> bool:
+    """Whether the number of triangles after the header goes with the size of the file."""
+    if len(head) < 134:
         return False
     count = struct.unpack_from("<I", head, 80)[0]
     size = path.stat().st_size
-    return count > 0 and 84 + 50 * count <= size <= 84 + 50 * count + 512
+    if count == 0 or not 84 + 50 * count <= size <= 84 + 50 * count + 512:
+        return False
+    if path.suffix.lower() == ".stl":
+        return True
+    # The size of other files can match by chance. The buffers of a small glTF model often do, but the
+    # whole numbers in them are no coordinates: read as such, they are smaller than almost any that occurs
+    return not any(0 < abs(value) < 1e-38 for value in struct.unpack_from("<9f", head, 96))
+
+
+def _is_sidecar(path: Path) -> bool:
+    """Whether a description of an image can be opened. One that cannot would cost the image, too.
+
+    A broken one is not meant: its image is imported without it.
+    """
+    if path.stat().st_size > _LONGEST_SIDECAR:
+        return False
+    try:
+        json.loads(path.read_bytes())
+    except RecursionError:  # lists within lists
+        return False
+    except ValueError:
+        pass
+    return True
 
 
 def _text_kind(path: Path, head: bytes) -> Kind | None:
@@ -109,16 +136,10 @@ def _text_kind(path: Path, head: bytes) -> Kind | None:
     if text[:5].lower() == b"solid" and b"facet" in head:
         return "stl"
     if text[:1] == b"{":
-        if b'"asset"' in head or path.suffix.lower() == ".gltf":
-            try:
-                content = json.loads(path.read_bytes())
-            except (ValueError, UnicodeDecodeError):
-                return "unknown"
-            if isinstance(content, dict) and isinstance(content.get("asset"), dict):
-                return "gltf"
-        if any(key in head for key in (b"EchoTime", b"RepetitionTime", b"SeriesDescription", b"Modality")):
-            return "sidecar"
-        return "junk"
+        if _GLTF.search(head) or path.suffix.lower() == ".gltf":
+            return "gltf"
+        keys = (b"EchoTime", b"RepetitionTime", b"SeriesDescription", b"Modality")
+        return "sidecar" if any(key in head for key in keys) and _is_sidecar(path) else "junk"
     lines = [line.split() for line in head.splitlines()]
     if any(parts and parts[0] == b"v" and len(parts) >= 4 for parts in lines):
         return "obj"
@@ -188,7 +209,7 @@ def sniff(path: Path) -> Kind:
         return "picture"
     if head[:4] in (b"\x00\x05\x16\x07", b"\x00\x05\x16\x00", b"\xd0\xcf\x11\xe0") or b"Bud1" in head[:12]:
         return "junk"
-    if _is_binary_stl(path, head):
+    if is_binary_stl(path, head):
         return "stl"
     if _is_bare_dicom(head):
         return "dicom"

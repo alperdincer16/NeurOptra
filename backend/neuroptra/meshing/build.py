@@ -24,6 +24,7 @@ interpolated between the outlines of neighboring slices.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -49,12 +50,16 @@ from neuroptra.imaging.types import (
     Progress,
 )
 from neuroptra.meshing import topology
-from neuroptra.meshing.distance import SurfaceDistance, VoxelSurfaceDistance
-from neuroptra.meshing.raster import winding_at_voxels
+from neuroptra.meshing.distance import OutOfTime, SurfaceDistance, VoxelSurfaceDistance
+from neuroptra.meshing.overlap import shared_volume
+from neuroptra.meshing.raster import inside_at_voxels
 
 ALGORITHM = {"name": "Constrained voxel surface", "version": "1.2"}
 PREVIEW_TRIANGLES = 20_000
 TARGET_TRIANGLES = 150_000
+# Two smooth surfaces of 300,000 triangles each take 10 to 15 seconds. Only surfaces of long triangles
+# that lie across each other take longer than this, and then it could be hours.
+COMPARISON_SECONDS = 60.0
 
 Array = npt.NDArray[Any]
 _FINE_FACES = 90_000  # voxel faces that may be processed on the finer grid
@@ -696,7 +701,19 @@ def mesh_from_mask(
 
 
 def mesh_metrics(geometry: MeshGeometry) -> MeshMetrics:
-    return topology.measure(geometry)
+    """All metrics of a surface whose parts can overlap. What they share counts once in its volume.
+
+    ``extra["overlap_mm3"]`` tells how much was taken off for that. It is None when that could not be
+    measured, so that the volume may count something more than once, and missing when nothing was found.
+    """
+    metrics = topology.measure(geometry)
+    if metrics.volume_mm3 is None or metrics.components < 2:
+        return metrics
+    shared = shared_volume(geometry)
+    if shared is None or shared > 0:
+        metrics.extra["overlap_mm3"] = shared
+        metrics.volume_mm3 -= shared or 0.0
+    return metrics
 
 
 def mask_from_mesh(geometry: MeshGeometry, dims: Sequence[int], affine: Affine) -> MaskArray:
@@ -709,8 +726,7 @@ def mask_from_mesh(geometry: MeshGeometry, dims: Sequence[int], affine: Affine) 
             "mesh_not_closed", "Only a closed surface has an inside. Repair the holes in this mesh first."
         )
     points = apply_affine(np.linalg.inv(affine), geometry.vertices)
-    winding = winding_at_voxels(points, geometry.faces, dims)
-    return (winding != 0).astype(np.uint8)
+    return inside_at_voxels(points, geometry.faces, dims)
 
 
 def mesh_deviation(a: MeshGeometry, b: MeshGeometry, tolerance_mm: float) -> Deviation:
@@ -719,10 +735,19 @@ def mesh_deviation(a: MeshGeometry, b: MeshGeometry, tolerance_mm: float) -> Dev
     Measured from the vertices and from evenly spread points of each surface to the closest point of
     the other one. The largest distance is never too small and at most 0.1 % plus 0.001 mm too large.
     The mean is weighted by area.
+
+    Raises ``comparison_too_long`` after ``COMPARISON_SECONDS``. There is no preliminary result: the
+    largest distance found by then would be too small.
     """
     if len(a.faces) == 0 or len(b.faces) == 0:
         raise ImagingError("empty_mesh", "Both meshes need at least one triangle to be compared.")
-    first, second = SurfaceDistance(a.vertices, a.faces), SurfaceDistance(b.vertices, b.faces)
-    largest, mean = first.deviation_from(second)
-    largest, back = second.deviation_from(first, largest)
+    until = time.monotonic() + COMPARISON_SECONDS
+    first, second = (SurfaceDistance(mesh.vertices, mesh.faces, until=until) for mesh in (a, b))
+    try:
+        largest, mean = first.deviation_from(second)
+        largest, back = second.deviation_from(first, largest)
+    except OutOfTime:
+        raise ImagingError(
+            "comparison_too_long", "The distance between these surfaces could not be measured in time."
+        ) from None
     return Deviation(largest, (mean + back) / 2.0, float(tolerance_mm))

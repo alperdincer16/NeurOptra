@@ -1,16 +1,16 @@
 'use client';
 /** All plans of the case in one table: what each opens, removes and leaves, and which one is preferred. */
 import clsx from 'clsx';
-import { Columns2, MoreHorizontal, Plus, Star } from 'lucide-react';
+import { Columns2, MoreHorizontal, Plus, Star, TriangleAlert } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Button, IconButton, Menu, Tooltip, type MenuItem } from '@/components/ui';
 import type { Plan } from '@/lib/api/types';
-import { formatMeasure, formatRelative } from '@/lib/format';
+import { formatRelative } from '@/lib/format';
 import { EditableName } from '../panels/anatomy';
 import { useCase } from '../state/case';
-import { measureObject, sizeOf, useMeasures } from '../state/measures';
+import { measureObject, REPLACED_NOTICE, sizeOf, useMeasures } from '../state/measures';
 import { usePlan, useStage } from '../state/plan';
-import { branchFrom, deletePlan, describePlan, duplicatePlan, FIGURES, newPlan, planFigures, storedFigures, type Figures } from '../state/plans';
+import { branchFrom, deletePlan, describePlan, duplicatePlan, figureCell, FIGURES, newPlan, openFigures, storedFigures, tumorVersions, type Figures } from '../state/plans';
 import { useView } from '../state/view';
 import { switchPlan } from '../state/workspace';
 
@@ -20,6 +20,7 @@ export function Plans() {
   const meta = usePlan((s) => s.meta);
   const stage = useStage();
   const live = useLiveFigures();
+  const tumors = useCase((s) => tumorVersions(s.meshes));
   // A plan that has never been stored is not in the list of the server yet.
   const rows: { plan: Plan | null; id: string }[] = [...plans.map((plan) => ({ plan, id: plan.id })), ...(meta.id ? [] : [{ plan: null, id: 'new' }])];
   const [figures, setFigures] = useState<Record<string, Figures | 'failed'>>({});
@@ -27,12 +28,12 @@ export function Plans() {
     let open = true;
     for (const plan of plans) {
       if (plan.id === meta.id) continue;
-      storedFigures(plan).then((f) => f, () => 'failed' as const).then((f) => open && setFigures((all) => ({ ...all, [plan.id]: f })));
+      storedFigures(plan, tumors).then((f) => f, () => 'failed' as const).then((f) => open && setFigures((all) => ({ ...all, [plan.id]: f })));
     }
     return () => {
       open = false;
     };
-  }, [plans, meta.id]);
+  }, [plans, meta.id, tumors]);
   const valuesOf = (id: string) => (id === (meta.id ?? 'new') ? live : figures[id]);
   // Columns that no plan has anything for would only be noise.
   const columns = FIGURES.filter((f) => rows.some(({ id }) => { const values = valuesOf(id); return values && values !== 'failed' && values[f.key] !== undefined; }));
@@ -90,8 +91,16 @@ function Row({ plan, current, readOnly, figures, columns }: { plan: Plan | null;
       </td>
       <td className="num text-right text-xs">{current ? steps : plan!.stage_count}</td>
       {columns.map((c) => {
-        const value = figures && figures !== 'failed' ? figures[c.key] : undefined;
-        return <td key={c.key} className="num text-right text-xs">{value !== undefined ? formatMeasure(value, c.unit) : <span className="text-faint">{figures === undefined ? '…' : figures === 'failed' ? 'not loaded' : '–'}</span>}</td>;
+        const known = figures && figures !== 'failed' ? figures : null;
+        const cell = known && figureCell(c.key, known);
+        const replaced = cell?.notice === REPLACED_NOTICE;
+        return (
+          <td key={c.key} className="num text-right text-xs">
+            {!cell ? <span className="text-faint">{known ? '–' : figures ? 'not loaded' : '…'}</span> : cell.notice ? (
+              <Tooltip title={replaced ? known.replacedTumors?.join(', ') : 'Not exact'} description={cell.notice}><span tabIndex={0} className="inline-flex items-center gap-1 text-warn"><TriangleAlert size={12} role="img" aria-label={replaced ? 'Refers to an earlier tumor surface' : 'Not exact'} />{cell.text}</span></Tooltip>
+            ) : cell.text}
+          </td>
+        );
       })}
       <td className="whitespace-nowrap text-xs text-dim">{plan ? `${formatRelative(plan.updated_at)}, ${plan.created_by.full_name}` : 'not saved yet'}</td>
       <td>
@@ -106,18 +115,18 @@ function Row({ plan, current, readOnly, figures, columns }: { plan: Plan | null;
 
 /** Figures of the open plan as it is now, saved or not. */
 function useLiveFigures(): Figures {
-  const data = usePlan((s) => s.document.data);
+  const document = usePlan((s) => s.document);
   const meshes = useCase((s) => s.meshes);
   const sizes = useMeasures((s) => s.sizes);
   const { figures, unknown } = useMemo(() => {
     const missing: Parameters<typeof measureObject>[0][] = [];
-    const result = planFigures(data, meshes, (object) => {
+    const result = openFigures(document, meshes, (object) => {
       const size = sizeOf(object, sizes);
       if (!size) missing.push(object);
       return size?.volumeMm3 != null ? size.volumeMm3 / 1000 : null;
     });
     return { figures: result, unknown: missing };
-  }, [data, meshes, sizes]);
+  }, [document, meshes, sizes]);
   useEffect(() => {
     for (const object of unknown) void measureObject(object);
   }, [unknown]);

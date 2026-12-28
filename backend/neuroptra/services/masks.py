@@ -221,19 +221,6 @@ def version_of(db: Session, segmentation: Segmentation, number: int | None = Non
     return version
 
 
-def baseline_of(db: Session, segmentation_id: str) -> SegmentationVersion | None:
-    """The last version no person has touched. Edits are measured against it."""
-    return db.scalars(
-        select(SegmentationVersion)
-        .where(
-            SegmentationVersion.segmentation_id == segmentation_id,
-            SegmentationVersion.method.in_(UNEDITED),
-        )
-        .order_by(SegmentationVersion.version.desc())
-        .limit(1)
-    ).first()
-
-
 def changed_share(before: MaskArray, after: MaskArray) -> float:
     """Voxels that differ, relative to all voxels in either mask."""
     union = int(np.count_nonzero(before | after))

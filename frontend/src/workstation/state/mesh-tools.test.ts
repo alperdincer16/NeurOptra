@@ -7,15 +7,19 @@ import { GeometryError } from '@/lib/geometry/contract';
 import { enclosedVolume } from '@/lib/geometry/measure';
 import { boundsOf, transformMesh, type MeshData } from '@/lib/geometry/mesh';
 import { CallStopped } from '@/lib/geometry/rpc';
-import { box, flipped, icosphere, sheet } from '@/lib/geometry/testing/shapes';
+import { mergeMeshes as joined } from '@/lib/geometry/parts';
+import { sampledDistance } from '@/lib/geometry/testing/inspect';
+import { box, flipped, icosphere, sheet, soup, torus, tube, withoutFaces } from '@/lib/geometry/testing/shapes';
 import { formatMm } from '@/lib/format';
 import { IDENTITY, translation } from '@/lib/vec';
 import { session } from '../session';
 import { useCase } from './case';
-import { setSelection } from './edit';
+import { cancelCut, previewCut, useCut } from './cut';
+import { editable, setSelection, useEdit } from './edit';
 import { addStep, openBench, place, shownIn, showStep } from './edit.fixtures';
-import { combineMeshes, extrudeRegion, mergeMeshes, smoothMesh, surfaceToMask, thickenMesh } from './mesh-tools';
-import { changeStage, currentStage, usePlan } from './plan';
+import { useMeasures } from './measures';
+import { checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, findings, mergeMeshes, repairMesh, smoothMesh, surfaceToMask, thickenMesh } from './mesh-tools';
+import { changeObject, changeStage, currentStage, undo, usePlan } from './plan';
 import { setView } from './view';
 
 vi.mock('../session', async (original) => {
@@ -92,6 +96,213 @@ describe('panel tools on a structure that was scaled by hand', () => {
   });
 });
 
+describe('a cut through a structure that was scaled by hand', () => {
+  it('shows the volumes of both parts as they are in the world', async () => {
+    await openBench({ tumor: icosphere(10, 12) });
+    place(currentStage().id, 'tumor', { transform: sized(1.5) });
+    const parts = { a: icosphere(9, 8), b: icosphere(5, 8, [14, 0, 0]) };
+    await previewCut('tumor', parts, editable()!.start);
+    const [stays, removed] = useCut.getState().pending!.volumes;
+    expect(stays).toBeCloseTo(volume(parts.a) * 1.5 ** 3, 1);
+    expect(removed).toBeCloseTo(volume(parts.b) * 1.5 ** 3, 1);
+    cancelCut();
+  });
+});
+
+describe('what a tool says about the shape it made', () => {
+  const said = (kind: 'success' | 'warn'): string | undefined => vi.mocked(toast[kind]).mock.calls[0]?.[1]?.description;
+  /** A ball cut by a plane, which leaves an opening `width` wide, or the cap that was cut off */
+  const openBall = (radius: number, n: number, width: number, cap = false): MeshData => {
+    const ball = icosphere(radius, n);
+    return withoutFaces(ball, (t) => {
+      const [x, y, z] = [0, 1, 2].map((axis) => [0, 1, 2].reduce((sum, k) => sum + ball.positions[ball.indices[t * 3 + k] * 3 + axis], 0));
+      return (z / Math.hypot(x, y, z) > Math.sqrt(1 - (width / 2 / radius) ** 2)) !== cap;
+    });
+  };
+  /** With one triangle facing the wrong way */
+  const turned = (mesh: MeshData, triangle: number): MeshData => {
+    const indices = mesh.indices.slice();
+    [indices[3 * triangle + 1], indices[3 * triangle + 2]] = [indices[3 * triangle + 2], indices[3 * triangle + 1]];
+    return { positions: mesh.positions, indices };
+  };
+  /** Every triangle by itself and a little smaller, so that thin gaps run between all of them */
+  const drawnIn = (mesh: MeshData, share: number): MeshData => {
+    const { positions, indices } = soup(mesh);
+    for (let i = 0; i < positions.length; i += 9) {
+      for (let axis = 0; axis < 3; axis++) {
+        const corners = [i + axis, i + 3 + axis, i + 6 + axis];
+        const middle = corners.reduce((sum, at) => sum + positions[at], 0) / 3;
+        for (const at of corners) positions[at] += (middle - positions[at]) * share;
+      }
+    }
+    return { positions, indices };
+  };
+
+  it('names the new surface over an opening that was closed, and how far it lies from the old one', async () => {
+    // A ball of 40 mm radius with an opening 30 mm wide: its middle was 14 mm above the lid that closes it.
+    await openBench({ skull: openBall(40, 30, 30) });
+    await closeMesh(0.8);
+
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.warn).toHaveBeenCalledWith('Make watertight: check the result', expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) as object }));
+    const [, largest] = /^The surface moved by up to 0\.\d mm\. Openings were closed with new surface up to ([\d.]+) mm from the old one\. It is interpolated, not anatomy\. Compare it with the images or undo\.$/.exec(said('warn')!)!;
+    expect(Number(largest)).toBeGreaterThan(14);
+    expect(Number(largest)).toBeLessThan(15);
+  }, 60_000);
+
+  it('says nothing about openings where there were none', async () => {
+    await openBench({ tumor: icosphere(10, 12) });
+    await closeMesh(0.6);
+    // Overlapping parts become one. What they shared did not count twice in the shape, so nothing shrank.
+    await openBench({ tumor: joined([icosphere(10, 12), icosphere(10, 12, [8, 0, 0])]) });
+    await closeMesh(0.6);
+    expect(toast.warn).not.toHaveBeenCalled();
+    expect(vi.mocked(toast.success).mock.calls.map(([title, options]) => [title, options!.description])).toEqual([
+      ['Make watertight finished', expect.stringMatching(/^The surface moved by up to 0\.\d mm\.$/)],
+      ['Make watertight finished', expect.stringMatching(/^The surface moved by up to 0\.\d mm\.$/)],
+    ]);
+  }, 60_000);
+
+  it.each<[string, MeshData]>([
+    ['has a turned triangle', turned(icosphere(10, 10), 40)],
+    ['has an open sheet inside', joined([icosphere(10, 10), sheet(8, 8, 8, 8)])],
+    ['has thin gaps between its triangles', drawnIn(icosphere(10, 6), 0.01)],
+    ['has gaps too narrow for a figure', drawnIn(icosphere(10, 6), 0.025)],
+    ['lost one small triangle', withoutFaces(icosphere(10, 16), (t) => t === 77)],
+  ])('says nothing about openings either when a surface %s', async (_, tumor) => {
+    await openBench({ tumor });
+    await closeMesh(0.8);
+    expect(toast.warn).not.toHaveBeenCalled();
+    expect(said('success')).toMatch(/^The surface moved by up to 0\.\d mm\.$/);
+  }, 60_000);
+
+  it('gives the distance of the new surface over small openings, not the size of its triangles', async () => {
+    // Three triangles are missing. The sheet inside is left out, which is far from everything that remains.
+    const tumor = joined([withoutFaces(icosphere(10, 8), (t) => [77, 400, 900].includes(t)), sheet(8, 8, 8, 8)]);
+    await openBench({ tumor });
+    await closeMesh(0.8);
+    const [, largest] = /^Openings were closed with new surface up to ([\d.]+) mm from the old one\. It is interpolated, not anatomy\. The surface moved by up to 9\.\d mm\. /.exec(said('warn')!)!;
+    // Nowhere else is the new surface as far from the old one as there.
+    const real = sampledDistance(stored(currentStage().id, 'tumor'), tumor, 20);
+    expect(real).toBeGreaterThan(0.3);
+    expect(Number(largest)).toBeCloseTo(real, 1);
+  }, 60_000);
+
+  it('warns when a thin structure loses much of its volume, although nothing moved by 1 mm', async () => {
+    // A vessel 2 mm wide
+    await openBench({ artery: torus(10, 1, 96, 12) });
+    await smoothMesh('laplacian', 10, 0.5);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.warn).toHaveBeenCalledWith('Smooth: check the result', expect.anything());
+    expect(said('warn')).toBe('The surface moved by up to 0.3 mm. The volume shrank by 44%. Compare it with the images or undo.');
+  });
+
+  const vessel = tube(1, 30, 12, 60, true);
+  const openVessel = tube(1, 30, 12, 60);
+  it.each<[string, MeshData, () => Promise<void>, string]>([
+    ['is open at both ends', openVessel, () => smoothMesh('laplacian', 10, 0.5), 'The volume shrank by 44%, measured as if its openings were closed.'],
+    ['is open at both ends and becomes a thread', openVessel, () => smoothMesh('laplacian', 60, 1), 'The volume shrank by > 99%, measured as if its openings were closed.'],
+    ['lacks one triangle', withoutFaces(vessel, (t) => t === 700), () => smoothMesh('laplacian', 10, 0.5), 'The volume shrank by 45%, measured as if its openings were closed.'],
+    ['has a turned triangle', turned(vessel, 700), () => smoothMesh('laplacian', 10, 0.5), 'The volume shrank by 45%.'],
+    ['is open and comes with a sheet', joined([openVessel, sheet(6, 6, 6, 6)]), () => smoothMesh('laplacian', 10, 0.5), 'The volume shrank by 44%, measured as if its openings were closed.'],
+    ['is open and rebuilt on a coarse grid', tube(0.6, 30, 12, 60), () => closeMesh(0.8), 'The volume shrank by 21%, measured as if its openings were closed.'],
+  ])('warns as well when a vessel %s', async (_, artery, change, doubt) => {
+    await openBench({ artery });
+    await change();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(said('warn')).toContain(` ${doubt} Compare it with the images or undo.`);
+  }, 60_000);
+
+  it.each<[string, MeshData, () => Promise<void>]>([
+    ['an open vessel that keeps its size', openVessel, () => smoothMesh('taubin', 10, 0.5)],
+    ['a ball with a wide opening', openBall(10, 16, 18), () => smoothMesh('laplacian', 10, 0.5)],
+    ['a vessel whose ends were closed', tube(3, 30, 24, 30), () => repairMesh({ holesMm: 20, fragmentsMm3: 1 })],
+    // Across a slit from end to end the new surface is round and not flat, which is no change of what was there.
+    ['a slit vessel that was closed', withoutFaces(openVessel, (t) => Math.floor(t / 2) % 12 === 3), () => closeMesh(0.8)],
+    // The space below a sheet is none of its own.
+    ['a sheet like a dome', openBall(10, 16, 14, true), () => smoothMesh('laplacian', 10, 0.5)],
+    ['a flat sheet', sheet(14, 14, 20, 20), () => smoothMesh('laplacian', 5, 0.5)],
+  ])('does not speak of the volume of %s', async (_, flap, change) => {
+    await openBench({ flap });
+    await change();
+    const texts = [...vi.mocked(toast.success).mock.calls, ...vi.mocked(toast.warn).mock.calls].map(([, options]) => options!.description);
+    expect(texts).toEqual([expect.stringContaining('The surface moved by up to ')]);
+    expect(texts[0]).not.toContain('volume');
+  }, 60_000);
+
+  it('ends well when a thin structure keeps its volume', async () => {
+    await openBench({ artery: tube(1, 20, 12, 40, true) });
+    await smoothMesh('taubin', 60, 1);
+    expect(toast.warn).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith('Smooth finished', expect.anything());
+  });
+
+  it('offers to undo that change, and nothing that was done after it', async () => {
+    await openBench({ artery: torus(10, 1, 96, 12), tumor: icosphere(5, 8) });
+    const stage = currentStage();
+    await smoothMesh('laplacian', 10, 0.5);
+    const smoothed = shownIn(stage.id, 'artery')!.version_id;
+    const takeBack = vi.mocked(toast.warn).mock.calls[0][1]!.action!;
+    expect(takeBack.label).toBe('Undo');
+    changeObject('Hide', 'tumor', { visible: false });
+    takeBack.run();
+    expect(toast.info).toHaveBeenLastCalledWith('Something else was done since', { description: 'Undo that first, or go back in the history.' });
+    expect(shownIn(stage.id, 'artery')!.version_id).toBe(smoothed);
+    expect(shownIn(stage.id, 'tumor')!.visible).toBe(false);
+
+    undo();
+    takeBack.run();
+    expect(shownIn(stage.id, 'artery')!.version_id).toBe('artery-v1');
+    takeBack.run();
+    expect(toast.info).toHaveBeenLastCalledWith('This has already been undone');
+    expect(usePlan.getState().past).toHaveLength(0);
+  });
+});
+
+describe('checking a surface', () => {
+  const tumor = icosphere(10, 8);
+
+  it('gives its lengths in millimeters of the world, also when it was scaled by hand', async () => {
+    await openBench({ tumor });
+    const stage = currentStage();
+    await checkSurface(stage.objects[0]);
+    const unscaled = useMeasures.getState().quality['tumor-v1'].edgeLengthMm.mean;
+    place(stage.id, 'tumor', { transform: sized(1.5) });
+    const scaled = shownIn(stage.id, 'tumor')!;
+    // What was found before does not hold for this size.
+    expect(useMeasures.getState().quality[checkKey(scaled)]).toBeUndefined();
+    await checkSurface(scaled);
+    expect(useMeasures.getState().quality[checkKey(scaled)].edgeLengthMm.mean).toBeCloseTo(unscaled * 1.5, 4);
+    // Moving a structure changes nothing about it.
+    expect(checkKey({ ...scaled, transform: translation([8, 0, 0]) })).toBe('tumor-v1');
+  });
+
+  it('does not call a surface sound whose volume is wrong', async () => {
+    const parts = { turned: joined([tumor, flipped(icosphere(4, 8, [30, 0, 0]))]), doubled: joined([tumor, icosphere(10, 8, [10, 0, 0])]), tumor };
+    await openBench(parts);
+    const said: string[][] = [];
+    for (const object of currentStage().objects) {
+      await checkSurface(object);
+      said.push(findings(useMeasures.getState().quality[object.version_id]).map((f) => f.text));
+    }
+    expect(said).toEqual([
+      ['1 part inside out'],
+      // Two balls of 10 mm, 10 mm apart, share 1.3 mL.
+      expect.arrayContaining([expect.stringMatching(/^Overlapping parts: about 1\.[23]\d? mL counts more than once in the volume$/)]),
+      ['Closed, manifold, no defects'],
+    ]);
+  });
+
+  it('can be stopped like every other calculation', async () => {
+    await openBench({ tumor });
+    vi.spyOn(session().geometry, 'quality').mockRejectedValue(new CallStopped());
+    useMeasures.setState({ quality: {} });
+    await checkSurface(currentStage().objects[0]);
+    expect(toast.info).toHaveBeenCalledWith('Checking the surface was stopped', { description: 'Nothing was changed.' });
+    expect(useMeasures.getState().quality).toEqual({});
+  });
+});
+
 describe('combining with a structure that is hidden and was never loaded', () => {
   const brain = icosphere(10, 12);
   const lobe = icosphere(6, 12, [8, 0, 0]);
@@ -163,6 +374,68 @@ describe('merging two structures into one', () => {
     expect(volume(stored(stage.id, 'tumor'))).toBeCloseTo(volume(tumor), 1);
   });
 
+  describe('offers to unite the two that overlap instead', () => {
+    const beta = icosphere(10, 12, [15, 0, 0]);
+    const refused = async () => {
+      await openBench({ alpha: tumor, beta, gamma: icosphere(12, 12) });
+      await mergeMeshes('beta');
+      const [[title, options]] = vi.mocked(toast.warn).mock.calls;
+      expect(title).toBe('Beta and Alpha overlap');
+      expect(options!.action!.label).toBe('Unite');
+      return { stage: currentStage(), unite: () => options!.action!.run() };
+    };
+
+    it('whatever is selected by then, and leaves one structure', async () => {
+      const { stage, unite } = await refused();
+      setView({ selectedMesh: 'gamma' });
+      unite();
+      await vi.waitFor(() => expect(currentStage().operations).toHaveLength(1));
+
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(shownIn(stage.id, 'gamma')!.version_id).toBe('gamma-v1');
+      expect(currentStage().objects.map((o) => o.mesh_id)).toEqual(['alpha', 'gamma']);
+      // What the two shared counts once, and nothing of them is left out.
+      const shared = volume(await session().geometry.boolean(tumor, beta, 'intersect'));
+      expect(shared).toBeGreaterThan(300);
+      expect(volume(stored(stage.id, 'alpha'))).toBeCloseTo(volume(tumor) + volume(beta) - shared, 1);
+      expect(usePlan.getState().past.at(-1)!.label).toBe('Unite Beta with Alpha');
+      undo();
+      expect(currentStage().objects.map((o) => o.version_id)).toEqual(['alpha-v1', 'beta-v1', 'gamma-v1']);
+    });
+
+    it('in the step in which they overlap', async () => {
+      const { stage, unite } = await refused();
+      const later = addStep('Resection');
+      unite();
+      await vi.waitFor(() => expect(shownIn(stage.id, 'beta')).toBeUndefined());
+      expect(later.objects).toHaveLength(3);
+      expect(currentStage()).toBe(later);
+      expect(toast.info).toHaveBeenCalledWith(`The change was made in “${stage.name}”`, expect.anything());
+    });
+
+    it('unless one of them has been moved or locked since', async () => {
+      const { stage, unite } = await refused();
+      place(stage.id, 'beta', { transform: translation([40, 0, 0]) });
+      unite();
+      await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith('Combining did not work', expect.objectContaining({ message: CHANGED })));
+      place(stage.id, 'beta', { transform: IDENTITY });
+      changeObject('Lock', 'beta', { locked: true });
+      unite();
+      await vi.waitFor(() => expect(toast.info).toHaveBeenCalledWith('“Beta” is locked', { description: 'Unlock it in the list on the left to change it.' }));
+      expect(currentStage().operations).toHaveLength(0);
+      expect(currentStage().objects.map((o) => o.version_id)).toEqual(['alpha-v1', 'beta-v1', 'gamma-v1']);
+    });
+  });
+
+  it('is refused for a structure that is locked, because it would disappear', async () => {
+    await openBench({ tumor, nodule: icosphere(3, 8, [20, 0, 0]) });
+    changeObject('Lock', 'nodule', { locked: true });
+    await mergeMeshes('nodule');
+    expect(toast.info).toHaveBeenCalledWith('“Nodule” is locked', { description: 'Unlock it in the list on the left to change it.' });
+    expect(currentStage().objects.map((o) => o.version_id)).toEqual(['tumor-v1', 'nodule-v1']);
+    expect(currentStage().operations).toHaveLength(0);
+  });
+
   it('says how much two solids share that overlap in part', async () => {
     await openBench({ tumor, other: icosphere(10, 12, [15, 0, 0]) });
     await mergeMeshes('other');
@@ -208,6 +481,23 @@ describe('merging two structures into one', () => {
     await mergeMeshes('nodule');
     expect(shownIn(stage.id, 'nodule')).toBeUndefined();
     expect(toast.warn).toHaveBeenCalledWith('Check the volume', expect.objectContaining({ description: 'It could not be told whether Nodule and Tumor overlap. If they do, the volume counts what they share twice.' }));
+  });
+
+  it.each(['too_large', 'internal'] as const)('merges with that warning as well when the calculation of the overlap fails (%s)', async (code) => {
+    await openBench({ tumor, nodule: icosphere(3, 8, [20, 0, 0]) });
+    vi.spyOn(session().geometry, 'boolean').mockRejectedValue(new GeometryError(code, 'It did not work.'));
+    await mergeMeshes('nodule');
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(currentStage().objects.map((o) => o.mesh_id)).toEqual(['tumor']);
+    expect(toast.warn).toHaveBeenCalledWith('Check the volume', expect.anything());
+  });
+
+  it('merges nothing when the calculation of the overlap was stopped', async () => {
+    await openBench({ tumor, nodule: icosphere(3, 8, [20, 0, 0]) });
+    vi.spyOn(session().geometry, 'boolean').mockRejectedValue(new CallStopped());
+    await mergeMeshes('nodule');
+    expect(toast.info).toHaveBeenCalledWith('Merging was stopped', { description: 'Nothing was changed.' });
+    expect(currentStage().objects.map((o) => o.version_id)).toEqual(['tumor-v1', 'nodule-v1']);
   });
 
   it('is refused when one of the two changed while it was computed', async () => {
@@ -294,6 +584,26 @@ describe('a panel tool that is still computing', () => {
 
     expect(shownIn(stage.id, 'tumor')!.version_id).toBe('tumor-v1');
     expect(toast.error).toHaveBeenCalledWith('Combining did not work', expect.objectContaining({ message: CHANGED }));
+  });
+
+  it('leaves a region that was marked on another structure meanwhile on that one', async () => {
+    const other = icosphere(6, 4, [30, 0, 0]);
+    await openBench({ tumor, other });
+    const stage = currentStage();
+    const smooth = held('smooth');
+    const running = smoothMesh('taubin', 5, 0.5);
+    await smooth.started();
+    setView({ selectedMesh: 'other' });
+    const selection = { mode: 'face' as const, elements: Uint32Array.of(3, 4, 5, 6) };
+    setSelection(shownIn(stage.id, 'other')!, selection);
+    smooth.release();
+    await running;
+
+    expect(shownIn(stage.id, 'tumor')!.version_id).not.toBe('tumor-v1');
+    expect(useEdit.getState()).toMatchObject({ meshId: 'other', versionId: 'other-v1', selection });
+    // The next tool works on what was marked.
+    await deleteRegion();
+    expect(stored(stage.id, 'other').indices.length).toBe(other.indices.length - 4 * 3);
   });
 
   it('changes nothing and says so when it was stopped', async () => {

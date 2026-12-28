@@ -6,11 +6,12 @@ there is known from the database, so an upload can go on after any interruption.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from neuroptra import clock
 from neuroptra.config import GIB, Settings
@@ -201,13 +202,23 @@ def chunk_blobs(db: Session, upload_id: str) -> list[str]:
 
 
 def discard_chunks(db: Session, store: BlobStore, upload: Upload) -> None:
-    """Forgets the uploaded data, but not what was uploaded."""
+    """Forgets the uploaded data. The record of the upload stays, but not under the names of its files if
+    they were to be de-identified.
+
+    As long as there is data the names are needed: to go on with the upload, and to read its files by them.
+    """
     blob_ids = chunk_blobs(db, upload.id)
     files = select(UploadFile.id).where(UploadFile.upload_id == upload.id)
     db.execute(
         delete(UploadChunk).where(UploadChunk.file_id.in_(files)).execution_options(synchronize_session=False)
     )
     remove_blobs(db, store, upload.case_id, blob_ids)
+    if upload.options.get("deidentify", True):
+        rows = select(UploadFile.id, UploadFile.position, UploadFile.name)
+        found = db.execute(rows.where(UploadFile.upload_id == upload.id)).all()
+        renamed = [{"id": id_, "name": _neutral_name(position, name)} for id_, position, name in found]
+        if renamed:
+            db.execute(update(UploadFile), renamed)
 
 
 def materialize(
@@ -237,6 +248,30 @@ def materialize(
                 report(done / total)
         paths.append(path)
     return paths
+
+
+# ------------------------------------------------------------------------- names of the files
+#
+# Names of files and folders often hold the name of the patient or a date of birth ("MUSTERMANN_MAX_
+# 19620512/MRT_Kopf/IM0001"). When an upload is de-identified, neither its record nor the report of its
+# import keeps them. What may be told is of which type a file is: the ending of its name if that is the
+# one of a known format. Any other ending may be a part of a name.
+
+_ENDING = re.compile(
+    r"\.(?:seg\.nrrd|(?:nii|hdr|img|raw|tar)\.gz|dcm|dicom|ima|nii|nrrd|nhdr|mh[ad]|mg[hz]|mi[fh]|mnc|img|hdr"
+    r"|par|rec|raw|stl|obj|ply|gltf|glb|vt[kpu]|tr[kx]|tck|gii|bvals?|bvecs?|json"
+    r"|pdf|docx?|rtf|csv|tsv|html?|xml|txt|jpe?g|png|bmp|gif|tiff?|zip|gz|tar|tgz|7z|rar)$",
+    re.IGNORECASE,
+)
+
+
+def known_ending(name: str) -> str:
+    found = _ENDING.search(name)
+    return found.group(0).lower() if found else ""
+
+
+def _neutral_name(position: int, name: str) -> str:
+    return f"file_{position + 1:04d}{known_ending(name)}"
 
 
 # ------------------------------------------------------------------------------------ expiry

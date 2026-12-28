@@ -278,8 +278,10 @@ On a computer with four cores that other programs used as well. Memory is the ma
   the wrong place, and the ventricles are looked for in the wrong place.
 * **The lower edge of the vault comes from the average head**, in MR and in CT. It does not follow the
   frontal sinus and the orbits of this patient.
-* **On a CT angiogram, arteries filled with contrast agent get into the mask of the skull**, because they
-  can be as dense as bone.
+* **On a CT with contrast agent, some vessels get into the mask of the skull**, because they can be as dense
+  as bone. Dense parts that reach more than 3 mm inside are left out as vessels. The carotid arteries below, in
+  and beside the skull base, arteries in front of the brainstem, and venous sinuses on the inner table stay
+  in the mask. If the header does not say whether contrast agent was given, the mask says that it is not known.
 * The third ventricle, the temporal horns and the aqueduct are often missing. The confidence of the
   ventricles only judges the noise of the image. It was 100 % on all 26 public series, also where half of
   them was missing.

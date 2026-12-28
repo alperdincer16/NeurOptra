@@ -54,7 +54,7 @@ export const plans: HelpTopic = {
             ['Report (PDF)', 'What to settle before you rely on the plan, case details, structures with their origin and review state, steps, measurements and trajectories', 'Plans tab, or the workstation, which adds images of the steps'],
             ['Presentation (PPTX)', 'The same as slides that you can edit', 'Plans tab, or the workstation'],
             ['Measurements (CSV)', 'One row per measurement and per result of a step, with the case and with a column that tells original from simulated anatomy', 'Plans tab, or the workstation'],
-            ['Picture (PNG)', 'The 3D view or all views as arranged, with a line that says whether the anatomy is original or simulated', 'Workstation'],
+            ['Picture (PNG)', 'The 3D view or all views as arranged, with a line that says what it shows: a reconstruction, imported models or a simulated plan', 'Workstation'],
             ['Video (MP4 or WebM)', 'All steps of a plan, or one turn around the model', 'Workstation'],
           ]}
         />
@@ -63,7 +63,7 @@ export const plans: HelpTopic = {
     {
       id: 'delete',
       title: 'Delete a plan',
-      body: <p>Deleting a plan also deletes the simulated surfaces that belong to it. Branches that were made from it stay. The models and images of the case are not affected. To give a plan to somebody else, <Link href="/help/sharing">share the case</Link>.</p>,
+      body: <p>Deleting a plan also deletes the simulated surfaces that belong to it. Branches that were made from it stay. The models and images of the case are not affected. If somebody else has saved the plan in the meantime, NeurOptra says who it was and asks once more. To give a plan to somebody else, <Link href="/help/sharing">share the case</Link>.</p>,
     },
   ],
 };

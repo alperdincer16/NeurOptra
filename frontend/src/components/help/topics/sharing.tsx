@@ -11,16 +11,16 @@ export const sharing: HelpTopic = {
       title: 'Share a case',
       body: (
         <>
-          <p>Open the Sharing tab, enter the email address of your colleague, and choose what they may do. They need a NeurOptra account on this installation with a confirmed email address.</p>
+          <p>Open the Sharing tab, enter the email address of your colleague, and choose what they may do. They need a NeurOptra account on this installation with a confirmed email address. The case is in their list at once. If the server can send email, a message tells them that you shared a case, without its name or any other detail; the note after sharing says whether one was sent.</p>
           <HelpTable
             head={['Action', 'View', 'Edit', 'Owner']}
             rows={[
-              ['Open, measure, export', 'Yes', 'Yes', 'Yes'],
+              ['Open, measure, export, comment', 'Yes', 'Yes', 'Yes'],
               ['Change images, segmentations, models and plans', 'No', 'Yes', 'Yes'],
               ['Share, archive, delete, see the activity', 'No', 'No', 'Yes'],
             ]}
           />
-          <p>Set an end date when the access is only needed for a while. You can change or remove access at any time, and it takes effect immediately. Files that somebody already exported are out of your control.</p>
+          <p>Set an end date when the access is only needed for a while. You can change or remove access at any time, and it takes effect immediately. After 20 addresses within an hour that a case cannot be shared with, you have to wait before you try the next. Files that somebody already exported are out of your control.</p>
           <p>Your institution may forbid sharing with people outside, or limit how long a share lasts. Accounts with the role Viewer can never change a case, whatever permission you give them.</p>
         </>
       ),

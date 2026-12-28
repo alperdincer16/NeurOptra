@@ -5,12 +5,12 @@ import { prepareMesh } from '../engine/mesh-prep';
 import { GpuMesh } from '../engine/scene-renderer';
 import { sphereMesh } from '../engine/shapes';
 import type { SlicePlane } from '../engine/slice-renderer';
-import { gridCenter, gridOf } from '../engine/volume';
+import { gridCenter, gridOf, sliceRange } from '../engine/volume';
 import { resetCase, useCase } from '../state/case';
 import { resetPlan, usePlan } from '../state/plan';
-import { resetView, restoreView, savedView, setView, view, type SliceKind } from '../state/view';
+import { resetView, restoreView, savedView, setView, sliceAxes, view, type SliceKind } from '../state/view';
 import type { PanePointer } from './pane';
-import { compareSeries, SlicePane, wheelSteps } from './slice-pane';
+import { compareSeries, countingDirection, inSecondPane, SlicePane, wheelSteps } from './slice-pane';
 
 /** The stores of an open workstation; each test puts in what it needs. */
 const stores = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
@@ -92,6 +92,22 @@ describe('second pane of the comparison layout', () => {
     setView({ compareSeriesId: 'deleted', layout: 'images' });
     expect(pane('axial', true).series?.id).toBe('T2');
     expect(compareSeries()?.id).toBe('T2');
+  });
+
+  it('marks the series it shows in the list of images, whether it was chosen or not', () => {
+    const marked = () => useCase.getState().series.filter((s) => inSecondPane(s)).map((s) => s.id);
+    expect(marked()).toEqual([]); // the slices and the 3D view, no second pane
+    setView({ layout: 'images' }); // nothing chosen yet
+    expect(marked()).toEqual(['T2']);
+    setView({ compareSeriesId: 'CT' });
+    expect(marked()).toEqual(['CT']);
+    setView({ compareSeriesId: 'deleted' });
+    expect(marked()).toEqual([pane('axial', true).series!.id]);
+    setView({ compareSeriesId: 'CT', layout: 'quad' });
+    expect(marked()).toEqual([]);
+    useCase.setState({ series: [series('T1')] });
+    setView({ layout: 'images' });
+    expect(marked()).toEqual([]);
   });
 
   it('says why it is empty when the case has one series only', () => {
@@ -192,6 +208,71 @@ describe('slice position', () => {
     expect(once[2] - start[2]).toBeCloseTo(6 / c, 9);
     axial.scroll(-1);
     expect(view().cursor[2]).toBeCloseTo(start[2], 9);
+  });
+});
+
+describe('a picture between two slices', () => {
+  const flair = series('FLAIR');
+  const at = (k: number): Vec3 => transformPoint(gridOf(flair).worldFromVoxel, [100, 90, k]);
+  const NOTE = 'between two slices';
+  /** What is written on a pane. */
+  function texts(kind: SliceKind = 'axial', compare = false): string[] {
+    const target = pane(kind, compare);
+    const { ctx, texts: written } = recordingContext();
+    target.drawLabels(ctx, target.plane()!);
+    return written;
+  }
+  beforeEach(() => {
+    stores.current = { images: { peek: () => ({ texture: { reduction: 1 }, volume: { valueAt: () => 100 } }), state: () => ({ status: 'ready', progress: 1 }) } };
+    useCase.setState({ series: [flair] });
+    setView({ seriesId: 'FLAIR' });
+  });
+
+  it('says so, and stops saying so with the first step', () => {
+    setView({ cursor: at(11.5) }); // after a click in another pane, or as a view of long ago is remembered
+    expect(texts()).toContain(NOTE);
+    // The other panes show slices of their own.
+    expect(texts('coronal')).not.toContain(NOTE);
+    expect(texts('sagittal')).not.toContain(NOTE);
+    pane('axial').scroll(1);
+    expect(texts()).not.toContain(NOTE);
+    expect(texts().some((text) => text.endsWith(' mm'))).toBe(true); // the position is still there
+  });
+
+  it('is asked for the series that the pane shows', () => {
+    const thin = series('T1', [176, 256, 256], [1, 1, 1], [-88, -128, -128]);
+    useCase.setState({ series: [thin, flair] });
+    setView({ seriesId: 'T1', compareSeriesId: 'FLAIR', layout: 'images', cursor: gridCenter(gridOf(thin)) });
+    expect(texts('axial')).not.toContain(NOTE);
+    expect(texts('axial', true)).toContain(NOTE);
+  });
+
+  it('is not said where the picture is no blend of two slices', () => {
+    setView({ cursor: at(11.5), smooth: false }); // every pixel shows the nearest voxel
+    expect(texts()).not.toContain(NOTE);
+    // A slab is made of many slices, and says how thick it is.
+    setView({ smooth: true, slab: { mode: 'mip', thicknessMm: 20 } });
+    expect(texts()).toContain('MIP 20 mm');
+    expect(texts()).not.toContain(NOTE);
+  });
+});
+
+describe('slider along the edge of a slice', () => {
+  it('counts its positions like the wheel, from whichever side the pane is seen', () => {
+    const flair = series('FLAIR');
+    useCase.setState({ series: [flair] });
+    for (const neurological of [false, true]) {
+      setView({ seriesId: 'FLAIR', cursor: gridCenter(gridOf(flair)), neurological });
+      for (const [kind, axis] of [['sagittal', 0], ['coronal', 1], ['axial', 2]] as [SliceKind, number][]) {
+        const direction = countingDirection(sliceAxes(kind).normal);
+        const { min, step } = sliceRange(gridOf(flair), direction);
+        const steps = () => (view().cursor.reduce((sum, v, i) => sum + v * direction[i], 0) - min) / step;
+        const before = steps();
+        expect(before).toBeCloseTo(Math.floor((flair.dims[axis] - 1) / 2), 6);
+        pane(kind).scroll(1);
+        expect(steps() - before).toBeCloseTo(1, 6);
+      }
+    }
   });
 });
 

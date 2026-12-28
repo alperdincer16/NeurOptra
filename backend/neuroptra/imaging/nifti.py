@@ -17,7 +17,7 @@ import numpy as np
 import numpy.typing as npt
 
 from neuroptra.imaging.archive import InputFile, inflated
-from neuroptra.imaging.geometry import grid_distance_mm, shear_degrees, spacing_of
+from neuroptra.imaging.geometry import grid_distance_mm, is_usable, shear_degrees, spacing_of
 from neuroptra.imaging.sniff import read_head
 from neuroptra.imaging.types import Affine, DataWarning, ImagingError
 from neuroptra.imaging.values import to_supported
@@ -41,8 +41,10 @@ class RawImage:
     warnings: list[DataWarning] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
     source_files: list[Path] = field(default_factory=list)
-    segments: dict[int, str] = field(default_factory=dict)  # label value -> name, if the file has them
-    layers: list[tuple[npt.NDArray[Any], int, str]] | None = None  # overlapping segments of a seg.nrrd
+    # What the file says of its labels: label value -> name, and the structure if NeurOptra wrote it
+    segments: dict[int, tuple[str, str | None]] = field(default_factory=dict)
+    # Overlapping segments of a seg.nrrd: the layer, the label value in it, name and structure
+    layers: list[tuple[npt.NDArray[Any], int, str, str | None]] | None = None
 
 
 def check_grid(affine: Affine, dims: tuple[int, ...]) -> list[DataWarning]:
@@ -95,8 +97,7 @@ def _orientation(header: Any, dims: tuple[int, ...]) -> tuple[Affine, list[DataW
                 affine = np.asarray(getter(), dtype=np.float64)
             except (ValueError, nib.spatialimages.HeaderDataError):
                 affine = np.zeros((4, 4))
-            usable = np.isfinite(affine).all() and abs(np.linalg.det(affine[:3, :3])) > 1e-9
-            if usable:
+            if is_usable(affine):
                 candidates[name] = affine
             else:
                 warnings.append(
@@ -107,6 +108,8 @@ def _orientation(header: Any, dims: tuple[int, ...]) -> tuple[Affine, list[DataW
     if not candidates:
         zooms = np.abs(np.asarray(header.get_zooms()[:3], dtype=np.float64))
         zooms = np.where(np.isfinite(zooms) & (zooms > 0), zooms, 1.0)
+        if zooms.min() < 1e-6 or zooms.max() > 1e6:
+            raise ImagingError("damaged_file", "The NIfTI header is damaged and could not be read.")
         affine = np.diag([*zooms, 1.0])
         affine[:3, 3] = -zooms * (np.asarray(dims[:3]) - 1) / 2
         warnings.append(

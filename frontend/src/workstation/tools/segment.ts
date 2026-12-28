@@ -9,8 +9,8 @@ import { fullBox } from '../engine/mask-volume';
 import { gridOf, type Grid } from '../engine/volume';
 import { session } from '../session';
 import { findSeries, useCase } from '../state/case';
-import { beginStroke, cancelStroke, endStroke, imageValues, maskReady, maskVoxelMl, paint, replaceMask, selectedSegmentation } from '../state/masks';
-import { options, setOptions } from '../state/tool-options';
+import { beginStroke, cancelStroke, endStroke, imageValues, maskReady, maskVoxelMl, paint, replaceMask, sayNotReady, selectedSegmentation } from '../state/masks';
+import { options, setOptions, valueRange } from '../state/tool-options';
 import { setView, view } from '../state/view';
 import { drawDot, strokeLine } from '../views/pane';
 import { redrawOverlays } from '../views/panes';
@@ -21,6 +21,12 @@ interface Target { id: string; series: Series; grid: Grid }
 
 /** The segmentation that receives the edit, or a message why there is none. */
 function editable(p: SlicePointer): Target | null {
+  const { readOnly, ended } = useCase.getState();
+  // The right to change the case can end while a tool is chosen. What would be drawn then could not be stored.
+  if (readOnly) {
+    toast.info('You can view this case but not change it.', { description: ended ?? undefined });
+    return null;
+  }
   const target = selectedSegmentation();
   if (!target) {
     toast.info('Select or create a segmentation first', { description: 'The list is in the panel on the right.' });
@@ -29,10 +35,7 @@ function editable(p: SlicePointer): Target | null {
   const series = findSeries(target.series_id);
   if (!series) return null;
   if (!maskReady(target.id)) {
-    // A mask that could not be loaded says why, for example that 32 others of this image are shown.
-    const failed = session().masks.error(target.id);
-    if (failed) toast.warn('This mask is not loaded', { description: failed });
-    else toast.info('The mask is still loading.');
+    sayNotReady(target.id);
     return null;
   }
   if (p.pane.series?.id !== series.id) toast.info(`Editing on ${p.pane.series?.description ?? 'another image'}`, { description: `The mask belongs to “${series.description}”. Voxels are set in that image’s grid.` });
@@ -51,8 +54,9 @@ function valuesFor(target: Target): ArrayLike<number> | null {
 
 /** Additional conditions a voxel has to meet, from the brush settings. Null when they cannot be checked now; a message says why. */
 function voxelFilter(target: Target, value: boolean): ((index: number) => boolean) | null {
-  const { limit, low, high, protect } = options().brush;
+  const { limit, protect } = options().brush;
   if (!value) return () => true;
+  const { low, high } = valueRange(target.series);
   const data = limit ? valuesFor(target) : null;
   if (limit && !data) return null;
   const volume = session().masks.volumes.get(target.series.id);
@@ -142,7 +146,7 @@ for (const [id, erase] of [['brush', false], ['eraser', true]] as const) {
 
 let outline: { pane: SlicePane; points: Vec3[]; hover: Vec3 | null; tool: string } | null = null;
 
-/** Fills the voxels of this slice whose centers lie inside an outline. */
+/** Fills what the slice in view shows inside an outline. */
 function fillOutline(p: SlicePointer, points: Vec3[], value: boolean): void {
   const target = editable(p);
   const plane = p.pane.plane();

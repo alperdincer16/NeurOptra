@@ -4,7 +4,7 @@
  */
 import * as THREE from 'three';
 import type { Series, Vec3, VoxelType } from '@/lib/api/types';
-import { along, fromRows, invertAffine, multiply, transformDirection, transformPoint } from '@/lib/vec';
+import { along, dot, fromRows, invertAffine, multiply, transformDirection, transformPoint } from '@/lib/vec';
 import type { Gpu } from './gpu';
 
 export type VoxelArray = Int16Array | Uint8Array | Float32Array;
@@ -93,6 +93,34 @@ export function stepSlices(grid: Grid, point: Vec3, direction: Vec3, slices: num
   const nearest = Math.round(index);
   const from = !slices || Math.abs(index - nearest) < ON_LAYER ? nearest : slices > 0 ? Math.floor(index) : Math.ceil(index);
   return along(point, direction, (from + slices - index) * distance);
+}
+
+/**
+ * The slices along the unit vector `direction` as positions in mm, for a slider: `min` is the center of the first one,
+ * and `max` lies on that of the last one, or so little above it that rounding cannot put the last one out of reach.
+ */
+export function sliceRange(grid: Grid, direction: Vec3): { min: number; max: number; step: number } {
+  const step = sliceDistance(grid, direction);
+  const faces = gridCorners(grid).map((corner) => dot(corner, direction));
+  return { min: Math.min(...faces) + step / 2, max: Math.max(...faces) - step / 2 + step * 1e-6, step };
+}
+/**
+ * A point moved along `direction` to a position of such a slider. The browser rounds the position it reports; the slice
+ * it stands for is exact. From between two slices the browser counts from the nearest one, so that an arrow key could
+ * pass over the next: a move that short is one step, as with the wheel.
+ */
+export function toSlice(grid: Grid, point: Vec3, direction: Vec3, position: number): Vec3 {
+  const way = position - dot(point, direction);
+  const short = parallelAxis(grid, direction) >= 0 && Math.abs(way) < (1.5 + ON_LAYER) * sliceDistance(grid, direction);
+  return short ? stepSlices(grid, point, direction, Math.sign(way)) : stepSlices(grid, along(point, direction, way), direction, 0);
+}
+
+/** Whether a plane at right angles to `direction` through a point lies between two acquired slices, where smoothing mixes the two. */
+export function betweenSlices(grid: Grid, point: Vec3, direction: Vec3): boolean {
+  const axis = parallelAxis(grid, direction);
+  if (axis < 0) return false;
+  const index = transformPoint(grid.voxelFromWorld, point)[axis];
+  return index > 0 && index < grid.dims[axis] - 1 && Math.abs(index - Math.round(index)) > ON_LAYER;
 }
 
 export class Volume {

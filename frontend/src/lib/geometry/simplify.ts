@@ -21,8 +21,9 @@ export interface SimplifyOptions {
  * Collapses edges in the order of the damage they do, measured by the quadrics of Garland and
  * Heckbert (1997), and puts the remaining vertices where they fit the original best. Closed
  * surfaces stay closed, rims keep their course, and the topology never changes, so every
- * separate piece and every handle survives, however small. Thin walls keep as many triangles as
- * they need not to pass through each other, which can be more than `targetTriangles`.
+ * separate piece and every handle survives, however small. Thin walls and parts that touch keep as
+ * many triangles as they need not to pass through each other. The result can then have more than
+ * `targetTriangles`: the rest of the surface does not change more than it would without them.
  *
  * `errorMm` is an upper bound for the distance between any point of the old or the new surface
  * and the other one. With `toleranceMm`, it is never larger than the tolerance.
@@ -48,8 +49,16 @@ export function simplifyMesh(input: MeshData, { targetTriangles, toleranceMm }: 
     const simplified = collapseEdges(mesh, target, original, limits);
     if (simplified.indices.length === 0) return unchanged(); // there was nothing but collapsed triangles
     const tree = new TriangleTree(simplified);
-    if (attempt < MAX_REPEATS && limitAtCrossings(guard, tree, limits, attempt)) continue;
-    const errorMm = Math.max(original.of(simplified), new DistanceBound(simplified, tree).of(mesh));
+    const change = (): number => Math.max(original.of(simplified), new DistanceBound(simplified, tree).of(mesh));
+    if (attempt < MAX_REPEATS && limitAtCrossings(guard, tree, limits, attempt)) {
+      if (attempt === 0 && toleranceMm === undefined) {
+        // The triangles that have to stay there would otherwise be taken from the rest at any cost
+        const most = 1.02 * change() + 0.001;
+        for (let v = 0; v < limits.length; v++) limits[v] = Math.min(limits[v], most);
+      }
+      continue;
+    }
+    const errorMm = change();
     if (toleranceMm === undefined || errorMm <= toleranceMm) return { mesh: simplified, errorMm };
     // Each new triangle was checked against the original, but not the reverse; tighten and repeat
     if (attempt === MAX_REPEATS) return unchanged();

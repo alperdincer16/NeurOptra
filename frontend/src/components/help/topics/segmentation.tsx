@@ -19,7 +19,7 @@ export const segmentation: HelpTopic = {
             [<MethodBadge key="a" method="automated" />, 'An algorithm found the structure in the voxels of this patient.'],
             [<MethodBadge key="e" method="estimated" />, 'Inferred from an atlas or a geometric rule. The structure is not directly seen in the images, and its true position can differ.'],
             [<MethodBadge key="m" method="manual" />, 'Drawn by a person.'],
-            [<MethodBadge key="c" method="edited" />, 'Automated or estimated, then changed by a person. The share of changed voxels is recorded.'],
+            [<MethodBadge key="c" method="edited" />, 'Found by an algorithm or imported, then changed by a person. The share of changed voxels is recorded. An estimate stays Estimated as long as anything of it is left.'],
             [<MethodBadge key="i" method="imported" />, 'Came with an uploaded file. NeurOptra does not know how it was made.'],
           ]}
         />
@@ -55,6 +55,7 @@ export const segmentation: HelpTopic = {
             ]}
           />
           <p>MRI does not show bone. The skull that is estimated from a T1 is the dark layer between the scalp and the brain, and its thickness is uncertain. Use a CT for any work on the bone.</p>
+          <p>On a CT with contrast agent, vessels next to the bone count as bone, because they are as dense. If the images do not say whether contrast agent was given, the note at the skull tells you. If it was, set the <strong>Sequence</strong> of the series to CT angiography and segment again.</p>
           <p>In many T1 images with contrast agent the fat under the skin is dark, so that scalp and bone look alike. NeurOptra then needs a second T1 of the case with bright fat, from the same examination or registered to it. If that second T1 has thick slices, one more in another direction may be needed; the refusal says so.</p>
           <p>With slices thicker than 3 mm, scalp, bone and brain run into each other where the slices lie flat on the head. Scalp and skull are then not offered, and the note at the brain says that its top can lie several millimeters off.</p>
           <p>Hemispheres, lobes, cerebellum and brainstem are placed with the help of an average head that is matched with your MRI. If it fits only weakly, these parts are refused, and brain, ventricles, scalp and skull ask you, as the first of their limits, to check that front, back, top and bottom of the image are where its markers say. Wrong directions in the headers of an image are the usual cause. If the directions are right, outline the parts by hand. If the average head does not fit at all, nothing is made from that series.</p>

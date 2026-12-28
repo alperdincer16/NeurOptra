@@ -9,6 +9,9 @@ from typing import Any
 import numpy as np
 from pydicom.dataset import Dataset
 
+# The private elements that are read below: group -> last byte of the element
+PRIVATE = {0x0019: (0x0C, 0x0E), 0x0043: (0x39,), 0x2001: (0x03,)}
+
 
 def value_of(dataset: Dataset, keyword: str) -> Any:
     """The value of a public attribute, or None if it is absent, empty or malformed."""

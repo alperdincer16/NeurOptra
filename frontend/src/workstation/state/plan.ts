@@ -25,6 +25,11 @@ export interface PlanDocument {
 }
 export interface HistoryEntry { id: string; label: string; at: string; before: PlanDocument }
 export type SaveStatus = 'saved' | 'dirty' | 'saving' | 'failed' | 'conflict';
+/**
+ * What the user has to decide before anything is saved again: somebody else changed the plan,
+ * deleted it, or changed a structure that was corrected here as well.
+ */
+export type Conflict = { kind: 'changed' } | { kind: 'deleted' } | { kind: 'correction'; meshId: string };
 
 interface PlanState {
   meta: PlanMeta;
@@ -34,17 +39,24 @@ interface PlanState {
   status: SaveStatus;
   savedAt: string | null;
   saveError: string | null;
+  /** Saving failed and is tried again by itself. What the server refused is not. */
+  retrying: boolean;
+  /** With the status 'conflict'. Without one, somebody else changed the plan. */
+  conflict: Conflict | null;
 }
 
 const EMPTY: PlanState = {
   meta: { id: null, name: 'Plan 1', description: null, approach: null, revision: 0, preferred: false },
   document: { data: initialPlanData([]), corrected: {} },
-  past: [], future: [], status: 'saved', savedAt: null, saveError: null,
+  past: [], future: [], status: 'saved', savedAt: null, saveError: null, retrying: false, conflict: null,
 };
 const HISTORY_LIMIT = 200;
 
 export const usePlan = create<PlanState>(() => EMPTY);
-export const resetPlan = (): void => usePlan.setState(EMPTY, true);
+export function resetPlan(): void {
+  usePlan.setState(EMPTY, true);
+  kinds.clear();
+}
 
 export const planData = (): PlanData => usePlan.getState().document.data;
 export const currentStage = (): PlanStage => activeStage(planData());
@@ -100,7 +112,7 @@ export const changeObject = (label: string, meshId: string, change: Partial<Stag
  * the step keeps it, and the steps after it count as out of date.
  */
 export const setByHand = (label: string, state: HandState, reconstruction: string | null = null, options?: ChangeOptions & { stageId?: string }): void =>
-  changeStage(label, (stage) => ({ ...placeByHand(stage, [state], () => reconstruction), updated_at: now() }), options);
+  changeStage(label, (stage) => ({ ...placeByHand(stage, [withFinalIds(state)], () => reconstruction), updated_at: now() }), options);
 
 /** Keeps the stage the user is looking at, also when it did not exist yet or no longer does. */
 function keepStage(target: PlanDocument, from: PlanDocument): PlanDocument {
@@ -244,13 +256,25 @@ export function caseVersion(mesh: Mesh, document: PlanDocument = usePlan.getStat
   return entry?.own.has(current) ? entry.before : current;
 }
 
-/** Whether what is shown of a mesh differs from its reconstruction because of a surgical step. */
+/** What the server said of versions of the case that are not, or no longer, the current ones */
+const kinds = new Map<string, MeshVersion['kind']>();
+export const noteKinds = (versions: Iterable<Pick<MeshVersion, 'id' | 'kind'>>): void => {
+  for (const { id, kind } of versions) kinds.set(id, kind);
+};
+export const kindKnown = (versionId: string): boolean => kinds.has(versionId);
+
+/**
+ * Whether what is shown of a mesh differs from its reconstruction because of a surgical step. An
+ * earlier correction is a reconstruction as well: a plan can show one that is no longer current.
+ */
 export function isSimulated(object: StageObject): boolean {
+  const moved = object.transform.some((value, i) => Math.abs(value - (i % 5 === 0 ? 1 : 0)) > 1e-6);
   const local = localVersions.get(object.version_id);
-  if (local) return local.kind === 'simulated';
+  if (local) return moved || local.kind === 'simulated';
   const mesh = findMesh(object.mesh_id);
   if (!mesh || mesh.origin === 'simulation') return true;
   const corrected = usePlan.getState().document.corrected[mesh.id];
-  const moved = object.transform.some((value, i) => Math.abs(value - (i % 5 === 0 ? 1 : 0)) > 1e-6);
-  return moved || (object.version_id !== caseVersion(mesh) && object.version_id !== mesh.original_version.id && object.version_id !== corrected);
+  if (moved) return true;
+  if (object.version_id === caseVersion(mesh) || object.version_id === mesh.original_version.id || object.version_id === corrected) return false;
+  return (kinds.get(object.version_id) ?? 'simulated') === 'simulated';
 }

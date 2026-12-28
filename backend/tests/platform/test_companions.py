@@ -138,7 +138,8 @@ def test_the_same_point_of_the_patient(alice, study, given):
 
 def test_a_deformed_image_lies_on_the_fixed_one(alice, study, given):
     body = {"fixed_series_id": study.ids["T1C"], "mode": "deformable"}
-    alice.job(alice.post(f"/series/{study.ids['PD']}/register", body, 202).json())
+    job = alice.job(alice.post(f"/series/{study.ids['PD']}/register", body, 202).json())
+    alice.patch(f"/registrations/{job['result']['registration_id']}", {"status": "accepted"})
     segment(alice, study, "T1C")
     assert np.array_equal(given[0].headers["PD"].affine, AFFINE)  # the deformed copy
     assert (given[0].loaded["PD"].data == 1).all() and "SWI" not in given[0].headers

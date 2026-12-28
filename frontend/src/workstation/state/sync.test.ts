@@ -1,256 +1,35 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError } from '@/lib/api/client';
-import type { Case, FlapPose, Mesh, PlanData } from '@/lib/api/types';
-import type { MeshData } from '@/lib/geometry/mesh';
+import { api } from '@/lib/api/client';
 import { stageObject } from './anatomy';
 import { findMesh, useCase } from './case';
 import { baseVersion, canCorrect, commitCorrection, pending, useBusy } from './operations';
-import { addMesh, addVersion, changeData, changeStage, currentStage, isSimulated, localVersions, openPlan, redo, undo, usePlan } from './plan';
+import { addMesh, addVersion, changeData, changeStage, currentStage, isSimulated, localVersions, redo, undo, usePlan } from './plan';
 import { adoptMeshes, insertStage, referencedIds } from './plan-data';
-import { leavePlan, reloadPlan, save, saveAsBranch, startAutosave } from './sync';
+import { closeWindow, craniotomy, names, networkDown, note, open, otherPlan, shown, startWorking, status, storedData } from './saving.fixtures';
+import { asked, server, shape, they } from './stand-in.fixtures';
+import { leavePlan, reloadPlan, save, saveAsBranch } from './sync';
 import { useUi } from './ui';
-import { followMeshes, switchPlan } from './workspace';
+import { switchPlan } from './workspace';
 
-/**
- * A stand-in for the server: it keeps meshes, versions and plans and refuses what the real one
- * refuses (docs/API.md, sections 9 and 11). A surface is only a name here.
- */
-const server = vi.hoisted(() => {
-  interface StoredVersion { id: string; mesh_id: string; number: number; kind: string; label: string; plan_id: string | null; parent_version_id: string | null; shape: string }
-  interface StoredMesh { id: string; plan_id: string | null; parent_mesh_id: string | null; name: string; structure: string; origin: string; original: string; current: string; updated: string }
-  interface StoredPlan { id: string; name: string; revision: number; data: unknown }
-  const meshes = new Map<string, StoredMesh>();
-  const versions = new Map<string, StoredVersion>();
-  const plans = new Map<string, StoredPlan>();
-  const state = { count: 0, time: 0, requests: [] as string[], before: null as null | ((request: string) => unknown) };
-  /** The time of the server: every change of a structure is later than the one before. */
-  const stamp = (): string => new Date(Date.UTC(2026, 0, 1) + ++state.time * 1000).toISOString();
-  const present = (mesh: StoredMesh): Mesh => ({
-    id: mesh.id, case_id: 'case', plan_id: mesh.plan_id, parent_mesh_id: mesh.parent_mesh_id, segmentation_id: null, name: mesh.name, structure: mesh.structure, group: 'Group',
-    color: '#ffffff', opacity: 1, origin: mesh.origin, source_method: null, review_status: null, original_version: versions.get(mesh.original), current_version: versions.get(mesh.current),
-    version_count: [...versions.values()].filter((v) => v.mesh_id === mesh.id).length, outdated: false, created_at: '', updated_at: mesh.updated,
-  }) as unknown as Mesh;
-  return {
-    meshes, versions, plans, state, stamp,
-    reset(): void {
-      meshes.clear();
-      versions.clear();
-      plans.clear();
-      Object.assign(state, { count: 0, time: 0, requests: [], before: null });
-    },
-    id: (prefix: string): string => `${prefix}${++state.count}`,
-    mesh: (id: string) => present(meshes.get(id)!),
-    /** As GET /cases/{id}/meshes?plan_id= lists them: the anatomy and what the plan owns */
-    list: (planId: string | null) => [...meshes.values()].filter((m) => m.plan_id === null || m.plan_id === planId).map(present),
-    /** A reconstruction of the case with its original version */
-    anatomy(id: string, name: string): Mesh {
-      versions.set(`${id}-v1`, { id: `${id}-v1`, mesh_id: id, number: 1, kind: 'original', label: 'Reconstruction', plan_id: null, parent_version_id: null, shape: id });
-      meshes.set(id, { id, plan_id: null, parent_mesh_id: null, name, structure: id, origin: 'imaging', original: `${id}-v1`, current: `${id}-v1`, updated: stamp() });
-      return present(meshes.get(id)!);
-    },
-    /** A request waits here until it is let through */
-    hold(request: string): { arrived: Promise<void>; release: () => void } {
-      let arrive = (): void => undefined;
-      let release = (): void => undefined;
-      const arrived = new Promise<void>((resolve) => (arrive = resolve));
-      const released = new Promise<void>((resolve) => (release = resolve));
-      state.before = (name) => {
-        if (name !== request) return undefined;
-        state.before = null;
-        arrive();
-        return released;
-      };
-      return { arrived, release };
-    },
-  };
-});
+vi.mock('@/lib/api/client', async (original) => (await import('./stand-in.fixtures')).withStandIn(await original<typeof import('@/lib/api/client')>()));
+vi.mock('../session', async (original) => (await import('./stand-in.fixtures')).withStandInSession(await original<typeof import('../session')>()));
+vi.mock('@/components/ui', async (original) => (await import('./stand-in.fixtures')).withStandInUser(await original<typeof import('@/components/ui')>()));
 
-vi.mock('@/lib/api/client', async (original) => {
-  const actual = await original<typeof import('@/lib/api/client')>();
-  const { referencedIds: referenced } = await import('./plan-data');
-  const arrive = async (request: string): Promise<void> => {
-    server.state.requests.push(request);
-    const answer = await server.state.before?.(request);
-    if (answer instanceof Error) throw answer;
-  };
-  const invalid = (message: string) => new actual.ApiError(422, 'invalid_value', message);
-  const planOut = (plan: { id: string; name: string; revision: number; data: unknown }, data: unknown) => ({ id: plan.id, case_id: 'case', name: plan.name, revision: plan.revision, is_preferred: false, description: null, approach: null, updated_at: `at-${plan.revision}`, data });
-  const check = (data: PlanData): void => {
-    const missing = [...referenced(data).versions].filter((id) => !server.versions.has(id));
-    if (missing.length) throw new actual.ApiError(422, 'unknown_mesh_version', `The plan refers to ${missing.length} surfaces that do not exist in this case. Reload the case and try again.`);
-  };
-  const fake = {
-    meshes: {
-      async list(_caseId: string, planId?: string) {
-        await arrive('GET /meshes');
-        return server.list(planId ?? null);
-      },
-      async create(_caseId: string, meta: { name: string; structure: string; origin: string; plan_id: string | null; parent_mesh_id: string | null; label: string }, geometry: { name: string }) {
-        await arrive('POST /meshes');
-        if (!meta.plan_id || !server.plans.has(meta.plan_id)) throw invalid('This case has no such plan.');
-        if (meta.parent_mesh_id && !server.meshes.has(meta.parent_mesh_id)) throw invalid('This case has no such mesh.');
-        const [id, versionId] = [server.id('M'), server.id('V')];
-        server.versions.set(versionId, { id: versionId, mesh_id: id, number: 1, kind: 'simulated', label: meta.label, plan_id: meta.plan_id, parent_version_id: null, shape: geometry.name });
-        server.meshes.set(id, { id, plan_id: meta.plan_id, parent_mesh_id: meta.parent_mesh_id, name: meta.name, structure: meta.structure, origin: meta.origin, original: versionId, current: versionId, updated: server.stamp() });
-        return server.mesh(id);
-      },
-      async addVersion(id: string, meta: { kind: string; label: string; plan_id: string | null; parent_version_id: string }, geometry: { name: string }) {
-        await arrive(`POST /meshes/${id}/versions`);
-        const mesh = server.meshes.get(id);
-        if (!mesh) throw new actual.ApiError(404, 'not_found', 'This mesh does not exist.');
-        if (server.versions.get(meta.parent_version_id)?.mesh_id !== id) throw invalid('This mesh has no such version.');
-        const versionId = server.id('V');
-        const number = [...server.versions.values()].filter((v) => v.mesh_id === id).length + 1;
-        server.versions.set(versionId, { id: versionId, mesh_id: id, number, kind: meta.kind, label: meta.label, plan_id: meta.kind === 'edited' ? null : meta.plan_id, parent_version_id: meta.parent_version_id, shape: geometry.name });
-        mesh.updated = server.stamp();
-        if (meta.kind === 'edited') mesh.current = versionId;
-        return server.versions.get(versionId);
-      },
-      async restore(id: string, versionId: string) {
-        await arrive(`POST /meshes/${id}/restore`);
-        const mesh = server.meshes.get(id);
-        if (!mesh || server.versions.get(versionId)?.mesh_id !== id) throw invalid('This mesh has no such version.');
-        if (mesh.current !== versionId) Object.assign(mesh, { current: versionId, updated: server.stamp() });
-        return server.mesh(id);
-      },
-      async versions(id: string) {
-        await arrive(`GET /meshes/${id}/versions`);
-        return [...server.versions.values()].filter((v) => v.mesh_id === id).reverse();
-      },
-    },
-    plans: {
-      async create(_caseId: string, body: { name: string; data: PlanData }) {
-        await arrive('POST /plans');
-        check(body.data);
-        const plan = { id: server.id('P'), name: body.name, revision: 1, data: structuredClone(body.data) };
-        server.plans.set(plan.id, plan);
-        return planOut(plan, plan.data);
-      },
-      async save(id: string, body: { revision: number; name?: string; data?: PlanData }) {
-        await arrive(`PUT /plans/${id}`);
-        const plan = server.plans.get(id)!;
-        if (plan.revision !== body.revision) throw new actual.ApiError(409, 'revision_conflict', 'Somebody else saved this plan in the meantime. Load their version, or save yours as a branch.');
-        if (body.data) check(body.data);
-        Object.assign(plan, { revision: plan.revision + 1, name: body.name ?? plan.name, data: body.data ? structuredClone(body.data) : plan.data });
-        return planOut(plan, null);
-      },
-      async get(id: string) {
-        await arrive(`GET /plans/${id}`);
-        const plan = server.plans.get(id)!;
-        return planOut(plan, structuredClone(plan.data));
-      },
-    },
-  };
-  return { ...actual, api: fake };
-});
-
-/** Surfaces in memory, by version: the name each was made with */
-const memory = vi.hoisted(() => new Map<string, unknown>());
-vi.mock('../session', async (original) => ({
-  ...(await original<typeof import('../session')>()),
-  hasSession: () => true,
-  session: () => ({
-    meshes: {
-      put: async (id: string, data: unknown) => void memory.set(id, data),
-      rename(from: string, to: string): void {
-        if (memory.has(from)) memory.set(to, memory.get(from));
-        memory.delete(from);
-      },
-      async data(id: string) {
-        if (!memory.has(id)) throw new Error('This surface is no longer in memory. Reload the page.');
-        return memory.get(id);
-      },
-      // What is not in memory is read from the server.
-      load: async ({ id }: { id: string }) => memory.get(id) ?? { name: server.versions.get(id)!.shape },
-    },
-    background: { encode: async (data: unknown) => data },
-  }),
-}));
-
-/** The question that is asked before unsaved work is given up, and the answer the user gives */
-const asked = vi.hoisted(() => ({ answer: false, requests: [] as { title: string; body?: unknown; confirmLabel: string }[] }));
-vi.mock('@/components/ui', async (original) => ({
-  ...(await original<typeof import('@/components/ui')>()),
-  confirm: async (request: { title: string; body?: unknown; confirmLabel: string }) => {
-    asked.requests.push(request);
-    return asked.answer;
-  },
-}));
-
-const shape = (name: string) => ({ positions: new Float32Array(9), indices: new Uint32Array(3), name }) as unknown as MeshData;
-const networkDown = () => new ApiError(0, 'network_error', 'The server cannot be reached. Check the connection.');
-const status = () => usePlan.getState().status;
-const names = (data: PlanData, meshes: Mesh[]) => data.stages.map((stage) => stage.objects.map((o) => meshes.find((m) => m.id === o.mesh_id)?.name));
-const storedData = (planId: string) => server.plans.get(planId)!.data as PlanData;
-const shown = () => currentStage().objects.map((o) => findMesh(o.mesh_id)?.name);
-/** Another window or another person stores the plan in between. */
-const theySave = (planId: string): void => void (server.plans.get(planId)!.revision += 1);
-const note = (text: string): void => changeStage('Edit notes', (stage) => ({ ...stage, notes: text }));
-
-/** Opens a stored plan of a case with these reconstructions. */
-async function open(...anatomy: Mesh[]): Promise<string> {
-  useCase.setState({ status: 'ready', case: { id: 'case' } as Case, readOnly: false, meshes: anatomy, plans: [] });
-  openPlan(null, anatomy);
-  const plan = await api.plans.create('case', { name: 'Plan 1', data: usePlan.getState().document.data });
-  openPlan(plan, anatomy);
-  server.state.requests.length = 0;
-  return plan.id;
-}
-/** A second plan of the case, as it is when it was just started. */
-async function otherPlan(): Promise<string> {
-  const { id } = await api.plans.create('case', { name: 'Plan 2', data: storedData(usePlan.getState().meta.id!) });
-  server.state.requests.length = 0;
-  return id;
-}
-
-/** The skull gets an opening; the bone flap is a new object, stored flat and shown turned back. */
-async function craniotomy(): Promise<void> {
-  const cut = await addVersion('skull', shape('opening'), { kind: 'simulated', label: 'Craniotomy', parent: 'skull-v1' });
-  const flap = await addMesh({ name: 'Bone flap', structure: 'bone_flap', group: 'Simulation', color: '#eeeeee', opacity: 1, parentMeshId: 'skull', label: 'Craniotomy' }, shape('flap'));
-  const turned = await addVersion(flap.mesh_id, shape('turned'), { kind: 'simulated', label: 'Reflected 60°', parent: flap.version_id });
-  changeStage('Craniotomy', (stage) => ({
-    ...stage,
-    objects: [...stage.objects.map((o) => (o.mesh_id === 'skull' ? { ...o, version_id: cut } : o)), { ...flap, version_id: turned, flap: { rest_version_id: flap.version_id, angle_deg: 60, bend_radius_mm: 4 } as FlapPose }],
-    operations: [{ id: 'op', type: 'craniotomy', label: 'Craniotomy', at: '', params: {}, metrics: [], changes: [{ mesh_id: 'skull', before_version_id: 'skull-v1', after_version_id: cut }, { mesh_id: flap.mesh_id, before_version_id: null, after_version_id: turned }] }],
-  }));
-}
 /** A plan with a craniotomy that somebody else stored again, and a change made here that was refused for it. */
 async function conflict(): Promise<string> {
   const planId = await open(server.anatomy('skull', 'Skull'));
   await craniotomy();
   await save();
   expect(status()).toBe('saved');
-  theySave(planId);
+  they.save(planId);
   note('Mine');
   await save();
   expect(status()).toBe('conflict');
   return planId;
 }
 
-let stop: () => void = () => undefined;
-let unfollow: () => void = () => undefined;
-beforeEach(() => {
-  vi.useFakeTimers();
-  vi.stubGlobal('window', { location: { href: 'https://neuroptra.test/cases/case/workstation' }, history: { replaceState: () => undefined }, addEventListener: () => undefined, removeEventListener: () => undefined });
-  vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: () => undefined, removeEventListener: () => undefined });
-  server.reset();
-  memory.clear();
-  localVersions.clear();
-  Object.assign(asked, { answer: false, requests: [] });
-  useUi.setState({ dialog: null });
-  useBusy.setState({ label: null });
-  pending.current = null;
-  stop = startAutosave();
-  // As in the open workstation: the plan follows the surfaces of the case.
-  unfollow = useCase.subscribe((state, before) => state.meshes !== before.meshes && followMeshes(state.meshes, before.meshes));
-});
-afterEach(() => {
-  unfollow();
-  stop();
-  vi.clearAllTimers();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+beforeEach(startWorking);
+afterEach(closeWindow);
 
 describe('saving', () => {
   it('goes on where an interrupted save stopped', async () => {
@@ -652,7 +431,8 @@ describe('leaving a plan', () => {
     }]);
     expect(usePlan.getState()).toMatchObject({ status: 'failed', meta: { id: planId } });
     expect(currentStage().notes).toBe('Mine');
-    expect(server.state.requests).not.toContain(`GET /plans/${other}`);
+    // The structures that are listed are still those of the open plan.
+    expect(shown()).toEqual(['Skull']);
   });
 
   it('opens the other plan when the user gives the changes up, and asks once', async () => {
@@ -702,7 +482,7 @@ describe('leaving a plan', () => {
   it('shows the two versions to choose from when somebody else changed the plan', async () => {
     const planId = await open(server.anatomy('skull', 'Skull'));
     const other = await otherPlan();
-    theySave(planId);
+    they.save(planId);
     note('Mine');
     await save();
     useUi.setState({ dialog: null });
@@ -717,30 +497,13 @@ describe('leaving a plan', () => {
     const planId = await open(server.anatomy('skull', 'Skull'));
     const other = await otherPlan();
     note('Mine');
-    // The connection is down, the user gives the changes up, and the other plan takes a while to arrive.
-    let down = true;
-    const gates = { plan: Promise.withResolvers<void>(), save: Promise.withResolvers<void>(), atPlan: Promise.withResolvers<void>(), atSave: Promise.withResolvers<void>() };
-    server.state.before = (request) => {
-      if (request === `GET /plans/${other}`) {
-        gates.atPlan.resolve();
-        return gates.plan.promise;
-      }
-      if (!request.startsWith('PUT ')) return undefined;
-      if (down) return networkDown();
-      gates.atSave.resolve();
-      return gates.save.promise;
-    };
-    asked.answer = true;
-    const switching = switchPlan(other);
-    await gates.atPlan.promise;
-    // The connection is back, and saving tries again before the other plan is there.
-    down = false;
-    const retry = save();
-    await gates.atSave.promise;
-    gates.plan.resolve();
-    expect(await switching).toBe(true);
-    gates.save.resolve();
-    await retry;
+    const request = server.hold(`PUT /plans/${planId}`);
+    const saving = save();
+    await request.arrived;
+    // For a plan that is given up on purpose nobody waits until it is stored.
+    expect(await switchPlan(other, undefined, { discard: true })).toBe(true);
+    request.release();
+    await saving;
     // The work reached its own plan after all. The plan that is open knows nothing of it.
     expect(storedData(planId).stages[0].notes).toBe('Mine');
     expect(usePlan.getState()).toMatchObject({ status: 'saved', saveError: null, meta: { id: other, name: 'Plan 2', revision: 1 } });

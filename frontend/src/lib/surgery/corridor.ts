@@ -11,25 +11,54 @@ export interface Corridor {
   targetRadiusMm: number;
 }
 
-/** The corridor as solids. It starts well above the entry, because surfaces bulge beside it. */
-export function corridorSolids({ path, entryRadiusMm, targetRadiusMm }: Corridor): ToolSolid[] {
+/** The room a corridor takes: its center line with the radius at each point, which changes evenly in between */
+export interface CorridorShape {
+  path: Vec3[];
+  radii: number[];
+  /** How much of that line lies in front of the entry */
+  leadMm: number;
+}
+
+/** Along a shorter path nothing can be opened, and a cone has no slope */
+export const SHORTEST_MM = 1;
+
+/** A path without points that lie on the one before, as a bend does that was set onto the entry or the target: the line has no direction there. */
+export function distinctPoints(path: Vec3[]): Vec3[] {
+  const points = path.filter((p, i) => i === 0 || dist(p, path[i - 1]) > 1e-6);
+  return points.length > 1 ? points : path;
+}
+
+/**
+ * The one shape of a corridor, for what opens it and for what measures how close it comes to a
+ * structure. It starts well in front of the entry, because surfaces bulge beside it and because
+ * the instruments come from there. A cone that narrows towards the target goes on widening in
+ * front of the entry; one that widens is as wide there as at the entry.
+ */
+export function corridorShape({ path: points, entryRadiusMm, targetRadiusMm }: Corridor): CorridorShape {
+  const path = distinctPoints(points);
   const total = pathLength(path);
-  if (path.length < 2 || total < 1) throw new GeometryError('invalid_input', 'The path is too short.');
-  const lead = Math.max(6, entryRadiusMm * 1.5);
-  const slope = (targetRadiusMm - entryRadiusMm) / total;
-  const solids: ToolSolid[] = [];
+  const leadMm = Math.max(6, entryRadiusMm * 1.5);
+  const slope = total < SHORTEST_MM ? 0 : (targetRadiusMm - entryRadiusMm) / total;
   let run = 0;
-  for (let i = 1; i < path.length; i++) {
-    const direction = normalize(sub(path[i], path[i - 1]));
-    const length = dist(path[i], path[i - 1]);
-    const from = i === 1 ? along(path[0], direction, -lead) : path[i - 1];
-    const radiusA = i === 1 ? Math.max(0.2, entryRadiusMm - slope * lead) : entryRadiusMm + slope * run;
-    run += length;
-    const radiusB = entryRadiusMm + slope * run;
-    solids.push({ kind: 'frustum', a: from, b: path[i], radiusA, radiusB });
-    if (i < path.length - 1) solids.push({ kind: 'capsule', a: path[i], b: path[i], radius: radiusB });
-  }
-  return solids;
+  const radii = path.map((point, i) => {
+    if (i) run += dist(path[i - 1], point);
+    return entryRadiusMm + slope * run;
+  });
+  const front = along(path[0], normalize(sub(path[1], path[0])), -leadMm);
+  // The entry is a point of its own only where the wall bends there.
+  if (slope > 0) return { path: [front, ...path], radii: [entryRadiusMm, ...radii], leadMm };
+  return { path: [front, ...path.slice(1)], radii: [entryRadiusMm - slope * leadMm, ...radii.slice(1)], leadMm };
+}
+
+/** The corridor as solids that take away what is in its way. */
+export function corridorSolids(corridor: Corridor): ToolSolid[] {
+  if (corridor.path.length < 2 || pathLength(corridor.path) < SHORTEST_MM) throw new GeometryError('invalid_input', 'The path is too short.');
+  const { path, radii } = corridorShape(corridor);
+  const steps = path.slice(1).map((b, i): ToolSolid => ({ kind: 'frustum', a: path[i], b, radiusA: radii[i], radiusB: radii[i + 1] }));
+  // A ball at each bend closes the gap on its outer side.
+  const planned = distinctPoints(corridor.path);
+  const after = radii.slice(1 - planned.length);
+  return [...steps, ...planned.slice(1, -1).map((bend, i): ToolSolid => ({ kind: 'capsule', a: bend, b: bend, radius: after[i] }))];
 }
 
 /**
@@ -38,7 +67,8 @@ export function corridorSolids({ path, entryRadiusMm, targetRadiusMm }: Corridor
  * `beyondMm` with the width it has there.
  */
 export function reachSolids(corridor: Corridor, beyondMm: number): ToolSolid[] {
-  const { path, targetRadiusMm } = corridor;
+  const { targetRadiusMm } = corridor;
+  const path = distinctPoints(corridor.path);
   const planned = corridorSolids(corridor);
   const target = path[path.length - 1];
   const direction = normalize(sub(target, path[path.length - 2]));
@@ -77,20 +107,27 @@ export interface Retraction extends Corridor {
 export async function retractTissue(mesh: MeshData, spec: Retraction): Promise<{ mesh: MeshData; maxShiftMm: number; channelMm3: number }> {
   const { path, entryRadiusMm, targetRadiusMm, influence, cut } = spec;
   const total = pathLength(path);
-  if (path.length < 2 || total < 1) throw new GeometryError('invalid_input', 'The path is too short.');
+  if (path.length < 2 || total < SHORTEST_MM) throw new GeometryError('invalid_input', 'The path is too short.');
+  // Narrower than the corridor everywhere
   const channel = Math.min(spec.channelMm / 2, targetRadiusMm * 0.8, entryRadiusMm * 0.8);
-  const extended = [along(path[0], normalize(sub(path[1], path[0])), -Math.max(8, entryRadiusMm * 2)), ...path.slice(1)];
-  const lead = pathLength(extended) - total;
+  const { path: extended, leadMm: lead } = corridorShape(spec);
   let channelMm3 = 0;
   let source = mesh;
   if (cut) {
     source = await withManifold(({ solid, tool, wasm, keep }) => {
       const target = solid(mesh);
-      const parts = extended.slice(1).map((b, i) => tool({ kind: 'capsule', a: extended[i], b, radius: channel }, 0.02));
-      const blade = keep((parts.length > 1 ? keep(wasm.Manifold.union(parts)) : parts[0]).refineToLength(1.5));
+      const united = (tools: ToolSolid[]) => {
+        const parts = tools.map((part) => tool(part, 0.02));
+        return parts.length > 1 ? keep(wasm.Manifold.union(parts)) : parts[0];
+      };
+      const steps = extended.slice(1).map((b, i) => ({ a: extended[i], b }));
+      const bends = extended.slice(1, -1).map((bend): ToolSolid => ({ kind: 'capsule', a: bend, b: bend, radius: channel }));
+      // The slit ends round, the corridor flat. What only those round ends would reach lies outside of the corridor and stays whole.
+      const flat = united([...steps.map((step): ToolSolid => ({ kind: 'frustum', ...step, radiusA: channel, radiusB: channel })), ...bends]);
+      if (keep(target.intersect(flat)).volume() < 1e-3) throw new GeometryError('empty_result', 'The corridor does not pass through this structure.');
+      const blade = keep(united(steps.map((step): ToolSolid => ({ kind: 'capsule', ...step, radius: channel }))).refineToLength(1.5));
       const rest = keep(target.subtract(blade));
       channelMm3 = target.volume() - rest.volume();
-      if (channelMm3 < 1e-3) throw new GeometryError('empty_result', 'The corridor does not pass through this structure.');
       return fromManifold(rest);
     });
   }

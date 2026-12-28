@@ -1,13 +1,14 @@
 """Files people take with them (docs/API.md section 12).
 
-An export states where each surface or mask comes from. An archive carries that in
-``manifest.json``; a single file only has its name and header for it. So a model that is not a plain
-reconstruction says so in both, and a file whose place only the list of contents can tell comes in
-an archive although it is alone.
+An export states where each surface or mask comes from, and what is not known about it. An archive
+carries that in ``manifest.json``; a single file only has its name and header for it. So a model that is
+not a plain reconstruction of the images as they are now says so in both, and a mask whose place only the
+list of contents can tell comes in an archive although it is alone.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import zipfile
@@ -29,6 +30,7 @@ from neuroptra.models import Blob, Case, Mesh, MeshVersion, Plan, Segmentation, 
 from neuroptra.schemas.cases import ModelExportIn, SegmentationExportIn
 from neuroptra.services import images, masks, plan_content, plans, surfaces
 from neuroptra.services.placement import Placement
+from neuroptra.services.provenance import Provenance, trace
 from neuroptra.services.tables import csv_stream
 from neuroptra.services.values import IDENTITY, file_name, matrix, same_matrix
 from neuroptra.services.wording import ANATOMY, METHOD, NOTICE, VERSION_KIND, humanize
@@ -61,6 +63,23 @@ def _stamp() -> str:
     return clock.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+_STEM = 80  # characters of a name that the exporters keep for the name of a file
+
+
+def _titled(case: Case, title: str, extension: str) -> str:
+    """The name of a download: whose it is and what it holds.
+
+    There is room for 120 characters. A longer name loses some in the middle of the identifier: the
+    title says at its end that a model is simulated, and identifiers often differ only at theirs.
+    """
+    identifier = case.case_identifier
+    room = 119 - min(len(title), _STEM)
+    if len(identifier) > room:
+        end = (room - 3) // 2
+        identifier = f"{identifier[: room - 3 - end]}...{identifier[-end:]}"
+    return file_name(identifier, title, extension=extension)
+
+
 def _package(
     case: Case, title: str, files: list[tuple[str, bytes]], manifest: dict[str, Any], *, bare: bool = True
 ) -> Download:
@@ -71,7 +90,7 @@ def _package(
     if len(files) == 1 and bare:
         name, content = files[0]
         base, dot, extension = name.partition(".")
-        return Download(file_name(case.case_identifier, base, extension=extension if dot else "bin"), content)
+        return Download(_titled(case, base, extension if dot else "bin"), content)
     head = {
         "application": "NeurOptra",
         "application_version": neuroptra.__version__,
@@ -81,10 +100,7 @@ def _package(
     }
     text = json.dumps({**head, **manifest}, indent=2, ensure_ascii=False).encode()
     content = images.zip_stream([*files, ("manifest.json", text)])
-    return Download(file_name(case.case_identifier, title, extension="zip"), content)
-
-
-_STEM = 80  # characters of a name that the exporters keep for the name of a file
+    return Download(_titled(case, title, "zip"), content)
 
 
 def _stem(name: str) -> str:
@@ -117,6 +133,9 @@ def _distinct(names: Iterable[tuple[str, str]]) -> list[str]:
 
 # ------------------------------------------------------------------------------------ models
 
+_JOINED = "models"  # how a file is called that holds several
+_UNKNOWN = "unknown"
+
 
 @dataclass(slots=True)
 class _Model:
@@ -126,6 +145,7 @@ class _Model:
     mesh: Mesh
     version: MeshVersion
     blob: Blob
+    provenance: Provenance
 
     @property
     def moved(self) -> bool:
@@ -140,37 +160,82 @@ class _Model:
 
     @property
     def source(self) -> str:
-        """How the model was made, in the words of the interface."""
+        """How this version was made, in the words of the interface. The case can have another one by now."""
         if self.mesh.origin == "simulation":
             return "simulation"
-        return self.mesh.source_method or "imported"
+        return self.provenance.method or _UNKNOWN
+
+
+def _which(word: str, holds: Sequence[bool]) -> list[str]:
+    """The word for what holds for the surfaces of a file: with "partly" if it does for some of them."""
+    return ([word] if all(holds) else [f"partly {word}"]) if any(holds) else []
+
+
+def _state(models: Sequence[_Model]) -> str:
+    """A number for what a plan has made of the surfaces in a file and where it has put them.
+
+    Two steps can move one version to two places, and the name of a joined file has no room for the
+    versions in it. Empty where a name tells enough without it. Digits, because whoever takes a file
+    back looks for a structure in the words of its name.
+    """
+    if all(model.kind == "original" for model in models) or (len(models) == 1 and not models[0].moved):
+        return ""
+    placed = sorted(
+        f"{model.version.sha256} {[round(value, 6) + 0.0 for row in model.transform for value in row]}"
+        for model in models
+    )
+    return f"{int(hashlib.sha256(' '.join(placed).encode()).hexdigest()[:12], 16) % 1_000_000:06d}"
 
 
 def _label(models: Sequence[_Model]) -> str:
-    """What a name says of surfaces that are not plain reconstructions: ", estimated, simulated".
+    """What a name says of surfaces that are not plain reconstructions: ", estimated, simulated v3".
 
-    Of several that are joined in one file it says "partly" where this holds for some of them.
+    The number of its version tells one state of a model from another. A model that was moved and a joined
+    file have the number of ``_state`` as well. After the kind stands what keeps a model from fitting the
+    images: ", not aligned" and ", outdated".
     """
-    words = []
-    for word, marked in (
-        ("estimated", [model.source == "estimated" for model in models]),
-        ("edited", [model.kind == "edited" for model in models]),
-        ("simulated", [model.kind == "simulated" for model in models]),
-    ):
-        if any(marked):
-            words.append(word if all(marked) else f"partly {word}")
+    words = _which("estimated", [model.source == "estimated" for model in models])
+    words += _which(f"source {_UNKNOWN}", [model.source == _UNKNOWN for model in models])
+    for kind in ("edited", "simulated"):
+        words += _which(kind, [model.kind == kind for model in models])
+    if len(models) == 1 and models[0].kind != "original":
+        words[-1] += f" v{models[0].version.number}"
+        if models[0].moved:  # the version does not say where the plan has put it
+            words.append(f"moved {_state(models)}")
+    words += _which("not aligned", [model.provenance.aligned is False for model in models])
+    words += _which("outdated", [model.provenance.outdated is True for model in models])
+    if len(models) > 1:
+        state = [number] if (number := _state(models)) else []
+        if len(" ".join([_JOINED, *words, *state])) > _STEM:
+            # Every word has to be there. What holds for all surfaces comes first, "partly" is said once
+            some = [word for word in words if word.startswith("partly ")]
+            words = [word for word in words if word not in some]
+            words.append(", ".join(some).replace(", partly ", ", "))
+        words += state
     return "".join(f", {word}" for word in words)
 
 
 def _marks(models: Sequence[_Model]) -> dict[str, str]:
     """What the header of a file says about its surfaces, the most important first."""
-    marks = {}
+    marks: dict[str, str] = {}
     for key, order, found in (
         ("KIND", (*VERSION_KIND,), {model.kind for model in models}),
         ("SOURCE", (*METHOD, "simulation"), {model.source for model in models}),
     ):
         known = [word for word in order if word in found]
         marks[key] = "+".join([*known, *sorted(found.difference(order))])
+    if len(models) == 1 and models[0].kind != "original":  # of which there is only one version
+        marks["VERSION"] = str(models[0].version.number)
+        if models[0].moved:
+            marks["MOVED"] = "yes"
+    if state := _state(models):
+        marks["STATE"] = state
+    for key, answer, holds in (
+        ("ALIGNED", "no", [model.provenance.aligned is False for model in models]),
+        ("OUTDATED", "yes", [model.provenance.outdated is True for model in models]),
+    ):
+        if any(holds):
+            marks[key] = answer if all(holds) else "partly"
     return marks
 
 
@@ -185,9 +250,10 @@ def _models(ctx: CaseContext, wanted: ModelExportIn) -> list[_Model]:
     found = {row[0].id: row for row in ctx.db.execute(query)}
     if len(found) < len(ids):
         raise not_found("model version")
+    rows = [found[item.mesh_version_id] for item in wanted.items]
+    traced = trace(ctx.db, ctx.case, ids)
     models = []
-    for item in wanted.items:
-        version, mesh, blob = found[item.mesh_version_id]
+    for item, (version, mesh, blob) in zip(wanted.items, rows, strict=True):
         transform = IDENTITY
         if item.transform is not None:  # column by column, as in WebGL
             transform = [[item.transform[row + 4 * column] for column in range(4)] for row in range(4)]
@@ -195,9 +261,8 @@ def _models(ctx: CaseContext, wanted: ModelExportIn) -> list[_Model]:
                 raise invalid("A transform must be affine: its last row has to be 0, 0, 0, 1.")
             if abs(np.linalg.det(matrix(transform)[:3, :3])) < 1e-12:
                 raise invalid("A transform must not flatten the model.")
-        models.append(
-            _Model(item.name or mesh.name, item.color or mesh.color, transform, mesh, version, blob)
-        )
+        name, color = item.name or mesh.name, item.color or mesh.color
+        models.append(_Model(name, color, transform, mesh, version, blob, traced[version.id]))
     triangles = sum(model.version.triangle_count for model in models)
     vertices = sum(model.version.vertex_count for model in models)
     if 12 * (triangles + vertices) > ctx.rt.settings.max_geometry_bytes:
@@ -238,12 +303,14 @@ def _model_entry(model: _Model, geometry: MeshGeometry, files: list[str]) -> dic
         "name": model.name,
         "files": files,
         "structure": model.mesh.structure,
-        # "simulated" surfaces show a surgical step, not the anatomy in the images. This is the kind
-        # of the stored version; one that the plan has moved has "transform_rows" as well
-        "kind": version.kind,
+        # "simulated" surfaces show a surgical step, not the anatomy in the images. The stored version is
+        # of another kind if the plan has only moved it, which "transform_rows" tells
+        "kind": model.kind,
+        "stored_kind": version.kind,
         "version": version.number,
         "version_label": version.label,
-        "source_method": model.mesh.source_method,
+        # Null for what no image shows
+        "source_method": model.source if model.mesh.origin == "imaging" else None,
         "volume_ml": volume,
         "area_cm2": metrics.area_mm2 / 100 if metrics else version.area_cm2,
         "vertices": version.vertex_count,
@@ -252,7 +319,12 @@ def _model_entry(model: _Model, geometry: MeshGeometry, files: list[str]) -> dic
         "mesh_id": model.mesh.id,
         "mesh_version_id": version.id,
         "stored_geometry_sha256": version.sha256,
+        # Null is what nothing tells, for example where the images of an imported model lie
+        "aligned": model.provenance.aligned,
+        "outdated": model.provenance.outdated,
     }
+    if model.provenance.coordinates:
+        entry["coordinates"] = model.provenance.coordinates
     if moved:
         entry["transform_rows"] = model.transform
     return entry
@@ -273,7 +345,7 @@ def models(ctx: CaseContext, wanted: ModelExportIn) -> Download:
     files: list[tuple[str, bytes]] = []
     belonging: list[list[str]] = []
     if wanted.combined and len(items) > 1:
-        whole = f"models{_label(chosen)}"
+        whole = f"{_JOINED}{_label(chosen)}"
         if fmt in ("stl", "ply"):  # these formats hold one surface
             items = [(whole, _merged(geometries), chosen[0].color, _marks(chosen))]
         files = engine.export_mesh(items, fmt, space)
@@ -290,14 +362,14 @@ def models(ctx: CaseContext, wanted: ModelExportIn) -> Download:
         "coordinate_system": "glTF, with a root node that converts from RAS millimeters"
         if fmt == "glb"
         else space,
-        "coordinates": _IN_WORLD if ctx.case.reference_series_id else _NO_IMAGES,
+        "coordinates": _MODELS if ctx.case.reference_series_id else _NO_IMAGES,
         "reference_series_id": ctx.case.reference_series_id,
         "models": [
             _model_entry(model, geometry, names_of)
             for model, geometry, names_of in zip(chosen, geometries, belonging, strict=True)
         ],
     }
-    kinds = [model.version.kind for model in chosen]
+    kinds = [model.kind for model in chosen]
     ctx.audit(
         "export.models",
         "case",
@@ -349,7 +421,8 @@ def segmentations(ctx: CaseContext, wanted: SegmentationExportIn) -> Download:
         made = _masks_of_series(ctx, series, rows, originals[series_id], wanted)
         files += [(folder + name, content) for name, content in made]
         names = [folder + name for name, _ in made]
-        entries.append(_series_entry(series, names, series.id in aligned) | _mask_entries(rows))
+        listed = [_mask_entry(item, version, series) for item, version, _, _ in rows]
+        entries.append(_series_entry(series, names, series.id in aligned) | {"segmentations": listed})
         moved = moved or not same_matrix(series.to_world, IDENTITY)
     ctx.audit(
         "export.segmentations",
@@ -365,15 +438,20 @@ def segmentations(ctx: CaseContext, wanted: SegmentationExportIn) -> Download:
 
 # Where the numbers of a file lie (docs/API.md section 1)
 _IN_WORLD = "Case world: the coordinates of the reference series, in which models are exported."
+_MODELS = (
+    "Case world: the coordinates of the reference series. A model for which this does not hold, or is not "
+    'known, says so in "coordinates".'
+)
 _NO_IMAGES = "Case world. The case has no images, so these are the coordinates that its models came with."
+_ROWS = "4 x 4, row by row, for x right, y anterior and z superior in millimeters."
 _OWN = (
     "The coordinates of this series. to_world_rows leads from them to the case world, the coordinates of "
-    "the reference series, in which models are exported: 4 x 4, row by row, for x right, y anterior and "
-    "z superior in millimeters."
+    f"the reference series, in which models are exported: {_ROWS}"
 )
 _APART = (
-    "The coordinates of this series. It is not aligned with the reference series, so nothing says where "
-    "it lies in the case world, in which models are exported."
+    "The coordinates of this series. It is not aligned with the reference series, so its place in the case "
+    "world is not confirmed. to_world_rows leads to where NeurOptra puts the models that are built from "
+    f"it: {_ROWS}"
 )
 
 
@@ -384,27 +462,28 @@ def _series_entry(series: Series, files: list[str], aligned: bool) -> dict[str, 
         "series_id": series.id,
         "sequence": series.sequence,
         "files": files,
+        "aligned": aligned,
         "coordinates": _APART if not aligned else _IN_WORLD if unmoved else _OWN,
-        "to_world_rows": series.to_world if aligned else None,
+        # Also of a series whose place is not confirmed: its models have been built there
+        "to_world_rows": series.to_world,
     }
 
 
-def _mask_entries(rows: list[Any]) -> dict[str, Any]:
+def _mask_entry(item: Segmentation, version: SegmentationVersion, series: Series) -> dict[str, Any]:
+    """A mask with the figures that the application shows. Its voxels lie in the scan itself."""
+    note = masks.size_note(version.voxel_count, series)
     return {
-        "segmentations": [
-            {
-                "name": item.name,
-                "structure": item.structure,
-                "method": version.method,
-                "review_status": item.review_status,
-                "version": item.version,
-                "voxels": version.voxel_count,
-                "volume_ml": version.volume_ml,
-                "edited_fraction": version.edited_fraction,
-                "limitations": item.limitations,
-            }
-            for item, version, _, _ in rows
-        ],
+        "name": item.name,
+        "structure": item.structure,
+        "method": version.method,
+        "review_status": item.review_status,
+        "version": item.version,
+        "voxels": version.voxel_count,
+        # In the case, where models are measured as well. An affine registration changes the size of a scan
+        "volume_ml": masks.world_volume_ml(version.voxel_count, series),
+        "volume_in_scan_ml": version.volume_ml,
+        "edited_fraction": version.edited_fraction,
+        "limitations": [*item.limitations, note] if note else item.limitations,
     }
 
 

@@ -8,15 +8,15 @@ import { useShallow } from 'zustand/react/shallow';
 import { api } from '@/lib/api/client';
 import type { PlanData, PlanStage } from '@/lib/api/types';
 import { IconButton, Menu, Popover, Segmented, SelectField, Slider, type MenuItem } from '@/components/ui';
-import { along, dot } from '@/lib/vec';
+import { dot } from '@/lib/vec';
 import { frameSphere, setProjection, STANDARD_VIEWS, SURGICAL_VIEWS, type StandardView } from '../engine/camera';
 import { TRANSFERS, type TransferKey } from '../engine/transfer';
-import { gridCorners, gridOf } from '../engine/volume';
+import { gridOf, sliceRange, toSlice } from '../engine/volume';
 import { useCase } from '../state/case';
 import { usePlan, useStage } from '../state/plan';
 import { setView, SLICE_KINDS, sliceAxes, useView, view, type PaneKind, type SliceKind } from '../state/view';
 import { ScenePane } from './scene-pane';
-import { SlicePane } from './slice-pane';
+import { compareSeries, countingDirection, SlicePane } from './slice-pane';
 
 const TITLES: Record<PaneKind, string> = { axial: 'Axial', coronal: 'Coronal', sagittal: 'Sagittal', '3d': '3D' };
 
@@ -103,7 +103,7 @@ export function SliceView({ kind, compare = false }: { kind: SliceKind; compare?
   return (
     <PaneFrame kind={kind} controls={<SliceControls kind={kind} compare={compare} />}>
       <div ref={attach} className="absolute inset-0" />
-      <SliceScroller kind={kind} />
+      <SliceScroller kind={kind} compare={compare} />
     </PaneFrame>
   );
 }
@@ -130,31 +130,30 @@ function ComparePlaneMenu() {
   );
 }
 
-/** Slice position as a slider along the right edge; the wheel and arrow keys do the same. */
-function SliceScroller({ kind }: { kind: SliceKind }) {
-  const { cursor, axes, neurological, seriesId } = useView(useShallow((s) => ({ cursor: s.cursor, axes: s.axes, neurological: s.neurological, seriesId: s.seriesId })));
-  const series = useCase((s) => s.series.find((x) => x.id === seriesId));
+/** Slice position as a slider along the right edge; the wheel and arrow keys do the same. It runs through the slices of the series in its pane. */
+function SliceScroller({ kind, compare }: { kind: SliceKind; compare: boolean }) {
+  const { cursor, axes, neurological, seriesId, compareSeriesId } = useView(
+    useShallow((s) => ({ cursor: s.cursor, axes: s.axes, neurological: s.neurological, seriesId: s.seriesId, compareSeriesId: s.compareSeriesId })),
+  );
+  const series = useCase((s) => (compare ? compareSeries({ seriesId, compareSeriesId }, s.series) : s.series.find((x) => x.id === seriesId)));
   const range = useMemo(() => {
     if (!series) return null;
-    const { normal } = sliceAxes(kind, { axes, neurological });
-    const sign = normal[0] + normal[1] + normal[2] >= 0 ? 1 : -1;
-    const values = gridCorners(gridOf(series)).map((p) => dot(p, normal) * sign);
-    return { normal, sign, min: Math.min(...values), max: Math.max(...values) };
+    const grid = gridOf(series);
+    const direction = countingDirection(sliceAxes(kind, { axes, neurological }).normal);
+    return { grid, direction, ...sliceRange(grid, direction) };
   }, [series, kind, axes, neurological]);
   if (!range) return null;
-  const position = dot(cursor, range.normal) * range.sign;
+  const position = dot(cursor, range.direction);
   return (
     <input
       type="range"
       aria-label={`${TITLES[kind]} slice position in millimeters`}
       min={range.min}
       max={range.max}
-      step={0.5}
+      step={range.step}
       value={Math.min(range.max, Math.max(range.min, position))}
-      onChange={(event) => {
-        const next = Number(event.target.value);
-        setView({ cursor: along(view().cursor, range.normal, (next - position) * range.sign), activePane: kind });
-      }}
+      aria-valuetext={(Math.abs(position) < 0.05 ? 0 : position).toFixed(1)}
+      onChange={(event) => setView({ cursor: toSlice(range.grid, view().cursor, range.direction, Number(event.target.value)), activePane: kind })}
       className="slice-scroller absolute bottom-8 right-0 top-36 w-4 cursor-ns-resize opacity-0 transition-opacity focus-visible:opacity-100 group-hover/pane:opacity-80 pointer-coarse:opacity-80"
     />
   );

@@ -4,7 +4,7 @@
  */
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
-import type { StageKind, Vec3 } from '@/lib/api/types';
+import type { Matrix4Elements, PlanStage, StageKind, Vec3 } from '@/lib/api/types';
 import type { ToolSolid } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { live, setLive } from '../engine/live';
@@ -14,10 +14,12 @@ import { redrawScenes } from '../views/panes';
 import { worldMesh } from './analysis';
 import { tissueOf } from './anatomy';
 import { findMesh } from './case';
-import { drillReference, referenceMesh, surfaceRemoved, type DrillReference } from './drill-reference';
-import { commit, contextFor, pending, type MeshChange, type MeshCreation } from './operations';
-import { currentStage, onFinalIds, planData, stageObjectOf } from './plan';
-import { carveMetrics, intoCavity, packTools, type CarveParams } from './surgery';
+import { drillReference, referenceMesh, type DrillReference } from './drill-reference';
+import { remapIds } from './ids';
+import { commit, contextFor, pending } from './operations';
+import { currentStage, onFinalIds, planData } from './plan';
+import { packTools, strokeResult, tissueAround, type CarveParams, type Stroked } from './surgery';
+import { objectIn, stageNow, type Shown } from './target';
 
 /** Structures above this size are shown through a block around the tool while it moves */
 const BLOCK_FROM = 90_000;
@@ -27,6 +29,7 @@ const PAUSE_MS = 1400;
 interface Target {
   meshId: string;
   versionId: string;
+  transform: Matrix4Elements;
   id: Promise<number>;
   /** The structure in the world as these strokes found it */
   before: Promise<MeshData>;
@@ -43,14 +46,19 @@ interface Target {
   shown: GpuMesh | null;
 }
 interface Job { stageId: string; label: string; step: StageKind; targets: Map<string, Target>; strokes: ToolSolid[] }
+/** One movement of the tool, and the step it was made in */
+interface Stroke { stageId: string; meshIds: string[]; tool: ToolSolid; label: string; step: StageKind }
 let job: Job | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
-let finishing: Promise<void> | null = null;
+let storing: Promise<void> | null = null;
+/** What the tool did while the strokes before it were being stored. It cuts once those are part of the plan. */
+let held: Stroke[] = [];
 
 /** Whether strokes are waiting to be stored, and what the last ones removed. */
 export const useCarving = create<{ active: boolean; writing: boolean; lastRemovedMl: number | null }>(() => ({ active: false, writing: false, lastRemovedMl: null }));
 
 onFinalIds((map) => {
+  held = remapIds(held, map);
   if (!job) return;
   const targets = [...job.targets.values()];
   for (const target of targets) {
@@ -62,15 +70,15 @@ onFinalIds((map) => {
 
 const capsuleOf = (t: ToolSolid): Capsule[] => (t.kind === 'capsule' || t.kind === 'matchhead' ? [{ a: t.a, b: t.b, radius: t.radius }] : t.kind === 'frustum' ? [{ a: t.a, b: t.b, radius: Math.min(t.radiusA, t.radiusB) }] : []);
 
-function open(meshId: string): Target | null {
-  const object = stageObjectOf(meshId);
+function open(stage: PlanStage, meshId: string): Target | null {
+  const object = objectIn(stage, meshId);
   if (!object || object.locked) return null;
   const data = session().meshes.exact(object.version_id);
   if (!data) return null;
   const before = worldMesh(object);
   const target: Target = {
-    meshId, versionId: object.version_id, volumeMm3: 0, large: data.indices.length / 3 > BLOCK_FROM, waiting: [], all: [], busy: false, focus: null, shown: null,
-    before, reference: drillReference(currentStage(), object.mesh_id),
+    meshId, versionId: object.version_id, transform: object.transform, volumeMm3: 0, large: data.indices.length / 3 > BLOCK_FROM, waiting: [], all: [], busy: false, focus: null, shown: null,
+    before, reference: drillReference(stage, object.mesh_id),
     id: before.then(async (mesh) => {
       const { id, volumeMm3 } = await session().geometry.carverOpen(mesh, findMesh(meshId)?.name);
       target.volumeMm3 = volumeMm3;
@@ -82,36 +90,60 @@ function open(meshId: string): Target | null {
 }
 
 /** Adds one movement of the tool to the structures it touches. */
-export function carve(meshIds: string[], tool: ToolSolid, label: string, step: StageKind): void {
-  const stage = currentStage();
-  if (finishing) return;
-  if (job && (job.stageId !== stage.id || job.label !== label)) return void finish();
-  job ??= { stageId: stage.id, label, step, targets: new Map(), strokes: [] };
+export const carve = (meshIds: string[], tool: ToolSolid, label: string, step: StageKind): void => add({ stageId: currentStage().id, meshIds, tool, label, step });
+function add(stroke: Stroke): void {
+  const { stageId, meshIds, tool, label, step } = stroke;
   pending.current = { finish, drop };
   clearTimeout(timer);
   useCarving.setState({ active: true });
+  // In another step, or under another name, it belongs to an operation of its own.
+  if (job && (job.stageId !== stageId || job.label !== label)) void store();
+  if (storing) {
+    held.push(stroke);
+    return meshIds.forEach(preview);
+  }
+  job ??= { stageId, label, step, targets: new Map(), strokes: [] };
   job.strokes.push(tool);
   for (const meshId of meshIds) {
     let target = job.targets.get(meshId);
     if (!target) {
-      const opened = open(meshId);
+      const opened = open(stageNow(stageId), meshId);
       if (!opened) continue;
       job.targets.set(meshId, (target = opened));
     }
     target.waiting.push(tool);
     target.all.push(tool);
-    preview(target);
+    // In a step that is not shown any more there is nothing to see: the structure is cut when the strokes are stored.
+    if (stageId !== currentStage().id) continue;
+    preview(meshId);
     void work(job, target);
   }
 }
 /** The pointer was released; the result is stored after a short pause. */
 export function rest(): void {
   clearTimeout(timer);
-  if (job) timer = setTimeout(() => void finish(), PAUSE_MS);
+  if (job) timer = setTimeout(() => void store(), PAUSE_MS);
+}
+/** Goes on with the strokes that were held back. */
+function goOn(): void {
+  // A step that was deleted meanwhile has taken its strokes with it.
+  const strokes = held.filter(({ stageId }) => planData().stages.some((stage) => stage.id === stageId));
+  forget(() => true);
+  strokes.forEach(add);
+  if (strokes.length) rest();
+}
+/** Forgets strokes that were held back. */
+function forget(which: (stroke: Stroke) => boolean): void {
+  const gone = held.filter(which);
+  held = held.filter((stroke) => !which(stroke));
+  gone.flatMap((stroke) => stroke.meshIds).forEach(preview);
 }
 
-function preview(target: Target): void {
-  setLive(target.meshId, { carve: target.waiting.flatMap(capsuleOf).slice(-8) });
+/** Shows as gone what the strokes will take out of a structure: those that are not part of the shown surface yet. */
+function preview(meshId: string): void {
+  const target = job?.targets.get(meshId);
+  const strokes = [...(target?.waiting ?? []), ...held.flatMap((stroke) => (stroke.meshIds.includes(meshId) ? [stroke.tool] : []))];
+  setLive(meshId, target || strokes.length ? { carve: strokes.flatMap(capsuleOf) } : null);
 }
 const inside = (box: { min: Vec3; max: Vec3 }, tool: ToolSolid): boolean =>
   capsuleOf(tool).every(({ a, b, radius }) => [a, b].every((p) => p.every((v, c) => v - radius - 1 > box.min[c] && v + radius + 1 < box.max[c])));
@@ -147,7 +179,7 @@ async function work(owner: Job, target: Target): Promise<void> {
         if (!target.large) target.all.splice(0, tools.length);
         show(mesh, prepared);
       }
-      if (job === owner) preview(target);
+      if (job === owner) preview(target.meshId);
     }
   } catch (error) {
     if (job === owner) {
@@ -159,71 +191,89 @@ async function work(owner: Job, target: Target): Promise<void> {
   }
 }
 
+/** The surface of a bone as it was before drilling began on it in the step; null when it cannot be loaded. */
+const surfaceBefore = (target: Target): Promise<MeshData | null> =>
+  (target.reference?.resumed ? referenceMesh(target.reference) : target.before).catch(() => null);
+
+/** What was said already in the open case: strokes are stored every few seconds, and the reason stays the same. */
+const said = new WeakMap<AbortSignal, Set<string>>();
+function sayOnce(notes: string[] = []): void {
+  const { signal } = session();
+  const known = said.get(signal) ?? new Set<string>();
+  said.set(signal, known);
+  for (const note of notes) {
+    if (!known.has(note)) toast.info(note);
+    known.add(note);
+  }
+}
+
+/** Stores everything that has been removed, also what was removed while the strokes before it were being stored. */
+export async function finish(): Promise<void> {
+  while (storing || job) await store();
+}
 /** Stores what has been removed as one change of the step. */
-export function finish(): Promise<void> {
-  if (finishing) return finishing;
+function store(): Promise<void> {
+  if (storing) return storing;
   if (!job) return Promise.resolve();
   const done = job;
   clearTimeout(timer);
   useCarving.setState({ writing: true });
-  finishing = (async () => {
+  storing = (async () => {
     try {
       const { geometry } = session();
-      const stage = planData().stages.find((s) => s.id === done.stageId);
-      const changes: MeshChange[] = [];
-      const created: MeshCreation[] = [];
+      const stroked: Stroked[] = [];
       const resumed: string[] = [];
-      let removed = 0;
-      let boneSurface: number | null = null;
-      let surfaceUnknown = false;
+      // What the strokes were made on. When the step shows something else by now, they do not belong there.
+      const opened: Shown[] = [];
       for (const target of done.targets.values()) {
         const id = await target.id;
         while (target.busy) await new Promise((resolve) => setTimeout(resolve, 15));
-        const tissue = tissueOf(findMesh(target.meshId)?.structure ?? '');
-        // What was removed is needed as a solid for the cavity a tumor leaves and for the surface a bone lost.
-        const { mesh, volumeMm3, removed: part } = await geometry.carverCommit(id, target.large ? target.all.splice(0) : target.waiting.splice(0), tissue === 'tumor' || tissue === 'bone');
-        const difference = target.volumeMm3 - volumeMm3;
-        // A stroke through empty space changes nothing.
-        if (difference > 1e-3) {
-          changes.push({ meshId: target.meshId, mesh });
-          removed += difference;
-          if (tissue === 'tumor' && part && stage) {
-            const cavity = await intoCavity(contextFor(stage.objects), target.meshId, part);
-            changes.push(...cavity.changes);
-            created.push(...cavity.created);
-          }
-          if (tissue === 'bone') {
-            if (target.reference?.resumed) resumed.push(target.meshId);
-            try {
-              if (!part) throw new Error('The removed part is missing.');
-              boneSurface = (boneSurface ?? 0) + surfaceRemoved(part, target.reference?.resumed ? await referenceMesh(target.reference) : await target.before);
-            } catch {
-              surfaceUnknown = true;
-            }
-          }
-        }
+        const { mesh, volumeMm3, removed: part } = await geometry.carverCommit(id, target.large ? target.all.splice(0) : target.waiting.splice(0), true);
         await geometry.carverClose(id);
+        // A stroke through empty space changes nothing.
+        if (!part || target.volumeMm3 - volumeMm3 <= 1e-3) continue;
+        const bone = tissueOf(findMesh(target.meshId)?.structure ?? '') === 'bone';
+        stroked.push({ meshId: target.meshId, rest: volumeMm3 > 0 ? mesh : null, part, ...(bone && { surface: await surfaceBefore(target) }) });
+        opened.push({ mesh_id: target.meshId, version_id: target.versionId, transform: target.transform });
+        if (bone && target.reference?.resumed) resumed.push(target.meshId);
       }
-      const params: CarveParams = { targets: [...done.targets.keys()], label: done.label, strokes: packTools(done.strokes), resumed };
-      if (changes.length) {
-        await commit('carve', { label: done.label, step: done.step, changes, created, params: { ...params }, metrics: carveMetrics(removed, surfaceUnknown ? null : boneSurface) }, done.stageId);
-        useCarving.setState({ lastRemovedMl: removed / 1000 });
-        if (surfaceUnknown) toast.info('Removed bone surface not given', { description: 'The surface from before drilling could not be loaded.' });
-      }
+      if (!stroked.length) return;
+      const targets = [...done.targets.keys()];
+      const stage = stageNow(done.stageId);
+      const read = new Set<string>();
+      const context = contextFor(stage.objects, read);
+      const around = stroked.some((s) => s.surface === undefined) ? tissueAround(stage.objects, targets) : null;
+      const result = await strokeResult(context, done.label, stroked, around ?? []).catch((error) => {
+        if (!around?.length) throw error;
+        // The strokes count, also when the tissue around cannot be loaded.
+        toast.error('What was removed is not cut out of brain and edema', error);
+        return strokeResult(context, done.label, stroked, []);
+      });
+      const params: CarveParams = { targets, label: done.label, strokes: packTools(done.strokes), resumed, ...(around && { around }) };
+      const written = await commit('carve', { ...result, step: done.step, params: { ...params } }, done.stageId, [...opened, ...stage.objects.filter((o) => read.has(o.mesh_id))]);
+      // The first strokes begin a step. Those that follow them go into it as well.
+      if (written) held = held.map((stroke) => (stroke.stageId === done.stageId ? { ...stroke, stageId: written.id } : stroke));
+      useCarving.setState({ lastRemovedMl: result.metrics?.[0].value ?? null });
+      sayOnce(result.notes);
+      if (stroked.some((s) => s.surface === null)) toast.info('Removed bone surface not given', { description: 'The surface from before drilling could not be loaded.' });
     } catch (error) {
       toast.error('The last strokes were not kept', error);
-    } finally {
-      release(done);
-      finishing = null;
-      useCarving.setState({ writing: false });
+      // Strokes that went on where these had been would leave a hole that nothing leads to.
+      forget((stroke) => stroke.stageId === done.stageId && stroke.meshIds.some((meshId) => done.targets.has(meshId)));
     }
-  })();
-  return finishing;
+  })().finally(() => {
+    release(done);
+    storing = null;
+    useCarving.setState({ writing: false });
+    goOn();
+  });
+  return storing;
 }
-/** Forgets the strokes that are not stored yet. */
+/** Forgets the strokes that are not stored yet. Those that are being stored cannot be taken back any more. */
 export function drop(): void {
+  forget(() => true);
   const done = job;
-  if (!done || finishing) return;
+  if (!done || storing) return;
   clearTimeout(timer);
   release(done);
   for (const target of done.targets.values()) void target.id.then((id) => session().geometry.carverClose(id)).catch(() => undefined);

@@ -115,7 +115,7 @@ const groups: Record<string, { label: string; actions: Record<string, string> }>
       video: 'Video exported',
     },
   },
-  share: { label: 'Sharing', actions: { created: 'Case shared', updated: 'Access changed', deleted: 'Access ended' } },
+  share: { label: 'Sharing', actions: { created: 'Case shared', refused: 'Sharing refused', updated: 'Access changed', deleted: 'Access ended' } },
   comment: { label: 'Comments', actions: { created: 'Comment added', updated: 'Comment changed', deleted: 'Comment deleted' } },
 };
 
@@ -153,14 +153,29 @@ function describeValue(value: unknown, names: Names): string {
 const counted = (one: string, many: string) => (value: unknown) => (typeof value === 'number' ? value > 0 && plural(value, one, many) : null);
 const either = (yes: string, no: string | false) => (value: unknown) => (typeof value === 'boolean' ? (value ? yes : no) : null);
 const formats: Record<string, string> = { nifti: 'NIfTI', 'dicom-seg': 'DICOM SEG', webp: 'WebP', webm: 'WebM' };
+/** What a picture or a video from the workstation shows. */
+const contents: Record<string, string> = { '3d': '3D view', panes: 'all panes', turn: 'turn', plan: 'whole plan' };
 
-/** How a detail reads. False leaves it out; null means that the value was not what was expected. */
-const phrases: Record<string, (value: unknown, text: string) => string | false | null> = {
+/** "Plan 1", or "plan 3f9a1c2b" where the names of a case are not shown. */
+const planName = (id: unknown, names: Names): string => `${names.has(String(id)) ? '' : 'plan '}${describeValue(id, names)}`;
+/** "step 3 of Plan 1". A plan that was never saved is not known. */
+const ofPlan = (steps: string, id: unknown, names: Names): string => (id ? `${steps} of ${planName(id, names)}` : steps);
+const isNumber = (value: unknown): value is number => typeof value === 'number';
+
+/**
+ * How a detail reads, if need be in one phrase with others of the same entry. False leaves it out;
+ * null means that the value was not what was expected.
+ */
+const phrases: Record<string, (value: unknown, text: string, all: AuditEntry['detail'], names: Names) => string | false | null> = {
   account: (_, text) => `${text} account`,
   author_id: (_, text) => `written by ${text}`,
   by: (_, text) => `on the ${text}`,
   bytes: (value) => (typeof value === 'number' ? formatBytes(value) : null),
   combined: either('one file', 'separate files'),
+  compared_plan_id: (value, _, all, names) => !isNumber(all.compared_step) && value !== all.plan_id && `compared with ${planName(value, names)}`,
+  compared_stage_id: () => false,
+  compared_step: (value, _, all, names) => (isNumber(value) ? `compared with ${ofPlan(`step ${value}`, all.compared_plan_id === all.plan_id ? null : all.compared_plan_id, names)}` : null),
+  content: (value) => contents[String(value)] ?? null,
   coordinates: (_, text) => `${text} coordinates`,
   copy: () => false, // the copy has a log of its own
   copy_of: (_, text) => `copy of ${text}`,
@@ -175,6 +190,7 @@ const phrases: Record<string, (value: unknown, text: string) => string | false |
   from_plan: (_, text) => `from ${text}`,
   from_stage: () => false,
   from_user_id: (_, text) => `from ${text}`,
+  height: (_, __, all) => (isNumber(all.width) ? false : null),
   images: counted('picture', 'pictures'),
   meshes: counted('model', 'models'),
   method: (value, text) => (value === 'app' ? 'authenticator app' : text),
@@ -183,6 +199,7 @@ const phrases: Record<string, (value: unknown, text: string) => string | false |
   origin: (_, text) => text,
   original: counted('original', 'original'),
   permission: (value) => (value === 'edit' ? 'can edit' : value === 'view' ? 'can view' : null),
+  plan_id: (value, _, all, names) => !isNumber(all.step) && !isNumber(all.steps) && `from ${planName(value, names)}`,
   preferred: either('preferred plan', false),
   quality: (value) => ({ good: 'checks passed', review: 'needs a close look', failed: 'checks failed' })[String(value)] ?? null,
   rejected_files: counted('file rejected', 'files rejected'),
@@ -200,6 +217,9 @@ const phrases: Record<string, (value: unknown, text: string) => string | false |
   sessions_ended: counted('session ended', 'sessions ended'),
   simulated: counted('simulated', 'simulated'),
   skipped: (_, text) => `not found: ${text}`,
+  stage_id: () => false, // nobody meets the identifier of a step anywhere else: its number says which one it is
+  step: (value, _, all, names) => (isNumber(value) ? ofPlan(`step ${value}`, all.plan_id, names) : null),
+  steps: (value, _, all, names) => (isNumber(value) ? ofPlan(plural(value, 'step'), all.plan_id, names) : null),
   structure: (_, text) => text,
   structures: (_, text) => text,
   to: (_, text) => `to ${text}`,
@@ -208,11 +228,15 @@ const phrases: Record<string, (value: unknown, text: string) => string | false |
   user_id: (_, text) => text,
   version: (_, text) => `version ${text}`,
   versions: counted('version', 'versions'),
+  width: (value, _, all) => (isNumber(value) && isNumber(all.height) ? `${value} × ${all.height} pixels` : null),
   with_plans: either('with plans', 'without plans'),
 };
 
 /** The order in which details are read, where the alphabet would be confusing. */
-const first = ['user_id', 'from', 'from_user_id', 'to', 'to_user_id', 'from_plan', 'segmentation_id', 'structure', 'files', 'format', 'models', 'mode', 'series'];
+const first = [
+  'user_id', 'from', 'from_user_id', 'to', 'to_user_id', 'from_plan', 'segmentation_id', 'structure', 'files', 'format', 'models', 'mode', 'series',
+  'content', 'step', 'steps', 'plan_id', 'compared_step', 'compared_plan_id', 'width',
+];
 const rank = (key: string) => (key === 'by' ? 99 : first.indexOf(key) + 1 || first.length + 1);
 
 /**
@@ -227,7 +251,7 @@ export function describeDetail(entry: AuditEntry, names: Names = new Map()): { s
     .map(([key, value]) => {
       const text = describeValue(value, names);
       if (text.toLowerCase() === subject?.toLowerCase()) return false; // a model named like its segmentation
-      const phrase = phrases[key]?.(value, text) ?? null;
+      const phrase = phrases[key]?.(value, text, entry.detail, names) ?? null;
       return phrase ?? `${humanize(key.replace(/_id$/, ''))}: ${text}`;
     })
     .filter((phrase) => phrase !== false);

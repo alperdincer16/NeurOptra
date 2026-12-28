@@ -1,13 +1,16 @@
 /** Finding surfaces that are inside out. */
-import { TriangleTree } from './bvh';
-import { buildEdgeTable, findComponents, type Components } from './connectivity';
-import { windingNumber } from './intersections';
-import type { MeshData } from './mesh';
-import { splitByLabel } from './separate';
+import { buildEdgeTable, DisjointSets, isCollapsed, NONE } from './connectivity';
+import { resolveSeams } from './junctions';
+import type { MeshData, Vec3 } from './mesh';
+import { splitByLabel } from './parts';
 import { SolidAngle } from './solidangle';
-import { doubleArea } from './triangles';
+import { doubleArea, resolutionOf } from './triangles';
+import { Rows } from './winding';
 
-export interface PartSizes extends Components {
+export interface PartSizes {
+  readonly count: number;
+  /** Part of each triangle, numbered in the order of their first triangle */
+  readonly ofTriangle: Uint32Array;
   /** 1 for parts without any rim */
   readonly closed: Uint8Array;
   /** Signed volume; open parts are closed with cones from the middle of their rims for this */
@@ -18,82 +21,117 @@ export interface PartSizes extends Components {
 /** Volume a surface of this area can enclose at most, as a sphere */
 export const largestVolume = (area: number): number => area ** 1.5 / (6 * Math.sqrt(Math.PI));
 
-export function measureParts({ positions: p, indices }: MeshData): PartSizes {
-  const vertices = p.length / 3;
-  const parts = findComponents(indices, vertices);
-  const { count, ofTriangle } = parts;
+/**
+ * The pieces of a surface and their sizes. Triangles belong to one part when edges join them.
+ * Solids that only touch, in a corner, along an edge or with a whole wall, are parts of their own
+ * even where they share vertices, because each of them can face its own way.
+ */
+export function measureParts({ positions: p, indices }: MeshData, table = buildEdgeTable(indices, p.length / 3)): PartSizes {
+  const { partner } = resolveSeams(p, indices, table, false);
+  const sets = new DisjointSets(indices.length / 3);
+  for (let c = 0; c < partner.length; c++) if (partner[c] !== NONE && partner[c] > c) sets.union(Math.floor(c / 3), Math.floor(partner[c] / 3));
+  const ofTriangle = new Uint32Array(indices.length / 3);
+  let count = 0;
+  for (let t = 0; t < ofTriangle.length; t++) {
+    const first = sets.find(t);
+    ofTriangle[t] = first === t ? count++ : ofTriangle[first];
+  }
   const closed = new Uint8Array(count).fill(1);
   const volume = new Float64Array(count);
   const area = new Float64Array(count);
-  const { cornerEdges, edgeUse, edges } = buildEdgeTable(indices, vertices);
-  const balance = new Int32Array(edgeUse.length);
-  for (let c = 0; c < indices.length; c++) balance[cornerEdges[c]] += indices[c] === edges[2 * cornerEdges[c]] ? 1 : -1;
   // where the volume is measured from: any vertex of a closed part, the middle of the rims otherwise
   const origin = new Float64Array(3 * count);
   const rims = new Uint32Array(count);
   for (let c = 0; c < indices.length; c++) {
-    if (balance[cornerEdges[c]] === 0) continue;
+    // where the neighbor faces the other way, the surface ends just as well
+    if ((partner[c] !== NONE && indices[partner[c]] !== indices[c]) || isCollapsed(indices, c - (c % 3))) continue;
     const part = ofTriangle[Math.floor(c / 3)];
-    if (rims[part]++ === 0) {
-      closed[part] = 0;
-      origin.fill(0, 3 * part, 3 * part + 3);
-    }
+    closed[part] = 0;
+    rims[part]++;
     for (let k = 0; k < 3; k++) origin[3 * part + k] += p[3 * indices[c] + k];
   }
+  for (let part = 0; part < count; part++) if (rims[part] > 0) for (let k = 0; k < 3; k++) origin[3 * part + k] /= rims[part];
   for (let t = ofTriangle.length - 1; t >= 0; t--) {
     const part = ofTriangle[t];
     if (closed[part]) for (let k = 0; k < 3; k++) origin[3 * part + k] = p[3 * indices[3 * t] + k];
   }
-  for (let part = 0; part < count; part++) if (rims[part] > 0) for (let k = 0; k < 3; k++) origin[3 * part + k] /= rims[part];
   for (let t = 0; t < ofTriangle.length; t++) {
     const part = ofTriangle[t];
-    const [a, b, c] = [3 * indices[3 * t], 3 * indices[3 * t + 1], 3 * indices[3 * t + 2]];
-    const [x, y, z] = [origin[3 * part], origin[3 * part + 1], origin[3 * part + 2]];
-    const [ax, ay, az] = [p[a] - x, p[a + 1] - y, p[a + 2] - z];
-    const [bx, by, bz] = [p[b] - x, p[b + 1] - y, p[b + 2] - z];
-    const [cx, cy, cz] = [p[c] - x, p[c + 1] - y, p[c + 2] - z];
+    const o = 3 * part;
+    const a = 3 * indices[3 * t];
+    const b = 3 * indices[3 * t + 1];
+    const c = 3 * indices[3 * t + 2];
+    const ax = p[a] - origin[o];
+    const ay = p[a + 1] - origin[o + 1];
+    const az = p[a + 2] - origin[o + 2];
+    const bx = p[b] - origin[o];
+    const by = p[b + 1] - origin[o + 1];
+    const bz = p[b + 2] - origin[o + 2];
+    const cx = p[c] - origin[o];
+    const cy = p[c + 1] - origin[o + 1];
+    const cz = p[c + 2] - origin[o + 2];
     volume[part] += (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6;
     area[part] += doubleArea(p, a, p, b, p, c) / 2;
   }
-  return { ...parts, closed, volume, area };
+  return { count, ofTriangle, closed, volume, area };
 }
 
 /** Open parts have an inside only if they are bulky enough for that to mean something */
 const BULKY = 0.1;
 
 /**
- * Flags the triangles of parts that are inside out: parts with a negative volume that no other
- * part surrounds, together with everything inside them. A negative part inside another one is a
- * cavity and right as it is. Open but bulky parts, such as a head that ends at the neck or the
- * outer wall of a shell with a hole in it, count like closed ones.
+ * Flags the parts that are inside out, null when there are none.
+ *
+ * The parts are looked at from the largest to the smallest, and each in the place where the larger
+ * ones leave it once they face the right way. Outside of them and in their cavities it is a solid
+ * and has to face outwards. Inside of what they enclose it is right as it is: a cavity when it
+ * faces inwards, otherwise a solid that is there twice. It only turns over together with the part
+ * directly around it, which keeps the cavities of a surface that is inside out as a whole.
+ *
+ * Open but bulky parts, such as a head that ends at the neck or the outer wall of a shell with a
+ * hole in it, count like closed ones. Parts that are flat within the resolution of their
+ * coordinates have no inside: the sign of their volume is rounding.
  */
-export function findInsideOut(mesh: MeshData): Uint8Array | null {
-  const parts = measureParts(mesh);
-  const { count, ofTriangle, closed, volume, area } = parts;
-  const hasInside = Uint8Array.from(closed, (isClosed, part) => (isClosed || Math.abs(volume[part]) > BULKY * largestVolume(area[part]) ? 1 : 0));
-  const negative: number[] = [];
-  for (let part = 0; part < count; part++) if (hasInside[part] && volume[part] < 0) negative.push(part);
-  if (negative.length === 0) return null;
+export function partsInsideOut(mesh: MeshData, parts = measureParts(mesh)): Uint8Array | null {
+  const { count, closed, volume, area } = parts;
+  const resolution = resolutionOf(mesh.positions);
+  const size = volume.map(Math.abs);
+  const order: number[] = [];
+  for (let part = 0; part < count; part++) if (size[part] > (closed[part] ? resolution * area[part] : BULKY * largestVolume(area[part]))) order.push(part);
+  if (!order.some((part) => volume[part] < 0)) return null;
+  order.sort((a, b) => size[b] - size[a] || a - b);
   const flips = new Uint8Array(count);
-  const pieces = new Pieces(mesh, parts, hasInside);
-  for (const part of negative) {
-    if (pieces.isSurrounded(part)) continue;
-    flips[part] = 1;
-    for (const other of pieces.within(part)) flips[other] = 1;
-  }
-  if (!flips.includes(1)) return null;
-  return Uint8Array.from(ofTriangle, (part) => flips[part]);
+  const pieces = new Pieces(mesh, parts);
+  order.forEach((part, i) => {
+    const larger = order.slice(0, i).filter((other) => size[other] > size[part] + resolution * area[part] && pieces.canOverlap(part, other));
+    // One that faces outwards stays so, unless it lies in something that turns over
+    if (volume[part] > 0 && !larger.some((other) => flips[other])) return;
+    const around = pieces.enclosing(part, larger, flips);
+    flips[part] = around === NONE ? Number(volume[part] < 0) : flips[around];
+  });
+  return flips.includes(1) ? flips : null;
 }
 
-/** Points of a part that are tested for lying inside another one; most of them decide */
-const SAMPLES = 9;
+/** The same with a flag for every triangle */
+export function findInsideOut(mesh: MeshData): Uint8Array | null {
+  const parts = measureParts(mesh);
+  const flips = partsInsideOut(mesh, parts);
+  return flips && Uint8Array.from(parts.ofTriangle, (part) => flips[part]);
+}
+
+/** Points that are looked at in each part. The first few do where all of them lie in or outside of something solid */
+const POINTS = 99;
+const FEW = 9;
+/** Multiples of these numbers modulo 1 fill the unit cube of four dimensions evenly, however many are taken (Roberts 2018) */
+const STEPS = [0.8566748838545029, 0.733891856627126, 0.6287067210378087, 0.5385972572236101];
 
 class Pieces {
   private readonly meshes: MeshData[];
-  private readonly tests = new Map<number, (x: number, y: number, z: number) => boolean>();
   private readonly bounds: Float64Array;
+  private readonly rows = new Map<number, Rows>();
+  private readonly views = new Map<number, SolidAngle>();
 
-  constructor(mesh: MeshData, private readonly parts: PartSizes, private readonly hasInside: Uint8Array) {
+  constructor(mesh: MeshData, private readonly parts: PartSizes) {
     this.meshes = splitByLabel(mesh, parts);
     this.bounds = new Float64Array(6 * parts.count);
     this.meshes.forEach(({ positions }, part) => {
@@ -110,49 +148,80 @@ class Pieces {
     });
   }
 
-  private isInside(inner: number, outer: number): boolean {
-    const { bounds, parts, meshes } = this;
-    if (inner === outer || !this.hasInside[outer] || Math.abs(parts.volume[outer]) <= Math.abs(parts.volume[inner])) return false;
-    for (let k = 0; k < 3; k++) {
-      const [low, high] = [bounds[6 * outer + k], bounds[6 * outer + 3 + k]];
-      // through a hole of an open part, others can stick out
-      if (parts.closed[outer] ? bounds[6 * inner + k] < low || bounds[6 * inner + 3 + k] > high : bounds[6 * inner + 3 + k] < low || bounds[6 * inner + k] > high) return false;
-    }
-    const surrounds = this.testFor(outer);
-    const { positions } = meshes[inner];
-    let votes = 0;
-    for (let s = 0; s < SAMPLES; s++) {
-      const v = 3 * Math.floor(((s + 0.5) / SAMPLES) * (positions.length / 3));
-      if (surrounds(positions[v], positions[v + 1], positions[v + 2])) votes++;
-    }
-    return 2 * votes > SAMPLES;
+  canOverlap(a: number, b: number): boolean {
+    const { bounds } = this;
+    for (let k = 0; k < 3; k++) if (bounds[6 * a + k] > bounds[6 * b + 3 + k] || bounds[6 * a + 3 + k] < bounds[6 * b + k]) return false;
+    return true;
   }
 
-  /** Whether a part surrounds a point; an open one does where it covers more than half of the view */
-  private testFor(part: number): (x: number, y: number, z: number) => boolean {
-    let test = this.tests.get(part);
-    if (!test) {
-      if (this.parts.closed[part]) {
-        const tree = new TriangleTree(this.meshes[part]);
-        test = (x, y, z) => windingNumber(tree, x, y, z) !== 0;
-      } else {
-        const view = new SolidAngle(this.meshes[part]);
-        test = (x, y, z) => Math.abs(view.at(x, y, z)) > 0.5;
-      }
-      this.tests.set(part, test);
+  /**
+   * The part directly around another one where that lies in something solid, NONE where it does not.
+   * Cavities can reach out of a thin wall or into each other, and solids can lean on the wall of a
+   * cavity. So it lies in the solid when that holds for two thirds of what is not in a cavity, and
+   * for a tenth of all. `larger` is sorted by size, the largest first.
+   */
+  enclosing(part: number, larger: number[], flips: Uint8Array): number {
+    const around = new Uint32Array(larger.length);
+    const areas = this.sumsOfAreas(part);
+    let solid = 0;
+    let cavity = 0;
+    let outside = 0;
+    for (let s = 0; s < POINTS && larger.length > 0; s++) {
+      if (s === FEW && (solid === s || outside === s)) break;
+      const [x, y, z] = this.pointIn(part, areas, s);
+      let winding = 0;
+      let isOutside = true;
+      larger.forEach((other, i) => {
+        const times = this.windingAt(other, x, y, z);
+        if (times === 0) return;
+        around[i]++;
+        winding += flips[other] ? -times : times;
+        isOutside = false;
+      });
+      if (winding > 0) solid++;
+      else if (isOutside) outside++;
+      else cavity++;
     }
-    return test;
+    if (solid <= 2 * outside || 10 * solid <= solid + cavity + outside) return NONE;
+    const most = around.reduce((a, b) => Math.max(a, b));
+    return larger[around.findLastIndex((points) => 2 * points >= most)];
   }
 
-  isSurrounded(part: number): boolean {
-    for (let other = 0; other < this.parts.count; other++) if (this.isInside(part, other)) return true;
-    return false;
+  /** How often a part goes around a point, negative where it is inside out; an open one does where it covers more than half of the view */
+  private windingAt(part: number, x: number, y: number, z: number): number {
+    if (this.parts.closed[part]) return this.rowsOf(part).windingAt(x, y, z);
+    let view = this.views.get(part);
+    if (!view) this.views.set(part, (view = new SolidAngle(this.meshes[part])));
+    const covered = view.at(x, y, z);
+    return Math.abs(covered) > 0.5 ? Math.sign(covered) : 0;
   }
 
-  /** The parts with an inside of their own that lie in this one */
-  within(part: number): number[] {
-    const found: number[] = [];
-    for (let other = 0; other < this.parts.count; other++) if (this.hasInside[other] && this.isInside(other, part)) found.push(other);
-    return found;
+  private rowsOf(part: number): Rows {
+    let rows = this.rows.get(part);
+    if (!rows) this.rows.set(part, (rows = new Rows(this.meshes[part])));
+    return rows;
+  }
+
+  /** For each triangle of a part the area up to its end */
+  private sumsOfAreas(part: number): Float64Array {
+    const { positions: p, indices } = this.meshes[part];
+    let sum = 0;
+    return Float64Array.from({ length: indices.length / 3 }, (_, t) => (sum += doubleArea(p, 3 * indices[3 * t], p, 3 * indices[3 * t + 1], p, 3 * indices[3 * t + 2])));
+  }
+
+  /** Point number s in the space that a closed part encloses, on the surface of an open one. Together they spread over all of it. */
+  private pointIn(part: number, areas: Float64Array, s: number): Vec3 {
+    const { positions: p, indices } = this.meshes[part];
+    const [where, u, v, depth] = STEPS.map((step) => ((s + 0.5) * step) % 1);
+    let [low, high] = [0, areas.length - 1];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (areas[middle] > where * areas[areas.length - 1]) high = middle;
+      else low = middle + 1;
+    }
+    const [a, b, c] = [3 * indices[3 * low], 3 * indices[3 * low + 1], 3 * indices[3 * low + 2]];
+    const [g, h] = u + v > 1 ? [1 - u, 1 - v] : [u, v];
+    const [x, y, z] = [0, 1, 2].map((k) => p[a + k] + g * (p[b + k] - p[a + k]) + h * (p[c + k] - p[a + k]));
+    return [(this.parts.closed[part] ? this.rowsOf(part).within(y, z, depth) : null) ?? x, y, z];
   }
 }

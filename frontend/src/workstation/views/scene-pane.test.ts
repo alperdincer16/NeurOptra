@@ -1,21 +1,24 @@
 import type * as THREE from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Series, StageObject, Trajectory, Vec3 } from '@/lib/api/types';
+import type { CameraState, ClipPlane, PlanStage, Series, StageObject, Trajectory, Vec3 } from '@/lib/api/types';
 import type { GeometryClient } from '@/lib/geometry/client';
 import { decodeMesh, encodeMesh } from '@/lib/geometry/codec';
 import { IDENTITY } from '@/lib/vec';
 import { frameSphere, STANDARD_VIEWS, type Sphere, type StandardView, type ViewProjection } from '../engine/camera';
+import { live } from '../engine/live';
 import { prepareMesh } from '../engine/mesh-prep';
 import type { SceneItem } from '../engine/scene-renderer';
 import { sphereMesh } from '../engine/shapes';
 import { gridCorners, gridOf } from '../engine/volume';
 import { MeshStore } from '../session';
 import { resetCase, useCase } from '../state/case';
-import { resetPlan, usePlan } from '../state/plan';
+import { currentStage, planData, resetPlan, usePlan } from '../state/plan';
 import { resetView, setView, view } from '../state/view';
+import { HOLD_SECONDS, MOVE_SECONDS, showPosition } from '../timeline/player';
+import { frameAt, type VideoSpec } from '../timeline/recorder';
 import { trajectoryParts } from './marks';
 import { scenePanes } from './panes';
-import { depthSphere, requestSurface, ScenePane } from './scene-pane';
+import { depthSphere, requestSurface, ScenePane, type SceneSource } from './scene-pane';
 
 /** The stores of an open workstation; each test puts in what it needs. */
 const stores = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
@@ -24,9 +27,10 @@ vi.mock('../session', async (original) => ({ ...(await original<typeof import('.
 /** A pane without a page around it: the constructor needs a document and a graphics card, the methods under test do not. */
 interface TestPane {
   items(): SceneItem[];
+  extras(): { solids: THREE.Object3D[]; glass: THREE.Object3D[] };
   projection(width?: number, height?: number, items?: SceneItem[]): ViewProjection;
 }
-const pane = (): TestPane => Object.assign(Object.create(ScenePane.prototype) as object, { width: 900, height: 600, source: null }) as unknown as TestPane;
+const pane = (source: SceneSource | null = null): TestPane => Object.assign(Object.create(ScenePane.prototype) as object, { width: 900, height: 600, source }) as unknown as TestPane;
 const VIEWS = Object.keys(STANDARD_VIEWS) as StandardView[];
 
 beforeEach(() => {
@@ -202,5 +206,94 @@ describe('surfaces that a step shows', () => {
     requestSurface({ mesh_id: 'b', version_id: 'broken' });
     await vi.waitFor(() => expect(redraw).toHaveBeenCalledTimes(1));
     expect(asked).toEqual(['stored']);
+  });
+});
+
+describe('while the steps play', () => {
+  const camera: CameraState = { position: [0, -500, 0], target: [0, 0, 0], up: [0, 0, 1], fov: 28, orthographic: false, orthoHeight: 250 };
+  const object = (id: string, version: string): StageObject => ({ mesh_id: id, version_id: version, visible: true, color: '#ff0000', opacity: 1, wireframe: false, locked: false, transform: IDENTITY, flap: null });
+  const clip = (name: string, scope: string[] | null = null): ClipPlane => ({ id: name, name, normal: [0, 0, -1], constant: 40, enabled: true, scope });
+  const path = (id: string): Trajectory => ({
+    id, name: id, purpose: 'surgical', color: '#f2c14e', visible: true, preferred: false, notes: '', created_at: '', points: [[30, 0, 95], [30, 0, 20]],
+    corridor: { shape: 'cylinder', entry_radius_mm: 8, target_radius_mm: 8 }, implant: null,
+  });
+  const step = (id: string, objects: StageObject[], more: Partial<PlanStage> = {}): PlanStage => ({ ...currentStage(), id, name: id, objects, camera, clips: [], trajectories: [], ...more });
+  const open = (stages: PlanStage[], active: string) => {
+    const state = usePlan.getState();
+    usePlan.setState({ document: { ...state.document, data: { ...state.document.data, stages, active_stage_id: active } } });
+  };
+  /** Everything a pane draws of a step besides the shapes themselves */
+  const shown = (scene: TestPane) => {
+    const { solids, glass } = scene.extras();
+    return { clips: scene.items().map((item) => `${item.id.replace(':before', '')}: ${item.clips.map((plane) => (plane as ClipPlane).name).join()}`), solids, glass };
+  };
+  /** The frame of the video of the plan at a position of the timeline */
+  const inVideo = (position: number): TestPane => {
+    const i = Math.min(planData().stages.length - 1, Math.floor(position));
+    const spec: VideoSpec = { kind: 'plan', stages: planData().stages, camera, width: 1280, height: 720, seconds: 8, speed: 1, marks: true, background: '#000000' };
+    const frame = frameAt(spec, i * (HOLD_SECONDS + MOVE_SECONDS) + HOLD_SECONDS + (position - i) * MOVE_SECONDS);
+    return pane({ label: '', stage: frame.stage, camera: frame.camera, objects: frame.objects ?? frame.stage.objects });
+  };
+
+  beforeEach(() => {
+    stores.current = { meshes: { peek: () => ({ gpu: { sphere: { center: [0, 0, 0], radius: 90 } }, preview: false }) } };
+  });
+  afterEach(() => {
+    live.playback = null;
+  });
+
+  it('draws every step with its own clip planes and trajectories, whichever step is active', () => {
+    const objects = [object('skull', 'skull-1'), object('brain', 'brain-1')];
+    const approach = path('approach');
+    const stages = [
+      step('Anatomy', objects),
+      step('Craniotomy', objects, { clips: [clip('Axial plane')] }),
+      step('Exposure', objects, { clips: [clip('Axial plane'), clip('Coronal plane', ['skull'])], trajectories: [approach] }),
+    ];
+    const parts = trajectoryParts(approach);
+    const expected = [
+      { clips: ['skull: ', 'brain: '], solids: [], glass: [] },
+      { clips: ['skull: Axial plane', 'brain: Axial plane'], solids: [], glass: [] },
+      { clips: ['skull: Axial plane,Coronal plane', 'brain: Axial plane'], solids: parts.solids, glass: parts.glass },
+    ];
+    for (const active of stages) {
+      open(stages, active.id);
+      for (const position of [0, 0.4, 0.6, 1, 1.4, 1.6, 2]) {
+        showPosition(position);
+        expect(currentStage()).toBe(active); // playing does not change the plan
+        const now = shown(pane());
+        expect(now, `${position}, started on ${active.name}`).toEqual(expected[Math.round(position)]);
+        // What is seen here is what the video shows.
+        expect(now).toEqual(shown(inVideo(position)));
+      }
+      live.playback = null;
+      expect(shown(pane())).toEqual(expected[stages.indexOf(active)]);
+      // A pane beside it keeps showing the step chosen for it.
+      showPosition(2);
+      expect(shown(pane({ label: '', stage: stages[0] }))).toEqual(expected[0]);
+      live.playback = null;
+    }
+  });
+
+  it('treats the old shape of a structure like the structure, while the new one fades in', () => {
+    // "Only Skull": a plane that opens the skull and leaves the brain whole
+    const clips = [clip('Axial plane', ['skull'])];
+    open([step('Anatomy', [object('skull', 'skull-1'), object('brain', 'brain-1')], { clips }), step('Craniotomy', [object('skull', 'skull-2'), object('brain', 'brain-1')], { clips })], 'Anatomy');
+    for (const position of [0, 0.25, 0.75, 1]) {
+      for (const scene of [() => (showPosition(position), pane()), () => inVideo(position)]) {
+        const skulls = scene().items().filter((item) => item.id.startsWith('skull'));
+        expect(skulls.length).toBeGreaterThan(0);
+        for (const item of skulls) expect(item.clips, `${item.id} at ${position}`).toEqual(clips);
+        expect(scene().items().find((item) => item.id === 'brain')!.clips).toEqual([]);
+      }
+    }
+    // Only the skull is to be seen: its old shape included.
+    setView({ isolated: ['skull'] });
+    const ids = (position: number) => (showPosition(position), pane().items().map((item) => item.id));
+    expect(ids(0)).toEqual(['skull:before']);
+    expect(ids(0.4)).toEqual(['skull:before', 'skull']);
+    expect(ids(1)).toEqual(['skull']);
+    setView({ isolated: ['brain'] });
+    expect(ids(0.4)).toEqual(['brain']);
   });
 });

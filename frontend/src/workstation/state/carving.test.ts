@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
-import type { Mesh, Operation, PlanStage, Vec3 } from '@/lib/api/types';
+import type { Mesh, Operation, PlanStage, StageObject, Vec3 } from '@/lib/api/types';
 import type { GeometryClient } from '@/lib/geometry/client';
 import type { ToolSolid } from '@/lib/geometry/contract';
 import { createGeometryEngine } from '@/lib/geometry/engine';
@@ -10,12 +10,15 @@ import { solidProblems } from '@/lib/geometry/testing/inspect';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
 import { burrDepth } from '@/lib/surgery/depth';
 import { surgeryOps } from '@/lib/surgery/worker-ops';
+import { translation } from '@/lib/vec';
+import { live } from '../engine/live';
 import * as sessionModule from '../session';
-import { carve, finish } from './carving';
+import { carve, drop, finish, isCarving, rest, useCarving } from './carving';
 import { findMesh, useCase } from './case';
 import { drillReference, referenceSurface } from './drill-reference';
-import { updateFollowing } from './operations';
-import { currentStage, openPlan, planData } from './plan';
+import { pending, runOperation, updateFollowing } from './operations';
+import { changeData, changeStage, currentStage, openPlan, planData, setByHand } from './plan';
+import { resect } from './surgery';
 
 // A workstation without a browser: the plan and the surfaces in memory, the worker's functions run in this thread.
 vi.mock('../session', async (original) => {
@@ -132,6 +135,36 @@ describe('drilling bone', () => {
     expect(referenceSurface(lost)).toBe('failed');
   });
 
+  it('counts bone that two shown structures share once, in volume and surface', async () => {
+    // A skull that was segmented on its own contains the base that was segmented in a later run. Both are shown.
+    await open({ skull: bone, skull_base: box([20, 20, 20], 4) });
+    const anatomy = currentStage();
+    const half = ((2 / 3) * Math.PI * 64) / 1000;
+    await strokes(['skull', 'skull_base'], 'Drill', 'skull_base_drilling', ball([0, 0, 10], 4));
+    // On the rim of the base, which loses half of what the skull loses there.
+    await strokes(['skull', 'skull_base'], 'Drill', 'skull_base_drilling', ball([10, 0, 10], 4));
+    const { operations } = currentStage();
+    expect(operations.map((o) => o.changes.map((c) => c.mesh_id))).toEqual([['skull', 'skull_base'], ['skull', 'skull_base']]);
+    for (const operation of operations) {
+      expect(value(operation, 'removed')! / half).toBeCloseTo(1, 1);
+      expect(value(operation, 'removed_area')! / disc).toBeCloseTo(1, 1);
+    }
+    expect(useCarving.getState().lastRemovedMl).toBeCloseTo(value(operations[1], 'removed')!, 6);
+
+    expect(await updateFollowing(anatomy.id)).toMatchObject({ kept: [] });
+    const again = currentStage().operations;
+    expect(again.map((o) => o.id)).not.toEqual(operations.map((o) => o.id));
+    again.forEach((o, i) => o.metrics.forEach((m, k) => expect(m.value).toBeCloseTo(operations[i].metrics[k].value, 2)));
+  });
+
+  it('adds up what bones beside each other lose', async () => {
+    await open({ vertebra_l3: box([20, 40, 20], 4, [-10, 0, 0]), vertebra_l4: box([20, 40, 20], 4, [10, 0, 0]) });
+    await strokes(['vertebra_l3', 'vertebra_l4'], 'Drill', 'skull_base_drilling', ball([0, 0, 10], 4));
+    const [operation] = currentStage().operations;
+    expect(operation.changes).toHaveLength(2);
+    expect(value(operation, 'removed')! / (((2 / 3) * Math.PI * 64) / 1000)).toBeCloseTo(1, 1);
+  });
+
   it('reports no surface for what is not bone', async () => {
     await open({ brain: bone });
     await strokes(['brain'], 'Aspirate', 'resection', ball([0, 0, 10], 4));
@@ -171,5 +204,287 @@ describe('aspirating a tumor', () => {
     stage = planData().stages.find((s) => s.id === stage.id)!;
     expect(cavitiesOf(stage).map((o) => o.mesh_id)).toEqual([cavity.mesh_id]);
     expect(volume(shown(stage, cavity.mesh_id))).toBeCloseTo(size, 0);
+  });
+
+  it('opens the brain around it, which fills the same place, with every stroke', async () => {
+    // As segmented: one filled body in which the tumor lies.
+    const brain = icosphere(30, 20);
+    await open({ tumor, brain });
+    const anatomy = currentStage();
+    const lost = () => volume(brain) - volume(shown(currentStage(), 'brain'));
+    const removed = () => currentStage().operations.reduce((sum, o) => sum + value(o, 'removed')! * 1000, 0);
+    await strokes(['tumor'], 'Aspirate tumor', 'resection', ball([0, 0, 15], 6));
+    expect(removed()).toBeGreaterThan(300);
+    expect(lost()).toBeCloseTo(removed(), 0);
+    await strokes(['tumor'], 'Aspirate tumor', 'resection', ball([4, 0, 12], 6), ball([-15, 0, 0], 4));
+    expect(lost()).toBeCloseTo(removed(), 0);
+    expect(solidProblems(shown(currentStage(), 'brain'))).toEqual([]);
+    expect(currentStage().operations.map((o) => (o.params as { around?: string[] }).around)).toEqual([['brain'], ['brain']]);
+    // What the brain lost is where the tumor was: the volume removed is that of the tumor.
+    expect(removed()).toBeCloseTo(volume(tumor) - volume(shown(currentStage(), 'tumor')), 0);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(await updateFollowing(anatomy.id)).toMatchObject({ kept: [] });
+    expect(lost()).toBeCloseTo(removed(), 0);
+  });
+
+  it('opens the brain where the tumor was, also when the cavity was moved or locked since', async () => {
+    const brain = icosphere(30, 20);
+    const set = (meshId: string, change: Partial<StageObject>) => changeStage('Set', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === meshId ? { ...o, ...change } : o)) }));
+    const lost = () => volume(brain) - volume(shown(currentStage(), 'brain'));
+    const removed = () => volume(tumor) - volume(shown(currentStage(), 'tumor'));
+    const aside = translation([0, 18, 0]);
+    const ways: Record<string, (cavity: string) => void> = {
+      // Beside the tumor, still inside the brain.
+      moved: (cavity) => setByHand('Move', { mesh_id: cavity, transform: aside }),
+      // Taken out while the brain was hidden, which has kept what was removed then.
+      locked: (cavity) => { set(cavity, { locked: true }); set('brain', { visible: true }); },
+    };
+    for (const [way, change] of Object.entries(ways)) {
+      await open({ tumor, brain });
+      const anatomy = currentStage();
+      if (way === 'locked') set('brain', { visible: false });
+      await strokes(['tumor'], 'Aspirate tumor', 'resection', ball([0, 0, 15], 6));
+      const [first] = cavitiesOf(currentStage());
+      change(first.mesh_id);
+      await strokes(['tumor'], 'Aspirate tumor', 'resection', ball([4, 0, 12], 6));
+      expect(lost(), way).toBeCloseTo(removed(), 0);
+      // That cavity stays as it was left. What is removed from then on is one cavity more.
+      const [untouched, next, ...none] = cavitiesOf(currentStage());
+      expect(untouched, way).toEqual({ ...first, ...(way === 'moved' ? { transform: aside } : { locked: true }) });
+      expect(none, way).toEqual([]);
+      await strokes(['tumor'], 'Aspirate tumor', 'resection', ball([-15, 0, 0], 4));
+      expect(lost(), way).toBeCloseTo(removed(), 0);
+      expect(cavitiesOf(currentStage()).map((o) => o.mesh_id), way).toEqual([first.mesh_id, next.mesh_id]);
+      expect(volume(shown(currentStage(), first.mesh_id)) + volume(shown(currentStage(), next.mesh_id)), way).toBeCloseTo(removed(), 0);
+      expect(solidProblems(shown(currentStage(), 'brain')), way).toEqual([]);
+
+      await runOperation(resect, { meshId: 'tumor', method: 'complete', rimMm: 0, corridor: null, around: ['brain'] }, 'Resecting');
+      const complete = () => {
+        expect(lost(), way).toBeCloseTo(volume(tumor), 0);
+        expect(cavitiesOf(currentStage()).reduce((sum, o) => sum + volume(shown(currentStage(), o.mesh_id)), 0), way).toBeCloseTo(volume(tumor), 0);
+      };
+      complete();
+      expect(await updateFollowing(anatomy.id), way).toMatchObject({ kept: [], changed: [] });
+      complete();
+      expect(toast.error).not.toHaveBeenCalled();
+    }
+  }, 60_000);
+
+  it('keeps the strokes when the brain cannot be opened, and leaves a locked or hidden one alone', async () => {
+    // Not closed: a surface with a hole in it is no solid.
+    const whole = icosphere(30, 20);
+    const torn = { positions: whole.positions, indices: whole.indices.slice(3) };
+    await open({ tumor, brain: torn });
+    await strokes(['tumor'], 'Aspirate tumor', 'resection', ball([0, 0, 15], 6));
+    await strokes(['tumor'], 'Aspirate tumor', 'resection', ball([0, 0, 12], 6));
+    expect(currentStage().operations.map((o) => o.changes.some((c) => c.mesh_id === 'brain'))).toEqual([false, false]);
+    expect(currentStage().operations.every((o) => value(o, 'removed')! > 0.05)).toBe(true);
+    expect(toast.error).not.toHaveBeenCalled();
+    // Said once, not after every pause.
+    expect(vi.mocked(toast.info).mock.calls.map(([title]) => title)).toEqual(['What was removed is not cut out of brain. brain has 1 hole. Use Repair > Fill holes first.']);
+
+    for (const change of [{ locked: true }, { visible: false }]) {
+      await open({ tumor, brain: whole });
+      changeStage('Set', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === 'brain' ? { ...o, ...change } : o)) }));
+      await strokes(['tumor'], 'Aspirate tumor', 'resection', ball([0, 0, 15], 6));
+      expect(currentStage().operations[0].changes.map((c) => c.mesh_id)).toEqual(['tumor', cavitiesOf(currentStage())[0].mesh_id]);
+    }
+  });
+
+  it('keeps the strokes when the brain cannot be loaded', async () => {
+    const meshes = await open({ tumor, brain: icosphere(30, 20) });
+    const { exact } = meshes;
+    vi.spyOn(meshes, 'exact').mockImplementation((id) => (id === 'brain-v1' ? null : exact.call(meshes, id)));
+    vi.spyOn(meshes, 'load').mockRejectedValue(new Error('offline'));
+    await strokes(['tumor'], 'Aspirate tumor', 'resection', ball([0, 0, 15], 6));
+    const [operation] = currentStage().operations;
+    expect(operation.changes.map((c) => c.mesh_id)).toEqual(['tumor', cavitiesOf(currentStage())[0].mesh_id]);
+    // When the step is computed again, the brain is opened after all.
+    expect(operation.params).toMatchObject({ around: ['brain'] });
+    expect(vi.mocked(toast.error).mock.calls.map(([title]) => title)).toEqual(['What was removed is not cut out of brain and edema']);
+  });
+
+  it('takes a tumor out of the step of which it leaves nothing, also when the step is computed again', async () => {
+    // A small remnant beside the tumor, taken with one touch of a wide tip.
+    const remnant = icosphere(3, 6, [0, 0, 25]);
+    await open({ tumor, tumor_remnant: remnant });
+    const anatomy = currentStage();
+    await strokes(['tumor', 'tumor_remnant'], 'Aspirate tumor', 'resection', ball([0, 0, 25], 6));
+    const check = () => {
+      const stage = currentStage();
+      // An empty surface would be left otherwise, which the server does not store.
+      expect(stage.objects.map((o) => o.mesh_id)).toEqual(['tumor', cavitiesOf(stage)[0].mesh_id]);
+      expect(stage.operations[0].changes.find((c) => c.mesh_id === 'tumor_remnant')).toMatchObject({ before_version_id: 'tumor_remnant-v1', after_version_id: null });
+      expect(value(stage.operations[0], 'removed')! * 1000).toBeCloseTo(volume(remnant), 1);
+      expect(volume(shown(stage, cavitiesOf(stage)[0].mesh_id))).toBeCloseTo(volume(remnant), 1);
+    };
+    check();
+    expect(await updateFollowing(anatomy.id)).toMatchObject({ kept: [] });
+    check();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('refuses strokes on a surface that the case replaced before they were stored', async () => {
+    const meshes = await open({ tumor });
+    carve(['tumor'], ball([0, 0, 15], 6), 'Aspirate tumor', 'resection');
+    await meshes.put('tumor-v2', icosphere(18, 16));
+    changeStage('Follow the case', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, version_id: 'tumor-v2' })) }));
+    await finish();
+    expect(planData().stages).toHaveLength(1);
+    expect(currentStage().objects.map((o) => o.version_id)).toEqual(['tumor-v2']);
+    expect(toast.error).toHaveBeenCalledWith('The last strokes were not kept', expect.objectContaining({ message: 'The structure was changed while the tool was running. Try again.' }));
+  });
+});
+
+describe('strokes made while the last ones are being stored', () => {
+  const tumor = icosphere(15, 16);
+  const brain = icosphere(30, 20);
+  const volume = (mesh: MeshData): number => enclosedVolume(mesh)!;
+  const aspirate = (...tools: ToolSolid[]): void => tools.forEach((tool) => carve(['tumor'], tool, 'Aspirate tumor', 'resection'));
+  const [first, second, third] = [ball([0, 0, 15], 6), ball([4, 0, 12], 6), ball([-15, 0, 0], 4)];
+  const lost = (stage: PlanStage, meshId: string, whole: MeshData) => volume(whole) - volume(shown(stage, meshId));
+  const packed = (operation: Operation) => (operation.params as unknown as { strokes: number[] }).strokes;
+
+  it('are shown at once and removed after that, as when the hand had waited', async () => {
+    await open({ tumor, brain });
+    aspirate(first);
+    await finish();
+    aspirate(second, third);
+    await finish();
+    const waited = lost(currentStage(), 'tumor', tumor);
+
+    await open({ tumor, brain });
+    aspirate(first);
+    const stored = finish();
+    expect(useCarving.getState().writing).toBe(true);
+    aspirate(second, third);
+    // The tool finds its way through what is gone.
+    expect(live.objects.get('tumor')?.carve?.slice(-2)).toEqual([second, third].map((tool) => expect.objectContaining({ radius: (tool as { radius: number }).radius })));
+    await stored;
+    const stage = currentStage();
+    expect(planData().stages.map((s) => s.operations.length)).toEqual([0, 2]);
+    expect(stage.operations.map(packed)).toEqual([[0, 0, 15, 0, 0, 15, 6, 0], [4, 0, 12, 4, 0, 12, 6, 0, -15, 0, 0, -15, 0, 0, 4, 0]]);
+    expect(lost(stage, 'tumor', tumor) / waited).toBeCloseTo(1, 3);
+    expect(lost(stage, 'brain', brain)).toBeCloseTo(lost(stage, 'tumor', tumor), 0);
+    expect(cavitiesOf(stage)).toHaveLength(1);
+    expect([isCarving(), pending.current, live.objects.size, useCarving.getState().active, useCarving.getState().writing]).toEqual([false, null, 0, false, false]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('wait for the next pause of the hand', async () => {
+    await open({ tumor });
+    const { geometry } = sessionModule.session();
+    const { carverCommit } = geometry;
+    let go = (): void => undefined;
+    const ready = new Promise<void>((resolve) => (go = resolve));
+    const storing = vi.spyOn(geometry, 'carverCommit').mockImplementationOnce(async (...args) => {
+      await ready;
+      return carverCommit(...args);
+    });
+    aspirate(first);
+    rest();
+    await vi.waitFor(() => expect(storing).toHaveBeenCalled(), { timeout: 5000 });
+    aspirate(second);
+    rest();
+    go();
+    await vi.waitFor(() => expect(currentStage().operations).toHaveLength(1), { timeout: 5000 });
+    expect(isCarving()).toBe(true);
+    // The hand goes on: one operation for all that was done until it rests.
+    aspirate(third);
+    rest();
+    await vi.waitFor(() => expect(currentStage().operations).toHaveLength(2), { timeout: 5000 });
+    await finish();
+    expect(currentStage().operations.map((o) => packed(o).length / 8)).toEqual([1, 2]);
+  }, 20_000);
+
+  it('keep the name they were made with, also the one that begins with another name', async () => {
+    await open({ skull: box([40, 40, 20], 4) });
+    carve(['skull'], ball([-8, 0, 10], 4), 'Drill sphenoid wing', 'skull_base_drilling');
+    carve(['skull'], ball([8, 0, 10], 4), 'Drill anterior clinoid process', 'skull_base_drilling');
+    carve(['skull'], ball([8, 0, 9], 4), 'Drill anterior clinoid process', 'skull_base_drilling');
+    carve(['skull'], ball([0, 12, 10], 4), 'Drill sphenoid wing', 'skull_base_drilling');
+    await finish();
+    expect(currentStage().operations.map((o) => [o.label, packed(o).length / 8])).toEqual([['Drill sphenoid wing', 1], ['Drill anterior clinoid process', 2], ['Drill sphenoid wing', 1]]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('are not held up by a stroke on a structure that is locked', async () => {
+    await open({ tumor, bone: box([4, 4, 4]) });
+    const lock = (locked: boolean) => changeStage(locked ? 'Lock' : 'Unlock', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, locked })) }));
+    lock(true);
+    aspirate(first);
+    await finish();
+    expect([isCarving(), pending.current, useCarving.getState().active, useCarving.getState().writing]).toEqual([false, null, false, false]);
+    lock(false);
+    aspirate(second);
+    await finish();
+    expect(currentStage().operations.map(packed)).toEqual([[4, 0, 12, 4, 0, 12, 6, 0]]);
+    // Nor does a hole stay on the screen where none was made.
+    aspirate(ball([0, 0, 60], 3));
+    const stored = finish();
+    lock(true);
+    carve(['bone'], ball([4, 0, 0], 2), 'Drill', 'skull_base_drilling');
+    await stored;
+    expect(currentStage().operations).toHaveLength(1);
+    expect(live.objects.size).toBe(0);
+  });
+
+  it('are the only ones that can still be taken back', async () => {
+    await open({ tumor });
+    aspirate(first);
+    const stored = finish();
+    aspirate(second);
+    drop();
+    expect(live.objects.get('tumor')?.carve ?? []).toHaveLength(1);
+    aspirate(third);
+    await stored;
+    expect(currentStage().operations.map(packed)).toEqual([[0, 0, 15, 0, 0, 15, 6, 0], [-15, 0, 0, -15, 0, 0, 4, 0]]);
+  });
+
+  it('are not kept either when the last ones could not be, and that is said', async () => {
+    const meshes = await open({ tumor });
+    aspirate(first);
+    await meshes.put('tumor-v2', icosphere(18, 16));
+    changeStage('Follow the case', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, version_id: 'tumor-v2' })) }));
+    const stored = finish();
+    aspirate(second);
+    await stored;
+    expect(planData().stages).toHaveLength(1);
+    expect(vi.mocked(toast.error).mock.calls.map(([title]) => title)).toEqual(['The last strokes were not kept']);
+    expect([isCarving(), pending.current, live.objects.size]).toEqual([false, null, 0]);
+  });
+
+  it('are gone with the step they were made in', async () => {
+    await open({ tumor, bone: box([4, 4, 4]) });
+    aspirate(first);
+    await finish();
+    const step = currentStage().id;
+    aspirate(second);
+    const stored = finish();
+    carve(['bone'], ball([4, 0, 0], 2), 'Drill', 'skull_base_drilling');
+    changeData('Delete step', (data) => ({ ...data, stages: data.stages.filter((stage) => stage.id !== step), active_stage_id: data.stages[0].id }));
+    await stored;
+    expect(planData().stages.map((stage) => stage.operations.length)).toEqual([0]);
+    expect([isCarving(), pending.current, live.objects.size]).toEqual([false, null, 0]);
+  });
+
+  it('go into the step they were made in when another one is shown by then', async () => {
+    await open({ tumor });
+    const anatomy = currentStage().id;
+    aspirate(first);
+    await finish();
+    const step = currentStage().id;
+    aspirate(second);
+    const stored = finish();
+    aspirate(third);
+    changeData('Go to step', (data) => ({ ...data, active_stage_id: anatomy }), { undoable: false });
+    await stored;
+    const [untouched, stage] = planData().stages;
+    expect(currentStage().id).toBe(anatomy);
+    expect(untouched.operations).toHaveLength(0);
+    expect(stage.id).toBe(step);
+    expect(stage.operations.map((o) => packed(o).length / 8)).toEqual([1, 1, 1]);
+    expect(live.objects.size).toBe(0);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

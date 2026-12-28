@@ -4,7 +4,7 @@ import { TriangleTree } from './bvh';
 import { subtractTools } from './cut';
 import { thickenSurface } from './extrude';
 import { countSelfIntersections } from './intersections';
-import { emptyMesh, type MeshData } from './mesh';
+import { emptyMesh, type MeshData, type Vec3 } from './mesh';
 import { mergeMeshes } from './parts';
 import { simplifyMesh } from './simplify';
 import { inspect, sampledDistance, solidProblems } from './testing/inspect';
@@ -57,6 +57,24 @@ describe('simplifyMesh', () => {
       expect(result.indices.length).toBeLessThan(simplifyMesh(shell, { toleranceMm: thicknessMm / 4 }).mesh.indices.length);
       expect(errorMm).toBeGreaterThanOrEqual(Math.max(sampledDistance(shell, result), sampledDistance(result, shell, 20)) - 1e-6);
     }
+  });
+  it('does not pay with the rest of the shape for triangles that parts need where they touch', () => {
+    // cubes that share an edge, and a wall half and half: flat faces, so there is nothing to lose
+    const cube = box([10, 10, 10], 4);
+    for (const [first, second] of [[[0, 0, 0], [10, 10, 0]], [[0, 0, 0], [0, 10, 10]], [[5, 5, 5], [15, 15, 5]], [[0, 0, 0], [10, 5, 0]]] as [Vec3, Vec3][]) {
+      const touching = mergeMeshes([translated(cube, first), translated(cube, second)]);
+      for (const targetTriangles of [200, 60, 24]) {
+        const { mesh: result, errorMm } = simplifyMesh(touching, { targetTriangles });
+        expect(errorMm).toBeLessThan(0.01);
+        expect(sampledDistance(touching, result)).toBeLessThan(0.01);
+        expect(signedVolume(result)).toBeCloseTo(2000, 1);
+        expect(result.indices.length).toBeLessThan(touching.indices.length);
+      }
+    }
+    // the spot where two balls touch keeps its triangles, and the balls stay as round as they would be apart
+    const ball = icosphere(10, 24);
+    const pair = (distance: number) => simplifyMesh(mergeMeshes([ball, translated(ball, [distance, 0, 0])]), { targetTriangles: 80 }).errorMm;
+    expect(pair(20)).toBeLessThan(1.05 * pair(100));
   });
   it('does not hide a lost detail far smaller than the new triangles', async () => {
     const { mesh: dented } = await subtractTools(box([200, 200, 20], 1), [{ kind: 'capsule', a: [31, -17, 10], b: [31, -17, 9.5], radius: 0.4 }]);

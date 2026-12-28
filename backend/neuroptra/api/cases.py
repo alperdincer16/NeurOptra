@@ -98,7 +98,7 @@ def create_case(body: CaseIn, rt: RuntimeDep, db: DbSession, principal: SignedIn
 @router.post("/sample", status_code=202)
 def create_sample(body: SampleIn, rt: RuntimeDep, db: DbSession, principal: SignedIn) -> SampleOut:
     refuse_read_only_role(principal.user)
-    check_quota(rt.settings, cases.used_bytes(db, principal.user.id), 0)
+    check_quota(rt.settings, cases.used_bytes(db, principal.user.id), 0, own=True)
     # Both texts are replaced by those of the sample once it is ready
     texts = CaseIn(case_identifier="SAMPLE", name=f"Sample case ({body.sample})")
     case = cases.create(db, rt, principal.user, texts, is_sample=True)
@@ -169,7 +169,7 @@ def duplicate_case(body: CaseDuplicateIn, ctx: CaseContribute) -> CaseOut:
     """Whoever may open a case may take its files along, so no permission to edit is needed."""
     with ctx.rt.db.read() as db:
         size = cases.storage_by_case(db, [ctx.case.id]).get(ctx.case.id, 0)
-        check_quota(ctx.rt.settings, cases.used_bytes(db, ctx.user.id), size)
+        check_quota(ctx.rt.settings, cases.used_bytes(db, ctx.user.id), size, own=True)
     copy = Duplicate(
         ctx.rt,
         ctx.case,
@@ -181,7 +181,8 @@ def duplicate_case(body: CaseDuplicateIn, ctx: CaseContribute) -> CaseOut:
     ctx.db.after_rollback(copy.discard)
     ctx.db.after_commit(copy.keep)
     case = copy.insert(ctx.db)
-    require_room(ctx.db, ctx.rt.settings, ctx.user.id)  # another copy may have been made meanwhile
+    # Another copy may have been made meanwhile
+    require_room(ctx.db, ctx.rt.settings, ctx.user.id, own=True)
     ctx.audit("case.duplicated", "case", ctx.case.id, {"copy": case.id, "with_plans": body.include_plans})
     created = CaseContext(ctx.rt, ctx.db, ctx.principal, case, "owner")
     created.audit("case.created", "case", case.id, {"copy_of": ctx.case.id})

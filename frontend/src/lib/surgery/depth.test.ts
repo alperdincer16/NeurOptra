@@ -140,7 +140,7 @@ describe('a bite under a depth limit', () => {
     expect(limitedBite(round(2), { center, from }, DOWN, 1, 4, [ridge])).toEqual({ center, from });
   });
 
-  it('makes no bite where the burr is put beyond the limit, as on slices', () => {
+  it('makes no bite where the burr is put beyond the limit', () => {
     // No feed: the burr is where the pointer is.
     expect(limitedBite(round(2), { center: [0, 0, -1], from: null }, DOWN, 0, 2, [thick])).toBeNull();
     expect(limitedBite(round(2), { center: [0, 0, 0.5], from: null }, DOWN, 0, 2, [thick])).toEqual({ center: [0, 0, 0.5], from: null });

@@ -305,7 +305,7 @@ def _cleanup(_: argparse.Namespace) -> int:
         failed = maintenance.cleanup(rt)
     if failed:
         raise CommandError(f"These steps failed, see the log above: {', '.join(failed)}.")
-    print("Expired uploads, sessions and links and files without a case are removed.")
+    print("Removed: expired uploads, sessions and links, files without a case, deleted models no plan shows.")
     return 0
 
 

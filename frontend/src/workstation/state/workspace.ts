@@ -1,6 +1,7 @@
 /** Opening and closing the workstation, redrawing on changes, and remembering the layout. */
+import { confirm, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
-import type { Mesh, Plan, Segmentation } from '@/lib/api/types';
+import type { Mesh, Segmentation } from '@/lib/api/types';
 import { usePreferences } from '@/lib/preferences';
 import { incisionPreset, usualIncision } from '@/lib/surgery/presets';
 import { clearLive } from '../engine/live';
@@ -9,18 +10,20 @@ import { closeSession, hasSession, openSession, session, type Session } from '..
 import { mainScene, redrawAll, redrawOverlays, redrawScenes, redrawSlices, slicePanes } from '../views/panes';
 import { withCorridor } from './access';
 import { analyzeTrajectory, resetAnalysis, useAnalysis } from './analysis';
-import { findMesh, findSeries, loadCase, resetCase, useCase } from './case';
-import { caseVersion, changePlan, currentStage, localVersions, openPlan, resetPlan, startReleasing, usePlan } from './plan';
-import { adoptMeshes } from './plan-data';
+import { checkAccess, findMesh, findSeries, loadCase, resetCase, useCase } from './case';
+import { followCase, strayCorrections } from './corrections';
+import { changePlan, currentStage, localVersions, resetPlan, startReleasing, usePlan } from './plan';
 import { watchSelection } from './edit';
-import { resetMaskEdits, saveMasks, hasUnsavedMasks } from './masks';
-import { useBusy } from './operations';
-import { leavePlan, newestMeshes, planMeshes, save, startAutosave, storesMeshes } from './sync';
+import { dropMaskEdits, resetMaskEdits, saveMasks, hasUnsavedMasks, useMaskEdit } from './masks';
+import { pending, useBusy } from './operations';
+import { loadPlan, showPlan } from './show-plan';
+import { chooseCorrection, dropPlan, endWork, following, hasUnsaved, idle, isGivenUp, leavePlan, save, saveAsBranch, startAutosave, unsavedSteps } from './sync';
 import { resetExposure } from './exposure';
 import { resetAcPc } from './stereotaxy';
 import { resetMeasures } from './measures';
 import { DEFAULTS, setOptions, SPINAL_DEFAULTS, useOptions } from './tool-options';
 import { resetTracts, useTracts } from './tracts';
+import { useUi } from './ui';
 import { resetView, restoreView, savedView, setView, SLICE_KINDS, useView, view, type LayoutKey, type ViewState } from './view';
 
 const PREFERRED_LAYOUT: Record<string, LayoutKey> = { quad: 'quad', '3d': 'main3d', slices: 'slices' };
@@ -49,13 +52,10 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     const { plans, series, case: record } = useCase.getState();
     const remembered = typeof saved.planId === 'string' ? saved.planId : null;
     const wanted = planId ?? remembered ?? [...plans].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]?.id ?? null;
-    const plan: Plan | null = wanted && plans.some((p) => p.id === wanted) ? await api.plans.get(wanted) : null;
-    const meshes = signal.aborted ? [] : await planMeshes(plan);
+    const loaded = await loadPlan(plans.some((p) => p.id === wanted) ? wanted : null);
     if (signal.aborted) return nothing;
-    openPlan(plan, meshes, `Plan ${plans.length + 1}`);
-    changePlan('', (document) => ({ ...document, data: adoptMeshes(document.data, meshes) }), { undoable: false });
-    // Following the case is not a change of the plan by the user.
-    usePlan.setState({ status: 'saved' });
+    const { plan } = loaded;
+    showPlan(loaded, { name: `Plan ${plans.length + 1}` });
 
     const first = findSeries(record?.reference_series_id ?? null) ?? series[0];
     setView({ seriesId: first?.id ?? null, layout: PREFERRED_LAYOUT[usePreferences.getState().preferences?.default_layout ?? ''] ?? 'quad' });
@@ -81,9 +81,11 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     return nothing;
   }
   return () => {
+    choice += 1;
     closing = (async () => {
-      await Promise.all([save(), saveMasks()]);
+      await Promise.all([keepPlan(), saveMasks()]);
       stop.forEach((f) => f());
+      useUi.setState({ dialog: null });
       clearLive();
       resetAnalysis();
       resetMeasures();
@@ -101,45 +103,109 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
   };
 }
 
+/** Counts the plans that were chosen. The last choice counts, whichever plan arrives first. */
+let choice = 0;
 /**
- * Opens another plan of the same case. Unsaved work is stored first. When that is not possible the
- * user decides whether it may go: false means that the plan that was open stays open.
+ * Opens another plan of the same case. It is loaded first; right before it takes the place of the
+ * open one, that is stored. When this is not possible the user decides whether the changes may go:
+ * false means that the plan that was open stays open. `discard` leaves out storing and asking, for a
+ * plan that was just deleted on purpose.
  */
-export async function switchPlan(planId: string | null, stageId?: string): Promise<boolean> {
-  if (!(await leavePlan())) return false;
-  const plan = planId ? await api.plans.get(planId) : null;
-  clearLive();
-  resetMeasures();
-  resetExposure();
-  resetAcPc();
-  const meshes = await planMeshes(plan);
-  openPlan(plan, meshes, `Plan ${useCase.getState().plans.length + 1}`);
-  changePlan('', (d) => ({ ...d, data: { ...adoptMeshes(d.data, meshes), ...(stageId ? { active_stage_id: stageId } : {}) } }), { undoable: false });
-  usePlan.setState({ status: 'saved' });
-  const url = new URL(window.location.href);
-  if (planId) url.searchParams.set('plan', planId);
-  else url.searchParams.delete('plan');
-  window.history.replaceState(null, '', url);
-  setView({ selectedTrajectory: null, selectedMeasurement: null, isolated: null });
+export async function switchPlan(planId: string | null, stageId?: string, { discard = false }: { discard?: boolean } = {}): Promise<boolean> {
+  const turn = ++choice;
+  const outdated = () => turn !== choice;
+  for (;;) {
+    const loaded = await loadPlan(planId).catch((error: unknown) => {
+      if (outdated()) return null;
+      throw error;
+    });
+    if (!loaded || outdated()) return false;
+    if (discard) await dropPlan();
+    else if (!(await leavePlan())) return false;
+    if (outdated()) return false;
+    const { meta } = usePlan.getState();
+    // The open plan itself, loaded again: what was stored meanwhile must not be lost.
+    if (loaded.plan && loaded.plan.id === meta.id && loaded.plan.revision < meta.revision) continue;
+    showPlan(loaded, { name: `Plan ${useCase.getState().plans.length + 1}`, stageId });
+    const url = new URL(window.location.href);
+    if (planId) url.searchParams.set('plan', planId);
+    else url.searchParams.delete('plan');
+    window.history.replaceState(null, '', url);
+    return true;
+  }
+}
+
+/**
+ * Before the workstation is left by a link: the plan and the segmentations are stored, and the user
+ * decides about what cannot be. False means: stay.
+ */
+export async function leaveWorkspace(): Promise<boolean> {
+  await saveMasks();
+  const { unsaved, keeping, replacing, error } = useMaskEdit.getState();
+  // About edits that are being kept as a new segmentation, or replaced by a stored version, the user has decided already.
+  const ids = Object.keys(unsaved).filter((id) => !keeping[id] && !replacing[id]);
+  const ok = !ids.length || (await confirm({
+    title: `Edits of ${namesOf(ids).join(', ')} are not saved`,
+    body: `${error ?? 'They are still on their way to the server.'} If you go on, they are lost.`,
+    confirmLabel: 'Discard edits',
+    danger: true,
+  }));
+  if (!ok || !(await leavePlan())) return false;
+  ids.forEach(dropMaskEdits);
   return true;
+}
+const namesOf = (ids: string[]): string[] => ids.map((id) => `“${useCase.getState().segmentations.find((s) => s.id === id)?.name ?? 'A segmentation'}”`);
+
+const LONGEST_WAIT_MS = 15_000;
+/**
+ * The workstation closes without a question, e.g. by the Back button of the browser. Everything is
+ * stored that can be, work that its plan cannot hold any more as a new plan, and what is lost is said.
+ */
+async function keepPlan(): Promise<void> {
+  if (isGivenUp()) return idle(); // corrections may still be on their way back
+  const { name, id } = usePlan.getState().meta;
+  let kept: { why: string | null; name: string } | null = null;
+  try {
+    // Without its view a task may never end.
+    if (useBusy.getState().label) await Promise.race([endWork(), new Promise((resolve) => setTimeout(resolve, LONGEST_WAIT_MS))]);
+    await pending.current?.finish();
+    // Something may change while saving, one conflict can follow another, and only a second attempt finds out what became of a lost answer.
+    for (let i = 0, failed = 0; i < 20 && failed < 2; i++) {
+      const { status, conflict, saveError: why } = usePlan.getState();
+      if (status !== 'conflict') await save();
+      else if (conflict?.kind === 'correction') {
+        toast.warn(`Your correction of “${findMesh(conflict.meshId)?.name}” was not kept`, { description: 'It was changed elsewhere in the meantime, and the workstation was closed before you had chosen between the two.', durationMs: 0 });
+        await chooseCorrection(false);
+      } else {
+        kept = { why, name: conflict?.kind === 'deleted' ? name : `${name}, my version` };
+        await saveAsBranch(kept.name).catch((error: unknown) => {
+          if (usePlan.getState().status === 'conflict') throw error; // its objects could not be read
+        });
+      }
+      if (!hasUnsaved()) break;
+      if (useCase.getState().readOnly || usePlan.getState().status === 'failed') failed += 1;
+    }
+    if (hasUnsaved()) throw new Error(useCase.getState().ended ?? usePlan.getState().saveError ?? 'The latest changes were not stored.');
+    if (kept) toast.warn(`Your version of “${name}” was kept as a new plan`, { description: `${kept.why} The new plan is called “${kept.name}”.`, durationMs: 0 });
+  } catch (error) {
+    const { names, sure } = strayCorrections();
+    const several = names.length > 1;
+    const except = names.length ? `, except your correction${several ? 's' : ''} of ${names.join(', ')}: the case ${sure ? 'has' : 'may have'} ${several ? 'them' : 'it'} already` : '';
+    toast.error(`“${name}” was not saved`, `${error instanceof Error ? error.message : 'Saving failed.'} ${id ? 'The changes since it was last saved are lost' : 'This plan is lost'}${except}.`);
+  }
+}
+
+/** The person may no longer change the case. What is not stored stays in this window, and that is said once. */
+function sayEnded(why: string): void {
+  const masks = Object.keys(useMaskEdit.getState().unsaved);
+  const parts = [...(hasUnsaved() ? unsavedSteps().map((label) => `“${label}”`) : []), ...namesOf(masks).map((name) => `edits of ${name}`)];
+  const more = parts.length - 5;
+  const named = parts.length ? `${parts.slice(0, 5).join(', ')}${more > 0 ? ` and ${more} more` : ''}` : 'your latest changes';
+  toast.error('Your changes are no longer saved', `${why} ${hasUnsaved() || masks.length ? `Not stored: ${named}. They stay here as long as this page is open.` : 'Everything you did before is stored.'}`);
 }
 
 /** The surfaces of the case changed: the open plan follows. */
-export function followMeshes(changed: Mesh[], before: Mesh[]): void {
-  // What saving the plan changed in the case is what the plan asked for. It is not a change to follow.
-  if (storesMeshes()) return;
-  const meshes = newestMeshes(changed, before);
-  const { document } = usePlan.getState();
-  const { data, corrected } = document;
-  // A correction that was undone here counts on neither side, also while the case still has it.
-  const counted = (mesh: Mesh): Mesh => ({ ...mesh, current_version: { ...mesh.current_version, id: caseVersion(mesh, document) } });
-  const adopted = adoptMeshes(data, meshes.map(counted), before.map(counted));
-  // A correction of this plan that was replaced in the case since, e.g. by a new surface from the mask, no longer counts.
-  const earlier = new Map(before.map((mesh) => [mesh.id, mesh.current_version.id]));
-  const outdated = meshes.filter((mesh) => mesh.id in corrected && corrected[mesh.id] === earlier.get(mesh.id) && mesh.current_version.id !== corrected[mesh.id]).map((mesh) => mesh.id);
-  if (adopted === data && !outdated.length) return;
-  changePlan('', (d) => ({ data: adopted, corrected: outdated.length ? Object.fromEntries(Object.entries(d.corrected).filter(([id]) => !outdated.includes(id))) : d.corrected }), { undoable: false });
-}
+export const followMeshes = (changed: Mesh[], before: Mesh[]): void => following(() => followCase(changed, before));
 
 // ---------------------------------------------------------------- redrawing
 
@@ -187,7 +253,12 @@ function connect(current: Session): () => void {
       }
       if (state.meshes !== before.meshes) followMeshes(state.meshes, before.meshes);
       if (state.tractograms !== before.tractograms) redrawAll();
+      if (state.ended && state.ended !== before.ended) sayEnded(state.ended);
+      // The person may change the case again: edits of masks that had to wait are stored.
+      if (before.readOnly && !state.readOnly) void saveMasks();
     }),
+    // A mask can be the first thing that is refused after access to the case has ended.
+    useMaskEdit.subscribe((state, before) => state.failure !== before.failure && state.failure && void checkAccess().catch(() => undefined)),
     useAnalysis.subscribe(redrawOverlays),
     useTracts.subscribe(() => queueAnalysis()),
     current.images.subscribe(redrawAll),

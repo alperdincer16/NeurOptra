@@ -40,11 +40,11 @@ which 39 run only on request because they are slow), 329 for the frontend, and t
   complete resection, followed by the report, the presentation, the table of measurements, the
   surfaces and the masks. The exported volumes add up to within 0.01 mL (the skull lost what the bone
   flap and the drill took; the brain lost what the corridor took). The outlines were looked at on the
-  slices by an engineer, not by a physician, and the outline of the tumor was a rough one made for
-  this test. No thresholds were tuned to this examination. What the server stored, listed and
+  slices by the AI assistant that wrote the program, not by a physician, and the outline of the tumor
+  was a rough one made for this test. No thresholds were tuned to this examination. What the server stored, listed and
   exported was then searched for the identifiers in the headers of the original files. None was found
   in the stored images, the exports, the answers of the API or the logs. One was found in the
-  database: the name of the uploaded archive, which de-identification did not cover.
+  database: the name of the uploaded archive. De-identification has covered the names of files since then.
 
 ## Mesh editing
 
@@ -55,10 +55,11 @@ cases.
 * Every operation was run in Chromium on a brain surface of 262,000 triangles.
 * 757 damaged surfaces (holes, flipped triangles, duplicated or stray vertices, zero-area triangles,
   crossing parts) went through 23 operations without an exception and without invalid numbers.
-* Boolean operations use Manifold and require closed surfaces; an open surface is refused with a
-  message instead of being cut wrongly.
+* Boolean operations use Manifold and require closed surfaces; an open surface, or one with a part that
+  is inside out, is refused with a message instead of being cut wrongly. **Repair** turns such a part the
+  right way.
 * An edited surface is compared with its original. The largest and the mean distance are stored with
-  every version, and a version beyond the tolerance of the case is marked.
+  every version, and a version that is more than 1 mm away somewhere is marked.
 * The tools of the workstation are tested on structures that were moved, turned and scaled by hand: every
   length is in millimeters of the case. A calculation ends after 10 minutes, or when the user stops it,
   and then changes nothing.
@@ -79,24 +80,27 @@ Time for a surface of 200,000 triangles on one core of a shared computer, in mil
 
 | Operation | Limit |
 |---|---|
-| Smoothing | Taubin smoothing loses 2 to 6 % of the volume of vessels that are one voxel thick; Laplacian smoothing shrinks thin vessels visibly. |
+| Smoothing | Taubin smoothing loses 2 to 6 % of the volume of vessels that are one voxel thick; Laplacian smoothing shrinks thin vessels visibly. The tool warns above 1 mm of movement or 5 % of the volume; a thin branch on a thick structure can still shrink without a warning. The volume of an open structure is measured with flat lids over its openings. A sheet has none, and where a tool closes openings whose lids would be more than a quarter of the surface, the volumes are not compared. |
 | Remesh | Costs thin vessels 4 to 11 % of their volume. |
-| Make watertight | Rounds edges and can lose walls thinner than one voxel of its grid. |
+| Make watertight | Rounds edges and can lose walls thinner than one voxel of its grid. Openings are closed with interpolated surface; the tool names its distance from the old one from 0.05 mm on and warns above 1 mm. |
 | Fill holes | Closes an opening with a flat patch. On a sphere of 40 mm the patch is 0.04 mm off for an opening of 20°, 0.7 mm for 40° and 5.5 mm for 60°. |
-| Repair | Finds self-intersections but does not remove them. |
+| Repair | Finds self-intersections but does not remove them. It turns parts that are inside out. A part that faces inwards is taken for a cavity, and left as it is, while at least two thirds of it lie in the solid around it; what lies in another cavity is left out of this count. |
 | Simplify | May keep more triangles than asked when fewer would change the shape. |
 | Extrude | Can cross itself in hollows. |
 | Thicken | Becomes thinner in tight grooves without saying so. |
 | Mask from a surface | Within 6 % of the volume for thin vessels at 1 mm voxels. The mask of a structure that was moved lies where the step shows it. |
-| Merge | Does not join surfaces. Solids that share more than 1 mm³ are refused, because the volume would count the shared part twice. A structure that was merged from overlapping solids before this rule still does. |
+| Merge | Does not join surfaces. Solids that share more than 1 mm³ are refused, because the volume would count the shared part twice. Unite is offered instead. If the overlap cannot be calculated, the structures are merged with a warning to check the volume. A structure that was merged from overlapping solids before this rule still counts it twice. |
+| Volume | The sum of all closed parts. Where parts overlap, the space they share counts more than once, and **Check surface** says about how much that is. The figure is an estimate on a grid: in a structure as large as a head, an overlap of a few cubic millimeters can be missed. Cavities that overlap or reach out of the solid make the volume too small, and the same line gives that amount. Parts that are inside out subtract from the volume until **Repair** turns them; a surface that is inside out as a whole has the right volume. The panel says beside the volume when one of this is the case. |
 
-These operations state their effect: the properties panel shows the deviation from the original and
-the change of volume after each of them.
+Smoothing, remeshing, making watertight, repairing, simplifying and subdividing say how far the surface moved;
+filling holes, extruding, thickening and merging do not. All of them name the change of the volume when it is
+more than 5 %. The list of versions of a structure keeps the deviation from the original, unless it could not be
+measured.
 
 ## Surgical simulation
 
 Every surgical step is geometry: surfaces are cut, moved and removed. **Nothing is biomechanics.**
-A flap that is folded back keeps its shape; a retracted brain is displaced, not deformed by forces;
+A flap is folded along its base by a rule of geometry, not by the mechanics of skin; a retracted brain is displaced, not deformed by forces;
 brain shift after opening the dura is not modeled. The interface and the reports say so wherever such
 a result appears.
 
@@ -106,12 +110,12 @@ What the figures mean:
 |---|---|
 | Extent of resection | Removed share of the segmented tumor volume in this simulation. It depends on the segmentation and predicts nothing. |
 | Residual volume | Volume of what is left of the tumor surface after the removal. |
-| Bone removed | Volume of the intersection of the bone with the tool, kerf and burr holes included. |
-| Opening area | Area of the opening on the outer and on the inner surface of the bone. |
+| Bone removed | Volume of the intersection of the bone with the tool, kerf and burr holes included. Bone that two overlapping structures share counts once. |
+| Opening area | Area of bone that the cut opens on the outer and on the inner surface, kerf and burr holes included, also for burr holes alone. Bone that was open before does not count. |
 | Trajectory length, angles | Between entry and target, against the anatomical planes. |
-| Margin to a structure | Smallest gap between the corridor (or the line) and the surface of the structure. Each point of the surface is compared with the width that the corridor has at that depth; the width changes evenly from the entry to the target, and the ends are rounded. For a fiber tract it is the gap to the nearest analyzed fiber. |
-| Distance to critical structures | Shortest distance between the surface of the tumor, of what is left of it or of the cavity, and that of the structure, as the step places them. 0 means that they touch or cross. If one lies inside the other, there is no distance, and the panel says "inside"; this is only decided for closed surfaces. |
-| Fibers of a tract | How many of the analyzed fibers pass through the corridor, the tumor or the cavity. Of a tract with more than 20,000 fibers, 20,000 spread evenly over the file are analyzed, and the panel says so. |
+| Margin to a structure | Smallest gap between the corridor (or the line) and the surface of the structure. It is measured at a right angle to the wall of the corridor, whose width changes evenly from the entry to the target. A negative margin says how far the structure reaches in behind that wall. The corridor has the shape that **Open corridor** removes: it starts in front of the entry, at 1.5 times its radius there but at least 6 mm. A corridor ends flat, as it is opened, and so does the tip of a screw; the tip of an electrode is round. Where an end cuts into a structure, the figure counts that end as rounded, so it can be too deep, never too small. A retraction cuts nothing of a structure that lies wholly in front of the corridor or beyond its target. An open surface is named beside the number, because the path may run inside it. For a fiber tract it is the gap to the nearest analyzed fiber. |
+| Distance to critical structures | Shortest distance between the surface of the tumor, of what is left of it or of the cavity, and that of the structure, as the step places them. 0 means that they touch or cross. If one lies inside the other, there is no distance, and the panel says "inside"; this is only decided for closed surfaces. An open one is named beside the number, which is then never shown as all right. |
+| Fibers of a tract | How many of the analyzed fibers pass through the corridor, the tumor or the cavity. Hidden tracts count as well. Of a tract with more than 20,000 fibers, 20,000 spread evenly over the file are analyzed, and the panel says so. |
 | Pedicle screw breach | Largest distance by which the screw leaves the bone of the pedicle, graded A to E after Gertzbein and Robbins. |
 | Spinal canal | Diameters and area of the canal on the segmented surfaces, square to the canal. |
 
@@ -125,8 +129,10 @@ Tests compare these figures with shapes for which they can be calculated by hand
   that is in the model.
 * Layers are not cut automatically. A trajectory that starts outside the head passes the scalp, the
   bone and the dura, and the analysis lists them.
-* The drill removes bone only; the tumor tools remove tumor only. Other tissue behind the tool is not
-  touched and not warned about.
+* Unless it is set to the selected structure, the drill removes bone only. The tumor tools remove tumor, and
+  with it the brain and edema in the same place, if these are shown and not locked. Other tissue behind a tool
+  is not touched and not warned about.
+* The depth limit of the drill counts along the line of sight in the 3D view. On slices there is none.
 * Muscle and scalp flaps are single layers. Fascial planes are not modeled.
 * Implants are simple shapes with the given dimensions, not the products of a manufacturer.
 
@@ -142,8 +148,9 @@ uploads, exports, reports and retention. Among them:
   archives and implausible compression ratios are refused.
 * The suite runs on SQLite and on PostgreSQL 16, with jobs in threads and with Celery and Redis.
 
-Not tested: a real mail provider, a real S3 service (only an emulation), an HTTPS reverse proxy in
-front, load with many users, and backups under failure. No independent party has reviewed the
+The containers of `deploy/` with their HTTPS proxy were tried once by hand, see
+[SECURITY.md](SECURITY.md#tests). Not tested: a real mail provider, a real S3 service (only an
+emulation), load with many users, and backups under failure. No independent party has reviewed the
 security. `docs/SECURITY.md` lists what an operator has to do.
 
 ## Tried in a browser

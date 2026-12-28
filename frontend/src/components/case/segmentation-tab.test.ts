@@ -1,0 +1,67 @@
+import { createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast, type MenuItem } from '@/components/ui';
+import type { Segmentation } from '@/lib/api/types';
+import { loadResource, peekResource } from '@/lib/resource';
+import { caseOf, entriesOf, signIn, textOf } from '../page.fixtures';
+import { SegmentationTab } from './segmentation-tab';
+
+const menus = vi.hoisted((): MenuItem[][] => []);
+const buttons = vi.hoisted((): Record<string, () => void> => ({}));
+vi.mock('@/lib/resource', async (original) => (await import('../page.fixtures')).storeOnly(await original()));
+vi.mock('@/components/ui', async (original) => ({
+  ...(await original<object>()),
+  Button: ({ onClick, ...rest }: { onClick: () => void; 'aria-label'?: string }) => { if (rest['aria-label']) buttons[rest['aria-label']] = onClick; return null; },
+  Menu: ({ items }: { items: MenuItem[] }) => void menus.push(items),
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+
+const mask = (more: Partial<Segmentation> = {}): Segmentation => ({
+  id: 's1', case_id: 'c1', series_id: 'ct', name: 'Tumor', structure: 'tumor', color: '#ff0000', method: 'automated', review_status: 'unreviewed', version: 2, voxel_count: 1000, volume_ml: 1, algorithm: null, confidence: null, limitations: [],
+  quality: null, edited_fraction: null, reviewed_by: null, reviewed_at: null, mesh_id: null, mesh_outdated: false, created_at: '2026-01-05T08:00:00Z', updated_at: '2026-01-05T08:00:00Z', ...more,
+});
+/** The page with a mask, and what the server does with a review of it. */
+async function open(shown: Segmentation, server: { status?: number; stored: Segmentation }) {
+  const key = '/cases/c1/segmentations';
+  for (const other of ['series', 'jobs', 'jobs?active=true']) await loadResource({ key: `/cases/c1/${other}`, load: async () => [] });
+  await loadResource({ key, load: async () => [shown] });
+  const sent: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_: string, init: RequestInit = {}) => {
+    if (init.method !== 'PATCH') return Response.json([server.stored]);
+    sent.push(JSON.parse(String(init.body)));
+    return Response.json(server.status ? { detail: 'This segmentation was changed in the meantime.', code: 'version_conflict', current_version: server.stored.version } : server.stored, { status: server.status ?? 200 });
+  }));
+  menus.length = 0;
+  textOf(createElement(SegmentationTab, { item: caseOf(), mayEdit: true, isOwner: true }));
+  return { sent, menu: entriesOf(menus[0]), list: () => peekResource<Segmentation[]>(key) };
+}
+
+beforeEach(() => {
+  signIn({ role: 'surgeon' });
+  vi.clearAllMocks();
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('reviewing a segmentation on the page of the case', () => {
+  it('says what the reviewer had on the screen, with every review', async () => {
+    for (const [button, review_status] of [['Approve Tumor', 'approved'], ['Reject Tumor', 'rejected']] as const) {
+      const { sent, list } = await open(mask(), { stored: mask({ review_status }) });
+      buttons[button]();
+      await vi.waitFor(() => expect(list()?.[0].review_status).toBe(review_status));
+      expect(sent).toEqual([{ review_status, reviewed_version: 2, reviewed_structure: 'tumor' }]);
+    }
+    const { sent, menu, list } = await open(mask({ review_status: 'approved' }), { stored: mask() });
+    menu['Withdraw the review']!.onSelect();
+    await vi.waitFor(() => expect(list()?.[0].review_status).toBe('unreviewed'));
+    expect(sent).toEqual([{ review_status: 'unreviewed', reviewed_version: 2, reviewed_structure: 'tumor' }]);
+  });
+
+  it('shows the present state after the server refused, so that the next look is at that', async () => {
+    const { sent, list } = await open(mask(), { status: 409, stored: mask({ version: 3, structure: 'edema' }) });
+    buttons['Approve Tumor']();
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith('The review was not saved', expect.objectContaining({ message: 'This segmentation was changed in the meantime.' })));
+    await vi.waitFor(() => expect(list()).toEqual([mask({ version: 3, structure: 'edema' })]));
+    expect(sent).toHaveLength(1); // nothing is approved behind the back of the reviewer
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+});

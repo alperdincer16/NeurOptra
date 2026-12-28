@@ -22,8 +22,8 @@ test.describe('a planning session', () => {
     return [box.x + box.width * x, box.y + box.height * y];
   };
   const clickIn = async (name, x, y) => page.mouse.click(...(await placeIn(name, x, y)));
-  /** The crosshair in millimeters: to the left, to the front and upward are positive. */
-  const crosshair = () => Promise.all(['Sagittal', 'Coronal', 'Axial'].map(async (name) => Number(await page.getByRole('slider', { name: `${name} slice position in millimeters` }).inputValue())));
+  /** The crosshair in millimeters: to the left, to the front and upward are positive. The sliders move by whole slices; their texts say where it is. */
+  const crosshair = () => Promise.all(['Sagittal', 'Coronal', 'Axial'].map(async (name) => Number(await page.getByRole('slider', { name: `${name} slice position in millimeters` }).getAttribute('aria-valuetext'))));
   /** Everything drawn so far is stored. */
   const saved = () => expect(page.getByRole('banner').getByRole('button', { name: 'Saved', exact: true })).toBeVisible({ timeout: 120_000 });
   const stored = async (path) => (await page.request.get(`/api${path}`)).json();
@@ -41,6 +41,7 @@ test.describe('a planning session', () => {
   };
 
   test.beforeAll(async ({ browser, request }) => {
+    test.setTimeout(600_000); // the sample case is built first; the limit of the tests does not hold here
     const user = await createAccount(request, person('Ines Calder'));
     page = await browser.newPage();
     page.setDefaultTimeout(60_000);
@@ -79,7 +80,7 @@ test.describe('a planning session', () => {
     await saved();
     const [plan] = await stored(`${address}/plans`);
     const [distance] = (await stored(`/plans/${plan.id}`)).data.stages[0].measurements;
-    expect(distance.value).toBeCloseTo(apart, -0.3); // the positions of the slices are rounded to 0.5 mm
+    expect(distance.value).toBeCloseTo(apart, -0.3); // the positions of the crosshair are rounded to 0.1 mm
     expect(distance.value).toBeCloseTo(Math.hypot(...distance.points[0].map((value, axis) => value - distance.points[1][axis])), 3);
     await expect(page.getByText(`${distance.value.toFixed(1)} mm`).first()).toBeVisible();
   });
@@ -87,10 +88,11 @@ test.describe('a planning session', () => {
   test('a brush stroke changes the volume of a mask, and an earlier version stays', async () => {
     const tumor = async () => (await stored(`${address}/segmentations`)).find((mask) => mask.name === 'Tumor');
     const before = await tumor();
+    const volume = `${before.volume_ml.toFixed(before.volume_ml < 10 ? 2 : 1)} mL`;
     await chooseMode('Segment');
     const row = page.getByRole('button', { name: 'Hide Tumor', exact: true }).last().locator('xpath=..');
     await row.getByText('Tumor', { exact: true }).click();
-    await expect(row).toContainText(`${before.volume_ml.toFixed(1)} mL`);
+    await expect(row).toContainText(volume);
     await chooseTool('Brush');
     const [x, y] = await placeIn('Axial', 0.45, 0.4);
     await expect(async () => {
@@ -98,11 +100,11 @@ test.describe('a planning session', () => {
       await page.mouse.down();
       await page.mouse.move(x + 40, y + 20, { steps: 6 });
       await page.mouse.up();
-      await expect(row).not.toContainText(`${before.volume_ml.toFixed(1)} mL`, { timeout: 5000 }); // not before the mask has arrived
+      await expect(row).not.toContainText(volume, { timeout: 5000 }); // not before the mask has arrived
     }).toPass({ timeout: 60_000 });
     const painted = await row.innerText();
     await page.keyboard.press('Control+z');
-    await expect(row).toContainText(`${before.volume_ml.toFixed(1)} mL`);
+    await expect(row).toContainText(volume);
     await page.keyboard.press('Control+Shift+z');
     await expect.poll(() => row.innerText()).toBe(painted);
 

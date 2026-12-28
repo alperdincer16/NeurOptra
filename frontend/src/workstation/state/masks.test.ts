@@ -3,6 +3,7 @@ import { toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Segmentation, Series, Vec3 } from '@/lib/api/types';
 import { voxelVolumeMl } from '@/lib/masks/measure';
+import { along } from '@/lib/vec';
 import type { Box } from '../engine/mask-volume';
 import { gridOf } from '../engine/volume';
 import '../tools/segment';
@@ -10,10 +11,10 @@ import { toolById } from '../tools/types';
 import { putSegmentation, useCase } from './case';
 import { maskHistory, useMaskHistory } from './history';
 import {
-  beginStroke, cancelStroke, discardMaskEdits, dropMaskEdits, editsNotStored, endStroke, hasUnsavedMasks, interpolateMask, keepMaskAsNew, liveVolumeMl, paint, resetMaskEdits, runMaskOperation, saveMasks, useMaskEdit,
+  alignSlices, beginStroke, cancelStroke, discardMaskEdits, dropMaskEdits, editsNotStored, endStroke, hasUnsavedMasks, interpolateMask, keepMaskAsNew, liveVolumeMl, paint, resetMaskEdits, runMaskOperation, saveMasks, useMaskEdit,
 } from './masks';
-import { fakeSession, makeSegmentation, makeSeries, slicePointer } from './masks.fixtures';
-import { resetView, setView, view } from './view';
+import { fakeSession, makeSegmentation, makeSeries, middleOf, slicePointer } from './masks.fixtures';
+import { resetView, setView, sliceAxes, view } from './view';
 
 const fake = vi.hoisted(() => ({ session: null as unknown }));
 vi.mock('@/components/ui', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), warn: vi.fn() } }));
@@ -23,7 +24,8 @@ vi.mock('@/lib/api/client', async (original) => {
   const routes = { saveMask: vi.fn(), mask: vi.fn(), get: vi.fn(), duplicate: vi.fn(), remove: vi.fn(), revert: vi.fn() };
   return { ...actual, api: { ...actual.api, segmentations: { ...actual.api.segmentations, ...routes } } };
 });
-vi.stubGlobal('window', globalThis);
+// Timers are those of the test, and the page listens to nothing.
+vi.stubGlobal('window', Object.assign(Object.create(globalThis) as object, { addEventListener: () => undefined, removeEventListener: () => undefined }));
 
 const DIMS: Vec3 = [24, 20, 12];
 const VOXELS = DIMS[0] * DIMS[1] * DIMS[2];
@@ -46,7 +48,7 @@ class Server {
     return this.put({ ...row, version: 1 }, mask);
   }
   private put(row: Segmentation, mask: Uint8Array): Segmentation {
-    const stored = { ...row, voxel_count: count(mask), volume_ml: count(mask) * voxelVolumeMl(this.series.affine) };
+    const stored = { ...row, voxel_count: count(mask), volume_ml: count(mask) * voxelVolumeMl(this.series.affine, this.series.to_world) };
     this.rows.set(row.id, stored);
     return stored;
   }
@@ -232,7 +234,7 @@ describe('edits the server does not have', () => {
     // Nothing is dropped by itself: the edits are here, and the reason is named.
     expect(Array.from(shown('tumor'))).toEqual(Array.from(filled(A)));
     expect(useMaskEdit.getState().unsaved).toEqual({ tumor: true });
-    expect(useMaskEdit.getState().error).toBe('This segmentation does not exist.');
+    expect(useMaskEdit.getState().error).toMatch(/“tumor” was deleted elsewhere or is no longer shared with you, so your edits to it cannot be stored in it/);
     await discardMaskEdits('tumor');
     expect(useCase.getState().segmentations.map((s) => s.id)).toEqual(['edema']);
     expect(view().selectedSegmentation).toBeNull();
@@ -406,6 +408,25 @@ describe('the volume of a mask on screen', () => {
     await saveMasks();
     expect(liveVolumeMl(row('tumor'))).toBeCloseTo(row('tumor').volume_ml, 12);
   });
+
+  it('is the one in the case where a registration changed the size of the image, loaded or not', async () => {
+    // Accepted: an affine registration that makes the image larger by 4 % in every direction
+    await open(['tumor'], { ...makeSeries(DIMS, [1, 1, 2]), to_world: [[1.04, 0, 0, 3], [0, 1.04, 0, -2], [0, 0, 1.04, 5], [0, 0, 0, 1]] } as Series);
+    const inCase = 72 * 0.002 * 1.04 ** 3;
+    draw('tumor', A);
+    expect(liveVolumeMl(row('tumor'))).toBeCloseTo(inCase, 12);
+    await saveMasks();
+    expect(liveVolumeMl(row('tumor'))).toBeCloseTo(inCase, 12);
+    // The figure of the server stands where the mask is not loaded. It is the same one.
+    session.masks.remove('tumor');
+    expect(session.masks.loadedVersion('tumor')).toBeNull();
+    expect(liveVolumeMl(row('tumor'))).toBeCloseTo(inCase, 12);
+    // What an operation says that it added or removed is measured alike: 0.16 mL, not the 0.14 mL of the scan.
+    await session.masks.load(row('tumor'), series);
+    session.geometry.editMask = async (mask) => new Uint8Array(mask.length);
+    await runMaskOperation('Clear', { kind: 'erode', mm: 9 });
+    expect(vi.mocked(toast.success).mock.calls.at(-1)![0]).toBe('Clear: 0.16 mL removed');
+  });
 });
 
 describe('undo', () => {
@@ -571,5 +592,56 @@ describe('operations on a whole mask', () => {
     const filledLayers = layers();
     for (let k = 8; k <= 14; k++) expect(Math.abs(filledLayers[k] - 400), `layer ${k}: ${filledLayers[k]} voxels`).toBeLessThanOrEqual(1);
     expect(filledLayers.filter(Boolean)).toHaveLength(7);
+  });
+
+  it.each([2, 5, 10, 15])('do not fill between outlines that were drawn on tilted slices, also after these were aligned or straightened: %d degrees', async (degrees) => {
+    const dims: Vec3 = [44, 44, 32];
+    const angle = (degrees * Math.PI) / 180;
+    const [y, z]: [Vec3, Vec3] = [[0, Math.cos(angle), Math.sin(angle)], [0, -Math.sin(angle), Math.cos(angle)]];
+    /** A round outline of 30 mm on the axial slice through the middle of the image, `mm` above it. */
+    const outline = (mm: number) => {
+      const middle = middleOf(series);
+      setView({ cursor: along(middle, sliceAxes('axial').normal, mm) });
+      const tool = toolById('contour')!;
+      const place = (n: number) => slicePointer('axial', series, 15 * Math.cos((n * Math.PI) / 45), 15 * Math.sin((n * Math.PI) / 45));
+      tool.down!(place(0));
+      for (let n = 1; n < 90; n++) tool.move!(place(n), 0, 0);
+      tool.up!(place(89));
+      setView({ cursor: middle });
+    };
+    /** Whether 'Fill' does something, and what it says when it does not. */
+    const fill = async (): Promise<string | null> => {
+      vi.mocked(toast.warn).mockClear();
+      const before = shown('tumor');
+      await interpolateMask('axial');
+      const said = vi.mocked(toast.warn).mock.calls.at(-1)?.[0] as string | undefined;
+      expect(count(shown('tumor').map((v, i) => v ^ before[i])) === 0).toBe(!!said);
+      return said ?? null;
+    };
+    const refusal = 'Not filled: the outlines beside a gap look as if they were drawn on tilted slices';
+
+    // An image that lies oblique in the room, on the straight slices a case opens with.
+    await open(['tumor'], makeSeries(dims, [1, 1, 1], { directions: [[1, 0, 0], y, z] }));
+    outline(-6);
+    outline(6);
+    expect(await fill()).toBe('Not filled: the slices on screen cut through the layers of this image');
+    alignSlices(series, 'axial');
+    expect(await fill()).toBe(refusal);
+    // Drawn again without erasing the first ones, and then as the message asks.
+    outline(-6.5);
+    outline(6.5);
+    if (degrees > 2) expect(await fill()).toBe(refusal);
+    volume().write('tumor', new Uint8Array(dims[0] * dims[1] * dims[2]));
+    outline(-6.5);
+    outline(6.5);
+    expect(await fill()).toBeNull();
+
+    // A straight image whose slices were tilted by hand and straightened again before 'Fill'.
+    await open(['tumor'], makeSeries(dims, [1, 1, 1]));
+    setView({ axes: [[1, 0, 0], y, z] });
+    outline(-6);
+    outline(6);
+    setView({ axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]] });
+    expect(await fill()).toBe(refusal);
   });
 });

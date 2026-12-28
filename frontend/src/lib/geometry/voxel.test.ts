@@ -8,7 +8,7 @@ import type { MeshData, Vec3 } from './mesh';
 import { mergeMeshes } from './parts';
 import { inspect, solidProblems } from './testing/inspect';
 import { brainlike, flipped, icosphere, randomizer, translated, tube } from './testing/shapes';
-import { maskFromMesh, meshFromMask, windingOnGrid } from './voxel';
+import { maskFromMesh, meshFromMask } from './voxel';
 
 const grid = (dims: Vec3, spacing: Vec3 = [1, 1, 1], origin: Vec3 = [0, 0, 0]): VoxelGrid => ({
   dims,
@@ -107,14 +107,5 @@ describe('maskFromMesh', () => {
   });
   it('explains open surfaces', () => {
     expect(() => maskFromMesh(tube(5, 10, 12, 4), grid([10, 10, 10]))).toThrow(/hole/);
-  });
-});
-
-describe('windingOnGrid', () => {
-  it('counts overlapping, separate and inverted parts', () => {
-    const parts = mergeMeshes([translated(icosphere(4, 6), [6, 10, 10]), translated(icosphere(4, 6), [10, 10, 10]), flipped(translated(icosphere(2, 4), [16, 10, 10]))]);
-    const winding = windingOnGrid(parts.positions, parts.indices, [20, 20, 20]);
-    const at = (x: number): number => winding[x + 20 * (10 + 20 * 10)];
-    expect([at(0), at(4), at(8), at(12), at(16)]).toEqual([0, 1, 2, 1, -1]);
   });
 });

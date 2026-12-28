@@ -2,23 +2,38 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from sqlalchemy import select
 
-from neuroptra import engine
+from neuroptra import clock
 from neuroptra.db import Session, lock_row
+from neuroptra.errors import ApiError
 from neuroptra.imaging.types import ScaledProgress
 from neuroptra.jobs.execution import Finish, JobContext, JobFailed
+from neuroptra.jobs.handlers import room
 from neuroptra.models import Blob, Case, Mesh, MeshVersion, Segmentation, Series
-from neuroptra.services import building, masks, surfaces
+from neuroptra.services import building, builds, masks, surfaces
 
 SEGMENTATION_GONE = "The segmentation was deleted in the meantime."
+CORRECTION_LEFT_OUT = (
+    "This surface was built again from the segmentation and does not contain the corrections of version "
+    "{number}. That version is still in the list of versions."
+)
 
 
 def _live_mesh(db: Session, segmentation_id: str) -> Mesh | None:
     query = select(Mesh).where(Mesh.segmentation_id == segmentation_id, Mesh.deleted_at.is_(None))
     return db.scalars(query.with_for_update(of=Mesh)).first()
+
+
+def _require_right(context: JobContext, db: Session, case: Case) -> None:
+    """The request asked for it already, but the owner can have reserved the surface since."""
+    try:
+        surfaces.require_right_to_build(db, case, context.params["segmentation_id"], context.user_id)
+    except ApiError as refusal:
+        raise JobFailed(refusal.detail) from None
 
 
 def run(context: JobContext) -> Finish:
@@ -33,6 +48,9 @@ def run(context: JobContext) -> Finish:
         mesh = _live_mesh(db, segmentation.id)
         original = db.get_one(MeshVersion, mesh.original_version_id) if mesh else None
         original_blob = db.get_one(Blob, original.geometry_blob_id) if original else None
+        owned_by = db.get_one(Case, segmentation.case_id)
+        _require_right(context, db, owned_by)
+        room.check(rt, db, owned_by)
     if version.voxel_count == 0:
         raise JobFailed("The segmentation is empty, so there is no surface to build.")
     progress.report(0.02, "Loading the segmentation")
@@ -45,42 +63,60 @@ def run(context: JobContext) -> Finish:
         smoothing=params["smoothing"],
         max_deviation_mm=params["max_deviation_mm"],
     )
+    # A new model says how far it is from its voxels. A rebuilt one is a correction, and says how far it
+    # is from the original.
+    correction = replace(stored)
     if original_blob is not None and original is not None and original.sha256 != stored.sha256:
-        # A rebuilt surface is a correction, and corrections are compared with the original
         progress.report(0.87, "Comparing with the original model")
         new, first = (surfaces.read_geometry(vault, item) for item in (stored.blob, original_blob))
-        stored.deviation = engine.mesh_deviation(new, first, surfaces.CORRECTION_TOLERANCE_MM)
+        surfaces.compare(correction, new, first)
 
     def finish(db: Session, case: Case) -> dict[str, Any]:
         current = lock_row(db, Segmentation, segmentation.id)
         if current is None:
             raise JobFailed(SEGMENTATION_GONE)
         mesh = _live_mesh(db, current.id)
+        _require_right(context, db, case)
+        replaced_correction = None
         if mesh is None:
             made = building.mesh_of(stored, current, version, series, context.user_id)
             made.insert(db)
             mesh_id, version_id, action = made.row.id, made.version.id, "mesh.created"
         else:
-            existing = surfaces.same_geometry(db, mesh.id, stored.sha256, "edited")
+            simulated = builds.is_simulated(current)
+            if simulated:  # for a model from before such a mask made it one of the simulation
+                mesh.origin = "simulation"
+            existing = surfaces.same_geometry(db, mesh.id, stored.sha256, current=True)
+            replaced = db.get_one(MeshVersion, mesh.current_version_id)
+            if surfaces.by_hand(mesh, replaced) and replaced is not existing:
+                replaced_correction = replaced.number
             if existing is None:
+                if original is None or original.id != mesh.original_version_id:
+                    surfaces.not_compared(correction)  # another job has made this model in the meantime
+                if replaced_correction is not None:
+                    left_out = CORRECTION_LEFT_OUT.format(number=replaced_correction)
+                    correction.notes = (*correction.notes, left_out)
+                building.describe(correction, current, version, series)
                 existing = surfaces.add_version(
                     db,
                     mesh,
-                    stored,
-                    kind="edited",
+                    correction,
+                    kind="simulated" if simulated else "edited",
                     label=f"Rebuilt from segmentation version {version.version}",
                     author=context.user_id,
                     parent_version_id=mesh.current_version_id,
                 )
             else:
-                # The files just written are the same as the ones that are there
-                mesh.current_version_id = existing.id
+                # The files just written are the same as the ones that are there. The voxels are not always
+                kept = builds.record(current, version, series)
+                existing.quality = {**existing.quality, builds.BUILT_FROM: kept}
+                mesh.current_version_id, mesh.updated_at = existing.id, clock.utcnow()
                 db.add_all(stored.blobs)
                 db.flush()
                 vault.remove(db, [item.id for item in stored.blobs])
             surfaces.link_to_mask(mesh, current.id, version, series)
             mesh_id, version_id, action = mesh.id, existing.id, "mesh.rebuilt"
-        db.flush()
+        room.require(rt, db, case)
         context.audit(
             db,
             case,
@@ -89,6 +125,10 @@ def run(context: JobContext) -> Finish:
             resource_id=mesh_id,
             detail={"segmentation_id": current.id, "segmentation_version": version.version},
         )
-        return {"mesh_id": mesh_id, "mesh_version_id": version_id}
+        return {
+            "mesh_id": mesh_id,
+            "mesh_version_id": version_id,
+            "replaced_correction": replaced_correction,  # its number, for a word to whoever asked for this
+        }
 
     return finish

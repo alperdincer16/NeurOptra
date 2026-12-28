@@ -167,19 +167,24 @@ class Head:
     openings: Bits = field(repr=False)  # border of the inside where bone is missing
     opening_mm2: float = 0.0  # the largest one above the skull base
     turned: float = 0.0  # degrees between the directions that the image names and those of the head
-    contrast: bool = False  # whether the header or the description say that contrast agent was given
+    contrast: bool | None = None  # what the header or the description say about contrast agent
 
     def template(self) -> tuple[Field, Field, Field]:
         """Position of every voxel on the template."""
         return self.work.coordinates(self.fit.to_template)
 
 
-def with_contrast(volume: Volume) -> bool:
-    """Whether the header or the description of a CT say that contrast agent was given."""
+def contrast_said(volume: Volume) -> bool | None:
+    """What the header or the description of a CT say about contrast agent. None when both are silent."""
     if volume.sequence == "CTA":
         return True
     known = volume.metadata.get("contrast_agent")
-    return known if isinstance(known, bool) else mentions_contrast(volume.description) is True
+    return known if isinstance(known, bool) else mentions_contrast(volume.description)
+
+
+def with_contrast(volume: Volume) -> bool:
+    """Whether the header or the description of a CT say that contrast agent was given."""
+    return contrast_said(volume) is True
 
 
 def base_height(y: Field) -> Field:
@@ -252,7 +257,7 @@ def analyze(scan: Scan, step: float | None = None) -> Head | None:
     fit = orientation.match(work, distance, unseen, center)
     head = Head(scan, work, values, known, bone, inside, fit, np.zeros_like(inside))
     head.turned = orientation.turned_by(fit.to_template)
-    head.contrast = with_contrast(scan.volume)
+    head.contrast = contrast_said(scan.volume)
     x, y, z = head.template()
     below = below_foramen(y, z)
     rim = inside & (distance > -1.01 * step)
@@ -571,19 +576,28 @@ VAULT_ENDS = (
 WITH_CONTRAST = "This series was made with contrast agent, which makes vessels as dense as bone."
 LEFT_OUT = (
     "Dense parts that reach more than 3 mm into the inside of the skull were left out as vessels (about "
-    "{} mL). Thin bone there may be missing too, such as the tip of a clinoid process."
+    "{} mL) where they could be told apart from bone. Thin bone there may be missing too, such as the tip of "
+    "a clinoid process."
 )
 NOT_TOLD_APART = (
     "Vessels that run in the bone or along it cannot be told apart from it and are part of this mask: the "
-    "carotid arteries in the skull base and below it, venous sinuses on the inner table. Compare the mask "
-    "with the images before you use it."
+    "carotid arteries below the skull, in its base and beside the sella, arteries in front of the brainstem, "
+    "and venous sinuses on the inner table. Compare the mask with the images before you use it."
+)
+# What is said when neither the header nor the description tell about contrast agent. Most such images were
+# made without it, but a venous sinus that is filled with it looks like a thicker inner table
+CONTRAST_UNKNOWN = (
+    "It is not known whether this series was made with contrast agent. If it was, venous sinuses and "
+    "arteries next to the bone are part of this mask: set its sequence to CT angiography and segment again."
 )
 MAY_BE_VESSELS = (
     "Dense parts reach from the bone into the inside of the skull (about {} mL) and are part of this mask. "
-    "They may be vessels with contrast agent, a catheter or thin bone. If this series was made with "
-    "contrast agent, set its sequence to CT angiography and segment again."
+    "They may be vessels with contrast agent, a catheter or thin bone. If this series was made with contrast "
+    "agent, venous sinuses and arteries next to the bone are part of this mask too: set its sequence to CT "
+    "angiography and segment again."
 )
 NOTABLE_ML = 1.0  # tips of thin bone alone stay below this
+LINED = "Share of the inner surface of the skull where the image shows bone"
 
 
 def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
@@ -610,11 +624,14 @@ def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
     missing = f"A part of the skull is missing (about {head.opening_mm2 / 100:.0f} cm²)"
 
     progress.report(0.3, "Separating bone")
-    seen = (layers.lined(), "Share of the inner surface of the skull where the image shows bone.")
+    plain = head.contrast is False
+    seen = (layers.lined(), f"{LINED}." if plain else f"{LINED}, or a vessel as dense as bone.")
     base_too = "skull_base" in asked
     doubts, left_out = _vessels(layers) if base_too or "skull" in asked else ([], {})
-    # Where vessels may be as dense as bone, the method has no measure of how much of the mask is bone
+    # Where vessels are as dense as bone, the method has no measure of how much of the mask is bone
     bone_seen = None if doubts else seen
+    if not doubts and head.contrast is None:
+        doubts = [CONTRAST_UNKNOWN]
     if "skull" in asked:
         collector.add(
             "skull",

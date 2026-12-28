@@ -6,17 +6,17 @@ import { useEffect, useMemo, useState } from 'react';
 import { Badge, Banner, Button, ColorPicker, Datum, IconButton, KindBadge, MethodBadge, NumberField, ReviewBadge, Section, SelectField, Segmented, Slider, Spinner, Switch, Tooltip } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Mesh, MeshVersion, StageObject } from '@/lib/api/types';
-import { formatArea, formatCount, formatDateTime, formatMm, formatVolume } from '@/lib/format';
+import { formatArea, formatCount, formatDateTime, formatMm, formatPercent, formatVolume } from '@/lib/format';
 import { isIdentity } from '@/lib/vec';
 import { useMeshes } from '../hooks';
 import { materialOf } from '../state/anatomy';
 import { putMesh, useCase } from '../state/case';
 import { useEdit } from '../state/edit';
 import { commitFold, previewFold } from '../state/flaps';
-import { compareWith, checkQuality, fromVersion, heatScale, showHeat, TOLERANCE_MM, useMeasures, useSize, type Size } from '../state/measures';
+import { compareWith, fromVersion, heatScale, showHeat, TOLERANCE_MM, useMeasures, useSize, type Size } from '../state/measures';
 import {
-  closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, flipNormals, mergeMeshes, remeshMesh, repairMesh, resetToReconstruction, restoreVersion, separateParts, separateRegion, simplifyMesh, smoothMesh,
-  subdivideMesh, surfaceToMask, thickenMesh, type BooleanKind,
+  checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, flipNormals, mergeMeshes, remeshMesh, repairMesh, resetToReconstruction, restoreVersion, separateParts, separateRegion, simplifyMesh,
+  smoothMesh, subdivideMesh, surfaceToMask, thickenMesh, VOLUME_TOLERANCE, type BooleanKind,
 } from '../state/mesh-tools';
 import { baseVersion, meshOptions, useBusy } from '../state/operations';
 import { focusOn, setObject, toggleIsolate } from '../state/objects';
@@ -164,10 +164,9 @@ function RegionTools() {
 }
 
 function RepairTools({ object }: { object: StageObject }) {
-  const quality = useMeasures((s) => s.quality[object.version_id]);
+  const quality = useMeasures((s) => s.quality[checkKey(object)]);
   const triangles = useMeshes().exact(object.version_id)?.indices.length ?? 0;
   const working = useBusy((s) => !!s.label);
-  const [checking, setChecking] = useState(false);
   const [smooth, setSmooth] = useState({ method: 'taubin' as 'taubin' | 'laplacian', iterations: 10, strength: 0.5 });
   const [tolerance, setTolerance] = useState(0.1);
   const [edge, setEdge] = useState(1.5);
@@ -182,7 +181,7 @@ function RepairTools({ object }: { object: StageObject }) {
         <div>
           <div className={line}>
             <span className="flex-1 text-dim">{formatCount(triangles / 3)} triangles</span>
-            <Button size="sm" loading={checking} onClick={() => { setChecking(true); void checkQuality(object.version_id).catch(() => undefined).finally(() => setChecking(false)); }}>Check surface</Button>
+            {run(() => checkSurface(object), 'Check surface')}
           </div>
           {quality && (
             <ul className="mt-2 space-y-1 text-[13px]">
@@ -208,7 +207,7 @@ function RepairTools({ object }: { object: StageObject }) {
 
         <div className="space-y-2 border-t border-line pt-3">
           <Segmented size="sm" ariaLabel="Smoothing method" className="flex w-full" value={smooth.method} onChange={(method) => setSmooth({ ...smooth, method })} options={[
-            { value: 'taubin', label: 'Keeps volume', tooltip: 'Taubin smoothing', description: 'Removes steps without shrinking.' }, { value: 'laplacian', label: 'Stronger', tooltip: 'Laplacian smoothing', description: 'Smooths more, and shrinks the structure slightly.' },
+            { value: 'taubin', label: 'Keeps volume', tooltip: 'Taubin smoothing', description: 'Removes steps without shrinking.' }, { value: 'laplacian', label: 'Stronger', tooltip: 'Laplacian smoothing', description: 'Smooths more. Thin and small structures shrink strongly.' },
           ]} />
           <Slider label="Passes" value={smooth.iterations} min={1} max={60} onChange={(iterations) => setSmooth({ ...smooth, iterations })} />
           <Slider label="Strength" value={smooth.strength} min={0.05} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(strength) => setSmooth({ ...smooth, strength })} />
@@ -234,7 +233,7 @@ function RepairTools({ object }: { object: StageObject }) {
           </div>
           <div className={line}><span className="flex-1 text-dim">Inside out</span>{run(flipNormals, 'Flip normals')}</div>
         </div>
-        <Note>Each tool reports how far the surface moved, and warns above {TOLERANCE_MM} mm.</Note>
+        <Note>Each tool reports how far the surface moved. It warns above {TOLERANCE_MM} mm, and when the volume changes by more than {formatPercent(VOLUME_TOLERANCE)}.</Note>
       </div>
     </Section>
   );
@@ -258,7 +257,7 @@ function CombineTools({ mesh }: { mesh: Mesh }) {
           {combine('union', 'Unite', 'One solid from both. The second structure stays as well.')}
           {combine('subtract', 'Subtract', 'Cuts the second structure out of this one.')}
           {combine('intersect', 'Intersect', 'Keeps only what both share.')}
-          <Tooltip title="Merge" description="Puts both into one structure without joining their surfaces."><Button size="sm" disabled={working || !chosen} onClick={() => void mergeMeshes(chosen!)}>Merge</Button></Tooltip>
+          <Tooltip title="Merge" description="Puts both into one structure without joining their surfaces. Solids that overlap are not merged: unite them."><Button size="sm" disabled={working || !chosen} onClick={() => void mergeMeshes(chosen!)}>Merge</Button></Tooltip>
         </div>
         <Button size="sm" disabled={working} onClick={() => void surfaceToMask()}>Create mask from surface</Button>
       </div>

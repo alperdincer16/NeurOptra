@@ -3,24 +3,38 @@
 from __future__ import annotations
 
 import io
+import math
 import os
+import re
 import warnings
 import zlib
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 import pydicom
+from pydicom.charset import default_encoding
+from pydicom.datadict import tag_for_keyword
+from pydicom.dataelem import DataElement
 from pydicom.dataset import Dataset
-from pydicom.errors import InvalidDicomError
-from pydicom.filebase import DicomBytesIO
-from pydicom.filereader import read_dataset
+from pydicom.filereader import read_dataset, read_partial, read_sequence
+from pydicom.sequence import Sequence
 from pydicom.tag import BaseTag
 
 from neuroptra.imaging.archive import InputFile
 from neuroptra.imaging.classify import as_strings
-from neuroptra.imaging.dicom_tags import b_value_of, b_vector_of, number_of, text_of, value_of, vector_of
+from neuroptra.imaging.dicom_tags import (
+    PRIVATE,
+    b_value_of,
+    b_vector_of,
+    number_of,
+    text_of,
+    value_of,
+    vector_of,
+)
 from neuroptra.imaging.types import ImagingError
 
 Vector = npt.NDArray[np.float64]
@@ -42,7 +56,7 @@ _OTHER_OBJECTS = (
     ("1.2.840.10008.5.1.4.1.1.4.2", "MR spectroscopy is not supported."),
     ("1.2.840.10008.5.1.4.1.1.66.5", "Surface segmentation objects are not supported. Export them as STL."),
     ("1.2.840.10008.5.1.4.1.1.66", "Raw data and registration objects are not supported."),
-    ("1.2.840.10008.5.1.4.1.1.4.4", "Color MR images are not supported."),
+    ("1.2.840.10008.5.1.4.1.1.4.3", "Color MR images are not supported."),
     ("1.2.840.10008.5.1.4.1.1.12", "Projection angiography is not supported. Upload the 3D reconstruction."),
     ("1.2.840.10008.5.1.4.1.1.1", "Plain radiographs are not supported; NeurOptra needs CT or MR volumes."),
     ("1.2.840.10008.5.1.4.1.1.6", "Ultrasound is not supported."),
@@ -58,14 +72,60 @@ _MOST_BEFORE_PIXELS = 256 << 20
 _BEHIND_PIXELS = 1 << 20
 _FIRST = 1 << 20  # what is unpacked to begin with: nearly every header ends within it
 _BLOCK = 1 << 20
+# The headers of an upload stay in memory until its volumes are built. They may take this much together
+# and this much more for every file, which is enough for 25,000 images in one file or for the most files
+_MOST_HEADERS = 2 << 30
+_PER_FILE = 1 << 16
+# What becomes of the few bytes that begin an element or an item of a sequence, and of an image in the end
+_ELEMENT, _ITEM, _IMAGE = 350, 1500, 4000
+_MARKS = {  # the tags of an item and of the end of an item or a sequence, in both orders of the bytes
+    b"\xfe\xff\x00\xe0": _ITEM,
+    b"\xff\xfe\xe0\x00": _ITEM,
+    b"\xfe\xff\x0d\xe0": 0,
+    b"\xff\xfe\xe0\x0d": 0,
+    b"\xfe\xff\xdd\xe0": 0,
+    b"\xff\xfe\xe0\xdd": 0,
+}
+_LONG = 1 << 12  # bytes: more than any text or number that is read here
+# The sequences that the import reads, wherever they stand in a header
+_SEQUENCES = frozenset(
+    tag_for_keyword(name)
+    for name in (
+        "PerFrameFunctionalGroupsSequence",
+        "SharedFunctionalGroupsSequence",
+        "CTImageFrameTypeSequence",
+        "ContrastBolusAgentSequence",
+        "DerivationImageSequence",
+        "DiffusionGradientDirectionSequence",
+        "FrameContentSequence",
+        "FrameVOILUTSequence",
+        "MRDiffusionSequence",
+        "MREchoSequence",
+        "MRImageFrameTypeSequence",
+        "MRModifierSequence",
+        "MRTimingAndRelatedParametersSequence",
+        "PixelMeasuresSequence",
+        "PixelValueTransformationSequence",
+        "PlaneOrientationSequence",
+        "PlanePositionSequence",
+        "ReferencedSeriesSequence",
+        "SegmentIdentificationSequence",
+        "SegmentSequence",
+        "SegmentedPropertyTypeCodeSequence",
+        "SourceImageSequence",
+    )
+)
 _PIXELS = (0x7FE00008, 0x7FE00009, 0x7FE00010)
 _UNDEFINED = 0xFFFFFFFF
+# What is added to the name of a series when its slices are converted into one "enhanced" DICOM object.
+# Read as words about the images, it would claim a contrast agent
+_CONVERSION_NOTE = re.compile(r"\s*\(enhanced conversion\)", re.IGNORECASE)
 
 
 @dataclass(slots=True)
 class DicomFile:
     item: InputFile
-    dataset: Dataset  # without pixel data
+    dataset: Dataset  # what the import reads of it, without pixel data
     sop_class: str
     sop_uid: str
     series: str
@@ -74,6 +134,7 @@ class DicomFile:
     frame_of_reference: str
     rows: int
     columns: int
+    memory: int = 0  # bytes that the data set takes, about
 
 
 @dataclass(slots=True, eq=False)
@@ -116,6 +177,22 @@ class Headers:
     study_dates: dict[str, str] = field(default_factory=dict)  # study -> date, for ordering only
 
 
+def _amount(size: int, rounded: Callable[[float], int]) -> str:
+    if size < 1 << 30:
+        return f"{rounded(size / (1 << 20)):,} MB"
+    return f"{rounded(10 * size / (1 << 30)) / 10:,.1f} GB"
+
+
+def require_memory(size: int, most: int | None) -> None:
+    """Refuses an image that needs more bytes than allowed. Called before memory is taken for it."""
+    if most is not None and size > most:
+        raise ImagingError(
+            "too_large",
+            f"The image needs {_amount(size, math.ceil)} of memory; this server accepts up to "
+            f"{_amount(most, math.floor)}. Crop or downsample it.",
+        )
+
+
 class _Unpacker:
     """Unpacks deflated data piece by piece, so that no more is held than was asked for."""
 
@@ -144,48 +221,102 @@ class _Unpacker:
         return b"".join(pieces)
 
 
-def _pixels(unpacked: bytes) -> tuple[int, int] | None:
-    """Where the pixels of an unpacked data set begin as an element, and where the header says they end."""
-    stream = DicomBytesIO(unpacked)
-    ends: list[int] = []
+def _no_room() -> ImagingError:
+    return ImagingError(
+        "too_large", "The DICOM headers of this upload need too much memory. Upload fewer files at a time."
+    )
+
+
+class _Counting:
+    """Counts the memory that pydicom takes for what it reads, and stops it where that is too much."""
+
+    room: int
+
+    def counted(self, data: bytes) -> bytes:
+        self.room -= len(data)
+        if len(data) == 8:  # with so many bytes an element begins, and an item
+            self.room -= _MARKS.get(data[:4], _ELEMENT)
+        if self.room < 0:
+            raise _no_room()
+        return data
+
+    @contextmanager
+    def limited(self) -> Iterator[None]:
+        """Around the work of pydicom, which turns the error raised here into others."""
+        try:
+            yield
+        except Exception as problem:
+            if self.room < 0:
+                raise _no_room() from problem
+            raise
+
+
+class _Part(_Counting, io.BytesIO):
+    """A part of a header that is in memory."""
+
+    def __init__(self, data: bytes, room: int) -> None:
+        super().__init__(data)
+        self.room = room
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        return self.counted(super().read(size))
+
+
+def _pixels(unpacked: bytes, room: int) -> tuple[int, int, int] | None:
+    """Where the pixels of an unpacked data set begin as an element and as numbers, and where they end.
+
+    They end where the element says, or already where the image does that the header describes. The
+    pixels of a deflated file have no compression of their own, so the size of the image is their length.
+    """
+    stream = _Part(unpacked, room)
+    found: list[tuple[int, int]] = []
 
     def at_pixels(tag: BaseTag, _: str | None, length: int) -> bool:
         if tag in _PIXELS:
-            ends.append(stream.tell() + (0 if length == _UNDEFINED else length))
-        return bool(ends)
+            found.append((stream.tell(), 0 if length == _UNDEFINED else length))
+        return bool(found)
 
     try:
-        with warnings.catch_warnings():
+        with stream.limited(), warnings.catch_warnings():
             warnings.simplefilter("ignore")  # about a data set that ends early, as a part of one does
-            read_dataset(stream, False, True, stop_when=at_pixels)
-    except MemoryError:
+            header = read_dataset(stream, False, True, stop_when=at_pixels)
+    except (ImagingError, MemoryError):
         raise
     except Exception:  # the same data fails in the same way where the file is read
         return None
-    return (stream.tell(), ends[0]) if ends else None
+    if not found:
+        return None
+    factors = ("Rows", "Columns", "NumberOfFrames", "SamplesPerPixel", "BitsAllocated")
+    bits = math.prod(int(number_of(header, keyword) or 1) for keyword in factors)
+    [(start, announced)] = found
+    return stream.tell(), start, start + min(announced, (max(bits, 0) + 7) // 8)
 
 
-def _up_to_pixels(packed: bytes) -> bytes:
+def _up_to_pixels(packed: bytes, allowed: int | None, room: int) -> bytes:
     """The deflated data set of a file without its pixels, packed again for pydicom.
 
     pydicom unpacks a deflated data set whole, whatever is asked of it, and keeps it. Deflated data can
     be a thousand times smaller than what it holds, so a small file could fill the memory. Here the data
     is unpacked piece by piece and measured: it may hold what its own header announces, which is the
-    elements before the pixels, the pixels and a little behind them. A file that holds more is refused.
+    elements before the pixels, the pixels and a little behind them. A file that holds more is refused,
+    and so is one with more bytes of pixels than are ``allowed``, because whoever needs the pixels lets
+    pydicom unpack them all.
     """
     unpacker = _Unpacker(packed)
     size = most = 0
     try:
         head = unpacker.take(_FIRST)
         ended = len(head) < _FIRST
-        while (found := _pixels(head)) is None and not ended and len(head) < _MOST_BEFORE_PIXELS:
+        while (found := _pixels(head, room)) is None and not ended and len(head) < _MOST_BEFORE_PIXELS:
             wanted = min(7 * len(head), _MOST_BEFORE_PIXELS - len(head))
             more = unpacker.take(wanted)
             head, ended = head + more, len(more) < wanted
         if found is None and not ended:
             raise ImagingError("too_large", "The DICOM header is too large to be opened here.")
         if found is not None:
-            size, most = len(head), found[1] + _BEHIND_PIXELS
+            _, start, end = found
+            require_memory(end - start, allowed)
+            size, most = len(head), end + _BEHIND_PIXELS
             while not ended and size <= most:
                 piece = len(unpacker.take(_BLOCK))
                 size, ended = size + piece, piece < _BLOCK
@@ -205,47 +336,157 @@ def _up_to_pixels(packed: bytes) -> bytes:
     return packer.compress(head[: found[0]]) + packer.flush()
 
 
-class _Measured(io.BufferedReader):
-    """A file as pydicom reads it, except for the one thing it reads to the end at once.
+class _Counted(_Counting, io.BufferedReader):
+    """A file for pydicom, which asks for as many bytes as an element announces, however few there are.
 
-    That is the data set of a file in the deflated transfer syntax, which pydicom then unpacks.
+    Python takes memory for all of them before it reads, so one damaged length would ask for gigabytes.
     """
+
+    def __init__(self, path: str | os.PathLike[str], room: int) -> None:
+        super().__init__(io.FileIO(os.fspath(path)))
+        self.room = room
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        if size is not None and size > _BLOCK:
+            size = min(size, max(os.fstat(self.fileno()).st_size - self.tell(), 0))
+        return self.counted(super().read(size))
+
+
+class _Measured(_Counted):
+    """A file up to its pixels, also if they are deflated.
+
+    pydicom reads the data set of a deflated file to the end at once, to unpack it. It gets the part that
+    is needed instead. ``allowed`` limits the bytes of pixels in the file.
+    """
+
+    def __init__(self, path: str | os.PathLike[str], room: int, allowed: int | None) -> None:
+        super().__init__(path, room)
+        self._allowed = allowed
 
     def read(self, size: int | None = -1, /) -> bytes:
         data = super().read(size)
-        return data if size is not None and size >= 0 else _up_to_pixels(data)
+        return data if size is not None and size >= 0 else _up_to_pixels(data, self._allowed, self.room)
 
 
-def read_header(item: InputFile) -> DicomFile:
-    """Parses one file up to its pixels."""
+def _items(dataset: Dataset, element: Any, room: int) -> Sequence | None:
+    """The items of a sequence. None if they are damaged.
+
+    pydicom parses a sequence of known length only when somebody asks for it. That is done here, where
+    the memory for it is counted.
+    """
+    if isinstance(element.value, Sequence):
+        return element.value
+    part = _Part(element.value or b"", room)
+    encoding = dataset.original_character_set or default_encoding
     try:
-        with _Measured(io.FileIO(os.fspath(item.path))) as file:
-            dataset = pydicom.dcmread(file, stop_before_pixels=True, force=True)
-    except (
-        InvalidDicomError,
-        EOFError,
-        OSError,
-        ValueError,
-        KeyError,
-        AttributeError,
-        zlib.error,
-    ) as problem:
+        with part.limited():
+            items = read_sequence(
+                part, element.is_implicit_VR, element.is_little_endian, len(part.getbuffer()), encoding
+            )
+    except (ImagingError, MemoryError):
+        raise
+    except Exception:
+        return None
+    dataset[element.tag] = DataElement(element.tag, "SQ", items)
+    return items
+
+
+def _slim(dataset: Dataset, room: int) -> int:
+    """Lets go of what the import never reads, and returns about how much memory the rest takes.
+
+    The protocol that some scanners write into every slice is larger than all that is read of it.
+    """
+    size = 0
+    for element in list(dataset.values()):
+        tag = element.tag
+        if element.VR == "SQ" or tag in _SEQUENCES:
+            items = _items(dataset, element, room - size) if tag in _SEQUENCES else None
+            kept, length = items is not None, 0
+            for item in items or ():
+                size += _ITEM + _slim(item, room - size)
+        else:
+            length = len(element.value) if isinstance(element.value, bytes) else 0
+            kept = length <= _LONG
+            if tag.is_private and tag.element > 0xFF:  # the others name the owner of a block
+                kept = kept and tag.element & 0xFF in PRIVATE.get(tag.group, ())
+        if not kept:
+            del dataset[tag]
+            continue
+        size += _ELEMENT + length
+        if size > room:
+            raise _no_room()
+    return size
+
+
+@contextmanager
+def _any_damage() -> Iterator[None]:
+    """Turns whatever goes wrong with the header of a file into a reason that can be shown."""
+    try:
+        yield
+    except ImagingError:
+        raise
+    except MemoryError as problem:
+        raise ImagingError("too_large", "The file is too large to be opened here.") from problem
+    except Exception as problem:  # every kind of damage ends in another error of pydicom
         raise ImagingError("damaged_file", "The DICOM header is damaged.") from problem
-    sop_class = text_of(dataset, "SOPClassUID")
-    if not sop_class and "PixelSpacing" not in dataset and "Rows" not in dataset:
-        raise ImagingError("damaged_file", "The file is not a complete DICOM object.")
-    return DicomFile(
-        item,
-        dataset,
-        sop_class,
-        text_of(dataset, "SOPInstanceUID"),
-        text_of(dataset, "SeriesInstanceUID"),
-        text_of(dataset, "StudyInstanceUID"),
-        text_of(dataset, "Modality").upper() or ("CT" if sop_class in _CT_CLASSES else ""),
-        text_of(dataset, "FrameOfReferenceUID"),
-        int(number_of(dataset, "Rows") or 0),
-        int(number_of(dataset, "Columns") or 0),
-    )
+
+
+def without_conversion_note(dataset: Dataset) -> None:
+    """Takes the note about a conversion off the name of a series, which it does not belong to."""
+    name = text_of(dataset, "SeriesDescription")
+    if _CONVERSION_NOTE.search(name):
+        dataset.SeriesDescription = _CONVERSION_NOTE.sub("", name)
+
+
+def read_header(item: InputFile, allowed: int | None = None, room: int = _MOST_HEADERS) -> DicomFile:
+    """Parses one file up to its pixels.
+
+    ``allowed`` limits the bytes of pixels in a deflated file, and ``room`` the memory for the header.
+    """
+    with _any_damage(), _Measured(item.path, room, allowed) as file:
+        with file.limited():
+            dataset = pydicom.dcmread(file, stop_before_pixels=True, force=True)
+        dataset.buffer = None  # of a deflated file pydicom keeps all that it unpacked
+        memory = _slim(dataset.file_meta, room) + _slim(dataset, room)
+        frames = value_of(dataset, "PerFrameFunctionalGroupsSequence")
+        memory += _IMAGE * (len(frames) if frames else 1)
+        if memory > room:
+            raise _no_room()
+        sop_class = text_of(dataset, "SOPClassUID")
+        if not sop_class and "PixelSpacing" not in dataset and "Rows" not in dataset:
+            raise ImagingError("damaged_file", "The file is not a complete DICOM object.")
+        without_conversion_note(dataset)
+        return DicomFile(
+            item,
+            dataset,
+            sop_class,
+            text_of(dataset, "SOPInstanceUID"),
+            text_of(dataset, "SeriesInstanceUID"),
+            text_of(dataset, "StudyInstanceUID"),
+            text_of(dataset, "Modality").upper() or ("CT" if sop_class in _CT_CLASSES else ""),
+            text_of(dataset, "FrameOfReferenceUID"),
+            int(number_of(dataset, "Rows") or 0),
+            int(number_of(dataset, "Columns") or 0),
+            memory,
+        )
+
+
+def with_pixels(path: str | os.PathLike[str]) -> pydicom.FileDataset:
+    """Reads a file that is known by its header together with its pixels, and nothing that follows them.
+
+    The memory is counted here, too: the pixels as well can be a sequence with millions of items.
+    """
+    reached = False
+
+    def behind(tag: BaseTag, *_: Any) -> bool:
+        nonlocal reached
+        if tag in _PIXELS:
+            reached = True
+            return False
+        return reached
+
+    with _Counted(path, _MOST_HEADERS + os.path.getsize(path)) as file, file.limited():
+        return read_partial(file, stop_when=behind, force=True)
 
 
 def reason_against(file: DicomFile) -> str | None:
@@ -397,19 +638,23 @@ def frames_of(file: DicomFile) -> list[Frame]:
     return frames
 
 
-def read_headers(items: list[InputFile], report: Any) -> Headers:
+def read_headers(items: list[InputFile], report: Any, allowed: int | None = None) -> Headers:
     """Sorts files into images, segmentation objects and things that cannot be used."""
     headers = Headers()
     seen: set[str] = set()
+    room = _MOST_HEADERS + _PER_FILE * len(items)
     for number, item in enumerate(items):
         if number % 25 == 0:
             report(number / len(items), "Reading the DICOM headers")
         try:
-            file = read_header(item)
+            with _any_damage():
+                file = read_header(item, allowed, min(room, _MOST_HEADERS))
+                reason = reason_against(file)
+                person = text_of(file.dataset, "PatientID"), text_of(file.dataset, "PatientName").upper()
+                date = text_of(file.dataset, "StudyDate")
         except ImagingError as problem:
             headers.rejected.append((item, "", problem.message))
             continue
-        reason = reason_against(file)
         if reason is not None:
             headers.rejected.append((item, file.series, reason))
             continue
@@ -417,9 +662,9 @@ def read_headers(items: list[InputFile], report: Any) -> Headers:
             headers.duplicates += 1
             continue
         seen.add(file.sop_uid)
-        person = text_of(file.dataset, "PatientID"), text_of(file.dataset, "PatientName").upper()
+        room -= file.memory
         if any(person):
             headers.patients.add(person)
-        headers.study_dates.setdefault(file.study, text_of(file.dataset, "StudyDate"))
+        headers.study_dates.setdefault(file.study, date)
         (headers.segmentations if file.sop_class in (SEGMENTATION, LABEL_MAP) else headers.files).append(file)
     return headers

@@ -40,7 +40,7 @@ export default function ContactPage() {
       body: (
         <>
           <p>Members of an institution turn to its administrator, who can send invitations, change roles, disable accounts and hand over cases. You can reset a forgotten password yourself: <Link href="/forgot-password">reset password</Link>.</p>
-          <p>If you lost your second factor and your recovery codes, only the operator of the server can restore access, after checking who you are.</p>
+          <p>If you lost your second factor and your recovery codes, an administrator of your institution can remove the second factor, so that your password is enough to sign in again. If you belong to no institution, or are its only administrator, only the operator of the server can do this, after checking who you are.</p>
         </>
       ),
     },

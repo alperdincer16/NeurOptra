@@ -46,7 +46,7 @@ export const account: HelpTopic = {
       body: (
         <>
           <p>With a second factor, signing in needs a six-digit code from an authenticator app on your phone, in addition to the password. Set it up under <Link href="/settings?section=security">Settings, Security</Link>; you need your password for this. Your institution may require it.</p>
-          <p>You receive ten recovery codes. Each works once in place of the app. Print them or keep them in a password manager, not on the same phone. If you lose the phone and the codes, only the operator of your installation can help.</p>
+          <p>You receive ten recovery codes. Each works once in place of the app. Print them or keep them in a password manager, not on the same phone. If you lose the phone and the codes, an administrator of your institution can remove the second factor. Without an institution, only the operator of your installation can help.</p>
         </>
       ),
     },
@@ -64,7 +64,7 @@ export const account: HelpTopic = {
     {
       id: 'institution',
       title: 'Join an institution',
-      body: <p>An institution can only be joined by invitation. If you already have an individual account with the invited address, accept the invitation with your current password and, if the account has a second factor, with a code. Your cases move with you, and the policy of the institution applies to them from then on. Its administrators can disable your account and then give your cases to a colleague.</p>,
+      body: <p>An institution can only be joined by invitation. If you already have an individual account with the invited address, accept the invitation with your current password and, if the account has a second factor, with a code. Your cases move with you, and the policy of the institution applies to them from then on. If it deletes archived cases after some time, the page says so; for cases that you have archived before, the days count from the day you join. To keep such a case, move it back to active before you join. Its administrators can disable your account and then give your cases to a colleague.</p>,
     },
   ],
 };

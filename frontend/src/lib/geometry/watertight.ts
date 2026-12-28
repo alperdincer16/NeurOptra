@@ -14,7 +14,7 @@ import { SolidAngle } from './solidangle';
 import { topologyOf } from './topology';
 import { triangulateLoop } from './triangulate';
 import { assertMesh, assertNotEmpty, assertPositive } from './validate';
-import { windingOnGrid } from './voxel';
+import { windingOnGrid } from './winding';
 
 const MAX_VOXELS = 30_000_000;
 

@@ -7,10 +7,11 @@ import { mergeMeshes } from '@/lib/geometry/parts';
 import { solidProblems } from '@/lib/geometry/testing/inspect';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
 import { openingOutline } from '@/lib/surgery/presets';
+import { surgeryOps } from '@/lib/surgery/worker-ops';
 import { frameMatrix, IDENTITY, scale } from '@/lib/vec';
 import { useCase } from './case';
 import type { OperationContext, OperationResult } from './operations';
-import { carveAgain, craniotomy, incise, makeCorridor, packTools, reflection, resect, type CarveParams, type IncisionParams } from './surgery';
+import { carveAgain, craniotomy, incise, laminectomy, makeCorridor, packTools, reflection, resect, tissueAround, type CarveParams, type CraniotomyParams, type IncisionParams, type LaminectomyParams, type ResectParams } from './surgery';
 
 // The operations run here with the functions the worker serves, in this thread, and without a store of surfaces.
 vi.mock('../session', async (original) => {
@@ -40,9 +41,9 @@ function after(parts: Record<string, Part>, result: OperationResult): Record<str
   for (const id of result.removed ?? []) delete next[id];
   return next;
 }
-/** A layer between two spheres around the origin. */
-const shell = (outer: number, inner: number): MeshData => {
-  const inside = icosphere(inner, 40);
+/** A layer between two spheres around the origin; the inner one can lie to one side. */
+const shell = (outer: number, inner: number, middle: Vec3 = [0, 0, 0]): MeshData => {
+  const inside = icosphere(inner, 40, middle);
   return mergeMeshes([icosphere(outer, 40), { positions: inside.positions, indices: inside.indices.map((_, i, all) => all[i - (i % 3) + [0, 2, 1][i % 3]]) }]);
 };
 /** A flat outline in millimeters laid on a sphere around the origin, with its middle at the top. */
@@ -180,6 +181,129 @@ describe('resection cavity', () => {
   });
 });
 
+describe('tissue around a tumor that is removed', () => {
+  // The brain is one filled body in which tumor and edema lie, as in an automatic segmentation.
+  const at: Vec3 = [0, 0, 20];
+  const anatomy: Record<string, Part> = {
+    tumor: { structure: 'tumor', mesh: icosphere(10, 12, at) }, brain: { structure: 'brain', mesh: icosphere(40, 24) }, edema: { structure: 'edema', mesh: icosphere(14, 14, at) },
+  };
+  const around = ['brain', 'edema'];
+  const complete: ResectParams = { meshId: 'tumor', method: 'complete', rimMm: 0, corridor: null, around };
+  const lost = (parts: Record<string, Part>, id: string) => volume(anatomy[id].mesh) - volume(parts[id].mesh);
+  const cavityOf = (parts: Record<string, Part>) => Object.values(parts).find((part) => part.structure === 'cavity')!.mesh;
+  /** How much of a structure lies inside the cavity. */
+  const inside = async (mesh: MeshData, cavity: MeshData): Promise<number> => (await surgeryOps.removeTools([mesh], [{ kind: 'mesh', mesh: cavity }])).totalMm3;
+  const strokes = (...tools: ToolSolid[]): CarveParams => ({ targets: ['tumor'], label: 'Aspirate tumor', strokes: packTools(tools) });
+  const aspirate = (parts: Record<string, Part>, params: CarveParams) => carveAgain.run(step(parts), params);
+  const ways: Record<string, (parts: Record<string, Part>) => Promise<OperationResult>> = {
+    'aspirated in part': (parts) => aspirate(parts, { ...strokes(ball([0, 0, 28], 5), ball([4, 0, 22], 4)), around }),
+    // Operations stored before the tissue around was noted open it as well when the step is computed again.
+    'aspirated by an operation stored earlier': (parts) => aspirate(parts, strokes(ball([0, 0, 28], 5))),
+    'debulked from inside': (parts) => resect.run(step(parts), { ...complete, method: 'debulk', rimMm: 5 }),
+    'resected as far as a corridor reaches': (parts) => resect.run(step(parts), { ...complete, method: 'exposed', corridor: { path: [[0, 0, 60], at], entryRadiusMm: 4, targetRadiusMm: 4 } }),
+  };
+
+  it.each(Object.keys(ways))('is opened with the tumor %s, and nothing stays in the cavity when the rest is taken out', async (way) => {
+    const first = await ways[way](anatomy);
+    let parts = after(anatomy, first);
+    const removed = (value(first, 'removed') ?? value(first, 'resected'))! * 1000;
+    expect(removed).toBeGreaterThan(100);
+    for (const id of around) {
+      expect(lost(parts, id), id).toBeCloseTo(removed, 0);
+      expect(await inside(parts[id].mesh, cavityOf(parts)), id).toBeLessThan(0.01);
+      expect(solidProblems(parts[id].mesh), id).toEqual([]);
+    }
+    parts = after(parts, await resect.run(step(parts), complete));
+    for (const id of around) {
+      expect(lost(parts, id), id).toBeCloseTo(volume(anatomy.tumor.mesh), 0);
+      expect(await inside(parts[id].mesh, cavityOf(parts)), id).toBeLessThan(0.01);
+      expect(solidProblems(parts[id].mesh), id).toEqual([]);
+    }
+    // Hollowing a tumor out asks for some hundred thousand distances.
+  }, 90_000);
+
+  it('loses also what an earlier operation left inside the cavity', async () => {
+    // Taken out with the brain hidden: it was not opened then.
+    let parts = after(anatomy, await aspirate(anatomy, { ...strokes(ball([0, 0, 28], 5)), around: [] }));
+    expect(lost(parts, 'brain')).toBe(0);
+    parts = after(parts, await resect.run(step(parts), complete));
+    for (const id of around) expect(lost(parts, id), id).toBeCloseTo(volume(anatomy.tumor.mesh), 0);
+  });
+
+  it('is opened by the aspirator whatever soft tissue it was held on', async () => {
+    // A lesion with a name of its own, and the brain itself.
+    const parts = { ...anatomy, lesion: { structure: 'cavernoma', mesh: anatomy.tumor.mesh } };
+    const lesion = await aspirate(parts, { ...strokes(ball([0, 0, 28], 5)), targets: ['lesion'], around });
+    expect(lesion.changes!.map((c) => c.meshId)).toEqual(['lesion', 'brain', 'edema']);
+    expect(lost(after(parts, lesion), 'brain')).toBeCloseTo(value(lesion, 'removed')! * 1000, 0);
+    const cortex = await aspirate(anatomy, { ...strokes(ball([0, 0, 34], 5)), targets: ['brain'] });
+    expect(cortex.changes!.map((c) => c.meshId)).toEqual(['brain', 'edema']);
+    // Bone is no part of the brain: the drill leaves it alone.
+    const bone = { ...anatomy, skull: { structure: 'skull', mesh: shell(45, 38) } };
+    const drilled = await aspirate(bone, { ...strokes(ball([0, 0, 45], 8)), targets: ['skull'] });
+    expect(drilled.changes!.map((c) => c.meshId)).toEqual(['skull']);
+  });
+
+  it('counts what two shown parts of a tumor share once', async () => {
+    const parts = { ...anatomy, core: { structure: 'tumor_core', mesh: icosphere(8, 10, at) } };
+    const result = await aspirate(parts, { ...strokes(ball(at, 5)), targets: ['tumor', 'core'] });
+    expect(result.changes!.map((c) => c.meshId)).toEqual(['tumor', 'core', 'brain', 'edema']);
+    expect(result.created).toHaveLength(2);
+    expect(value(result, 'removed')! * 1000 / ((4 / 3) * Math.PI * 125)).toBeCloseTo(1, 1);
+    expect(lost(after(parts, result), 'brain')).toBeCloseTo(value(result, 'removed')! * 1000, 0);
+  });
+
+  it('is taken out as a whole where nothing of it is left', async () => {
+    // A small edema at the border of the tumor, wholly inside of what is removed.
+    const parts = { ...anatomy, edema: { structure: 'edema', mesh: icosphere(3, 6, at) } };
+    const result = await resect.run(step(parts), complete);
+    expect(result.removed).toEqual(['tumor', 'edema']);
+    expect(result.changes!.map((c) => c.meshId)).toEqual(['brain']);
+  });
+
+  it('does not stand in the way: an open surface stays as it is, and one that is gone is passed over', async () => {
+    const { positions, indices } = anatomy.brain.mesh;
+    const parts = { ...anatomy, brain: { structure: 'brain', mesh: { positions, indices: indices.slice(3) }, name: 'Brain' } };
+    const result = await resect.run(step(parts), { ...complete, around: [...around, 'cerebellum'] });
+    expect(result.removed).toEqual(['tumor']);
+    expect(result.changes!.map((c) => c.meshId)).toEqual(['edema']);
+    expect(result.notes).toEqual(['What was removed is not cut out of Brain. Brain has 1 hole. Use Repair > Fill holes first.']);
+  });
+
+  it('is not removed for a tumor whose surface is open: its volume and its cavity are not known', async () => {
+    const { positions, indices } = anatomy.tumor.mesh;
+    const parts = { ...anatomy, tumor: { structure: 'tumor', mesh: { positions, indices: indices.slice(3) }, name: 'Tumor' } };
+    for (const seen of [around, []]) await expect(resect.run(step(parts), { ...complete, around: seen })).rejects.toThrow('Tumor has 1 hole. Use Repair > Fill holes first.');
+  });
+
+  it('is the brain and the edema that are shown and not locked', () => {
+    const { objects } = step({ ...anatomy, cerebellum: { structure: 'cerebellum', mesh: anatomy.brain.mesh }, lobe: { structure: 'frontal_lobe_left', mesh: anatomy.brain.mesh }, vein: { structure: 'veins', mesh: anatomy.edema.mesh } });
+    const set = (id: string, change: Partial<StageObject>) => objects.map((o) => (o.mesh_id === id ? { ...o, ...change } : o));
+    expect(tissueAround(set('lobe', { visible: false }), ['tumor'])).toEqual(['brain', 'edema', 'cerebellum']);
+    expect(tissueAround(set('brain', { locked: true }), ['tumor'])).toEqual(['edema', 'cerebellum', 'lobe']);
+    expect(tissueAround(objects, ['edema'])).toEqual(['brain', 'cerebellum', 'lobe']);
+  });
+});
+
+describe('bone removed at the spine', () => {
+  // The laminae were segmented on their own as well and lie wholly inside the vertebra.
+  const parts = { vertebra_l4: { structure: 'vertebra_l4', mesh: box([40, 40, 20], 2) }, laminae: { structure: 'laminae', mesh: box([40, 10, 20], 2, [0, -15, 0]) } };
+  const window = { center: [0, -15, 0] as Vec3, axes: [[1, 0, 0], [0, -1, 0], [0, 0, 1]] as [Vec3, Vec3, Vec3], size: [16, 12, 30] as [number, number, number] };
+  const params: LaminectomyParams = { targets: ['vertebra_l4', 'laminae'], kind: 'laminectomy', box: window, openDeg: 30, side: 'right' };
+
+  it('counts once what two structures share', async () => {
+    const result = await laminectomy.run(step(parts), params);
+    expect(result.changes!.map((c) => c.meshId)).toEqual(['vertebra_l4', 'laminae']);
+    // 16 x 11 mm of the vertebra, whose back is 1 mm in front of that of the box; the laminae are 10 mm of it.
+    expect(value(result, 'removed')! * 1000).toBeCloseTo(16 * 11 * 20, 0);
+    expect(value(await laminectomy.run(step(parts), { ...params, targets: ['laminae'] }), 'removed')! * 1000).toBeCloseTo(16 * 10 * 20, 0);
+    // The cut of a laminoplasty is 2 mm wide, on the side that opens.
+    const hinged = await laminectomy.run(step(parts), { ...params, kind: 'laminoplasty' });
+    expect(hinged.created).toHaveLength(2);
+    expect(value(hinged, 'removed')! * 1000).toBeCloseTo(2 * 11 * 20, 0);
+  });
+});
+
 describe('surface of drilled bone', () => {
   /** A block of bone of 40 x 40 x 20 mm; its upper face lies in z = 10. */
   const bone = box([40, 40, 20], 4);
@@ -245,10 +369,10 @@ describe('surface of drilled bone', () => {
 describe('opening of a craniotomy', () => {
   const skull = shell(85, 79);
   const outline = onSphere(openingOutline('circle', 56, 56), 85);
-  const cut = (kerfMm: number, holes: number) => {
+  const cut = (kerfMm: number, holes: number, maxDepthMm = 25, mesh = skull) => {
     const at = Array.from({ length: holes }, (_, i) => Math.round((i / holes) * outline.line.length) % outline.line.length);
     const burrHoles = at.map((k) => ({ center: outline.line[k], normal: outline.normals[k] }));
-    return craniotomy.run(step({ skull: { structure: 'skull', mesh: skull } }), { meshId: 'skull', ...outline, kerfMm, burrHoles, burrDiameterMm: 12, maxDepthMm: 25, flap: 'lift', liftMm: 45 });
+    return craniotomy.run(step({ skull: { structure: 'skull', mesh, name: 'Skull' } }), { meshId: 'skull', ...outline, kerfMm, burrHoles, burrDiameterMm: 12, maxDepthMm, flap: 'lift', liftMm: 45 });
   };
 
   it('is as large as the hole in the bone: with the kerf and the burr holes', async () => {
@@ -266,6 +390,47 @@ describe('opening of a craniotomy', () => {
     }
     expect(value(drilled, 'opening_length')).toBeCloseTo(68, 0);
     expect(value(drilled, 'opening_width')).toBeCloseTo(58, 0);
+    for (const made of [sawn, drilled, wide]) expect(made.notes).toEqual([]);
+  });
+
+  it('leaves the inner surface closed where the bone is thicker than the deepest cut, and says so', async () => {
+    const through = await cut(2, 2, 25, shell(85, 75));
+    const blind = await cut(2, 2, 5, shell(85, 75));
+    expect(value(blind, 'opening_area')! / value(through, 'opening_area')!).toBeCloseTo(1, 3);
+    expect(value(through, 'opening_inner_area')).toBeGreaterThan(20);
+    expect(value(blind, 'opening_inner_area')).toBe(0);
+    expect(blind.notes).toContain('Skull is thicker than the deepest cut of 5 mm. Its inner surface stays closed.');
+    // The bone is as thick as before, however deep the cut.
+    expect(value(through, 'bone_thickness')).toBeCloseTo(10, 0);
+    expect(value(blind, 'bone_thickness')).toBeCloseTo(value(through, 'bone_thickness')!, 2);
+
+    // 6 mm on one side of the opening and 14 mm on the other.
+    const uneven = shell(85, 75, [12, 0, 0]);
+    const partly = await cut(2, 2, 9, uneven);
+    const share = value(partly, 'opening_inner_area')! / value(await cut(2, 2, 25, uneven), 'opening_inner_area')!;
+    // The cut gets 9.6 mm deep, as far as the bone is thick 9.7 mm beside the middle: 0.29 of a disc of 58 mm lie beyond, and one of the burr holes.
+    expect(share).toBeGreaterThan(0.29);
+    expect(share).toBeLessThan(0.34);
+    expect(partly.notes).toContain('Skull is thicker than the deepest cut of 9 mm in places. Its inner surface stays closed there.');
+  });
+});
+
+describe('burr holes', () => {
+  it('store how much of the bone they open, also without an outline', async () => {
+    const skull = { skull: { structure: 'skull', mesh: shell(85, 79) } };
+    const at = onSphere([[0, 0], [35, 0], [0, 45]], 85);
+    const params: CraniotomyParams = { meshId: 'skull', line: [], normals: [], kerfMm: 2, burrHoles: at.line.map((center, i) => ({ center, normal: at.normals[i] })), burrDiameterMm: 14, maxDepthMm: 25, flap: 'lift', liftMm: 45 };
+    const three = await craniotomy.run(step(skull), params);
+    expect(three.label).toBe('Burr holes');
+    expect(three.metrics!.map((m) => m.key)).toEqual(['opening_area', 'opening_inner_area', 'bone_lost']);
+    for (const key of ['opening_area', 'opening_inner_area']) expect(value(three, key), key).toBeCloseTo(4.63, 1);
+    const one = await craniotomy.run(step(skull), { ...params, burrHoles: params.burrHoles.slice(0, 1) });
+    for (const key of ['opening_area', 'opening_inner_area']) expect(value(one, key), key).toBeCloseTo(1.54, 1);
+    // A hole of 5 mm in bone of 10 mm does not open the inner table.
+    const blind = await craniotomy.run(step({ skull: { structure: 'skull', mesh: shell(85, 75), name: 'Skull' } }), { ...params, burrHoles: params.burrHoles.slice(0, 1), maxDepthMm: 5 });
+    expect(value(blind, 'opening_area')).toBeCloseTo(1.54, 1);
+    expect(value(blind, 'opening_inner_area')).toBe(0);
+    expect(blind.notes).toEqual(['Skull is thicker than the deepest cut of 5 mm. Its inner surface stays closed.']);
   });
 });
 
@@ -320,12 +485,40 @@ describe('flap along an incision', () => {
   it('leaves a layer alone that the incision did not reach, also when the flap is reflected later', async () => {
     const first = await incise.run(step(parts), incision);
     const cut = after(parts, first);
-    // Asked for all layers again, the muscle under the base would be split off without any cut along the line.
-    const all = await incise.run(step(cut), { ...reflection(stored(incision, first), 120, 14), layers: incision.layers });
-    expect(all.changes!.map((c) => c.meshId)).toEqual(['scalp', 'muscle']);
     const second = await incise.run(step(cut), reflection(stored(incision, first), 120, 14));
     expect(second.changes!.map((c) => c.meshId)).toEqual(['scalp']);
     expect(second.notes).toEqual([]);
+    // Asked for all layers again, the muscle under the base is not split off without any cut along the line either.
+    const all = await incise.run(step(cut), { ...reflection(stored(incision, first), 120, 14), layers: incision.layers });
+    expect(all.changes!.map((c) => c.meshId)).toEqual(['scalp']);
+    expect(all.notes).toEqual(['muscle is not reached and stays as it is.']);
+  });
+
+  it('cuts the line itself, in every layer, where no incision has opened it any more', async () => {
+    // A muscle under the right side of the line: most of the line runs past it.
+    const [out, across]: [Vec3, Vec3] = [[Math.sin(40 / 92), 0, Math.cos(40 / 92)], [0, 1, 0]];
+    const strip = transformMesh(box([44, 30, 4], 4), frameMatrix([out[2], 0, -out[0]], across, out, scale(out, 80)));
+    const head = { ...parts, muscle: { structure: 'temporal_muscle', mesh: strip } };
+    const once = await incise.run(step(head), { ...incision, flap: true });
+    expect(once.changes!.map((c) => c.meshId)).toEqual(['scalp', 'muscle']);
+    const first = await incise.run(step(head), incision);
+    const later = reflection(stored(incision, first), 120, 14);
+    expect(later.layers).toEqual(['scalp', 'muscle']);
+
+    const metrics = (result: OperationResult) => Object.fromEntries(result.metrics!.map((m) => [m.key, m.value]));
+    const second = await incise.run(step(after(head, first)), later);
+    expect(Object.keys(metrics(second))).toEqual(['layer_thickness', 'flap_area']);
+    // The step of the incision is gone: the same operation on anatomy that is closed.
+    const alone = await incise.run(step(head), later);
+    expect(metrics(alone)).toEqual(metrics(once));
+    for (const result of [second, alone]) {
+      expect(result.notes).toEqual([]);
+      expect(result.changes!.map((c) => c.meshId)).toEqual(['scalp', 'muscle']);
+      result.changes!.forEach((change, i) => {
+        expect(volume(change.mesh) / volume(once.changes![i].mesh), change.meshId).toBeCloseTo(1, 3);
+        expect(volume(result.created![i].mesh) / volume(once.created![i].mesh), `${change.meshId} flap`).toBeCloseTo(1, 2);
+      });
+    }
   });
 
   it('ends at the skull where the skin is one filled body, also when it is reflected later', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec3 } from '@/lib/geometry/mesh';
-import { combine, componentAt, components, countVoxels, dilate, erode, fillHoles, growRegion, inspect, interpolateSlices, keepLargest, pack, partsRemoved, removeSmall, smooth, squaredDistance, threshold, unpack, type Mask } from './ops';
+import { combine, componentAt, components, countVoxels, dilate, erode, fillHoles, gapBetweenSteps, growRegion, inspect, interpolateSlices, keepLargest, pack, packMask, partsRemoved, removeSmall, samePacked, sameVoxels, smooth, squaredDistance, threshold, unpack, type Mask } from './ops';
 
 const DIMS: Vec3 = [40, 36, 30];
 const SPACING: Vec3 = [1, 1.2, 2];
@@ -182,10 +182,80 @@ describe('interpolation between slices', () => {
     expect(wrong / countVoxels(complete)).toBeLessThan(0.06);
   });
   it('has nothing to do without gaps', () => expect(interpolateSlices(ball([20, 18, 15], 8), DIMS, SPACING, 2)).toBeNull());
+
+  it('knows an outline that was drawn across the layers from a structure that wanders', () => {
+    // Round outlines on slices that run across the layers: every voxel such a slice cuts belongs to them.
+    const across = (slope: number, z: number, radius: number) => (i: number, j: number, k: number) => {
+      const [x, y] = [(i - 20) * SPACING[0], (j - 18) * SPACING[1]];
+      return Math.hypot(x, y) <= radius && Math.abs((k - z) * SPACING[2] - slope * y) <= (SPACING[2] + slope * SPACING[1]) / 2;
+    };
+    for (const degrees of [2, 3, 5, 8, 10, 15]) for (const radius of [5, 10]) for (const at of [6, 6.3, 6.5]) {
+      const slope = Math.tan((degrees * Math.PI) / 180);
+      const [low, high] = [across(slope, at, radius), across(slope, at + 14, radius)];
+      const between = (mask: Uint8Array) => gapBetweenSteps(mask, DIMS, SPACING, 2);
+      const layers = new Set<number>();
+      const drawn = draw((i, j, k) => (low(i, j, k) || high(i, j, k)) && !!layers.add(k));
+      // Where an outline is a single layer after all, there is nothing against filling.
+      if (layers.size > 2) expect([degrees, radius, at, between(drawn)]).toEqual([degrees, radius, at, true]);
+      // The outlines drawn again on the layers themselves do not help while the first ones are there.
+      const flat = (z: number) => (i: number, j: number, k: number) => k === z && Math.hypot((i - 20) * SPACING[0], (j - 18) * SPACING[1]) <= radius;
+      const again = draw((i, j, k) => [low, high, flat(6), flat(20)].some((has) => has(i, j, k)));
+      if (layers.size > 4) expect([degrees, radius, at, between(again)]).toEqual([degrees, radius, at, true]);
+      expect(between(draw((i, j, k) => flat(6)(i, j, k) || flat(20)(i, j, k)))).toBe(false);
+    }
+    // Outlines that lie close to each other on such slices run into one staircase, whose last step can be a
+    // sliver within the one before. A further outline, drawn on a layer beyond them, does not belong to that step.
+    const [sin, cos] = [Math.sin(Math.PI / 9), Math.cos(Math.PI / 9)];
+    for (const at of [6.5, 6.6, 6.7, 6.8]) {
+      const outline = (n: number, layer?: number) => (i: number, j: number, k: number) => {
+        const y = j - 18 + 6 * n * sin;
+        return Math.hypot(i - 20, y) <= 7 && (layer === undefined ? Math.abs((k - at - 6 * n * cos) * cos - y * sin) <= (cos + sin) / 2 : k === layer);
+      };
+      let top = 0;
+      draw((i, j, k) => outline(1)(i, j, k) && (top = Math.max(top, k)) > 0);
+      const all = draw((i, j, k) => outline(0)(i, j, k) || outline(1)(i, j, k) || outline(1, top + 2)(i, j, k));
+      expect([at, gapBetweenSteps(all, DIMS, [1, 1, 1], 2)]).toEqual([at, true]);
+    }
+    // Outlined on two or three slices in a row with gaps between them: a vessel at 60 degrees, one that
+    // bends, a cone, and a tumor with a lobe that lies at its side. None of them lies over itself.
+    const drawnOn = (k: number) => [1, 2, 9, 10, 11, 17, 18, 24].includes(k);
+    const near = (i: number, j: number, x: number, y: number, mm: number) => Math.hypot((i - x) * SPACING[0], (j - y) * SPACING[1]) <= mm;
+    const structures: ((i: number, j: number, k: number) => boolean)[] = [
+      (i, j, k) => near(i, j, 3 + 1.4 * k, 18, 1.6),
+      (i, j, k) => near(i, j, 20 + 8 * Math.sin(k / 7), 18 + 6 * Math.cos(k / 8), 2),
+      (i, j, k) => near(i, j, 12 + 0.6 * k, 18, 4 + 0.4 * k),
+      (i, j, k) => (k < 10 ? near(i, j, 18, 18, 9) : near(i, j, 25, 18, 4)),
+    ];
+    for (const [n, has] of structures.entries()) expect([n, gapBetweenSteps(draw((i, j, k) => drawnOn(k) && has(i, j, k)), DIMS, SPACING, 2)]).toEqual([n, false]);
+    // The other axes, and nothing at all.
+    const [p, q] = [across(0.12, 6, 10), across(0.12, 20, 10)];
+    const turned = new Uint8Array(DIMS[0] * DIMS[1] * DIMS[2]);
+    const dims: Vec3 = [DIMS[2], DIMS[0], DIMS[1]];
+    for (let k = 0; k < DIMS[2]; k++) for (let j = 0; j < DIMS[1]; j++) for (let i = 0; i < DIMS[0]; i++) if (p(i, j, k) || q(i, j, k)) turned[k + dims[0] * (i + dims[1] * j)] = 1;
+    expect(gapBetweenSteps(turned, dims, [SPACING[2], SPACING[0], SPACING[1]], 0)).toBe(true);
+    expect(gapBetweenSteps(new Uint8Array(turned.length), dims, SPACING, 1)).toBe(false);
+  });
 });
 
 it('packs and unpacks', () => {
   const mask = ball([20, 18, 15], 8);
   expect(unpack(pack(mask), mask.length)).toEqual(mask);
   expect(threshold([1, 5, 9], 4, 9)).toEqual(Uint8Array.from([0, 1, 1]));
+});
+
+it('knows whether two masks hold the same voxels, also when they are packed', () => {
+  const mask = ball([20, 18, 15], 8);
+  const moved = ball([21, 18, 15], 8);
+  const cut = mask.slice();
+  cut[mask.lastIndexOf(1)] = 0;
+  const none = new Uint8Array(mask.length);
+  const masks = [mask, moved, cut, none];
+  for (const a of masks) for (const b of masks) {
+    expect(sameVoxels(a, b.slice())).toBe(a === b);
+    expect(samePacked(packMask(a), packMask(b))).toBe(a === b);
+  }
+  expect(sameVoxels(mask, mask.subarray(0, -1))).toBe(false);
+  // Only the part with voxels in it is kept.
+  expect(packMask(mask).bits.length).toBeLessThan(mask.length / 8);
+  expect(packMask(none).bits.length).toBe(0);
 });

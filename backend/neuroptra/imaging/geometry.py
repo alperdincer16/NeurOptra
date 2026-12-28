@@ -30,6 +30,12 @@ def spacing_of(affine: Affine) -> npt.NDArray[np.float64]:
     return np.linalg.norm(affine[:3, :3], axis=0)
 
 
+def is_usable(affine: Affine) -> bool:
+    """Whether an affine from a file gives voxels a place. What is not finite or absurdly large does not:
+    sizes and distances computed from it would overflow, long after the file was read."""
+    return bool(np.abs(affine).max() < 1e9 and abs(np.linalg.det(affine[:3, :3])) > 1e-9)
+
+
 def apply_affine(affine: Affine, points: npt.NDArray[Any]) -> npt.NDArray[np.float64]:
     """Applies a 4x4 matrix to (..., 3) points."""
     return np.asarray(points, dtype=np.float64) @ affine[:3, :3].T + affine[:3, 3]
@@ -105,7 +111,12 @@ def resample(
     fill: float = 0.0,
     dtype: npt.DTypeLike = None,
 ) -> npt.NDArray[Any]:
-    """Samples ``data`` on another grid. ``target`` maps the new voxels to the same RAS space."""
+    """Samples ``data`` on another grid. ``target`` maps the new voxels to the same RAS space.
+
+    Values are interpolated between the centers of voxels and not beyond the outermost ones. With
+    ``order`` 0 the nearest voxel is taken, and each one reaches half its width around its center: a
+    mask that ends with its grid would otherwise lose that rim, or a whole slice to a rounding error.
+    """
     matrix = np.linalg.inv(affine) @ target
     output = np.dtype(dtype) if dtype is not None else (np.dtype(np.float32) if order else data.dtype)
     source = data if order == 0 else data.astype(np.float32, copy=False)
@@ -116,7 +127,7 @@ def resample(
         output_shape=tuple(int(n) for n in dims[:3]),
         output=output,
         order=order,
-        mode="constant",
+        mode="constant" if order else "grid-constant",
         cval=fill,
         prefilter=order > 1,
     )

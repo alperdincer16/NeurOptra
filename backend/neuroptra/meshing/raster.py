@@ -25,6 +25,10 @@ import numpy.typing as npt
 _CHUNK = 250_000  # pairs of a ray and a triangle that are tested at once; each takes up to 250 bytes
 
 
+class TooManyPairs(Exception):  # an outcome, not an accident
+    """More pairs of a ray and a triangle would have to be tested than the caller allows."""
+
+
 def _edge_side(
     points: npt.NDArray[np.float64], u: npt.NDArray[Any], v: npt.NDArray[Any], y: Any, z: Any
 ) -> npt.NDArray[np.bool_]:
@@ -41,9 +45,12 @@ def _edge_side(
 
 
 def _crossings(
-    points: npt.NDArray[np.float64], faces: npt.NDArray[np.int64], ny: int, nz: int
+    points: npt.NDArray[np.float64], faces: npt.NDArray[np.int64], ny: int, nz: int, most: int | None = None
 ) -> Iterator[tuple[npt.NDArray[Any], ...]]:
-    """Yields (first index, j, k, sign) of ray and triangle crossings in chunks."""
+    """Yields (first index, j, k, sign) of ray and triangle crossings in chunks.
+
+    With ``most`` it raises :class:`TooManyPairs` before it begins with more pairs than that.
+    """
     py, pz = points[:, 1][faces], points[:, 2][faces]
     y0 = np.clip(np.ceil(py.min(axis=1)), 0, ny).astype(np.int64)
     y1 = np.clip(np.floor(py.max(axis=1)), -1, ny - 1).astype(np.int64)
@@ -55,6 +62,8 @@ def _crossings(
     order = np.flatnonzero(count)
     total = np.cumsum(count[order])  # pairs of a ray and a triangle, up to and with each triangle
     pairs = int(total[-1]) if total.size else 0
+    if most is not None and pairs > most:
+        raise TooManyPairs
     for begin in range(0, pairs, _CHUNK):
         end = min(begin + _CHUNK, pairs)
         # The triangles with rays in this portion. A large one goes on from one portion to the next
@@ -141,6 +150,29 @@ def _winding(
         if part[-1].any():  # the surface goes on behind the grid: its rays keep what they have collected
             winding[box[0].stop :, box[1], box[2]] = part[-1]
     return winding, most
+
+
+def ways_through(
+    points: npt.NDArray[np.float64], faces: npt.NDArray[Any], ny: int, nz: int, most: int
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64]]:
+    """The rays through a closed surface, cut where they cross it: winding number and length of each piece.
+
+    Raises :class:`TooManyPairs` when ``most`` pairs of a ray and a triangle are not enough. It takes
+    up to about 100 bytes for each crossing.
+    """
+    found = [
+        (x, j * nz + k, sign.astype(np.int8))
+        for x, j, k, sign in _crossings(points, np.asarray(faces, dtype=np.int64), ny, nz, most)
+    ]
+    if not found:
+        return np.zeros(0, dtype=np.int64), np.zeros(0)
+    x, ray, sign = (np.concatenate(part) for part in zip(*found, strict=True))
+    order = np.lexsort((x, ray))
+    x, ray = x[order], ray[order]
+    # Seen along the ray the surface is entered through triangles that face backwards. Behind the last
+    # crossing of a ray the sum is zero again
+    winding = -np.cumsum(sign[order], dtype=np.int64)
+    return winding[:-1], np.where(ray[1:] == ray[:-1], np.diff(x), 0.0)
 
 
 def winding_at_voxels(

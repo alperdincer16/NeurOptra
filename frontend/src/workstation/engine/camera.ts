@@ -36,17 +36,20 @@ export function pan(camera: CameraState, dx: number, dy: number): CameraState {
   return { ...camera, position: add(camera.position, move), target: add(camera.target, move) };
 }
 
-/** Zooms by a factor (> 1 = closer) towards `anchor`, so that the point under the pointer stays there. */
+/**
+ * Zooms by a factor (> 1 = closer) towards `anchor`, so that the point under the pointer stays there. It ends where the
+ * view is 1 mm or 3 m high, or 2 mm in front of the target. How far away the eye may be is no limit, for a narrow angle
+ * of view needs a long distance. A view that is beyond an end already stays there rather than moving against the wheel.
+ */
 export function zoom(camera: CameraState, factor: number, anchor: Vec3 = camera.target): CameraState {
-  const distance = dist(camera.position, camera.target);
-  const k = Math.min(Math.max(1 / factor, 2 / distance), 3000 / distance);
+  const height = visibleHeight(camera);
+  const closest = Math.max(1 / height, camera.orthographic ? 0 : 2 / dist(camera.position, camera.target));
+  const k = factor > 1 ? Math.max(1 / factor, Math.min(1, closest)) : Math.min(1 / factor, Math.max(1, 3000 / height));
   if (camera.orthographic) {
-    const height = Math.min(3000, Math.max(1, camera.orthoHeight / factor));
-    const t = 1 - height / camera.orthoHeight;
     const { forward } = cameraAxes(camera);
     const lateral = sub(anchor, camera.target);
-    const move = scale(sub(lateral, scale(forward, dot(lateral, forward))), t);
-    return { ...camera, orthoHeight: height, position: add(camera.position, move), target: add(camera.target, move) };
+    const move = scale(sub(lateral, scale(forward, dot(lateral, forward))), 1 - k);
+    return { ...camera, orthoHeight: height * k, position: add(camera.position, move), target: add(camera.target, move) };
   }
   const to = (p: Vec3) => lerp(anchor, p, k);
   return { ...camera, position: to(camera.position), target: to(camera.target) };
@@ -101,7 +104,15 @@ export function setProjection(camera: CameraState, orthographic: boolean): Camer
   return { ...camera, orthographic, position: along(camera.target, viewDirection(camera), -distance) };
 }
 
-/** Smooth flight between two cameras; t from 0 to 1. Orientation is interpolated on the sphere. */
+/** From this far, in mm, a view passes for a parallel one: what lies 50 mm in front of the target is drawn 1 % larger. */
+const FAR = 5000;
+
+/**
+ * Smooth flight between two cameras; t from 0 to 1. Orientation is interpolated on the sphere, and what is seen at the
+ * target grows or shrinks evenly. A parallel view is one from infinitely far away, with an angle of view of zero: the
+ * flight to it narrows the angle while the eye moves back, so that what lies in front of the target does not jump in
+ * size either, as it would if the projection changed half way.
+ */
 export function interpolateCamera(a: CameraState, b: CameraState, t: number): CameraState {
   if (t <= 0) return a;
   if (t >= 1) return b;
@@ -112,14 +123,22 @@ export function interpolateCamera(a: CameraState, b: CameraState, t: number): Ca
   const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q).toArray() as Vec3;
   const target = lerp(a.target, b.target, t);
   const log = (x: number, y: number) => Math.exp(Math.log(Math.max(x, 1e-3)) * (1 - t) + Math.log(Math.max(y, 1e-3)) * t);
-  const distance = log(dist(a.position, a.target), dist(b.position, b.target));
+  const height = log(visibleHeight(a), visibleHeight(b));
+  const distanceOf = (camera: CameraState) => dist(camera.position, camera.target);
+  const even = (of: (camera: CameraState) => number) => of(a) * (1 - t) + of(b) * t;
+  const angle = even((camera) => (camera.orthographic ? 0 : camera.fov));
+  const nearness = even((camera) => (camera.orthographic ? 0 : 1 / distanceOf(camera)));
+  // The angle changes evenly, or 1 / distance where that keeps the eye farther away: on the way to a small field an even
+  // angle alone would take the eye into the head and out again.
+  const distance = Math.max(height / 2 / Math.tan((angle * Math.PI) / 360), 1 / nearness);
+  const orthographic = (a.orthographic || b.orthographic) && distance > FAR;
   return {
     target,
-    position: along(target, forward, -distance),
+    position: along(target, forward, orthographic ? -log(distanceOf(a), distanceOf(b)) : -distance),
     up,
-    fov: a.fov + (b.fov - a.fov) * t,
-    orthographic: t < 0.5 ? a.orthographic : b.orthographic,
-    orthoHeight: log(a.orthoHeight, b.orthoHeight),
+    fov: orthographic ? even((camera) => camera.fov) : (Math.atan(height / 2 / distance) * 360) / Math.PI,
+    orthographic,
+    orthoHeight: height,
   };
 }
 

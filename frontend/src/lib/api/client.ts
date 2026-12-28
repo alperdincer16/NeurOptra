@@ -180,6 +180,8 @@ export interface MeshVersionMeta {
   label: string;
   plan_id?: string | null;
   parent_version_id: string;
+  /** The current version as far as the client knows. A correction is refused (409 version_conflict) when it is another one by now. */
+  base_version_id?: string | null;
 }
 async function meshForm(meta: MeshCreateMeta | MeshVersionMeta, npmg: Uint8Array): Promise<FormData> {
   const form = new FormData();
@@ -209,7 +211,7 @@ export const api = {
     forgotPassword: (email: string) => post<{ message: string }>('/auth/forgot-password', { email }),
     resetPassword: (token: string, password: string) => post<{ message: string }>('/auth/reset-password', { token, password }),
     invitation: (token: string) =>
-      json<{ email: string; institution_name: string; role: T.Role; expires_at: string }>(`/auth/invitations/${encodeURIComponent(token)}`),
+      json<{ email: string; institution_name: string; role: T.Role; expires_at: string; archived_retention_days: number | null }>(`/auth/invitations/${encodeURIComponent(token)}`),
     outbox: () => json<T.OutboxEmail[]>('/dev/outbox'),
   },
 
@@ -238,6 +240,7 @@ export const api = {
     updateMember: (id: string, body: { role?: T.Role; disabled?: boolean }) => patch<T.Member>(`/institution/members/${id}`, body),
     transferCases: (id: string, to_user_id: string) =>
       post<{ transferred: number }>(`/institution/members/${id}/transfer-cases`, { to_user_id }),
+    resetSecondFactor: (id: string) => post<T.Member>(`/institution/members/${id}/reset-mfa`),
     invitations: () => json<T.Invitation[]>('/institution/invitations'),
     invite: (email: string, role: T.Role) => post<T.Invitation>('/institution/invitations', { email, role }),
     revokeInvitation: (id: string) => del(`/institution/invitations/${id}`),
@@ -328,8 +331,8 @@ export const api = {
       post<T.Job>(`/cases/${caseId}/segmentations/auto`, { series_id, structures, build_meshes }),
     create: (caseId: string, body: { series_id: string; name: string; structure: string; color?: string }) =>
       post<T.Segmentation>(`/cases/${caseId}/segmentations`, body),
-    /** With `reviewed_version`, the version the reviewer looked at, a review is refused (409) when the mask was changed since. */
-    update: (id: string, body: { name?: string; structure?: string; color?: string; review_status?: T.ReviewStatus; reviewed_version?: number }) =>
+    /** With `reviewed_version` and `reviewed_structure`, what the reviewer looked at, a review is refused (409) when one of them was changed since. */
+    update: (id: string, body: { name?: string; structure?: string; color?: string; review_status?: T.ReviewStatus; reviewed_version?: number; reviewed_structure?: string }) =>
       patch<T.Segmentation>(`/segmentations/${id}`, body),
     remove: (id: string) => del(`/segmentations/${id}`),
     mask: async (id: string, version?: number, signal?: AbortSignal): Promise<Uint8Array> =>
@@ -359,10 +362,12 @@ export const api = {
     update: (id: string, body: { name?: string; structure?: string; group?: string; color?: string; opacity?: number }) =>
       patch<T.Mesh>(`/meshes/${id}`, body),
     remove: (id: string) => del(`/meshes/${id}`),
+    get: (id: string) => json<T.Mesh>(`/meshes/${id}`),
     versions: (id: string) => json<T.MeshVersion[]>(`/meshes/${id}/versions`),
     addVersion: async (id: string, meta: MeshVersionMeta, npmg: Uint8Array) =>
       json<T.MeshVersion>(`/meshes/${id}/versions`, { method: 'POST', body: await meshForm(meta, npmg) }),
-    restore: (id: string, version_id: string) => post<T.Mesh>(`/meshes/${id}/restore`, { version_id }),
+    /** `base_version_id` as in MeshVersionMeta. */
+    restore: (id: string, version_id: string, base_version_id?: string) => post<T.Mesh>(`/meshes/${id}/restore`, { version_id, base_version_id }),
     geometry: async (versionId: string, lod: 0 | 1 = 0, signal?: AbortSignal): Promise<ArrayBuffer> =>
       (await request(`/mesh-versions/${versionId}/geometry${query({ lod })}`, { signal })).arrayBuffer(),
     voxelize: (id: string, body: { series_id: string; version_id?: string; name: string }) =>
@@ -388,7 +393,8 @@ export const api = {
     ) => put<T.Plan>(`/plans/${id}`, body),
     branch: (id: string, name: string, from_stage_id?: string) => post<T.Plan>(`/plans/${id}/branch`, { name, from_stage_id }),
     duplicate: (id: string, name: string) => post<T.Plan>(`/plans/${id}/duplicate`, { name }),
-    remove: (id: string) => del(`/plans/${id}`),
+    /** `revision`: the one the person has seen. Refused (409 revision_conflict) when the plan was saved since. */
+    remove: (id: string, revision: number) => del(`/plans/${id}${query({ revision })}`),
     versions: (id: string) => json<T.PlanVersion[]>(`/plans/${id}/versions`),
     restore: (id: string, revision: number) => post<T.Plan>(`/plans/${id}/restore`, { revision }),
     report: (id: string, body: T.ReportRequest) => download(`/plans/${id}/report`, { method: 'POST', json: body }),

@@ -2,7 +2,8 @@
 
 Geometry is never changed. A mesh has one original version, any number of corrections
 (``edited``), one of which may be current, and surgical steps (``simulated``), which belong to
-plans and never become current. All numbers are measured here, not taken from the client.
+plans and never become current. Only a mesh that was built from the mask of a simulated surface
+is itself nothing but simulated. All numbers are measured here, not taken from the client.
 """
 
 from __future__ import annotations
@@ -10,20 +11,33 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 
 from neuroptra import clock, engine
 from neuroptra.db import Session, new_id
-from neuroptra.imaging.types import Deviation, MeshGeometry, MeshMetrics
-from neuroptra.models import Blob, Mesh, MeshVersion, Segmentation, SegmentationVersion, Series
+from neuroptra.errors import forbidden
+from neuroptra.imaging.types import Deviation, ImagingError, MeshGeometry, MeshMetrics
+from neuroptra.models import Blob, Case, Mesh, MeshVersion, Segmentation, SegmentationVersion, Series
 from neuroptra.schemas.imaging import MeshOut, MeshVersionOut
+from neuroptra.services import builds
 from neuroptra.services.masks import is_outdated, person
 from neuroptra.services.values import finite, one_line, plain_json
 from neuroptra.storage.vault import CaseVault
 
 PREVIEW_TRIANGLES = 20_000
 CORRECTION_TOLERANCE_MM = 1.0
+NOT_COMPARED = (
+    "How far this surface is from the original could not be measured. Check it against the images before "
+    "you use it."
+)
+OVERLAP_UNKNOWN = (
+    "Parts of this surface can overlap. How much they share could not be measured, so its volume may count "
+    "that more than once."
+)
+# How services/masks.py begins what it says about a series whose size an affine registration changed
+RESIZED = "An affine registration changed the size of this series."
 FALLBACK_GROUP = "Other"
 
 
@@ -37,6 +51,7 @@ class StoredGeometry:
     metrics: MeshMetrics
     deviation: Deviation | None = None
     notes: tuple[str, ...] = ()
+    built_from: dict[str, Any] | None = None  # see services/builds.py. None if not made from voxels
 
     @property
     def blobs(self) -> list[Blob]:
@@ -59,7 +74,7 @@ def store(
     if len(geometry.faces) > PREVIEW_TRIANGLES:
         lighter = preview if preview is not None else engine.preview_mesh(geometry)
         small = vault.write("preview", engine.encode_npmg(lighter), compress=True)
-    return StoredGeometry(
+    stored = StoredGeometry(
         sha256=hashlib.sha256(encoded).hexdigest(),
         blob=vault.write("geometry", [encoded], compress=True),
         preview=small,
@@ -67,10 +82,50 @@ def store(
         deviation=deviation,
         notes=tuple(notes),
     )
+    if stored.metrics.extra.get("overlap_mm3", 0.0) is None:
+        stored.notes = (*stored.notes, OVERLAP_UNKNOWN)
+    return stored
 
 
 def read_geometry(vault: CaseVault, blob: Blob) -> MeshGeometry:
     return engine.decode_npmg(bytes(vault.read(blob)))
+
+
+def compare(stored: StoredGeometry, geometry: MeshGeometry, original: MeshGeometry) -> None:
+    """Measures how far a correction is from the original surface, unless that takes too long."""
+    try:
+        stored.deviation = engine.mesh_deviation(geometry, original, CORRECTION_TOLERANCE_MM)
+    except ImagingError as exc:
+        if exc.code != "comparison_too_long":
+            raise
+        not_compared(stored)
+
+
+def not_compared(stored: StoredGeometry) -> None:
+    """For a correction whose distance from the original is unknown.
+
+    No other number takes its place, such as the distance of a rebuilt surface from its voxels: that
+    one can be far smaller.
+    """
+    stored.deviation = None
+    stored.notes = (*stored.notes, NOT_COMPARED)
+
+
+def size_notes(db: Session, version: MeshVersion | None) -> tuple[str, ...]:
+    """What is said about the size of the series behind a surface, for a correction of that surface.
+
+    Both are measured in the same coordinates. A surgical step does not say it, so what counts is the
+    surface it was made from.
+    """
+    while version is not None and not builds.may_be_current(version):
+        version = db.get(MeshVersion, version.parent_version_id) if version.parent_version_id else None
+    notes = version.quality.get("notes", ()) if version is not None else ()
+    return tuple(note for note in notes if note.startswith(RESIZED))
+
+
+def by_hand(mesh: Mesh, version: MeshVersion) -> bool:
+    """Whether a version is a correction made by a person, not a surface that was built from voxels again."""
+    return version.kind == "edited" and not builds.is_build(mesh, version)
 
 
 def version_row(
@@ -94,6 +149,8 @@ def version_row(
     }
     if stored.notes:
         quality["notes"] = list(stored.notes)
+    if stored.built_from:
+        quality[builds.BUILT_FROM] = stored.built_from
     return MeshVersion(
         id=new_id(),
         case_id=mesh.case_id,
@@ -207,7 +264,7 @@ def add_version(
     plan_id: str | None = None,
     parent_version_id: str | None = None,
 ) -> MeshVersion:
-    """Adds geometry to a mesh, which must be locked. Corrections become current."""
+    """Adds geometry to a mesh, which must be locked. Corrections become current, and what was built."""
     db.add_all(stored.blobs)
     db.flush()
     number = db.scalar(select(func.max(MeshVersion.number)).where(MeshVersion.mesh_id == mesh.id)) or 0
@@ -222,23 +279,47 @@ def add_version(
         parent_version_id=parent_version_id,
     )
     db.add(version)
-    mesh.updated_at = clock.utcnow()
-    if kind != "simulated":
+    # One time for both: a workstation that knows the version takes any older state of the mesh for an
+    # answer that was on its way
+    mesh.updated_at = version.created_at = clock.utcnow()
+    if builds.may_be_current(version):
         mesh.current_version_id = version.id
     db.flush()
     return version
 
 
-def same_geometry(db: Session, mesh_id: str, sha256: str, kind: str) -> MeshVersion | None:
-    """An existing version with this geometry that can stand in for a new one of this kind.
+def same_geometry(db: Session, mesh_id: str, sha256: str, *, current: bool) -> MeshVersion | None:
+    """An existing version with this geometry that can stand in for a new one.
 
-    A correction may only reuse the original or another correction, because it becomes current
-    and a simulated version must not. A surgical step may reuse anything.
+    A surgical step may reuse anything. What becomes ``current`` may not reuse a surgical step.
     """
     query = select(MeshVersion).where(MeshVersion.mesh_id == mesh_id, MeshVersion.sha256 == sha256)
-    if kind == "edited":
-        query = query.where(MeshVersion.kind != "simulated")
-    return db.scalars(query.order_by(MeshVersion.number).limit(1)).first()
+    found = db.scalars(query.order_by(MeshVersion.number))
+    return next((version for version in found if not current or builds.may_be_current(version)), None)
+
+
+# ----------------------------------------------------------------------------------- rights
+
+
+def require_right(mesh: Mesh, case: Case, user_id: str | None) -> None:
+    """Refuses to change a surface that its owner has reserved. Both have to be locked for an answer that
+    still holds when the change is made. Steps of a plan and masks made from it change nothing in it."""
+    if mesh.owner_only and user_id != case.owner_id:
+        raise forbidden("Only the owner of the case may change this surface.", "owner_only")
+
+
+def require_right_to_build(db: Session, case: Case, segmentation_id: str, user_id: str | None) -> None:
+    """The same for building the surface of a segmentation again, which replaces its current version."""
+    query = select(Mesh).where(Mesh.segmentation_id == segmentation_id, Mesh.deleted_at.is_(None))
+    if (mesh := db.scalars(query).first()) is not None:
+        require_right(mesh, case, user_id)
+
+
+# ----------------------------------------------------------------------------------- review
+
+
+def withdraw_approval(mesh: Mesh) -> None:
+    mesh.reviewed_version_id = mesh.reviewer = mesh.reviewed_at = None
 
 
 # --------------------------------------------------------------------------------- response
@@ -269,18 +350,21 @@ def present_version(version: MeshVersion) -> MeshVersionOut:
 
 
 @dataclass(frozen=True, slots=True)
-class _Source:
+class _Mask:
+    """The segmentation behind a surface, as it is now."""
+
     review_status: str
-    outdated: bool
+    version: SegmentationVersion
+    series: Series
 
 
-def _sources(db: Session, meshes: Sequence[Mesh]) -> dict[str, _Source]:
-    """Review status and freshness of the segmentations behind the meshes, by mesh id."""
+def _masks(db: Session, meshes: Sequence[Mesh]) -> dict[str, _Mask]:
+    """The segmentations behind the meshes by their ids."""
     ids = {mesh.segmentation_id for mesh in meshes if mesh.segmentation_id}
     if not ids:
         return {}
     query = (
-        select(Segmentation, SegmentationVersion, Series)
+        select(Segmentation.id, Segmentation.review_status, SegmentationVersion, Series)
         .join(
             SegmentationVersion,
             (SegmentationVersion.segmentation_id == Segmentation.id)
@@ -289,29 +373,64 @@ def _sources(db: Session, meshes: Sequence[Mesh]) -> dict[str, _Source]:
         .join(Series, Series.id == Segmentation.series_id)
         .where(Segmentation.id.in_(ids))
     )
-    found = {row[0].id: row for row in db.execute(query)}
-    sources = {}
-    for mesh in meshes:
-        if (row := found.get(mesh.segmentation_id or "")) is not None:
-            segmentation, version, series = row
-            sources[mesh.id] = _Source(segmentation.review_status, is_outdated(mesh, version, series))
-    return sources
+    return {row[0]: _Mask(*row[1:]) for row in db.execute(query)}
 
 
-def present(db: Session, meshes: Sequence[Mesh]) -> list[MeshOut]:
+def _edited_shares(db: Session, wanted: set[tuple[str, str]]) -> dict[tuple[str, str], float | None]:
+    """How much of some masks a person has changed, by the segmentation and the hash of the voxels."""
+    if not wanted:
+        return {}
+    of = SegmentationVersion
+    query = select(of.segmentation_id, of.sha256, of.edited_fraction)
+    found = db.execute(query.where(tuple_(of.segmentation_id, of.sha256).in_(wanted)))
+    return {(row[0], row[1]): row[2] for row in found}
+
+
+@dataclass(frozen=True, slots=True)
+class _Review:
+    status: str | None
+    changed: bool = False  # by a person, since the segmentation was reviewed
+    own: bool = False  # somebody has approved this very surface, not only the voxels it was built from
+
+
+def _review_of(mesh: Mesh, current: MeshVersion, mask: _Mask | None, outdated: bool) -> _Review:
+    """A review holds for what was looked at: not for a surface of older voxels, nor for one that was
+    corrected since."""
+    if mask is None:
+        return _Review(None)
+    if outdated:
+        return _Review("unreviewed")
+    if builds.is_build(mesh, current):
+        return _Review(mask.review_status)
+    if mesh.reviewed_version_id == current.id:
+        return _Review("approved", own=True)
+    return _Review("unreviewed", changed=mask.review_status != "unreviewed")
+
+
+def present(db: Session, meshes: Sequence[Mesh], *, last_build: bool = True) -> list[MeshOut]:
+    """Everything holds for the current version, which need not be the one that was built last.
+
+    Only ``outdated`` does so with ``last_build=False``, which is what the API answers. By default it is
+    that of the last build: services/provenance.py puts it together with what the mesh keeps about that one.
+    """
     if not meshes:
         return []
-    ids = [mesh.id for mesh in meshes]
-    wanted = {mesh.original_version_id for mesh in meshes} | {mesh.current_version_id for mesh in meshes}
-    versions = {row.id: row for row in db.scalars(select(MeshVersion).where(MeshVersion.id.in_(wanted)))}
-    counting = select(MeshVersion.mesh_id, func.count()).where(MeshVersion.mesh_id.in_(ids))
-    counts: dict[str, int] = {row[0]: row[1] for row in db.execute(counting.group_by(MeshVersion.mesh_id))}
-    sources = _sources(db, meshes)
+    versions, masks = builds.Versions(db, meshes), _masks(db, meshes)
+    sources = {mesh.id: versions.source(mesh, mesh.current_version_id) for mesh in meshes}
+    voxels = {
+        mesh.id: (mesh.segmentation_id or "", source.mask_sha256 or "")
+        for mesh in meshes
+        if (source := sources[mesh.id]) is not None
+    }
+    shares = _edited_shares(db, set(voxels.values()))
     result = []
     for mesh in meshes:
-        source = sources.get(mesh.id)
-        # An approval holds for the voxels that were looked at, not for a surface of older ones
-        review = ("unreviewed" if source.outdated else source.review_status) if source else None
+        current, source = versions.rows[mesh.current_version_id], sources[mesh.id]
+        mask = masks.get(mesh.segmentation_id or "")
+        outdated = bool(mask and source and source.differs_from(mask.version, mask.series))
+        review = _review_of(mesh, current, mask, outdated)
+        if last_build:
+            outdated = bool(mask and is_outdated(mesh, mask.version, mask.series))
         result.append(
             MeshOut(
                 id=mesh.id,
@@ -325,12 +444,18 @@ def present(db: Session, meshes: Sequence[Mesh]) -> list[MeshOut]:
                 color=mesh.color,
                 opacity=mesh.opacity,
                 origin=mesh.origin,  # type: ignore[arg-type]
-                source_method=mesh.source_method,  # type: ignore[arg-type]
-                review_status=review,  # type: ignore[arg-type]
-                original_version=present_version(versions[mesh.original_version_id]),
-                current_version=present_version(versions[mesh.current_version_id]),
-                version_count=counts.get(mesh.id, 1),
-                outdated=bool(source and source.outdated),
+                source_method=source.method if source else None,  # type: ignore[arg-type]
+                source_edited_fraction=shares.get(voxels[mesh.id]) if source else None,
+                review_status=review.status,  # type: ignore[arg-type]
+                changed_since_review=review.changed,
+                reviewed_by=person(mesh.reviewer) if review.own else None,
+                reviewed_at=mesh.reviewed_at if review.own else None,
+                owner_only=mesh.owner_only,
+                original_version=present_version(versions.rows[mesh.original_version_id]),
+                current_version=present_version(current),
+                reconstruction_ids=versions.reconstructions(mesh),
+                version_count=versions.count(mesh),
+                outdated=outdated,
                 created_at=mesh.created_at,
                 updated_at=mesh.updated_at,
             )

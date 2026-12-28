@@ -125,10 +125,9 @@ export interface Bite {
 }
 /**
  * The bite that a depth limit allows where a burr is held, or null when none is. `feedMm`: how far
- * a bite goes below what the burr touches; 0 where the burr is simply put, as on slices. A bite
- * that would end beyond the limit by less than its feed is made shorter, so that the pit ends at
- * the limit and not somewhere above it. The way from the bite before is left out when it would go
- * too deep.
+ * a bite goes below what the burr touches. A bite that would end beyond the limit by less than its
+ * feed is made shorter, so that the pit ends at the limit and not somewhere above it. The way from
+ * the bite before is left out when it would go too deep.
  */
 export function limitedBite(shape: (center: Vec3, from: Vec3 | null) => ToolSolid, bite: Bite, axis: Vec3, feedMm: number, limitMm: number, before: readonly MeshData[]): Bite | null {
   const beyond = ({ center, from }: Bite): number => burrDepth(shape(center, from), axis, before) - limitMm;

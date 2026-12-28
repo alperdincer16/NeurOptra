@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { ToolSolid } from './contract';
 import { createGeometryEngine } from './engine';
 import { emptyMesh, type MeshData, type Vec3 } from './mesh';
+import { mergeMeshes } from './parts';
 import { inspect, solidProblems } from './testing/inspect';
-import { box, brainlike, flipped, icosphere, randomizer, sheet, soup, torus, translated, tube, withoutFaces } from './testing/shapes';
+import { box, brainlike, flipped, icosphere, randomizer, sheet, soup, torus, translated, tube, warped, withoutFaces } from './testing/shapes';
+import { weldExact } from './weld';
 
 const engine = createGeometryEngine();
 const volume = (mesh: MeshData): number => inspect(mesh).volume;
@@ -234,6 +236,123 @@ describe('checkSolid', () => {
       expect(check.problem).toMatch(message);
       await expect(engine.boolean(mesh, good, 'union')).rejects.toMatchObject({ code: 'not_solid' });
     }
+  });
+
+  it('refuses parts that are inside out, because their volume would be subtracted', async () => {
+    const large = box([20, 20, 20]);
+    const small = box([10, 10, 10], 1, [40, 0, 0]);
+    const tool = box([4, 4, 4], 1, [0, 40, 0]);
+    const wrong = mergeMeshes([large, flipped(small)]);
+    const problem = 'has a part that is inside out. Use Repair to turn it the right way.';
+    expect(await engine.checkSolid(wrong)).toEqual({ solid: false, problem: `This surface ${problem}` });
+    await expect(engine.boolean(wrong, tool, 'union')).rejects.toMatchObject({ code: 'not_solid', message: `The first object ${problem}` });
+    await expect(engine.boolean(tool, wrong, 'union')).rejects.toMatchObject({ code: 'not_solid', message: `The second object ${problem}` });
+    await expect(engine.carveBegin(wrong)).rejects.toMatchObject({ code: 'not_solid' });
+    await expect(engine.subtractTools(wrong, [{ kind: 'capsule', a: [0, 0, 0], b: [0, 0, 0], radius: 2 }])).rejects.toMatchObject({ code: 'not_solid' });
+    // the larger part, several of them, everything
+    expect((await engine.checkSolid(mergeMeshes([flipped(large), small]))).problem).toMatch(/has a part that is inside out/);
+    expect((await engine.checkSolid(mergeMeshes([large, flipped(small), flipped(tool)]))).problem).toBe('This surface has 2 parts that are inside out. Use Repair to turn them the right way.');
+    const flake: MeshData = { positions: Float32Array.of(0, 0, 30, 1, 0, 30, 0, 1, 30), indices: Uint32Array.of(0, 1, 2, 0, 2, 1) };
+    for (const parts of [[large, small], [large, flake]]) {
+      expect((await engine.checkSolid(flipped(mergeMeshes(parts)))).problem).toBe('This surface is inside out. Use Repair to turn it the right way.');
+    }
+    // the advice works
+    const { mesh, report } = await engine.repair(wrong);
+    expect(report.flippedTriangles).toBe(12);
+    expect(await engine.checkSolid(mesh)).toEqual({ solid: true, problem: null });
+    expect(volume(await engine.boolean(mesh, tool, 'union'))).toBeCloseTo(9064, 2);
+  });
+
+  it('gives the same reason wherever two equal parts lie', async () => {
+    // The volumes cancel, and rounding decides on the sign of what is left
+    for (let i = 0; i < 40; i++) {
+      const at: Vec3 = [15 + 3.7 * (i % 8), 2.3 * (i % 5), -40.1 * (i % 3)];
+      const { problem } = await engine.checkSolid(mergeMeshes([box([10, 10, 10], 2), flipped(box([10, 10, 10], 2, at))]));
+      expect(problem).toMatch(/has a part that is inside out\. Use Repair/);
+    }
+  });
+
+  it('accepts cavities, solids in cavities and specks', async () => {
+    const shell = mergeMeshes([icosphere(20, 10), flipped(icosphere(8, 6, [5, 0, 0])), flipped(icosphere(3, 4, [-9, 0, 0])), icosphere(2, 4, [5, 0, 0])]);
+    // smaller than any figure shows, as smoothing and rounding leave them behind
+    const speck = flipped(icosphere(0.3, 1, [30, 0, 0]));
+    for (const mesh of [shell, mergeMeshes([shell, speck])]) {
+      expect(await engine.checkSolid(mesh)).toEqual({ solid: true, problem: null });
+      expect(solidProblems(await engine.boolean(mesh, box([10, 10, 10], 1, [18, 0, 0]), 'subtract'))).toEqual([]);
+    }
+    // in a small object the same speck matters
+    expect((await engine.checkSolid(mergeMeshes([icosphere(1, 3), speck]))).solid).toBe(false);
+  });
+
+  it('refuses a part that is inside out and shares corners with its neighbor', async () => {
+    const cube = box([20, 20, 20], 2);
+    const far = box([4, 4, 4], 1, [0, 60, 0]);
+    // it touches with a corner, along an edge, with a wall; or the two are alike
+    const small = [box([10, 10, 10], 1, [15, 15, 15]), box([10, 10, 20], 2, [15, 15, 0]), box([10, 10, 10], 1, [15, 5, 5]), box([20, 20, 20], 2, [20, 20, 0])];
+    for (const other of small) {
+      const both = volume(cube) + volume(other);
+      const right = mergeMeshes([cube, other]);
+      for (const form of [weldExact, soup]) {
+        expect(await engine.checkSolid(form(right))).toEqual({ solid: true, problem: null });
+        expect(volume(await engine.boolean(form(right), far, 'union'))).toBeCloseTo(both + 64, 1);
+        const turnings = [[cube, flipped(other)], [other, flipped(cube)], [flipped(cube), other]].map((parts) => form(mergeMeshes(parts)));
+        for (const wrong of turnings) {
+          expect((await engine.checkSolid(wrong)).problem).toBe('This surface has a part that is inside out. Use Repair to turn it the right way.');
+          await expect(engine.boolean(wrong, far, 'union')).rejects.toMatchObject({ code: 'not_solid' });
+          const { mesh } = await engine.repair(wrong);
+          expect(await engine.checkSolid(mesh)).toEqual({ solid: true, problem: null });
+          expect(volume(mesh)).toBeCloseTo(both, 1);
+        }
+        expect((await engine.checkSolid(form(flipped(right)))).problem).toBe('This surface is inside out. Use Repair to turn it the right way.');
+      }
+    }
+    // the one in the middle holds the others together
+    const chain = weldExact(mergeMeshes([box([10, 10, 10]), flipped(box([10, 10, 10], 1, [10, 10, 10])), box([10, 10, 10], 1, [20, 20, 20])]));
+    expect((await engine.checkSolid(chain)).problem).toMatch(/has a part that is inside out/);
+    expect(volume((await engine.repair(chain)).mesh)).toBeCloseTo(3000, 1);
+  });
+
+  it('refuses a solid in a cavity that is inside out', async () => {
+    const shell = mergeMeshes([icosphere(20, 10), flipped(icosphere(15, 10))]);
+    // apart from the wall, and leaning on it
+    for (const x of [2, 11]) {
+      const wrong = mergeMeshes([shell, flipped(icosphere(5, 6, [x, 0, 0]))]);
+      expect((await engine.checkSolid(wrong)).problem).toBe('This surface has a part that is inside out. Use Repair to turn it the right way.');
+      const { mesh, report } = await engine.repair(wrong);
+      expect(report.flippedTriangles).toBe(720);
+      expect(volume(mesh)).toBeCloseTo(volume(shell) + volume(icosphere(5, 6)), 1);
+      expect((await engine.checkSolid(mesh)).solid).toBe(true);
+    }
+  });
+
+  it('accepts cavities that reach a little out of the surface or into each other', async () => {
+    // smoothing and simplification move the two sides of a thin wall independently
+    const rough = (r: number): MeshData => warped(icosphere(r, 16), (x, y, z) => {
+      const scale = 1 + (0.3 * (Math.sin(0.9 * x + 1) * Math.cos(1.1 * y) + Math.sin(1.3 * z))) / r;
+      return [x * scale, y * scale, z * scale];
+    });
+    const cases: [MeshData, ...MeshData[]][] = [
+      [icosphere(20, 12), icosphere(8, 10, [0, 0, 12.05])],
+      [box([40, 40, 40], 4), box([10, 10, 10], 2, [15.01, 0, 0])],
+      [icosphere(50, 16), rough(49.5)],
+      [icosphere(50, 16), rough(49.8)],
+      [icosphere(20, 10), icosphere(5, 8), icosphere(4, 8, [2, 0, 0])],
+    ];
+    const far = box([4, 4, 4], 1, [0, 90, 0]);
+    for (const [solid, ...cavities] of cases) {
+      const mesh = mergeMeshes([solid, ...cavities.map(flipped)]);
+      const expected = cavities.reduce((sum, cavity) => sum - volume(cavity), volume(solid));
+      expect(await engine.checkSolid(mesh)).toEqual({ solid: true, problem: null });
+      expect(volume(await engine.boolean(mesh, far, 'union')) - expected).toBeCloseTo(64, 0);
+      const repaired = await engine.repair(mesh);
+      expect(repaired.report.flippedTriangles).toBe(0);
+      expect(volume(repaired.mesh)).toBeCloseTo(expected, 0);
+      // and as a whole they are turned as a whole
+      expect((await engine.checkSolid(flipped(mesh))).problem).toMatch(/^This surface is inside out/);
+      expect(volume((await engine.repair(flipped(mesh))).mesh)).toBeCloseTo(expected, 0);
+    }
+    // half of it outside is too much for a cavity
+    expect((await engine.checkSolid(mergeMeshes([box([20, 20, 20]), flipped(box([10, 10, 10], 1, [10, 0, 0]))]))).problem).toMatch(/has a part that is inside out/);
   });
 
   it('recognizes triangles that face the wrong way', async () => {

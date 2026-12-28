@@ -50,7 +50,7 @@ export const surgery: HelpTopic = {
     {
       id: 'drill',
       title: 'Drill bone',
-      body: <p>Hold the <strong>Drill</strong> on the bone; if you keep still, it goes deeper. Burr, diameter and a depth limit are on the right. Choose there what you are drilling, for example the sphenoid wing: the name goes into the step and the report together with the removed volume. The drill never cuts other tissue, so watch the slices for what lies behind the bone.</p>,
+      body: <p>Hold the <strong>Drill</strong> on the bone; if you keep still, it goes deeper. Burr, diameter and a depth limit are on the right. Choose there what you are drilling, for example the sphenoid wing: the name goes into the step and the report together with the removed volume. The depth limit counts in 3D, along your line of sight; it does not apply on slices. With <strong>All bone</strong> the drill cuts nothing else, so watch the slices for what lies behind the bone. With <strong>Selected</strong> it cuts the structure that you have selected, whatever that is.</p>,
     },
     {
       id: 'resection',
@@ -58,9 +58,9 @@ export const surgery: HelpTopic = {
       body: (
         <>
           <p>A <strong>Corridor</strong> follows a trajectory, so place that first. <strong>Corticectomy</strong> removes the brain inside the corridor. <strong>Retraction</strong> opens a narrow slit and pushes the tissue around it aside. Vessels and nerves inside the corridor are never cut.</p>
-          <p><strong>Resect</strong> removes tumor in one of four ways: with an <strong>Aspirator</strong> that you hold, by <strong>Debulk from inside</strong> with a rim that remains, by taking <strong>What the corridor reaches</strong>, or with <strong>Remove completely</strong>. The border is the one that was segmented.</p>
+          <p><strong>Resect</strong> removes tumor in one of four ways: with an <strong>Aspirator</strong> that you hold, by <strong>Debulk from inside</strong> with a rim that remains, by taking <strong>What the corridor reaches</strong>, or with <strong>Remove completely</strong>. The border is the one that was segmented. What is removed is also cut out of brain and edema that are shown and not locked.</p>
           <p><strong>Extent of resection</strong> compares the residual volume with the original one. It refers to the segmented tumor in this simulation, and reads “&gt; 99%” as long as something is left.</p>
-          <p><strong>Distance to critical structures</strong> lists how far the tumor, what is left of it and the cavity are from each critical structure and from the fiber tracts that are shown. <strong>Keep in this step</strong> adds a distance to the measurements, and so to the report.</p>
+          <p><strong>Distance to critical structures</strong> lists how far the tumor, what is left of it and the cavity are from each critical structure and each fiber tract, shown or hidden. If a surface is open, the row says <strong>open surface</strong> beside the number, because nobody can tell what lies inside it. Structures that were not segmented but fitted carry the mark <strong>Estimated</strong>. <strong>Keep in this step</strong> adds a distance to the measurements, and so to the report.</p>
         </>
       ),
     },
@@ -71,10 +71,10 @@ export const surgery: HelpTopic = {
         <>
           <ol>
             <li>Choose <strong>Trajectory</strong> and click the entry point, then the target. Slices are more exact than the 3D view.</li>
-            <li>Drag the points to adjust the path, or set them to the crosshair. <strong>Target tumor center</strong> moves the target into the middle of the selected tumor, or of the nearest one. <strong>Add bend</strong> makes a path that is not straight.</li>
+            <li>Drag the points to adjust the path, or set them to the crosshair. On a slice, a point keeps its distance from the slice; a hollow dot lies in front of it or behind it. Where entry and target appear in one place, the point next to the slice moves. <strong>Target tumor center</strong> moves the target into the middle of the selected tumor, or of the nearest one. <strong>Add bend</strong> makes a path that is not straight.</li>
             <li>Under <strong>Corridor</strong>, give the path the width of a tube or of a cone for a microscope.</li>
           </ol>
-          <p><strong>Nearby structures</strong> lists the smallest gap between the corridor and each surface, taken with the width of the corridor at that depth, and which structures it crosses. It warns when the path cuts into a structure that is marked as critical. Vessels, ventricles, fiber tracts, the brainstem, nerves, and the spinal cord and canal are marked from the start; you can change this in the menu of each structure. Critical structures are compared also while they are hidden. What could not be compared is named under <strong>Not checked</strong>.</p>
+          <p><strong>Nearby structures</strong> lists the smallest distance between the wall of the corridor and each surface, and which structures it crosses. A corridor starts in front of the entry, as <strong>Open corridor</strong> opens it, and what it meets there counts. It warns when the path cuts into a structure that is marked as critical. Vessels, ventricles, fiber tracts, the brainstem, nerves, and the spinal cord and canal are marked from the start; you can change this in the menu of each structure. Critical structures and fiber tracts are compared also while they are hidden. What could not be compared is named under <strong>Not checked</strong>. <strong>Keep in this step</strong> adds a margin to the measurements, and so to the report, which names every path without one. The panel, the report and the table of measurements tell when a kept margin is out of date, also because a structure was moved. <strong>Update</strong> then gives it the present figure and keeps its name; a hidden structure has to be shown for that.</p>
           <p>If a step has several trajectories, <strong>Compare trajectories</strong> shows their lengths, smallest margins and conflicts side by side.</p>
           <p><strong>Views along the path</strong> shows what a probe, a microscope or an endoscope would see from there.</p>
           <Caution><p>Only structures that exist as a model can be checked. Brain shift and the inaccuracy of images and registration are not included in the distances.</p></Caution>
@@ -128,7 +128,7 @@ export const surgery: HelpTopic = {
             head={['Result', 'What it means']}
             rows={[
               ['Breach', 'How far the shaft leaves the bone, in which direction, and at what depth'],
-              ['Enters the canal', 'The shaft reaches into the canal, the dural sac or a nerve'],
+              ['Enters the canal', 'The shaft reaches into the canal, the dural sac or a nerve. A depth is given only while its axis stays outside and it does not pass through the whole structure'],
               ['Leaves the vertebra in front', 'The tip is outside of the bone'],
               ['Gertzbein–Robbins grade', 'A: no breach. B: less than 2 mm. C: 2 to 4 mm. D: 4 to 6 mm. E: more. Judged along the whole shaft, not only in the pedicle'],
             ]}
@@ -140,7 +140,7 @@ export const surgery: HelpTopic = {
     {
       id: 'exposure',
       title: 'Measure what is exposed',
-      body: <p>Turn the 3D view to the direction in which you would look, open <strong>Exposure</strong> on the right, and choose <strong>From this view</strong>. You see how much of the target is visible, the widest and the narrowest working angle, and what is in the way. Every structure that is shown blocks the view, even a translucent one. <strong>Keep in this step</strong> adds the numbers to the step.</p>,
+      body: <p>Turn the 3D view to the direction in which you would look, open <strong>Exposure</strong> on the right, and choose <strong>From this view</strong>. You see how much of the target is visible, the widest and the narrowest working angle, and what is in the way. Every structure that is shown blocks the view, even a translucent one. <strong>Keep in this step</strong> adds the numbers to the step. Once you turn the view or change the step, they no longer hold: measure again.</p>,
     },
     {
       id: 'timeline',
@@ -148,7 +148,8 @@ export const surgery: HelpTopic = {
       body: (
         <>
           <p>The first step shows the anatomy as reconstructed. Surgery begins in a second one, and each further kind of work, such as the craniotomy after the skin incision, starts another. <strong>Add step</strong> adds one yourself. The menu of a step can rename, duplicate, move and delete it, and set the view it is shown from. Each step has room for notes.</p>
-          <p>When you change an earlier step, the later ones are marked as out of date. <strong>Update</strong> repeats their operations on the changed anatomy. A flap that you turned by hand keeps its angle, and a structure that you moved stays where you put it. Steps with work that cannot be repeated, such as sculpting or cutting a structure apart, are left as they are, and NeurOptra names them. Look at all of these steps again afterwards.</p>
+          <p>When you change an earlier step, the later ones are marked as out of date. So are steps that were made from a surface that has been corrected or built again since. <strong>Update</strong> repeats their operations on the changed anatomy. A flap that you turned by hand keeps its angle, and a structure that you moved stays where you put it. Steps with work that cannot be repeated, such as sculpting or cutting a structure apart, are left as they are, and NeurOptra names them. Look at all of these steps again afterwards.</p>
+          <p>A plan keeps the surface that it began with. If the tumor of the case has a newer one, <strong>Use the current surface</strong> under <strong>Extent of resection</strong> puts it into the plan.</p>
           <p>Play the steps with <Kbd>Space</Kbd>, or go through them with <Kbd>←</Kbd> and <Kbd>→</Kbd>. On a narrow screen, the button <strong>Details</strong> beside the steps opens the notes and what is out of date.</p>
         </>
       ),

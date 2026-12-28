@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { dist, type Vec3 } from '@/lib/vec';
+import type { CameraState } from '@/lib/api/types';
+import { along, dist, type Vec3 } from '@/lib/vec';
 import { cameraAxes, frameSphere, interpolateCamera, orbit, setProjection, STANDARD_VIEWS, ViewProjection, visibleHeight, zoom } from './camera';
 
 const sphere = { center: [10, -20, 30] as Vec3, radius: 90 };
@@ -44,5 +45,131 @@ describe('camera', () => {
     const posterior = frameSphere(sphere, STANDARD_VIEWS.posterior.from, STANDARD_VIEWS.posterior.up);
     const middle = interpolateCamera(anterior, posterior, 0.5);
     expect(dist(middle.position, middle.target)).toBeCloseTo(dist(anterior.position, anterior.target), 3);
+  });
+});
+
+describe('zoom', () => {
+  const head = frameSphere(sphere, STANDARD_VIEWS.right.from, STANDARD_VIEWS.right.up);
+  const parallel = setProjection(head, true);
+  const views: [string, CameraState][] = [
+    ['the usual view', head], ['a parallel view', parallel],
+    ['everything, through the narrowest microscope', frameSphere(sphere, STANDARD_VIEWS.right.from, STANDARD_VIEWS.right.up, { fov: 2 })],
+    ['a wide endoscope', { ...head, position: along(sphere.center, [1, 0, 0], 25), fov: 110 }],
+    ['the end of a flight to a parallel view', interpolateCamera(head, parallel, 0.92)],
+  ];
+
+  it('changes what is seen by its factor, however far away the eye is', () => {
+    for (const [name, camera] of views) {
+      for (const factor of [1.17, 1 / 1.17]) expect(visibleHeight(zoom(camera, factor)), name).toBeCloseTo(visibleHeight(camera) / factor, 6);
+    }
+  });
+
+  it('ends at 1 mm and at 3 m from top to bottom, and does not come closer than 2 mm', () => {
+    for (const [name, camera] of views) {
+      const turned = (factor: number) => Array.from({ length: 80 }).reduce<CameraState>((at) => zoom(at, factor), camera);
+      const [closest, farthest] = [turned(1.17), turned(1 / 1.17)];
+      if (camera.fov > 100) expect(dist(closest.position, closest.target), name).toBeCloseTo(2, 6);
+      else expect(visibleHeight(closest), name).toBeCloseTo(1, 1);
+      expect(visibleHeight(farthest), name).toBeCloseTo(3000, 6);
+      for (const end of [closest, farthest]) expect(dist(end.position, end.target), name).toBeGreaterThan(2 - 1e-9);
+    }
+  });
+
+  it('never moves against the wheel where a view is beyond a limit already', () => {
+    for (const camera of [{ ...parallel, orthoHeight: 4000 }, { ...head, position: along(sphere.center, [1, 0, 0], 9000) }]) {
+      const height = visibleHeight(camera);
+      expect(height).toBeGreaterThan(3000);
+      expect(visibleHeight(zoom(camera, 0.9))).toBeCloseTo(height, 6);
+      expect(visibleHeight(zoom(camera, 1.1))).toBeCloseTo(height / 1.1, 6);
+    }
+    for (const camera of [{ ...parallel, orthoHeight: 0.5 }, { ...head, position: along(sphere.center, [1, 0, 0], 0.8) }]) {
+      const height = visibleHeight(camera);
+      expect(visibleHeight(zoom(camera, 1.1))).toBeCloseTo(height, 6);
+      expect(visibleHeight(zoom(camera, 0.9))).toBeCloseTo(height / 0.9, 6);
+    }
+  });
+});
+
+describe('flight between a perspective and a parallel view', () => {
+  // A path from the skin on the right side of the head to a target 60 mm deep
+  const skin: Vec3 = [90, -20, 30];
+  const target: Vec3 = [30, -20, 30];
+  /** The probe's-eye view of that path, as `lookAlong` in views/look.ts sets it */
+  const alongPath: CameraState = { position: along(skin, [1, 0, 0], 200), target, up: [0, 0, 1], fov: 28, orthographic: true, orthoHeight: 40 };
+  const head = frameSphere(sphere, STANDARD_VIEWS.right.from, STANDARD_VIEWS.right.up);
+  /** Zoomed in from the whole head: `orthoHeight` still says what was seen when it was framed. */
+  const closeUp = zoom({ ...head, target, position: along(target, [1, 0, 0], 420) }, 4);
+  const microscope: CameraState = { position: along(skin, [1, 0, 0], 300), target, up: [0, 0, 1], fov: 7.6, orthographic: false, orthoHeight: 40 };
+  const pairs: [string, CameraState, CameraState][] = [
+    ['whole head', head, alongPath], ['close-up', closeUp, alongPath], ['microscope', microscope, setProjection(head, true)],
+    ['whole head to 10 mm', { ...head, target }, { ...alongPath, orthoHeight: 10 }],
+  ];
+  /** Here the eye starts behind the skin, 21 mm from the target. */
+  const outwards: [string, CameraState, CameraState] = ['10 mm to the whole head', zoom(closeUp, 5), setProjection(head, true)];
+  /** How large 10 mm are drawn at a place, in pixels */
+  const size = (camera: CameraState, at: Vec3): number => {
+    const view = new ViewProjection(camera, 800, 600, sphere);
+    const [a, b] = [view.project(at), view.project([at[0], at[1], at[2] + 10])];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+
+  it('never jumps in size, neither at the target nor at the skin in front of it', () => {
+    for (const [name, perspective, parallel] of pairs) {
+      for (const [from, to] of [[perspective, parallel], [parallel, perspective]]) {
+        const frames = Array.from({ length: 201 }, (_, i) => interpolateCamera(from, to, i / 200));
+        for (const [place, at, limit] of [['target', target, 1.03], ['skin', skin, 1.08]] as const) {
+          frames.slice(1).forEach((frame, i) => {
+            const change = size(frame, at) / size(frames[i], at);
+            expect(Math.max(change, 1 / change), `${name}, ${place}, ${from.orthographic ? 'from' : 'to'} parallel, step ${i}`).toBeLessThan(limit);
+          });
+        }
+        // Where the projection changes, the skin keeps its size against the target.
+        const switched = frames.findIndex((frame, i) => i > 0 && frame.orthographic !== frames[i - 1].orthographic);
+        const [before, after] = [frames[switched - 1], frames[switched]].map((frame) => size(frame, skin) / size(frame, target));
+        expect(Math.abs(before / after - 1), `${name}, ${from.orthographic ? 'from' : 'to'} parallel`).toBeLessThan(0.02);
+        // What is seen at the target goes from the one height to the other, and never beyond.
+        const heights = frames.map(visibleHeight);
+        const way = Math.sign(visibleHeight(to) - visibleHeight(from));
+        heights.slice(1).forEach((height, i) => expect((height - heights[i]) * way, `${name}, step ${i}`).toBeGreaterThan(-1e-9));
+      }
+    }
+  });
+
+  it('passes only through cameras that can be used like any other, for whoever stops the flight there', () => {
+    for (const [name, perspective, parallel] of [...pairs, outwards]) {
+      let [angle, eye] = [perspective.fov, dist(perspective.position, perspective.target)];
+      for (let t = 0.01; t < 1; t += 0.01) {
+        const camera = interpolateCamera(perspective, parallel, t);
+        expect(camera.fov, name).toBeLessThanOrEqual(28 + 1e-9);
+        if (!camera.orthographic) {
+          // The angle only narrows, and the eye only moves back: it never passes through what lies in front of the target.
+          expect(camera.fov, name).toBeLessThan(angle);
+          expect(dist(camera.position, camera.target), name).toBeGreaterThan(eye);
+          [angle, eye] = [camera.fov, dist(camera.position, camera.target)];
+        }
+        // The wheel goes on from there by its factor, and the other projection shows the same.
+        for (const factor of [1.17, 1 / 1.17]) expect(visibleHeight(zoom(camera, factor)), name).toBeCloseTo(visibleHeight(camera) / factor, 6);
+        expect(visibleHeight(setProjection(camera, !camera.orthographic))).toBeCloseTo(visibleHeight(camera), 6);
+      }
+      // The projection is that of the camera at each end.
+      expect(interpolateCamera(perspective, parallel, 0.02).orthographic).toBe(false);
+      expect(interpolateCamera(perspective, parallel, 0.98).orthographic).toBe(true);
+    }
+  });
+
+  it('keeps the angle of view where both views have the same, and the projection where both are parallel', () => {
+    const middle = interpolateCamera(head, closeUp, 0.5);
+    expect(middle.fov).toBeCloseTo(28, 9);
+    expect(dist(middle.position, middle.target)).toBeCloseTo(Math.sqrt(dist(head.position, head.target) * dist(closeUp.position, closeUp.target)), 6);
+    // Where the angles differ, too, the eye comes no nearer than in the nearer of the two views.
+    const eyes = [microscope, head].map((camera) => dist(camera.position, camera.target));
+    for (let t = 0.05; t < 1; t += 0.05) {
+      const camera = interpolateCamera(microscope, head, t);
+      expect(dist(camera.position, camera.target)).toBeGreaterThan(Math.min(...eyes));
+      expect(camera.orthographic).toBe(false);
+    }
+    const flat = interpolateCamera(setProjection(head, true), alongPath, 0.5);
+    expect(flat).toMatchObject({ orthographic: true, fov: 28 });
+    expect(flat.orthoHeight).toBeCloseTo(Math.sqrt(visibleHeight(head) * 40), 6);
   });
 });

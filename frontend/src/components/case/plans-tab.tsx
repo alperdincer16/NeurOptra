@@ -14,6 +14,7 @@ import { useDownload } from '@/lib/use-download';
 import { useSubmit } from '@/lib/use-submit';
 import { NameDialog } from './name-dialog';
 import { Block, Loaded, type CaseTabProps } from './parts';
+import { removePlan } from './remove-plan';
 
 interface Node { plan: Plan; depth: number }
 
@@ -90,7 +91,7 @@ function Row({ item, mayEdit, plan, depth }: CaseTabProps & { plan: Plan; depth:
     });
     if (!ok) return;
     try {
-      await api.plans.remove(plan.id);
+      if (!(await removePlan(plan, (list) => setResource<Plan[]>(key, () => list)))) return;
       setResource<Plan[]>(key, (list) => list.filter((entry) => entry.id !== plan.id));
       toast.success('Plan deleted', { description: plan.name });
       void refresh();

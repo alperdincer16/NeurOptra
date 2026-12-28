@@ -6,7 +6,8 @@ import { fromChart, sampleLayer, toChart, type Chart, type LayerMap, type Point2
 
 /** How far cutters reach beyond the layer, so that no skin of tissue remains */
 const OVER_MM = 3;
-const UNDER_MM = 0.6;
+/** Also below the depth a cut may have where the layer is thicker than that */
+export const UNDER_MM = 0.6;
 const REFINE_MM = 3;
 
 const signedArea = (p: Point2[]): number => p.reduce((sum, [x, y], i) => { const [u, v] = p[(i + 1) % p.length]; return sum + x * v - u * y; }, 0) / 2;
@@ -46,6 +47,11 @@ export function track(scope: ManifoldScope, line: Point2[], closed: boolean, wid
   return keep(keep(wasm.CrossSection.union(pieces)).simplify(0.03)).toPolygons() as Point2[][];
 }
 
+/** Radius down to which a cutter goes at a place of the chart */
+const floorAt = (map: LayerMap, u: number, v: number): number => sampleLayer(map, map.inner, u, v, 'min') - UNDER_MM;
+/** Whether a cutter gets through the layer at a place. Where the layer is thicker than the cut may be deep, it ends inside. */
+export const getsThrough = (map: LayerMap, u: number, v: number): boolean => sampleLayer(map, map.end, u, v) >= floorAt(map, u, v);
+
 /**
  * Solid over a region of the chart, from above the layer to just below it. With `exact` it ends
  * precisely at the inner radius, to split a layer instead of cutting through it.
@@ -60,7 +66,7 @@ export function layerCutter({ wasm, keep }: ManifoldScope, map: LayerMap, polygo
       for (let i = 0; i < count; i++) {
         const [a, b, h] = [v[i * 3], v[i * 3 + 1], v[i * 3 + 2] / height];
         const top = sampleLayer(map, map.outer, a, b, 'max') + (depth.overMm ?? OVER_MM);
-        const bottom = Math.max(0.3, depth.exact ? sampleLayer(map, map.inner, a, b) : sampleLayer(map, map.inner, a, b, 'min') - UNDER_MM);
+        const bottom = Math.max(0.3, depth.exact ? sampleLayer(map, map.inner, a, b) : floorAt(map, a, b));
         const p = fromChart(chart, a, b, bottom + (top - bottom) * h);
         v[i * 3] = p[0];
         v[i * 3 + 1] = p[1];

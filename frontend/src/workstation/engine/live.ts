@@ -3,7 +3,7 @@
  * sculpted, bone disappearing under the drill. Cleared when the tool commits or is left.
  */
 import type * as THREE from 'three';
-import type { CameraState, StageObject, Vec3 } from '@/lib/api/types';
+import type { CameraState, PlanStage, StageObject, Vec3 } from '@/lib/api/types';
 import { redrawScenes } from '../views/panes';
 import type { Capsule, GpuMesh, LiveSurface } from './scene-renderer';
 
@@ -31,8 +31,8 @@ export const live = {
   selection: null as THREE.Object3D | null,
   /** What the active tool works on, shown solid, and what lies in front of it, shown translucent */
   aim: null as Aim | null,
-  /** Replaces the active step while the timeline plays or a video is recorded */
-  playback: null as { objects: StageObject[]; camera: CameraState | null; meshes: Map<string, GpuMesh> } | null,
+  /** Replaces the active step while the timeline plays. `stage` is the step nearest to the position, whose clip planes and trajectories are drawn */
+  playback: null as { stage: PlanStage; objects: StageObject[]; camera: CameraState | null; meshes: Map<string, GpuMesh> } | null,
 };
 
 /** Structures got their final ids. */

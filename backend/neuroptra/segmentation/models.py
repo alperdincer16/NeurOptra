@@ -326,6 +326,7 @@ def model_registry() -> list[dict[str, Any]]:
                 "reason": entry.problem or ready,
                 "license": about.license if about else "",
                 "intended_use": about.intended_use if about else "",
+                "source": about.source if about else None,
             }
         )
     return found
@@ -435,11 +436,12 @@ def checked_files(model: Model) -> list[str]:
     """The files that the checksum of a model covers.
 
     A result must tell with which weights it was made. nnU-Net names its weights. A MONAI bundle
-    names them inside its configuration and a command reads what it likes, so when the description
-    lists no ``files`` for them, every file of the folder counts.
+    names them inside its configuration and a command reads what it likes, so every file of the
+    folder counts, also when the description lists only some of them in ``files``. A listed file that
+    differs is refused; a change of any other one shows in the checksum.
     """
     names = {DESCRIPTION, *model.needed_files()}
-    if not model.about.files and model.about.format != "nnunet":
+    if model.about.format != "nnunet":
         names.update(_all_files(model.folder))
     return sorted(names)
 

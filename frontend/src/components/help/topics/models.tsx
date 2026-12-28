@@ -25,6 +25,7 @@ export const models: HelpTopic = {
         <>
           <p>Smoothing makes a surface pleasant to look at and moves it away from the data. The deviation says how far: the largest and the average distance to the surface of the segmentation, or, for edited versions, to the original.</p>
           <p>Compare it with the voxel size. A deviation below one voxel is within what the scan can resolve anyway.</p>
+          <p>For very large or tangled surfaces, the distance can take too long to compute. The model then says that it was not measured.</p>
         </>
       ),
     },
@@ -36,7 +37,7 @@ export const models: HelpTopic = {
     {
       id: 'outdated',
       title: 'Outdated models',
-      body: <p>When a segmentation changes, its model no longer matches. It is marked as outdated until you choose <strong>Rebuild 3D model</strong> on the Segmentation tab. Existing plans keep the surface they were made with.</p>,
+      body: <p>When a segmentation changes, its model no longer matches. It is marked as outdated until you choose <strong>Rebuild 3D model</strong> on the Segmentation tab. Existing plans keep the surface they were made with. A model that is built again contains nothing that was corrected by hand on the one before. NeurOptra says so when it takes the place of such a version, and the corrected version stays in the list of versions.</p>,
     },
     {
       id: 'import',
@@ -45,6 +46,7 @@ export const models: HelpTopic = {
         <>
           <p>Upload STL, OBJ, PLY, GLTF or GLB files on the Imaging tab. Surface files rarely say which unit and which axes they use. If a file says nothing, NeurOptra assumes millimeters and LPS, as 3D Slicer does. Set both in the upload options if you know better.</p>
           <Caution><p>Check an imported surface against the images before you use it. If it is turned by 180 degrees, it was written in the other coordinate system: delete it and import it with the other setting.</p></Caution>
+          <p>A file whose points lie more than a kilometer away is refused; a wrong unit is a common reason. Closed parts that face inward are turned outward, and a note says so; cavities stay cavities. Export GLTF and GLB without compression. A surface that NeurOptra has exported as estimated, edited or simulated keeps that word in its name when it comes back.</p>
         </>
       ),
     },
@@ -62,7 +64,7 @@ export const models: HelpTopic = {
               ['GLB', 'Yes', 'Presentations, web and mobile viewers'],
             ]}
           />
-          <p>Coordinates are millimeters in the space of the reference series. Choose <strong>RAS</strong> for research software and <strong>LPS</strong> for software that follows DICOM. The file states the choice, and 3D Slicer reads it. GLB prescribes meters, so NeurOptra writes that format in meters.</p>
+          <p>Coordinates are millimeters in the space of the reference series. A surface of a series that is not aligned lies in the space of that series instead, and the name of its file says “not aligned”. An imported surface keeps the coordinates of its file, and nothing says whether they fit the images. The export dialog names every chosen surface to which this applies. A name also says “source unknown” when nothing tells how a surface was made, and ends with a number when the plan has moved it. Choose <strong>RAS</strong> for research software and <strong>LPS</strong> for software that follows DICOM. The file states the choice, and 3D Slicer reads it. GLB prescribes meters, so NeurOptra writes that format in meters.</p>
           <p>Surfaces with simulated steps are exported from the workstation. Before you upload an exported model anywhere, remember that the shape of a head can identify a person. See <Link href="/help/limitations">Known limitations</Link>.</p>
         </>
       ),

@@ -194,17 +194,25 @@ void main() {
   outColor = vec4(0.0);
 }`;
 
+/**
+ * The image, and its place in the scene. `uImageLow` and `uImageHigh` are its outer faces in texture coordinates: 0 and 1,
+ * except in a reduced texture, which ends elsewhere. Beyond its end the last texel counts, up to the face of the image.
+ */
+const imageChunk = /* glsl */ `
+uniform sampler3D uImage;
+uniform mat4 uImageFromWorld;
+uniform vec3 uImageLow, uImageHigh;`;
+
 /** The cut surface of a closed structure, optionally showing the image at that place. */
 export const capFragment = /* glsl */ `
 precision highp float;
 precision highp sampler3D;
 ${lightingChunk}
 ${clipChunk}
+${imageChunk}
 uniform vec3 uColor, uFacing;
 uniform float uOpacity, uDesaturate, uHighlight;
 uniform vec3 uAccent;
-uniform sampler3D uImage;
-uniform mat4 uImageFromWorld;
 uniform vec2 uImageWindow, uViewport;
 uniform bool uImageOn, uBehind;
 uniform float uTie;
@@ -217,7 +225,7 @@ void main() {
   if (uBehind && gl_FragCoord.z > texture(uOpaqueDepth, gl_FragCoord.xy / uViewport).r + uTie) discard;
   vec3 color = shade(uColor, uFacing, vec3(0.0, 0.0, 1.0), 0.0, vec4(0.6, 0.0, 1.0, 0.0)) * 0.9;
   vec3 t = (uImageFromWorld * vec4(vWorld, 1.0)).xyz;
-  if (uImageOn && all(greaterThanEqual(t, vec3(0.0))) && all(lessThanEqual(t, vec3(1.0)))) {
+  if (uImageOn && all(greaterThanEqual(t, uImageLow)) && all(lessThanEqual(t, uImageHigh))) {
     float g = clamp((texture(uImage, t).r - uImageWindow.x) * uImageWindow.y, 0.0, 1.0);
     color = mix(vec3(g), uColor * (0.25 + 0.75 * g), 0.22);
   }
@@ -230,8 +238,7 @@ void main() {
 export const planeFragment = /* glsl */ `
 precision highp float;
 precision highp sampler3D;
-uniform sampler3D uImage;
-uniform mat4 uImageFromWorld;
+${imageChunk}
 uniform vec2 uImageWindow;
 uniform vec3 uBorder;
 uniform vec2 uExtent;
@@ -243,7 +250,7 @@ void main() {
   vec2 px = fwidth(vPlane);
   if (min(toEdge.x / px.x, toEdge.y / px.y) < 1.5) { outColor = vec4(uBorder, 1.0); return; }
   vec3 t = (uImageFromWorld * vec4(vWorld, 1.0)).xyz;
-  if (any(lessThan(t, vec3(0.0))) || any(greaterThan(t, vec3(1.0)))) discard;
+  if (any(lessThan(t, uImageLow)) || any(greaterThan(t, uImageHigh))) discard;
   float g = clamp((texture(uImage, t).r - uImageWindow.x) * uImageWindow.y, 0.0, 1.0);
   if (g < 0.02) discard; // air around the head must not hide what is behind the plane
   outColor = vec4(vec3(g), 1.0);
@@ -288,9 +295,9 @@ void main() {
 export const volumeFragment = /* glsl */ `
 precision highp float;
 precision highp sampler3D;
-uniform sampler3D uImage;
+${imageChunk}
 uniform sampler2D uTransfer, uOpaqueDepth;
-uniform mat4 uImageFromWorld, uWorldFromClip, uClipFromWorld;
+uniform mat4 uWorldFromClip, uClipFromWorld;
 uniform vec3 uTexel;
 uniform vec2 uRange, uViewport;
 uniform float uStepMm, uDensity, uJitter;
@@ -314,7 +321,7 @@ void main() {
   }
   vec3 o = (uImageFromWorld * vec4(from, 1.0)).xyz, r = mat3(uImageFromWorld) * dir;
   vec3 inv = 1.0 / (r + vec3(equal(r, vec3(0.0))) * 1e-9);
-  vec3 lo = min(-o * inv, (1.0 - o) * inv), hi = max(-o * inv, (1.0 - o) * inv);
+  vec3 first = (uImageLow - o) * inv, last = (uImageHigh - o) * inv, lo = min(first, last), hi = max(first, last);
   t0 = max(t0, max(lo.x, max(lo.y, lo.z)));
   t1 = min(t1, min(hi.x, min(hi.y, hi.z)));
   if (t1 <= t0) discard;

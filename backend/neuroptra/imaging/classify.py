@@ -34,8 +34,10 @@ _NO_SEQUENCE = frozenset(
     ]
 )
 _NO_AGENT = re.compile(
-    r"^\s*(?:no|none|non|without|w/?o|n/?a|0|-|null|unenhanced|nein|kein.*|no .*)?\s*$", re.IGNORECASE
+    r"(?:no|none|non|without|w/?o|n/?a|0|-|null|unenhanced|nein|kein.*|no .*)?", re.IGNORECASE
 )
+# A CT with contrast agent that is no angiography
+_PERFUSION = re.compile(r"(?<!su)perf|(?<![a-z])(?:ctp|vpct)(?![a-z])", re.IGNORECASE)
 
 
 @dataclass(slots=True)
@@ -43,7 +45,8 @@ class Acquisition:
     """The header fields that matter, in DICOM units (ms, degrees)."""
 
     modality: str = ""
-    text: str = ""  # series description, protocol name
+    text: str = ""  # what the series is called: its description
+    protocol: str = ""  # the name of the protocol, often the same for all series of an examination
     image_type: tuple[str, ...] = ()
     scanning_sequence: tuple[str, ...] = ()  # SE IR GR EP RM
     sequence_variant: tuple[str, ...] = ()
@@ -80,7 +83,7 @@ def agent_given(agent: str | None) -> bool | None:
     """Whether the contrast agent field names an agent. None when the field is missing."""
     if agent is None:
         return None
-    return not _NO_AGENT.match(agent)
+    return not _NO_AGENT.fullmatch(agent.strip())
 
 
 def _within(value: float | None, low: float, high: float) -> bool:
@@ -121,10 +124,10 @@ def _weighting(a: Acquisition) -> Sequence_ | None:
     return None
 
 
-def _special(a: Acquisition, text: Sequence_ | None) -> tuple[Sequence_, Source] | None:
+def _special(a: Acquisition, name: str, text: Sequence_ | None) -> tuple[Sequence_, Source] | None:
     """Series that are recognized by something other than their contrast weighting."""
     types = {part.upper() for part in a.image_type}
-    content = content_of(a.image_type, a.unit, a.text)
+    content = content_of(a.image_type, a.unit, name)
     shows = content.name if content is not None else ""
     if shows == "adc":
         return "ADC", "header"
@@ -152,28 +155,59 @@ def _special(a: Acquisition, text: Sequence_ | None) -> tuple[Sequence_, Source]
     return None
 
 
+def _says_angiography(text: str) -> bool:
+    """Whether a CT is called one: "CTAHead", "CarotidAngio", "ANGIO COW" or "AngioCT", but not "angioma"."""
+    words = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text).lower()
+    named = re.search(
+        r"(?<!chol)angio(?:\b|_|\d|gra|c?t|scan|head|neck|kopf|hals)"
+        r"|(?:\b|\dd|head|neck|kopf|hals)cta(?:\b|_|\d)",
+        words,
+    )
+    return named is not None or sequence_from_text(text) == "CTA"
+
+
+def _classify_ct(a: Acquisition) -> Classification:
+    """Tells a CT angiography from other CTs, by what the series itself is called.
+
+    The name of the protocol is the same for the plain scan at the beginning of an examination and for the
+    angiography after it. So it only counts for a series without a name, or if an agent was given.
+    """
+    own, given = a.text.strip(), agent_given(a.agent)
+    angiography, perfusion = _says_angiography(a.protocol), bool(_PERFUSION.search(own))
+    said = mentions_contrast(own)
+    contrast = said if said is not None else given
+    if contrast is None and not (angiography or perfusion or _PERFUSION.search(a.protocol)):
+        contrast = mentions_contrast(a.protocol)  # true of all its scans, as none of them needs an agent
+    if _says_angiography(own):
+        if given or said is not False:  # a name with "CTA" and "without" leaves it to the agent
+            sure = given and said is not False
+            return Classification("CTA", "header" if sure else "inferred", True if given else contrast)
+    elif angiography and said is None and not perfusion and (given or (given is None and not own)):
+        return Classification("CTA", "header" if given and not own else "inferred", contrast)
+    return Classification("CT", "header", contrast)
+
+
 def classify(a: Acquisition) -> Classification:
     """Names the series. ``source`` is ``header`` only when acquisition parameters decided."""
-    text = sequence_from_text(a.text)
-    said = mentions_contrast(a.text)
-    given = agent_given(a.agent)
-    contrast = said if said is not None else given
     modality = a.modality.upper()
-
     if modality == "CT":
-        if text == "CTA":
-            return Classification("CTA", "header" if given else "inferred", contrast)
-        return Classification("CT", "header", contrast)
+        return _classify_ct(a)
     if modality not in ("MR", ""):
         return Classification("OTHER", "header")
 
-    special = _special(a, text)
+    name = f"{a.text} {a.protocol}".strip()
+    text = sequence_from_text(name)
+    said = mentions_contrast(name)
+    given = agent_given(a.agent)
+    contrast = said if said is not None else given
+
+    special = _special(a, name, text)
     if special is not None:
         return Classification(*special, contrast)
 
     timing = _weighting(a)
     # "PD T2" describes a dual echo sequence, not this image
-    dual = re.search(r"\bpd\w*\W+(?:and\W+)?t2|\bt2\w*\W+(?:and\W+)?pd", a.text, re.IGNORECASE)
+    dual = re.search(r"\bpd\w*\W+(?:and\W+)?t2|\bt2\w*\W+(?:and\W+)?pd", name, re.IGNORECASE)
     plain = None if dual else "T1" if text == "T1C" else text
     notes: list[str] = []
     if timing is None and plain is None:

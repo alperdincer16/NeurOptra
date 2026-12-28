@@ -17,6 +17,10 @@ export const hasContent = (item: Case) => item.counts.series + item.counts.meshe
 
 export const refreshCaseLists = () => void refreshResources('/cases?', '/cases/facets', '/account/storage');
 
+/** Why nothing in the case can be changed at the moment, for those who could change it otherwise. */
+export const archivedReason = (item: Case): string | undefined =>
+  item.status === 'archived' ? `Archived cases cannot be changed. ${item.permission === 'owner' ? 'Move the case back to active first.' : 'The owner can make this one active again.'}` : undefined;
+
 /** Medical images sit on black in both themes. */
 export function CaseThumbnail({ item, className, sizes = 'large' }: { item: Case; className?: string; sizes?: 'large' | 'small' }) {
   const [failed, setFailed] = useState<string | null>(null);

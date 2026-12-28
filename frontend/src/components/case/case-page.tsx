@@ -60,7 +60,7 @@ const failure: Record<Job['kind'], string> = {
 function CaseView({ item }: { item: Case }) {
   const router = useRouter();
   const url = useUrlState();
-  const { items, dialogs, isOwner, isEditor, edit } = useCaseActions(item, { onDeleted: () => router.replace('/cases') });
+  const { items, dialogs, isOwner, mayEdit, edit } = useCaseActions(item, { onDeleted: () => router.replace('/cases') });
   const jobs = useCaseJobs(item.id, {
     onFinished: (job) => {
       void refreshResources(`/cases/${item.id}`, '/cases?', '/cases/facets', '/account/storage');
@@ -89,7 +89,7 @@ function CaseView({ item }: { item: Case }) {
   const wanted = url.get('tab');
   const tab = tabs.find((entry) => entry.value === wanted)?.value ?? 'imaging';
   const archived = item.status === 'archived';
-  const props: CaseTabProps = { item, mayEdit: isEditor && !archived, isOwner };
+  const props: CaseTabProps = { item, mayEdit, isOwner };
   const ready = hasContent(item);
   const preparing = jobs.filter((job) => job.kind === 'sample');
   const filling = !ready && preparing.length > 0 ? (
@@ -134,7 +134,7 @@ function CaseView({ item }: { item: Case }) {
       )}
       {preparing.map((job) => (
         <div key={job.id} className="mt-4 border-y border-line py-3">
-          <JobProgress job={job} />
+          <JobProgress job={job} mayCancel={mayEdit} />
         </div>
       ))}
 
@@ -150,7 +150,7 @@ function CaseView({ item }: { item: Case }) {
       )}
 
       <div className="mt-5 grid grid-cols-1 gap-x-10 xl:grid-cols-[minmax(0,1fr)_17rem]">
-        <Details item={item} onEdit={isEditor ? edit : undefined} />
+        <Details item={item} onEdit={mayEdit ? edit : undefined} />
         <Tabs value={tab} onChange={(next) => url.set({ tab: next === 'imaging' ? null : next })} tabs={tabs} className="min-w-0 xl:order-1">
           <TabPanel value="imaging">{filling ?? <ImagingTab {...props} />}</TabPanel>
           <TabPanel value="segmentation">{filling ?? <SegmentationTab {...props} />}</TabPanel>

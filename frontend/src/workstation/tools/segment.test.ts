@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Segmentation, Series, Vec3 } from '@/lib/api/types';
-import { along, cross, transformPoint } from '@/lib/vec';
+import { along, dot, rotate, sub, transformPoint } from '@/lib/vec';
 import { toast } from '@/components/ui';
-import { gridOf } from '../engine/volume';
+import { gridOf, stepSlices } from '../engine/volume';
 import { useCase } from '../state/case';
 import { resetMaskEdits } from '../state/masks';
-import { fakeSession, makeSegmentation, makeSeries, middleOf, slicePointer } from '../state/masks.fixtures';
+import { fakeSession, makeSegmentation, makeSeries, middleOf, slicePane, slicePointer } from '../state/masks.fixtures';
 import { DEFAULTS, setOptions } from '../state/tool-options';
 import { resetView, setView, sliceAxes, view, type SliceKind } from '../state/view';
 import './segment';
@@ -14,7 +14,8 @@ import { toolById } from './types';
 const fake = vi.hoisted(() => ({ session: null as unknown }));
 vi.mock('@/components/ui', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), warn: vi.fn() } }));
 vi.mock('../session', async (original) => ({ ...(await original<typeof import('../session')>()), session: () => fake.session, hasSession: () => fake.session !== null }));
-vi.stubGlobal('window', globalThis);
+// Timers are those of the test, and the page listens to nothing.
+vi.stubGlobal('window', Object.assign(Object.create(globalThis) as object, { addEventListener: () => undefined, removeEventListener: () => undefined }));
 
 let session: ReturnType<typeof fakeSession>;
 let series: Series;
@@ -26,7 +27,7 @@ async function open(made: Series): Promise<void> {
   mask = makeSegmentation('tumor', series);
   session = fakeSession();
   fake.session = session;
-  useCase.setState({ series: [series], segmentations: [mask], readOnly: false });
+  useCase.setState({ series: [series], segmentations: [mask], readOnly: false, ended: null });
   setView({ seriesId: series.id, selectedSegmentation: mask.id, cursor: middleOf(series) });
   await session.masks.load(mask, series);
 }
@@ -36,13 +37,6 @@ const painted = () => volume().count(mask.id);
 function extent(): Vec3 | null {
   const box = volume().boundsOf(mask.id);
   return box && [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
-}
-/** The voxels of the mask. */
-function voxels(): Vec3[] {
-  const [nx, ny] = series.dims;
-  const out: Vec3[] = [];
-  volume().read(mask.id).forEach((set, index) => set && out.push([index % nx, Math.floor(index / nx) % ny, Math.floor(index / (nx * ny))]));
-  return out;
 }
 const erase = () => volume().write(mask.id, new Uint8Array(series.dims[0] * series.dims[1] * series.dims[2]));
 /** Presses and releases a tool at a point of a pane, in millimetres from the middle of the image. */
@@ -111,34 +105,116 @@ describe('tools that work on the slice in view', () => {
     }
   });
 
-  it('paint one voxel in every line across a tilted slice, without gaps', async () => {
-    await open(makeSeries([64, 64, 56], [0.8, 0.8, 0.8], { origin: [-25.23, -26.73, -19.69] }));
-    setOptions('brush', { diameterMm: 16, shape: 'disc' });
-    // Slices tilted by 17 degrees about the left-right axis and by 9 about the new anterior one.
-    const a = (17 * Math.PI) / 180;
-    const b = (9 * Math.PI) / 180;
-    const anterior: Vec3 = [0, Math.cos(a), Math.sin(a)];
-    const right: Vec3 = [Math.cos(b), Math.sin(b) * Math.sin(a), -Math.sin(b) * Math.cos(a)];
-    setView({ axes: [right, anterior, cross(right, anterior)] });
+  /** Changes the area within 6 mm of a place on a pane with one of the tools that work on the slice in view; with the polygon the eight corners lie there. */
+  function work(tool: string, kind: SliceKind, right: number, up: number): void {
+    const round = (n: number, of: number): [number, number] => [right + 6 * Math.cos((2 * Math.PI * n) / of), up + 6 * Math.sin((2 * Math.PI * n) / of)];
+    const t = toolById(tool)!;
+    if (tool === 'brush' || tool === 'eraser') {
+      setOptions('brush', { diameterMm: 12, shape: 'disc' });
+      return click(tool, kind, right, up);
+    }
+    if (tool === 'contour') {
+      t.down!(slicePointer(kind, series, ...round(0, 90)));
+      for (let n = 1; n < 90; n++) t.move!(slicePointer(kind, series, ...round(n, 90)), 0, 0);
+      return t.up!(slicePointer(kind, series, ...round(89, 90)));
+    }
+    for (let n = 0; n < 8; n++) t.down!(slicePointer(kind, series, ...round(n, 8)));
+    t.key!({ key: 'Enter', ctrlKey: false } as KeyboardEvent);
+  }
+  /** How many mm a place lies inside that area, seen from its middle; negative outside. */
+  const depth = (tool: string, x: number, y: number): number => (tool !== 'polygon' ? 6 - Math.hypot(x, y)
+    : Math.min(...[1, 3, 5, 7, 9, 11, 13, 15].map((n) => 6 * Math.cos(Math.PI / 8) - x * Math.cos((n * Math.PI) / 8) - y * Math.sin((n * Math.PI) / 8))));
+  const grids = ([[[44, 44, 44], [1, 1, 1]], [[88, 88, 15], [0.5, 0.5, 3]], [[88, 88, 9], [0.5, 0.5, 5]]] as [Vec3, Vec3][])
+    .flatMap(([dims, spacing]) => [0, 3, 17].map((degrees) => [`${spacing.join(' x ')} mm, tilted by ${degrees} degrees`, dims, spacing, degrees] as const));
+
+  it.each(grids)('change what the slice shows of the area worked on, and nothing else: %s', async (_name, dims, spacing, degrees) => {
+    // Turned about the left-right axis and by half as much about the front-back one, as an oblique acquisition is.
+    const turn = (v: Vec3) => rotate(rotate(v, [1, 0, 0], (degrees * Math.PI) / 180), [0, 1, 0], (degrees * Math.PI) / 360);
+    await open(makeSeries(dims, spacing, { origin: [-21.3, -23.1, -20.7], directions: [turn([1, 0, 0]), turn([0, 1, 0]), turn([0, 0, 1])] }));
+    setView({ cursor: along(view().cursor, [1, 1, 1], 0.37) });
+    const { worldFromVoxel, voxelFromWorld } = gridOf(series);
+    const index = ([i, j, k]: Vec3) => i + dims[0] * (j + dims[1] * k);
     for (const kind of ['axial', 'coronal', 'sagittal'] as const) {
+      const plane = slicePane(kind, series).plane()!;
+      for (const tool of ['brush', 'eraser', 'contour', 'polygon']) {
+        // The voxels the slice shows, and how deep inside the area their centers lie. A pixel shows the
+        // voxel whose cell it lies in, as in the shader of the panes (engine/slice-renderer.ts).
+        const seen = new Map<number, number>();
+        for (let y = -10; y <= 10; y += 0.17) for (let x = -10; x <= 10; x += 0.17) {
+          const voxel = transformPoint(voxelFromWorld, along(along(plane.center, plane.right, x), plane.up, y)).map((q) => Math.floor(q + 0.5)) as Vec3;
+          if (voxel.some((v, a) => v < 0 || v >= dims[a]) || seen.has(index(voxel))) continue;
+          const center = sub(transformPoint(worldFromVoxel, voxel), plane.center);
+          seen.set(index(voxel), depth(tool, dot(center, plane.right) - 2.1, dot(center, plane.up) + 1.7));
+        }
+        const start = tool === 'eraser' ? 1 : 0;
+        volume().write(mask.id, new Uint8Array(dims[0] * dims[1] * dims[2]).fill(start));
+        work(tool, kind, 2.1, -1.7);
+        const bits = volume().read(mask.id);
+        let inside = 0;
+        let left = 0;
+        let beside = 0;
+        // The corners of the outline are 0.4 mm apart, so it runs 0.004 mm inside its circle.
+        for (const [at, deep] of seen) {
+          if (deep > 0.005) inside++;
+          if (deep > 0.005 && bits[at] === start) left++;
+          if (deep < -0.005 && bits[at] !== start) beside++;
+        }
+        // The voxels whose cells the slice does not run through are in front of it or behind it.
+        let unseen = 0;
+        bits.forEach((bit, at) => {
+          if (bit === start) return;
+          const voxel: Vec3 = [at % dims[0], Math.floor(at / dims[0]) % dims[1], Math.floor(at / (dims[0] * dims[1]))];
+          const sides = [-0.5, 0.5].flatMap((i) => [-0.5, 0.5].flatMap((j) => [-0.5, 0.5].map((k) => dot(sub(transformPoint(worldFromVoxel, [voxel[0] + i, voxel[1] + j, voxel[2] + k]), plane.center), plane.normal))));
+          if (Math.min(...sides) >= 0 || Math.max(...sides) <= 0) unseen++;
+        });
+        expect({ kind, tool, left, beside, unseen }).toEqual({ kind, tool, left: 0, beside: 0, unseen: 0 });
+        expect(inside).toBeGreaterThan(10);
+      }
+    }
+  });
+
+  it.each(grids)('measure a ball outlined on every slice as large as it is, give or take what a slice shows in front of it and behind it: %s', async (_name, dims, spacing, degrees) => {
+    const turn = (v: Vec3) => rotate(rotate(v, [1, 0, 0], (degrees * Math.PI) / 180), [0, 1, 0], (degrees * Math.PI) / 360);
+    await open(makeSeries(dims, spacing, { origin: [-21.3, -23.1, -20.7], directions: [turn([1, 0, 0]), turn([0, 1, 0]), turn([0, 0, 1])] }));
+    const grid = gridOf(series);
+    const middle = middleOf(series);
+    const ball = 12;
+    for (const kind of ['axial', 'coronal', 'sagittal'] as const) {
+      const { normal } = sliceAxes(kind, view());
       erase();
-      click('brush', kind, 2.1, -1.7);
-      const { normal } = sliceAxes(kind);
-      // Lines of voxels run along the axis that leads farthest across the slice.
-      const across = ([0, 1, 2] as const).reduce((best, axis) => (Math.abs(normal[axis]) > Math.abs(normal[best]) ? axis : best));
-      const [u, v] = ([0, 1, 2] as const).filter((axis) => axis !== across);
-      const lines = new Map<string, number>();
-      for (const voxel of voxels()) {
-        expect(lines.has(`${voxel[u]},${voxel[v]}`), `${kind}: two voxels in one line`).toBe(false);
-        lines.set(`${voxel[u]},${voxel[v]}`, voxel[across]);
+      // From one end of the ball to the other, each time one step of the mouse wheel on.
+      setView({ cursor: along(middle, normal, -ball) });
+      let height = -ball;
+      let step = 0;
+      for (;;) {
+        const next = stepSlices(grid, view().cursor, normal, 1);
+        step = dot(sub(next, view().cursor), normal);
+        height = dot(sub(next, middle), normal);
+        if (height > ball) break;
+        setView({ cursor: next });
+        const radius = Math.sqrt(ball ** 2 - height ** 2);
+        const round = (n: number) => slicePointer(kind, series, radius * Math.cos((n * Math.PI) / 45), radius * Math.sin((n * Math.PI) / 45));
+        const tool = toolById('contour')!;
+        tool.down!(round(0));
+        for (let n = 1; n < 90; n++) tool.move!(round(n), 0, 0);
+        tool.up!(round(89));
       }
-      // The disc of 16 mm is covered: one voxel for every line that crosses it.
-      const expected = (Math.PI * 64 * Math.abs(normal[across])) / 0.64;
-      expect(Math.abs(lines.size - expected) / expected, `${kind}: ${lines.size} voxels`).toBeLessThan(0.08);
-      for (const [key, index] of lines) {
-        const [p, q] = key.split(',').map(Number);
-        for (const next of [`${p + 1},${q}`, `${p},${q + 1}`]) if (lines.has(next)) expect(Math.abs(lines.get(next)! - index)).toBeLessThanOrEqual(1);
-      }
+      // The center of a voxel that a slice shows lies this far from it at the most, and on it where the slices are layers.
+      const off = degrees ? [0, 4, 8].reduce((sum, at) => sum + Math.abs(dot(grid.worldFromVoxel.slice(at, at + 3) as Vec3, normal)) / 2, 0) : 0;
+      let left = 0;
+      let beside = 0;
+      volume().read(mask.id).forEach((bit, at) => {
+        const center = sub(transformPoint(grid.worldFromVoxel, [at % dims[0], Math.floor(at / dims[0]) % dims[1], Math.floor(at / (dims[0] * dims[1]))]), middle);
+        const away = Math.abs(dot(center, normal));
+        const across = Math.sqrt(Math.max(0, dot(center, center) - away ** 2));
+        if (bit && Math.hypot(across, Math.max(0, away - off)) > ball) beside++;
+        if (!bit && Math.hypot(across, away + step) < ball - 0.05) left++;
+      });
+      expect({ kind, left, beside }).toEqual({ kind, left: 0, beside: 0 });
+      const volumeMl = (painted() * spacing[0] * spacing[1] * spacing[2]) / 1000;
+      const trueMl = ((4 / 3) * Math.PI * ball ** 3) / 1000;
+      expect(volumeMl / trueMl, kind).toBeGreaterThan(0.97);
+      expect(volumeMl / trueMl, kind).toBeLessThan(1.02 + (Math.PI * ball ** 2 * 2 * off) / 1000 / trueMl);
     }
   });
 
@@ -216,7 +292,7 @@ describe('tools that work on the slice in view', () => {
     const load = vi.fn(() => new Promise(() => undefined));
     session.images.load = load;
     setView({ frame: 1 });
-    setOptions('brush', { diameterMm: 6, shape: 'disc', limit: true, low: 100, high: 200 });
+    setOptions('brush', { diameterMm: 6, shape: 'disc', limit: true, ranges: { [series.id]: { low: 100, high: 200 } } });
     click('brush', 'axial');
     expect(painted()).toBe(0);
     expect(load).toHaveBeenCalledWith(series, 1);
@@ -247,6 +323,41 @@ describe('tools that work on the slice in view', () => {
     eraser.down!(p);
     eraser.up!(p);
     expect(painted()).toBeLessThan(before);
+  });
+
+  it('draw nothing once the case can only be viewed, because it could not be stored', async () => {
+    await open(makeSeries([32, 32, 8], [1, 1, 1]));
+    click('brush', 'axial');
+    const before = painted();
+    expect(before).toBeGreaterThan(0);
+    useCase.setState({ readOnly: true, ended: 'This case is archived. Move it back to active to change it.' });
+    for (const tool of ['brush', 'eraser', 'contour', 'polygon', 'grow']) click(tool, 'axial', 6, 6);
+    expect(painted()).toBe(before);
+    expect(vi.mocked(toast.info).mock.calls).toEqual(Array(5).fill(['You can view this case but not change it.', { description: 'This case is archived. Move it back to active to change it.' }]));
+  });
+
+  it('go by the values of the image the mask belongs to, also while another image is in view', async () => {
+    await open(makeSeries([32, 32, 8], [1, 1, 1]));
+    const data = Int16Array.from({ length: 32 * 32 * 8 }, (_, index) => (index % 32 < 16 ? 700 : 100));
+    session.images.peek = (id) => (id === series.id ? { volume: { data } } : null);
+    const ct = { ...makeSeries([32, 32, 8], [1, 1, 1], { id: 'ct' }), description: 'CT', unit: 'HU', intensity: { min: -1024, max: 3071, p01: -1000, p50: 20, p99: 80 } } as Series;
+    useCase.setState({ series: [series, ct] });
+    setView({ seriesId: ct.id });
+    setOptions('brush', { diameterMm: 6, shape: 'disc', limit: true });
+    const stroke = (): void => {
+      const p = slicePointer('axial', ct, 0, 0);
+      toolById('brush')!.down!(p);
+      toolById('brush')!.up!(p);
+    };
+    // Nothing was set yet: from the middle value of this image to its brightest ones, not those of the CT.
+    stroke();
+    expect(painted()).toBeGreaterThan(0);
+    expect(volume().boundsOf(mask.id)!.max[0]).toBe(16);
+    // What was set for the CT stays with the CT.
+    erase();
+    setOptions('brush', { ranges: { ct: { low: 30, high: 80 }, [series.id]: { low: 50, high: 200 } } });
+    stroke();
+    expect(volume().boundsOf(mask.id)!.min[0]).toBe(16);
   });
 
   it('grow a region from the values of the frame in view', async () => {

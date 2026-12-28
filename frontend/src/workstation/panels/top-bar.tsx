@@ -4,20 +4,23 @@ import {
   ArrowLeft, Check, CloudOff, Download, HelpCircle, LayoutGrid, Loader2, Maximize, Moon, PanelBottom, PanelLeft, PanelRight, Redo2, Save, Sun, TriangleAlert, Undo2,
 } from 'lucide-react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Button, IconButton, Menu, Segmented, Tooltip, type MenuItem } from '@/components/ui';
-import { formatDateTime } from '@/lib/format';
+import { Button, IconButton, Menu, Segmented, Tooltip, toast, type MenuItem } from '@/components/ui';
 import { chooseTheme } from '@/lib/preferences';
 import { useTheme } from '@/lib/theme';
-import { useCase } from '../state/case';
+import { checkAccess, useCase, type CaseState } from '../state/case';
 import { redoStep, undoStep, useUndo } from '../state/history';
 import { usePlan } from '../state/plan';
-import { saveMasks, useMaskEdit } from '../state/masks';
-import { save } from '../state/sync';
+import { saveMasks, useMaskEdit, type MaskEditState } from '../state/masks';
+import { hasUnsaved, save } from '../state/sync';
 import { LAYOUTS, setView, useView, type LayoutKey, type Mode } from '../state/view';
+import { leaveWorkspace } from '../state/workspace';
 import { GROUP_ORDER, useTools } from '../tools/catalog';
 import { chooseMode, chooseTool } from '../tools/choose';
 import { useUi } from '../state/ui';
+import { saveState, type SaveState } from './save-state';
 
 const MODES: { value: Mode; label: string; tooltip: string; description: string }[] = [
   { value: 'review', label: 'Review', tooltip: 'Review images', description: 'Look at images and models, compare series, measure.' },
@@ -32,9 +35,7 @@ export function TopBar() {
   const { undo, redo } = useUndo();
   return (
     <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-2">
-      <Tooltip title="Back to the case" description="Everything is saved before the workstation closes.">
-        <Link href={record ? `/cases/${record.id}` : '/cases'} aria-label="Back to the case" className="inline-flex size-8 items-center justify-center rounded-md text-dim hover:bg-raised hover:text-text"><ArrowLeft size={16} /></Link>
-      </Tooltip>
+      <BackLink href={record ? `/cases/${record.id}` : '/cases'} />
       <div className="min-w-0 max-w-72 shrink leading-tight">
         <p className="truncate text-[13px] font-semibold">{record?.name}</p>
         <p className="num truncate text-[11px] text-faint">{record?.case_identifier}</p>
@@ -44,7 +45,7 @@ export function TopBar() {
       </div>
       <IconButton label={undo ? `Undo: ${undo}` : 'Undo'} shortcut="Ctrl+Z" disabled={!undo} onClick={undoStep}><Undo2 size={16} /></IconButton>
       <IconButton label={redo ? `Redo: ${redo}` : 'Redo'} shortcut="Ctrl+Shift+Z" disabled={!redo} onClick={redoStep}><Redo2 size={16} /></IconButton>
-      <SaveState />
+      <SaveMark />
       <span className="mx-1 h-5 w-px bg-line" />
       <LayoutMenu />
       <Button size="sm" variant="ghost" icon={<Download size={15} />} onClick={() => useUi.setState({ dialog: 'export' })}><span className="max-xl:sr-only">Export</span></Button>
@@ -53,29 +54,75 @@ export function TopBar() {
   );
 }
 
-/** One state for the plan and the masks, which are stored separately. */
-function SaveState() {
-  const plan = usePlan(useShallow((s) => ({ status: s.status, savedAt: s.savedAt, saveError: s.saveError })));
-  const masks = useMaskEdit(useShallow((s) => ({ saving: s.saving, error: s.error, unsaved: Object.keys(s.unsaved).length > 0 })));
-  const readOnly = useCase((s) => s.readOnly);
-  const { savedAt } = plan;
-  const status = plan.status === 'conflict' || plan.status === 'failed' ? plan.status : masks.error ? 'failed' : plan.status === 'saving' || masks.saving ? 'saving' : masks.unsaved ? 'dirty' : plan.status;
-  const saveError = plan.saveError ?? masks.error;
-  if (readOnly) return <span className="px-2 text-xs text-dim">View only: changes are not saved</span>;
-  const [icon, text, description] =
-    status === 'saving' ? [<Loader2 key="i" size={14} className="animate-[np-spin_900ms_linear_infinite]" />, 'Saving', 'The plan is being stored.']
-    : status === 'dirty' ? [<Save key="i" size={14} />, 'Unsaved', 'Saved automatically in a few seconds. Click to save now.']
-    : status === 'failed' ? [<CloudOff key="i" size={14} />, 'Not saved', `${saveError ?? ''} Your work is kept here and saved as soon as possible. Click to try now.`]
-    : status === 'conflict' ? [<TriangleAlert key="i" size={14} />, 'Conflict', saveError ?? '']
-    : [<Check key="i" size={14} />, 'Saved', savedAt ? `Last change stored ${formatDateTime(savedAt)}.` : 'Nothing to store yet.'];
+/** Leads to the case once everything is stored, or the user has agreed to lose what cannot be. */
+function BackLink({ href }: { href: string }) {
+  const router = useRouter();
+  const [leaving, setLeaving] = useState(false);
+  const leave = async () => {
+    if (leaving) return;
+    setLeaving(true);
+    try {
+      if (await leaveWorkspace()) router.push(href);
+    } catch (error) {
+      toast.error('The workstation stays open', error);
+    } finally {
+      setLeaving(false);
+    }
+  };
+  return (
+    <Tooltip title="Back to the case" description="Everything is saved before the workstation closes.">
+      <Link href={href} aria-label="Back to the case" aria-busy={leaving} onNavigate={(e) => { e.preventDefault(); void leave(); }} className="inline-flex size-8 items-center justify-center rounded-md text-dim hover:bg-raised hover:text-text">
+        {leaving ? <Loader2 size={16} className="animate-[np-spin_900ms_linear_infinite]" /> : <ArrowLeft size={16} />}
+      </Link>
+    </Tooltip>
+  );
+}
+
+const MARKS: Record<SaveState['mark'], ReactNode> = {
+  saved: <Check size={14} />,
+  dirty: <Save size={14} />,
+  saving: <Loader2 size={14} className="animate-[np-spin_900ms_linear_infinite]" />,
+  failed: <CloudOff size={14} />,
+  conflict: <TriangleAlert size={14} />,
+  view: null,
+};
+const planFacts = ({ status, savedAt, saveError, retrying }: ReturnType<typeof usePlan.getState>) => ({ status, savedAt, saveError, retrying });
+const maskFacts = ({ saving, unsaved, error, failure, conflicts }: MaskEditState) => ({ saving, unsaved: Object.keys(unsaved).length > 0, error, failure, refused: Object.keys(conflicts).length > 0 });
+const accessFacts = ({ readOnly, ended }: CaseState) => ({ readOnly, ended });
+
+function SaveMark() {
+  const plan = usePlan(useShallow(planFacts));
+  const masks = useMaskEdit(useShallow(maskFacts));
+  const access = useCase(useShallow(accessFacts));
+  const { mark, text, description, act } = saveState({ plan, masks, ...access, unsaved: hasUnsaved() });
+  if (!act) return <Tooltip title={text} description={description}><span tabIndex={0} className="px-2 text-xs text-dim">{text}</span></Tooltip>;
   return (
     <Tooltip title={text} description={description} shortcut="Ctrl+S">
-      <button type="button" onClick={() => (status === 'conflict' ? useUi.setState({ dialog: 'conflict' }) : void saveAll())} className={clsx('flex h-7 w-[86px] items-center justify-center gap-1.5 rounded-md text-xs hover:bg-raised', status === 'failed' || status === 'conflict' ? 'text-danger' : 'text-dim')}>
-        {icon}
+      <button type="button" onClick={() => void saveAll()} className={clsx('flex h-7 w-[86px] items-center justify-center gap-1.5 rounded-md text-xs hover:bg-raised', mark === 'failed' || mark === 'conflict' ? 'text-danger' : 'text-dim')}>
+        {MARKS[mark]}
         {text}
       </button>
     </Tooltip>
   );
+}
+const store = (): Promise<unknown> => Promise.all([save(), saveMasks()]);
+/** The save button and Ctrl+S: stores the plan and the masks, or leads to what has to be decided first. */
+export async function saveAll(): Promise<void> {
+  const { act } = saveState({ plan: planFacts(usePlan.getState()), masks: maskFacts(useMaskEdit.getState()), ...accessFacts(useCase.getState()), unsaved: hasUnsaved() });
+  if (act === 'save') await store();
+  else if (act === 'decide') useUi.setState({ dialog: 'conflict' });
+  else if (act === 'mask') showRefusedMask();
+  else if (act === 'access') {
+    // The right to change the case may have come back. What had to wait is stored then.
+    await checkAccess().then(() => (useCase.getState().readOnly ? undefined : store()), (error: unknown) => void toast.error('The case could not be checked', error));
+  }
+}
+/** The panel of the segmentation has the ways out. */
+function showRefusedMask(): void {
+  const [id] = Object.keys(useMaskEdit.getState().conflicts);
+  chooseMode('segment');
+  setView({ selectedSegmentation: id });
+  if (!useUi.getState().panels.right) useUi.getState().toggle('right');
 }
 
 function LayoutMenu() {
@@ -104,7 +151,6 @@ function LayoutMenu() {
     </>
   );
 }
-export const saveAll = (): Promise<unknown> => Promise.all([save(), saveMasks()]);
 export function toggleFullscreen(): void {
   if (document.fullscreenElement) void document.exitFullscreen();
   else void document.documentElement.requestFullscreen().catch(() => undefined);

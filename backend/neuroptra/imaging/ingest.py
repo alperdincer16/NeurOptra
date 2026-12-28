@@ -1,8 +1,8 @@
 """Turns uploaded files into images, masks, meshes and tractograms.
 
 Every file ends up in the result: imported, attached to something that was imported, or in
-``rejected`` with a reason. Nothing is dropped silently except known clutter such as
-``Thumbs.db``.
+``rejected`` with a reason, by name or in a line that counts many. Nothing is dropped silently except
+what operating systems leave behind, such as ``Thumbs.db``.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
-from neuroptra.imaging.archive import InputFile, unpack
+from neuroptra.imaging.archive import InputFile, Refused, unpack
 from neuroptra.imaging.classify import Acquisition, as_strings, classify, modality_of
 from neuroptra.imaging.dicom_read import read_dicom
 from neuroptra.imaging.dicom_seg import read_segmentation
@@ -27,7 +27,12 @@ from neuroptra.imaging.geometry import canonicalize, plane_of, spacing_of
 from neuroptra.imaging.masks import LabelMap, display_name, fit, is_mask, read_label_map, stem_of
 from neuroptra.imaging.mesh_read import Kind as MeshKind
 from neuroptra.imaging.mesh_read import read_meshes, scrub_mesh
-from neuroptra.imaging.naming import clean_description, sequence_from_text
+from neuroptra.imaging.naming import (
+    clean_description,
+    method_from_text,
+    sequence_from_text,
+    without_phase,
+)
 from neuroptra.imaging.nifti import (
     MAX_IMAGE_BYTES,
     RawImage,
@@ -58,6 +63,7 @@ from neuroptra.imaging.values import looks_like_hounsfield
 
 log = logging.getLogger(__name__)
 
+_LEFT_OUT = "Not medical images or surface models: text files, documents, the index of a disc and the like."
 _REASONS: dict[Kind, str] = {
     "empty": "The file is empty.",
     "archive": "This archive format is not supported. Use ZIP or upload the files directly.",
@@ -65,7 +71,14 @@ _REASONS: dict[Kind, str] = {
     "unknown": "The file is not in a format NeurOptra reads.",
 }
 _DOCUMENT = re.compile(r"\.(pdf|docx?|rtf|csv|tsv|html?|xml)$", re.IGNORECASE)
+# Nobody knows of these files or misses them. The page does not send them either (frontend/src/lib/files.ts)
+_SYSTEM = re.compile(
+    r"(?:^|/)(?:\.DS_Store|\._[^/]*|Thumbs\.db|desktop\.ini|\.Spotlight-V100|\.Trashes|__MACOSX)(?:/|$)",
+    re.IGNORECASE,
+)
 _LISTED = 4  # files with the same fault that are listed one by one
+_VALUES, _LONGEST = 64, 64  # what is read of a list in the JSON file beside an image, and of each value
+_AND_MORE = re.compile(r"(.*) and ([\d,]+) more", re.DOTALL)
 _MEDICAL = re.compile(
     r"\.(dcm|dicom|ima|nii|nrrd|nhdr|mha|mhd|mg[hz]|mi[fh]|mnc|img|hdr|par|rec|stl|obj|ply|gltf|glb|"
     r"vt[kpu]|tr[kx]|tck|gii|bvals?|bvecs?|seg|v3d|zip|gz|tar|7z|rar)$",
@@ -85,26 +98,39 @@ _BELOW = re.compile(
 
 
 @dataclass(slots=True)
+class Ingested(IngestResult):
+    """The result, and the input file behind each path in it, also behind a cleaned copy.
+
+    Whoever cannot use something of the result can say by it which file that came from. The copies of
+    DICOM files are not in it.
+    """
+
+    sources: dict[Path, InputFile] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
 class _Job:
     options: IngestOptions
     references: list[GridReference]
     workdir: Path
     files: dict[Kind, list[InputFile]]
     partners: Partners
-    result: IngestResult = field(default_factory=IngestResult)
-    label_maps: list[tuple[str, Callable[[], LabelMap]]] = field(default_factory=list)  # read last
+    result: Ingested = field(default_factory=Ingested)
+    label_maps: list[tuple[InputFile, Callable[[], LabelMap]]] = field(default_factory=list)  # read last
     used: set[Path] = field(default_factory=set)
     copies: int = 0
 
-    def reject(self, name: str, reason: str) -> None:
-        self.result.rejected.append((name, reason))
+    def reject(self, item: InputFile, reason: str) -> None:
+        self.result.rejected.append(Refused(item.name, reason, [item]))
 
-    def copy_path(self, extension: str, prefix: str = "image") -> Path:
+    def copy_path(self, item: InputFile, extension: str, prefix: str = "image") -> Path:
         """A new neutral file name for a cleaned copy."""
         folder = self.workdir / "clean"
         folder.mkdir(parents=True, exist_ok=True)
         self.copies += 1
-        return folder / f"{prefix}_{self.copies:04d}{extension}"
+        path = folder / f"{prefix}_{self.copies:04d}{extension}"
+        self.result.sources[path] = item
+        return path
 
 
 def ingest_files(
@@ -124,6 +150,7 @@ def ingest_files(
             progress.report(0.1, "Recognizing the files")
         groups.setdefault(sniff(item.path), []).append(item)
     job = _Job(options, references, workdir, groups, Partners(groups))
+    job.result.sources |= {item.path: item for item in unpacked.files}
     job.result.rejected += _condensed(unpacked.rejected)
 
     _read_dicom(job, ScaledProgress(progress, 0.1, 0.65))
@@ -131,85 +158,119 @@ def ingest_files(
     _read_surfaces(job, ScaledProgress(progress, 0.8, 0.88))
     _read_tractograms(job, ScaledProgress(progress, 0.88, 0.9))
     progress.report(0.9, "Matching masks to their series")
-    for name, read in job.label_maps:
-        _guard(job, name, partial(_add_masks, job, read))
+    for item, read in job.label_maps:
+        _guard(job, item, partial(_add_masks, job, read))
     _warn_about_faces(job)
-    _name_leftovers(job, files)
+    _name_leftovers(job)
     progress.report(1.0, "Finishing the import")
     return job.result
 
 
-def _condensed(entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def _condensed(entries: list[Refused]) -> list[Refused]:
     """One line per reason where a reason applies to many files."""
-    names: dict[str, list[str]] = {}
-    for name, reason in entries:
-        names.setdefault(reason, []).append(name)
+    reasons: dict[str, list[Refused]] = {}
+    for entry in entries:
+        reasons.setdefault(entry[1], []).append(entry)
     found = []
-    for reason, group in names.items():
+    for reason, group in reasons.items():
         if len(group) > _LISTED:
-            found.append((f"{group[0]} and {len(group) - 1:,} more", reason))
+            files = [file for entry in group for file in entry.files]
+            label = f"{group[0][0]} and {len(files) - len(group[0].files):,} more"
+            found.append(Refused(label, reason, files))
         else:
-            found += [(name, reason) for name in group]
+            found += group
     return found
 
 
-def _name_leftovers(job: _Job, chosen: list[Path]) -> None:
+def _traced(entries: Sequence[tuple[str, str]], items: list[InputFile]) -> list[Refused]:
+    """The lines of the DICOM reader. One that does not know its files names the first and counts the others.
+
+    So only the first one is known here. But if all files came in one archive, the others did as well.
+    """
+    names: dict[str, InputFile | None] = {}
+    for item in items:
+        names[item.name] = None if item.name in names else item  # a name of several files tells none
+    together = all(item.packed and item.index == items[0].index for item in items)
+    found = []
+    for entry in entries:
+        if isinstance(entry, Refused):
+            found.append(entry)
+            continue
+        label, reason = entry
+        counted = None if label in names else _AND_MORE.fullmatch(label)
+        first = names.get(counted[1] if counted else label)
+        files = [first] if first else []
+        if counted and together:
+            files *= 1 + int(counted[2].replace(",", ""))
+        found.append(Refused(label, reason, files))
+    return found
+
+
+def _name_leftovers(job: _Job) -> None:
     """Says what was not imported: by name where somebody could miss it, in one line otherwise.
 
     A disc from a hospital holds pictures of every image and the files of a viewer program.
     """
-    lines: list[tuple[str, str]] = []
+    lines: list[Refused] = []
     pictures: dict[str, list[InputFile]] = {}
-    others: list[InputFile] = []
-    clutter: list[str] = []
+    others: list[InputFile] = []  # in no format that is known
+    clutter: list[InputFile] = []  # known to be neither an image nor a model
     for kind, items in job.files.items():
         for item in items:
-            if item.path in job.used:
+            if item.path in job.used or _SYSTEM.search(item.name):
                 continue
             if kind in ("unknown", "archive", "junk", "picture") and VOXELS.search(item.name):
                 reason = (
                     "This file holds voxels only. The header (.hdr) that describes them did not come with "
+                    "it or could not be assigned."
                 )
-                lines.append((item.name, reason + "it or could not be assigned."))
+                lines.append(Refused(item.name, reason, [item]))
             elif kind == "picture":
                 extension = Path(item.name).suffix.lower()
                 pictures.setdefault(extension if len(extension) > 1 else "picture", []).append(item)
             elif kind in ("unknown", "empty") and not _is_awaited(item.name):
                 others.append(item)
             elif kind in _REASONS:
-                lines.append((item.name, _REASONS[kind]))
-            elif kind == "junk" and item.path in chosen and _DOCUMENT.search(item.name):
-                # Documents that come along in an archive are not worth a message, chosen ones are
-                lines.append((item.name, _REASONS["unknown"]))
-            elif kind == "junk":
-                clutter.append(item.name.lower())
+                lines.append(Refused(item.name, _REASONS[kind], [item]))
+            elif kind == "junk" and not item.packed and _DOCUMENT.search(item.name):
+                # Documents that come along in an archive are not worth a line of their own, chosen ones are
+                lines.append(Refused(item.name, _REASONS["unknown"], [item]))
             elif kind in ("bval", "bvec"):
                 reason = (
                     "No diffusion series with as many images was found that certainly belongs to it. Both "
+                    "must lie in the same folder and should have the same name."
                 )
-                lines.append(
-                    (item.name, reason + "must lie in the same folder and should have the same name.")
-                )
+                lines.append(Refused(item.name, reason, [item]))
             elif item.path in job.partners.unclear:
                 reason = "It was not used, because several images of the same name could be meant."
-                lines.append((item.name, reason))
+                lines.append(Refused(item.name, reason, [item]))
+            elif kind in ("junk", "dicomdir", "sidecar"):
+                clutter.append(item)
     advice = "" if job.result.volumes else " Upload the DICOM series."
     for extension, items in pictures.items():
         reason = _REASONS["picture"] + advice
         if len(items) <= _LISTED:
-            lines += [(item.name, reason) for item in items]
+            lines += [Refused(item.name, reason, [item]) for item in items]
         else:
-            lines.append((f"{len(items):,} {extension} files", reason))
-    if any(name.endswith((".exe", ".dll")) for name in clutter):
-        text = "Not medical images: a viewer program and what belongs to it."
-        lines.append((f"{len(others) + len(clutter):,} other files", text))
+            lines.append(Refused(f"{len(items):,} {extension} files", reason, items))
+    if any(item.name.lower().endswith((".exe", ".dll")) for item in clutter):
+        lines.append(
+            _counted(others + clutter, "Not medical images: a viewer program and what belongs to it.")
+        )
     elif len(others) > _LISTED:
-        lines.append((f"{len(others):,} other files", "The files are not in a format NeurOptra reads."))
+        lines.append(_counted(others + clutter, "The files are not in a format NeurOptra reads."))
     else:
         lines += [
-            (item.name, _REASONS["unknown" if item.path.stat().st_size else "empty"]) for item in others
+            Refused(item.name, _REASONS["unknown" if item.path.stat().st_size else "empty"], [item])
+            for item in others
         ]
+        if clutter:
+            lines.append(_counted(clutter, _LEFT_OUT))
     job.result.rejected += _condensed(lines)
+
+
+def _counted(items: list[InputFile], reason: str) -> Refused:
+    return Refused(f"{len(items):,} other {'file' if len(items) == 1 else 'files'}", reason, items)
 
 
 def _is_awaited(name: str) -> bool:
@@ -217,19 +278,19 @@ def _is_awaited(name: str) -> bool:
     return bool(_MEDICAL.search(name) or _DICOM_NAME.search(name))
 
 
-def _guard(job: _Job, name: str, action: Any) -> None:
+def _guard(job: _Job, item: InputFile, action: Any) -> None:
     """Runs one import step; a problem with one file never stops the others."""
     try:
         action()
     except Cancelled:
         raise
     except ImagingError as problem:
-        job.reject(name, problem.message)
+        job.reject(item, problem.message)
     except MemoryError:
-        job.reject(name, "The image is too large to be opened here.")
+        job.reject(item, "The image is too large to be opened here.")
     except Exception as problem:  # damaged files fail in countless ways inside the format libraries
         log.warning("A file could not be read: %s", type(problem).__name__)
-        job.reject(name, "The file is damaged or uses an unusual variant of its format.")
+        job.reject(item, "The file is damaged or uses an unusual variant of its format.")
 
 
 # ------------------------------------------------------------------------------------- DICOM
@@ -260,13 +321,16 @@ def _read_dicom(job: _Job, progress: Progress) -> None:
             else "The DICOM files could not be read: one of them is damaged or uses an unusual variant of "
             "the format."
         )
-        job.reject(f"{items[0].name}{more}", reason)
+        job.result.rejected.append(Refused(f"{items[0].name}{more}", reason, items))
         return
+    for volume in found.volumes:
+        if volume.modality == "MR":
+            volume.sequence = _or_method(volume.sequence, volume.sequence_source, volume.description)
     job.result.volumes += found.volumes
-    job.result.rejected += found.rejected
+    job.result.rejected += _traced(found.rejected, items)
     job.result.warnings += found.warnings
     for file in found.segmentations:
-        job.label_maps.append((file.item.name, partial(read_segmentation, file, job.options)))
+        job.label_maps.append((file.item, partial(read_segmentation, file, job.options)))
 
 
 # ---------------------------------------------------------------------------- NIfTI and NRRD
@@ -293,11 +357,11 @@ def _read_images(job: _Job, progress: Progress) -> None:
             if raw.data.nbytes > MAX_IMAGE_BYTES:
                 raise ImagingError("too_large", "The image is too large to be opened here.")
             if is_mask(raw, job.options.kind):
-                job.label_maps.append((item.name, partial(read_label_map, raw, job.options)))
+                job.label_maps.append((item, partial(read_label_map, raw, job.options)))
             else:
                 job.result.volumes.append(_volume(job, raw))
 
-        _guard(job, item.name, read)
+        _guard(job, item, read)
 
 
 def _sidecar(job: _Job, item: InputFile) -> dict[str, Any]:
@@ -305,7 +369,11 @@ def _sidecar(job: _Job, item: InputFile) -> dict[str, Any]:
     if other is None:
         return {}
     job.used.add(other.path)
-    return read_sidecar(other.path)
+    return {
+        # DICOM allows 64 characters. The time that a pattern needs can grow with the square of the length
+        key: [str(part)[:_LONGEST] for part in value[:_VALUES]] if isinstance(value, list) else value
+        for key, value in read_sidecar(other.path).items()
+    }
 
 
 def _gradients(job: _Job, item: InputFile, frames: int) -> tuple[list[float], list[list[float]]]:
@@ -454,12 +522,17 @@ def _recognize(
         distinct = {tuple(np.round(row, 2)) for row, b in zip(directions, b_values, strict=False) if b > 50}
         return ("DTI" if len(distinct) >= 6 else "DWI"), "header", None
     text = f"{sidecar.get('Description', '')} {stem}".strip()
-    if sequence_from_text(text) is None and "/" in name:
+    if sequence_from_text(text) is None and method_from_text(text) is None and "/" in name:
         text = f"{text} {name.rsplit('/', 2)[-2]}"  # a folder may be named after the sequence
+    claim, modality = sequence_from_text(text), str(sidecar.get("Modality", "")).upper()
+    if not sidecar and (looks_like_hounsfield(data) or claim in ("CT", "CTA")):
+        modality = "CT"
+    if claim == "CTA" or (claim == "MRA" and modality == "CT"):  # "angio" alone is said of both
+        text = without_phase(text)
     if sidecar:
         found = classify(
             Acquisition(
-                modality=str(sidecar.get("Modality", "")),
+                modality=modality,
                 text=text,
                 image_type=as_strings(sidecar.get("ImageType")),
                 scanning_sequence=as_strings(sidecar.get("ScanningSequence")),
@@ -474,13 +547,19 @@ def _recognize(
             )
         )
         warnings += [DataWarning("sequence_conflict", "warning", note) for note in found.notes]
-        return found.sequence, found.source, found.contrast
-    if looks_like_hounsfield(data):
-        said = sequence_from_text(text)
-        return (said if said in ("CT", "CTA") else "CT"), "inferred", None
-    found = classify(Acquisition(text=text))
-    sequence = sequence_from_text(text) if sequence_from_text(text) in ("CT", "CTA") else found.sequence
-    return sequence or "OTHER", "inferred", found.contrast
+        return _or_method(found.sequence, found.source, text), found.source, found.contrast
+    found = classify(Acquisition(modality=modality, text=text))
+    return _or_method(found.sequence, found.source, text), "inferred", found.contrast
+
+
+def _or_method(sequence: Sequence_, source: str, text: str) -> Sequence_:
+    """The sequence, or what the name of a method suggests if nothing else has told the sequence.
+
+    Whole examinations are called "Brain fMRI", so the word must not outweigh the acquisition of a
+    single series.
+    """
+    undecided = sequence == "OTHER" and source == "inferred"
+    return (method_from_text(text) if undecided else None) or sequence
 
 
 def _preserve(job: _Job, raw: RawImage) -> list[Path]:
@@ -489,17 +568,18 @@ def _preserve(job: _Job, raw: RawImage) -> list[Path]:
         return list(raw.source_files)
     first, *others = raw.source_files
     if raw.source_format == "nrrd":
-        target = job.copy_path(".nrrd")
+        target = job.copy_path(raw.item, ".nrrd")
         scrub_nrrd(first, others, target)
         return [target]
     compressed = first.read_bytes()[:2] == b"\x1f\x8b"
     if others:
-        header = job.copy_path(".hdr")
+        header = job.copy_path(raw.item, ".hdr")
         scrub_nifti(first, header)
         voxels = header.with_suffix(".img")
+        job.result.sources[voxels] = job.result.sources[others[0]]
         scrub_voxels(first, others[0], voxels)
         return [header, voxels]
-    target = job.copy_path(".nii.gz" if compressed else ".nii")
+    target = job.copy_path(raw.item, ".nii.gz" if compressed else ".nii")
     scrub_nifti(first, target)
     return [target]
 
@@ -517,6 +597,10 @@ def _add_masks(job: _Job, read: Callable[[], LabelMap]) -> None:
 def _read_surfaces(job: _Job, progress: Progress) -> None:
     kinds: tuple[MeshKind, ...] = ("stl", "obj", "ply", "gltf", "glb")
     found = [(item, kind) for kind in kinds for item in job.files.get(kind, [])]
+    if job.files.get("obj"):
+        # The colors of these models. They are not taken over, but the files belong to the models
+        junk = job.files.get("junk", [])
+        job.used.update(item.path for item in junk if item.name.lower().endswith(".mtl"))
     volumes = [
         GridReference(volume.dims, volume.affine, volume.frame_of_reference_uid)
         for volume in job.result.volumes
@@ -529,13 +613,13 @@ def _read_surfaces(job: _Job, progress: Progress) -> None:
             job.used.update(used)
             if job.options.deidentify:
                 extension = ".glb" if kind == "gltf" else f".{kind}"
-                copy = job.copy_path(extension, "model")
+                copy = job.copy_path(item, extension, "model")
                 scrub_mesh(item.path, kind, meshes, copy)
                 for mesh in meshes:
                     mesh.source_file = copy
             job.result.meshes += meshes
 
-        _guard(job, item.name, read)
+        _guard(job, item, read)
 
 
 def _read_tractograms(job: _Job, progress: Progress) -> None:
@@ -546,12 +630,12 @@ def _read_tractograms(job: _Job, progress: Progress) -> None:
         def read(item: InputFile = item) -> None:
             tractogram = read_tractogram(item, job.options.deidentify)
             if job.options.deidentify:
-                copy = job.copy_path(f".{tractogram.source_format}", "tracts")
+                copy = job.copy_path(item, f".{tractogram.source_format}", "tracts")
                 scrub_tractogram(tractogram, item.path, copy)
                 tractogram.source_file = copy
             job.result.tractograms.append(tractogram)
 
-        _guard(job, item.name, read)
+        _guard(job, item, read)
 
 
 # ----------------------------------------------------------------------------------- general

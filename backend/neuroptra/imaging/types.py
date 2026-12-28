@@ -179,6 +179,9 @@ class ImportedMesh:
     geometry: MeshGeometry  # already converted to RAS mm
     source_file: Path
     warnings: list[DataWarning] = field(default_factory=list)
+    # The structure that the name in the file tells, None if it was not looked up. ``name`` is made to be
+    # read and can tell less: it no longer shows where the identifier of a case ends, as "GBM-03 Left_veins"
+    structure: str | None = None
 
 
 @dataclass(slots=True)
@@ -243,7 +246,7 @@ class RegistrationResult:
     overlap_fraction: float
     quality: Literal["good", "review", "failed"]
     checks: list[tuple[str, bool, str]]  # name, passed, detail
-    resampled: Volume | None  # deformable mode only, on the fixed grid
+    resampled: Volume | None  # deformable mode only, on the fixed grid; None when the checks failed
 
 
 @dataclass(slots=True)
@@ -354,8 +357,10 @@ def from_wire(raw: bytes, dims: Sequence[int], dtype: str) -> npt.NDArray[Any]:
 #   encode_npst(offsets, points) -> bytes
 #
 # neuroptra.meshing.exporters
-#   export_mesh(items: list[tuple[str, MeshGeometry, str]], fmt: "stl" | "obj" | "ply" | "glb",
+#   export_mesh(items: Sequence[tuple[str, MeshGeometry, str]], fmt: "stl" | "obj" | "ply" | "glb",
 #               space: "RAS" | "LPS") -> list[tuple[str, bytes]]     # one combined scene for glb and obj
+#       An item may bring a fourth member, marks for the header of the file such as
+#       {"KIND": "simulated", "SOURCE": "automated"}: written as KEY=value after SPACE and UNIT.
 #
 # neuroptra.segmentation.exporters
 #   export_masks(masks: list[tuple[str, str, str, MaskArray]], affine, source: Volume | None,

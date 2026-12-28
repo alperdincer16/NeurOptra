@@ -1,6 +1,6 @@
 /** Settings of the tools. Kept while the workstation is open; none of it is patient data. */
 import { create } from 'zustand';
-import type { Trajectory } from '@/lib/api/types';
+import type { Series, Trajectory } from '@/lib/api/types';
 import type { SculptBrush, SelectionMode } from '@/lib/geometry/contract';
 
 export interface ToolOptions {
@@ -8,10 +8,10 @@ export interface ToolOptions {
     diameterMm: number;
     /** A disc on the slice, or a ball across slices */
     shape: 'disc' | 'ball';
-    /** Only voxels whose value lies in the range */
+    /** Only voxels whose value lies in the range set for the image of the mask: see `valueRange` */
     limit: boolean;
-    low: number;
-    high: number;
+    /** By image. What is a range of one image says nothing about another. */
+    ranges: Record<string, { low: number; high: number }>;
     /** Not over voxels that belong to another visible segmentation */
     protect: boolean;
   };
@@ -62,7 +62,7 @@ export interface ToolOptions {
   electrode: { contacts: number; contactMm: number; spacingMm: number; diameterMm: number };
 }
 export const DEFAULTS: ToolOptions = {
-  brush: { diameterMm: 8, shape: 'disc', limit: false, low: 0, high: 0, protect: false },
+  brush: { diameterMm: 8, shape: 'disc', limit: false, ranges: {}, protect: false },
   grow: { tolerance: 0.12, radiusMm: 40, flat: false },
   select: { mode: 'object', method: 'brush', radiusMm: 5, visibleOnly: true },
   sculpt: { tool: 'draw', radiusMm: 8, strength: 0.5, falloff: 'smooth', invert: false, maxDepthMm: 0, selectedOnly: false },
@@ -92,3 +92,6 @@ export const options = (): ToolOptions => useOptions.getState();
 export function setOptions<K extends keyof ToolOptions>(key: K, change: Partial<ToolOptions[K]>): void {
   useOptions.setState((s) => ({ [key]: { ...s[key], ...change } }) as Pick<ToolOptions, K>);
 }
+/** The values the brush, the contour and the polygon are limited to on an image: those set for it, or else from its middle value to its brightest ones. */
+export const valueRange = (series: Pick<Series, 'id' | 'intensity'>): { low: number; high: number } =>
+  options().brush.ranges[series.id] ?? { low: series.intensity.p50, high: series.intensity.p99 };

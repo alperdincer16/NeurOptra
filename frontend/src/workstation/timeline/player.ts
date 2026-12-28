@@ -1,10 +1,10 @@
 /**
- * Moves between steps: directly, or as an animation in which camera, opacity, positions and
- * flaps change smoothly. The plan itself is never touched while playing.
+ * Moves between steps: directly, or as an animation in which camera, opacity and positions change
+ * smoothly. A changed shape, such as a flap that is folded further, fades in over the one before.
+ * The plan itself is never touched while playing.
  */
 import { create } from 'zustand';
-import type { CameraState, PlanStage, StageObject } from '@/lib/api/types';
-import { IDENTITY, isIdentity } from '@/lib/vec';
+import type { CameraState, PlanStage, StageObject, Vec3 } from '@/lib/api/types';
 import { interpolateCamera } from '../engine/camera';
 import { live } from '../engine/live';
 import type { GpuMesh } from '../engine/scene-renderer';
@@ -13,6 +13,7 @@ import { changeData, planData, usePlan } from '../state/plan';
 import { setView, view } from '../state/view';
 import { mainScene, redrawScenes } from '../views/panes';
 import { requestSurface } from '../views/scene-pane';
+import { transformBetween } from './motion';
 
 interface PlayerState { playing: boolean; /** Position in steps, e.g. 1.5 = halfway from the second to the third */ position: number; speed: number }
 export const usePlayer = create<PlayerState>(() => ({ playing: false, position: 0, speed: 1 }));
@@ -21,6 +22,9 @@ export const usePlayer = create<PlayerState>(() => ({ playing: false, position: 
 export const MOVE_SECONDS = 1.6;
 export const HOLD_SECONDS = 1.1;
 const ease = (t: number) => t * t * (3 - 2 * t);
+
+/** Middle of a structure in its own coordinates. One that is not loaded is not drawn, wherever it turns about. */
+const middleOf = (versionId: string): Vec3 => (hasSession() ? session().meshes.peek(versionId)?.gpu.sphere.center : null) ?? [0, 0, 0];
 
 /** State between two steps; t from 0 (first) to 1 (second). */
 export function blendStages(a: PlanStage, b: PlanStage, t: number, fallback: CameraState | null): { objects: StageObject[]; camera: CameraState | null; meshes: Map<string, GpuMesh> } {
@@ -35,7 +39,10 @@ export function blendStages(a: PlanStage, b: PlanStage, t: number, fallback: Cam
     const after = y?.visible ? y.opacity : 0;
     if (!before && !after) continue;
     if (x && y && x.version_id === y.version_id) {
-      objects.push({ ...y, visible: true, opacity: mix(before, after), transform: isIdentity(x.transform) && isIdentity(y.transform) ? IDENTITY : x.transform.map((v, i) => mix(v, y.transform[i])) });
+      // Color, wireframe and material do not blend: they are those of the nearer step, or of the only one that shows it.
+      const near = !after || (before && t < 0.5) ? x : y;
+      const moved = x.transform.some((v, i) => v !== y.transform[i]);
+      objects.push({ ...near, visible: true, opacity: mix(before, after), transform: moved ? transformBetween(x.transform, y.transform, t, middleOf(y.version_id)) : y.transform });
       continue;
     }
     // The shape changed: fade the new shape in over the old one, which then disappears.
@@ -55,7 +62,8 @@ export function showPosition(position: number): void {
   const { stages } = planData();
   const at = Math.min(stages.length - 1, Math.max(0, position));
   const i = Math.min(stages.length - 2, Math.floor(at));
-  live.playback = stages.length < 2 ? null : blendStages(stages[i], stages[i + 1], ease(at - i), openingCamera(stages) ?? view().camera);
+  // Clip planes and trajectories belong to a step and do not blend: they change half way, as in the video.
+  live.playback = stages.length < 2 ? null : { ...blendStages(stages[i], stages[i + 1], ease(at - i), openingCamera(stages) ?? view().camera), stage: stages[at - i < 0.5 ? i : i + 1] };
   usePlayer.setState({ position: at });
   redrawScenes();
 }
@@ -101,7 +109,8 @@ export const player = {
     if (usePlayer.getState().playing) return player.stop();
     const data = planData();
     if (data.stages.length < 2) return;
-    await preloadStages(data.stages);
+    // Nothing should pop in while playing, but nobody wants to wait for long either.
+    await Promise.race([preloadSurfaces(data.stages.flatMap((s) => s.objects.filter((o) => o.visible))), new Promise((resolve) => setTimeout(resolve, PATIENCE_MS))]);
     if (!hasSession()) return;
     const at = data.stages.findIndex((s) => s.id === data.active_stage_id);
     usePlayer.setState({ playing: true, position: at >= data.stages.length - 1 ? 0 : at });
@@ -123,12 +132,37 @@ export const player = {
   },
 };
 
-/** Loads all surfaces of the given steps, so that nothing pops in while playing. */
-export async function preloadStages(stages: PlanStage[]): Promise<void> {
+const PATIENCE_MS = 20_000;
+/** A surface that did not arrive, and why. Without a reason it is still on its way. */
+export interface MissingSurface { object: StageObject; reason: string | null }
+
+/**
+ * Loads the surfaces of these objects, also those that failed before. Waits as long as surfaces keep arriving, and
+ * for the next one up to 20 seconds. Returns those that are still missing: who makes a picture has to know.
+ */
+export async function preloadSurfaces(objects: StageObject[], signal?: AbortSignal): Promise<MissingSurface[]> {
   const { meshes } = session();
-  const wanted = new Map(stages.flatMap((s) => s.objects.filter((o) => o.visible).map((o) => [o.version_id, o] as const)));
-  for (const object of wanted.values()) if (!meshes.exact(object.version_id)) requestSurface(object);
-  const deadline = performance.now() + 20_000;
-  while (performance.now() < deadline && [...wanted.keys()].some((id) => !meshes.exact(id) && !meshes.error(id))) await new Promise((resolve) => setTimeout(resolve, 100));
+  const wanted = [...new Map(objects.map((o) => [o.version_id, o])).values()];
+  const failed = new Map<string, string>();
+  let pending = 0;
+  let last = performance.now();
+  for (const object of wanted) {
+    if (meshes.exact(object.version_id)) continue;
+    pending += 1;
+    requestSurface(object);
+    // Waits for that request, or asks again: after a failure `requestSurface` does not.
+    void meshes.load({ id: object.version_id, triangle_count: 0 })
+      .then(redrawScenes, (error: unknown) => failed.set(object.version_id, error instanceof Error ? error.message : 'The surface could not be loaded.'))
+      .finally(() => {
+        pending -= 1;
+        last = performance.now();
+      });
+  }
+  while (pending && !signal?.aborted && performance.now() - last < PATIENCE_MS) {
+    // The store lets go of what nobody has used for a while. Together these can be more than it likes to keep.
+    for (const object of wanted) meshes.peek(object.version_id);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return wanted.filter((o) => !meshes.exact(o.version_id)).map((object) => ({ object, reason: failed.get(object.version_id) ?? null }));
 }
 export const activeCamera = (): CameraState | null => mainScene()?.camera() ?? view().camera;

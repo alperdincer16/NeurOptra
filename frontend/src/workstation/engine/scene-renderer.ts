@@ -262,7 +262,7 @@ export class SceneRenderer {
     this.volumeMaterial = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: compositeVertex, fragmentShader: volumeFragment, depthTest: false, depthWrite: false,
       uniforms: {
-        ...clipUniforms(), uImage: { value: null }, uTransfer: { value: null }, uOpaqueDepth: { value: null }, uImageFromWorld: { value: new THREE.Matrix4() },
+        ...clipUniforms(), ...imageUniforms(), uTransfer: { value: null }, uOpaqueDepth: { value: null },
         uWorldFromClip: { value: new THREE.Matrix4() }, uClipFromWorld: { value: new THREE.Matrix4() }, uTexel: { value: new THREE.Vector3() }, uRange: { value: new THREE.Vector2() },
         uViewport: { value: new THREE.Vector2() }, uStepMm: { value: 1 }, uDensity: { value: 1 }, uJitter: { value: 1 }, uMode: { value: 0 },
       },
@@ -283,7 +283,7 @@ export class SceneRenderer {
       depthFunc: THREE.LessEqualDepth, stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 0,
       uniforms: {
         ...clipUniforms(), uSize: { value: 1 }, uColor: { value: new THREE.Color() }, uAccent: { value: ACCENT }, uFacing: { value: new THREE.Vector3() }, uOpacity: { value: 1 }, uDesaturate: { value: 0 },
-        uHighlight: { value: 0 }, uImage: { value: null }, uImageFromWorld: { value: new THREE.Matrix4() }, uImageWindow: { value: new THREE.Vector2() }, uViewport: { value: new THREE.Vector2() },
+        uHighlight: { value: 0 }, ...imageUniforms(), uImageWindow: { value: new THREE.Vector2() }, uViewport: { value: new THREE.Vector2() },
         uImageOn: { value: false }, uBehind: { value: false }, uTie: { value: 0 }, uOpaqueDepth: { value: null }, uLight: LIGHT,
       },
     }));
@@ -548,7 +548,7 @@ export class SceneRenderer {
     while (this.planeMeshes.length < planes.length) {
       const mesh = new THREE.Mesh(this.planeGeometry, new THREE.ShaderMaterial({
         glslVersion: THREE.GLSL3, vertexShader: planeVertex, fragmentShader: planeFragment, side: THREE.DoubleSide,
-        uniforms: { uExtent: { value: new THREE.Vector2() }, uImage: { value: null }, uImageFromWorld: { value: new THREE.Matrix4() }, uImageWindow: { value: new THREE.Vector2() }, uBorder: { value: new THREE.Color() } },
+        uniforms: { uExtent: { value: new THREE.Vector2() }, ...imageUniforms(), uImageWindow: { value: new THREE.Vector2() }, uBorder: { value: new THREE.Color() } },
       }));
       mesh.matrixAutoUpdate = false;
       mesh.frustumCulled = false;
@@ -572,10 +572,9 @@ export class SceneRenderer {
     const u = this.volumeMaterial.uniforms;
     const { image } = rendering;
     const [nx, ny, nz] = image.volume.grid.dims;
-    u.uImage.value = image.texture;
+    placeImage(u, image);
     u.uTransfer.value = rendering.transfer;
     u.uOpaqueDepth.value = main.depthTexture;
-    u.uImageFromWorld.value.copy(image.fromWorld);
     u.uClipFromWorld.value.fromArray(frame.view.viewProjection);
     u.uWorldFromClip.value.copy(u.uClipFromWorld.value).invert();
     u.uTexel.value.set(1 / nx, 1 / ny, 1 / nz);
@@ -634,10 +633,19 @@ export class SceneRenderer {
 const nodeKey = (item: SceneItem): string => (item.part ? `${item.id}/${item.part}` : item.id);
 const isCapped = (item: SceneItem): boolean => item.mesh.prepared.closed && !item.live && !item.carve?.length && !item.box;
 
-function setImage(u: Record<string, THREE.IUniform>, { volume, lower, upper }: CutImage): void {
-  const low = volume.encode(lower);
+/** The uniforms of `imageChunk` in shading.ts */
+const imageUniforms = (): Record<string, THREE.IUniform> => ({
+  uImage: { value: null }, uImageFromWorld: { value: new THREE.Matrix4() }, uImageLow: { value: new THREE.Vector3() }, uImageHigh: { value: new THREE.Vector3(1, 1, 1) },
+});
+function placeImage(u: Record<string, THREE.IUniform>, volume: VolumeTexture): void {
   u.uImage.value = volume.texture;
   u.uImageFromWorld.value.copy(volume.fromWorld);
+  u.uImageLow.value.copy(volume.low);
+  u.uImageHigh.value.copy(volume.high);
+}
+function setImage(u: Record<string, THREE.IUniform>, { volume, lower, upper }: CutImage): void {
+  const low = volume.encode(lower);
+  placeImage(u, volume);
   u.uImageWindow.value.set(low, 1 / Math.max(1e-6, volume.encode(upper) - low));
 }
 

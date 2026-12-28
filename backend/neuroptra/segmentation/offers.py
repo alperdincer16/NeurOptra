@@ -134,8 +134,11 @@ _ALWAYS_BY_HAND: dict[str, Refusal] = {
 
 
 def _head_ct(volume: Volume) -> dict[str, Offer | Refusal]:
+    vessels = (
+        " Vessels with contrast agent next to the bone count as bone." if ct.with_contrast(volume) else ""
+    )
     found: dict[str, Offer | Refusal] = {
-        "skull": Offer("classical", "automated", "Found by its density."),
+        "skull": Offer("classical", "automated", f"Found by its density.{vessels}"),
         "scalp": Offer("classical", "automated", "Found by its density."),
         "subcutaneous_tissue": Offer("classical", "automated", "Found by its density."),
         "temporalis_muscle": Offer("classical", "automated", "Found by its density."),
@@ -144,7 +147,7 @@ def _head_ct(volume: Volume) -> dict[str, Offer | Refusal]:
         "skull_base": Offer(
             "atlas",
             "estimated",
-            "Bone is found by its density. An average head says where the base ends.",
+            f"Bone is found by its density.{vessels} An average head says where the base ends.",
         ),
         "dura": Offer(
             "classical", "estimated", "CT does not show the dura. Drawn as a layer of 1 mm inside the skull."

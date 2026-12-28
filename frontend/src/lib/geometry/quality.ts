@@ -6,6 +6,8 @@ import type { MeshQuality } from './contract';
 import { countSelfIntersections } from './intersections';
 import { findBoundaryLoops } from './loops';
 import { vertexCount, type MeshData } from './mesh';
+import { measureParts, partsInsideOut } from './outward';
+import { miscountedVolume } from './overlap';
 import { buildTopology } from './topology';
 import { degenerateFlags, squaredLength } from './triangles';
 import { mergeEqualVertices } from './weld';
@@ -22,7 +24,7 @@ const SLIVER_DEGREES = 15;
  * - duplicateVertices: vertices at exactly the position of an earlier one.
  * - components: pieces whose triangles share no vertex index.
  */
-export function meshQuality(mesh: MeshData, selfIntersections = false): MeshQuality {
+export function meshQuality(mesh: MeshData, againstItself = false): MeshQuality {
   const { indices } = mesh;
   const vertices = vertexCount(mesh);
   const triangles = indices.length / 3;
@@ -50,6 +52,8 @@ export function meshQuality(mesh: MeshData, selfIntersections = false): MeshQual
   }
   const shape = triangleShapes(mesh);
   const closed = audit.unbalanced === 0 && triangles > 0 ? mesh : closedForm(mesh);
+  const surface = closed ?? mesh;
+  const miscount = againstItself && closed ? miscountedVolume(closed) : null;
   return {
     vertices,
     triangles,
@@ -64,9 +68,11 @@ export function meshQuality(mesh: MeshData, selfIntersections = false): MeshQual
     genus,
     watertight,
     manifold,
-    selfIntersections: selfIntersections ? countSelfIntersections(treeOf(mesh)) : null,
+    selfIntersections: againstItself ? countSelfIntersections(treeOf(mesh)) : null,
+    insideOutParts: partsInsideOut(surface, surface === mesh ? measureParts(mesh, table) : undefined)?.reduce((sum, turned) => sum + turned, 0) ?? 0,
     areaMm2: shape.area,
     volumeMm3: closed ? Math.abs(signedVolume(closed)) : null,
+    overlapMm3: miscount && miscount.doubleMm3 + miscount.missingMm3,
     edgeLengthMm: edgeLengths(mesh, table),
     minAngleDeg: shape.minAngle,
     sliverFraction: shape.slivers,

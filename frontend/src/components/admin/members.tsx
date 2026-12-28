@@ -8,12 +8,12 @@ import { ScrollBox } from '@/components/shell/scroll-box';
 import { SettingsBlock } from '@/components/shell/section-page';
 import { Badge, Banner, Button, confirm, Dialog, IconButton, Menu, SelectField, TextField, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
-import type { Invitation, Member, Role } from '@/lib/api/types';
+import type { Institution, Invitation, Member, Role } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
 import { formatDate, formatRelative, plural } from '@/lib/format';
 import { roleInfo, roleOptions } from '@/lib/labels';
 import { queries } from '@/lib/queries';
-import { refreshResources, setResource, useResource } from '@/lib/resource';
+import { peekResource, refreshResources, setResource, useResource } from '@/lib/resource';
 import { isEmail, useSubmit } from '@/lib/use-submit';
 
 const membersKey = queries.members().key;
@@ -56,19 +56,20 @@ export function Members() {
 function MemberRow({ member, onTransfer }: { member: Member; onTransfer: () => void }) {
   const me = useAuth((s) => s.auth?.user?.id) === member.id;
   const [saving, setSaving] = useState(false);
-  const update = async (change: { role?: Role; disabled?: boolean }, done: string) => {
+  const run = async (request: () => Promise<Member>, done: string, refused: string) => {
     setSaving(true);
     try {
-      const saved = await api.institution.updateMember(member.id, change);
+      const saved = await request();
       setResource<Member[]>(membersKey, (list) => list.map((entry) => (entry.id === saved.id ? saved : entry)));
       toast.success(done, { description: member.full_name });
       if (me) await useAuth.getState().refresh();
     } catch (cause) {
-      toast.error('The member was not changed', cause);
+      toast.error(refused, cause);
     } finally {
       setSaving(false);
     }
   };
+  const update = (change: { role?: Role; disabled?: boolean }, done: string) => run(() => api.institution.updateMember(member.id, change), done, 'The member was not changed');
   const changeRole = async (role: Role) => {
     if (role === member.role) return;
     if (role === 'admin' || member.role === 'admin') {
@@ -91,6 +92,19 @@ function MemberRow({ member, onTransfer }: { member: Member; onTransfer: () => v
     });
     if (ok) await update({ disabled: true }, 'Account disabled');
   };
+  const removeSecondFactor = async () => {
+    const required = peekResource<Institution>(queries.institution().key)?.settings.require_mfa;
+    const effect = member.disabled
+      ? `The recovery codes of ${member.full_name} stop working. The account stays disabled; once it is enabled again, the password alone is enough to sign in.`
+      : `${member.full_name} is signed out everywhere, the recovery codes stop working, and the password alone is enough to sign in again.`;
+    const ok = await confirm({
+      title: 'Remove the second factor of this member?',
+      body: `${effect} ${required ? 'Your institution requires a second factor, so they have to set up a new one then.' : 'They can set up a new one in their settings.'} This is for somebody who lost both the phone and the recovery codes. Make sure first that the request really comes from them.`,
+      confirmLabel: 'Remove second factor',
+      danger: true,
+    });
+    if (ok) await run(() => api.institution.resetSecondFactor(member.id), 'Second factor removed', 'The second factor was not removed');
+  };
   return (
     <tr className="border-b border-line last:border-b-0">
       <td className="max-w-0 py-2 pr-4 [width:36%]">
@@ -107,7 +121,14 @@ function MemberRow({ member, onTransfer }: { member: Member; onTransfer: () => v
           align="end"
           trigger={<IconButton label={`Actions for ${member.full_name}`}><MoreVertical size={16} aria-hidden /></IconButton>}
           items={[
-            { label: 'Transfer cases', disabled: !member.case_count, onSelect: onTransfer },
+            {
+              label: 'Transfer cases',
+              // The server refuses it for a colleague who still works with the cases.
+              disabled: !member.case_count || !member.disabled,
+              description: !member.case_count || member.disabled ? undefined : me ? 'Another administrator can do this after disabling your account.' : 'Disable the account first.',
+              onSelect: onTransfer,
+            },
+            ...(member.mfa_enabled && !me ? [{ label: 'Remove second factor', onSelect: () => void removeSecondFactor() }] : []),
             { kind: 'separator' },
             member.disabled
               ? { label: 'Enable account', onSelect: () => void update({ disabled: false }, 'Account enabled') }

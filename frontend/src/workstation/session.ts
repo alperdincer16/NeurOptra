@@ -7,12 +7,14 @@ import { api, gunzip, gzip } from '@/lib/api/client';
 import type { MeshVersion, Segmentation, Series } from '@/lib/api/types';
 import { createGeometryClient, type GeometryClient } from '@/lib/geometry/client';
 import type { MeshData } from '@/lib/geometry/mesh';
+import { watchCalls } from './calculations';
 import { FrameScheduler, Gpu } from './engine/gpu';
 import { MaskVolume } from './engine/mask-volume';
 import type { PreparedMesh } from './engine/mesh-prep';
 import { GpuMesh } from './engine/scene-renderer';
 import { SliceRenderer } from './engine/slice-renderer';
 import { gridOf, Volume, voxelArray, VolumeTexture } from './engine/volume';
+import { maskEdits } from './masks/edits';
 
 type Listener = () => void;
 class Emitter {
@@ -162,23 +164,16 @@ export class ImageStore extends Emitter {
 // ------------------------------------------------------------------- masks
 
 /**
- * What the editing of masks tells the store about the voxels it holds. The editing state fills it in
- * (state/masks.ts); until then the store behaves as if nothing was ever edited.
+ * The voxels of the loaded masks, the stored version that each of them is, and the versions on their
+ * way here. What was edited and what becomes of it is kept in state/masks.ts.
  */
-export const maskEdits = {
-  /** The loaded voxels of this mask hold edits that are not stored yet. They are never replaced by what the server has. */
-  holds: (_id: string): boolean => false,
-  /** Of these loaded masks, one that is hidden and has no such edits, so that it can make room for another; null when there is none */
-  spare: (_ids: string[]): string | null => null,
-  /** The voxels of this mask were replaced by a stored version, or dropped: steps of undo made on the earlier ones no longer fit */
-  replaced: (_id: string): void => undefined,
-};
-
 export class MaskStore extends Emitter {
   /** By series: masks share the voxel grid of their image */
   readonly volumes = new Map<string, MaskVolume>();
+  /** The stored version the loaded voxels are; where they hold edits, the one these were made on. Always one the server knows. */
   private readonly versions = new Map<string, number>();
-  private readonly pending = new Map<string, Promise<void>>();
+  /** The newest version of each mask that is on its way */
+  private readonly pending = new Map<string, { version: number; promise: Promise<void> }>();
   private readonly failed = new Map<string, string>();
   /** Series that got another place since the case was opened. A mask that was on its way then still names the earlier one. */
   private readonly placed = new Map<string, Series>();
@@ -203,10 +198,20 @@ export class MaskStore extends Emitter {
   error(id: string): string | null {
     return this.failed.get(id) ?? null;
   }
+  /** A stored version is on its way that will be put in place of the voxels here, or is the first to come. */
+  arriving(id: string): boolean {
+    const next = this.pending.get(id);
+    return !!next && this.wants(id, next.version);
+  }
 
-  /** Loaded voxels with edits that are not stored. What the server has must not replace them: the save that follows is refused, and the user decides. */
-  private edited(id: string): boolean {
-    return this.versions.has(id) && maskEdits.holds(id);
+  /**
+   * Whether a stored version may take the place of what is here. Versions only grow, so a list that
+   * names an earlier one than is loaded was read before the last save. Loaded voxels with edits that
+   * are not stored stay: the save that follows is refused, and the user decides.
+   */
+  private wants(id: string, version: number): boolean {
+    const loaded = this.versions.get(id);
+    return loaded === undefined || (loaded < version && !maskEdits.holds(id));
   }
   /** A volume holds 32 masks. When all places are taken, a hidden mask without edits gives up its place; it loads again when it is shown. */
   private makeRoom(volume: MaskVolume, id: string): void {
@@ -215,48 +220,68 @@ export class MaskStore extends Emitter {
     if (spare) this.remove(spare);
   }
 
-  /** Loads the current version; a newer server version replaces an older loaded one, unless that one holds edits that are not stored. */
+  /** The voxels of a stored version. */
+  private async fetch({ id, version, voxel_count }: Segmentation, { dims }: Series): Promise<Uint8Array> {
+    return voxel_count ? api.segmentations.mask(id, version, this.signal) : new Uint8Array(dims[0] * dims[1] * dims[2]);
+  }
+  /** Puts the voxels of a stored version in place of those that are here, in one step. */
+  private put({ id, version }: Segmentation, series: Series, mask: Uint8Array): void {
+    const volume = this.volumeFor(series);
+    this.makeRoom(volume, id);
+    volume.add(id);
+    volume.write(id, mask);
+    this.versions.set(id, version);
+    this.failed.delete(id);
+    maskEdits.replaced(id);
+  }
+
+  /** Loads the current version. It replaces an earlier one that is loaded, unless that one holds edits that are not stored. */
   load(segmentation: Segmentation, series: Series): Promise<void> {
-    if (this.versions.get(segmentation.id) === segmentation.version) return Promise.resolve();
-    if (this.edited(segmentation.id)) return Promise.resolve();
-    const key = `${segmentation.id}:${segmentation.version}`;
-    let promise = this.pending.get(key);
-    if (!promise) {
-      promise = (async () => {
-        try {
-          const mask = segmentation.voxel_count
-            ? await api.segmentations.mask(segmentation.id, segmentation.version, this.signal)
-            : new Uint8Array(series.dims[0] * series.dims[1] * series.dims[2]);
-          // Edits made while this was on its way stay, too.
-          if (this.edited(segmentation.id)) return;
-          const volume = this.volumeFor(series);
-          this.makeRoom(volume, segmentation.id);
-          volume.add(segmentation.id);
-          volume.write(segmentation.id, mask);
-          this.versions.set(segmentation.id, segmentation.version);
-          this.failed.delete(segmentation.id);
-          maskEdits.replaced(segmentation.id);
-        } catch (error) {
-          if (!this.signal.aborted) this.failed.set(segmentation.id, error instanceof Error ? error.message : 'The mask could not be loaded.');
-          throw error;
-        } finally {
-          this.pending.delete(key);
-          this.emit();
-        }
-      })();
-      this.pending.set(key, promise);
-      promise.catch(() => undefined);
-    }
-    return promise;
+    const { id, version } = segmentation;
+    if (!this.wants(id, version)) return Promise.resolve();
+    const known = this.pending.get(id);
+    if (known && known.version >= version) return known.promise;
+    const next = { version, promise: Promise.resolve() };
+    this.pending.set(id, next);
+    next.promise = (async () => {
+      try {
+        const mask = await this.fetch(segmentation, series);
+        // While this was on its way the mask can have been removed, edited, or stored or asked for in a newer version.
+        if (this.pending.get(id) === next && this.wants(id, version)) this.put(segmentation, series, mask);
+      } catch (error) {
+        if (!this.signal.aborted && this.pending.get(id) === next) this.failed.set(id, error instanceof Error ? error.message : 'The mask could not be loaded.');
+        throw error;
+      } finally {
+        if (this.pending.get(id) === next) this.pending.delete(id);
+        this.emit();
+      }
+    })();
+    next.promise.catch(() => undefined);
+    return next.promise;
+  }
+  /**
+   * Puts a stored version in place of the voxels here although they hold edits: the user gives them
+   * up. Nothing changes before its voxels have arrived, and nothing at all when they do not. False
+   * when the mask is no longer here by then.
+   */
+  async replace(segmentation: Segmentation, series: Series): Promise<boolean> {
+    const mask = await this.fetch(segmentation, series);
+    if (this.signal.aborted || !this.versions.has(segmentation.id)) return false;
+    this.put(segmentation, series, mask);
+    this.emit();
+    return true;
   }
 
   /** The loaded voxels are now what the server calls this version. */
   markSaved(id: string, version: number): void {
-    this.versions.set(id, version);
+    if (this.versions.has(id)) this.versions.set(id, version);
   }
+  /** Lets go of a mask, and of a version of it that is on its way. */
   remove(id: string): void {
     this.volumes.forEach((volume) => volume.remove(id));
     this.versions.delete(id);
+    this.pending.delete(id);
+    this.failed.delete(id);
     maskEdits.replaced(id);
     this.emit();
   }
@@ -275,6 +300,7 @@ export class MaskStore extends Emitter {
     for (const id of volume.slots) {
       if (!id) continue;
       this.versions.delete(id);
+      this.pending.delete(id);
       maskEdits.replaced(id);
     }
     volume.dispose();
@@ -287,6 +313,7 @@ export class MaskStore extends Emitter {
   dispose(): void {
     this.volumes.forEach((volume) => volume.dispose());
     this.volumes.clear();
+    this.pending.clear();
   }
 }
 
@@ -478,8 +505,8 @@ export class Session {
   readonly frames = new FrameScheduler();
   readonly slices = new SliceRenderer(this.gpu);
   private readonly controller = new AbortController();
-  /** Answers tools while the user waits */
-  readonly geometry = createGeometryClient();
+  /** Answers tools while the user waits, who can stop it while it calculates */
+  readonly geometry = watchCalls(createGeometryClient());
   /** Decoding, analysis and simplification, so that they never delay a tool */
   readonly background = createGeometryClient();
   readonly images = new ImageStore(this.gpu, this.controller.signal);

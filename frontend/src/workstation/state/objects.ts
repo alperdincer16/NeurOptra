@@ -2,11 +2,14 @@
 import { confirm, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Mesh, StageObject, Trajectory } from '@/lib/api/types';
+import { session } from '../session';
 import { mainScene } from '../views/panes';
 import { findMesh, putMesh, useCase } from './case';
-import { changeObject, changeStage, currentStage, stageObjectOf } from './plan';
-import { newId, now, updateObject } from './plan-data';
-import { commit, contextFor, busy } from './operations';
+import { finalId } from './ids';
+import { changeObject, changeStage, currentStage, planData, stageObjectOf } from './plan';
+import { isOutdated, newId, now, startingVersion, updateObject } from './plan-data';
+import { baseVersion, commit, contextFor, busy, replaceReconstruction } from './operations';
+import { CHANGED } from './target';
 import { setView, view } from './view';
 
 export const setVisible = (meshIds: string[], visible: boolean): void =>
@@ -85,6 +88,35 @@ export async function deleteFromCase(mesh: Mesh): Promise<void> {
   } catch (error) {
     toast.error('The surface was not deleted', error);
   }
+}
+
+/**
+ * The surface that the case has now of a structure of which the plan started from an older one, and
+ * that older one. Null when the first step shows the current surface already, or something else than
+ * a reconstruction.
+ */
+export function currentSurfaceFor(meshId: string): { from: string; to: string } | null {
+  const from = startingVersion(planData(), meshId);
+  const to = baseVersion(meshId);
+  return from && to && finalId(from) !== finalId(to) ? { from, to } : null;
+}
+/**
+ * Puts that surface into the plan, in every step that shows the older one. What operations made of
+ * the older one stays until the steps are updated; until then they are out of date.
+ */
+export async function takeCurrentSurface(meshId: string): Promise<void> {
+  await busy('Loading the current surface', async () => {
+    const wanted = currentSurfaceFor(meshId);
+    if (!wanted) return;
+    await session().meshes.load({ id: wanted.to, triangle_count: 0 }, 0);
+    const found = currentSurfaceFor(meshId);
+    if (!found || finalId(found.to) !== finalId(wanted.to)) throw new Error(CHANGED);
+    const name = findMesh(meshId)?.name;
+    const outdated = () => planData().stages.filter((stage) => isOutdated(planData(), stage)).length;
+    const before = outdated();
+    replaceReconstruction(meshId, found.to, `Use the current surface of ${name}`, found.from);
+    if (outdated() > before) toast.info('Steps are out of date', { description: `They were made from the earlier surface of ${name}. Update them in the timeline.` });
+  });
 }
 
 // ------------------------------------------------------------ trajectories

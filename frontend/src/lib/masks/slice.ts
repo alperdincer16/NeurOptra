@@ -2,7 +2,7 @@
  * How a slice plane lies in a voxel grid, and which voxels the tools take that work on the slice
  * in view. Pure functions; positions are millimetres in the case world, matrices column-major.
  */
-import { cross, dot, norm, normalize, sub, transformPoint, type Vec3 } from '@/lib/vec';
+import { along, cross, dot, norm, normalize, sub, transformPoint, type Vec3 } from '@/lib/vec';
 import type { Axis } from './ops';
 
 /** Placement of a voxel grid in the world, as the workstation's `Grid` has it. */
@@ -34,7 +34,7 @@ export function layerAxis(worldFromVoxel: readonly number[], normal: Vec3): Axis
   return across.indexOf(Math.max(...across)) as Axis;
 }
 
-/** The one layer of voxels nearest to a plane: exactly one voxel in every line of voxels that crosses it. */
+/** The layer of voxels nearest to a plane: exactly one voxel in every line of voxels that crosses it. */
 export interface SliceLayer {
   /** The lines of voxels run along this axis */
   axis: Axis;
@@ -47,10 +47,9 @@ export interface SliceLayer {
 }
 
 /**
- * The voxels a tool works on that acts on "this slice". The lines run along the voxel axis whose
- * step leads farthest across the plane: then neighboring lines never differ by more than one voxel
- * and the layer has no gaps, however the plane is tilted. A plane that lies in a voxel layer gets
- * that layer as a whole, also when it lies exactly between two.
+ * The layer of voxels nearest to a plane. The lines run along the voxel axis whose step leads
+ * farthest across the plane. A plane that lies in a voxel layer gets that layer as a whole, also
+ * when it lies exactly between two. Any other plane shows more than this layer: see `sliceVoxels`.
  */
 export function sliceLayer(grid: VoxelGrid, through: Vec3, normal: Vec3): SliceLayer {
   const m = grid.worldFromVoxel;
@@ -72,37 +71,80 @@ export function sliceLayer(grid: VoxelGrid, through: Vec3, normal: Vec3): SliceL
   return { axis, at, halfMm: Math.abs(across[axis]) / 2, drift };
 }
 
-/** Box of voxels around positions given in voxel coordinates, with a reach in mm; for a layer only as deep as the layer. */
-function boxAround(grid: VoxelGrid, voxels: Vec3[], reachMm: number, layer: SliceLayer | null, normal: Vec3 | null): VoxelBox {
+/** A plane that touches the cell of a voxel at an edge or a corner does not cut it. This share of the cell counts as touching. */
+const TOUCH = 1e-6;
+/** The voxels a slice shows. */
+interface SliceVoxels {
+  normal: Vec3;
+  /** The layer the plane lies in; null when it cuts through the layers */
+  layer: SliceLayer | null;
+  /** The centers of the voxels it shows lie no farther from the plane than this */
+  reachMm: number;
+  /** The center of a voxel, in mm from the point the plane goes through. Null for a voxel the slice does not show. The same array every time. */
+  center: (i: number, j: number, k: number) => Vec3 | null;
+}
+
+/** Centers of voxels in mm from a point. The same array every time. */
+function centers({ worldFromVoxel: m }: VoxelGrid, from: Vec3): (i: number, j: number, k: number) => Vec3 {
+  const at: Vec3 = [0, 0, 0];
+  return (i, j, k) => {
+    at[0] = m[0] * i + m[4] * j + m[8] * k + m[12] - from[0];
+    at[1] = m[1] * i + m[5] * j + m[9] * k + m[13] - from[1];
+    at[2] = m[2] * i + m[6] * j + m[10] * k + m[14] - from[2];
+    return at;
+  };
+}
+
+/**
+ * The voxels a tool works on that acts on "this slice": those that the slice shows. A pane shows at
+ * every point the voxel whose cell the point lies in, as the mask shader does. A plane that lies in
+ * a layer of voxels shows that layer. Any other plane shows a part of every cell it cuts, of
+ * neighboring layers too. A voxel counts where its center is, seen along the normal: at the border
+ * of what is drawn this can be half a voxel away from the part that is seen, as on a straight slice.
+ * Going by that part would make a structure too large that is outlined on slice after slice, because
+ * each of them shows another part of a long voxel, and one of these parts is soon inside.
+ */
+function sliceVoxels(grid: VoxelGrid, through: Vec3, normal: Vec3): SliceVoxels {
+  const layer = sliceLayer(grid, through, normal);
+  const center = centers(grid, through);
+  if (layer.drift < IN_LAYER) return { normal, layer, reachMm: layer.halfMm, center: (i, j, k) => ((layer.axis === 0 ? i : layer.axis === 1 ? j : k) === layer.at(i, j, k) ? center(i, j, k) : null) };
+  const reachMm = AXES.reduce<number>((sum, axis) => sum + Math.abs(dot(step(grid.worldFromVoxel, axis), normal)) / 2, 0) * (1 - TOUCH);
+  return {
+    normal, layer: null, reachMm,
+    center(i, j, k) {
+      const at = center(i, j, k);
+      return Math.abs(dot(at, normal)) <= reachMm ? at : null;
+    },
+  };
+}
+
+/** Box of the voxels a tool can take around some positions, with a reach in mm; for a slice only as deep as what it shows. */
+function boxAround(grid: VoxelGrid, positions: Vec3[], reachMm: number, slice: SliceVoxels | null): VoxelBox {
+  const voxels = positions.map((position) => transformPoint(grid.voxelFromWorld, position));
+  const layer = slice?.layer;
   const min: Vec3 = [0, 0, 0];
   const max: Vec3 = [0, 0, 0];
   for (const a of AXES) {
-    const scale = perMm(grid.voxelFromWorld, a);
-    // A voxel of the layer may lie half its thickness off the plane; seen along the normal it is elsewhere by this much.
-    const reach = reachMm * norm(scale) + (layer && normal ? layer.halfMm * Math.abs(dot(scale, normal)) : 0);
+    const rate = perMm(grid.voxelFromWorld, a);
+    const depth = slice ? dot(rate, slice.normal) : 0;
+    // A center lies within `reachMm` seen along the normal, and off the plane by no more than those of the voxels the slice shows.
+    const reach = reachMm * Math.sqrt(Math.max(0, dot(rate, rate) - depth * depth)) + (slice ? slice.reachMm * Math.abs(depth) : 0);
     min[a] = Math.max(0, Math.floor(Math.min(...voxels.map((v) => v[a])) - reach - 1));
     max[a] = Math.min(grid.dims[a], Math.ceil(Math.max(...voxels.map((v) => v[a])) + reach + 2));
   }
-  if (layer && max[0] > min[0] && max[1] > min[1] && max[2] > min[2]) {
-    // The index of the layer changes evenly from line to line, so it is lowest and highest at the corners.
-    let low = Infinity;
-    let high = -Infinity;
-    for (const i of [min[0], max[0] - 1]) for (const j of [min[1], max[1] - 1]) for (const k of [min[2], max[2] - 1]) {
-      const index = layer.at(i, j, k);
-      low = Math.min(low, index);
-      high = Math.max(high, index);
-    }
-    min[layer.axis] = Math.max(0, low);
-    max[layer.axis] = Math.min(grid.dims[layer.axis], high + 1);
+  if (layer) {
+    const index = layer.at(0, 0, 0);
+    min[layer.axis] = Math.max(0, index);
+    max[layer.axis] = Math.min(grid.dims[layer.axis], index + 1);
   }
   return { min, max };
 }
 
-/** The voxel of the layer nearest to a plane that a point of the plane lies over: what a click on the slice means. */
+/** The voxel that a slice shows at a point of it: what a click there means. */
 export function voxelOnSlice(grid: VoxelGrid, point: Vec3, normal: Vec3): Vec3 {
   const layer = sliceLayer(grid, point, normal);
   const voxel = transformPoint(grid.voxelFromWorld, point).map(nearest) as Vec3;
-  voxel[layer.axis] = layer.at(voxel[0], voxel[1], voxel[2]);
+  if (layer.drift < IN_LAYER) voxel[layer.axis] = layer.at(voxel[0], voxel[1], voxel[2]);
   return voxel;
 }
 
@@ -122,57 +164,54 @@ function enters(p: number, d: number, cell: number, part: [number, number]): boo
 
 /**
  * Voxels a round brush takes while the pointer moves from one position to the next. With a `normal`
- * it is a disc on that slice: of the layer nearest to the plane, the voxels whose center, seen along
- * the normal, lies under the disc. Without one it is a ball. The voxels the pointer itself passes
- * over are always taken, so that a brush thinner than a voxel still paints where it is.
+ * it is a disc on that slice: of the voxels the slice shows, those whose centers lie under the disc.
+ * Without one it is a ball. The voxels the pointer itself passes over are always taken, so that a
+ * brush thinner than a voxel still paints where it is.
  */
 export function brushVoxels(grid: VoxelGrid, from: Vec3, to: Vec3, radiusMm: number, normal: Vec3 | null): VoxelSet {
-  const m = grid.worldFromVoxel;
   const start = transformPoint(grid.voxelFromWorld, from);
-  const end = transformPoint(grid.voxelFromWorld, to);
-  const move = sub(end, start);
+  const move = sub(transformPoint(grid.voxelFromWorld, to), start);
   const line = sub(to, from);
   const length2 = Math.max(1e-9, dot(line, line));
   const r2 = radiusMm * radiusMm;
-  const layer = normal ? sliceLayer(grid, from, normal) : null;
+  const slice = normal ? sliceVoxels(grid, from, normal) : null;
+  const layer = slice?.layer;
+  const place = slice?.center ?? centers(grid, from);
   const part: [number, number] = [0, 1];
   const has = (i: number, j: number, k: number): boolean => {
-    if (layer && (layer.axis === 0 ? i : layer.axis === 1 ? j : k) !== layer.at(i, j, k)) return false;
-    const x = m[0] * i + m[4] * j + m[8] * k + m[12] - from[0];
-    const y = m[1] * i + m[5] * j + m[9] * k + m[13] - from[1];
-    const z = m[2] * i + m[6] * j + m[10] * k + m[14] - from[2];
-    const t = Math.min(1, Math.max(0, (x * line[0] + y * line[1] + z * line[2]) / length2));
-    const dx = x - line[0] * t;
-    const dy = y - line[1] * t;
-    const dz = z - line[2] * t;
+    const at = place(i, j, k);
+    if (!at) return false;
+    const t = Math.min(1, Math.max(0, (at[0] * line[0] + at[1] * line[1] + at[2] * line[2]) / length2));
+    const dx = at[0] - line[0] * t;
+    const dy = at[1] - line[1] * t;
+    const dz = at[2] - line[2] * t;
     let d2 = dx * dx + dy * dy + dz * dz;
     if (normal) {
       const h = dx * normal[0] + dy * normal[1] + dz * normal[2];
       d2 -= h * h;
     }
     if (d2 <= r2) return true;
-    // Under the pointer: the line of voxels (for the ball: the voxel) that the stroke passes through.
+    // Under the pointer: the voxel, or on a layer the line of voxels across it, that the stroke passes through.
     part[0] = 0;
     part[1] = 1;
     return (layer?.axis === 0 || enters(start[0], move[0], i, part)) && (layer?.axis === 1 || enters(start[1], move[1], j, part)) && (layer?.axis === 2 || enters(start[2], move[2], k, part));
   };
-  return { box: boxAround(grid, [start, end], radiusMm, layer, normal), has };
+  return { box: boxAround(grid, [from, to], radiusMm, slice), has };
 }
 
-/** Voxels of the layer nearest to a plane whose centers, seen along the normal, lie inside an outline drawn on that plane. */
-export function outlineVoxels(grid: VoxelGrid, points: Vec3[], plane: { right: Vec3; up: Vec3; normal: Vec3 }): VoxelSet {
-  const m = grid.worldFromVoxel;
-  const { right, up, normal } = plane;
-  const base = points[0];
-  const polygon = points.map((q) => [dot(sub(q, base), right), dot(sub(q, base), up)]);
-  const layer = sliceLayer(grid, base, normal);
+/**
+ * Of the voxels a slice shows, those whose centers lie inside an outline. The slice is the one in
+ * view, through `center`; an outline drawn on others counts as it looks from there.
+ */
+export function outlineVoxels(grid: VoxelGrid, points: Vec3[], plane: { right: Vec3; up: Vec3; normal: Vec3; center?: Vec3 }): VoxelSet {
+  const { right, up, normal, center = points[0] } = plane;
+  const polygon = points.map((q) => [dot(sub(q, center), right), dot(sub(q, center), up)]);
+  const slice = sliceVoxels(grid, center, normal);
   const has = (i: number, j: number, k: number): boolean => {
-    if ((layer.axis === 0 ? i : layer.axis === 1 ? j : k) !== layer.at(i, j, k)) return false;
-    const x = m[0] * i + m[4] * j + m[8] * k + m[12] - base[0];
-    const y = m[1] * i + m[5] * j + m[9] * k + m[13] - base[1];
-    const z = m[2] * i + m[6] * j + m[10] * k + m[14] - base[2];
-    const u = x * right[0] + y * right[1] + z * right[2];
-    const v = x * up[0] + y * up[1] + z * up[2];
+    const at = slice.center(i, j, k);
+    if (!at) return false;
+    const u = at[0] * right[0] + at[1] * right[1] + at[2] * right[2];
+    const v = at[0] * up[0] + at[1] * up[1] + at[2] * up[2];
     let inside = false;
     for (let a = 0, b = polygon.length - 1; a < polygon.length; b = a++) {
       const [ua, va] = polygon[a];
@@ -181,7 +220,7 @@ export function outlineVoxels(grid: VoxelGrid, points: Vec3[], plane: { right: V
     }
     return inside;
   };
-  return { box: boxAround(grid, points.map((q) => transformPoint(grid.voxelFromWorld, q)), 0, layer, normal), has };
+  return { box: boxAround(grid, points.map((q) => along(q, normal, dot(sub(center, q), normal))), 0, slice), has };
 }
 
 /**

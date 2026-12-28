@@ -74,6 +74,7 @@ through `engine.py`. The platform tests replace that door with a small stand-in
 | `lib/masks/` | Voxel operations for manual segmentation. |
 | `workstation/engine/` | WebGL2 renderer: slices, volume, meshes, overlays, one context for all panes. |
 | `workstation/state/` | Stores: the plan document, view, selection, analysis, saving. |
+| `workstation/masks/` | Sending the edits of masks, the server's answers to that, and the list of segmentations after a refresh. The state of what is edited is in `state/masks.ts`, the loaded voxels and their version in `MaskStore` (`workstation/session.ts`). |
 | `workstation/tools/` | Pointer tools; `catalog.ts` lists them with their modes and shortcuts. |
 | `workstation/panels/`, `timeline/`, `views/` | The panels around the viewport. |
 
@@ -91,7 +92,12 @@ through `engine.py`. The platform tests replace that door with a small stand-in
   snapshot of the document. Mask edits have their own history.
 - **Heavy geometry never runs on the main thread.** Use the worker client in `lib/geometry`; results
   are transferred, so do not keep a reference to arrays you sent. A call ends after 10 minutes at the
-  latest (`rpc.ts`); wrap a long one in `stoppable()`, so that the user can end it earlier.
+  latest (`rpc.ts`). Run it in `busy()` (`workstation/state/operations.ts`), which shows what is going
+  on and lets the user stop it. **Stop** is offered only while `session().geometry` has open calls
+  (`workstation/calculations.ts`): work on `session().background`, loading, storing and requests to the
+  server cannot be stopped. A task that catches errors of the engine calls `going()`, which `busy()`
+  hands to it, before it writes anything; one that is given `going` through `contextFor()` ends at its next
+  `context.mesh()`.
 - **No patient data in browser storage.** Nothing goes to `localStorage` or IndexedDB except
   preferences of the interface.
 - **Words.** American English, plain words, the same term for the same thing (`services/wording.py`
@@ -133,8 +139,9 @@ cd frontend
 npm run typecheck && npm run lint && npm test
 ```
 
-`npm test` runs Vitest: the geometry engine, surgical geometry, mask operations, stores and helpers.
-Vitest swallows `console.log`; write to a file when you need output from a test.
+`npm test` runs Vitest: the geometry engine, surgical geometry, mask operations, stores, helpers and
+pages. Pages are rendered to text without a browser; `src/components/page.fixtures.ts` has the helpers and
+explains how to use them. Vitest swallows `console.log`; write to a file when you need output from a test.
 
 ### Browser tests
 
@@ -189,10 +196,13 @@ A tool that changes anatomy records an operation in the active step of the plan
 (`state/surgery.ts`, `state/operations.ts`); the geometry itself belongs in `lib/surgery` or
 `lib/geometry`, with tests.
 
-A tool that changes a surface gets it from `editable()` (`state/edit.ts`) and hands the start of the work
-to `commitEdit()`, which refuses the result if the structure changed in the meantime and writes it to the
-step in which the tool was started. It works on the surface as it lies in the case, so that every length is
-in millimeters also for a structure that was scaled.
+A tool that changes a surface gets it from `editable()` (`state/edit.ts`) together with the start of the
+work: the step, the version and the position. It hands that start to `commitEdit()`, or what it read to
+`commit()`. Both compare it with the plan as it is by then (`state/target.ts`), also when saving has
+replaced an id in the meantime. They put the result into the step in which the tool was started, or refuse
+it when something the tool had read was changed. Everything else that waits between reading and writing the
+plan uses the same module. A tool works on the surface as it lies in the case, so that every length is in
+millimeters also for a structure that was scaled.
 
 ### A geometry operation
 

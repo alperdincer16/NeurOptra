@@ -1,7 +1,7 @@
 /**
  * Which triangles belong together where more than two meet at an edge, and which way they face.
  */
-import { NONE, nextCorner, previousCorner, type EdgeTable } from './connectivity';
+import { isCollapsed, NONE, nextCorner, previousCorner, type EdgeTable } from './connectivity';
 import { doubleArea } from './triangles';
 
 export interface Seams {
@@ -70,6 +70,8 @@ class SeamSolver {
 
   solve(): Seams {
     this.pairOrdinaryEdges();
+    // With no junction and nothing to turn, there is nothing to decide
+    if (!this.mayFlip && !this.table.edgeUse.some((use) => use > 2)) return { partner: this.partner, flip: this.flip };
     this.findPatches();
     const junctions = this.findJunctions();
     if (junctions.length > 0) {
@@ -92,16 +94,20 @@ class SeamSolver {
   }
 
   private pairOrdinaryEdges(): void {
-    const { cornerEdges, edgeUse } = this.table;
+    const { indices, partner, table: { cornerEdges, edgeUse } } = this;
     const first = new Uint32Array(edgeUse.length).fill(NONE);
-    for (let c = 0; c < cornerEdges.length; c++) {
-      const edge = cornerEdges[c];
-      if (edgeUse[edge] !== 2) continue;
-      if (first[edge] === NONE) {
-        first[edge] = c;
-      } else {
-        this.partner[c] = first[edge];
-        this.partner[first[edge]] = c;
+    for (let start = 0; start < indices.length; start += 3) {
+      if (isCollapsed(indices, start)) continue;
+      for (let c = start; c < start + 3; c++) {
+        const edge = cornerEdges[c];
+        if (edgeUse[edge] !== 2) continue;
+        const other = first[edge];
+        if (other === NONE) {
+          first[edge] = c;
+        } else {
+          partner[c] = other;
+          partner[other] = c;
+        }
       }
     }
   }
@@ -146,7 +152,7 @@ class SeamSolver {
     const junctions: Junction[] = [];
     for (let c = 0; c < indices.length; c++) {
       const edge = table.cornerEdges[c];
-      if (table.edgeUse[edge] <= 2) continue;
+      if (table.edgeUse[edge] <= 2 || isCollapsed(indices, c - (c % 3))) continue;
       let junction = number.get(edge);
       if (!junction) {
         junction = { length: 0, corners: [], direction: [], angle: [], patches: [], group: null };
@@ -339,7 +345,8 @@ class SeamSolver {
       }
     }
     // With growing angle, -1 enters a solid wedge and +1 leaves it. Where faces coincide, the wedge before them ends first.
-    const order = corners.map((_, i) => i).sort((i, j) => angle[i] - angle[j] || direction[j] - direction[i]);
+    // Of faces that coincide and face the same way, the first counts as the one farther in, at all edges alike.
+    const order = corners.map((_, i) => i).sort((i, j) => angle[i] - angle[j] || direction[j] - direction[i] || direction[i] * (i - j));
     const open: number[] = [];
     for (let round = 0; round < 2; round++) {
       for (const i of order) {

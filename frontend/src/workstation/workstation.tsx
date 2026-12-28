@@ -100,9 +100,9 @@ function Desk() {
   );
 }
 
-/** Long computations run in a worker; this says which one, without covering the view. */
-function BusyOverlay() {
-  const label = useBusy((s) => s.label);
+/** Long computations run in a worker; this says which one, without covering the view, and lets the user stop it. */
+export function BusyOverlay() {
+  const { label, stop } = useBusy(useShallow((s) => ({ label: s.label, stop: s.stop })));
   const lost = useGraphicsLost();
   if (lost) {
     return (
@@ -113,8 +113,9 @@ function BusyOverlay() {
   }
   if (!label) return null;
   return (
-    <div role="status" className="absolute left-1/2 top-3 z-10 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-line-strong bg-raised px-3 py-1.5 text-[13px] shadow-popover">
-      <Spinner size={14} /> {label}
+    <div className="absolute left-1/2 top-3 z-10 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-line-strong bg-raised px-3 py-1.5 text-[13px] shadow-popover">
+      <span role="status" className="flex items-center gap-2"><Spinner size={14} /> {label}</span>
+      {stop && <Button size="sm" className="-my-1 -mr-1.5" title="Stops the calculation. Nothing is changed." onClick={stop}>Stop</Button>}
     </div>
   );
 }

@@ -15,7 +15,7 @@ from support import EMPTY_PLAN, plan_with
 from neuroptra import clock
 from neuroptra.db import Base
 from neuroptra.jobs import maintenance
-from neuroptra.models import AuditEntry, Blob, Case, CaseKey
+from neuroptra.models import AuditEntry, Blob, Case, CaseKey, Segmentation, Series
 
 
 def picture(size=(20, 10), kind="PNG") -> bytes:
@@ -315,6 +315,39 @@ def test_a_copy_is_complete_and_independent(alice, bob, rt):
         alice.get(f"/series/{item['id']}/volume")
     [mesh] = [m for m in alice.get(f"/cases/{copy['id']}/meshes").json() if m["origin"] != "simulation"]
     alice.get(f"/mesh-versions/{mesh['current_version']['id']}/geometry")
+
+
+def test_a_copy_knows_the_same_about_its_images_and_masks(alice, rt):
+    case = alice.case()
+    [first] = alice.upload(case, {"a.npz": image_file("T1C")})["result"]["series_ids"]
+    [deformed] = alice.upload(case, {"b.npz": image_file("FLAIR", seed=1)})["result"]["series_ids"]
+    mask = alice.segmentation(case, first)
+    read = [{"sequence": "T1C", "series_id": first}, {"sequence": "T1", "description": "another"}]
+    with rt.db.write() as db:
+        # The images that a registration deformed, which was deleted before anybody had accepted it
+        db.get_one(Series, deformed).registration_id = "f" * 32
+        db.get_one(Segmentation, mask["id"]).algorithm = {
+            "name": "A model",
+            "version": "1",
+            "kind": "ai_model",
+            "params": {"inputs": read},
+        }
+
+    def known(case_id: str) -> tuple[dict, list]:
+        listed = alice.get(f"/cases/{case_id}/series").json()
+        [segmentation] = alice.get(f"/cases/{case_id}/segmentations").json()
+        notes = {item["sequence"]: [note["message"] for note in item["warnings"]] for item in listed}
+        ids = {item["id"]: item["sequence"] for item in listed}
+        inputs = segmentation["algorithm"]["params"]["inputs"]
+        return notes, [
+            item | {"series_id": ids[item["series_id"]]} if "series_id" in item else item for item in inputs
+        ]
+
+    copy = alice.post(f"/cases/{case}/duplicate", {}, 201).json()["id"]
+    notes, inputs = known(case)
+    assert any("deleted" in note and "not used for segmentation" in note for note in notes["FLAIR"])
+    assert inputs == [{"sequence": "T1C", "series_id": "T1C"}, {"sequence": "T1", "description": "another"}]
+    assert known(copy) == (notes, inputs)
 
 
 def test_whoever_sees_a_case_may_copy_it(alice, bob, world):

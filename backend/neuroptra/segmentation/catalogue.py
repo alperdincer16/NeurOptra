@@ -10,6 +10,7 @@ both. Enclosing layers are translucent by default so that a target inside them s
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -129,7 +130,20 @@ STRUCTURES: list[StructureInfo] = [
 BY_KEY: dict[str, StructureInfo] = {item.key: item for item in STRUCTURES}
 
 
-# Words found in file and segment names. The first match wins, so specific entries come first.
+# ------------------------------------------------------------- what a name says that a mask shows
+#
+# One rule holds for all names: the most specific word decides. A finding outweighs the tissue it lies in, as
+# in "cerebellar infarct", and a tissue outweighs the place next to it, as in "veins left hemisphere",
+# "temporal bone left" or "L4 pedicles". A lobe, a hemisphere, the brain or a vertebra is what a mask shows
+# only if the name says nothing more specific. The structure is "custom" when the catalogue has none for it.
+# Only the identifier of a case, with which NeurOptra begins the names of its own files, does not count.
+
+# Something that is not the structure although it is named after it, such as "excision of brain"
+_ABSENT = re.compile(
+    r"\b(excisions?|resect\w*|cavit(y|ies)|cysts?|defects?|removed|minus|without|not|margins?|distance|"
+    r"burr|craniotomy|implants?|electrodes?|catheters?|shunts?|screws?|h(a?)ematoma\w*|non(?! enhanc))\b"
+)
+# Of the patterns in each of these lists the first match wins, so specific entries come first
 _FINDINGS: tuple[tuple[str, str], ...] = (
     (r"spin\w* tumou?r|intradural|cauda.*(tumou?r|mass)", "spinal_tumor"),
     (r"o?edema|flair hyper\w*", "edema"),
@@ -138,9 +152,21 @@ _FINDINGS: tuple[tuple[str, str], ...] = (
         "tumor",
     ),
 )
-# Parts of the spine that are often named together with a level, such as "L4 pedicles"
-_SPINAL_PARTS: tuple[tuple[str, str], ...] = (
-    (r"nerve roots?|cauda equina|\b[clst]\d+ roots?\b|^roots?$", "nerve_roots"),
+# Findings without a structure of their own, and what surgeons leave or plan. Most names of diseases are
+# formed alike
+_OTHER_FINDINGS = re.compile(
+    r"\w{3,}(omas?|itis|os[ei]s|plasia|malacia|rrhages?|pathy|trophy|cele)|aneurysms?|\w*avms?|\w*avf"
+    r"|malformations?|abscess(es)?|infarct\w*|strokes?|isch(a?)em\w*|bleed\w*|contusions?|calcif\w*|necro\w*"
+    r"|plaques?|tubers?|scars?|clots?|thromb\w*|empyemas?|\w+dural|fractures?|syrinx|fcd|dnet|ich|sah|sdh|edh"
+    r"|residu\w*|remnants?|hyp(er|o)\w+|enhancement|deficits?|effusions?|collections?|pneumoceph\w*"
+    r"|epilept\w*|spikes?|foc(us|i)|onset|zones?|points?"
+    r"|\w+(ectomy|otomy|ostomy|plasty)|flaps?|grafts?|clips?|coils?|stents?|evd|drains?|leads?|grids?|strips?"
+    r"|seeg|contacts?|seeds?|needles?|tubes?|ports?|retractors?|biops(y|ies)"
+    r"|approach|corridors?|trajector(y|ies)|entry|targets?|incisions?"
+)
+_TISSUES: tuple[tuple[str, str], ...] = (
+    # Parts of the spine
+    (r"nerve roots?|cauda equina|\b[clst]\d+ roots?\b|\broots? [clst]\d+\b|^roots?$", "nerve_roots"),
     (r"(?<!optic )\bdis[ck]s?\b|intervertebral", "discs"),
     (
         r"(spinal|vertebral|cervical|thoracic|lumbar|sacral) canal|\bthecal|\bdural sac\b|^canal$",
@@ -155,14 +181,16 @@ _SPINAL_PARTS: tuple[tuple[str, str], ...] = (
     (r"\blamina(e|s)?\b(?! terminalis)", "laminae"),
     (r"spinous", "spinous_processes"),
     (r"transverse process\w*", "transverse_processes"),
-    (r"vertebral bod(y|ies)", "vertebral_bodies"),
-)
-_NAME_RULES: tuple[tuple[str, str], ...] = (
+    (r"vertebra[el]? bod(y|ies)", "vertebral_bodies"),
+    # The head
     (r"(venous|dural|sagittal|transverse|sigmoid|straight) sinus\w*", "venous_sinuses"),
-    (r"arter(y|ies|ial)|\bcta?a\b|circle of willis|carotid|basilar", "arteries"),
+    (r"arter(y|ies|ial)|circle of willis|carotid|basilar", "arteries"),
     (r"\bveins?\b|venous", "veins"),
-    (r"optic|chiasm|cranial nerves?|trigemin\w*|facial nerve", "cranial_nerves"),
-    (r"cortico\s?spinal|\bcst\b|tracts?\b|fascicul\w*|arcuate|corona radiata", "white_matter_tracts"),
+    (
+        r"cortico\s?spinal|\bcst\b|(?<!optic )tracts?\b|fascicul\w*|arcuate|corona radiata|optic radiation",
+        "white_matter_tracts",
+    ),
+    (r"optic(?! canal)|chiasm|cranial nerves?|trigemin\w*|facial nerve", "cranial_nerves"),
     (r"temporalis", "temporalis_muscle"),
     (r"subcutan\w*|\bfat\b", "subcutaneous_tissue"),
     (r"scalp|\bskin\b", "scalp"),  # not "head": a whole head, a femoral head, the head of a nucleus
@@ -170,73 +198,231 @@ _NAME_RULES: tuple[tuple[str, str], ...] = (
     (r"skull|crani(um|al bone)|calvari\w*", "skull"),
     (r"\bdura\w*|mening(es|eal)", "dura"),
     (r"ventric\w*", "ventricles"),
-    (r"cerebell\w*", "cerebellum"),
-    (r"brain ?stem|midbrain|\bpons\b|\bmedulla\b", "brainstem"),
-    (r"sacr(um|al)", "sacrum"),
-    (r"vertebra\w*|\bspine\b", "vertebrae"),
-    (r"\bbrain\b|cerebr(um|al)|parenchyma", "brain"),
 )
-# Something that is not the structure although it is named after it, such as "excision of brain"
-_ABSENT = re.compile(
-    r"\b(excisions?|resect\w*|cavit(y|ies)|cysts?|defects?|removed|minus|without|not|margins?|distance|"
-    r"burr|craniotomy|implants?|electrodes?|screws?|h(a?)ematoma\w*|non(?! enhanc))\b"
+# Tissues, parts and areas without a structure of their own. Their names often add the lobe, the hemisphere
+# or the vertebra they belong to: "temporal bone left", "superior temporal gyrus left", "L4 facet"
+_OTHER_TISSUES = re.compile(
+    r"bon(e|es|y)|sinus(es)?|nerves?|vessels?|vascul\w*|perforators?|muscles?|ligament\w*|fascia|falx"
+    r"|tentori\w*|cort(ex|ices|ical)|ctx|matter|fib(er|re)s?"
 )
-_LOBE = re.compile(r"frontal|parietal|temporal|occipital|insula")
+_OTHER_PARTS = re.compile(
+    rf"{_OTHER_TISSUES.pattern}|condyles?|foram\w*|fossae?|process(es)?|facets?|joints?|dens|odontoid|ribs?"
+    r"|glands?|orbit\w*|eyes?|pituitary|cistern\w*|csf|fluid|air|gyr(us|i|al)|sulc(us|i|al)|fissures?|poles?"
+    r"|tips?|horns?|canals?|opercul\w*|wm|gm|nucle(us|i|ar)|ganglia|hippocamp\w*|amygdala\w*|\w*thalam\w*"
+    r"|caudate|putamen|pallid\w*|uncus|callos\w*|capsule|peduncles?|parts?|partial|half|core|rim"
+    r"|(antero|postero|supero|infero|medio|fronto|parieto|temporo|occipito)\w*"
+    r"|(anter|poster|super|infer)ior|medial|lateral|mesial|middle|upper|lower"
+    r"|motor|premotor|\w*sensory|language|speech|visual|auditory|broca|wernicke|eloquent|activation"
+)
 _LOBE_NAMES = {name: name for name in ("frontal", "parietal", "temporal", "occipital")} | {
     "insula": "insular",
     "insular": "insular",
 }
-# Words that may stand next to a lobe and its side. Every other word names something that lies at the
-# lobe or in it: "temporal bone left", "frontal sinus right", "superior temporal gyrus left"
-_LOBE_WORDS = frozenset({"lobe", "hemisphere", "mask", "seg", "segmentation", "label"})
+# Words that may stand next to a lobe that is not called one. "Occipital L" is a lobe, but "left frontal ROI"
+# is any region there
+_LOBE_WORDS = frozenset({"hemisphere", "mask", "seg", "segmentation", "label"})
 _INSULA_WORDS = frozenset({"cortex", "ctx"})  # the insula is cortex; the other lobes are more than theirs
-_LEVEL = re.compile(r"(?:^|\b)(c[1-7]|t(?:1[0-2]|[1-9])|l[1-5]|s1)(?:\b|$)")
-_SIDE = re.compile(r"\b(left|right|lh|rh|l|r)\b")
+_BRAIN_WORDS = frozenset({"brain", "cerebral", "cerebrum"})
+_SPINE = frozenset({"cervical", "thoracic", "lumbar", "spine"})
+# What only tells where something lies. Without a side, "frontal lobe" and "cerebral hemisphere" do no more
+_PLACES = frozenset({"frontal", "parietal", "temporal", "occipital", "hemisphere"})
+_WITHOUT_SIDE = _PLACES | _LOBE_NAMES.keys() | {"lobe", "cerebral"}
+_PLACE_WORDS = _WITHOUT_SIDE | _LOBE_WORDS | _INSULA_WORDS | _BRAIN_WORDS | {"lobes"}
+_SIDES = {"left": "left", "right": "right"}
+_SHORT_SIDES = {"lh": "left", "rh": "right", "l": "left", "r": "right"}
+_LEVEL = r"(c[1-7]|t(?:1[0-2]|[1-9])|l[1-5]|s1)"
+# Words about the image or the file, and what NeurOptra itself adds to the name of a structure: how a mask or
+# a model was made and in what state it is, and what a mask contains or lacks (segmentation/ct.py)
+_BESIDE_THE_POINT = re.compile(
+    r"\b(?:(?:partly )?(?:estimated|edited|simulated|not aligned|outdated)|automated|imported|source unknown"
+    r"|moved|v\d+|copy|without its base|with cerebellum and brainstem|skull strip\w*"
+    r"|(?:arterial|venous) phase|by \w+)\b"
+)
+# The pieces that are cut from a model in a plan show the same tissue: "Brain, part 2, simulated v1", "Scalp
+# and skin flap (from surface)". Without a word on how it was made, a part or a flap is something of its own
+_OWN_PIECE = re.compile(
+    r"\b(?:part|fragments|flap|superficial layer|removed part)(?: \d+)?"
+    r"(?= (?:.* )?(?:simulated v\d|from surface\b))"
+)
+_FILLER_LINES = (
+    "mask masks seg segmentation label labels roi region volume whole model mesh surface smooth smoothed",
+    "binary final manual auto automatic corrected draft new old original patient case subject side of the",
+    "mr mri ct cta flair dti dwi swi preop postop sub ses run acq space native mni registered resampled",
+    "from drawn segmented filled cleaned fixed repaired decimated reduced remeshed simplified stl obj ply",
+)
+_FILLERS = frozenset(word for line in _FILLER_LINES for word in line.split())
+# What only NeurOptra adds to the end of a title: "Skull_base_edited_v2"
+_OWN_STATE = re.compile(
+    r"_(estimated|source_unknown|(edited|simulated)_v\d+|moved|not_aligned|outdated)(_\d+)*$"
+)
 
 
-def _side(text: str) -> str | None:
-    found = _SIDE.search(text)
-    return None if found is None else ("left" if found.group(1).startswith("l") else "right")
-
-
-def _lobe(text: str) -> str | None:
-    """The lobe of one side, when a name consists of nothing but that."""
-    lobes, sides, others = set(), set(), set()
-    for word in text.split():
-        if word in _LOBE_NAMES:
-            lobes.add(_LOBE_NAMES[word])
-        elif side := _side(word):
-            sides.add(side)
-        else:
-            others.add(word)
-    if len(lobes) != 1 or len(sides) != 1:
-        return None
-    [lobe], [side] = lobes, sides
-    allowed = _LOBE_WORDS | _INSULA_WORDS if lobe == "insular" else _LOBE_WORDS
-    return f"{lobe}_lobe_{side}" if others <= allowed else None
+def _words(name: str) -> list[str]:
+    """The words of a name in lower case. A capital letter within a word begins another one."""
+    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", name).lower()
+    plain = re.sub(r"[^a-z0-9]+", " ", spaced)
+    return _BESIDE_THE_POINT.sub(" ", _OWN_PIECE.sub(" ", plain)).split()
 
 
 def _first_match(rules: tuple[tuple[str, str], ...], text: str) -> str | None:
     return next((key for pattern, key in rules if re.search(pattern, text)), None)
 
 
-def structure_from_name(name: str) -> str:
-    """Best guess of the structure behind a file or segment name; ``custom`` when unsure."""
-    text = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
+def _any_of(pattern: re.Pattern[str], words: Iterable[str]) -> bool:
+    return any(pattern.fullmatch(word) for word in words)
+
+
+def _telling(words: Iterable[str]) -> set[str]:
+    """The words of a name without numbers, single letters and words about the file."""
+    return {
+        word
+        for word in words
+        if len(word) > 1 and word not in _FILLERS and not any(sign.isdigit() for sign in word)
+    }
+
+
+def _take_side(words: Iterable[str]) -> tuple[str | None, set[str]]:
+    """The one side that a name tells, and its other words. A whole word counts more than a letter."""
+    rest = set(words)
+    whole, short = ({known[word] for word in rest if word in known} for known in (_SIDES, _SHORT_SIDES))
+    sides = whole or short
+    return (sides.pop() if len(sides) == 1 else None), rest - {*_SIDES, *_SHORT_SIDES}
+
+
+def _goes_on(words: list[str]) -> bool:
+    """Whether another word follows the name of a lobe or hemisphere: "left frontal lobe biopsy".
+
+    One that nobody here knows may be anything there. Before the name it is a person or a case.
+    """
+    begin = next(number for number, word in enumerate(words) if word in _SIDES or word in _WITHOUT_SIDE)
+    return not _telling(_take_side(words[begin:])[1]) <= _PLACE_WORDS
+
+
+def _lobe(words: list[str]) -> str | None:
+    side, others = _take_side(words)
+    lobes = {_LOBE_NAMES[word] for word in others if word in _LOBE_NAMES}
+    if side is None or len(lobes) != 1:
+        return None
+    [lobe] = lobes
+    others -= {*_LOBE_NAMES, *(_INSULA_WORDS if lobe == "insular" else ())}
+    if lobe == "insular" or others & {"lobe", "lobes"}:
+        fits = not (_any_of(_OTHER_PARTS, others) or _goes_on(words))
+    else:
+        fits = others <= _LOBE_WORDS
+    return f"{lobe}_lobe_{side}" if fits else None
+
+
+def _hemisphere(words: list[str]) -> str | None:
+    """Most names with this word only say where something lies, so unknown words must not stand next to it.
+
+    They may before the full name, "left cerebral hemisphere", as with "left frontal lobe".
+    """
+    side, others = _take_side(words)
+    if "cerebral hemisphere" in " ".join(words):
+        fits = not (_any_of(_OTHER_PARTS, others) or _goes_on(words))
+    else:
+        fits = "hemisphere" in others and _telling(others) <= _BRAIN_WORDS | {"hemisphere"}
+    return f"hemisphere_{side}" if side and fits else None
+
+
+def _levels(text: str) -> set[str]:
+    return set(re.findall(rf"\b{_LEVEL}\b", text)) - {"t1", "t2"}  # these are usually kinds of images
+
+
+def _vertebra(text: str) -> str:
+    """One vertebra if the name tells which one. "L3 vertebrae" can also be all of them in the case L3."""
+    named = {a or b for a, b in re.findall(rf"\b{_LEVEL} vertebra\b|\bvertebrae? {_LEVEL}\b", text)}
+    if not named and "vertebrae" not in text:
+        named = _levels(text)
+    return level_key(named.pop()) if len(named) == 1 else "vertebrae"
+
+
+def _finding(words: list[str]) -> str | None:
+    """What a name says of a finding, or of something that is absent, planned or implanted."""
+    text = " ".join(words)
     if _ABSENT.search(text):
         return "custom"
-    if found := _first_match(_FINDINGS, text):
+    return _first_match(_FINDINGS, text) or ("custom" if _any_of(_OTHER_FINDINGS, words) else None)
+
+
+def _structure(words: list[str]) -> str:
+    text = " ".join(words)
+    if found := _finding(words) or _first_match(_TISSUES, text):
         return found
-    if _LOBE.search(text):
-        # The lobe itself, or something named after it that the other rules may know: never a hemisphere
-        if found := _lobe(text):
-            return found
-    elif "hemisphere" in text and "cerebell" not in text and (side := _side(text)):
-        return f"hemisphere_{side}"
-    if found := _first_match(_SPINAL_PARTS, text):
+    if not _any_of(_OTHER_PARTS, words):
+        if "cerebell" in text:
+            return "cerebellum"
+        if re.search(r"brain ?stem|midbrain|\bpons\b|\bmedulla\b", text):
+            return "brainstem"
+    if found := _lobe(words) or _hemisphere(words):
         return found
-    level = _LEVEL.search(text)
-    # "T1" and "T2" are usually the image contrast, not a vertebra
-    if level and (level.group(1) not in {"t1", "t2"} or "vertebra" in text):
-        return level_key(level.group(1))
-    return _first_match(_NAME_RULES, text) or "custom"
+    if _any_of(_OTHER_PARTS, words) or not {*_LOBE_NAMES, "hemisphere"}.isdisjoint(words):
+        return "custom"
+    if re.search(r"sacr(um|al)", text):
+        return "sacrum"
+    if "vertebra" in text or ("spine" in words and _telling(_take_side(words)[1]) <= _SPINE):
+        return _vertebra(text)
+    if re.search(r"\bbrain\b|cerebr(um|al)|parenchyma", text):
+        return "brain"
+    if len(levels := _levels(text)) == 1:
+        return level_key(levels.pop())
+    return "arteries" if "cta" in words else "custom"
+
+
+def _said_by(case: str) -> list[str]:
+    """What the identifier of a case says in words. The code "GBM-03" says nothing, "Tumor2" and "GTV1" do."""
+    parts = re.sub(r"(?<=[A-Za-z]{4})\d+\b", "", case).split()
+    return _words(
+        " ".join(part for part in parts if part.lower().startswith("gtv") or not re.search(r"\d", part))
+    )
+
+
+def _outweighs(words: list[str], title: str, structure: str) -> bool:
+    """Whether the words before a title say what a mask shows, rather than to which case it belongs.
+
+    A tumor always does, and so does what is absent or implanted: "Metastasis 1 Cerebellum", "Meningioma
+    Skull_base", "Screw L4 Vertebrae". Other findings and tissues do before a mere place, as in "Vein 2
+    Left_frontal_lobe", and before a single word, as in "Abscess 1 Brain". Before other words that are joined
+    they are a case, "AVM 3 Dura_mater", and whole regions always are, "Brain 07" or "Skull 2".
+    """
+    text = " ".join(words)
+    if _ABSENT.search(text) or _first_match(_FINDINGS, text):
+        return True
+    if "_" in title and not structure.endswith(("_left", "_right")):
+        return False
+    tissue = _first_match(_TISSUES, text) not in (None, "skull", "skull_base")
+    return tissue or _any_of(_OTHER_FINDINGS, words) or _any_of(_OTHER_TISSUES, words)
+
+
+def _title(name: str) -> str | None:
+    """The part of a name that tells the structure, if it looks like one that NeurOptra gave to a file.
+
+    That is the identifier of the case and the name of the structure: "C-17 Left_frontal_lobe". The
+    identifier can look like a structure itself, as in "L3 Skull" or "Brain 07 Left_frontal_lobe".
+    """
+    case, _, title = re.sub(r" *\(\d+\)$", "", name.strip()).rpartition(" ")
+    words = _words(title)
+    side, others = _take_side(words)
+    telling = _telling(others)
+    # A person wrote "Tumor 2 left_frontal", "Tumor 2 T1_mask", "Left Frontal_lobe" and "L5 S1"
+    if not case or telling <= (_PLACES if side else _WITHOUT_SIDE):
+        return None
+    if _OWN_STATE.search(title):
+        return title
+    if {word for word in words if not word.isdigit()} - _FILLERS == {"vertebra"}:  # "L3 Vertebra"
+        return None
+    if _outweighs(_said_by(case), title, _structure(words)):
+        return None
+    numbered = re.search(r"\d\S*$|\b[A-Z]+(-[A-Z]+)+$", case.rstrip()) is not None
+    known = _structure([word for word in words if word.isalpha()]) != "custom"
+    if "_" in title:  # but also "Optic Nerve_mask", where a part of the name stands before the space
+        return title if numbered or (title[0].isupper() and (known or len(telling) > 1)) else None
+    # "Cerebellum" is a name, but "Cerebellar" and "Residual" tell more about what stands before them
+    named = title[0].isupper() and known and not re.search(r"(al|ar|ic|ous)$", title)
+    return title if numbered and named else None
+
+
+def structure_from_name(name: str) -> str:
+    """Best guess of the structure behind a file or segment name; ``custom`` when unsure."""
+    name = name[:1000]  # one in a file can have any length, and the time may grow with the square of it
+    return _structure(_words(_title(name) or name))

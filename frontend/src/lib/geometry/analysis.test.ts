@@ -7,7 +7,8 @@ import { mergeMeshes } from './parts';
 import { pathClearance, pathInside } from './path';
 import { meshQuality } from './quality';
 import { bruteDistance, inspect, sampledDistance } from './testing/inspect';
-import { box, brainlike, flipped, icosphere, randomizer, sheet, soup, torus, translated, tube, withoutFaces } from './testing/shapes';
+import { box, brainlike, flipped, icosphere, randomizer, sheet, soup, torus, translated, tube, warped, withoutFaces } from './testing/shapes';
+import { weldExact } from './weld';
 
 describe('meshQuality', () => {
   it('describes clean solids', () => {
@@ -51,6 +52,30 @@ describe('meshQuality', () => {
     expect(meshQuality(damaged)).toMatchObject({ degenerateTriangles: 2, boundaryEdges: 0, minAngleDeg: 0 });
     expect(meshQuality(soup(ball))).toMatchObject({ duplicateVertices: 540 - 92, components: 180, boundaryEdges: 540 });
     expect(meshQuality(mergeMeshes([ball, translated(ball, [3, 0, 0])]), true).selfIntersections).toBeGreaterThan(10);
+  });
+
+  it('counts parts that are inside out, but no cavities', () => {
+    const ball = icosphere(10, 8);
+    const far = icosphere(4, 6, [30, 0, 0]);
+    const cavity = flipped(icosphere(5, 6));
+    const turned = (...parts: MeshData[]): number => meshQuality(mergeMeshes(parts)).insideOutParts;
+    expect([turned(ball, far), turned(ball, flipped(far)), turned(flipped(ball)), turned(flipped(ball), flipped(far))]).toEqual([0, 1, 1, 2]);
+    expect([turned(ball, cavity), turned(flipped(mergeMeshes([ball, cavity]))), turned(ball, cavity, icosphere(2, 4))]).toEqual([0, 2, 0]);
+    // in a cavity, and around another cavity
+    expect([turned(ball, cavity, flipped(icosphere(2, 4))), turned(ball, cavity, flipped(icosphere(3, 5)), icosphere(1, 3))]).toEqual([1, 2]);
+    // joined with their neighbors in one point
+    const chain = [0, 1, 2].map((i) => box([10, 10, 10], 1, [10 * i, 10 * i, 10 * i]));
+    expect(meshQuality(weldExact(mergeMeshes([chain[0], flipped(chain[1]), chain[2]])))).toMatchObject({ components: 1, insideOutParts: 1 });
+    expect(meshQuality(weldExact(flipped(mergeMeshes(chain)))).insideOutParts).toBe(3);
+    // corners that are not shared, and a head that ends at the neck
+    expect(turned(soup(flipped(ball)))).toBe(1);
+    expect(turned(flipped(withoutFaces(ball, (t) => t < 40)))).toBe(1);
+    // flat pieces have no inside, whatever the rounding makes of their volume
+    const flat = mergeMeshes([sheet(7, 5, 6, 4), flipped(sheet(7, 5, 6, 4))]);
+    for (const angle of [0.1, 0.7, 1.9]) {
+      const tilted = warped(flat, (x, y) => [x * Math.cos(angle) + 40, y + x * Math.sin(angle) / 3, x * Math.sin(angle) - y / 7]);
+      expect([turned(ball, weldExact(tilted)), turned(ball, weldExact(flipped(tilted)))]).toEqual([0, 0]);
+    }
   });
 
   it('agrees with an independent inspection of irregular meshes', () => {

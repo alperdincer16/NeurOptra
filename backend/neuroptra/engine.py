@@ -231,7 +231,11 @@ def encode_npst(offsets: npt.NDArray[np.uint32], points: npt.NDArray[np.float32]
     return _entry("meshing.codec:encode_npst")(offsets, points)
 
 
-def export_mesh(items: list[tuple[str, MeshGeometry, str]], fmt: str, space: str) -> list[tuple[str, bytes]]:
+def export_mesh(
+    items: Sequence[tuple[str, MeshGeometry, str] | tuple[str, MeshGeometry, str, dict[str, str]]],
+    fmt: str,
+    space: str,
+) -> list[tuple[str, bytes]]:
     return _entry("meshing.exporters:export_mesh")(items, fmt, space)
 
 

@@ -78,7 +78,7 @@ def test_edits_of_an_estimate_are_measured_against_the_estimate(alice, estimate)
     back = alice.draw(again, box()).json()
     assert (back["method"], back["edited_fraction"], back["version"]) == ("estimated", None, 4)
     gone = alice.draw(back, empty_mask()).json()
-    assert (gone["method"], gone["edited_fraction"]) == ("estimated", 1.0)
+    assert (gone["method"], gone["edited_fraction"]) == ("edited", 1.0)  # no voxel of the estimate is left
 
 
 def test_a_copy_of_an_edited_estimate_starts_with_the_estimate(alice, estimate):

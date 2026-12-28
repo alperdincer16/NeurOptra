@@ -7,18 +7,40 @@ import { pathClearance } from './path';
 import { bruteDistance } from './testing/inspect';
 import { box, icosphere, randomizer, sheet, translated, tube, warped } from './testing/shapes';
 
-/** Gap between a point and the wall of the corridor at the depth of the point, written down from the definition. */
+/**
+ * Distance of a point from the wall of the corridor, negative inside, written down from the
+ * definition: seen in the plane through a step of the path and the point, the outline of the solid
+ * is a straight wall with a quarter circle around each end of the step.
+ */
 function gapAt({ path, radii }: CorridorProfile, x: Vec3): number {
   let smallest = Infinity;
   for (let i = 1; i < path.length; i++) {
     const [p, q] = [path[i - 1], path[i]];
     const length = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
     const axis = [0, 1, 2].map((k) => (q[k] - p[k]) / length);
-    const depth = Math.min(length, Math.max(0, [0, 1, 2].reduce((sum, k) => sum + (x[k] - p[k]) * axis[k], 0)));
-    const fromLine = Math.hypot(...[0, 1, 2].map((k) => x[k] - p[k] - depth * axis[k]));
-    smallest = Math.min(smallest, fromLine - (radii[i - 1] + ((radii[i] - radii[i - 1]) * depth) / length));
+    const depth = [0, 1, 2].reduce((sum, k) => sum + (x[k] - p[k]) * axis[k], 0);
+    const across = Math.hypot(...[0, 1, 2].map((k) => x[k] - p[k] - depth * axis[k]));
+    const [from, to] = [radii[i - 1], radii[i]];
+    const u = Math.min(1, Math.max(0, (depth * length + (across - from) * (to - from)) / (length ** 2 + (to - from) ** 2)));
+    let wall = Math.hypot(depth - u * length, across - from - u * (to - from));
+    let inside = across <= from + ((to - from) * depth) / length;
+    if (depth < 0 || depth > length) {
+      const [reach, radius] = depth < 0 ? [Math.hypot(depth, across), from] : [Math.hypot(depth - length, across), to];
+      wall = Math.min(wall, Math.abs(reach - radius));
+      inside = reach <= radius;
+    }
+    smallest = Math.min(smallest, inside ? -wall : wall);
   }
   return smallest;
+}
+
+/** A straight corridor along z as a surface: its outline turned around the line in steps of 2 degrees. It lies within the solid by 0.002 mm at most. */
+function turned({ path, radii: [from, to] }: CorridorProfile): MeshData {
+  const outline: [number, number][] = [];
+  for (let a = 0; a <= 90; a += 2) outline.push([-from * Math.cos((a * Math.PI) / 180), from * Math.sin((a * Math.PI) / 180)]);
+  for (let a = 0; a <= 90; a += 2) outline.push([path[1][2] + to * Math.sin((a * Math.PI) / 180), to * Math.cos((a * Math.PI) / 180)]);
+  const wall = tube(1, outline.length - 1, 180, outline.length - 1);
+  return warped(wall, (x, y, row) => [x * outline[Math.round(row)][1], y * outline[Math.round(row)][1], outline[Math.round(row)][0]]);
 }
 
 /** Smallest gap over a fine grid of points on every triangle. Never below the true value, and close to it. */
@@ -39,6 +61,12 @@ function sampledMargin(profile: CorridorProfile, { positions, indices }: MeshDat
 /** 30 mm wide at the entry, 4 mm at the target, 70 mm deep */
 const CONE: CorridorProfile = { path: [[0, 0, 0], [0, 0, 70]], radii: [15, 2] };
 const radiusAt = (depth: number): number => 15 - (13 * depth) / 70;
+/** What is left of a gap across the line when it is measured at a right angle to the wall of that cone */
+const SLANT = 1 / Math.hypot(1, 13 / 70);
+
+const single = (...corners: Vec3[]): MeshData => ({ positions: Float32Array.from(corners.flat()), indices: Uint32Array.of(0, 1, 2) });
+/** An obstacle as small as a point */
+const speck = ([x, y, z]: Vec3): MeshData => single([x, y, z], [x + 1e-3, y + 1e-3, z], [x + 1e-3, y - 1e-3, z]);
 
 function streamlines(fibers: Vec3[][]): { points: Float32Array; offsets: Uint32Array } {
   const offsets = new Uint32Array(fibers.length + 1);
@@ -61,17 +89,82 @@ describe('margin of a corridor', () => {
     const shallow = icosphere(1, 3, [11, 0, 5]);
     const both = mergeMeshes([deep, shallow]);
     const found = corridorClearance(CONE, both);
-    expect(found.marginMm).toBeCloseTo(-4.08, 1);
+    expect(found.marginMm).toBeCloseTo((11 - radiusAt(5)) * SLANT - 1, 1);
     expect(found.alongMm).toBeCloseTo(5, 0);
     expect(found.radiusMm).toBeCloseTo(radiusAt(found.alongMm), 9);
-    expect(found.distanceMm - found.radiusMm).toBeCloseTo(found.marginMm, 9);
-    // The center line comes closest to the deep one, where the corridor is narrow: that place alone says +3.1 mm
+    expect((found.distanceMm - found.radiusMm) * SLANT).toBeCloseTo(found.marginMm, 9);
+    // The center line comes closest to the deep one, where the corridor is narrow: that place alone says +3.0 mm
     const line = pathClearance(CONE.path, both);
     expect(line.alongMm).toBeGreaterThan(60);
-    expect(line.distanceMm - radiusAt(line.alongMm)).toBeCloseTo(3.07, 1);
+    expect((line.distanceMm - radiusAt(line.alongMm)) * SLANT).toBeCloseTo(3.02, 1);
     // Each obstacle on its own
-    expect(corridorClearance(CONE, deep).marginMm).toBeCloseTo(3.07, 1);
+    expect(corridorClearance(CONE, deep).marginMm).toBeCloseTo((7 - radiusAt(65)) * SLANT - 1, 1);
     expect(corridorClearance(CONE, shallow).marginMm).toBeCloseTo(found.marginMm, 9);
+  });
+
+  it('is taken at a right angle to the wall where the corridor narrows or widens', () => {
+    // A flat triangle 3 mm off the wall and parallel to it, halfway down a corridor that widens by 1 mm for every 2 mm of depth
+    const profile: CorridorProfile = { path: [[0, 0, 0], [0, 0, 40]], radii: [5, 25] };
+    const slant = Math.hypot(1, 0.5);
+    const at = (up: number, y: number): Vec3 => [15 + (3 + 0.5 * up) / slant, y, 20 + (up - 1.5) / slant];
+    const triangle = single(at(-6, -4), at(6, -4), at(0, 5));
+    const found = corridorClearance(profile, triangle);
+    expect(found.marginMm).toBeCloseTo(3, 5);
+    // Measured across the line the gap is wider at that place
+    expect(found.distanceMm - found.radiusMm).toBeCloseTo(3 * slant, 5);
+    // The same corridor from its other end
+    expect(corridorClearance({ path: profile.path.toReversed(), radii: [25, 5] }, triangle).marginMm).toBeCloseTo(3, 5);
+    // Within the corridor, 5 mm from its wall when measured across the line
+    expect(corridorClearance(profile, speck([10, 0, 20])).marginMm).toBeCloseTo(-5 / slant, 5);
+    // The wall of a tube stands at a right angle to that gap everywhere
+    expect(corridorClearance({ path: profile.path, radii: [15, 15] }, single([18, -4, 10], [18, 4, 10], [18, 0, 30])).marginMm).toBeCloseTo(3, 9);
+  });
+
+  it('is the distance between a surface and the corridor as a solid', () => {
+    const random = randomizer(17);
+    let apart = 0;
+    for (let n = 0; n < 24; n++) {
+      const profile: CorridorProfile = { path: [[0, 0, 0], [0, 0, 10 + random() * 40]], radii: [random() * 16, random() * 16] };
+      const point = (): Vec3 => [(random() - 0.3) * 50, (random() - 0.5) * 50, (random() - 0.2) * 90];
+      const triangle = single(point(), point(), point());
+      const found = corridorClearance(profile, triangle);
+      const solid = turned(profile);
+      const { distanceMm } = surfaceClearance(solid, triangle);
+      if (found.marginMm > 0) {
+        apart++;
+        expect(found.marginMm).toBeLessThanOrEqual(distanceMm + 1e-5);
+        expect(found.marginMm).toBeGreaterThan(distanceMm - 0.003);
+      } else {
+        // The place that lies deepest, as far from the wall as the margin says
+        expect(bruteDistance(solid, found.pointB)).toBeCloseTo(-found.marginMm, 2);
+      }
+    }
+    expect(apart).toBeGreaterThan(8);
+    expect(apart).toBeLessThan(20);
+  });
+
+  it('changes by no more than the obstacle moves, also past the ends of the corridor', () => {
+    // 60 mm wide at the entry, 4 mm at the target, 50 mm deep. An obstacle passes along it, 20 mm from its line.
+    const profile: CorridorProfile = { path: [[0, 0, 0], [0, 0, 50]], radii: [30, 2] };
+    const margin = (z: number): number => corridorClearance(profile, speck([20, 0, z])).marginMm;
+    let before = margin(-40);
+    for (let z = -39.75; z <= 80; z += 0.25) {
+      const now = margin(z);
+      expect(Math.abs(now - before)).toBeLessThanOrEqual(0.25 + 1e-6);
+      expect(now).toBeCloseTo(gapAt(profile, [20, 0, z]), 5);
+      before = now;
+    }
+    // Just beyond the target the nearest wall lies up the corridor and not at its tip: 16.7 mm away, not 18.1 mm
+    expect(margin(52)).toBeCloseTo((20 - 2 + (2 * 28) / 50) / Math.hypot(1, 28 / 50), 5);
+  });
+
+  it('finds the rim of a wide end from beside the corridor and from beyond its narrow end', () => {
+    const profile: CorridorProfile = { path: [[0, 0, 0], [0, 0, 3]], radii: [2, 30] };
+    expect(corridorClearance(profile, speck([36, 0, 1])).marginMm).toBeCloseTo(Math.hypot(6, 2), 5);
+    // Seen from the side this strip runs from (60, 2) to (40, -20), and the rim is the point (30, 3)
+    const found = corridorClearance(profile, single([60, 0, 2], [40, 0, -20], [60, 0.01, 2]));
+    expect(found.marginMm).toBeCloseTo((30 * 22 + 1 * 20) / Math.hypot(20, 22), 5);
+    expect(found.pointB[2]).toBeCloseTo(-12.4, 1);
   });
 
   it('is the distance of the path minus the radius for a tube, and the distance itself for a line', () => {
@@ -94,7 +187,7 @@ describe('margin of a corridor', () => {
     for (let n = 0; n < 60; n++) {
       const path = n % 3 === 0 ? [point(60), point(60), point(60)] : [point(60), point(60)];
       const profile: CorridorProfile = { path, radii: path.map(() => random() * 12) };
-      const triangle: MeshData = { positions: Float32Array.from([...point(80), ...point(80), ...point(80)]), indices: Uint32Array.of(0, 1, 2) };
+      const triangle = single(point(80), point(80), point(80));
       const found = corridorClearance(profile, triangle);
       const sampled = sampledMargin(profile, triangle, 120);
       // The grid can miss the smallest place by its spacing, but never lies below it
@@ -118,11 +211,12 @@ describe('margin of a corridor', () => {
     }
   });
 
-  it('reads minus the radius where the center line passes through a surface', () => {
+  it('reads minus the distance to the wall of the corridor where the center line passes through a surface', () => {
     // A wall across the path at 35 mm depth, where the corridor has 8.5 mm of radius
     const wall = translated(sheet(200, 200, 4, 4), [0, 0, 35]);
     const found = corridorClearance(CONE, wall);
-    expect(found.marginMm).toBeCloseTo(-8.5, 6);
+    expect(found.marginMm).toBeCloseTo(-8.5 * SLANT, 6);
+    expect(corridorClearance({ path: CONE.path, radii: [8.5, 8.5] }, wall).marginMm).toBeCloseTo(-8.5, 6);
     expect(found.distanceMm).toBeCloseTo(0, 6);
     expect(found.alongMm).toBeCloseTo(35, 6);
     expect(corridorClearance({ path: CONE.path, radii: [0, 0] }, wall).marginMm).toBeCloseTo(0, 9);
@@ -144,7 +238,7 @@ describe('margin of a corridor', () => {
     expect(found.inside[0].fromMm).toBeCloseTo(20, 0);
     expect(found.inside[0].toMm).toBeCloseTo(40, 0);
     expect(found.ahead).toEqual([]);
-    expect(found.near.marginMm).toBeCloseTo(-radiusAt(20), 0);
+    expect(found.near.marginMm).toBeCloseTo(-radiusAt(20) * SLANT, 1);
     const cup = tube(10, 20, 24, 4);
     expect(corridorAnalysis(CONE, translated(cup, [0, 0, 20]), null)).toMatchObject({ closed: false, inside: [], ahead: [] });
   });
@@ -166,11 +260,11 @@ describe('fibers and a corridor', () => {
     const deep = streamlines(Array.from({ length: 10 }, (_, i) => along(6 + i * 0.1, 65)));
     const atTarget = corridorFibers(CONE, deep.points, deep.offsets)!;
     expect(atTarget).toMatchObject({ crossing: 0, total: 10 });
-    expect(atTarget.marginMm).toBeCloseTo(6 - radiusAt(65), 2);
+    expect(atTarget.marginMm).toBeCloseTo((6 - radiusAt(65)) * SLANT, 2);
     const shallow = streamlines(Array.from({ length: 10 }, (_, i) => along(6 + i * 0.1, 5)));
     const atEntry = corridorFibers(CONE, shallow.points, shallow.offsets)!;
     expect(atEntry).toMatchObject({ crossing: 10, total: 10 });
-    expect(atEntry.marginMm).toBeCloseTo(6 - radiusAt(5), 2);
+    expect(atEntry.marginMm).toBeCloseTo((6 - radiusAt(5)) * SLANT, 2);
   });
 
   it('follows the fibers between their stored points', () => {

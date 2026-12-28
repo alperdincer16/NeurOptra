@@ -48,17 +48,18 @@ export function drillReference(stage: Pick<PlanStage, 'objects' | 'operations' |
 const ON_SURFACE_MM = 1e-3;
 
 /**
- * Area in mm² of a surface that a removed part took along. The faces of the removed part that a
- * tool made lie inside the structure, not on its surface, and do not count.
+ * Area in mm² of a surface that a removed part took along, or of the surfaces of the structures it
+ * was part of. The faces of the removed part that a tool made lie inside the structures, not on a
+ * surface, and do not count.
  */
-export function surfaceRemoved(removed: MeshData, surface: MeshData): number {
-  const bvh = bvhOf(surface);
+export function surfaceRemoved(removed: MeshData, ...surfaces: MeshData[]): number {
+  const trees = surfaces.map((surface) => bvhOf(surface));
   const point = new THREE.Vector3();
   const hit = { point: new THREE.Vector3(), distance: 0, faceIndex: 0 };
-  return areaOn(removed, (p) => {
+  return areaOn(removed, (p) => trees.some((bvh) => {
     const found = bvh.closestPointToPoint(point.set(...p), hit, 0, ON_SURFACE_MM);
     return !!found && found.distance <= ON_SURFACE_MM;
-  });
+  }));
 }
 
 /** References that had been put somewhere by hand, in the world; the last few */

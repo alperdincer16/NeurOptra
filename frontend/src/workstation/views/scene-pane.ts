@@ -28,6 +28,9 @@ export interface SceneSource {
   objects?: StageObject[];
 }
 
+/** The old shape of a structure that fades out between two steps has an id of its own (`blendStages` in timeline/player.ts). It is still that structure. */
+const structureOf = (id: string): string => id.replace(/:before$/, '');
+
 const WIDGET = { size: 34, margin: 46 };
 
 /** The 3D view of one step. All 3D panes share the camera, so comparisons stay aligned. */
@@ -61,18 +64,19 @@ export class ScenePane extends Pane {
   private get playing() {
     return this.source ? null : live.playback;
   }
+  /** The step that is drawn: while the timeline plays not the active one, but the one it passes */
   get stage(): PlanStage {
-    return this.source?.stage ?? currentStage();
+    return this.source?.stage ?? this.playing?.stage ?? currentStage();
   }
   objects(): StageObject[] {
     if (this.source?.objects) return this.source.objects.filter((object) => object.visible);
     const { isolated } = view();
     const objects = this.playing?.objects ?? this.stage.objects;
-    return objects.filter((object) => object.visible && (!isolated || isolated.includes(object.mesh_id)));
+    return objects.filter((object) => object.visible && (!isolated || isolated.includes(structureOf(object.mesh_id))));
   }
 
   clipsFor(meshId: string, clips: ClipPlane[] = this.stage.clips): HalfSpace[] {
-    return clips.filter((clip) => clip.enabled && (!clip.scope || clip.scope.includes(meshId)));
+    return clips.filter((clip) => clip.enabled && (!clip.scope || clip.scope.includes(structureOf(meshId))));
   }
 
   items(): SceneItem[] {

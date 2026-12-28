@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import type { CameraState, PlanStage } from '@/lib/api/types';
 import { useMeshes } from '../hooks';
 import { hasSession } from '../session';
+import { useView, type ViewState } from '../state/view';
 import { requestSurface } from '../views/scene-pane';
 import { drawStill } from '../views/still';
 
@@ -19,16 +20,19 @@ const whenIdle = (run: () => void): (() => void) => {
   return () => clearTimeout(id);
 };
 
+/** What the picture of a step depends on, besides its surfaces: it is drawn again when one of these is another one. */
+export const lookOf = ({ objects, clips, trajectories }: PlanStage, camera: CameraState | null, light: ViewState['light']): readonly unknown[] => [objects, clips, trajectories, camera, light];
+
 export function Thumbnail({ stage, camera }: { stage: PlanStage; camera: CameraState | null }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const drawn = useRef<readonly unknown[]>([]);
   const meshes = useMeshes();
   const { revision } = meshes;
-  const { objects, clips, trajectories } = stage;
+  const light = useView((s) => s.light);
   useEffect(() => {
-    const content = [objects, clips, trajectories, camera];
-    if (content.every((part, i) => part === drawn.current[i])) return;
-    const shown = objects.filter((o) => o.visible);
+    const look = lookOf(stage, camera, light);
+    if (look.every((part, i) => part === drawn.current[i])) return;
+    const shown = stage.objects.filter((o) => o.visible);
     for (const object of shown) if (!meshes.peek(object.version_id)) requestSurface(object);
     // Called again when a surface arrives.
     if (shown.some((o) => !meshes.peek(o.version_id) && !meshes.error(o.version_id))) return;
@@ -38,13 +42,13 @@ export function Thumbnail({ stage, camera }: { stage: PlanStage; camera: CameraS
         const context = canvas.current?.getContext('2d', { alpha: false });
         if (!context || !hasSession()) return;
         drawStill(context, { stage, camera, width: WIDTH, height: HEIGHT, coarse: true });
-        drawn.current = content;
+        drawn.current = look;
       });
     }, 500);
     return () => {
       clearTimeout(timer);
       stop();
     };
-  }, [meshes, revision, stage, objects, clips, trajectories, camera]);
+  }, [meshes, revision, stage, camera, light]);
   return <canvas ref={canvas} width={WIDTH} height={HEIGHT} aria-hidden className="size-full bg-[#0b1220] object-cover" />;
 }

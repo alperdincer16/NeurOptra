@@ -9,13 +9,18 @@ import {
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Segmentation, SegmentationCapability, SegmentationVersion, Series } from '@/lib/api/types';
-import { formatDateTime, formatPercent, plural } from '@/lib/format';
+import { formatDateTime, formatMeasure, formatMm, formatPercent, plural } from '@/lib/format';
+import { surfaceToleranceMm } from '@/lib/masks/measure';
 import { threshold } from '@/lib/masks/ops';
 import { useMasks } from '../hooks';
+import { refusal } from '../masks/uploads';
 import { session } from '../session';
 import { caseId, findSeries, putSegmentation, structureInfo, track, useCase } from '../state/case';
-import { alignSlices, discardMaskEdits, dropMaskEdits, editsNotStored, imageValues, interpolateMask, keepMaskAsNew, liveVolumeMl, maskReady, replaceMask, runMaskOperation, saveMasks, sliceDrift, useMaskEdit } from '../state/masks';
-import { setOptions, useOptions } from '../state/tool-options';
+import {
+  alignSlices, describeSegmentation, discardMaskEdits, dropSegmentation, editsNotStored, imageValues, interpolateMask, keepMaskAsNew, liveVolumeMl, maskReady, putAnswer, replaceMask, restoreMaskVersion, runMaskOperation, saveMasks, sayNotReady,
+  sliceDrift, useMaskEdit,
+} from '../state/masks';
+import { setOptions, useOptions, valueRange } from '../state/tool-options';
 import { setView, useView, view } from '../state/view';
 import { EditableName } from './anatomy';
 
@@ -45,7 +50,8 @@ export function SegmentPanel() {
         {elsewhere.length > 0 && <Elsewhere list={elsewhere} selected={selected} />}
       </Section>
       {current && <Details key={current.id} segmentation={current} readOnly={readOnly} />}
-      {current && !readOnly && <Operations segmentation={current} all={segmentations} />}
+      {/* The limits of a threshold typed for one image say nothing about another. */}
+      {current && !readOnly && <Operations key={current.series_id} segmentation={current} all={segmentations} />}
       {dialog === 'auto' && series && <AutoDialog series={series} onClose={() => setDialog(null)} />}
       {dialog === 'new' && series && <NewDialog series={series} onClose={() => setDialog(null)} />}
     </>
@@ -92,8 +98,12 @@ async function storedFirst(s: Segmentation, refused: string): Promise<boolean> {
 }
 /** Drops the edits that are not stored, after asking. */
 async function discard(s: Segmentation): Promise<void> {
-  const ok = await confirm({ title: `Discard your edits to “${s.name}”?`, body: 'The edits that are not stored are dropped, and the stored version is loaded in their place.', confirmLabel: 'Discard edits', danger: true });
-  if (ok) await discardMaskEdits(s.id).catch((error: unknown) => toast.error('The stored version could not be loaded. Your edits are still here', error));
+  const deleted = useMaskEdit.getState().conflicts[s.id] === 'deleted';
+  const body = deleted ? 'The segmentation was deleted elsewhere or is no longer shared with you. It leaves the list, with your edits.' : 'The edits that are not stored are dropped, and the stored version is loaded in their place.';
+  // Storing goes on while the question is open.
+  const asked = session().masks.loadedVersion(s.id);
+  const ok = await confirm({ title: `Discard your edits to “${s.name}”?`, body, confirmLabel: 'Discard edits', danger: true });
+  if (ok) await discardMaskEdits(s.id, asked).catch((error: unknown) => toast.error('The stored version could not be loaded. Your edits are still here', error));
 }
 /** A copy of what the server holds. Edits it refused go into the copy; edits it does not have yet for another reason would be missing, so there is no copy then. */
 async function duplicate(s: Segmentation): Promise<void> {
@@ -115,46 +125,37 @@ function SegmentationRow({ segmentation: s, selected }: { segmentation: Segmenta
   const hidden = useView((v) => v.hiddenMasks[s.id]);
   const readOnly = useCase((c) => c.readOnly);
   // The number of voxels is read from the mask itself; its change here only says when to read again.
-  const { unsaved, refused } = useMaskEdit(useShallow((m) => ({ unsaved: m.unsaved[s.id], refused: s.id in m.conflicts, voxels: m.counts[s.id] })));
+  const { unsaved, refused } = useMaskEdit(useShallow((m) => ({ unsaved: m.unsaved[s.id], refused: m.conflicts[s.id], voxels: m.counts[s.id] })));
   const masks = useMasks();
   const failed = masks.error(s.id);
   // A volume shows 32 masks. One that is neither hidden nor loaded while all places are taken is not on the slices.
   const notShown = !hidden && !failed && s.voxel_count > 0 && !masks.isLoaded(s) && (masks.volumes.get(s.series_id)?.slots.filter(Boolean).length ?? 0) >= 32;
-  const update = async (body: Parameters<typeof api.segmentations.update>[1]) => {
-    putSegmentation({ ...s, ...body });
-    try {
-      putSegmentation(await api.segmentations.update(s.id, body));
-    } catch (error) {
-      // Only what was changed here goes back: the row may name a newer version of the mask by now.
-      const now = useCase.getState().segmentations.find((other) => other.id === s.id);
-      if (now) putSegmentation({ ...now, ...Object.fromEntries(Object.keys(body).map((key) => [key, s[key as keyof Segmentation]])) });
-      toast.error('The change was not saved', error);
-    }
-  };
   const remove = async () => {
     const ok = await confirm({ title: `Delete “${s.name}”?`, body: 'The mask and all its versions are deleted. A surface made from it is kept.', confirmLabel: 'Delete segmentation', danger: true });
     if (!ok) return;
     try {
       await api.segmentations.remove(s.id);
-      // Deleted on purpose, with whatever was not stored yet.
-      dropMaskEdits(s.id);
-      useCase.setState((c) => ({ segmentations: c.segmentations.filter((x) => x.id !== s.id) }));
-      if (view().selectedSegmentation === s.id) setView({ selectedSegmentation: null });
     } catch (error) {
-      toast.error('The segmentation was not deleted', error);
+      // Deleted elsewhere already, it only has to leave the list.
+      if (refusal(error) !== 'deleted') return void toast.error('The segmentation was not deleted', error);
     }
+    // Deleted on purpose, with whatever was not stored yet.
+    dropSegmentation(s.id);
   };
   return (
     <div onClick={() => setView({ selectedSegmentation: s.id })} className={clsx('group/row -mx-2 flex h-8 cursor-default items-center gap-1.5 rounded-md px-2 text-[13px]', selected ? 'bg-accent-soft' : 'hover:bg-raised')}>
       <button type="button" aria-label={`${hidden ? 'Show' : 'Hide'} ${s.name}`} aria-pressed={!hidden} onClick={(e) => { e.stopPropagation(); setView({ hiddenMasks: { ...view().hiddenMasks, [s.id]: !hidden } }); }} className={clsx('flex size-5 items-center justify-center rounded-sm hover:text-text', hidden ? 'text-faint' : 'text-dim')}>{hidden ? <EyeOff size={14} /> : <Eye size={14} />}</button>
-      <span onClick={(e) => e.stopPropagation()} className="flex items-center"><ColorPicker value={s.color} disabled={readOnly} label={`Color of ${s.name}`} onChange={(color) => void update({ color })} /></span>
-      <EditableName value={s.name} editing={editing} onEditing={(on) => !readOnly && setEditing(on)} onChange={(name) => void update({ name })} />
+      <span onClick={(e) => e.stopPropagation()} className="flex items-center"><ColorPicker value={s.color} disabled={readOnly} label={`Color of ${s.name}`} onChange={(color) => void describeSegmentation(s.id, { color })} /></span>
+      {editing ? <EditableName value={s.name} editing onEditing={setEditing} onChange={(name) => void describeSegmentation(s.id, { name })} /> : (
+        // For the keyboard and for screen readers. The row handles the click, which the mouse can make anywhere on it.
+        <button type="button" aria-pressed={selected} title={s.name} onDoubleClick={() => !readOnly && setEditing(true)} className="min-w-0 flex-1 cursor-default truncate rounded-sm text-left">{s.name}</button>
+      )}
       {failed && <Tooltip title="Mask not loaded" description={failed}><AlertCircle size={13} className="text-danger" /></Tooltip>}
       {notShown && <Tooltip title="Not shown" description="32 masks of this image are shown, which is the most at one time. Hide one of them to see this one."><EyeOff size={13} className="text-warn" aria-label="Not shown" /></Tooltip>}
-      {refused ? <Tooltip title="Edits not stored" description="A newer version was stored elsewhere. Select this segmentation to keep your edits as a new one or to discard them."><AlertCircle size={13} className="text-danger" aria-label="Edits not stored" /></Tooltip> : unsaved && <span className="size-1.5 rounded-full bg-warn" title="Not stored yet" />}
+      {refused ? <Tooltip title="Edits not stored" description={`${refused === 'deleted' ? 'It was deleted elsewhere or is no longer shared with you.' : 'A newer version was stored elsewhere.'} Select this segmentation to keep your edits as a new one or to discard them.`}><AlertCircle size={13} className="text-danger" aria-label="Edits not stored" /></Tooltip> : unsaved && <span className="size-1.5 rounded-full bg-warn" title="Not stored yet" />}
       {s.review_status === 'approved' && <Check size={13} className="text-ok" aria-label="Approved" />}
       {s.review_status === 'rejected' && <X size={13} className="text-danger" aria-label="Rejected" />}
-      <span className="num shrink-0 text-xs text-dim">{liveVolumeMl(s).toFixed(1)} mL</span>
+      <span className="num shrink-0 text-xs text-dim">{formatMeasure(liveVolumeMl(s), 'mL')}</span>
       <Menu align="end" trigger={<button type="button" aria-label={`Actions for ${s.name}`} onClick={(e) => e.stopPropagation()} className="flex size-5 items-center justify-center rounded-sm text-faint opacity-0 hover:text-text focus-visible:opacity-100 group-hover/row:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100"><MoreHorizontal size={14} /></button>} items={[
         { label: 'Rename', disabled: readOnly, onSelect: () => setTimeout(() => setEditing(true), 30) },
         { label: 'Duplicate', disabled: readOnly, onSelect: () => void duplicate(s) },
@@ -167,14 +168,31 @@ function SegmentationRow({ segmentation: s, selected }: { segmentation: Segmenta
 
 // ------------------------------------------------------------------ details
 
+/** The versions of a mask that the server keeps, with a way back to the earlier ones. */
+export function VersionList({ versions, current, onRestore }: { versions: SegmentationVersion[]; current: number; onRestore?: (version: number) => void }) {
+  return (
+    <ul className="mt-2 space-y-1">
+      {versions.map((v) => (
+        <li key={v.version} className="flex items-center gap-2">
+          <span className="num w-6 text-dim">{v.version}</span>
+          <span className="min-w-0 flex-1 truncate" title={v.note ?? undefined}>{v.note ?? (v.version === 1 ? 'Created' : 'Edited')} <span className="text-faint">{formatDateTime(v.created_at)}</span></span>
+          <span className="num text-xs text-dim">{formatMeasure(v.volume_ml, 'mL')}</span>
+          {onRestore && v.version !== current && <button type="button" className="text-xs text-accent hover:underline" onClick={() => onRestore(v.version)}>Restore</button>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; readOnly: boolean }) {
-  const { unsaved, failure, refused, keeping } = useMaskEdit(useShallow((m) => ({ unsaved: !!m.unsaved[s.id], failure: m.failure, refused: s.id in m.conflicts, keeping: !!m.keeping[s.id], voxels: m.counts[s.id] })));
+  const { unsaved, failure, refused, keeping, replacing } = useMaskEdit(useShallow((m) => ({ unsaved: !!m.unsaved[s.id], failure: m.failure, refused: m.conflicts[s.id], keeping: !!m.keeping[s.id], replacing: !!m.replacing[s.id], voxels: m.counts[s.id] })));
   // Loaded masks are counted, so the volume follows every version that arrives.
   const masks = useMasks();
   const [versions, setVersions] = useState<SegmentationVersion[] | null>(null);
   const [smoothing, setSmoothing] = useState<'none' | 'light' | 'standard'>('light');
   const busy = useCase((c) => c.jobs.some((j) => j.kind === 'mesh' && (j.status === 'running' || j.status === 'queued')));
   const info = structureInfo(s.structure);
+  const series = findSeries(s.series_id);
   const review = async (review_status: Segmentation['review_status']) => {
     if (!(await storedFirst(s, 'Not reviewed'))) return;
     // A review is a statement about voxels: about the version that is loaded here. The server takes it only while that is the newest one.
@@ -182,21 +200,22 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
     const loaded = seen !== null && seen > 0;
     if (review_status === 'approved' && !loaded) return void toast.warn('Not approved: this mask is not loaded', { description: masks.error(s.id) ?? 'Show it on the slices first.' });
     try {
-      putSegmentation(await api.segmentations.update(s.id, loaded ? { review_status, reviewed_version: seen } : { review_status }));
+      putAnswer(await api.segmentations.update(s.id, { review_status, reviewed_structure: s.structure, ...(loaded ? { reviewed_version: seen } : {}) }));
     } catch (e) {
       toast.error('The review was not saved', e);
-      // Refused because the mask was changed elsewhere: show what it is now.
-      if (e instanceof ApiError && e.status === 409) void api.segmentations.get(s.id).then(putSegmentation, () => undefined);
+      // Refused because the mask or what it stands for was changed elsewhere: show what it is now.
+      if (e instanceof ApiError && e.status === 409) void api.segmentations.get(s.id).then(putAnswer, () => undefined);
     }
   };
+  const listVersions = () => api.segmentations.versions(s.id).then(setVersions, (err: unknown) => toast.error('The versions could not be loaded', err));
   const restore = async (version: number) => {
     if (!(await storedFirst(s, 'Not restored'))) return;
     try {
-      putSegmentation(await api.segmentations.revert(s.id, version));
-      setVersions(await api.segmentations.versions(s.id));
+      await restoreMaskVersion(s.id, version);
     } catch (err) {
-      toast.error('The version was not restored', err);
+      return void toast.error('The version was not restored', err);
     }
+    await listVersions();
   };
   const build = async () => {
     if (!(await storedFirst(s, 'Surface not built'))) return;
@@ -213,15 +232,15 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
       {refused ? (
         <div className="mb-3">
           <Banner tone="danger" title="Your edits are not stored">
-            <p>A newer version of this segmentation was stored in the meantime, by someone else or in another window. Your edits are kept here until you decide.</p>
+            <p>{refused === 'deleted' ? 'This segmentation was deleted in the meantime, or it is no longer shared with you.' : 'A newer version of this segmentation was stored in the meantime, by someone else or in another window.'} Your edits are kept here until you decide.</p>
             <div className="mt-2 flex flex-wrap gap-1.5">
-              <Button size="sm" variant="primary" loading={keeping} onClick={() => void keepMaskAsNew(s.id)}>Keep as new segmentation</Button>
-              <Button size="sm" disabled={keeping} onClick={() => void discard(s)}>Discard edits</Button>
+              <Button size="sm" variant="primary" loading={keeping} disabled={replacing} onClick={() => void keepMaskAsNew(s.id)}>Keep as new segmentation</Button>
+              <Button size="sm" loading={replacing} disabled={keeping} onClick={() => void discard(s)}>Discard edits</Button>
             </div>
           </Banner>
         </div>
       ) : failure && unsaved ? (
-        <div className="mb-3"><Banner tone="danger" title="Your edits are not stored" action={<Button size="sm" onClick={() => void discard(s)}>Discard edits</Button>}>{failure} They are kept here, and storing them is tried again.</Banner></div>
+        <div className="mb-3"><Banner tone="danger" title="Your edits are not stored" action={<Button size="sm" loading={replacing} onClick={() => void discard(s)}>Discard edits</Button>}>{failure} They are kept here, and storing them is tried again.</Banner></div>
       ) : null}
       <div className="mb-3 flex flex-wrap items-center gap-1.5">
         <MethodBadge method={s.method} />
@@ -229,7 +248,7 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
         {s.edited_fraction ? <Badge tone="neutral">{formatPercent(s.edited_fraction)} edited</Badge> : null}
       </div>
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
-        <Datum label="Volume">{liveVolumeMl(s).toFixed(2)} mL</Datum>
+        <Datum label="Volume">{formatMeasure(liveVolumeMl(s), 'mL')}</Datum>
         <Datum label="Structure">{info?.label ?? s.structure}</Datum>
         {s.confidence && <Datum label="Confidence" title={s.confidence.basis}>{formatPercent(s.confidence.score)}</Datum>}
         {s.quality && <Datum label="Separate parts">{s.quality.components}</Datum>}
@@ -249,25 +268,19 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
       <div className="mt-4 border-t border-line pt-3">
         <p className="mb-2 text-[13px] text-dim">{s.mesh_id ? (s.mesh_outdated || unsaved ? 'The surface was made from an earlier state of this mask.' : 'The surface matches this mask.') : 'No surface has been made from this mask.'}</p>
         {!readOnly && (
-          <div className="flex items-end gap-2">
-            <SelectField small label="Smoothing" value={smoothing} onChange={(v) => setSmoothing(v as typeof smoothing)} options={[{ value: 'none', label: 'None', description: 'Follows every voxel' }, { value: 'light', label: 'Light', description: 'At most half a voxel' }, { value: 'standard', label: 'Standard', description: 'At most one voxel' }]} />
-            <Button size="sm" loading={busy} disabled={s.voxel_count === 0 && !unsaved} onClick={() => void build()}>{s.mesh_id ? 'Update surface' : 'Build surface'}</Button>
-          </div>
+          <>
+            <div className="flex items-end gap-2">
+              <SelectField small label="Smoothing" value={smoothing} onChange={(v) => setSmoothing(v as typeof smoothing)} options={[{ value: 'none', label: 'None', description: 'Voxel steps stay visible' }, { value: 'light', label: 'Light', description: 'Steps rounded off' }, { value: 'standard', label: 'Standard', description: 'Smoothest' }]} />
+              <Button size="sm" loading={busy} disabled={s.voxel_count === 0 && !unsaved} onClick={() => void build()}>{s.mesh_id ? 'Update surface' : 'Build surface'}</Button>
+            </div>
+            {series && <p className="mt-1.5 text-xs text-faint">At every setting the surface stays within {formatMm(surfaceToleranceMm(series.affine, series.to_world))} of the voxels. If that is not possible, the model says so on the page of the case.</p>}
+          </>
         )}
       </div>
 
-      <details className="mt-3 text-[13px]" onToggle={(e) => e.currentTarget.open && void api.segmentations.versions(s.id).then(setVersions, (err: unknown) => toast.error('The versions could not be loaded', err))}>
+      <details className="mt-3 text-[13px]" onToggle={(e) => e.currentTarget.open && void listVersions()}>
         <summary className="cursor-pointer text-dim hover:text-text">Versions ({s.version})</summary>
-        <ul className="mt-2 space-y-1">
-          {(versions ?? []).map((v) => (
-            <li key={v.version} className="flex items-center gap-2">
-              <span className="num w-6 text-dim">{v.version}</span>
-              <span className="min-w-0 flex-1 truncate" title={v.note ?? undefined}>{v.note ?? (v.version === 1 ? 'Created' : 'Edited')} <span className="text-faint">{formatDateTime(v.created_at)}</span></span>
-              <span className="num text-xs text-dim">{v.volume_ml.toFixed(1)} mL</span>
-              {!readOnly && v.version !== s.version && <button type="button" className="text-xs text-accent hover:underline" onClick={() => void restore(v.version)}>Restore</button>}
-            </li>
-          ))}
-        </ul>
+        <VersionList versions={versions ?? []} current={s.version} onRestore={readOnly ? undefined : (version) => void restore(version)} />
       </details>
     </Section>
   );
@@ -278,12 +291,12 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
 function BrushSettings() {
   const tool = useView((s) => s.tool);
   const seriesId = useView((s) => s.seriesId);
+  const selected = useView((s) => s.selectedSegmentation);
   const { brush, grow } = useOptions(useShallow((s) => ({ brush: s.brush, grow: s.grow })));
-  const series = findSeries(seriesId);
-  // The range starts as the visible window of the image.
-  useEffect(() => {
-    if (series && brush.low === 0 && brush.high === 0) setOptions('brush', { low: series.intensity.p50, high: series.intensity.p99 });
-  }, [series, brush.low, brush.high]);
+  // The tools compare with the values of the image the mask belongs to, which need not be the one in view.
+  const series = findSeries(useCase((c) => c.segmentations.find((s) => s.id === selected)?.series_id) ?? seriesId);
+  const range = series && valueRange(series);
+  const limitTo = (change: Partial<NonNullable<typeof range>>) => series && range && setOptions('brush', { ranges: { ...brush.ranges, [series.id]: { ...range, ...change } } });
   if (!['brush', 'eraser', 'contour', 'polygon', 'grow'].includes(tool)) return null;
   const painting = tool === 'brush' || tool === 'eraser';
   return (
@@ -300,12 +313,15 @@ function BrushSettings() {
         ) : tool !== 'eraser' ? (
           <>
             <Switch label="Only values in a range" checked={brush.limit} onChange={(limit) => setOptions('brush', { limit })} />
-            {brush.limit && series && (
-              <div className="flex items-center gap-2 text-[13px]">
-                <NumberField value={brush.low} min={series.intensity.min} max={brush.high} step={1} decimals={0} ariaLabel="Lowest value" onChange={(low) => setOptions('brush', { low })} />
-                <span className="text-dim">to</span>
-                <NumberField value={brush.high} min={brush.low} max={series.intensity.max} step={1} decimals={0} ariaLabel="Highest value" onChange={(high) => setOptions('brush', { high })} />
-                {series.unit === 'HU' && <span className="text-dim">HU</span>}
+            {brush.limit && series && range && (
+              <div>
+                <div className="flex items-center gap-2 text-[13px]">
+                  <NumberField value={range.low} min={series.intensity.min} max={range.high} step={1} decimals={0} ariaLabel="Lowest value" onChange={(low) => limitTo({ low })} />
+                  <span className="text-dim">to</span>
+                  <NumberField value={range.high} min={range.low} max={series.intensity.max} step={1} decimals={0} ariaLabel="Highest value" onChange={(high) => limitTo({ high })} />
+                  {series.unit === 'HU' && <span className="text-dim">HU</span>}
+                </div>
+                {series.id !== seriesId && <p className="mt-1.5 text-xs text-dim">Values of “{series.description}”, the image this mask belongs to, not of the one in view.</p>}
               </div>
             )}
             <Switch label="Leave other masks untouched" checked={brush.protect} onChange={(protect) => setOptions('brush', { protect })} />
@@ -362,7 +378,7 @@ function Operations({ segmentation, all }: { segmentation: Segmentation; all: Se
         </div>
         {tilted && (
           <p className="text-xs text-dim">
-            The {plane} slices on screen cut through the layers of this image, so an outline need not lie in one layer. <button type="button" className="text-accent hover:underline" onClick={() => alignSlices(series, plane)}>Align slices</button> before you outline.
+            The {plane} slices on screen cut through the layers of this image, so an outline can lie in several of them. <button type="button" className="text-accent hover:underline" onClick={() => alignSlices(series, plane)}>Align slices</button> before you outline, and erase what you outlined before.
           </p>
         )}
         {partners.length > 0 && (
@@ -388,7 +404,8 @@ async function combineWith(otherId: string, kind: 'union' | 'subtract' | 'inters
 }
 function thresholdMask(target: Segmentation, low: number, high: number, how: 'replace' | 'within'): void {
   const series = findSeries(target.series_id);
-  if (!series || !maskReady(target.id)) return toast.info('The mask is still loading.');
+  if (!series) return;
+  if (!maskReady(target.id)) return sayNotReady(target.id);
   // The values of the frame that is shown. They are fetched when they are not in memory.
   const data = imageValues(series);
   if (!data) return toast.info('The image of this mask is still loading', { description: 'Try again in a moment.' });

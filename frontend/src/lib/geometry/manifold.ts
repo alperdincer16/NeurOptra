@@ -9,7 +9,7 @@
  *     fromManifold(keep(solid(skull, 'The skull').subtract(solid(cutter)))));
  */
 import Module, { type Manifold, type ManifoldToplevel } from 'manifold-3d';
-import { checkSolidity, closedForm } from './audit';
+import { requireSolid } from './audit';
 import { GeometryError, type ToolSolid } from './contract';
 import type { MeshData } from './mesh';
 import { buildToolMesh } from './tools';
@@ -119,8 +119,7 @@ function fromStatus(code: string, what = 'This surface'): GeometryError {
  * the kernel never merges triangles of flat areas: the surface away from a cut stays as it is.
  */
 export function toManifold(wasm: ManifoldToplevel, mesh: MeshData, what = 'This surface'): Manifold {
-  const closed = closedForm(mesh);
-  if (!closed) throw new GeometryError('not_solid', checkSolidity(mesh, what).problem ?? `${what} is not a closed solid.`);
+  const closed = requireSolid(mesh, what);
   const triangles = closed.indices.length / 3;
   const faceID = new Uint32Array(triangles);
   for (let t = 0; t < triangles; t++) faceID[t] = t;
@@ -135,7 +134,7 @@ export function toManifold(wasm: ManifoldToplevel, mesh: MeshData, what = 'This 
   }
   if (!(manifold.volume() > 0)) {
     manifold.delete();
-    throw new GeometryError('not_solid', checkSolidity(closed, what).problem ?? `${what} encloses no volume.`);
+    throw new GeometryError('not_solid', `${what} encloses no volume.`);
   }
   return manifold;
 }

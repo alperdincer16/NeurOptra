@@ -1,16 +1,22 @@
 /**
  * Saving. Geometry is stored first, as immutable versions; then the plan that refers to it.
  * The user can go on working meanwhile: what changed since is saved in the next round.
+ *
+ * A refusal is not the end of the work. When there was no answer, saving is tried again. What
+ * somebody else has changed is taken over, or the user decides about it. Work that its plan cannot
+ * hold any more can be kept as a new plan.
  */
-import { confirm } from '@/components/ui';
+import { confirm, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
-import type { Mesh, MeshVersion, Plan, PlanData } from '@/lib/api/types';
-import { session } from '../session';
-import { caseId, findMesh, putPlan, useCase } from './case';
-import { finalId, remapIds } from './ids';
+import type { Plan, PlanData } from '@/lib/api/types';
+import { useAuth } from '@/lib/auth';
+import { caseId, checkAccess, putPlan, refreshPlans, takeRefusal, useCase } from './case';
+import { Again, decideCorrection, disputedIn, dropShapes, dropStructure, forgetCorrections, Missing, noAnswer, noteStored, settle, storeGeometry, takeBack, withdraw } from './corrections';
+import { withFinalIds } from './ids';
 import { pending, useBusy } from './operations';
-import { applyIds, localVersions, openPlan, replaced, usePlan, type PlanDocument, type VersionInfo } from './plan';
-import { newId, referencedIds } from './plan-data';
+import { usePlan, type Conflict, type PlanDocument, type PlanMeta } from './plan';
+import { ownShapes } from './rescue';
+import { loadPlan, openedAs, showPlan } from './show-plan';
 import { useUi } from './ui';
 
 const QUIET_MS = 2500;
@@ -19,39 +25,82 @@ const LONGEST_MS = 20_000;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let dirtySince = 0;
 let running: Promise<void> | null = null;
+/** This save has sent the plan itself. What else is heard of it until the save has ended can be older or newer than the answer. */
+let sending = false;
 let failures = 0;
 /** Counts the plans that were opened. A save that is still under way belongs to the plan it began with. */
 let opened = 0;
-/** The state of the plan that the user agreed to give up, so that the question is asked once */
-let givenUp: readonly unknown[] | null = null;
-/** What saving would store of the plan as it is now */
-const unsaved = (): readonly unknown[] => {
-  const { document, meta } = usePlan.getState();
-  return [document, meta.name, meta.description, meta.approach, meta.preferred];
+
+/** What is known about the plan that is open. Another one starts without any of it. */
+const nothingKnown = () => {
+  const { meta } = usePlan.getState();
+  const origin = openedAs();
+  return {
+    /** Whether it was the preferred plan when the server last said so. Others can move the mark, so only a change made here is sent. */
+    preferred: meta.preferred,
+    /** The content the server has, as far as it is known */
+    stored: origin?.data && origin.id === meta.id ? textOf(origin.data, origin) : null,
+    /** What was sent without getting an answer, with the mark the plan had here then. The server can have any of it. */
+    sent: new Map<string, Set<boolean>>(),
+    /** A new plan that was asked for without getting an answer, and the plans there were before: it can exist all the same */
+    asked: null as { name: string; others: string[] } | null,
+    /** The steps of the history that are stored */
+    steps: new Set<string>(),
+    /** The plan as it was when the user agreed to give it up, so that the question is asked once */
+    givenUp: null as Content | null,
+    /** The plan as it is when it differs from the stored one only because it followed the case: nobody here has changed anything */
+    followed: null as string | null,
+  };
 };
+let known = nothingKnown();
+const MOST_SENT = 20;
+function noteSent(text: string, preferred: boolean): void {
+  known.sent.set(text, (known.sent.get(text) ?? new Set()).add(preferred));
+  // The first one is the most likely to have arrived: it was on its way when the connection broke.
+  if (known.sent.size > MOST_SENT) known.sent.delete([...known.sent.keys()][1]);
+}
+
+/** The content of a plan as one text. The step that is shown does not count: looking is no change. */
+function textOf(data: PlanData | null, { name, description, approach }: Pick<Plan, 'name' | 'description' | 'approach'>): string {
+  return JSON.stringify([{ ...data, active_stage_id: null }, name, description || null, approach || null]);
+}
+/** All that a save would take care of */
+interface Content { document: PlanDocument; meta: PlanMeta }
+const content = (): Content => {
+  const { document, meta } = usePlan.getState();
+  return { document, meta };
+};
+const contentsOf = ({ document, meta }: Content): string => JSON.stringify([textOf(document.data, meta), document.corrected, meta.preferred]);
+const contents = (): string => contentsOf(content());
 
 /** Saves shortly after the last change, and at least every 20 seconds while changes go on. */
 export function startAutosave(): () => void {
   forget();
-  settled.clear();
-  const unsubscribe = usePlan.subscribe((state, before) => {
-    // Document and description are new and nothing can be undone: another plan was opened.
-    if (state.document !== before.document && state.meta !== before.meta && !state.past.length && !state.future.length) forget();
-    if (state.status !== 'dirty' || useCase.getState().readOnly) return;
-    if (before.status !== 'dirty') dirtySince = Date.now();
-    if (state.document !== before.document || state.meta !== before.meta) schedule(Math.min(QUIET_MS, Math.max(0, dirtySince + LONGEST_MS - Date.now())));
-  });
+  const stops = [
+    usePlan.subscribe((state, before) => {
+      const changed = state.document !== before.document;
+      // Document and description are new and nothing can be undone: another plan was opened.
+      if (changed && state.meta !== before.meta && !state.past.length && !state.future.length) forget();
+      // The correction in question was undone: there is nothing to decide any more.
+      if (changed && state.status === 'conflict' && state.conflict?.kind === 'correction' && !disputedIn(state.document)) return goOn();
+      if (state.status !== 'dirty' || useCase.getState().readOnly) return;
+      if (before.status !== 'dirty') dirtySince = Date.now();
+      if (changed || before.status !== 'dirty' || state.meta !== before.meta) schedule(Math.min(QUIET_MS, Math.max(0, dirtySince + LONGEST_MS - Date.now())));
+    }),
+    // The person may change the case again: what had to wait is stored.
+    useCase.subscribe((state, before) => before.readOnly && !state.readOnly && hasUnsaved() && void save()),
+    useCase.subscribe((state, before) => state.plans !== before.plans && followMark()),
+  ];
   const warn = (event: BeforeUnloadEvent) => {
-    if (hasUnsaved()) event.preventDefault();
+    if (hasUnsaved() || pending.current) event.preventDefault();
   };
-  const hidden = () => document.visibilityState === 'hidden' && hasUnsaved() && void save();
+  const hidden = () => document.visibilityState === 'hidden' && hasUnsaved() && !isGivenUp() && void save();
   window.addEventListener('beforeunload', warn);
   document.addEventListener('visibilitychange', hidden);
   return () => {
-    unsubscribe();
+    stops.forEach((stop) => stop());
     clearTimeout(timer);
     forget();
-    settled.clear();
     window.removeEventListener('beforeunload', warn);
     document.removeEventListener('visibilitychange', hidden);
   };
@@ -60,25 +109,68 @@ export function startAutosave(): () => void {
 function forget(): void {
   opened += 1;
   failures = 0;
-  givenUp = null;
-  replaced.clear();
+  known = nothingKnown();
+  forgetCorrections();
 }
 const schedule = (ms: number) => {
   clearTimeout(timer);
   timer = setTimeout(() => void save(), ms);
 };
+
+/** Whether something here is not stored. Of a case that can only be viewed, that is what was done while it could be changed. */
 export const hasUnsaved = (): boolean => {
-  const { status } = usePlan.getState();
-  return !useCase.getState().readOnly && status !== 'saved';
+  const { readOnly, ended } = useCase.getState();
+  return usePlan.getState().status !== 'saved' && (!readOnly || (ended !== null && known.followed !== contents()));
 };
+/** The steps of the history that are not stored, for a message */
+export const unsavedSteps = (): string[] => [...new Set(usePlan.getState().past.filter((entry) => !known.steps.has(entry.id)).map((entry) => entry.label))];
+/** Whether the user has agreed to lose what is not stored of the plan as it is now. Ids can have become final since. */
+export const isGivenUp = (): boolean => known.givenUp !== null && contentsOf(withFinalIds(known.givenUp)) === contents();
+
+/** For what the plan takes over from the case. As long as nothing else is new here, a newer version of the plan simply takes its place. */
+export function following(change: () => void): void {
+  const isFollowed = usePlan.getState().status === 'saved' || (known.followed !== null && known.followed === contents());
+  change();
+  if (isFollowed) known.followed = contents();
+}
+
+/** Whether the server has the plan as the preferred one. A mark that was changed here and is not stored yet stays. */
+function hearMark(told: boolean): void {
+  const { meta } = usePlan.getState();
+  const isOwn = meta.preferred !== known.preferred;
+  known.preferred = told;
+  for (const text of known.sent.keys()) known.sent.set(text, new Set([told])); // whatever was sent is older
+  if (!isOwn && told !== meta.preferred) following(() => usePlan.setState({ meta: { ...meta, preferred: told } }));
+}
+/** The list of plans is newer: somebody else has moved the mark, or another plan got it here. */
+function followMark(): void {
+  const { id } = usePlan.getState().meta;
+  const listed = useCase.getState().plans.find((plan) => plan.id === id);
+  const isOpen = sending || [...known.sent.values()].some((marks) => marks.has(!known.preferred)); // a change of the mark got no answer
+  if (listed && !isOpen) hearMark(listed.is_preferred);
+}
 
 /** Saves now. Resolves when everything up to this moment is stored, or saving failed. */
 export async function save(): Promise<void> {
-  if (useCase.getState().readOnly || usePlan.getState().status === 'conflict') return;
+  // Nothing is stored before the user has decided about a conflict, also one that came up while this waited.
+  const waits = () => useCase.getState().readOnly || usePlan.getState().status === 'conflict';
+  if (waits()) return;
   clearTimeout(timer);
   while (running) await running;
-  if (!hasUnsaved()) return;
-  running = run().finally(() => (running = null));
+  if (waits() || !hasUnsaved()) return;
+  await alone(run);
+}
+/** Resolves when nothing is being stored or taken back any more. */
+export async function idle(): Promise<void> {
+  while (running) await running;
+}
+/** One task at a time tells the server what is done here. */
+async function alone(task: () => Promise<void>): Promise<void> {
+  while (running) await running;
+  running = task().finally(() => {
+    running = null;
+    sending = false;
+  });
   await running;
 }
 
@@ -89,364 +181,361 @@ export async function ensureStored(): Promise<string> {
   // Something may change while saving.
   for (let i = 0; i < 3 && (i === 0 || usePlan.getState().status === 'dirty'); i++) await save();
   const { meta, saveError } = usePlan.getState();
-  if (!meta.id || hasUnsaved()) throw new Error(saveError ?? (useCase.getState().readOnly ? 'This case has no saved plan yet, and you can only view it.' : 'The plan could not be saved.'));
+  const { readOnly, ended } = useCase.getState();
+  if (!meta.id || hasUnsaved()) throw new Error(ended ?? saveError ?? (readOnly ? 'This case has no saved plan yet, and you can only view it.' : 'The plan could not be saved.'));
   return meta.id;
 }
 
 /**
- * Before another plan takes the place of the open one: stores what is not saved yet. When that is
- * not possible the user decides whether those changes may go. False means: stay with this plan.
+ * Before another plan takes the place of the open one, or the workstation is left: what a tool
+ * still holds back is finished, and what is not saved yet is stored. When that is not possible the
+ * user decides whether those changes may go. False means: stay with this plan.
  */
 export async function leavePlan(): Promise<boolean> {
-  if (hasUnsaved() && givenUp && unsaved().every((value, i) => value === givenUp![i])) return true;
-  // Something may change while saving.
-  for (let i = 0; i < 3 && (i === 0 || usePlan.getState().status === 'dirty'); i++) await save();
-  if (!hasUnsaved()) return true;
-  const { status, saveError, meta } = usePlan.getState();
-  if (status === 'conflict') {
-    useUi.setState({ dialog: 'conflict' }); // it offers both ways out
-    return false;
+  // While this waits for the server or for the user, the work can go on: whatever is new then goes the same way.
+  for (let tries = 0; ; ) {
+    await pending.current?.finish();
+    const working = useBusy.getState().label;
+    if (working) {
+      // Its result belongs to this plan.
+      toast.info('Please wait', { description: `“${working}” is still running.` });
+      return false;
+    }
+    if (running) {
+      await running; // when two plans are chosen one after the other, this can be what the first question has led to
+      continue;
+    }
+    if (!hasUnsaved() || isGivenUp()) return true;
+    const { status, saveError, meta } = usePlan.getState();
+    if (status === 'conflict') {
+      useUi.setState({ dialog: 'conflict' }); // it offers the ways out
+      return false;
+    }
+    if (tries === 0 || (tries < 3 && status === 'dirty')) {
+      tries += 1;
+      await save();
+      continue;
+    }
+    const ok = await confirm({
+      title: `“${meta.name}” is not saved`,
+      body: `${useCase.getState().ended ?? saveError ?? 'The latest changes are not stored yet.'} If you go on, ${meta.id ? 'the changes since it was last saved are lost' : 'this plan is lost'}.`,
+      confirmLabel: 'Discard changes',
+      danger: true,
+    });
+    if (!ok) return false;
+    // A save can still be under way. Whatever is done until it has ended is not part of the answer.
+    const agreed = content();
+    const plan = opened;
+    await alone(async () => {
+      if (plan !== opened || !hasUnsaved()) return; // it was stored while the question was open
+      clearTimeout(timer);
+      known.givenUp = agreed;
+      usePlan.setState({ retrying: false });
+      await takeBack();
+    });
   }
-  const ok = await confirm({
-    title: `“${meta.name}” is not saved`,
-    body: `${saveError ?? 'The latest changes are not stored yet.'} If you go on, ${meta.id ? 'the changes since it was last saved are lost' : 'this plan is lost'}.`,
-    confirmLabel: 'Discard changes',
-    danger: true,
-  });
-  if (ok) givenUp = unsaved();
-  return ok;
+}
+/** The open plan was deleted: nothing of it is stored or asked about. */
+export async function dropPlan(): Promise<void> {
+  await dropWork();
+  // Somebody else deleted it, and the user discards what is not stored. Corrections that are in the case already are part of that.
+  if (usePlan.getState().conflict?.kind === 'deleted') await alone(takeBack);
+}
+/** Nothing that is held back or computed for this plan may reach the one that takes its place. */
+async function dropWork(): Promise<void> {
+  pending.current?.drop();
+  await pending.current?.finish(); // strokes that are being written already cannot be dropped: they go with this plan
+  await endWork();
+}
+/** Stops the calculation that is running, or waits until it has ended when it cannot be stopped. */
+export async function endWork(): Promise<void> {
+  useBusy.getState().stop?.();
+  while (useBusy.getState().label) {
+    await new Promise<void>((resolve) => {
+      const stop = useBusy.subscribe(({ label }) => {
+        if (label) return;
+        stop();
+        resolve();
+      });
+    });
+    // What it has computed is written right after the task has ended.
+    await new Promise((resolve) => setTimeout(resolve));
+  }
 }
 
+// ------------------------------------------------------------- storing
+
+/** The case can change again and again while the plan is being stored. */
+const MOST_ROUNDS = 8;
+interface Attempt {
+  /** Another plan may be opened while this one is being stored. Nothing of this one is written into it. */
+  gone: () => boolean;
+  /** Shapes that the server had lost were given to it again */
+  renewed: boolean;
+}
 async function run(): Promise<void> {
-  const { document, meta } = usePlan.getState();
   const plan = opened;
-  // Another plan may be opened while this one is being stored. Nothing of this one is written into it.
-  const gone = () => plan !== opened;
-  usePlan.setState({ status: 'saving', saveError: null });
-  try {
-    if (!meta.id && !(await createPlan(gone))) return;
-    const stored = await storeGeometry(document, gone);
-    if (!stored) return;
-    const current = usePlan.getState().meta;
-    const saved = await api.plans.save(current.id!, {
-      revision: current.revision,
-      name: current.name,
-      description: current.description ?? undefined,
-      approach: current.approach ?? undefined,
-      is_preferred: current.preferred,
+  const attempt: Attempt = { gone: () => plan !== opened, renewed: false };
+  for (let round = 1; ; round++) {
+    usePlan.setState({ status: 'saving', saveError: null, retrying: false });
+    try {
+      return await store(attempt);
+    } catch (error) {
+      if (attempt.gone()) return;
+      try {
+        if (!(await sortOut(error, attempt)) || attempt.gone()) return;
+        if (round === MOST_ROUNDS) throw new Error('The case is being changed at the same time. Try again in a moment.');
+      } catch (last) {
+        if (!attempt.gone()) failed(last);
+        return;
+      }
+    }
+  }
+}
+
+async function store({ gone }: Attempt): Promise<void> {
+  await settle(gone);
+  if (gone()) return;
+  dropShapes();
+  const { document, past } = usePlan.getState();
+  const meshId = disputedIn(document);
+  if (meshId) {
+    // The question is about what others have made. A correction from here that was undone since is none of it.
+    if (await withdraw(meshId, gone)) throw new Again();
+    return void decide({ kind: 'correction', meshId });
+  }
+  if (!usePlan.getState().meta.id && !(await createPlan(gone))) return;
+  const stored = await storeGeometry(document, gone);
+  if (!stored) return;
+
+  const { meta, savedAt } = usePlan.getState();
+  const text = textOf(stored.data, meta);
+  const marked = meta.preferred !== known.preferred;
+  let answer = { revision: meta.revision, is_preferred: known.preferred, updated_at: savedAt };
+  // When only the case had to be told, the plan is stored as it is. As long as it is open what became of an earlier save, the server can have something else.
+  if (marked || text !== known.stored || known.sent.size) {
+    const isOwn = contentsOf({ document: stored, meta }) !== known.followed;
+    sending = true;
+    const saved = await api.plans.save(meta.id!, {
+      revision: meta.revision,
+      name: meta.name,
+      description: meta.description ?? undefined,
+      approach: meta.approach ?? undefined,
+      is_preferred: marked ? meta.preferred : undefined,
       data: stored.data,
+    }).catch((error: unknown) => {
+      if (noAnswer(error) && !gone()) {
+        noteSent(text, meta.preferred);
+        // The server can have a change that was made here. Who takes it back changes something, also when the plan is as it was before.
+        if (isOwn) known.followed = null;
+      }
+      throw error;
     });
     putPlan(saved);
     if (gone()) return;
-    failures = 0;
-    usePlan.setState((state) => ({
-      meta: { ...state.meta, revision: saved.revision },
-      savedAt: saved.updated_at,
-      // Something may have changed while saving; compare what was sent with what is there now.
-      status: state.document === document || sameContent(state.document, stored) ? 'saved' : 'dirty',
-    }));
-    if (usePlan.getState().status === 'dirty') schedule(QUIET_MS);
-  } catch (error) {
-    if (gone()) return;
-    if (error instanceof ApiError && error.code === 'revision_conflict') {
-      usePlan.setState({ status: 'conflict', saveError: 'Somebody else saved this plan in the meantime.' });
-      useUi.setState({ dialog: 'conflict' }); // nothing is saved from here on until this is decided
-      return;
-    }
-    failures += 1;
-    usePlan.setState({ status: 'failed', saveError: error instanceof Error ? error.message : 'Saving failed.' });
-    if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) {
-      setTimeout(() => usePlan.getState().status === 'failed' && void save(), Math.min(60_000, 3000 * 2 ** failures));
-    }
+    answer = saved;
   }
+  failures = 0;
+  noteStored(stored);
+  noteMark(answer.is_preferred);
+  Object.assign(known, { stored: text, sent: new Map(), followed: null, steps: new Set(past.map((entry) => entry.id)) });
+  usePlan.setState((state) => {
+    const preferred = state.meta.preferred === meta.preferred ? answer.is_preferred : state.meta.preferred;
+    // Something may have changed while saving; compare what was sent with what is there now.
+    const same = preferred === answer.is_preferred && textOf(state.document.data, state.meta) === text && JSON.stringify(state.document.corrected) === JSON.stringify(stored.corrected);
+    return { meta: { ...state.meta, revision: answer.revision, preferred }, savedAt: answer.updated_at, status: same ? 'saved' : 'dirty' };
+  });
+  if (usePlan.getState().status === 'dirty') schedule(QUIET_MS);
 }
-
-/** Whether two states of the plan hold the same. The step that is shown is not a change of the plan: looking stores nothing. */
-const sameContent = (a: PlanDocument, b: PlanDocument): boolean =>
-  a.corrected === b.corrected && (Object.keys({ ...a.data, ...b.data }) as (keyof PlanData)[]).every((key) => key === 'active_stage_id' || a.data[key] === b.data[key]);
-const written = (document: PlanDocument): string => JSON.stringify({ ...document, data: { ...document.data, active_stage_id: null } });
+/** The server says whether this is the preferred plan. When it has lost the mark, the list shows which other plan has got it. */
+function noteMark(told: boolean): void {
+  if (known.preferred && !told) void refreshPlans().catch(() => undefined);
+  known.preferred = told;
+}
 
 /** False when another plan was opened meanwhile. The new one exists then, but it is not this one. */
 async function createPlan(gone: () => boolean): Promise<boolean> {
   const { meta } = usePlan.getState();
+  const body = { name: meta.name, approach: meta.approach ?? undefined, description: meta.description ?? undefined, data: { schema: 1, stages: [], active_stage_id: null, viewpoints: [], critical_mesh_ids: [] } as PlanData };
+  const others = useCase.getState().plans.map((plan) => plan.id);
   // An empty envelope first: simulated meshes need the plan they belong to.
-  const plan = await api.plans.create(caseId(), { name: meta.name, approach: meta.approach ?? undefined, description: meta.description ?? undefined, data: { schema: 1, stages: [], active_stage_id: null, viewpoints: [], critical_mesh_ids: [] } });
+  const plan = (known.asked && (await lostPlan(known.asked))) ?? await api.plans.create(caseId(), body).catch((error: unknown) => {
+    known.asked = noAnswer(error) ? { name: meta.name, others } : null;
+    throw error;
+  });
   putPlan(plan);
   if (gone()) return false;
+  known.asked = null;
   usePlan.setState((state) => ({ meta: { ...state.meta, id: plan.id, revision: plan.revision } }));
+  hearMark(plan.is_preferred);
   const url = new URL(window.location.href);
   url.searchParams.set('plan', plan.id);
   window.history.replaceState(null, '', url);
   return true;
 }
-
-/** Nearest ancestor that the server knows; steps skipped by undo or merging have no version there. */
-function storedParent(versionId: string | null, map: Map<string, string>): string | null {
-  let id = versionId;
-  while (id) {
-    const known = map.get(id);
-    if (known) return known;
-    const local = localVersions.get(id);
-    if (!local) return finalId(id);
-    id = local.parent;
-  }
-  return null;
+/** The empty plan of which the server never said that it made it */
+async function lostPlan({ name, others }: { name: string; others: string[] }): Promise<Plan | undefined> {
+  await refreshPlans();
+  const me = useAuth.getState().auth?.user?.id;
+  return useCase.getState().plans.find((plan) => plan.name === name && !plan.stage_count && (!me || plan.created_by.id === me) && !others.includes(plan.id));
 }
 
-let storing = false;
-/**
- * Surfaces of the case as saving leaves them. The plan asked for these changes, so it must not
- * follow them in turn: that would put back what the user has undone meanwhile.
- */
-function putMeshes(change: (meshes: Mesh[]) => Mesh[]): void {
-  storing = true;
-  try {
-    useCase.setState((s) => ({ meshes: change(s.meshes) }));
-  } finally {
-    storing = false;
-  }
-}
-/** Whether the change of the case's surfaces that is announced right now was made by saving the plan. */
-export const storesMeshes = (): boolean => storing;
+// ----------------------------------------------------------- refusals
 
-/** Structures whose reconstruction saving has changed since the case was opened */
-const settled = new Set<string>();
-/** The structure as the server has it after saving changed its reconstruction. */
-function putCurrent(record: Mesh): void {
-  settled.add(record.id);
-  putMeshes((meshes) => meshes.map((mesh) => (mesh.id === record.id ? record : mesh)));
-}
-/**
- * The surfaces of the case after a change that saving did not make. An answer that the server gave
- * before saving changed a reconstruction can arrive after it: it is older than what is known and
- * does not count, or the plan would follow the structure back to what it was.
- */
-export function newestMeshes(meshes: Mesh[], before: Mesh[]): Mesh[] {
-  const known = new Map(before.map((mesh) => [mesh.id, mesh]));
-  const late = new Set(meshes.filter((mesh) => settled.has(mesh.id) && Date.parse(mesh.updated_at) < Date.parse(known.get(mesh.id)?.updated_at ?? '')));
-  if (!late.size) return meshes;
-  const newest = meshes.map((mesh) => (late.has(mesh) ? known.get(mesh.id)! : mesh));
-  putMeshes(() => newest);
-  return newest;
-}
-
-/** Notes in `replaced` what saving made the reconstruction of a structure. */
-function noteCurrent(mesh: Mesh, versionId: string): void {
-  const was = mesh.current_version.id;
-  if (was === versionId) return;
-  let entry = replaced.get(mesh.id);
-  // Changed by somebody else in between: theirs is the version to go back to.
-  if (!entry || (was !== entry.before && !entry.own.has(was))) replaced.set(mesh.id, (entry = { before: was, own: new Set() }));
-  entry.own.add(versionId);
+function failed(error: unknown): void {
+  failures += 1;
+  const retrying = noAnswer(error) || (error instanceof ApiError && error.status === 429);
+  usePlan.setState({ status: 'failed', saveError: error instanceof Error ? error.message : 'Saving failed.', retrying });
+  // What the server has refused it will refuse again.
+  if (retrying || !(error instanceof ApiError)) schedule(Math.min(60_000, 3000 * 2 ** failures));
 }
 
 /**
- * Stores new surfaces and returns the document with their final ids, which are also applied to the
- * live one. Null when another plan was opened meanwhile.
+ * What stopped an attempt. True: it is out of the way, and storing starts anew. False: the user has
+ * to decide first, or nothing is left to do. What cannot be sorted out is thrown.
  */
-async function storeGeometry(document: PlanDocument, gone: () => boolean): Promise<PlanDocument | null> {
-  const { meshes: geometry } = session();
-  const planId = usePlan.getState().meta.id!;
-  const needed = referencedIds(document.data);
-  for (const version of Object.values(document.corrected)) needed.versions.add(version);
-  const map = new Map<string, string>();
-  const encode = async (versionId: string) => session().background.encode(await geometry.data(versionId));
-  // Insertion order of localVersions is creation order, so parents come before their children.
-  const versions = [...localVersions].filter(([id]) => needed.versions.has(id));
-
-  try {
-    for (const [id, info] of versions) {
-      if (gone()) return null;
-      const mesh = findMesh(info.mesh_id);
-      if (info.mesh_id.startsWith('local-') && !map.has(info.mesh_id)) {
-        if (!mesh) continue;
-        const created = await api.meshes.create(caseId(), {
-          name: mesh.name, structure: mesh.structure, group: mesh.group, color: mesh.color, opacity: mesh.opacity, origin: 'simulation', plan_id: planId,
-          parent_mesh_id: mesh.parent_mesh_id ? (map.get(mesh.parent_mesh_id) ?? finalId(mesh.parent_mesh_id)) : null, label: info.label,
-        }, await encode(id));
-        map.set(info.mesh_id, created.id);
-        map.set(id, created.original_version.id);
-        putMeshes((meshes) => meshes.map((other) => (other.id === info.mesh_id ? created : other)));
-      } else {
-        const meshId = map.get(info.mesh_id) ?? info.mesh_id;
-        const was = findMesh(meshId);
-        const stored = await api.meshes.addVersion(meshId, {
-          kind: info.kind, label: info.label, plan_id: info.kind === 'simulated' ? planId : null,
-          parent_version_id: storedParent(info.parent, map) ?? was!.original_version.id,
-        }, await encode(id));
-        map.set(id, stored.id);
-        if (info.kind === 'edited') {
-          // The server has made the correction the current version of the structure. It answered with the
-          // version only, so it is asked for the structure as the case has it now.
-          if (was && !gone()) noteCurrent(was, stored.id);
-          putCurrent(await api.meshes.restore(meshId, stored.id));
-        }
-      }
+async function sortOut(error: unknown, attempt: Attempt): Promise<boolean> {
+  if (error instanceof Again) return true;
+  if (error instanceof ApiError) {
+    if (error.code === 'revision_conflict') return compare(attempt).catch((cause: unknown) => sortOut(cause, attempt));
+    if (takeRefusal(error)) throw error;
+    const { missing } = (error.body ?? {}) as { missing?: string[] };
+    // Shapes went with another plan: of this one, or the surface that a new one was made from.
+    const lost = error.code === 'unknown_mesh_version' || error.fields.some(({ field }) => field === 'parent_version_id');
+    if (lost && !attempt.renewed && !missing?.some((id) => id.startsWith('local-'))) {
+      attempt.renewed = true;
+      sayLeft(await ownShapes(null, true, missing));
+      return true;
     }
-  } finally {
-    // What is stored has its final id from now on, also when the rest failed: the next attempt stores only the rest.
-    applyIds(map);
   }
-  if (gone()) return null;
-  const result = map.size ? remapIds(document, map) : document;
-  if (!(await restoreCorrections(result, gone))) return null;
-  // When nothing else changed, the live document is this very one.
-  const live = usePlan.getState().document;
-  return written(live) === written(result) ? live : result;
-}
-
-/**
- * The case gets the reconstructions the plan asks for: a correction that was done again after its
- * undo had been stored, and the version of before for one that was undone after it had been
- * stored. False when another plan was opened meanwhile.
- */
-async function restoreCorrections(document: PlanDocument, gone: () => boolean): Promise<boolean> {
-  for (const [meshId, versionId] of Object.entries(document.corrected)) {
-    const mesh = findMesh(meshId);
-    if (!mesh || mesh.current_version.id === versionId) continue;
-    const restored = await api.meshes.restore(meshId, versionId);
-    if (!gone()) noteCurrent(mesh, versionId);
-    putCurrent(restored);
-    if (gone()) return false;
-  }
-  for (const [meshId, { before, own }] of [...replaced]) {
-    if (meshId in document.corrected) continue;
-    const current = findMesh(meshId)?.current_version.id;
-    // Changed by somebody else since, or gone: theirs stays. Otherwise the case is told, also when it seems to
-    // have the version of before already: what is known here may be older than what was stored last.
-    if (current === before || (current && own.has(current))) {
-      putCurrent(await api.meshes.restore(meshId, before));
-      if (gone()) return false;
-    }
-    replaced.delete(meshId);
-  }
+  // A plan or a case that is gone answers like one that never was, and so do the objects that went with it.
+  if (!(error instanceof Missing || (error instanceof ApiError && (error.status === 404 || error.fields.some(({ field }) => field === 'plan_id'))))) throw error;
+  await checkAccess();
+  if (attempt.gone()) return false;
+  const { ended } = useCase.getState();
+  if (ended) throw new Error(ended);
+  await refreshPlans();
+  if (attempt.gone()) return false;
+  const { id } = usePlan.getState().meta;
+  if (id && !useCase.getState().plans.some((plan) => plan.id === id)) return decide({ kind: 'deleted' });
+  if (!(error instanceof Missing)) throw error;
+  dropStructure(error.meshId);
   return true;
 }
 
-// ------------------------------------------------------------ two versions
-
-/** An object of the plan that was open, and the copy the new plan gets of it */
-interface Copy { of: Mesh; id: string; versions: MeshVersion[]; shapes: Map<string, string> }
-
-/** Every structure and surface the plan refers to, in all states that undo and redo lead to. */
-function referenced(): { meshes: Set<string>; versions: Set<string> } {
-  const { document, past, future } = usePlan.getState();
-  const all = { meshes: new Set<string>(), versions: new Set<string>() };
-  for (const { data } of [document, ...[...past, ...future].map((entry) => entry.before)]) {
-    const ids = referencedIds(data);
-    ids.meshes.forEach((id) => all.meshes.add(id));
-    ids.versions.forEach((id) => all.versions.add(id));
-  }
-  return all;
-}
-
-/** Loads the surfaces of one object that the plan refers to and keeps them under new ids. Nothing refers to them yet. */
-async function copyObject(mesh: Mesh, wanted: Set<string>, copies: Map<string, Copy>): Promise<void> {
-  const copy = copies.get(mesh.id) ?? { of: mesh, id: `local-${newId()}`, versions: [...(await api.meshes.versions(mesh.id))].sort((a, b) => a.number - b.number), shapes: new Map<string, string>() };
-  for (const version of copy.versions) {
-    if (!wanted.has(version.id) || copy.shapes.has(version.id)) continue;
-    const id = `local-${newId()}`;
-    await session().meshes.put(id, await session().meshes.load(version, 0));
-    copy.shapes.set(version.id, id);
-  }
-  copies.set(mesh.id, copy);
-}
-
-/** The plan refers to the copies from here on, in every state that undo and redo lead to. */
-function referToCopies(copies: Map<string, Copy>): void {
-  if (!copies.size) return;
-  // An object comes after the one it was made from, and stored surfaces before those made since: they are stored in this order.
-  const ordered: Copy[] = [];
-  const place = (copy: Copy): void => {
-    if (ordered.includes(copy)) return;
-    const origin = copies.get(copy.of.parent_mesh_id ?? '');
-    if (origin) place(origin);
-    ordered.push(copy);
-  };
-  copies.forEach(place);
-
-  const map = new Map<string, string>();
-  const records: Mesh[] = [];
-  const surfaces: [string, VersionInfo][] = [];
-  for (const copy of ordered) {
-    const versions = copy.versions.filter((version) => copy.shapes.has(version.id)).map((version): MeshVersion => ({
-      ...version, id: copy.shapes.get(version.id)!, mesh_id: copy.id, plan_id: null, parent_version_id: copy.shapes.get(version.parent_version_id ?? '') ?? null,
-    }));
-    const copyOf = (version: MeshVersion): MeshVersion => versions.find((v) => v.id === copy.shapes.get(version.id)) ?? versions[0] ?? { ...version, mesh_id: copy.id };
-    map.set(copy.of.id, copy.id);
-    copy.shapes.forEach((to, from) => map.set(from, to));
-    for (const version of versions) surfaces.push([version.id, { mesh_id: copy.id, kind: 'simulated', label: version.label, parent: version.parent_version_id }]);
-    records.push({
-      ...copy.of, id: copy.id, plan_id: 'local', parent_mesh_id: copies.get(copy.of.parent_mesh_id ?? '')?.id ?? copy.of.parent_mesh_id,
-      original_version: copyOf(copy.of.original_version), current_version: copyOf(copy.of.current_version), version_count: Math.max(1, versions.length),
+/** The server has another version of the plan: what was sent from here without an answer, the same with another mark, or the work of somebody else. */
+async function compare({ gone }: Attempt): Promise<boolean> {
+  const plan = await api.plans.get(usePlan.getState().meta.id!);
+  if (gone()) return false;
+  const text = textOf(plan.data, plan);
+  // With the content of before, somebody else has only moved the mark.
+  const marks = known.sent.get(text) ?? (text === known.stored ? new Set([known.preferred]) : null);
+  if (marks) {
+    const { revision, preferred } = usePlan.getState().meta;
+    // The mark was changed here, and is as it was. Either somebody has changed it back since, or that request never arrived.
+    const isAsBefore = preferred !== known.preferred && marks.has(preferred) && plan.is_preferred === known.preferred;
+    const arrived = !isAsBefore || (await isOwnRevision(plan.id, revision + 1));
+    if (gone()) return false;
+    putPlan(plan);
+    noteMark(plan.is_preferred);
+    Object.assign(known, { stored: text, sent: new Map(), followed: null });
+    usePlan.setState(({ meta }) => {
+      const markedSince = !arrived || marks.size > 1 || !marks.has(meta.preferred);
+      return { meta: { ...meta, revision: plan.revision, preferred: markedSince ? meta.preferred : plan.is_preferred }, savedAt: plan.updated_at };
     });
+    return true;
   }
-  const earlier = [...localVersions];
-  localVersions.clear();
-  for (const [id, info] of [...surfaces, ...earlier]) localVersions.set(id, info);
-  // Objects made since the last save may come from one that is a copy now.
-  putMeshes((meshes) => [...meshes.map((mesh) => (mesh.id.startsWith('local-') && map.has(mesh.parent_mesh_id ?? '') ? { ...mesh, parent_mesh_id: map.get(mesh.parent_mesh_id!)! } : mesh)), ...records]);
-  applyIds(map, false);
-  // A surface made since the last save descends from a stored one. Without a copy of that, it starts its own line.
-  for (const [id, info] of localVersions) if (info.parent && info.mesh_id.startsWith('local-') && !localVersions.has(info.parent)) localVersions.set(id, { ...info, parent: null });
+  const onlyFollowed = () => known.followed !== null && known.followed === contents() && !pending.current && !useBusy.getState().label;
+  if (onlyFollowed()) {
+    const loaded = await loadPlan(plan.id);
+    if (gone()) return false;
+    if (onlyFollowed()) {
+      showPlan(loaded, { stageId: usePlan.getState().document.data.active_stage_id });
+      toast.info('A newer version of this plan is open', { description: 'It was stored elsewhere in the meantime. You had not changed anything here since you last saved.' });
+      return false;
+    }
+  }
+  return decide({ kind: 'changed' });
 }
 
+async function isOwnRevision(id: string, revision: number): Promise<boolean> {
+  const versions = await api.plans.versions(id);
+  return versions.find((version) => version.revision === revision)?.created_by?.id === useAuth.getState().auth?.user?.id;
+}
+
+const WHY: Record<Conflict['kind'], string> = {
+  changed: 'Somebody else saved this plan in the meantime.',
+  deleted: 'This plan was deleted in the meantime.',
+  correction: 'A structure that you corrected here was changed elsewhere in the meantime.',
+};
+function decide(conflict: Conflict): false {
+  usePlan.setState({ status: 'conflict', conflict, saveError: WHY[conflict.kind] });
+  useUi.setState({ dialog: 'conflict' }); // nothing is saved from here on until this is decided
+  return false;
+}
+const closeQuestion = (): void => useUi.setState((state) => (state.dialog === 'conflict' ? { dialog: null } : state));
+/** A conflict is over: the plan is saved like after any other change. */
+function goOn(): void {
+  usePlan.setState({ status: 'dirty', conflict: null, saveError: null });
+  closeQuestion();
+}
+
+/** The user has chosen between a correction made here (`mine`) and what the case has now of the structure. */
+export async function chooseCorrection(mine: boolean): Promise<void> {
+  const { status, conflict } = usePlan.getState();
+  if (status !== 'conflict' || conflict?.kind !== 'correction') return;
+  decideCorrection(conflict.meshId, mine);
+  // Without the correction the conflict has ended already.
+  if (usePlan.getState().status === 'conflict') goOn();
+  await save();
+}
+
+const sayLeft = (left: string[]): void => {
+  if (left.length) toast.warn('Some steps could not be kept', { description: `The server has deleted their shapes, and this window no longer had them: ${left.map((name) => `“${name}”`).join(', ')}.`, durationMs: 60_000 });
+};
 /**
- * Somebody else changed the plan: keep this work as a new plan. The objects it made belong to the
- * plan they were stored with, and the server lists them only with that one. So the new plan gets
- * copies of its own, or they would be missing as soon as it is opened again.
+ * Somebody else changed or deleted the plan: keep this work as a new plan. The objects it made
+ * belong to the plan they were stored with, so the new plan gets copies of its own.
  */
 export async function saveAsBranch(name: string): Promise<void> {
   const working = useBusy.getState().label;
   // Running work still knows the objects by the ids they have now.
   if (working) throw new Error(`“${working}” is still running. Try again when it has finished.`);
-  const from = usePlan.getState().meta.id;
-  const copies = new Map<string, Copy>();
   // Copying is work like any other: nothing else starts meanwhile, and no surface is let go of.
   useBusy.setState({ label: 'Copying the objects of the plan', since: performance.now() });
+  let left: string[] = [];
   try {
+    // A save that is still under way stores objects with the plan of before.
+    while (running) await running;
     // What a tool still holds back is part of this work as well.
     await pending.current?.finish();
-    // Reading takes a moment, and the plan can change meanwhile: go on until nothing is missing. Until then the plan stays as it is.
-    for (;;) {
-      const { meshes, versions } = referenced();
-      const lacks = (mesh: Mesh) => !copies.has(mesh.id) || copies.get(mesh.id)!.versions.some((version) => versions.has(version.id) && !copies.get(mesh.id)!.shapes.has(version.id));
-      const next = from ? useCase.getState().meshes.find((mesh) => mesh.plan_id === from && !mesh.id.startsWith('local-') && meshes.has(mesh.id) && lacks(mesh)) : undefined;
-      if (!next) break;
-      await copyObject(next, versions, copies);
-    }
-    referToCopies(copies);
+    const { meta, conflict } = usePlan.getState();
+    left = await ownShapes(meta.id, conflict?.kind === 'deleted');
   } finally {
     useBusy.setState({ label: null });
   }
-  usePlan.setState((state) => ({ meta: { ...state.meta, id: null, name, revision: 0, preferred: false }, status: 'dirty' }));
+  Object.assign(known, { stored: null, sent: new Map(), asked: null, steps: new Set(), preferred: false });
+  usePlan.setState((state) => ({ meta: { ...state.meta, id: null, name, revision: 0, preferred: false }, status: 'dirty', conflict: null, saveError: null }));
+  sayLeft(left);
   await save();
-  const { status, saveError } = usePlan.getState();
-  if (status !== 'failed') return;
+  const { status, saveError, meta } = usePlan.getState();
+  if (status === 'conflict') return; // the next question is open
+  closeQuestion();
+  if (meta.id && status !== 'failed') return;
   // The conflict is decided all the same: what is left is a new plan that is not stored yet.
-  useUi.setState((state) => (state.dialog === 'conflict' ? { dialog: null } : state));
-  throw new Error(`“${name}” is open here, but it is not stored yet. ${saveError ?? 'Saving failed.'}`);
-}
-
-/** Anatomy of the case plus the simulated objects of one plan. */
-export async function planMeshes(plan: Plan | null): Promise<Mesh[]> {
-  const { case: record, meshes } = useCase.getState();
-  if (!plan || !record) return meshes;
-  const all = await api.meshes.list(record.id, plan.id);
-  const merged = [...meshes.filter((m) => m.plan_id === null || !all.some((other) => other.id === m.id)), ...all.filter((m) => !meshes.some((other) => other.id === m.id && other.plan_id === null))];
-  useCase.setState({ meshes: merged });
-  return merged;
+  throw new Error(`“${name}” is open here, but it is not stored yet. ${useCase.getState().ended ?? saveError ?? 'Saving failed.'}`);
 }
 
 /** Somebody else changed the plan: take their version and drop the changes made here. */
 export async function reloadPlan(): Promise<void> {
-  const { meta } = usePlan.getState();
-  if (!meta.id) return;
-  const plan: Plan = await api.plans.get(meta.id);
-  // Their version may show objects they made since. Without those it would lose them at the next change.
-  const meshes = await planMeshes(plan);
-  putPlan(plan);
-  openPlan(plan, meshes);
+  const { id } = usePlan.getState().meta;
+  if (!id) return;
+  const loaded = await loadPlan(id).catch(async (error: unknown) => {
+    // Deleted since the conflict arose: there is nothing to open, and another question.
+    if (error instanceof ApiError && error.status === 404) await sortOut(error, { gone: () => usePlan.getState().meta.id !== id, renewed: true });
+    throw error;
+  });
+  await dropWork();
+  await alone(takeBack);
+  showPlan(loaded, { stageId: usePlan.getState().document.data.active_stage_id });
 }
-
-export type { PlanData };

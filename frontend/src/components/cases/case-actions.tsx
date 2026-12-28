@@ -12,7 +12,7 @@ import { queries } from '@/lib/queries';
 import { dropResources, refreshResources, setResource } from '@/lib/resource';
 import { useSubmit } from '@/lib/use-submit';
 import { CaseFormDialog } from './case-form';
-import { casePath, refreshCaseLists } from './case-parts';
+import { archivedReason, casePath, refreshCaseLists } from './case-parts';
 
 export async function setArchived(item: Case, archived: boolean): Promise<void> {
   try {
@@ -65,9 +65,11 @@ export function useCaseActions(item: Case, { onDeleted }: { onDeleted?: () => vo
   const mayChange = role !== 'viewer';
   const isOwner = item.permission === 'owner' && mayChange;
   const isEditor = item.permission !== 'view' && mayChange;
+  const reason = isEditor ? archivedReason(item) : undefined;
+  const mayEdit = isEditor && !reason;
 
   const items: MenuItem[] = [
-    { label: 'Edit details', icon: <Pencil size={15} aria-hidden />, disabled: !isEditor, onSelect: () => setEditing(true) },
+    { label: 'Edit details', description: reason, icon: <Pencil size={15} aria-hidden />, disabled: !mayEdit, onSelect: () => setEditing(true) },
     { label: 'Duplicate', icon: <Copy size={15} aria-hidden />, disabled: !mayChange, onSelect: () => setDuplicating(true) },
     item.status === 'archived'
       ? { label: 'Move back to active', icon: <ArchiveRestore size={15} aria-hidden />, disabled: !isOwner, onSelect: () => void setArchived(item, false) }
@@ -81,7 +83,7 @@ export function useCaseActions(item: Case, { onDeleted }: { onDeleted?: () => vo
       <DuplicateDialog open={duplicating} onOpenChange={setDuplicating} item={item} />
     </>
   );
-  return { items, dialogs, isOwner, isEditor, edit: () => setEditing(true) };
+  return { items, dialogs, isOwner, mayEdit, edit: () => setEditing(true) };
 }
 
 function DuplicateDialog({ open, onOpenChange, item }: { open: boolean; onOpenChange: (open: boolean) => void; item: Case }) {

@@ -1,7 +1,7 @@
 """Unpacks uploaded ZIP files without trusting anything in them.
 
 * Names from the archive are never used as paths: every member is written to a numbered
-  directory under a sanitized base name.
+  directory under a sanitized base name. The name that is shown is cleaned and shortened as well.
 * Sizes are counted while writing, not taken from the headers. The limits on files and bytes are
   those of the whole upload, however many archives it holds.
 * Overlapping members, absurd compression ratios, links and passwords are refused.
@@ -20,7 +20,8 @@ import stat
 import unicodedata
 import zipfile
 import zlib
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
@@ -28,13 +29,18 @@ from neuroptra.imaging.sniff import sniff
 from neuroptra.imaging.types import Progress
 
 _BLOCK = 1 << 20
+# Signs that end a line, change the direction of writing or ring a bell: they belong to no name. These
+# rules are those of the platform for uploaded names (neuroptra.storage.names)
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+_LONGEST_PART = 200  # bytes
+_MOST_PARTS = 16
 
 
 @dataclass(frozen=True, slots=True)
 class Limits:
     files: int = 60_000
     total_bytes: int = 12 << 30
-    ratio: float = 400.0  # of everything unpacked so far, checked beyond ratio_from bytes
+    ratio: float = 400.0  # of each archive and of all together, checked beyond ratio_from bytes
     ratio_from: int = 512 << 20
     depth: int = 2
 
@@ -45,17 +51,36 @@ class InputFile:
 
     ``place`` is where it lay in the upload, with every folder and archive around it. Folders often
     hold files of the same names, so this and not the name tells which files belong together.
+
+    ``index`` tells which of the uploaded files it is, or if it is ``packed`` which archive it came in.
     """
 
     path: Path
     name: str
     place: PurePosixPath
+    index: int | None = None
+    packed: bool = False
+
+
+class Refused(tuple[str, str]):
+    """An entry of ``IngestResult.rejected``, a label and a reason, that knows the files it stands for.
+
+    A label can sum many files up ("IM0001 and 40 more"), and it is made of names, which not everybody
+    may keep. By its files an entry can still be traced back to what was uploaded.
+    """
+
+    files: tuple[InputFile, ...]
+
+    def __new__(cls, label: str, reason: str, files: Iterable[InputFile] = ()) -> Refused:
+        entry = super().__new__(cls, (label, reason))
+        entry.files = tuple(files)
+        return entry
 
 
 @dataclass(slots=True)
 class Unpacked:
     files: list[InputFile] = field(default_factory=list)
-    rejected: list[tuple[str, str]] = field(default_factory=list)
+    rejected: list[Refused] = field(default_factory=list)
 
 
 class _TooMuch(Exception):
@@ -75,14 +100,20 @@ class _Budget:
     own: int = 0  # bytes unpacked from it, with the archives inside it
     files: int = 0  # of all archives of the upload
     written: int = 0
+    opened: int = 0  # size of these archives
 
     def add(self, count: int) -> None:
         self.written += count
         self.own += count
         if self.written > self.limits.total_bytes:
             raise _TooMuch("it holds more data than NeurOptra accepts in one upload")
-        if self.own > self.limits.ratio_from and self.own > self.limits.ratio * max(self.packed, 1):
+        if self.own <= self.limits.ratio * self.packed:
+            return
+        if self.own > self.limits.ratio_from:
             raise _TooMuch("its compression ratio is implausible for medical images", shared=False)
+        # Small archives are not judged by themselves, but many of them can do what a large one may not
+        if self.written > max(self.limits.ratio_from, self.limits.ratio * self.opened):
+            raise _TooMuch("it has a compression ratio that is implausible for medical images")
 
 
 def inflated(packed: bytes, most: int, encoding: Literal["gzip", "bzip2"] = "gzip") -> bytes:
@@ -102,6 +133,23 @@ def safe_name(name: str) -> str:
     base = PurePosixPath(name.replace("\\", "/")).name
     cleaned = re.sub(r"[^A-Za-z0-9._+-]+", "_", base).lstrip(".")
     return cleaned[-120:] or "file"
+
+
+def _shorten(part: str) -> str:
+    """Cuts a long name before its extensions."""
+    if len(part.encode()) <= _LONGEST_PART:
+        return part
+    ending = "".join(PurePosixPath(part).suffixes[-2:])
+    ending = ending if len(ending.encode()) <= 20 else ""
+    kept = part[: len(part) - len(ending)].encode()[: _LONGEST_PART - len(ending.encode())]
+    return kept.decode(errors="ignore") + ending
+
+
+def _shown(path: str) -> str:
+    """The name of a member for people: on one line, in the order it is written, and never endless."""
+    parts = _CONTROL.sub("", unicodedata.normalize("NFC", path)).split("/")[-_MOST_PARTS:]
+    parts[-1] = parts[-1] or "file"
+    return "/".join(_shorten(part) for part in parts)
 
 
 def _place(path: str) -> PurePosixPath:
@@ -128,30 +176,36 @@ def _overlaps(archive: zipfile.ZipFile) -> bool:
 
 def _extract(zipped: InputFile, label: str, target: Path, budget: _Budget, depth: int, out: Unpacked) -> None:
     """Writes the members of an archive to ``target``. ``label`` goes in front of their names."""
+
+    def refuse(name: str, reason: str) -> None:
+        out.rejected.append(Refused(name, reason, [replace(zipped, name=name, packed=True)]))
+
     try:
         archive = zipfile.ZipFile(zipped.path)
     except (zipfile.BadZipFile, OSError, ValueError):
-        out.rejected.append((zipped.name, "The ZIP file is damaged or incomplete."))
+        out.rejected.append(Refused(zipped.name, "The ZIP file is damaged or incomplete.", [zipped]))
         return
     with archive:
         if _overlaps(archive):
-            out.rejected.append((zipped.name, "The ZIP file is malformed and was not opened."))
+            out.rejected.append(
+                Refused(zipped.name, "The ZIP file is malformed and was not opened.", [zipped])
+            )
             return
         for info in archive.infolist():
             if info.is_dir():
                 continue
             parts = info.filename.replace("\\", "/").split("/")
-            name = label + "/".join(parts)
+            name = _shown(label + "/".join(parts))
             if "__MACOSX" in parts or parts[-1].startswith("._"):
                 continue
             if _is_unsafe(info.filename):
-                out.rejected.append((name, "Its path points outside the archive; it was not unpacked."))
+                refuse(name, "Its path points outside the archive; it was not unpacked.")
                 continue
             if stat.S_ISLNK(info.external_attr >> 16):
-                out.rejected.append((name, "Links inside archives are not followed."))
+                refuse(name, "Links inside archives are not followed.")
                 continue
             if info.flag_bits & 0x1:
-                out.rejected.append((name, "It is password protected. Unpack it and upload the files."))
+                refuse(name, "It is password protected. Unpack it and upload the files.")
                 continue
             budget.files += 1
             if budget.files > budget.limits.files:
@@ -166,14 +220,13 @@ def _extract(zipped: InputFile, label: str, target: Path, budget: _Budget, depth
                         sink.write(block)
             except (zipfile.BadZipFile, zlib.error, EOFError, OSError, NotImplementedError, RuntimeError):
                 destination.unlink(missing_ok=True)
-                out.rejected.append((name, "It could not be unpacked; the archive is damaged."))
+                refuse(name, "It could not be unpacked; the archive is damaged.")
                 continue
-            member = InputFile(destination, name, zipped.place / _place("/".join(parts)))
+            place = zipped.place / _place("/".join(parts))
+            member = InputFile(destination, name, place, zipped.index, packed=True)
             if sniff(destination) == "zip":
                 if depth + 1 >= budget.limits.depth:
-                    out.rejected.append(
-                        (name, "Archives nested this deeply are not opened. Unpack it first.")
-                    )
+                    refuse(name, "Archives nested this deeply are not opened. Unpack it first.")
                 else:
                     _extract(member, f"{name}/", target, budget, depth + 1, out)
                 destination.unlink(missing_ok=True)
@@ -186,8 +239,8 @@ def _as_uploaded(files: list[Path]) -> list[InputFile]:
     places = [path.absolute() for path in files]
     shared = os.path.commonpath([place.parent for place in places]) if places else ""
     return [
-        InputFile(path, place.relative_to(shared).as_posix(), _place(place.as_posix()))
-        for path, place in zip(files, places, strict=True)
+        InputFile(path, place.relative_to(shared).as_posix(), _place(place.as_posix()), index)
+        for index, (path, place) in enumerate(zip(files, places, strict=True))
     ]
 
 
@@ -202,8 +255,9 @@ def unpack(files: list[Path], workdir: Path, progress: Progress, limits: Limits 
             continue
         progress.report(index / len(files), "Unpacking the archive")
         before = len(out.files)
-        files_before, written_before = budget.files, budget.written
+        files_before, written_before, opened_before = budget.files, budget.written, budget.opened
         budget.packed, budget.own = path.stat().st_size, 0
+        budget.opened += budget.packed
         target = workdir / f"unpacked{index:03d}"
         try:
             _extract(item, f"{item.name}/" if len(files) > 1 else "", target, budget, 0, out)
@@ -211,8 +265,8 @@ def unpack(files: list[Path], workdir: Path, progress: Progress, limits: Limits 
             shutil.rmtree(target, ignore_errors=True)
             del out.files[before:]
             # What was given up is gone from the disk and no longer counts
-            budget.files, budget.written = files_before, written_before
+            budget.files, budget.written, budget.opened = files_before, written_before, opened_before
             earlier = problem.shared and (files_before or written_before)
             others = "with the archives before it, " if earlier else ""
-            out.rejected.append((item.name, f"The archive was not opened: {others}{problem}."))
+            out.rejected.append(Refused(item.name, f"The archive was not opened: {others}{problem}.", [item]))
     return out

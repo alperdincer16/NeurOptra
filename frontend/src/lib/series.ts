@@ -29,6 +29,14 @@ export function seriesOrigin(series: Series, all: Series[]): string | null {
   return `${role === 'reformat' ? 'Reformat of' : role === 'projection' ? 'Projection of' : 'Calculated from'} ${from}`;
 }
 
+/**
+ * Whether the series lies elsewhere in the case than it was scanned: after its own registration, or because
+ * another series became the reference. Its volume keeps the coordinates of the scan, so the server sends it
+ * as a ZIP together with its position in the case (services/exports.py).
+ */
+export const isMoved = ({ to_world }: Pick<Series, 'to_world'>): boolean =>
+  to_world.some((row, i) => row.some((value, j) => Math.abs(value - Number(i === j)) > 1e-6));
+
 /** How many volumes a series holds and what distinguishes them. Null for a single one. */
 export function describeFrames({ frames, metadata }: Pick<Series, 'frames' | 'metadata'>): string | null {
   if (frames < 2) return null;

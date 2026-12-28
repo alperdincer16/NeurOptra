@@ -25,7 +25,7 @@ export const imaging: HelpTopic = {
           <p>Files are recognized by their content, not by their extension, so DICOM files without one are fine. Folders and ZIP archives can be nested. Leave a study or a disc as you received it; there is no need to sort anything. What does not belong to the images, such as a viewer program, is left out and listed.</p>
           <p>Some images consist of several files, such as an .hdr with its .img file, or a diffusion series with its bval and bvec files. Upload them together, as one folder, and do not rename them.</p>
           <p>Pictures such as JPEG or PNG are refused: they carry no position and no scale.</p>
-          <p>Unless the operator of your server set other limits, one file may have up to 8 GB, and one upload up to 20 GB and 20,000 files.</p>
+          <p>Unless the operator of your server set other limits, one file may have up to 8 GB, and one upload up to 20 GB and 20,000 files. The ZIP archives of one upload may contain up to 12 GB together once they are unpacked. A surface file may have up to 8 million triangles and 1,000 separate surfaces, and a tract file up to 5 million fibers with 60 million points.</p>
         </>
       ),
     },
@@ -53,8 +53,9 @@ export const imaging: HelpTopic = {
             head={['Option', 'When to change it']}
             rows={[
               ['Remove identifying header fields', 'Turn it off only if you are allowed to store identifying data and need it. Your institution may not allow turning it off.'],
-              ['Read as', 'A NIfTI or NRRD file is a segmentation mask or an activation map, and you want to be sure that it is taken for one.'],
-              ['Drawn on series', 'Appears with a mask or an activation map: the series of this case that it belongs to.'],
+              ['Read as', 'A NIfTI or NRRD file is a segmentation mask or an activation map, and you want to be sure that it is taken for one. “Segmentation mask” also lets you name the series of a DICOM segmentation that the import could not match.'],
+              ['Drawn on series', 'Appears with a mask: the series of this case that it belongs to. On a series of another examination, the mask is placed by its coordinates and may be displaced. Slices without an outline between others stay empty, and the report names them: complete such a mask, because its volume is too small until then.'],
+              ['Belongs to series', 'Appears with surfaces, fiber tracts and activation maps: the series in whose space they were made. If that series was aligned with the reference series, they are moved with it.'],
               ['Sequence', 'The files do not say what they show, as with most NIfTI files, and you know it.'],
               ['Surface coordinates, Surface unit', <>Appear with a surface file. Change them if the file states neither. <Link key="l" href="/help/models#import">More about surfaces</Link></>],
             ]}
@@ -84,7 +85,8 @@ export const imaging: HelpTopic = {
             <li><strong>Not imported</strong>: files that you may miss, for example damaged images, a series of only a few slices, or a ZIP archive with a password.</li>
             <li><strong>Left out, not needed for planning</strong>: what most discs carry along, such as pictures, documents, a viewer program, and the localizer scans that only served to plan the examination.</li>
           </ul>
-          <p>Files of one kind share a line, for example “1,240 .jpg files”.</p>
+          <p>Files of one kind share a line, for example “1,240 .jpg files”. What is no image at all, such as text files and the index of a disc, is counted in one line.</p>
+          <p>As long as the page that sent the files is open, the report names them. Files that came in a ZIP archive are given by the name of the archive. After a reload, the report on a de-identified upload only says how many files of which type were meant, because the server does not keep their names.</p>
         </>
       ),
     },
@@ -94,7 +96,7 @@ export const imaging: HelpTopic = {
       body: (
         <>
           <p>Series are listed in the order in which they were acquired. Choose one to open its details, and correct its <strong>Sequence</strong> there if it is wrong: the automatic segmentation chooses its method by the sequence.</p>
-          <p>Not every series was measured by the scanner. A line such as “Reformat of” or “Projection of” names the series it was calculated from. Maps such as ADC or FA, averages and phase images are named as well. For segmentation and measurements, prefer the series that was acquired.</p>
+          <p>Not every series was measured by the scanner. A line such as “Reformat of” or “Projection of” names the series it was calculated from. Maps such as ADC or FA, averages and phase images are named as well. For segmentation and measurements, prefer the series that was acquired. If the scanner stored several scans as one series, NeurOptra separates them, and the name says which is which, for example “(acquisition 2)” or “(kernel H70h)”.</p>
           <HelpTable
             nameWidth="13rem"
             head={['Note', 'What it means']}
@@ -103,9 +105,13 @@ export const imaging: HelpTopic = {
               ['It is not known whether contrast agent was given', 'The images were calculated from a series that was not part of the upload. Find out before you compare them with others.'],
               ['Not aligned with the reference series', 'The series was not acquired together with the reference series, so an overlay would be wrong. Register it.'],
               ['Check whether it is aligned', 'The files do not say whether the series fits the reference series. This is usual for NIfTI and NRRD. Compare the two in the workstation, and register the series if it does not match.'],
+              ['The registration that deformed these images has not been accepted yet', 'Compare the images with the series they were fitted to, then accept or reject the registration. Until then, you can look at the copy, but it is not used for segmentation or as the reference series.'],
               ['Projection through thick slabs', 'Each slice sums up a block of tissue. Do not measure, segment or plan on it.'],
-              ['Missing slices, uneven spacing', 'Every slice is at its true position, but the gaps are empty or were filled in from the neighboring slices. Do not rely on surfaces and measurements there. Export the study again, completely.'],
+              ['Missing slices, uneven spacing', 'Every slice is at its true position, but the gaps are empty or were filled in from the neighboring slices. Do not rely on surfaces and measurements there. Export the study again, completely. A head CT with thicker slices above the base of the skull is complete; only the values between its slices are interpolated.'],
+              ['Volumes or images were left out', 'Images of a diffusion or dynamic series were missing, or a place was scanned twice. NeurOptra shows only images that belong together. Upload the whole series if you have it.'],
               ['Values are not Hounsfield units', 'Thresholds for bone and soft tissue do not work on this CT.'],
+              ['Compressed with a loss of detail, or perhaps with one', 'Fine structures and small differences in brightness may be missing or false. Ask for images without lossy compression if they matter.'],
+              ['Voxels without a valid value', 'They were set to the background. Look where they are before you measure there.'],
               ['Text in the images', 'It may name the patient, and it cannot be removed.'],
             ]}
           />
@@ -132,7 +138,7 @@ export const imaging: HelpTopic = {
           <ol>
             <li>Choose <strong>Register two series</strong>, then the series to move and the series that stays in place, normally the reference.</li>
             <li>Choose the transformation. <strong>Rigid</strong> is right for two scans of the same head. <strong>Affine</strong> also scales. <strong>Deformable</strong> warps the image and stores a changed copy, unless its checks failed.</li>
-            <li>When it has finished, read the checks and choose <strong>Accept</strong> or <strong>Reject</strong>. Only an accepted registration changes the position of the series.</li>
+            <li>When it has finished, read the checks and choose <strong>Accept</strong> or <strong>Reject</strong>. Only an accepted registration changes the position of the series, and only then is a deformed copy used. The rest of the examination moves along; files that do not name their examination, such as NIfTI, do so if they have the same voxel grid.</li>
             <li>Compare both series in the workstation, with one of them as <strong>Overlay</strong>: at the skull, the ventricles and the target. If they do not match, choose <strong>Reject</strong> after all, and the series returns to its own position.</li>
           </ol>
           <HelpTable

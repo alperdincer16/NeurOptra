@@ -6,32 +6,49 @@ import re
 
 from neuroptra.imaging.types import Sequence_
 
+# Characters of a text that are read. Real names are far shorter, but a file can hold any length, and
+# the time that a pattern needs may grow with the square of it
+_LONGEST = 1000
+
 
 def _any(*patterns: str) -> re.Pattern[str]:
     return re.compile("|".join(patterns))
 
 
+# What else a series can be taken before or after than the injection of contrast agent
+_EVENT = (
+    r"(?:op|sur|proc|stent|coil|embol|clip|bypass|treat|therap|interv|resect|craniot|craniec|biops|shunt"
+    r"|evd|trauma)"
+)
 _CONTRAST = _any(
-    r"\bpost(?!\s*(?:op|sur|er|ict|proc))\w*",
+    rf"\bpost(?!\s*(?:er|ict|{_EVENT}))\w*",
     r"\+\s?c\b|\bc\s?\+",
     r"\bgad\w*|\bgd\b|\bce\b|\bkm\b|\benhanced\b|\bcontrast\b",
     r"\bt1\s?(?:c|ce|gd|km)\b",
     r"\b(?:multihance|dotarem|gadavist|clariscan|prohance)\b",
 )
 _NO_CONTRAST = _any(
-    r"\bpre(?!\s*(?:op|sur))\b(?:\s*(?:contrast|gad\w*|gd|km))?",
-    r"\b(?:w\s?o|without|non|no|sans|ohne)\s*(?:contrast|gad\w*|gd|km)\b",
-    r"\bw\s?o\b|\bwithout\b|\bunenhanced\b|\bnativ?e?\b|\bnoncontrast\b",
+    rf"\bpre(?!\s*{_EVENT})\b(?:\s*(?:contrast|gad\w*|gd|km))?",
+    r"\b(?:w\s?o|without|non|no|sans|ohne)\s*(?:(?:contrast|gad\w*|gd|km)(?: enhanced)?|enhanced)\b",
+    r"\b(?:w\s?o|without)\b(?!\s(?:bones?|skull|mask|table)\b)",  # what a computer takes out of a CTA
+    r"\bunenhanced\b|\bnativ?e?\b|\bnoncontrast\b",
 )
-_T1 = _any(
-    r"\bt1\w*", r"\w*mprage\w*|\bmp\s?rage\b|\bmp2rage\b", r"\w*bravo\w*|\w*spgr\b|\bvibe\b|\btfl(?:3?d)?\b"
+_PHASE = re.compile(r"\b(?:pre|post)\b(?!\s(?:contrast|gad\w*|gd|km)\b)|\bnativ?e?\b")
+# "Enhanced" is also a kind of DICOM object. Its name, and the note that programs add to a series when
+# they convert it into one, say nothing about a contrast agent
+_FORMAT = re.compile(
+    r"(?<![a-z0-9])(?:legacy[\s_-]+converted[\s_-]+enhanced|enhanced[\s_-]+conversion"
+    r"|(?<!non[\s_-])(?<!contrast[\s_-])enhanced(?=[\s_-]+(?:mr|ct)[\s_-]+image))(?![a-z0-9])",
+    re.IGNORECASE,
 )
+_T1 = _any(r"\bt1\w*", r"mprage|\bmp\s?rage\b|\bmp2rage\b", r"bravo|spgr\b|\bvibe\b|\btfl(?:3?d)?\b")
 _T2 = re.compile(r"\bt2\w*")
+_FLAIR = re.compile(r"flair|\bt2f\b|\bdark\s?fluid\b")
 _RULES: tuple[tuple[re.Pattern[str], Sequence_], ...] = (
     # Calculated from the diffusion coefficient, but not one: bright where that is low
     (_any(r"\be{1,2}\s?adc\b", r"\bexp(?:onential)?\s?(?:adc|apparent)"), "OTHER"),
     (_any(r"\badc\w*", r"\bapparent diffusion"), "ADC"),
-    (_any(r"\bcta\b", r"\bct\s?angio"), "CTA"),
+    (_any(r"\bcta\b", r"\bct\s?angio(?!ma)", r"\bangio\s?(?:ct|tc)\b"), "CTA"),
     (_any(r"\bdti\b", r"\btensor\b", r"\b\d+\s?dir(?:s|ections?)?\b(?! (?:ap|pa|lr|rl|is|si)\b)"), "DTI"),
     (
         _any(
@@ -40,21 +57,29 @@ _RULES: tuple[tuple[re.Pattern[str], Sequence_], ...] = (
         ),
         "DWI",
     ),
-    (_any(r"\bswi\w*|\bswan\b|\bsuscept\w*|\bvenobold\b|\bqsm\b"), "SWI"),
+    (_any(r"\bswi\w*|\bswan\b|\bsuscept\w*|\bven(?:o|ous)?\s?bold\b|\bqsm\b"), "SWI"),
     (_any(r"\bmrv\b|\bvenogra\w*"), "MRV"),
-    (_any(r"\bmra\b|\btof\b|\bangio\w*"), "MRA"),
+    (_any(r"\bmra\b|\btof\b|\bangio(?!ma)\w*"), "MRA"),
     (
         _any(
-            r"\bfmri\b|\bbold\b|\bresting\s?state\b|\btask \w+",
+            r"\bbold\b|\bresting\s?state\b|\btask \w+",
             r"\b[zt]\s?(?:stat|map|score)s?\d*\b|\bspmt\w*|\bactivation\w*",
         ),
         "FMRI",
     ),
 )
+# Names of methods. Whole examinations are called so, with their images of the anatomy
+_METHODS: tuple[tuple[re.Pattern[str], Sequence_], ...] = (
+    (re.compile(r"\b(?:rs|[rt])?fmri\b"), "FMRI"),
+    (re.compile(r"\bdmri\b"), "DWI"),
+)
+_BESIDES = _any(r"\banat\w*", r"\b(?:field|b0)\s?map\w*")
 
 
 def _normalize(text: str) -> str:
-    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", text)
+    """The words of a text in lower case. A capital letter within a word begins another one."""
+    known = re.sub("([fd])MRI", r" \1mri ", text[:_LONGEST])  # but these are one word
+    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", known)
     return re.sub(r"[^a-z0-9+*]+", " ", spaced.lower()).strip()
 
 
@@ -64,10 +89,31 @@ def mentions_contrast(text: str) -> bool | None:
     if re.search(r"\bw (?:and )?w\s?o\b|\bw\s?o (?:and )?w\b", lowered):  # "w/wo": both phases
         return None
     rest = _NO_CONTRAST.sub(" ", lowered)
-    without, with_ = rest != lowered, bool(_CONTRAST.search(rest))
+    without, with_ = rest != lowered, bool(_CONTRAST.search(_FORMAT.sub(" ", rest)))
     if without == with_:
         return None
     return with_
+
+
+def without_phase(text: str) -> str:
+    """The words of a text but for "pre", "post" and "native", unless they name contrast agent.
+
+    To a scanner these are the images before and after the injection. Whoever names a file can as well
+    mean the time before and after a treatment.
+    """
+    return " ".join(_PHASE.sub(" ", _normalize(text)).split())
+
+
+def method_from_text(text: str) -> Sequence_ | None:
+    """The kind of image that belongs to a method, "fMRI" or "dMRI", if the text names one.
+
+    This is a guess for images of which nothing else tells the kind: neither the acquisition nor
+    another word (see ``sequence_from_text``).
+    """
+    lowered = _normalize(text)
+    if _BESIDES.search(lowered):
+        return None
+    return next((sequence for pattern, sequence in _METHODS if pattern.search(lowered)), None)
 
 
 def sequence_from_text(text: str) -> Sequence_ | None:
@@ -76,10 +122,10 @@ def sequence_from_text(text: str) -> Sequence_ | None:
     for pattern, sequence in _RULES:
         if pattern.search(lowered):
             return sequence
-    has_t1, has_t2 = bool(_T1.search(lowered)), bool(_T2.search(lowered))
+    has_t1, has_t2, has_flair = (bool(kind.search(lowered)) for kind in (_T1, _T2, _FLAIR))
     if re.search(r"\bt2\s?(?:\*|star)|\bt2s\b|\bhemo\b|\bgre\b(?!.*t[12])", lowered):
         return "OTHER"
-    if re.search(r"flair|\bt2f\b|\bdark\s?fluid\b", lowered) and (has_t2 or not has_t1):
+    if has_flair and (has_t2 or not has_t1):
         return "FLAIR"
     if has_t1 and not has_t2:
         return "T1C" if mentions_contrast(text) else "T1"
@@ -97,7 +143,8 @@ def sequence_from_text(text: str) -> Sequence_ | None:
 _VOCABULARY = (
     "t1 t1w t1n t2 t2w t2f t1c t1c+ t1ce t1gd t2* t2star t2fs pd pdw flair dwi adc swi swan dti mra mrv ct",
     "cta ncct",
-    "tof bold fmri trace tracew diffusion diff perfusion dsc dce asl rcbv rcbf fa ax axial axi tra trans",
+    "tof bold fmri rsfmri rfmri tfmri dmri trace tracew diffusion diff perfusion dsc dce asl rcbv rcbf fa",
+    "ax axial axi tra trans",
     "transverse sag sagittal cor coronal obl oblique 2d 3d 4d iso isotropic se tse fse gre gr ge epi ep2d ir",
     "spgr fspgr bravo mprage mp2rage vibe space cube vista ciss fiesta haste stir tirm blade propeller",
     "resolve fs fatsat fat sat spir dixon water pre post postcontrast precontrast preop postop gad gado",
@@ -112,6 +159,8 @@ _VOCABULARY = (
     "metastasis schwannoma plate screw implant electrode catheter shunt craniotomy ventricle ventricles",
     "cerebellum brainstem vertebra disc cord canal tumor tumour edema oedema angio carotid",
     "chest thorax lung abdomen liver pelvis body whole kernel atten attenuation corrected correction",
+    "stent stents stenting coil coils coiling embolization embolisation clip clips clipping bypass biopsy",
+    "treatment therapy intervention evd trauma",
 )
 _SAFE_WORDS = frozenset(word for line in _VOCABULARY for word in line.split())
 _SAFE_PATTERN = re.compile(r"\d+\.\d+|\d+(?:\.\d+)?mm|b\d{1,4}|\d{1,3}dir|[zt]stat\d{0,3}|[zt]map")
@@ -157,6 +206,7 @@ def is_vocabulary(word: str) -> bool:
 
 def clean_description(text: str) -> str:
     """Keeps only technical vocabulary, so that no name, number or remark slips through."""
+    text = _FORMAT.sub(" ", text[:_LONGEST])
     for pattern, spelling in _SPELLINGS:
         text = pattern.sub(spelling, text)
     kept = []

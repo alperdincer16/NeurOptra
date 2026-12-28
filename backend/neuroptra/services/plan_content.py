@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 
 from neuroptra.services.plans import Data, stages_of
 from neuroptra.services.values import one_line, several_lines
@@ -102,6 +103,7 @@ class Path:
     notes: str
     step: str
     step_number: int
+    margin_kept: bool = False  # to a critical structure, in any step and for the path as it is here
 
     @property
     def length_mm(self) -> float:
@@ -149,15 +151,27 @@ class Step:
     outdated: bool
     operations: list[Operation] = field(default_factory=list)
     measurements: list[Value] = field(default_factory=list)  # taken or changed in this step
-    trajectories: list[Path] = field(default_factory=list)
+    trajectories: list[Path] = field(default_factory=list)  # planned or changed in this step
     annotations: list[str] = field(default_factory=list)
     objects: list[Placed] = field(default_factory=list)
+    shows_solid: bool = False  # of a planned implant or corridor, also of one from an earlier step
+    follows: int = 0  # the number of the first step before this one that is out of date
+
+    @property
+    def doubt(self) -> str:
+        """Why the step is out of date, if it is. The workstation counts what follows such a step as well."""
+        if self.outdated:
+            return "Built on an earlier state of another step. The result may no longer fit."
+        if self.follows:
+            return f"Built on step {self.follows}, which is out of date. The result may no longer fit."
+        return ""
 
 
 @dataclass(slots=True)
 class PlanContent:
     steps: list[Step]
     midcommissural: tuple[Vec3, Vec3, Vec3] | None  # AC, PC and a point in the midsagittal plane
+    critical: frozenset[str]  # ids of the meshes that are marked as critical
 
     @property
     def measurements(self) -> list[Value]:
@@ -174,6 +188,7 @@ class PlanContent:
 
 def read(data: Data) -> PlanContent:
     stages = stages_of(data)
+    critical = frozenset(item for item in _list(data.get("critical_mesh_ids")) if isinstance(item, str))
     steps = []
     seen: dict[str, set[str]] = {}
     for number, stage in enumerate(stages, 1):
@@ -189,12 +204,17 @@ def read(data: Data) -> PlanContent:
         )
         for item in _objects(stage.get("measurements")):
             if _is_new(seen, item, ("value", "unit", "label", "basis", "points")):
-                step.measurements.append(_measurement(item, step))
+                step.measurements.append(_measurement(item, step, stage))
         for item in _objects(stage.get("trajectories")):
             points = _points(item.get("points"))
+            if len(points) < 2:
+                continue
+            solid = _corridor(item.get("corridor")) or _implant(item.get("implant"))
+            step.shows_solid |= item.get("visible") is True and bool(solid)
             described = ("name", "purpose", "points", "preferred", "corridor", "implant", "notes")
-            if len(points) >= 2 and _is_new(seen, item, described):
-                step.trajectories.append(_trajectory(item, points, step))
+            if _is_new(seen, item, described):
+                kept = _margin_kept(item, stages, critical)
+                step.trajectories.append(_trajectory(item, points, step, margin_kept=kept))
         for item in _objects(stage.get("annotations")):
             if (text := _text(item.get("text"), 500)) and _is_new(seen, item, ("text",)):
                 step.annotations.append(text)
@@ -205,25 +225,31 @@ def read(data: Data) -> PlanContent:
             if isinstance(mesh_id, str) and isinstance(version_id, str):
                 scale, moved = _volume_scale(item.get("transform")), _is_moved(item.get("transform"))
                 step.objects.append(Placed(mesh_id, version_id, item.get("visible") is True, scale, moved))
+        step.follows = next((earlier.number for earlier in steps if earlier.outdated), 0)
         steps.append(step)
-    return PlanContent(steps, _commissures(data.get("acpc")))
+    return PlanContent(steps, _commissures(data.get("acpc")), critical)
+
+
+def _transform(value: Any) -> npt.NDArray[np.float64]:
+    """Stored column by column, as in WebGL. What is no transform moves nothing."""
+    numbers = [_number(item) for item in _list(value)]
+    if len(numbers) != 16 or any(number is None for number in numbers):
+        return np.eye(4)
+    return np.array(numbers, dtype=np.float64).reshape(4, 4)
 
 
 def _volume_scale(value: Any) -> float:
-    """By how much a transform changes volumes. It is stored column by column, as in WebGL."""
-    numbers = [_number(item) for item in _list(value)]
-    if len(numbers) != 16 or any(number is None for number in numbers):
-        return 1.0
-    scale = abs(float(np.linalg.det(np.array(numbers, dtype=float).reshape(4, 4)[:3, :3])))
+    """By how much a transform changes volumes."""
+    scale = abs(float(np.linalg.det(_transform(value)[:3, :3])))
     return 1.0 if abs(scale - 1) < 1e-6 else scale
 
 
-def _is_moved(value: Any) -> bool:
-    """Whether a transform puts an object anywhere but where it is. The workstation asks the same."""
-    numbers = [_number(item) for item in _list(value)]
-    if len(numbers) != 16 or any(number is None for number in numbers):
-        return False
-    return bool(np.abs(np.array(numbers, dtype=float) - np.eye(4).ravel()).max() > 1e-6)
+def _is_moved(value: Any, since: Any = None) -> bool:
+    """Whether a transform puts an object anywhere but where it is, or anywhere but where another one did.
+
+    The workstation asks the same.
+    """
+    return bool(np.abs(_transform(value) - _transform(since)).max() > 1e-6)
 
 
 def _is_new(seen: dict[str, set[str]], item: Data, fields: Iterable[str]) -> bool:
@@ -243,8 +269,9 @@ def _is_outdated(stages: list[Data], index: int) -> bool:
     """The step does not show what the one it was built on leads to.
 
     That one has since changed, moved behind it or disappeared, or work was put between the two: an
-    operation, or an object that was placed by hand. This is the rule of the workstation
-    (``isOutdated`` in ``frontend/src/workstation/state/plan-data.ts``), which marks the same steps.
+    operation, or an object that was placed by hand. Or it shows another surface by now than the step
+    was made from. This is the rule of the workstation (``isOutdated`` and ``beganElsewhere`` in
+    ``frontend/src/workstation/state/plan-data.ts``), which marks the same steps.
     """
     base = stages[index].get("based_on")
     if not isinstance(base, dict):
@@ -254,17 +281,124 @@ def _is_outdated(stages: list[Data], index: int) -> bool:
     if at is None or at > index or stages[at].get("updated_at") != base.get("updated_at"):
         return True
     between = stages[at + 1 : index]
-    return any(_list(stage.get("operations")) or _list(stage.get("adjusted")) for stage in between)
+    if any(_list(stage.get("operations")) or _list(stage.get("adjusted")) for stage in between):
+        return True
+    return _began_elsewhere(stages[index], stages[at])
+
+
+def _began_elsewhere(stage: Data, base: Data) -> bool:
+    """The operations of a step began with another version of a structure than its base shows now.
+
+    The surface was replaced in the case, and what was cut from the old one no longer fits the new one. The
+    workstation finds that when it opens a plan, and stores it only with the next change. A version or a
+    fold that was set by hand before an operation is none of these: it is set again with the step.
+    """
+    shown: dict[str, str] = {}
+    for item in _objects(base.get("objects")):
+        shown.setdefault(_text(item.get("mesh_id")), _text(item.get("version_id")))
+    seen: set[str] = set()
+    for operation in _objects(stage.get("operations")):
+        for state in _objects(operation.get("hand")):
+            if state.get("version_id") or state.get("reconstruction") or state.get("fold"):
+                seen.add(_text(state.get("mesh_id")))
+        for change in _objects(operation.get("changes")):
+            mesh_id, before = _text(change.get("mesh_id")), _text(change.get("before_version_id"))
+            if mesh_id not in seen and before and shown.get(mesh_id, before) != before:
+                return True
+            seen.add(mesh_id)
+    return False
 
 
 def _simulated(item: Data) -> bool:
     return item.get("basis") != "original"
 
 
-def _measurement(item: Data, step: Step) -> Value:
+def _has_shape(path: Data, shape: Any) -> bool:
+    """Whether a path is still as it was when a margin of it was kept."""
+    parts = ("points", "corridor", "implant")
+    return isinstance(shape, dict) and all(shape.get(part) == path.get(part) for part in parts)
+
+
+def _measured_on(item: Data, stage: Data) -> list[Data]:
+    """The surfaces a distance was taken on, as the step shows them. One that it does not show is left out."""
+    shown = {_text(placed.get("version_id")): placed for placed in _objects(stage.get("objects"))}
+    versions = map(_text, _list(item.get("mesh_version_ids")))
+    return [shown[version] for version in versions if version in shown]
+
+
+def _moved_since(item: Data, surfaces: list[Data]) -> bool | None:
+    """Whether surfaces lie elsewhere than when a distance was taken on them. None if nothing tells.
+
+    Older plans do not say where they lay. What was taken on the original anatomy was taken where that was
+    reconstructed. Anything else can have been taken before a surface was moved, or after that.
+    """
+    now, then = [placed.get("transform") for placed in surfaces], _list(item.get("mesh_transforms"))
+    if len(then) == len(now):
+        return any(_is_moved(place, before) for place, before in zip(now, then, strict=True))
+    if not any(map(_is_moved, now)):
+        return False
+    return None if _simulated(item) else True
+
+
+def _structure_of(item: Data) -> str:
+    return "a structure" if len(_list(item.get("mesh_version_ids"))) > 1 else "the structure"
+
+
+def _changed_since(item: Data, stage: Data) -> str:
+    """What the step shows otherwise by now than when the distance to a structure was kept in it.
+
+    The workstation says so beside the path and the measurement, where a table has only the number. The
+    margin of a path comes with the shape that the path had (``marginAsKept`` in
+    ``frontend/src/workstation/state/margins.ts``), and every distance with the surfaces it was taken on.
+    """
+    if isinstance(path_id := item.get("trajectory_id"), str):
+        found = (path for path in _objects(stage.get("trajectories")) if path.get("id") == path_id)
+        path = next(found, None)
+        if path is None:
+            return "the path was deleted"
+        if not _has_shape(path, item.get("trajectory_shape")):
+            return "the path has changed"
+    surfaces = _measured_on(item, stage)
+    if len(surfaces) < len(_list(item.get("mesh_version_ids"))):
+        return f"{_structure_of(item)} has changed"
+    return f"{_structure_of(item)} has been moved" if _moved_since(item, surfaces) else ""
+
+
+def _doubt(item: Data, stage: Data) -> str:
+    """What a table adds to the name of a distance that is not, or may not be, that of what the step shows."""
+    if reason := _changed_since(item, stage):
+        return f" (out of date: {reason} since)"
+    if _moved_since(item, _measured_on(item, stage)) is None:
+        return f" (may be out of date: {_structure_of(item)} has been moved)"
+    return ""
+
+
+def _margin_kept(path: Data, stages: list[Data], critical: Collection[str]) -> bool:
+    """Whether a step has a margin between a path, as it is, and a critical structure.
+
+    A fiber tract is always critical. It has no surface, so its margin names none.
+    """
+    if not isinstance(path_id := path.get("id"), str):
+        return False
+    return any(
+        (not (surfaces := _measured_on(item, stage)))
+        or any(_text(placed.get("mesh_id")) in critical for placed in surfaces)
+        for stage in stages
+        for item in _objects(stage.get("measurements"))
+        if item.get("type") == "clearance"
+        and item.get("trajectory_id") == path_id
+        and _has_shape(path, item.get("trajectory_shape"))
+        and not _changed_since(item, stage)
+    )
+
+
+def _measurement(item: Data, step: Step, stage: Data) -> Value:
     kind = _text(item.get("type"))
+    label = _text(item.get("label")) or humanize(kind) or "Measurement"
+    if kind == "clearance":
+        label += _doubt(item, stage)
     return Value(
-        label=_text(item.get("label")) or humanize(kind) or "Measurement",
+        label=label,
         kind=kind,
         number=_number(item.get("value")),
         unit=_text(item.get("unit"), 10),
@@ -283,7 +417,7 @@ def _millimeters(value: Any) -> str:
     return "?" if number is None else f"{number:g}"
 
 
-def _trajectory(item: Data, points: tuple[Vec3, ...], step: Step) -> Path:
+def _trajectory(item: Data, points: tuple[Vec3, ...], step: Step, *, margin_kept: bool) -> Path:
     purposes = {"surgical": "Surgical approach", "electrode": "Electrode", "screw": "Screw"}
     purpose = _text(item.get("purpose"))
     return Path(
@@ -296,6 +430,7 @@ def _trajectory(item: Data, points: tuple[Vec3, ...], step: Step) -> Path:
         notes=_paragraphs(item.get("notes"), 4000),
         step=step.name,
         step_number=step.number,
+        margin_kept=margin_kept,
     )
 
 

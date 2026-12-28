@@ -1,15 +1,17 @@
 'use client';
-/** Dialogs of the workstation: export, help, notes, and what to do when two people changed one plan. */
+/** Dialogs of the workstation: export, help, notes, and what to do when two people changed the same thing. */
 import { useEffect, useState } from 'react';
 import { Button, Dialog, Kbd, Segmented, TextArea, TextField, toast } from '@/components/ui';
 import type { Vec3 } from '@/lib/api/types';
+import { formatRelative } from '@/lib/format';
 import { useCase } from '../state/case';
 import { changeStage, usePlan } from '../state/plan';
 import { newId, now } from '../state/plan-data';
 import { freeName } from '../state/plans';
-import { reloadPlan, saveAsBranch } from '../state/sync';
+import { chooseCorrection, hasUnsaved, reloadPlan, saveAsBranch } from '../state/sync';
 import { useUi } from '../state/ui';
 import { useView, type Mode } from '../state/view';
+import { switchPlan } from '../state/workspace';
 import { SHORTCUTS } from '../shortcuts';
 import { noteRequest } from '../tools/basic';
 import { GROUP_ORDER, useTools, type ToolInfo } from '../tools/catalog';
@@ -88,38 +90,78 @@ const ToolRow = ({ tool }: { tool: ToolInfo }) => (
 
 // --------------------------------------------------------------- conflict
 
+/** What to do when somebody else changed or deleted the open plan, or changed a structure that was corrected here. */
 function ConflictDialog({ onClose }: { onClose: () => void }) {
-  const name = usePlan((s) => s.meta.name);
-  const [own, setOwn] = useState(() => freeName(`${name}, my version`));
-  const [busy, setBusy] = useState<'keep' | 'reload' | null>(null);
-  const act = async (which: 'keep' | 'reload', task: () => Promise<void>, done: string) => {
+  const conflict = usePlan((s) => s.conflict);
+  return conflict?.kind === 'correction' ? <CorrectionConflict key={conflict.meshId} meshId={conflict.meshId} onClose={onClose} /> : <PlanConflict key={conflict?.kind} deleted={conflict?.kind === 'deleted'} onClose={onClose} />;
+}
+/** Runs what was chosen. One question can follow another: the dialog stays open for it. */
+function useChoice<Which extends string>(failed: string, onClose: () => void) {
+  const [busy, setBusy] = useState<Which | null>(null);
+  const choose = async (which: Which, task: () => Promise<unknown>, done: string) => {
     setBusy(which);
     try {
       await task();
+      if (usePlan.getState().status === 'conflict') return;
       onClose();
-      toast.success(done);
+      // Whatever could not be stored is said at the save button.
+      if (!hasUnsaved()) toast.success(done);
     } catch (error) {
-      toast.error('That did not work. Your changes are still here', error);
+      toast.error(failed, error);
     } finally {
       setBusy(null);
     }
   };
+  return { busy, choose };
+}
+
+function PlanConflict({ deleted, onClose }: { deleted: boolean; onClose: () => void }) {
+  const name = usePlan((s) => s.meta.name);
+  // A plan that was deleted leaves its name free.
+  const [own, setOwn] = useState(() => (deleted && !useCase.getState().plans.some((p) => p.name === name) ? name : freeName(`${name}, my version`)));
+  const { busy, choose } = useChoice<'keep' | 'drop'>('That did not work. Your changes are still here', onClose);
+  const drop = () => (deleted ? choose('drop', () => switchPlan(useCase.getState().plans.at(-1)?.id ?? null, undefined, { discard: true }), 'Your changes were discarded') : choose('drop', reloadPlan, 'The stored version is open'));
   return (
     <Dialog
       open
       size="md"
-      title="Somebody else changed this plan"
-      description="It was saved from another window or by another person after you opened it. Neither version is lost: choose how to go on."
+      title={deleted ? 'This plan was deleted' : 'Somebody else changed this plan'}
+      description={deleted ? 'It was deleted from another window or by another person while you had it open. Your version is still here: keep it as a new plan, or discard it.' : 'It was saved from another window or by another person after you opened it. Neither version is lost: choose how to go on.'}
       onOpenChange={(open) => !open && !busy && onClose()}
       footer={
         <>
-          <Button loading={busy === 'reload'} disabled={!!busy} onClick={() => void act('reload', reloadPlan, 'The stored version is open')}>Discard mine, open theirs</Button>
-          <Button variant="primary" loading={busy === 'keep'} disabled={!!busy || !own.trim()} onClick={() => void act('keep', () => saveAsBranch(own.trim()), `Saved as “${own.trim()}”`)}>Keep mine as a new plan</Button>
+          <Button loading={busy === 'drop'} disabled={!!busy} onClick={() => void drop()}>{deleted ? 'Discard mine' : 'Discard mine, open theirs'}</Button>
+          <Button variant="primary" loading={busy === 'keep'} disabled={!!busy || !own.trim()} onClick={() => void choose('keep', () => saveAsBranch(own.trim()), `Saved as “${own.trim()}”`)}>Keep mine as a new plan</Button>
         </>
       }
     >
       <TextField label="Name of the new plan" value={own} maxLength={200} onChange={(e) => setOwn(e.target.value)} />
-      <p className="mt-2 text-[13px] text-dim">Both plans can then be compared in the Plans tab below the views.</p>
+      {!deleted && <p className="mt-2 text-[13px] text-dim">Both plans can then be compared in the Plans tab below the views.</p>}
+    </Dialog>
+  );
+}
+
+function CorrectionConflict({ meshId, onClose }: { meshId: string; onClose: () => void }) {
+  const mesh = useCase((s) => s.meshes.find((m) => m.id === meshId));
+  const { busy, choose } = useChoice<'mine' | 'theirs'>('That did not work. Your correction is still here', onClose);
+  if (!mesh) return null;
+  const { number, label, created_by: by, created_at: at } = mesh.current_version;
+  return (
+    <Dialog
+      open
+      size="md"
+      title={`“${mesh.name}” was also changed elsewhere`}
+      description="You corrected this structure here, and the case has got another surface of it in the meantime. All plans of the case share one reconstruction: choose which of the two it is."
+      onOpenChange={(open) => !open && !busy && onClose()}
+      footer={
+        <>
+          <Button loading={busy === 'theirs'} disabled={!!busy} onClick={() => void choose('theirs', () => chooseCorrection(false), `The plan shows the other version of “${mesh.name}”`)}>Discard mine, use the other</Button>
+          <Button variant="primary" loading={busy === 'mine'} disabled={!!busy} onClick={() => void choose('mine', () => chooseCorrection(true), `Your correction of “${mesh.name}” is stored`)}>Replace it with mine</Button>
+        </>
+      }
+    >
+      <p className="text-[13px]">The case has version {number} now{label && `, “${label}”`}{by && ` by ${by.full_name}`}, stored {formatRelative(at)}.</p>
+      <p className="mt-2 text-[13px] text-dim">When you replace it, it stays in the list of versions of the structure.</p>
     </Dialog>
   );
 }

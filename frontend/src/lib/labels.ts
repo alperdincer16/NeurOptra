@@ -1,5 +1,5 @@
 /** How the interface names the values of the API. One place, so that a thing has one name everywhere. */
-import type { Job, Mesh, Region, Registration, Role, Segmentation, Sequence, Series } from './api/types';
+import type { Job, Mesh, Region, Registration, Role, Segmentation, SegmentationMethod, Sequence, Series } from './api/types';
 
 const pairs = <V extends string>(map: Record<V, string>) => (Object.entries(map) as [V, string][]).map(([value, label]) => ({ value, label }));
 
@@ -78,6 +78,14 @@ export const algorithmKindLabel: Record<NonNullable<Segmentation['algorithm']>['
 };
 
 export const originLabel: Record<Mesh['origin'], string> = { imaging: 'From imaging', imported: 'Imported', simulation: 'Simulated' };
+/** What a model from imaging was built from. */
+export const sourceLabel: Record<SegmentationMethod, string> = {
+  automated: 'From a segmentation found by an algorithm in the images',
+  estimated: 'Estimated from an atlas or a geometric rule, not directly seen in the images',
+  manual: 'From a segmentation drawn by a person',
+  edited: 'From a segmentation that a person changed',
+  imported: 'From an imported segmentation',
+};
 
 /** "left_putamen" → "Left putamen", for structures missing from the catalogue. */
 export const humanize = (key: string): string => {

@@ -11,7 +11,7 @@ import { ensureStored } from './sync';
 const canvas = vi.hoisted(() => ({ width: 1920, height: 1080, getContext: () => ({}), toBlob: (done: (blob: Blob) => void) => done(new Blob(['picture'])) }));
 vi.mock('@/lib/api/client', async (original) => ({ ...(await original<typeof import('@/lib/api/client')>()), saveFile: vi.fn() }));
 vi.mock('./sync', async (original) => ({ ...(await original<typeof import('./sync')>()), ensureStored: vi.fn() }));
-vi.mock('../timeline/player', async (original) => ({ ...(await original<typeof import('../timeline/player')>()), preloadStages: vi.fn(async () => undefined) }));
+vi.mock('../timeline/player', async (original) => ({ ...(await original<typeof import('../timeline/player')>()), preloadSurfaces: vi.fn(async () => []) }));
 vi.mock('../timeline/recorder', async (original) => ({ ...(await original<typeof import('../timeline/recorder')>()), drawCaption: vi.fn(), recordVideo: vi.fn(async () => ({ blob: new Blob(['video']), extension: 'mp4' })) }));
 vi.mock('../views/still', async (original) => ({ ...(await original<typeof import('../views/still')>()), releaseStills: vi.fn(), stillCanvas: vi.fn(() => canvas) }));
 

@@ -15,7 +15,7 @@ import { changeSelection, setSelection, useEdit } from '../state/edit';
 import { applyOutline, coveredBy, lastIncision, reflectLastIncision, refreshOutline, setDraft, useOutline, usesPreset, type OutlineTool } from '../state/outline';
 import { runOperation, useBusy } from '../state/operations';
 import { usePlan, useStage } from '../state/plan';
-import { objectsOf, resect, SPINE_LABELS } from '../state/surgery';
+import { objectsOf, resect, SPINE_LABELS, tissueAround } from '../state/surgery';
 import { setOptions, useOptions, type ToolOptions } from '../state/tool-options';
 import { setView, useView } from '../state/view';
 import { toolInfo } from '../tools/catalog';
@@ -422,10 +422,10 @@ function DrillSettings() {
         { value: 'round', label: 'Round' }, { value: 'matchhead', label: 'Match head', tooltip: 'Match head', description: 'Round tip with a straight shaft; cuts to the side as well.' }, { value: 'cylinder', label: 'Flat', tooltip: 'Flat end', description: 'Cylinder with a flat end, like a router.' },
       ]} />
       <Slider label="Diameter" value={o.diameterMm} min={0.5} max={16} step={0.5} format={mm} onChange={(diameterMm) => set({ diameterMm })} />
-      <Num label="Depth limit" tip="Farthest below the surface as it was before drilling. 0 means no limit." value={o.depthMm} min={0} max={60} step={1} onChange={(depthMm) => set({ depthMm })} />
+      <Num label="Depth limit" tip="Farthest below the surface as it was before drilling, along the line of sight. Does not apply on slices. 0 means no limit." value={o.depthMm} min={0} max={60} step={1} onChange={(depthMm) => set({ depthMm })} />
       <Pair label="Drills"><Segmented size="sm" ariaLabel="What the drill cuts" value={o.targets} onChange={(targets) => set({ targets })} options={[{ value: 'bone', label: 'All bone' }, { value: 'selected', label: 'Selected' }]} /></Pair>
       <Removed ml={lastRemovedMl} busy={active || writing} />
-      <Note>The name goes with the removed volume into the step and the report. Other tissue is never cut by the drill, so watch the slices for what lies behind.</Note>
+      <Note>The name goes with the removed volume into the step and the report. {o.targets === 'bone' ? 'Only bone is cut, so watch the slices for what lies behind.' : 'Only the selected structure is cut, so watch the slices for what lies behind. If it is not bone, what is removed is also cut out of brain and edema that are shown and not locked.'}</Note>
     </>
   );
 }
@@ -476,8 +476,7 @@ function ResectSettings() {
   const set = (change: Partial<typeof o>) => setOptions('resect', change);
   const run = () => {
     if (!target || o.method === 'aspirate') return;
-    const around = objectsOf(['brain', 'edema'], { objects: stage.objects }).map((x) => x.mesh_id).filter((id) => id !== target.mesh_id);
-    void runOperation(resect, { meshId: target.mesh_id, method: o.method, rimMm: o.rimMm, corridor: o.method === 'exposed' ? currentCorridor() : null, around }, 'Resecting');
+    void runOperation(resect, { meshId: target.mesh_id, method: o.method, rimMm: o.rimMm, corridor: o.method === 'exposed' ? currentCorridor() : null, around: tissueAround(stage.objects, [target.mesh_id]) }, 'Resecting');
   };
   const path = corridorPath();
   return (
@@ -493,7 +492,7 @@ function ResectSettings() {
       {o.method === 'exposed' && <Note>{path ? `Uses the corridor along “${path.name}”, with the size of its corridor.` : 'Place a trajectory first; the corridor follows it.'}</Note>}
       {o.method !== 'aspirate' && <Button size="sm" variant="primary" disabled={!target || working || (o.method === 'exposed' && !path)} onClick={run}>Remove{name ? ` from ${name.length > 22 ? 'tumor' : name}` : ''}</Button>}
       {!target && <Note>{o.targets === 'selected' ? 'Select the structure to remove.' : 'There is no visible tumor in this step.'}</Note>}
-      <Note>The border is the segmented one. Whether tissue can be removed safely is not something this simulation can tell.</Note>
+      <Note>What is removed is also cut out of brain and edema that are shown and not locked. The border is the segmented one. Whether tissue can be removed safely is not something this simulation can tell.</Note>
     </>
   );
 }

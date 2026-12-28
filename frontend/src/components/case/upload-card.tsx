@@ -6,7 +6,7 @@ import { Banner, Button, confirm, Progress } from '@/components/ui';
 import type { IngestResult, Job, Upload } from '@/lib/api/types';
 import { formatBytes, formatDateTime, plural } from '@/lib/format';
 import { baseName, type PickedFile, type Selection } from '@/lib/files';
-import { importResult, needsAttention, sortRejected } from '@/lib/import-report';
+import { describeFiles, importResult, needsAttention, shortNames, sortRejected } from '@/lib/import-report';
 import { detachUpload, discardInterrupted, findInterrupted, isTransferring, matchFiles, pauseUpload, removeUpload, resumeInterrupted, resumeUpload, type UploadView } from '@/lib/uploads';
 import { FileList } from './file-list';
 import { WarningList } from './parts';
@@ -68,8 +68,9 @@ export function UploadCard({ view, onInterrupted }: { view: UploadView; onInterr
     if (ok) void removeUpload(view.key);
   };
 
-  if (view.state === 'done' && view.result) return <ImportReport result={view.result} onDismiss={() => void removeUpload(view.key)} />;
-  if (view.state === 'failed' && view.job) return <ImportFailure title="The files could not be imported" error={view.error} job={view.job} onDismiss={() => void removeUpload(view.key)} />;
+  const sent = () => shortNames(view.files.map(({ name }) => name));
+  if (view.state === 'done' && view.result) return <ImportReport result={view.result} names={sent()} onDismiss={() => void removeUpload(view.key)} />;
+  if (view.state === 'failed' && view.job) return <ImportFailure title="The files could not be imported" error={view.error} job={view.job} names={sent()} onDismiss={() => void removeUpload(view.key)} />;
   if (view.state === 'failed') {
     return (
       <Outcome
@@ -153,7 +154,7 @@ function FileName({ path }: { path: string }) {
 }
 
 /** Files that are not part of the case, and why. One line can stand for many of them: "1,240 .jpg files". */
-function FileNotes({ title, icon, entries }: { title: string; icon: ReactNode; entries: IngestResult['rejected'] }) {
+function FileNotes({ title, icon, entries, names }: { title: string; icon: ReactNode; entries: IngestResult['rejected']; names?: string[] }) {
   const [all, setAll] = useState(false);
   const shown = all || entries.length <= LISTED ? entries : entries.slice(0, LISTED - 2);
   if (!entries.length) return null;
@@ -163,7 +164,7 @@ function FileNotes({ title, icon, entries }: { title: string; icon: ReactNode; e
       <ul className="mt-1">
         {shown.map((item, index) => (
           <li key={`${item.file}-${index}`} className="grid grid-cols-1 gap-x-4 border-t border-line py-1.5 sm:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
-            <FileName path={item.file} />
+            <span>{describeFiles(item, names).map((part, place) => (typeof part === 'string' ? part : <FileName key={place} path={part.file} />))}</span>
             <span className="text-dim">{item.reason}</span>
           </li>
         ))}
@@ -175,8 +176,8 @@ function FileNotes({ title, icon, entries }: { title: string; icon: ReactNode; e
 
 const missedIcon = <FileX2 size={14} aria-hidden className="text-warn" />;
 
-/** What became of the uploaded files, including those that were refused and why. */
-export function ImportReport({ result, onDismiss, title }: { result: IngestResult; onDismiss?: () => void; title?: string }) {
+/** What became of the uploaded files, including those that were refused and why. `names`: see `describeFiles`. */
+export function ImportReport({ result, names, onDismiss, title }: { result: IngestResult; names?: string[]; onDismiss?: () => void; title?: string }) {
   const made = [
     result.series_ids.length && plural(result.series_ids.length, 'series', 'series'),
     result.segmentation_ids.length && plural(result.segmentation_ids.length, 'segmentation'),
@@ -195,26 +196,27 @@ export function ImportReport({ result, onDismiss, title }: { result: IngestResul
       {(result.rejected.length > 0 || result.warnings.length > 0) && (
         <>
           {result.warnings.length > 0 && <WarningList warnings={result.warnings} />}
-          <FileNotes title="Not imported" icon={missedIcon} entries={missed} />
-          <FileNotes title="Left out, not needed for planning" icon={<FileMinus2 size={14} aria-hidden className="text-dim" />} entries={notNeeded} />
+          <FileNotes title="Not imported" icon={missedIcon} entries={missed} names={names} />
+          <FileNotes title="Left out, not needed for planning" icon={<FileMinus2 size={14} aria-hidden className="text-dim" />} entries={notNeeded} names={names} />
         </>
       )}
     </Outcome>
   );
 }
 
-/** An import that brought nothing. The server names the reason, unless there are several or the files are of no known kind. */
-export function ImportFailure({ title, error, job, onDismiss }: { title: string; error: string | null; job: Job; onDismiss: () => void }) {
+/** An import that brought nothing. The server names the reason, unless there are several. */
+export function ImportFailure({ title, error, job, names, onDismiss }: { title: string; error: string | null; job: Job; names?: string[]; onDismiss: () => void }) {
   const result = importResult(job);
   const files = result?.rejected ?? [];
+  const nothingToRead = result !== null && !sortRejected(files).missed.length;
   return (
     <Outcome
       tone="danger"
       title={title}
-      text={<>{error ?? 'The server gave no reason.'}{result && !files.length && ' NeurOptra reads DICOM, NIfTI, NRRD, surfaces, tracts and diffusion tables, but no text files or documents.'}</>}
+      text={<>{error ?? 'The server gave no reason.'}{nothingToRead && ' NeurOptra reads DICOM, NIfTI, NRRD, surfaces, tracts and diffusion tables, but no text files or documents.'}</>}
       action={<Button size="sm" onClick={onDismiss}>Dismiss</Button>}
     >
-      {files.length > 1 && <FileNotes title="Not imported" icon={missedIcon} entries={files} />}
+      {files.length > 1 && <FileNotes title="Not imported" icon={missedIcon} entries={files} names={names} />}
     </Outcome>
   );
 }

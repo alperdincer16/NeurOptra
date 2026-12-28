@@ -1,35 +1,173 @@
 """Where the series of a case lie relative to each other (docs/API.md section 1).
 
-The reference series defines the case world. Another series has a known place when it shares
-the scanner's frame of reference or the voxel grid with one whose place is known, or when a
-registration to such a series was accepted. ``Series.to_world`` holds the result. A voxel grid
-that scans of different frames of reference have tells nothing.
+The reference series defines the case world, and ``Series.to_world`` says where another one lies in it.
+That place is known only if something leads from the reference series to the other one, step by step:
 
-When a series moves, everything whose place was derived from it moves along.
+* They are images of one examination, see ``_Examinations``, and they lie in the same place. What they have
+  in common says nothing once one of them was moved away.
+* A registration of one to the other was accepted.
+
+When a series moves, the rest of its examination and whatever was placed relative to it move along. Where
+the files only suggest that a series belongs to it, the series stays where it is and is marked.
+
+The copy that a deformable registration makes lies on the grid of the fixed series. As long as nobody has
+accepted the registration it is only there to be looked at, and nothing may be built on it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable
+from functools import cached_property
+from itertools import product
 
 import numpy as np
 from sqlalchemy import select
 
-from neuroptra.db import Session
+from neuroptra.db import Session, new_id
 from neuroptra.errors import conflict
 from neuroptra.imaging.types import Affine
-from neuroptra.models import Case, Mesh, Plan, Registration, Series, Tractogram
+from neuroptra.models import Case, Job, Mesh, Plan, Registration, Series, Tractogram
+from neuroptra.schemas.common import Warning_
 from neuroptra.schemas.imaging import SeriesOut
 from neuroptra.services import images
 from neuroptra.services.values import IDENTITY, matrix, rows, same_matrix
+
+Relation = Callable[[Series, Series], bool]
+
+# Series.details holds under this key which series came with one upload. It is not shown to anybody. The
+# uploads themselves are not enough: they stay with the original when a case is duplicated.
+_UPLOAD = "upload"
+# How far the registration of images that already lay right may move a corner of them
+_ACCURACY_MM = 3.0
+
+# Why deformed images are only there to be looked at: what they are listed with, and what is answered to
+# whoever wants to build something on them
+_UNREVIEWED = (
+    "The registration that deformed these images has not been accepted yet. Check the overlay, then accept "
+    "or reject the registration. Until then they are not used for segmentation or as the reference series.",
+    "These images were deformed by a registration that has not been accepted. Compare them with the fixed "
+    "series and accept the registration first.",
+)
+_FAILED = (
+    "The registration that deformed these images failed the automatic checks, so it cannot be accepted. They "
+    "are not used for segmentation or as the reference series.",
+    "These images were deformed by a registration that failed the automatic checks, so they can only be "
+    "looked at. Use the original images instead.",
+)
+_NEVER_REVIEWED = (
+    "The registration that deformed these images was deleted with one of its series before it had been "
+    "accepted. They are not used for segmentation or as the reference series.",
+    "The registration that deformed these images was deleted before it had been accepted, so they can only "
+    "be looked at. Use the original images instead.",
+)
 
 
 def _same_frame(a: Series, b: Series) -> bool:
     return a.frame_of_reference_uid is not None and a.frame_of_reference_uid == b.frame_of_reference_uid
 
 
+def _other_frame(a: Series, b: Series) -> bool:
+    """Whether the scanner says that the patient lay differently in the two.
+
+    De-identification replaces the UID of a frame, and one that was replaced cannot be compared with one
+    that was not. Both can come from the same scan, but nothing says that they do.
+    """
+    named = a.frame_of_reference_uid is not None and b.frame_of_reference_uid is not None
+    return named and a.deidentified == b.deidentified and not _same_frame(a, b)
+
+
 def _same_grid(a: Series, b: Series) -> bool:
     return a.dims == b.dims and bool(np.allclose(matrix(a.affine), matrix(b.affine), rtol=0, atol=1e-3))
+
+
+def _same_place(a: Series, b: Series) -> bool:
+    return same_matrix(a.to_world, b.to_world)
+
+
+def _elsewhere(a: Series, b: Series) -> bool:
+    """Whether the images of ``a`` would lie clearly elsewhere if they were placed like those of ``b``."""
+    corners = matrix(a.affine) @ np.array([(*corner, 1) for corner in product(*((0, n) for n in a.dims))]).T
+    steps = (matrix(a.to_world) - matrix(b.to_world)) @ corners
+    return bool(np.linalg.norm(steps[:3], axis=0).max() > _ACCURACY_MM)
+
+
+class _Examinations:
+    """Tells which series are images of one examination.
+
+    Those that name the same frame of reference are. A file that names none, like most NIfTI files, is taken
+    to belong to the images with the same voxel grid, as an image and what was made from it have it. But the
+    same protocol gives two examinations one grid as well, and once that shows, the grid no longer tells:
+
+    * Scans on it name different frames, so the patient lay differently in them. A file without a frame may
+      have been made from any of them.
+    * Series on it lie in different places, so one of them was registered. Nobody knows which of the others
+      belong to it.
+    * A series on it came with others that all had to be registered to a place elsewhere, and it did not.
+
+    ``unplaced`` are new series whose place has yet to be found.
+    """
+
+    def __init__(self, placement: Placement, unplaced: Iterable[Series] = ()) -> None:
+        self._placement = placement
+        waiting = {item.id for item in unplaced}
+        grids: dict[int, list[Series]] = {}
+        for item in placement.series.values():
+            if not placement.is_copy(item):
+                grids.setdefault(placement.grid_of(item), []).append(item)
+        named = {grid: {item.frame_of_reference_uid for item in group} for grid, group in grids.items()}
+        self._disputed = {grid for grid, frames in named.items() if len(frames - {None}) > 1}
+        reference = placement.reference
+        # What is known without the grids that are in question here
+        known = (
+            placement.known_from(reference, self.certain) if reference and placement.placed_alone() else ()
+        )
+        self._divided: set[int] = set()
+        for grid, group in grids.items():
+            placed = [item for item in group if item.id not in waiting]
+            if any(not _same_place(item, placed[0]) for item in placed[1:]) or self._doubtful(placed, known):
+                self._divided.add(grid)
+
+    def _doubtful(self, group: list[Series], known: Container[str]) -> bool:
+        """The last of the three cases. It matters only where the grid links a series to a known place."""
+        if not any(item.id in known for item in group):
+            return False
+        for item in group:
+            others = [
+                other
+                for other in self._placement.series.values()
+                if other.id in known and self._placement.came_together(item, other)
+            ]
+            if item.id not in known and others and all(_elsewhere(item, other) for other in others):
+                return True
+        return False
+
+    def possible(self, a: Series, b: Series) -> bool:
+        """Whether the frame or the grid speaks for it."""
+        if _same_frame(a, b):
+            return True
+        grid = self._placement.grid_of(a)
+        return grid == self._placement.grid_of(b) and grid not in self._disputed
+
+    def certain(self, a: Series, b: Series) -> bool:
+        """Whether it is sure enough to move one with the other. An upload has to confirm what a grid says."""
+        if _same_frame(a, b):
+            return True
+        placement, reference = self._placement, self._placement.reference
+        if not self.possible(a, b) or not placement.came_together(a, b):
+            return False
+        # An upload with the reference series in it can hold another examination besides. Its files can be
+        # from either, unless they have the grid of the reference or that of a scan with a frame
+        return (
+            reference is None
+            or not placement.came_together(a, reference)
+            or placement.grid_of(a) == placement.grid_of(reference)
+            or a.frame_of_reference_uid is not None
+            or b.frame_of_reference_uid is not None
+        )
+
+    def likely(self, a: Series, b: Series) -> bool:
+        """Whether something speaks for it and nothing against it."""
+        return self.certain(a, b) or (self.possible(a, b) and self._placement.grid_of(a) not in self._divided)
 
 
 class Placement:
@@ -38,14 +176,49 @@ class Placement:
         self._case = case
         query = select(Series).where(Series.case_id == case.id).order_by(Series.created_at, Series.id)
         self.series = {item.id: item for item in db.scalars(query)}
-        accepted = select(Registration).where(
-            Registration.case_id == case.id, Registration.status == "accepted"
-        )
-        self._accepted = list(db.scalars(accepted))
+        self._registrations = list(db.scalars(select(Registration).where(Registration.case_id == case.id)))
+        self._accepted = [item for item in self._registrations if item.status == "accepted"]
+        self._copies = {
+            item.resampled_series_id: item for item in self._registrations if item.resampled_series_id
+        }
+        self._grids: dict[str, int] = {}
+        self._first_on_grid: list[Series] = []
 
     @property
     def reference(self) -> Series | None:
         return self.series.get(self._case.reference_series_id or "")
+
+    def is_copy(self, series: Series) -> bool:
+        """Whether a registration made these images by deforming others."""
+        return series.id in self._copies
+
+    def _obstacle(self, series: Series) -> tuple[str, str] | None:
+        """Why nothing may be built on these images, in the two forms above."""
+        if (registration := self._copies.get(series.id)) is not None:
+            if registration.quality == "failed":
+                return _FAILED
+            return None if registration.status == "accepted" else _UNREVIEWED
+        # A registration is deleted with either of its series. Had it been accepted, the copy would no
+        # longer name it, see remove()
+        gone = series.registration_id is not None and all(
+            item.id != series.registration_id for item in self._registrations
+        )
+        return _NEVER_REVIEWED if gone else None
+
+    def is_unreviewed_copy(self, series: Series) -> bool:
+        """Whether these are the deformed images of a registration that nobody has accepted."""
+        return self._obstacle(series) is not None
+
+    def refusal(self, series: Series) -> str | None:
+        """What to answer whoever wants to build something on such images."""
+        obstacle = self._obstacle(series)
+        return obstacle[1] if obstacle else None
+
+    def require_reviewed(self, *used: Series) -> None:
+        """Refuses to build something on deformed images that nobody has accepted."""
+        for series in used:
+            if (reason := self.refusal(series)) is not None:
+                raise conflict("registration_unreviewed", reason)
 
     # -------------------------------------------------------------------------- queries
 
@@ -66,46 +239,63 @@ class Placement:
         return any(item.fixed_series_id == series.id for item in self._accepted)
 
     def _registered(self, a: Series, b: Series) -> bool:
-        """Whether an accepted registration places ``b`` relative to ``a``."""
+        """Whether a registration places ``b`` relative to ``a``.
+
+        A deformable one moves nothing, but its copy lies on ``a``, whether somebody accepted it or not,
+        until the copy is registered by itself.
+        """
+        made = self._copies.get(b.id)
+        if made is not None and made.fixed_series_id == a.id and b.registration_id == made.id:
+            return _same_place(a, b)
         return any(
-            registration.fixed_series_id == a.id
-            and b.id in (registration.moving_series_id, registration.resampled_series_id)
-            and (registration.mode != "deformable" or b.id == registration.resampled_series_id)
-            for registration in self._accepted
+            item.fixed_series_id == a.id and item.moving_series_id == b.id and item.mode != "deformable"
+            for item in self._accepted
         )
 
-    def _sharing(self) -> Callable[[Series, Series], bool]:
-        """The test of whether two series share their voxels, as an image and what was made from it do.
+    def grid_of(self, series: Series) -> int:
+        """A number that the series has in common with those on the same voxel grid."""
+        if series.id not in self._grids:
+            known = enumerate(self._first_on_grid)
+            grid = next((n for n, other in known if _same_grid(series, other)), len(self._first_on_grid))
+            if grid == len(self._first_on_grid):
+                self._first_on_grid.append(series)
+            self._grids[series.id] = grid
+        return self._grids[series.id]
 
-        The same grid means the same position only as long as nothing contradicts it. Scans that name
-        different frames of reference can have one grid, as a follow-up with the same protocol: the
-        scanner says that the patient lay differently. Such a grid belongs to no single examination,
-        so it does not place a file without a frame either, which may have been made from any of them.
-        """
-        by_matrix: dict[tuple[int, int, int], list[Series]] = {}
-        for item in self.series.values():
-            by_matrix.setdefault(item.dims, []).append(item)
-        disputed: set[str] = set()
-        for group in by_matrix.values():
-            scans = [item for item in group if item.frame_of_reference_uid]
-            if len({item.frame_of_reference_uid for item in scans}) > 1:
-                for item in group:
-                    frames = {scan.frame_of_reference_uid for scan in scans if _same_grid(item, scan)}
-                    if len(frames) > 1:
-                        disputed.add(item.id)
-        return lambda a, b: a.id not in disputed and b.id not in disputed and _same_grid(a, b)
+    @cached_property
+    def _imports(self) -> dict[str, str]:
+        """The import that made a series, for those from before ``place_new`` noted what came together."""
+        query = select(Job.id, Job.result).where(
+            Job.case_id == self._case.id, Job.kind.in_(("ingest", "sample")), Job.result.is_not(None)
+        )
+        return {
+            series_id: job_id
+            for job_id, result in self._db.execute(query)
+            for series_id in result.get("series_ids", ())
+        }
+
+    def came_together(self, a: Series, b: Series) -> bool:
+        """Whether both were added with one upload."""
+        one, other = (item.details.get(_UPLOAD) or self._imports.get(item.id) for item in (a, b))
+        return one is not None and one == other
+
+    def known_from(self, start: Series, related: Relation | None = None) -> set[str]:
+        """The series whose place relative to this one is known, with the series itself."""
+        related = related or _Examinations(self).likely
+
+        def leads(a: Series, b: Series) -> bool:
+            if self.is_unreviewed_copy(b):
+                return False
+            together = related(a, b) and _same_place(a, b)
+            return together or self._registered(a, b) or self._registered(b, a)
+
+        return self._reach([start], leads)
 
     def aligned(self) -> set[str]:
         """The series whose place in the case world is known."""
         if self.reference is None:
-            return set(self.series)
-        same_voxels = self._sharing()
-        return self._reach(
-            [self.reference],
-            lambda a, b: (
-                _same_frame(a, b) or same_voxels(a, b) or self._registered(a, b) or self._registered(b, a)
-            ),
-        )
+            return {item.id for item in self.series.values() if not self.is_unreviewed_copy(item)}
+        return self.known_from(self.reference)
 
     def companions(self, series: Series) -> list[tuple[Series, Affine]]:
         """The other series whose place relative to this one is known.
@@ -113,62 +303,121 @@ class Placement:
         Each comes with the affine that leads from its voxels to the coordinates of this one,
         so that an algorithm can compare them position by position.
         """
-        known = self.aligned()
-        if series.id not in known:  # images of one examination fit together, wherever they are
-            same_voxels = self._sharing()
-            known = self._reach([series], lambda a, b: _same_frame(a, b) or same_voxels(a, b))
+        return [] if self.is_unreviewed_copy(series) else self._seen_from(series, self.known_from(series))
+
+    def unreviewed_companions(self, series: Series) -> list[tuple[Series, Affine]]:
+        """The deformed copies that would be among them if somebody accepted their registration."""
+        if self.is_unreviewed_copy(series):
+            return []
+        known = self.known_from(series)
+        return self._seen_from(
+            series,
+            {
+                item.resampled_series_id
+                for item in self._registrations
+                if item.status == "unreviewed" and item.quality != "failed" and item.fixed_series_id in known
+            },
+        )
+
+    def _seen_from(self, series: Series, others: Container[str | None]) -> list[tuple[Series, Affine]]:
         back = np.linalg.inv(matrix(series.to_world))
         return [
             (item, back @ matrix(item.to_world) @ matrix(item.affine))
             for item in self.series.values()
-            if item.id in known and item.id != series.id
+            if item.id in others and item is not series
         ]
 
     def present(self, chosen: Iterable[Series] | None = None) -> list[SeriesOut]:
         known, reference = self.aligned(), self.reference
         result = []
         for item in images.in_order(self.series.values()) if chosen is None else chosen:
-            contradicts = bool(reference and item.frame_of_reference_uid and reference.frame_of_reference_uid)
-            result.append(images.present(item, aligned=item.id in known, contradicts=contradicts))
+            obstacle = None if item is reference else self._obstacle(item)
+            contradicts = reference is not None and _other_frame(item, reference)
+            aligned = obstacle is not None or item.id in known
+            shown = images.present(item, aligned=aligned, contradicts=contradicts)
+            shown.metadata = {key: value for key, value in shown.metadata.items() if key != _UPLOAD}
+            if obstacle is not None:
+                note = Warning_(code="unregistered", severity="info", message=obstacle[0])
+                shown.warnings.append(note)
+            result.append(shown)
         return result
 
-    def _followers(self, moving: Series, fixed: Series | None) -> set[str]:
+    def placed_alone(self) -> set[str]:
+        """The series that a registration of their own places."""
+        return {item.moving_series_id for item in self._accepted if item.mode != "deformable"}
+
+    def _followers(self, moving: Series, fixed: Series) -> set[str]:
         """What moves along with a series, without the series itself.
 
-        Images of the same examination do, unless they contain the one it is registered to:
-        then the patient moved between the images and only this one is corrected.
+        The rest of its examination does, unless it contains the series it is registered to or the
+        reference: then the patient moved between the images, and only this one is corrected.
         """
-        together = fixed is None or not _same_frame(moving, fixed)
+        examinations = _Examinations(self)
+        reference, alone = self.reference, self.placed_alone()
+        anchors = [item for item in (reference, fixed) if item is not None and item is not moving]
+        staying = {
+            item.id
+            for item in self.series.values()
+            if item is not moving
+            and (item.id in alone or any(item is other or _same_frame(item, other) for other in anchors))
+        }
+        staying |= self._reach(anchors, lambda a, b: b is not moving and examinations.certain(a, b))
+        # A series that a registration has moved lent its place to whatever was added on its grid later
+        lent = moving.id in alone and not any(_same_place(moving, other) for other in anchors)
+        related = examinations.possible if lent else examinations.certain
 
         def follow(a: Series, b: Series) -> bool:
-            if b.id == self._case.reference_series_id:
+            if b is reference:
                 return False
-            if self._registered(a, b):
-                return True
-            reference = self.reference
-            free = b.registration_id is None and not (reference and _same_frame(b, reference))
-            return together and free and _same_frame(a, b)
+            return self._registered(a, b) or (b.id not in staying and related(a, b) and _same_place(a, b))
 
         return self._reach([moving], follow) - {moving.id}
+
+    def _relative(self, series: Series, among: Iterable[Series], related: Relation) -> Series | None:
+        """A series that shows where the examination of this one lies.
+
+        The reference comes first, and last a series that was corrected within the examination.
+        """
+        corrected = {
+            item.moving_series_id
+            for item in self._accepted
+            if item.mode != "deformable"
+            and related(self.series[item.fixed_series_id], self.series[item.moving_series_id])
+        }
+        found = [item for item in among if related(item, series) and not self.is_unreviewed_copy(item)]
+        return min(found, key=lambda item: (item is not self.reference, item.id in corrected), default=None)
 
     # -------------------------------------------------------------------------- changes
 
     def place_new(self, new: Iterable[Series]) -> None:
-        """Gives series that were just added the place of what they share a frame or grid with."""
-        placed = [item for item in self.series.values() if not same_matrix(item.to_world, IDENTITY)]
-        new = list(new)
-        self.series.update({item.id: item for item in new})
-        same_voxels, reference = self._sharing(), self.reference
-        for item in new:
-            if reference is None or _same_frame(item, reference):
-                continue
-            partners = (other for other in placed if _same_frame(item, other) or same_voxels(item, other))
-            if not same_voxels(item, reference) and (partner := next(partners, None)) is not None:
-                item.to_world = partner.to_world
+        """Gives series that were just added with one upload the place of the examination they belong to."""
+        upload, placed, waiting = new_id(), list(self.series.values()), list(new)
+        for item in waiting:
+            item.details = {**item.details, _UPLOAD: upload}
+            self.series[item.id] = item
 
-    def _move(self, moving: Series, to_world: list[list[float]], fixed: Series | None) -> None:
+        def place(related: Relation) -> bool:
+            found = [item for item in waiting if self._place_like(item, placed, related)]
+            for item in found:
+                waiting.remove(item)
+            return bool(found)
+
+        # One leads to the next: a scan by its frame, and the file it came with by its grid. What is certain
+        # goes first, because it can show that a grid does not tell two examinations apart
+        examinations = _Examinations(self, waiting)
+        while place(examinations.certain) or place(examinations.likely):
+            examinations = _Examinations(self, waiting)
+
+    def _place_like(self, series: Series, placed: list[Series], related: Relation) -> bool:
+        other = self._relative(series, placed, related)
+        if other is not None:
+            series.to_world = other.to_world
+            placed.append(series)
+        return other is not None
+
+    def _move(self, moving: Series, to_world: list[list[float]], followers: Iterable[str]) -> None:
         change = matrix(to_world) @ np.linalg.inv(matrix(moving.to_world))
-        for series_id in self._followers(moving, fixed):
+        for series_id in followers:
             follower = self.series[series_id]
             follower.to_world = rows(change @ matrix(follower.to_world))
         moving.to_world = to_world
@@ -182,6 +431,7 @@ class Placement:
             )
         moving = self.series[registration.moving_series_id]
         fixed = self.series[registration.fixed_series_id]
+        self.require_reviewed(moving, fixed)
         if registration.mode == "deformable":
             # The moving series stays where it is; the resampled copy already lies on the fixed grid
             registration.status = "accepted"
@@ -192,7 +442,8 @@ class Placement:
                 "The reference series defines the coordinate system of the case and cannot be moved. "
                 "Register the other series to it instead, or choose another reference series first.",
             )
-        if fixed.id in self._followers(moving, fixed):
+        followers = self._followers(moving, fixed)
+        if fixed.id in followers:
             raise conflict(
                 "registration_cycle",
                 "The fixed series was itself placed relative to this one. Register the series to the "
@@ -203,7 +454,7 @@ class Placement:
             if other.moving_series_id == moving.id and other.mode != "deformable":
                 other.status = "unreviewed"
                 self._accepted.remove(other)
-        self._move(moving, rows(matrix(fixed.to_world) @ matrix(registration.matrix)), fixed)
+        self._move(moving, rows(matrix(fixed.to_world) @ matrix(registration.matrix)), followers)
         moving.registration_id = registration.id
         registration.status = "accepted"
         self._accepted.append(registration)
@@ -213,17 +464,24 @@ class Placement:
         moving = self.series[registration.moving_series_id]
         if moving.registration_id != registration.id:
             return
-        fixed = self.series[registration.fixed_series_id]
-        partners = (item for item in self.series.values() if item is not moving and _same_frame(item, moving))
-        partner = next((item for item in partners if item.registration_id is not None), None)
-        self._move(moving, partner.to_world if partner else IDENTITY, fixed)
-        moving.registration_id = None
+        followers = self._followers(moving, self.series[registration.fixed_series_id])
+        # A deformed copy goes back onto the series that it was fitted to. Any other series does to its
+        # examination, if there is something of it that does not depend on this registration
+        copy_of = self._copies.get(moving.id)
+        if copy_of is not None:
+            home: Series | None = self.series[copy_of.fixed_series_id]
+        else:
+            others = [item for key, item in self.series.items() if key not in followers | {moving.id}]
+            home = self._relative(moving, others, _Examinations(self).certain)
+        self._move(moving, home.to_world if home else IDENTITY, followers)
+        moving.registration_id = copy_of.id if copy_of else None
         self._accepted = [item for item in self._accepted if item.id != registration.id]
 
     def set_reference(self, series: Series) -> None:
         """Makes another series the origin of the case world."""
         if series.id == self._case.reference_series_id:
             return
+        self.require_reviewed(series)
         # The world stays as it is only under a series that lies exactly where the reference does. One
         # whose place is not known has not been moved either, but nothing says where it lies
         moved = not same_matrix(series.to_world, IDENTITY)
@@ -283,14 +541,13 @@ class Placement:
         if self._case.reference_series_id != series.id:
             return
         self._case.reference_series_id = None
-        unmoved = [
-            item for item in self.series.values() if item.id in known and same_matrix(item.to_world, IDENTITY)
-        ]
+        others = [item for item in self.series.values() if not self.is_unreviewed_copy(item)]
+        unmoved = [item for item in others if item.id in known and same_matrix(item.to_world, IDENTITY)]
         if unmoved:  # lies exactly where the old one was, so nothing has to move
             self._case.reference_series_id = images.choose_reference(unmoved).id
-        elif self.series and not self._has_geometry():
-            self.set_reference(images.choose_reference(list(self.series.values())))
-        elif self.series:
+        elif others and not self._has_geometry():
+            self.set_reference(images.choose_reference(others))
+        elif others:
             raise conflict(
                 "reference_in_use",
                 "The models and plans of this case are positioned relative to this series, and no other "

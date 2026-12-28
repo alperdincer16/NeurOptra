@@ -3,8 +3,9 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
 import type { MeshVersion, PlanData, PlanStage, StageObject } from '@/lib/api/types';
+import { formatVolume } from '@/lib/format';
 import type { MeshQuality } from '@/lib/geometry/contract';
-import { transformMesh } from '@/lib/geometry/mesh';
+import { transformMesh, type MeshData } from '@/lib/geometry/mesh';
 import { live, type HeatMap } from '../engine/live';
 import { hasSession, session } from '../session';
 import { redrawScenes } from '../views/panes';
@@ -14,7 +15,14 @@ import { finalId } from './ids';
 import { baseVersion } from './operations';
 import { onFinalIds, planData, stageObjectOf } from './plan';
 
-export interface Size { areaMm2: number; volumeMm3: number | null }
+export interface Size {
+  areaMm2: number;
+  volumeMm3: number | null;
+  /** Estimate of how much larger the volume is than the space inside the surface, because parts overlap; negative where cavities do or parts are inside out. Missing until it was looked for */
+  overlapMm3?: number;
+  /** Parts are inside out and subtract from the volume */
+  insideOut?: boolean;
+}
 export interface DeviationResult { versionId: string; referenceId: string; maxMm: number; meanMm: number; p95Mm: number; perVertex: Float32Array }
 interface MeasureState {
   sizes: Record<string, Size>;
@@ -54,22 +62,26 @@ export function sizeOf(object: Placed, sizes = useMeasures.getState().sizes): Si
   return null;
 }
 export const fromVersion = (version: Pick<MeshVersion, 'area_cm2' | 'volume_ml'>): Size => ({ areaMm2: version.area_cm2 * 100, volumeMm3: version.volume_ml === null ? null : version.volume_ml * 1000 });
+/** An open surface has no volume that could be wrong. */
+const isComplete = (size: Size | null): boolean => size !== null && (size.volumeMm3 === null || size.overlapMm3 !== undefined);
 
+/** Computes what is not known yet about the size of an object. */
 export async function measureObject(object: Placed): Promise<Size | null> {
   const known = sizeOf(object);
-  if (known) return known;
   const key = sizeKey(object);
-  if (running.has(key) || !hasSession()) return null;
+  if (isComplete(known) || running.has(key) || !hasSession()) return known;
   running.add(key);
   const { meshes, background } = session();
   try {
     // Versions of other steps may not be in memory.
     const data = meshes.exact(object.version_id) ?? (await meshes.load({ id: object.version_id, triangle_count: 0 }, 2));
-    const size = await background.measure(scaled(object.transform) ? transformMesh(data, object.transform) : data);
+    const measured = await background.measure(scaled(object.transform) ? transformMesh(data, object.transform) : data);
+    // The figures of the server stay. It does not look for parts that overlap or are inside out.
+    const size = known ? { ...known, overlapMm3: measured.overlapMm3, insideOut: measured.insideOut } : measured;
     useMeasures.setState((s) => ({ sizes: { ...s.sizes, [key]: size } }));
     return size;
   } catch {
-    return null; // The loading error is shown where the surface is listed.
+    return known; // The loading error is shown where the surface is listed.
   } finally {
     running.delete(key);
   }
@@ -78,10 +90,22 @@ export async function measureObject(object: Placed): Promise<Size | null> {
 export function useSize(object: Placed | null): Size | null {
   const sizes = useMeasures((s) => s.sizes);
   const size = object ? sizeOf(object, sizes) : null;
+  const complete = isComplete(size);
   useEffect(() => {
-    if (object && !size) void measureObject(object);
-  }, [object, size]);
+    if (object && !complete) void measureObject(object);
+  }, [object, complete]);
   return size;
+}
+
+/** What to say next to a volume that is not the space inside the surface, as far as the figure would be another one otherwise. */
+export function overlapNote({ volumeMm3, overlapMm3 = 0, insideOut }: Size): string | null {
+  if (volumeMm3 === null || formatVolume(volumeMm3) === formatVolume(volumeMm3 - overlapMm3)) return null;
+  if (insideOut) return 'Parts of this surface are inside out and subtract from the volume. Use Repair to turn them the right way.';
+  const amount = Math.abs(overlapMm3);
+  const about = `about ${amount < 10 ? `${amount.toFixed(1)} mm³` : formatVolume(amount)}`;
+  return overlapMm3 > 0
+    ? `Parts of this surface overlap: ${about} counts more than once in the volume.`
+    : `Cavities of this surface overlap or reach out of it: the volume is ${about} too small.`;
 }
 
 // ---------------------------------------------------------- extent of resection
@@ -97,9 +121,13 @@ export interface Resection {
   extent: number | null;
   /** The first step shows another surface of the tumor than the case has now, so the original is not the current reconstruction */
   replaced: boolean;
+  /** Parts of the tumor overlap or are inside out, so that original or residual is not the space inside it */
+  overlapping: boolean;
 }
 /** Said with original and extent of a tumor that is marked as `replaced`, and with the figures of such a plan in the comparison. */
 export const REPLACED_NOTICE = 'The first step of this plan shows another tumor surface than the case has now. Original and extent of resection refer to the surface in the first step.';
+/** Said with original, residual and extent of a tumor that is marked as `overlapping`. */
+export const OVERLAP_NOTICE = 'Parts of this tumor surface overlap or are inside out. Its volumes are not exact, and neither is the extent of resection.';
 
 /**
  * Reconstructed tumors, with what is left of them in a step. Separated parts count until they are
@@ -110,10 +138,10 @@ export const REPLACED_NOTICE = 'The first step of this plan shows another tumor 
 export function resections(data: PlanData, stage: PlanStage, sizes: Record<string, Size>): { rows: Resection[]; needed: Placed[] } {
   const meshes = useCase.getState().meshes;
   const needed: Placed[] = [];
-  const volume = (object: Placed): number | null => {
+  const sized = (object: Placed): Size | null => {
     const size = sizeOf(object, sizes);
-    if (!size) needed.push(object);
-    return size?.volumeMm3 ?? null;
+    if (!isComplete(size)) needed.push(object);
+    return size;
   };
   const rows = data.stages[0].objects.flatMap((first): Resection[] => {
     const mesh = meshes.find((m) => m.id === first.mesh_id);
@@ -122,32 +150,33 @@ export function resections(data: PlanData, stage: PlanStage, sizes: Record<strin
     for (const m of meshes) if (m.origin === 'simulation' && m.parent_mesh_id && family.has(m.parent_mesh_id) && tissueOf(m.structure) === 'tumor') family.add(m.id);
     const parts = stage.objects.filter((o) => family.has(o.mesh_id) && (o.visible || o.mesh_id === mesh.id));
     // The residual was made from the surface in the first step, not from whatever the case shows by now.
-    const originalMm3 = volume(first);
-    const volumes = parts.map(volume);
-    const residualMm3 = volumes.some((v) => v === null) ? null : volumes.reduce<number>((sum, v) => sum + v!, 0);
+    const original = sized(first);
+    const left = parts.map(sized);
+    const originalMm3 = original?.volumeMm3 ?? null;
+    const residualMm3 = left.reduce<number | null>((sum, size) => (sum === null || size?.volumeMm3 == null ? null : sum + size.volumeMm3), 0);
     const extent = originalMm3 && residualMm3 !== null ? Math.min(1, Math.max(0, 1 - residualMm3 / originalMm3)) : null;
     const current = baseVersion(mesh.id);
-    return [{ meshId: mesh.id, name: mesh.name, color: first.color, originalMm3, residualMm3, extent, replaced: current !== null && finalId(current) !== finalId(first.version_id) }];
+    return [{
+      meshId: mesh.id, name: mesh.name, color: first.color, originalMm3, residualMm3, extent,
+      replaced: current !== null && finalId(current) !== finalId(first.version_id), overlapping: [original, ...left].some((size) => size && overlapNote(size)),
+    }];
   });
   return { rows, needed };
 }
 
-// ----------------------------------------------------- quality and deviation
+// --------------------------------------------------------------- deviation
 
-export async function checkQuality(versionId: string): Promise<void> {
-  const { background, meshes } = session();
-  const quality = await background.quality(await meshes.data(versionId), { selfIntersections: true });
-  useMeasures.setState((s) => ({ quality: { ...s.quality, [versionId]: quality } }));
-}
+/** Exact geometry of a version to look at now. A hidden structure may not have been loaded yet. */
+const surface = (versionId: string): Promise<MeshData> => session().meshes.load({ id: versionId, triangle_count: 0 }, 0);
 
 /** Difference between what is shown and a reference version of the same structure. */
 export async function compareWith(meshId: string, referenceId: string): Promise<void> {
   const object = stageObjectOf(meshId);
   if (!object) return;
-  const { background, meshes } = session();
+  const { background } = session();
   try {
-    const reference = meshes.exact(referenceId) ?? (await meshes.load({ id: referenceId, triangle_count: 0 }, 0));
-    const now = await meshes.data(object.version_id);
+    const reference = await surface(referenceId);
+    const now = await surface(object.version_id);
     // Compared in the coordinates of the patient: moving a structure is a deviation, too.
     const { maxMm, meanMm, p95Mm, perVertex } = await background.deviation(scaled(object.transform) || object.transform.some((v, i) => v !== (i % 5 ? 0 : 1)) ? transformMesh(now, object.transform) : now, reference);
     useMeasures.setState({ deviation: { versionId: object.version_id, referenceId, maxMm, meanMm, p95Mm, perVertex }, heat: true });

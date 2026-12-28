@@ -142,9 +142,11 @@ def _identity(image: Volume) -> dict[str, Any]:
 def _called(image: Volume) -> str:
     """A series in the words by which a person finds it in the case."""
     parts = [f"{image.sequence} “{image.description}”" if image.description else str(image.sequence)]
-    number = image.metadata.get("series_number")
+    number, day = image.metadata.get("series_number"), image.metadata.get("examination")
     if isinstance(number, int | float):
         parts.append(f"series {number:g}")
+    if isinstance(day, int):
+        parts.append(f"examination day {day}")
     parts.append(" × ".join(f"{size:.3g}" for size in image.spacing) + " mm")
     return ", ".join(parts)
 
@@ -156,10 +158,10 @@ def _origin(companions: Sequence[Companion], alike: Sequence[int]) -> list[str]:
         image = companion.header
         note = f"The model also read another series of this case: {_called(image)}."
         if number < len(alike) and alike[number] > 1:
-            note += (
-                f" The case has {alike[number]} {image.sequence} series that fit. "
-                "Check that this one is from the examination you mean."
-            )
+            note += f" The case has {alike[number]} {image.sequence} series that fit."
+            if place := image.metadata.get("whereabouts"):  # given by whoever knows the case
+                note += f" This one was {place}."
+            note += " Check that this one is from the examination you mean."
         notes.append(note)
     return notes
 

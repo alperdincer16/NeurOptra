@@ -38,7 +38,8 @@ from reportlab.platypus import (
 )
 
 from neuroptra import __version__
-from neuroptra.reports.content import Report, Resection, StepReport, Structure, Trajectory
+from neuroptra.reports.content import NOT_KNOWN, Report, Resection, StepReport, Structure, Trajectory
+from neuroptra.reports.limitations import of_trajectories
 from neuroptra.reports.pictures import Picture
 from neuroptra.services.plan_content import Operation, Value, Vec3
 from neuroptra.services.wording import NOTICE, amount, day, plural, position
@@ -551,7 +552,7 @@ def _summary(report: Report, draft: bool) -> list[Any]:
         for entry in report.steps:
             step = entry.step
             name = f"<b>{text(step.name)}</b>"
-            if step.outdated:
+            if step.doubt:
                 name += f"  {tinted('Out of date', WARN)}"
             labels = ", ".join(operation.label for operation in step.operations) or "–"
             number = Paragraph(tinted(str(step.number), DIM), CELL)
@@ -624,9 +625,8 @@ def _steps(report: Report, draft: bool) -> list[Any]:
     for entry in report.steps:
         step = entry.step
         opening, heading = [*heading, _StepTitle(entry)], []
-        if step.outdated:
-            words = "Built on an earlier state of another step. The result may no longer fit."
-            opening.append(Paragraph(f"<b>{tinted('Out of date.', WARN)}</b> {words}", BODY))
+        if step.doubt:
+            opening.append(Paragraph(f"<b>{tinted('Out of date.', WARN)}</b> {step.doubt}", BODY))
         if entry.pictures:
             story.append(KeepTogether([*opening, *_large(entry.pictures[0], draft)]))
             story += _small(entry.pictures[1:], draft)
@@ -687,7 +687,7 @@ def _trajectories(report: Report) -> list[Any]:
     legend = (
         "Positions in millimeters in the coordinates of the reference images: R/L right/left, A/P "
         "anterior/posterior, S/I superior/inferior. Angles are those of the straight line from entry to "
-        "target."
+        f"target. {of_trajectories(report.chapters)}"
     )
     story += [
         _table(rows, (134, 62, 62, 52, 82, INNER - 392)),
@@ -726,6 +726,8 @@ def _trajectory(item: Trajectory) -> list[Any]:
     name += f"<br/>{dim(text(f'{path.purpose}, step {path.step_number}'))}"
     if bends := len(path.points) - 2:
         name += f"<br/>{dim('Bent at ' + plural(bends, 'point'))}"
+    if item.remark:
+        name += f"<br/>{tinted(item.remark, WARN)}"
 
     def place(point: Vec3) -> Paragraph:
         return Paragraph("<br/>".join(position(point).split("  ")), CELL)
@@ -822,7 +824,7 @@ def _structure(item: Structure) -> list[Any]:
         name += f"<br/>{dim(text(item.anatomy))}"
     if item.critical:
         name += f"<br/>{tinted('Critical structure', DANGER)}"
-    colors = {"Approved": OK, "Rejected": DANGER, "Unreviewed": WARN}
+    colors = {"Approved": OK, "Rejected": DANGER, "Unreviewed": WARN, NOT_KNOWN: WARN}
     review = tinted(f"<b>{item.review}</b>", colors.get(item.review, DIM)) if item.review else ""
     return [
         _Dot(item.color),

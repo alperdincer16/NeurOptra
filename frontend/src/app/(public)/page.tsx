@@ -92,7 +92,7 @@ const capabilities: { title: string; points: string[] }[] = [
 ];
 
 const origins: { label: string; tone: Tone; text: string }[] = [
-  { label: 'Original', tone: 'accent', text: 'The reconstruction exactly as derived from the images.' },
+  { label: 'Original', tone: 'accent', text: 'The surface exactly as it was built from the segmentation.' },
   { label: 'Automated', tone: 'auto', text: 'Found by an algorithm in this patient’s images.' },
   { label: 'Estimated', tone: 'warn', text: 'Inferred from an atlas or a rule, not directly seen.' },
   { label: 'Edited', tone: 'ok', text: 'Changed by a person. The original reconstruction is kept.' },

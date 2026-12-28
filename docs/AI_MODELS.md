@@ -32,7 +32,14 @@ NeurOptra, but most models are too slow without one.
    NEUROPTRA_MODELS_DIR=/srv/neuroptra/models
    ```
 
-2. If the AI libraries are installed in an environment of their own, name its interpreter:
+2. Install the AI libraries on the machine that runs the background jobs. This adds what the two formats
+   need to the environment of NeurOptra, in the folder `backend`:
+
+   ```bash
+   pip install ".[ai]"
+   ```
+
+   They take several gigabytes and can also have an environment of their own. Then name its interpreter:
 
    ```bash
    NEUROPTRA_MODELS_PYTHON=/srv/neuroptra/ai/bin/python
@@ -91,7 +98,7 @@ API server only reads the descriptions; it does not need the AI libraries or a g
 | `inputs` | One entry per channel, in the order the model expects. The first is the series the user segments. `sequences` lists what is accepted, best first: `T1`, `T1C`, `T2`, `FLAIR`, `DWI`, `ADC`, `SWI`, `CT`, `CTA`, `MRA`, `MRV`, `PD` |
 | `outputs` | What the result means. `structure` is a key of the structure catalogue (`GET /api/system/structures`). Either `labels` of a label map, or `channel` of a result with several channels (counted from 0), optionally without the voxels of `without_channels` |
 | `limitations` | Stored with every mask and shown wherever its origin is shown |
-| `files` | SHA-256 checksums. The model is refused if a file was changed. Name at least the weights |
+| `files` | SHA-256 checksums. The model is refused if one of these files was changed. Name at least the weights. For MONAI bundles and commands, the checksum that is stored with each result covers every file of the folder, named here or not |
 | `max_spacing_mm` | Coarsest slices it is offered for. Default 6 |
 | `min_extent_mm` | Smallest field of view along every axis. Default 100 |
 | `orientation` | Direction of the voxel axes the model was trained with, such as `RAS` (default) or `LPS`. MONAI bundles usually turn the images themselves |

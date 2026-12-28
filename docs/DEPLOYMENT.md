@@ -75,7 +75,9 @@ four busy cores, so the times are longer than on a free machine:
 | Deformable registration of the same images | 2.2 GB while it ran | Stopped after 10 min, not finished |
 
 Plan with twelve times the size of the uncompressed image for each job that runs at the same time. The CT
-above has 300 MB, so two of these jobs need about 8 GB. `NEUROPTRA_MAX_VOLUME_MB` refuses larger images;
+above has 300 MB, so two of these jobs need about 8 GB. On top of that, the import of a segmentation file needs
+about one byte for every voxel and structure, at most 3 GiB for one file. `NEUROPTRA_MAX_VOLUME_MB` refuses larger
+images, DICOM series before they are decoded;
 its default of 2048 is more than the default `WORKER_MEMORY` of 16 GB can process. Set it to the memory of
 the workers, divided by twelve times the number of worker processes: 680 for 16 GB and two processes. A
 job that needs more than there is gets stopped, is tried once more, and then fails with an explanation.
@@ -427,7 +429,7 @@ longer explanation.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `NEUROPTRA_STORAGE_QUOTA_GB` | `100` | For all files in the cases that one account owns |
+| `NEUROPTRA_STORAGE_QUOTA_GB` | `100` | For all files in the cases that one account owns: images, masks, surfaces and their versions. The documents of the plans, which are in the database, have the same limit once more |
 | `NEUROPTRA_UPLOAD_CHUNK_MB` | `8` | Size of the pieces in which files are uploaded, 1 to 64. The reverse proxy must let them through |
 | `NEUROPTRA_UPLOAD_MAX_FILES` | `20000` | Files in one upload |
 | `NEUROPTRA_UPLOAD_MAX_FILE_GB` | `8` | Size of one file |
@@ -449,7 +451,9 @@ longer explanation.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `NEXT_PUBLIC_SUPPORT_EMAIL` |  | Address on the contact page (`SUPPORT_EMAIL` in `deploy/.env`) |
+| `SUPPORT_EMAIL` |  | Address on the contact page |
+| `SITE_OPERATOR`, `SITE_DATA_PROTECTION_CONTACT`, `SITE_LEGAL_BASIS`, `SITE_HOSTING`, `SITE_BACKUP_PERIOD`, `SITE_SUPERVISORY_AUTHORITY` |  | What your institution has to say on the page Privacy. A passage without a text stays a marked gap |
+| `SITE_LIABILITY`, `SITE_APPLICABLE_LAW` |  | The same for the page Terms of use |
 | `NEXT_OUTPUT` |  | `standalone` when building: the result runs without `node_modules` |
 | `NEUROPTRA_API_URL` | `http://127.0.0.1:8000` | When building: where the web application finds the API if no reverse proxy sends `/api/` there. Only for development |
 
@@ -534,9 +538,10 @@ institution, retention and the automatic sign-out.
 - An institution is joined by invitation only. A registration with the name of an institution creates a
   new one. An address gets at most three invitations per hour, and an institution sends at most 50.
 - Lost phone and lost recovery codes: `docker compose exec api neuroptra reset-mfa person@example.org`.
-  Make sure first that the person who asks is the owner of the account. Administrators can do it for
-  members of their institution through the API as well
-  (`POST /api/institution/members/{user_id}/reset-mfa`); the pages have no button for it yet.
+  Make sure first that the person who asks is the owner of the account. An administrator can do the same
+  for the members of the institution on the page **Administration**, in the menu of the member (**Remove
+  second factor**). The command is for accounts without an institution, and for an administrator when there
+  is no other one.
 - Too many failed sign-ins lock an account for up to 15 minutes. The lock ends by itself, and choosing a
   new password by mail works meanwhile.
 
@@ -708,7 +713,8 @@ less, use the continuous archiving of PostgreSQL and back up the files more ofte
 **Archived cases** are deleted automatically if an administrator has set a period for the institution. The
 API looks for them once an hour. `neuroptra retention --dry-run` shows what is due. To do it by hand or
 with cron instead, set `NEUROPTRA_RETENTION_AUTOMATIC=false` and run `neuroptra retention`. Cases that are
-not archived and cases of people without an institution are never deleted automatically.
+not archived and cases of people without an institution are never deleted automatically. When somebody
+moves an account into the institution, the period of the cases they bring along begins on that day.
 
 **Deleting a case** cannot be undone. NeurOptra first destroys the encrypted key of the case, then deletes
 its files and rows. Without the key the files cannot be read, even if a copy of them turned up on a disk.
@@ -724,8 +730,9 @@ What this cannot promise:
   more reason for encrypted disks.
 - Reports, images and models that people have downloaded are out of reach.
 
-Expired uploads, sessions, links and files without a case are removed once an hour as well.
-`neuroptra cleanup` does it at once.
+Expired uploads, sessions, links and files without a case are removed once an hour as well, and models that
+somebody deleted more than a day ago, unless a plan or an earlier version of one still shows them.
+`neuroptra cleanup` does it at once, for up to 200 models each time.
 
 ## Upgrades
 
@@ -830,6 +837,8 @@ all authorities you need and name it in `SSL_CERT_FILE` (mail) and `AWS_CA_BUNDL
 - [ ] Two-factor authentication is mandatory for the institution
 - [ ] Retention, automatic sign-out and sharing are set as your institution demands
 - [ ] Your institution has decided which data may be stored, and on which legal basis
+- [ ] The pages Privacy and Terms of use have no marked gaps left (`SITE_…` in the [settings](#web-application)),
+      and somebody responsible has read them
 - [ ] Everybody knows that NeurOptra is not a medical device
 
 ## What was tested

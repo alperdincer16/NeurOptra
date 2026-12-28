@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MeshData } from '@/lib/geometry/mesh';
-import { icosphere, translated, tube } from '@/lib/geometry/testing/shapes';
-import { translation } from '@/lib/vec';
+import { icosphere, translated, tube, warped, withoutFaces } from '@/lib/geometry/testing/shapes';
+import { dist, IDENTITY, translation } from '@/lib/vec';
 import { fiber, markCritical, openBench, resetBench, serveSurface, showAs, streamlines } from './analysis.fixtures';
-import { distanceMeaning, distanceSetup, distanceText, distanceTone, fiberText, groupDistances, isKept, keepDistance, keptAs, measureDistances, useDistances, type StepDistance, type StepDistances } from './distances';
+import { findMesh, putMesh } from './case';
+import { distanceMeaning, distanceSetup, distanceText, distanceTone, fiberText, groupDistances, isKept, keepDistance, keptAs, measureDistances, openMeaning, useDistances, type StepDistance, type StepDistances } from './distances';
 import { currentStage, planData } from './plan';
+import { setTractView } from './tracts';
 import { view } from './view';
 
 // A workstation without a browser: see analysis.fixtures.ts
@@ -87,7 +89,76 @@ describe('distance from a tumor to a critical structure', () => {
   });
 });
 
+describe('distance to or from an open surface', () => {
+  /** The same tumor with a single triangle missing */
+  const OPEN = withoutFaces(TUMOR, (triangle) => triangle === 0);
+
+  it('is no clearance: the structure may lie inside the tumor', async () => {
+    // A vessel of 4 mm in the middle of the tumor, 8 mm from its surface
+    await openBench({ tumor: OPEN, arteries: icosphere(2, 3) });
+    const row = rowTo(await measured(), 'arteries')!;
+    expect(row).toMatchObject({ relation: 'apart', open: ['Tumor'] });
+    expect(row.distanceMm).toBeGreaterThan(5);
+    expect(distanceTone(row)).toBe('warn');
+    expect(openMeaning(row.open)).toBe('The surface of Tumor is open, so what lies inside it cannot be determined.');
+    expect(keptAs(row)!.label).toBe('Distance from Tumor to Arteries (open surface)');
+  });
+
+  it('says so too when the structure is the open one, or both are', async () => {
+    const stem = withoutFaces(icosphere(30, 3), (triangle) => triangle === 0);
+    await openBench({ tumor: TUMOR, brainstem: stem, arteries: vessel(16.5) });
+    const first = await measured();
+    expect(rowTo(first, 'brainstem')).toMatchObject({ relation: 'apart', open: ['Brainstem'] });
+    expect(distanceTone(rowTo(first, 'brainstem')!)).toBe('warn');
+    // A closed one at the same time stays as it is
+    expect(rowTo(first, 'arteries')).toMatchObject({ relation: 'apart', open: [] });
+    expect(distanceTone(rowTo(first, 'arteries')!)).toBe('ok');
+    expect(keptAs(rowTo(first, 'arteries')!)!.label).toBe('Distance from Tumor to Arteries');
+    resetBench();
+    await openBench({ tumor: OPEN, brainstem: stem });
+    const both = rowTo(await measured(), 'brainstem')!;
+    expect(openMeaning(both.open)).toBe('The surfaces of Tumor and Brainstem are open, so what lies inside them cannot be determined.');
+  });
+
+  it('claims nothing about the fibers inside an open tumor', async () => {
+    // Two fibers of 6 mm in the middle of the tumor, and one that leaves it
+    await openBench({ tumor: OPEN }, { tracts: { cst: { lines: streamlines([fiber(0, 0, 1, 3), fiber(0, 1, 1, 3)]) }, arcuate: { lines: streamlines([fiber(0, 0, 1, 3), fiber(1, 1)]) } } });
+    const result = await measured();
+    const inside = rowTo(result, 'cst')!;
+    expect(inside).toMatchObject({ relation: 'apart', open: ['Tumor'], fibers: { through: 0, within: 0 } });
+    expect(inside.distanceMm).toBeGreaterThan(5);
+    expect(distanceTone(inside)).toBe('warn');
+    expect(fiberText(inside.fibers!, true)).toBe('2 fibers, none within 5 mm of the open surface');
+    expect(keptAs(inside)!.label).toBe('Distance from Tumor to cst (open surface)');
+    const leaving = rowTo(result, 'arcuate')!;
+    expect(leaving).toMatchObject({ relation: 'touching', open: ['Tumor'] });
+    expect(distanceTone(leaving)).toBe('danger');
+    expect(fiberText(leaving.fibers!, true)).toBe('at least 1 of 2 fibers pass through');
+    expect(keptAs(leaving)!.label).toBe('Fibers of arcuate pass through Tumor (open surface)');
+  });
+});
+
 describe('what is measured in a step', () => {
+  it('measures to a tract that is hidden, and names one that cannot be loaded', async () => {
+    await openBench({ tumor: TUMOR }, { tracts: { cst: { lines: streamlines([fiber(14, 0)]), loaded: false }, arcuate: { lines: streamlines([fiber(20, 0)]), gone: true } } });
+    setTractView('cst', { visible: false });
+    setTractView('arcuate', { visible: false });
+    const result = await measured();
+    expect(rowTo(result, 'cst')).toMatchObject({ relation: 'apart', fibers: { within: 1 } });
+    expect(result.unchecked).toEqual([{ name: 'arcuate', reason: 'The tract is not available.' }]);
+  });
+
+  it('calls a structure by its present name after it was renamed', async () => {
+    await openBench({ tumor: TUMOR, arteries: vessel(14) }, { tracts: { cst: { lines: streamlines([fiber(0, 14)]) } } });
+    await measured();
+    putMesh({ ...findMesh('arteries')!, name: 'Left MCA' });
+    putMesh({ ...findMesh('tumor')!, name: 'Meningioma' });
+    const result = await measured();
+    expect(result.rows.map((row) => [row.from.name, row.to.name])).toEqual([['Meningioma', 'Left MCA'], ['Meningioma', 'cst']]);
+    keepDistance(rowTo(result, 'arteries')!);
+    expect(currentStage().measurements[0].label).toBe('Distance from Meningioma to Left MCA');
+  });
+
   it('measures to critical structures only, and to hidden ones too, loading their surface when it is not in memory', async () => {
     const meshes = await openBench({ tumor: TUMOR, brain: icosphere(60, 3), arteries: vessel(14) }, { notLoaded: ['arteries'], hidden: ['arteries'] });
     expect(meshes.exact('arteries-v1')).toBeNull();
@@ -217,11 +288,58 @@ describe('keeping a distance in the step', () => {
     expect(isKept(row, currentStage())).toBe(true);
   });
 
+  it('is not the distance of the step any more once a surface is another, also where the two are as close as before', async () => {
+    const meshes = await openBench({ tumor: TUMOR, arteries: vessel(14) });
+    const first = rowTo(await measured(), 'arteries')!;
+    keepDistance(first);
+    // The far side of the tumor is taken away. The artery passes on the other side.
+    await meshes.put('tumor-v2', warped(TUMOR, (x, y, z) => [Math.max(x, -4), y, z]));
+    showAs('tumor', { version_id: 'tumor-v2' });
+    const now = rowTo(await measured(), 'arteries')!;
+    expect(now).toMatchObject({ distanceMm: first.distanceMm, onFrom: first.onFrom, onTo: first.onTo, basis: 'simulated' });
+    // A report calls the one kept before out of date
+    expect(isKept(now, currentStage())).toBe(false);
+    keepDistance(now);
+    expect(currentStage().measurements).toMatchObject([{ basis: 'original', mesh_version_ids: ['tumor-v1', 'arteries-v1'] }, { basis: 'simulated', mesh_version_ids: ['tumor-v2', 'arteries-v1'] }]);
+    expect(isKept(now, currentStage())).toBe(true);
+  });
+
+  it('is not the distance of the step any more either once a surface was moved, also where the two are as close as before', async () => {
+    await openBench({ tumor: TUMOR, arteries: vessel(14) });
+    const aside = translation([2, 0, 0]);
+    showAs('arteries', { transform: aside });
+    const first = rowTo(await measured(), 'arteries')!;
+    keepDistance(first);
+    expect(currentStage().measurements[0].mesh_transforms).toEqual([IDENTITY, aside]);
+    expect(isKept(first, currentStage())).toBe(true);
+    // Half a turn about the line to the artery: the tumor comes to lie in its own place.
+    showAs('tumor', { transform: [1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1] });
+    const now = rowTo(await measured(), 'arteries')!;
+    expect(now.basis).toBe(first.basis);
+    expect(now.distanceMm).toBeCloseTo(first.distanceMm, 6);
+    for (const end of ['onFrom', 'onTo'] as const) expect(dist(now[end], first[end])).toBeLessThan(1e-6);
+    // A report calls the one kept before out of date
+    expect(isKept(now, currentStage())).toBe(false);
+  });
+
   it('stores a distance on changed anatomy as simulated', async () => {
     await openBench({ tumor: TUMOR, arteries: vessel(14) });
     showAs('arteries', { transform: translation([2, 0, 0]) });
     keepDistance(rowTo(await measured(), 'arteries')!);
     expect(currentStage().measurements[0]).toMatchObject({ type: 'clearance', basis: 'simulated' });
+  });
+
+  it('says in its label how many fibers of a large tract were analyzed', async () => {
+    const lines = streamlines([fiber(14, 0), fiber(0, 16)]);
+    await openBench({ tumor: TUMOR }, { tracts: { arcuate: { lines, inFile: 40_000 }, cst: { lines } } });
+    const result = await measured();
+    expect(keptAs(rowTo(result, 'arcuate')!)!.label).toBe('Distance from Tumor to arcuate (2 of 40,000 fibers analyzed)');
+    expect(keptAs(rowTo(result, 'cst')!)!.label).toBe('Distance from Tumor to cst');
+  });
+
+  it('says in its label that a structure is estimated, not seen in the images', async () => {
+    await openBench({ tumor: TUMOR, brainstem: icosphere(5, 3, [0, 40, 0]) }, { meshes: { brainstem: { source_method: 'estimated' }, tumor: { source_method: 'automated' } } });
+    expect(keptAs(rowTo(await measured(), 'brainstem')!)!.label).toBe('Distance from Tumor to Brainstem (estimated structure)');
   });
 
   it('names a distance of 0 as touching or crossing, and as fibers passing through', async () => {

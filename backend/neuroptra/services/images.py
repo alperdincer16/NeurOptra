@@ -68,7 +68,7 @@ def header(series: Series, data: npt.NDArray[Any] | None = None, *, affine: Affi
         study_uid=series.study_uid,
         series_uid=series.series_uid,
         acquisition_plane=series.acquisition_plane,  # type: ignore[arg-type]
-        metadata=series.details,
+        metadata={**series.details, "series_id": series.id},
         warnings=[DataWarning(**warning) for warning in series.warnings],
         deidentified=series.deidentified,
     )
@@ -154,7 +154,7 @@ def store(vault: CaseVault, volume: Volume, *, created_by: str | None) -> NewSer
         originals = vault.write("originals", zip_stream(zip(names, volume.source_files, strict=True)))
         blobs.append(originals)
 
-    center, width = volume.window or engine.default_window(volume)
+    center, width = engine.default_window(volume)  # that of the file, unless it shows no anatomy
     row = Series(
         id=series_id,
         case_id=vault.case_id,

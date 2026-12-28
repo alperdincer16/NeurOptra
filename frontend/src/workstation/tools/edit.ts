@@ -17,10 +17,11 @@ import { shadedGeometry } from '../engine/shapes';
 import { session } from '../session';
 import { findMesh } from '../state/case';
 import { applyCut, cancelCut, previewCut, useCut } from '../state/cut';
-import { commitEdit, currentSelection, editable, elementsObject, inWorld, refreshSelection, selectedVertices, setSelection, startedOn, stoppable, type EditStart } from '../state/edit';
+import { commitEdit, currentSelection, editable, elementsObject, inWorld, refreshSelection, selectedVertices, setSelection } from '../state/edit';
 import { finalId } from '../state/ids';
 import { busy, useBusy } from '../state/operations';
 import { currentStage, setByHand } from '../state/plan';
+import { startedOn, type EditStart } from '../state/target';
 import { options, setOptions } from '../state/tool-options';
 import { setView, view } from '../state/view';
 import { drawPlate, strokeLine } from '../views/pane';
@@ -93,7 +94,7 @@ let region: { pane: ScenePane; points: { x: number; y: number }[]; kind: 'lasso'
 const modifier = (p: { shift: boolean; alt: boolean }) => (p.alt ? 'subtract' : p.shift ? 'add' : 'replace') as 'replace' | 'add' | 'subtract';
 
 function pickBrush(p: ScenePointer): void {
-  if (!picking || !p.hit || p.hit.id !== picking.object.mesh_id) return;
+  if (!picking || !p.hit || p.hit.id !== finalId(picking.object.mesh_id)) return;
   const { mode, radiusMm } = options().select;
   const topology = topologyOf(shownSurface(picking.data, picking.object.transform));
   const found = select.withinSphere(topology, p.hit.face, p.hit.point, radiusMm, mode as SelectionMode);
@@ -338,7 +339,8 @@ registerTool({
     s.last = { x: p.x, y: p.y };
     s.bvh.refit();
     s.surface.changed();
-    redrawScenes();
+    // Set anew each time: a result that is written to the step meanwhile clears what tools show.
+    setLive(finalId(s.meshId), { surface: s.surface, matrix: IDENTITY });
   },
   up() {
     const s = sculpting;
@@ -393,7 +395,7 @@ registerTool({
 
 let erasing: (Target & { faces: Selection | null }) | null = null;
 function eraseAt(p: ScenePointer): void {
-  if (!erasing || !p.hit || p.hit.id !== erasing.object.mesh_id) return;
+  if (!erasing || !p.hit || p.hit.id !== finalId(erasing.object.mesh_id)) return;
   const found = select.withinSphere(topologyOf(shownSurface(erasing.data, erasing.object.transform)), p.hit.face, p.hit.point, options().erase.radiusMm, 'face');
   erasing.faces = erasing.faces ? select.combine(erasing.faces, found, 'add') : found;
   setGhost('solids', 'erase', elementsObject(erasing.data, erasing.object.transform, erasing.faces, '#e05252'));
@@ -453,18 +455,16 @@ async function divide(run: (data: MeshData) => Promise<{ a: MeshData; b: MeshDat
   const target = editable();
   if (!target) return;
   const { object, start } = target;
-  await busy('Preparing the cut', () => stoppable('Preparing the cut', async () => {
+  await busy('Preparing the cut', async () => {
+    // Strokes that were held back have been written by now, possibly onto this structure.
+    startedOn(object.mesh_id, start);
     try {
-      const parts = await run(target.data);
-      // The parts are shown on what the step shows now, and applied to it: that has to be what was cut.
-      startedOn(object.mesh_id, start);
-      if (currentStage().id !== start.stageId) throw new Error('Another step was chosen while the cut was prepared. Try again.');
-      await previewCut(object.mesh_id, parts);
+      await previewCut(object.mesh_id, await run(target.data), start);
     } catch (error) {
       if (error instanceof GeometryError && error.code === 'empty_result') toast.info('The cut does not divide the structure.');
       else throw error;
     }
-  }));
+  });
 }
 /**
  * Depths along the line of sight, from where the rays of a view start, between which a box lies.
@@ -645,7 +645,8 @@ let over: Handle | null = null;
 /** Drops an unfinished movement. */
 function stopMoving(): void {
   if (!moving) return;
-  setLive(moving.target.object.mesh_id, null);
+  // Saving may have given the structure its final id since it was grabbed.
+  setLive(finalId(moving.target.object.mesh_id), null);
   moving.region?.dispose();
   if (moving.region) refreshSelection();
   moving = null;
@@ -678,11 +679,11 @@ async function applyTransform(matrix: Matrix4Elements, label: string, { object, 
     return;
   }
   try {
-    startedOn(object.mesh_id, start);
+    const { stage, object: now } = startedOn(object.mesh_id, start);
+    setByHand(`${label} ${name}`, { mesh_id: now.mesh_id, transform: multiply(matrix, now.transform) }, null, { stageId: stage.id });
   } catch (error) {
-    return void toast.error(`${label} did not work`, error);
+    toast.error(`${label} did not work`, error);
   }
-  setByHand(`${label} ${name}`, { mesh_id: object.mesh_id, transform: multiply(matrix, start.transform) }, null, { stageId: start.stageId });
 }
 /** Applies a change in world coordinates to the object or its selected region. */
 export async function transformBy(matrix: Matrix4Elements, label: string): Promise<void> {
@@ -732,10 +733,11 @@ registerTool({
     moving.matrix = matrix;
     moving.text = text;
     const { object } = moving.target;
+    const id = finalId(object.mesh_id);
     if (moving.region) {
       moving.region.update(matrix);
-      setLive(object.mesh_id, { surface: moving.region.surface, matrix: IDENTITY });
-    } else setLive(object.mesh_id, { matrix: multiply(matrix, object.transform) });
+      setLive(id, { surface: moving.region.surface, matrix: IDENTITY });
+    } else setLive(id, { matrix: multiply(matrix, object.transform) });
     redrawOverlays();
   },
   up() {
@@ -744,7 +746,7 @@ registerTool({
     moving = null;
     const { kind } = done.drag.handle;
     void applyTransform(done.matrix, kind === 'turn' ? 'Rotate' : kind === 'scale' || kind === 'size' ? 'Scale' : 'Move', done.target, done.vertices).finally(() => {
-      setLive(done.target.object.mesh_id, null);
+      setLive(finalId(done.target.object.mesh_id), null);
       done.region?.dispose();
     });
   },

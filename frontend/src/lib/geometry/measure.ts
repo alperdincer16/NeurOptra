@@ -1,6 +1,7 @@
 /** Area and volume of triangle meshes. */
 import { closedForm, signedVolume } from './audit';
 import type { MeshData } from './mesh';
+import { miscountedVolume } from './overlap';
 
 export function surfaceArea(mesh: MeshData): number {
   const { positions, indices } = mesh;
@@ -24,12 +25,14 @@ export function surfaceArea(mesh: MeshData): number {
 }
 
 /** Volume enclosed by a closed surface, cavities subtracted; null when the surface is open, 0 when it is empty */
-export function enclosedVolume(mesh: MeshData): number | null {
+export function enclosedVolume(mesh: MeshData, closed = closedForm(mesh)): number | null {
   if (mesh.indices.length === 0) return 0;
-  const closed = closedForm(mesh);
-  return closed ? Math.abs(signedVolume(closed)) : null;
+  return closed && Math.abs(signedVolume(closed));
 }
 
-export function measureMesh(mesh: MeshData): { areaMm2: number; volumeMm3: number | null } {
-  return { areaMm2: surfaceArea(mesh), volumeMm3: enclosedVolume(mesh) };
+/** `overlapMm3` is how much larger the volume is than the space inside the surface, see contract.ts and overlap.ts */
+export function measureMesh(mesh: MeshData): { areaMm2: number; volumeMm3: number | null; overlapMm3: number; insideOut: boolean } {
+  const closed = closedForm(mesh);
+  const { doubleMm3, missingMm3, insideOutMm3 } = closed ? miscountedVolume(closed) : { doubleMm3: 0, missingMm3: 0, insideOutMm3: 0 };
+  return { areaMm2: surfaceArea(mesh), volumeMm3: enclosedVolume(mesh, closed), overlapMm3: doubleMm3 - missingMm3 - insideOutMm3, insideOut: insideOutMm3 > 0 };
 }

@@ -24,8 +24,8 @@ export interface Chart {
 }
 const FLAT_RADIUS = 400;
 
-/** `points` lie on the surface, `normals` point outwards there. */
-export function chartFor(points: Vec3[], normals: Vec3[]): Chart {
+/** `points` lie on the surface, `normals` point outwards there. `flattest`: how far below a flat surface the apex lies at most, in mm. */
+export function chartFor(points: Vec3[], normals: Vec3[], flattest = FLAT_RADIUS): Chart {
   const middle = centroid(points);
   const axis = normalize(centroid(normals), normalize(normals[0]));
   // Tilt of the normals against distance from the axis gives the curvature of the surface.
@@ -38,7 +38,7 @@ export function chartFor(points: Vec3[], normals: Vec3[]): Chart {
     spread += dot(lateral, lateral);
   }
   const curvature = spread > 1e-9 ? tilt / spread : 0;
-  const radius = Math.max(12, Math.sqrt(spread / points.length) * 0.75, 1 / Math.max(curvature, 1 / FLAT_RADIUS));
+  const radius = Math.max(12, Math.sqrt(spread / points.length) * 0.75, 1 / Math.max(curvature, 1 / flattest));
   const height = Math.max(0.05, normals.reduce((sum, n) => sum + dot(n, axis), 0) / normals.length);
   const apex = along(middle, axis, -radius * height);
   const x = perpendicular(axis, [1, 0, 0]);
@@ -64,8 +64,8 @@ export function directionAt(chart: Chart, u: number, v: number): Vec3 {
 export const fromChart = (chart: Chart, u: number, v: number, r: number): Vec3 => along(chart.apex, directionAt(chart, u, v), r);
 
 const ray = new THREE.Ray();
-/** A stretch of a ray inside a closed surface, by distance from the origin, with the triangle through which the ray leaves it */
-export interface Stretch { from: number; to: number; face: number }
+/** A stretch of a ray inside a closed surface, by distance from the origin, with the triangles through which the ray enters it, null when it begins inside, and leaves it */
+export interface Stretch { from: number; to: number; entry: number | null; face: number }
 export function solidStretches(mesh: MeshData, origin: Vec3, direction: Vec3, limit = Infinity): Stretch[] {
   ray.origin.set(...origin);
   ray.direction.set(...direction);
@@ -74,15 +74,15 @@ export function solidStretches(mesh: MeshData, origin: Vec3, direction: Vec3, li
     .map((h) => ({ t: h.distance, face: h.faceIndex!, enter: normalAt(mesh, h.faceIndex!, direction) < 0 }))
     .sort((a, b) => a.t - b.t);
   const out: Stretch[] = [];
-  let from: number | null = null;
+  let from: { t: number; face: number } | null = null;
   for (let i = 0; i < hits.length; i++) {
     const { t, face, enter } = hits[i];
     // A ray through an edge meets both triangles.
     if (i && t - hits[i - 1].t < 1e-5 && enter === hits[i - 1].enter) continue;
-    if (enter) from ??= t;
+    if (enter) from ??= { t, face };
     else {
       // Leaving without having entered: the origin lies inside.
-      if (from !== null || !out.length) out.push({ from: from ?? 0, to: t, face });
+      if (from || !out.length) out.push({ from: from?.t ?? 0, to: t, entry: from?.face ?? null, face });
       from = null;
     }
     if (t > limit) break;
@@ -99,6 +99,13 @@ function normalAt({ positions: p, indices: t }: MeshData, face: number, directio
   return (uy * vz - uz * vy) * direction[0] + (uz * vx - ux * vz) * direction[1] + (ux * vy - uy * vx) * direction[2];
 }
 
+function faceNormal({ positions: p, indices: t }: MeshData, face: number): Vec3 {
+  const [a, b, c] = [0, 1, 2].map((k): Vec3 => { const v = t[face * 3 + k] * 3; return [p[v], p[v + 1], p[v + 2]]; });
+  return normalize(cross(sub(b, a), sub(c, a)));
+}
+
+/** The two surfaces of a layer */
+export type Side = 'outer' | 'inner';
 /** Outer and inner radius of a tissue layer over a region of the chart. */
 export interface LayerMap {
   chart: Chart;
@@ -109,8 +116,15 @@ export interface LayerMap {
   nu: number;
   nv: number;
   outer: Float32Array;
+  /** How deep a cut goes: to the inner surface, or not as deep where the layer is thicker than it is followed */
   inner: Float32Array;
-  /** Share of the cells where the layer was found */
+  /** Where the layer itself ends, also where that is deeper than `inner`. 0 where it has no inner surface: a body that is filled */
+  end: Float32Array;
+  /** 1 where that surface was found, 0 where the layer is open already and the radius is that of the neighborhood */
+  found: Record<Side, Float32Array>;
+  /** Whether that surface of the layer is there, looked up at this very place */
+  has(side: Side, u: number, v: number): boolean;
+  /** Share of the grid points around the outline where the layer was found */
   coverage: number;
 }
 export interface LayerOptions {
@@ -123,61 +137,120 @@ export interface LayerOptions {
   /** The layer ends where this structure begins, e.g. the scalp at the skull */
   floor?: MeshData;
   stepMm?: number;
+  /** Other places of the layer: the map reaches as far beyond these points as beyond the outline */
+  beside?: Vec3[];
 }
+
+/** How a ray passes the layer: the radius of each surface and its normal there, null where the layer is given another limit; `end` as in the map */
+interface Passage { outer: number; inner: number; end: number; normals: Record<Side, Vec3 | null> }
+/** Around a place this far, the surfaces of the layer tell the wall of a cut */
+const AROUND_MM = 6;
 
 /**
  * Measures the layer that carries the outline by casting rays from the apex. Where a ray misses
- * (an earlier opening) or ends on the floor of the layer (an earlier cut in a filled body), the
- * values of the neighborhood are used.
+ * (an earlier opening), ends on the floor of the layer (an earlier cut in a filled body) or meets
+ * the wall of such a cut, the values of the neighborhood are used.
  */
 export function measureLayer(mesh: MeshData, chart: Chart, outline: Vec3[], options: LayerOptions): LayerMap {
   const flat = outline.map((p) => toChart(chart, p));
   const margin = 6;
-  const lo = [Math.min(...flat.map((p) => p.u)) - margin, Math.min(...flat.map((p) => p.v)) - margin];
-  const hi = [Math.max(...flat.map((p) => p.u)) + margin, Math.max(...flat.map((p) => p.v)) + margin];
-  const step = Math.max(options.stepMm ?? 2, Math.sqrt(((hi[0] - lo[0]) * (hi[1] - lo[1])) / 12_000));
+  const boxAround = (points: { u: number; v: number }[]) => ({ lo: [Math.min(...points.map((p) => p.u)) - margin, Math.min(...points.map((p) => p.v)) - margin], hi: [Math.max(...points.map((p) => p.u)) + margin, Math.max(...points.map((p) => p.v)) + margin] });
+  const { lo, hi: upTo } = boxAround(flat);
+  const all = [...flat, ...(options.beside ?? []).map((p) => toChart(chart, p))];
+  const { lo: least, hi } = boxAround(all);
+  const step = Math.max(options.stepMm ?? 2, Math.sqrt(((hi[0] - least[0]) * (hi[1] - least[1])) / 12_000));
+  // By whole cells: what lies beside the outline does not move the places where the layer is measured inside it.
+  const before = [0, 1].map((c) => Math.ceil((lo[c] - least[c]) / step));
+  const own = [0, 1].map((c) => Math.ceil((upTo[c] - lo[c]) / step) + 1);
+  for (const c of [0, 1]) lo[c] -= before[c] * step;
   const nu = Math.ceil((hi[0] - lo[0]) / step) + 1;
   const nv = Math.ceil((hi[1] - lo[1]) / step) + 1;
-  const outer = new Float32Array(nu * nv).fill(NaN);
-  const inner = new Float32Array(nu * nv).fill(NaN);
-  let found = 0;
-  for (let j = 0, at = 0; j < nv; j++) {
-    for (let i = 0; i < nu; i++, at++) {
-      const u = lo[0] + i * step;
-      const v = lo[1] + j * step;
-      // Radius expected from the outline, weighted by closeness.
-      let sum = 0;
-      let weight = 0;
-      for (const p of flat) {
-        const w = 1 / ((p.u - u) ** 2 + (p.v - v) ** 2 + 4);
-        sum += p.r * w;
-        weight += w;
-      }
-      const expected = sum / weight;
-      const intervals = solidIntervals(mesh, chart.apex, directionAt(chart, u, v));
-      let best = -1;
-      for (let k = 0; k < intervals.length; k++) if (best < 0 || Math.abs(intervals[k][1] - expected) < Math.abs(intervals[best][1] - expected)) best = k;
-      if (best < 0 || Math.abs(intervals[best][1] - expected) > Math.max(20, chart.radius * 0.25)) continue;
-      const top = intervals[best][1];
-      let bottom = intervals[best][0];
-      while (best > 0 && bottom - intervals[best - 1][1] <= options.gapMm) bottom = intervals[--best][0];
-      if (options.floor) {
-        let opened = false;
-        for (const [inside, outside] of solidIntervals(options.floor, chart.apex, directionAt(chart, u, v))) {
-          if (outside < top) bottom = Math.max(bottom, outside);
-          // The surface found lies in the floor or right under it: the layer was cut open here before, down to its floor.
-          // Like a ray that misses, this is no measure of the layer. A floor further out is another part of the body.
-          else if (inside - top < options.gapMm) opened = true;
-        }
-        if (opened) continue;
-      }
-      outer[at] = top;
-      inner[at] = Math.max(top - (options.thicknessMm ?? options.maxDepthMm), options.thicknessMm === undefined ? bottom : 0, 0.5);
-      found++;
+  // How far from the height of the outline the layer is looked for. The point below the outline lies deep under a flat surface; the
+  // floor of an earlier cut in a filled body, which is as far down as a cut goes, is not the surface of the layer for that.
+  const tolerance = Math.max(20, Math.min(chart.radius * 0.25, options.maxDepthMm * 0.8));
+  /** Null where a ray does not meet the layer */
+  const pass = (u: number, v: number): Passage | null => {
+    // Radius expected from the points on the surface, weighted by closeness.
+    let sum = 0;
+    let weight = 0;
+    for (const p of all) {
+      const w = 1 / ((p.u - u) ** 2 + (p.v - v) ** 2 + 4);
+      sum += p.r * w;
+      weight += w;
     }
-  }
-  if (found) for (const field of [outer, inner]) fillGaps(field, nu, nv);
-  return { chart, u0: lo[0], v0: lo[1], step, nu, nv, outer, inner, coverage: found / (nu * nv) };
+    const expected = sum / weight;
+    const stretches = solidStretches(mesh, chart.apex, directionAt(chart, u, v));
+    let best = -1;
+    for (let k = 0; k < stretches.length; k++) if (best < 0 || Math.abs(stretches[k].to - expected) < Math.abs(stretches[best].to - expected)) best = k;
+    if (best < 0 || Math.abs(stretches[best].to - expected) > tolerance) return null;
+    const { to: top, face } = stretches[best];
+    let { from: bottom, entry } = stretches[best];
+    while (best > 0 && bottom - stretches[best - 1].to <= options.gapMm) ({ from: bottom, entry } = stretches[--best]);
+    if (options.floor) {
+      for (const [inside, outside] of solidIntervals(options.floor, chart.apex, directionAt(chart, u, v))) {
+        if (outside < top) [bottom, entry] = outside > bottom ? [outside, null] : [bottom, entry];
+        // The surface found lies in the floor or right under it: the layer was cut open here before, down to its floor.
+        // Like a ray that misses, this is no measure of the layer. A floor further out is another part of the body.
+        else if (inside - top < options.gapMm) return null;
+      }
+    }
+    const end = bottom;
+    const least = Math.max(top - (options.thicknessMm ?? options.maxDepthMm), 0.5);
+    if (options.thicknessMm !== undefined || bottom < least) [bottom, entry] = [least, null];
+    return { outer: top, inner: bottom, end, normals: { outer: faceNormal(mesh, face), inner: entry === null ? null : faceNormal(mesh, entry) } };
+  };
+  const passages = Array.from({ length: nu * nv }, (_, at) => pass(lo[0] + (at % nu) * step, lo[1] + Math.floor(at / nu) * step));
+  const count = passages.filter(Boolean).length;
+  // What lies beside the outline does not tell whether the outline lies on the layer.
+  const around = passages.filter((_, at) => [at % nu, Math.floor(at / nu)].every((i, c) => i >= before[c] && i < before[c] + own[c]));
+
+  const reach = Math.ceil(AROUND_MM / step);
+  const facings = { outer: new Map<number, Vec3 | null>(), inner: new Map<number, Vec3 | null>() };
+  /** Which way a surface faces around a grid point. Null where the layer is whole: only an opening has walls. */
+  const facing = (side: Side, at: number): Vec3 | null => {
+    const known = facings[side].get(at);
+    if (known !== undefined) return known;
+    const [i, j] = [at % nu, Math.floor(at / nu)];
+    const sum: Vec3 = [0, 0, 0];
+    let whole = true;
+    for (let b = Math.max(0, j - reach); b <= Math.min(nv - 1, j + reach); b++)
+      for (let a = Math.max(0, i - reach); a <= Math.min(nu - 1, i + reach); a++) {
+        const passage = passages[a + b * nu];
+        whole &&= !!passage;
+        for (let c = 0; c < 3; c++) sum[c] += passage?.normals[side]?.[c] ?? 0;
+      }
+    const result = whole ? null : sum;
+    facings[side].set(at, result);
+    return result;
+  };
+  /**
+   * Whether a ray passes the wall of a cut instead of that surface of the layer. At the edge of an opening it can leave the layer
+   * there, below the outer surface, or enter it, above the inner one. A wall stands across the surface around it.
+   */
+  const onWall = (passage: Passage, side: Side, at: number): boolean => {
+    const normal = passage.normals[side];
+    const mean = normal && facing(side, at);
+    return !!mean && dot(normal, normalize(mean, normal)) <= 0.5;
+  };
+  const nearest = (u: number, v: number): number => Math.min(nu - 1, Math.max(0, Math.round((u - lo[0]) / step))) + Math.min(nv - 1, Math.max(0, Math.round((v - lo[1]) / step))) * nu;
+  const measured = (side: Side) => {
+    // Where nothing but walls is left of the layer, they are its surface.
+    const walls = passages.some((passage, at) => passage && !onWall(passage, side, at));
+    const counts = (passage: Passage | null, at: number): boolean => !!passage && !(walls && onWall(passage, side, at));
+    const found = Float32Array.from(passages, (passage, at) => Number(counts(passage, at)));
+    const radii = (of: Side | 'end'): Float32Array => {
+      const field = Float32Array.from(passages, (passage, at) => (found[at] ? passage![of] : NaN));
+      if (count) fillGaps(field, nu, nv);
+      return field;
+    };
+    return { radii, found, has: (u: number, v: number) => counts(pass(u, v), nearest(u, v)) };
+  };
+  const sides = { outer: measured('outer'), inner: measured('inner') };
+  return {
+    chart, u0: lo[0], v0: lo[1], step, nu, nv, outer: sides.outer.radii('outer'), inner: sides.inner.radii('inner'), end: sides.inner.radii('end'),
+    found: { outer: sides.outer.found, inner: sides.inner.found },
+    has: (side, u, v) => sides[side].has(u, v), coverage: around.filter(Boolean).length / around.length,
+  };
 }
 
 function fillGaps(field: Float32Array, nu: number, nv: number): void {
@@ -237,19 +310,53 @@ export function insidePolygon(polygon: Point2[], u: number, v: number): boolean 
 /** Loops of one shape on the chart: its outlines and the holes in it. */
 export type Shape = Point2[][];
 const insideShape = (shape: Shape, u: number, v: number): boolean => shape.reduce((count, loop) => count + (insidePolygon(loop, u, v) ? 1 : 0), 0) % 2 === 1;
+/** A shape that a cut covers. `reaches`: where in it the cut gets as deep as the surface in question; everywhere when that is not said */
+export interface Covered { shape: Shape; reaches?: (u: number, v: number) => boolean }
+/** Whether any of the cuts opens a place */
+function openedBy(cuts: Covered[]): (u: number, v: number) => boolean {
+  const bounded = cuts.map(({ shape, reaches }) => {
+    const [us, vs] = [0, 1].map((c) => shape.flat().map((p) => p[c]));
+    return { shape, reaches, u0: Math.min(...us), u1: Math.max(...us), v0: Math.min(...vs), v1: Math.max(...vs) };
+  });
+  return (u, v) => bounded.some(({ shape, reaches, u0, u1, v0, v1 }) => u >= u0 && u <= u1 && v >= v0 && v <= v1 && insideShape(shape, u, v) && (!reaches || reaches(u, v)));
+}
 
-/** Area of the layer's outer or inner surface inside shapes on the chart. Where shapes overlap, the surface counts once. */
-export function openingArea(map: LayerMap, shapes: Shape[], field: 'outer' | 'inner' = 'outer'): number {
+/** At the edge of a shape a cell is looked at in this many parts each way */
+const PARTS = 5;
+/**
+ * Area of the layer's outer or inner surface inside the shapes of cuts on the chart. Where they
+ * overlap, the surface counts once. With `opened`, only where the layer is there and where these
+ * other cuts have not opened it: a cut opens nothing where the layer is open already.
+ */
+export function openingArea(map: LayerMap, cuts: Covered[], side: Side = 'outer', opened?: { before?: Covered[] }): number {
   const h = map.step / 2;
-  const values = map[field];
+  const [nx, ny] = [2 * (map.nu - 1), 2 * (map.nv - 1)];
+  const [inside, before] = [openedBy(cuts), openedBy(opened?.before ?? [])];
+  const there = (u: number, v: number): boolean => {
+    const found = sampleLayer(map, map.found[side], u, v);
+    // Between a place where the layer was found and one where it was not, its edge can be anywhere.
+    return found > 0.999 || (found > 0.001 && map.has(side, u, v));
+  };
+  const counts = (u: number, v: number): boolean => inside(u, v) && (!opened || (!before(u, v) && there(u, v)));
+  const row = (j: number): number[] => Array.from({ length: nx + 1 }, (_, i) => (counts(map.u0 + i * h, map.v0 + j * h) ? 1 : 0));
+  /** Share of a cell that counts, from its lower left corner */
+  const share = (u: number, v: number): number => {
+    let sum = 0;
+    for (let k = 0; k < PARTS * PARTS; k++) if (counts(u + (((k % PARTS) + 0.5) / PARTS) * h, v + ((Math.floor(k / PARTS) + 0.5) / PARTS) * h)) sum++;
+    return sum / (PARTS * PARTS);
+  };
+  const at = (a: number, b: number) => fromChart(map.chart, a, b, sampleLayer(map, map[side], a, b));
   let area = 0;
-  for (let v = map.v0; v < map.v0 + (map.nv - 1) * map.step; v += h) {
-    for (let u = map.u0; u < map.u0 + (map.nu - 1) * map.step; u += h) {
-      if (!shapes.some((shape) => insideShape(shape, u + h / 2, v + h / 2))) continue;
-      const at = (a: number, b: number) => fromChart(map.chart, a, b, sampleLayer(map, values, a, b));
+  for (let j = 0, below = row(0); j < ny; j++) {
+    const above = row(j + 1);
+    for (let i = 0; i < nx; i++) {
+      const corners = below[i] + below[i + 1] + above[i] + above[i + 1];
+      if (!corners) continue;
+      const [u, v] = [map.u0 + i * h, map.v0 + j * h];
       const [p, q, r, s] = [at(u, v), at(u + h, v), at(u + h, v + h), at(u, v + h)];
-      area += (norm(cross(sub(q, p), sub(r, p))) + norm(cross(sub(r, p), sub(s, p)))) / 2;
+      area += ((norm(cross(sub(q, p), sub(r, p))) + norm(cross(sub(r, p), sub(s, p)))) / 2) * (corners === 4 ? 1 : share(u, v));
     }
+    below = above;
   }
   return area;
 }
