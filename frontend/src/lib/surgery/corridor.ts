@@ -32,6 +32,19 @@ export function corridorSolids({ path, entryRadiusMm, targetRadiusMm }: Corridor
   return solids;
 }
 
+/**
+ * What an instrument reaches straight down a corridor: the corridor as planned, with its entry
+ * width at the entry and its target width at the target, continued beyond the target by
+ * `beyondMm` with the width it has there.
+ */
+export function reachSolids(corridor: Corridor, beyondMm: number): ToolSolid[] {
+  const { path, targetRadiusMm } = corridor;
+  const planned = corridorSolids(corridor);
+  const target = path[path.length - 1];
+  const direction = normalize(sub(target, path[path.length - 2]));
+  return [...planned, { kind: 'frustum', a: target, b: along(target, direction, beyondMm), radiusA: targetRadiusMm, radiusB: targetRadiusMm }];
+}
+
 /** Nearest point of a polyline: distance along it, distance from it, and that point. */
 export function nearestOnPath(path: Vec3[], p: Vec3): { along: number; distance: number; point: Vec3 } {
   let best = { along: 0, distance: Infinity, point: path[0] };

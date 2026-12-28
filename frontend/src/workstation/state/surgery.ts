@@ -2,15 +2,17 @@
  * Surgical steps as operations on the surfaces of a step. Every one cuts real geometry; its
  * parameters are kept, so that it can be repeated on changed anatomy.
  */
-import type { MeasurementUnit, OperationMetric, StageObject, Vec3 } from '@/lib/api/types';
+import type { MeasurementUnit, Operation, OperationMetric, StageObject, Vec3 } from '@/lib/api/types';
 import { GeometryError, type ToolSolid } from '@/lib/geometry/contract';
 import { boundsOf, type MeshData } from '@/lib/geometry/mesh';
-import { corridorSolids, type Corridor } from '@/lib/surgery/corridor';
+import { corridorSolids, reachSolids, type Corridor } from '@/lib/surgery/corridor';
 import { foldOf, type Hinge, type LayerCut } from '@/lib/surgery/open';
 import { add, along, frameMatrix, multiply, normalize, pathLength, perpendicular, rotationAbout, scale, sub, translation } from '@/lib/vec';
 import { session } from '../session';
 import { tissueOf, type Tissue } from './anatomy';
 import { findMesh } from './case';
+import { surfaceRemoved } from './drill-reference';
+import { finalId } from './ids';
 import { currentStage } from './plan';
 import { defineOperation, type MeshChange, type MeshCreation, type OperationContext, type OperationResult } from './operations';
 
@@ -54,6 +56,18 @@ export interface IncisionParams extends Outline {
   flap: boolean;
   angleDeg: number;
   bendMm: number;
+  /** The line was cut open by an incision before: this operation frees the flap along it and cuts nothing again */
+  cutBefore?: boolean;
+}
+/**
+ * The operation that reflects a flap along an incision that was only cut open. The line is not cut a second time,
+ * and layers that the incision did not reach stay as they are.
+ */
+export function reflection(incision: Pick<Operation, 'params' | 'changes'>, angleDeg: number, bendMm: number): IncisionParams {
+  const made = incision.params as unknown as IncisionParams;
+  const opened = new Set(incision.changes.map((change) => finalId(change.mesh_id)));
+  const layers = made.layers.filter((id) => opened.has(finalId(id)));
+  return { ...made, layers: layers.length ? layers : made.layers, flap: true, cutBefore: true, angleDeg, bendMm };
 }
 export const incise = defineOperation<IncisionParams>({
   type: 'incision',
@@ -63,13 +77,13 @@ export const incise = defineOperation<IncisionParams>({
     const changes: MeshChange[] = [];
     const created: MeshCreation[] = [];
     const notes: string[] = [];
-    const lengthMm = pathLength(p.closed ? [...p.line, p.line[0]] : p.line);
-    const metrics = [metric('incision_length', 'Incision length', lengthMm, 'mm')];
+    // The length belongs to the operation that made the cut.
+    const metrics = p.cutBefore ? [] : [metric('incision_length', 'Incision length', pathLength(p.closed ? [...p.line, p.line[0]] : p.line), 'mm')];
     let hinge: Hinge | null = null;
     for (const meshId of p.layers) {
       const name = context.name(meshId);
       const cut: LayerCut = {
-        points: p.line, normals: p.normals, slits: [{ points: p.line, closed: p.closed, widthMm: p.widthMm }],
+        points: p.line, normals: p.normals, slits: p.cutBefore ? [] : [{ points: p.line, closed: p.closed, widthMm: p.widthMm }],
         panels: p.flap ? [{ line: p.line, closing: p.closing ?? undefined, hinged: !p.closed }] : [], burrHoles: [], gapMm: 2, maxDepthMm: 30, floor: await floorFor(context, meshId),
       };
       let opening;
@@ -92,7 +106,7 @@ export const incise = defineOperation<IncisionParams>({
       }
       if (meshId === p.layers[0]) {
         metrics.push(metric('layer_thickness', `${name} thickness`, opening.thicknessMm, 'mm'));
-        if (p.flap) metrics.push(metric('flap_area', 'Flap area', cm2(opening.areaMm2), 'cm²'));
+        if (p.flap) metrics.push(metric('flap_area', 'Flap area', cm2(opening.panelAreaMm2), 'cm²'));
       }
     }
     return { label: p.flap ? 'Reflect flap' : 'Incision', changes, created, metrics, notes, uncovers: ['muscle', 'bone'] };
@@ -237,19 +251,17 @@ export const makeCorridor = defineOperation<CorridorParams>({
     const metrics = [metric('corridor_length', 'Corridor length', pathLength(p.path), 'mm')];
     const notes: string[] = [];
     if (p.method === 'corticectomy') {
-      const solids = corridorSolids(p);
-      let total = 0;
-      for (const meshId of p.targets) {
-        try {
-          const { mesh, removedMm3 } = await geometry.subtractTools(await context.mesh(meshId), solids);
-          changes.push({ meshId, mesh, solid: true });
-          metrics.push(metric(`removed:${meshId}`, `${context.name(meshId)} removed`, ml(removedMm3), 'mL'));
-          total += removedMm3;
-        } catch (error) {
-          if (!isNothing(error)) throw error;
-        }
-      }
-      if (changes.length > 1) metrics.push(metric('removed', 'Tissue removed in total', ml(total), 'mL'));
+      const { parts, totalMm3 } = await geometry.removeTools(await Promise.all(p.targets.map((meshId) => context.mesh(meshId))), corridorSolids(p));
+      let sum = 0;
+      parts.forEach((part, i) => {
+        if (typeof part === 'string') return;
+        const meshId = p.targets[i];
+        changes.push({ meshId, mesh: part.mesh, solid: true });
+        metrics.push(metric(`removed:${meshId}`, `${context.name(meshId)} removed`, ml(part.removedMm3), 'mL'));
+        sum += part.removedMm3;
+      });
+      // Structures overlap, an automatic brain contains the edema: the total is the tissue that is gone, not the sum of what each structure lost.
+      if (changes.length > 1) metrics.push(metric('removed', sum - totalMm3 > 1 ? 'Tissue removed in total, overlapping structures counted once' : 'Tissue removed in total', ml(totalMm3), 'mL'));
     } else {
       let shift = 0;
       for (const [ids, cut] of [[p.targets, true], [p.follow, false]] as const) {
@@ -286,6 +298,26 @@ async function hollow(context: OperationContext, shape: MeshData, around: string
   return changes;
 }
 
+/**
+ * What is taken out of a tumor is kept as one structure, the resection cavity: the part joins
+ * the cavity the tumor already has in the step, or becomes that cavity. So every way of removing
+ * tumor leaves the cavity, and strokes after a pause do not each make a structure of their own.
+ */
+export async function intoCavity(context: OperationContext, tumorId: string, removed: MeshData): Promise<{ changes: MeshChange[]; created: MeshCreation[] }> {
+  const cavity = context.objects.findLast((o) => {
+    const mesh = findMesh(o.mesh_id);
+    return !o.locked && mesh?.structure === 'cavity' && !!mesh.parent_mesh_id && finalId(mesh.parent_mesh_id) === finalId(tumorId);
+  });
+  if (cavity) {
+    try {
+      return { changes: [{ meshId: cavity.mesh_id, mesh: await session().geometry.boolean(await context.mesh(cavity.mesh_id), removed, 'union') }], created: [] };
+    } catch {
+      // A cavity that cannot take the part in, edited into an open surface or not loadable, stays as it is: the part becomes a cavity of its own.
+    }
+  }
+  return { changes: [], created: [{ name: 'Resection cavity', structure: 'cavity', group: 'Resection', color: '#e8b04a', opacity: 0.28, parentMeshId: tumorId, label: 'Cavity', mesh: removed }] };
+}
+
 export interface ResectParams { meshId: string; method: 'complete' | 'debulk' | 'exposed'; rimMm: number; corridor: Corridor | null; around: string[] }
 export const resect = defineOperation<ResectParams>({
   type: 'resection',
@@ -296,29 +328,40 @@ export const resect = defineOperation<ResectParams>({
     const name = context.name(p.meshId);
     const tumor = await context.mesh(p.meshId);
     const before = (await geometry.measure(tumor)).volumeMm3 ?? 0;
-    const cavity = (mesh: MeshData): MeshCreation => ({ name: 'Resection cavity', structure: 'cavity', group: 'Resection', color: '#e8b04a', opacity: 0.28, parentMeshId: p.meshId, label: 'Cavity', mesh });
     if (p.method === 'complete') {
-      return {
-        label: `Remove ${name}`, removed: [p.meshId], changes: await hollow(context, tumor, p.around), created: [cavity(tumor)],
-        metrics: [metric('resected', 'Resected volume', ml(before), 'mL')],
-      };
+      const around = await hollow(context, tumor, p.around);
+      const cavity = await intoCavity(context, p.meshId, tumor);
+      return { label: `Remove ${name}`, removed: [p.meshId], changes: [...around, ...cavity.changes], created: cavity.created, metrics: [metric('resected', 'Resected volume', ml(before), 'mL')] };
     }
     if (p.method === 'debulk') {
       const { mesh, removedMm3, core } = await geometry.debulk(tumor, p.rimMm);
-      return { label: `Debulk ${name}`, changes: [{ meshId: p.meshId, mesh }], created: [cavity(core)], metrics: [metric('resected', 'Resected volume', ml(removedMm3), 'mL'), metric('rim', 'Remaining rim', p.rimMm, 'mm')] };
+      const cavity = await intoCavity(context, p.meshId, core);
+      return { label: `Debulk ${name}`, changes: [{ meshId: p.meshId, mesh }, ...cavity.changes], created: cavity.created, metrics: [metric('resected', 'Resected volume', ml(removedMm3), 'mL'), metric('rim', 'Remaining rim', p.rimMm, 'mm')] };
     }
     if (!p.corridor) throw new GeometryError('invalid_input', 'Choose a trajectory with a corridor first.');
     // What an instrument reaches straight down the corridor, to the far side of the lesion.
-    const { path } = p.corridor;
-    const [min, max] = Object.values(boundsOf(tumor)) as [Vec3, Vec3];
-    const end = along(path[path.length - 1], normalize(sub(path[path.length - 1], path[path.length - 2])), Math.hypot(...sub(max, min)));
-    const solids: ToolSolid[] = corridorSolids({ ...p.corridor, path: [...path.slice(0, -1), end], targetRadiusMm: p.corridor.targetRadiusMm });
-    const { mesh, removedMm3 } = await geometry.subtractTools(tumor, solids);
-    return { label: `Resect exposed part of ${name}`, changes: [{ meshId: p.meshId, mesh }], metrics: [metric('resected', 'Resected volume', ml(removedMm3), 'mL')] };
+    const { min, max } = boundsOf(tumor);
+    const solids: ToolSolid[] = reachSolids(p.corridor, Math.hypot(...sub(max, min)));
+    const [part] = (await geometry.removeTools([tumor], solids)).parts;
+    if (part === 'untouched') throw new GeometryError('empty_result', 'The tool does not touch this object, so nothing was removed.');
+    if (part === 'nothing-left') throw new GeometryError('empty_result', 'Nothing would be left of this object.');
+    const cavity = await intoCavity(context, p.meshId, part.removed);
+    return { label: `Resect exposed part of ${name}`, changes: [{ meshId: p.meshId, mesh: part.mesh }, ...cavity.changes], created: cavity.created, metrics: [metric('resected', 'Resected volume', ml(part.removedMm3), 'mL')] };
   },
 });
 
-export interface CarveParams { targets: string[]; label: string; /** ax ay az bx by bz radius kind, eight numbers per piece */ strokes: number[] }
+export interface CarveParams {
+  targets: string[];
+  label: string;
+  /** ax ay az bx by bz radius kind, eight numbers per piece */
+  strokes: number[];
+  /**
+   * Structures on which this operation went on where the drill operation before it in the step had
+   * stopped; on the others drilling began with it. Operations stored without this go on wherever
+   * they find the surface that the drill operation before them left.
+   */
+  resumed?: string[];
+}
 const KINDS = ['capsule', 'matchhead', 'frustum'] as const;
 export const packTools = (tools: ToolSolid[]): number[] =>
   tools.flatMap((t) => {
@@ -336,24 +379,58 @@ export function unpackTools(numbers: number[]): ToolSolid[] {
   }
   return tools;
 }
+/** Volume and, for bone, surface that strokes of the drill or the aspirator removed. */
+export const carveMetrics = (removedMm3: number, boneSurfaceMm2: number | null): OperationMetric[] => [
+  metric('removed', 'Volume removed', ml(removedMm3), 'mL'),
+  // Of the surface the bone had before drilling began in the step. The walls of the pits that the drill made itself are not surface that was removed.
+  ...(boneSurfaceMm2 === null ? [] : [metric('removed_area', 'Bone surface removed, as it was before drilling', cm2(boneSurfaceMm2), 'cm²')]),
+];
+
+/**
+ * An operation sees the step as it is, not the operations before it. A drill operation that goes
+ * on where another stopped still refers to the surface from before the first one, so each one
+ * leaves here, per structure, the surface it started from and the surface it left.
+ */
+const drilled = new Map<string, { reference: MeshData; left: MeshData }>();
+let drilledIn: AbortSignal | null = null;
+const sameSurface = (a: MeshData, b: MeshData): boolean =>
+  a === b || (a.positions.length === b.positions.length && a.indices.length === b.indices.length && a.positions.every((v, i) => v === b.positions[i]) && a.indices.every((v, i) => v === b.indices[i]));
+
 /** Drill and aspirator. While drilling the result comes from the carver; this repeats it. */
 export const carveAgain = defineOperation<CarveParams>({
   type: 'carve',
   replayable: true,
   async run(context, p) {
-    const tools = unpackTools(p.strokes);
-    const changes: MeshChange[] = [];
-    let total = 0;
-    for (const meshId of p.targets) {
-      try {
-        const { mesh, removedMm3 } = await session().geometry.subtractTools(await context.mesh(meshId), tools);
-        changes.push({ meshId, mesh });
-        total += removedMm3;
-      } catch (error) {
-        if (!isNothing(error)) throw error;
-      }
+    const { geometry, signal } = session();
+    if (drilledIn !== signal) {
+      // Surfaces of a case that was closed are not needed again.
+      drilled.clear();
+      drilledIn = signal;
     }
-    return { label: p.label, changes, metrics: [metric('removed', 'Volume removed', ml(total), 'mL')] };
+    const before = await Promise.all(p.targets.map((meshId) => context.mesh(meshId)));
+    const { parts } = await geometry.removeTools(before, unpackTools(p.strokes));
+    const changes: MeshChange[] = [];
+    const created: MeshCreation[] = [];
+    let total = 0;
+    let surface: number | null = null;
+    for (const [i, part] of parts.entries()) {
+      if (typeof part === 'string') continue;
+      const meshId = p.targets[i];
+      changes.push({ meshId, mesh: part.mesh });
+      total += part.removedMm3;
+      const tissue = tissueOf(context.structure(meshId));
+      if (tissue === 'tumor') {
+        const cavity = await intoCavity(context, meshId, part.removed);
+        changes.push(...cavity.changes);
+        created.push(...cavity.created);
+      }
+      if (tissue !== 'bone') continue;
+      const earlier = !p.resumed || p.resumed.includes(meshId) ? drilled.get(finalId(meshId)) : undefined;
+      const reference = earlier && sameSurface(earlier.left, before[i]) ? earlier.reference : before[i];
+      surface = (surface ?? 0) + surfaceRemoved(part.removed, reference);
+      drilled.set(finalId(meshId), { reference, left: part.mesh });
+    }
+    return { label: p.label, changes, created, metrics: carveMetrics(total, surface) };
   },
 });
 

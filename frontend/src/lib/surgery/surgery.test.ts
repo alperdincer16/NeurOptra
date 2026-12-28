@@ -71,10 +71,11 @@ describe('opening a layer', () => {
     expect(pieces[0].volumeMm3 / cone(29 / 85)).toBeGreaterThan(0.985);
     expect(pieces[0].volumeMm3 / cone(29 / 85)).toBeLessThan(1.015);
     expect(lostMm3 / (cone(31 / 85) - cone(29 / 85))).toBeCloseTo(1, 1);
-    expect(areaMm2 / capArea(85, 30 / 85)).toBeCloseTo(1, 1);
-    expect(innerAreaMm2 / capArea(79, 30 / 85)).toBeCloseTo(1, 1);
-    expect(lengthMm).toBeCloseTo(60, 0);
-    expect(widthMm).toBeCloseTo(60, 0);
+    // The opening reaches to the outer edge of the kerf, 1 mm outside the outline of 60 mm.
+    expect(areaMm2 / capArea(85, 31 / 85)).toBeCloseTo(1, 2);
+    expect(innerAreaMm2 / capArea(79, 31 / 85)).toBeCloseTo(1, 2);
+    expect(lengthMm).toBeCloseTo(62, 0);
+    expect(widthMm).toBeCloseTo(62, 0);
     expect(thicknessMm).toBeCloseTo(6, 0);
 
     const holes = [outline.points[0], outline.points[24]].map((center, i) => ({ center, normal: outline.normals[i * 24], radiusMm: 6 }));
@@ -82,6 +83,46 @@ describe('opening a layer', () => {
     closed(withHoles.rest);
     expect(withHoles.lostMm3 - lostMm3).toBeGreaterThan(2 * Math.PI * 36 * 6 * 0.6);
     expect(withHoles.lostMm3 - lostMm3).toBeLessThan(2 * Math.PI * 36 * 6);
+  });
+
+  it('counts the kerf and the burr holes as part of the opening', async () => {
+    const outline = onSphere(openingOutline('circle', 56, 56), 85, side);
+    /** Area of the triangles whose corners all lie at such a distance from the center: the outer or the inner surface without the walls of a cut. */
+    const surface = ({ positions: p, indices: t }: MeshData, on: (radius: number) => boolean): number => {
+      let area = 0;
+      for (let i = 0; i < t.length; i += 3) {
+        const [a, b, c] = [0, 1, 2].map((k): Vec3 => [p[t[i + k] * 3], p[t[i + k] * 3 + 1], p[t[i + k] * 3 + 2]]);
+        if ([a, b, c].every((q) => on(Math.hypot(...q)))) area += Math.hypot(...cross(sub(b, a), sub(c, a))) / 2;
+      }
+      return area;
+    };
+    const outside = (radius: number) => radius > 84.9;
+    const inside = (radius: number) => radius < 79.1;
+    const design = async (kerfMm: number, holes: number) => {
+      const at = Array.from({ length: holes }, (_, i) => Math.round((i / holes) * outline.points.length) % outline.points.length);
+      const burrHoles = at.map((k) => ({ center: outline.points[k], normal: outline.normals[k], radiusMm: 6 }));
+      const opening = await openLayer(skull, { ...outline, slits: [{ points: outline.points, closed: true, widthMm: kerfMm }], panels: [{ line: outline.points, hinged: false }], burrHoles, ...layer });
+      // What the outer and the inner surface of the bone have lost.
+      return { ...opening, hole: surface(skull, outside) - surface(opening.rest, outside), innerHole: surface(skull, inside) - surface(opening.rest, inside) };
+    };
+    const [sawn, drilled, wide] = [await design(2, 0), await design(2, 2), await design(3, 3)];
+    for (const made of [sawn, drilled, wide]) {
+      expect(made.areaMm2 / made.hole).toBeGreaterThan(0.98);
+      expect(made.areaMm2 / made.hole).toBeLessThan(1.02);
+      expect(made.innerAreaMm2 / made.innerHole).toBeGreaterThan(0.98);
+      expect(made.innerAreaMm2 / made.innerHole).toBeLessThan(1.02);
+    }
+    // The saw runs with its middle on the outline of 56 mm: the opening ends 1 mm outside it.
+    expect(sawn.hole / capArea(85, 29 / 85)).toBeCloseTo(1, 2);
+    // Two designs that differ in the burr holes or in the kerf alone do not have the same opening.
+    expect(drilled.areaMm2 - sawn.areaMm2).toBeGreaterThan(50);
+    expect(wide.areaMm2 - drilled.areaMm2).toBeGreaterThan(100);
+    // From the far side of one burr hole to that of the other, and across from kerf to kerf.
+    expect(drilled.lengthMm).toBeCloseTo(68, 0);
+    expect(drilled.widthMm).toBeCloseTo(58, 0);
+    // The flap itself is what the outline encloses.
+    expect(drilled.panelAreaMm2 / capArea(85, 28 / 85)).toBeCloseTo(1, 2);
+    expect(drilled.panelAreaMm2).toBeCloseTo(sawn.panelAreaMm2, 6);
   });
 
   it('leaves a lifted bone flap alone when the drill works elsewhere', async () => {
@@ -148,6 +189,50 @@ describe('opening a layer', () => {
     // No fold is the identity.
     const same = foldFlap(pieces[0].mesh, { ...fold, angle_deg: 0 });
     expect(Math.max(...same.positions.map((v, i) => Math.abs(v - positions[i])))).toBeLessThan(1e-4);
+  });
+
+  describe('along a line that was cut open before', () => {
+    const flat = Array.from({ length: 30 }, (_, i): [number, number] => { const a = ((-50 + (280 * i) / 29) * Math.PI) / 180; return [Math.cos(a) * 40, Math.sin(a) * 40]; });
+    const line = onSphere(flat, 92, side);
+    const slit = { points: line.points, closed: false, widthMm: 1 };
+    const panel = { line: line.points, hinged: true };
+    const radii = (m: MeshData): number[] => Array.from({ length: m.positions.length / 3 }, (_, i) => Math.hypot(...m.positions.subarray(i * 3, i * 3 + 3)));
+
+    it('frees the flap of a smooth layer, with the blade or without it', async () => {
+      const scalp = shell(92, 86);
+      const limits = { burrHoles: [], gapMm: 2, maxDepthMm: 30 };
+      const once = await openLayer(scalp, { ...line, slits: [slit], panels: [panel], ...limits });
+      const cut = await openLayer(scalp, { ...line, slits: [slit], panels: [], ...limits });
+      expect(cut.pieces).toHaveLength(0);
+      for (const slits of [[], [slit]]) {
+        const later = await openLayer(cut.rest, { ...line, slits, panels: [panel], ...limits }, 'Scalp');
+        closed(later.rest);
+        closed(later.pieces[0].mesh);
+        // The same flap as with cut and flap in one go, and nothing more is lost.
+        expect(later.pieces[0].volumeMm3 / once.pieces[0].volumeMm3).toBeCloseTo(1, 2);
+        expect(later.lostMm3).toBeLessThan(1);
+        expect(later.panelAreaMm2 / once.panelAreaMm2).toBeCloseTo(1, 2);
+      }
+      // A blade alone that meets nothing is still refused.
+      await expect(openLayer(cut.rest, { ...line, slits: [slit], panels: [], ...limits }, 'Scalp')).rejects.toThrow('The cut does not reach Scalp.');
+    });
+
+    it('ends the flap of a filled head at the skull, also where the old cut lies open', async () => {
+      // Skin as one filled body, as from a mask of the head, with the skull inside it as the floor of the layer.
+      const head = icosphere(92, 40);
+      const limits = { burrHoles: [], gapMm: 2, maxDepthMm: 30, floor: shell(86, 80) };
+      const once = await openLayer(head, { ...line, slits: [slit], panels: [panel], ...limits });
+      expect(Math.min(...radii(once.pieces[0].mesh))).toBeGreaterThan(85);
+      const cut = await openLayer(head, { ...line, slits: [slit], panels: [], ...limits });
+      const later = await openLayer(cut.rest, { ...line, slits: [], panels: [panel], ...limits });
+      closed(later.pieces[0].mesh);
+      // No lip that reaches into the head along the cut.
+      expect(Math.min(...radii(later.pieces[0].mesh))).toBeGreaterThan(85);
+      expect(later.pieces[0].volumeMm3 / once.pieces[0].volumeMm3).toBeCloseTo(1, 2);
+      expect(later.panelAreaMm2 / once.panelAreaMm2).toBeCloseTo(1, 2);
+      expect(later.thicknessMm).toBeCloseTo(once.thicknessMm, 1);
+      expect(enclosedVolume(later.rest)! + later.pieces[0].volumeMm3).toBeCloseTo(enclosedVolume(cut.rest)!, 0);
+    });
   });
 
   it('opens thin dura with crossing incisions into four flaps', async () => {

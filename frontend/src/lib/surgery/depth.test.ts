@@ -1,0 +1,148 @@
+import { describe, expect, it } from 'vitest';
+import type { ToolSolid } from '@/lib/geometry/contract';
+import { createGeometryEngine } from '@/lib/geometry/engine';
+import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
+import { box } from '@/lib/geometry/testing/shapes';
+import { along, normalize } from '@/lib/vec';
+import { burrDepth, depthFrom, leadingPoints, limitedBite } from './depth';
+
+/** Bone of 7 mm between z = -3.5 and z = 3.5, drilled from above. */
+const plate = box([60, 60, 7], 6);
+const DOWN: Vec3 = [0, 0, -1];
+const ball = (center: Vec3, radius: number, from: Vec3 = center): ToolSolid => ({ kind: 'capsule', a: from, b: center, radius });
+/** Two closed surfaces as one structure. */
+function together(a: MeshData, b: MeshData): MeshData {
+  const positions = new Float32Array(a.positions.length + b.positions.length);
+  positions.set(a.positions);
+  positions.set(b.positions, a.positions.length);
+  const indices = new Uint32Array(a.indices.length + b.indices.length);
+  indices.set(a.indices);
+  indices.set(Array.from(b.indices, (i) => i + a.positions.length / 3), a.indices.length);
+  return { positions, indices };
+}
+
+describe('depth of a point from the bone behind it', () => {
+  it('is the way back to where the drill entered', () => {
+    expect(depthFrom([[0, 4.5]])).toBe(4.5);
+    expect(depthFrom([])).toBe(0);
+    // In front of the bone or beyond it: the point is not in bone.
+    expect(depthFrom([[0.5, 3]])).toBe(0);
+  });
+
+  it('goes on across diploe and air cells, and not across a wide space', () => {
+    expect(depthFrom([[0, 1], [3, 5]])).toBe(5);
+    expect(depthFrom([[0, 1], [3, 4], [6, 9]])).toBe(9);
+    expect(depthFrom([[0, 1], [9, 11]])).toBe(11);
+    expect(depthFrom([[0, 1], [9.01, 11]])).toBe(1);
+    expect(depthFrom([[0, 3], [150, 157]])).toBe(3);
+  });
+});
+
+describe('depth of a burr below the surface as it was', () => {
+  it('counts from the surface the drill came through, also where the far surface is nearer', () => {
+    // The tip 4.5 mm deep in bone of 7 mm: the inner surface is 2.5 mm away.
+    expect(burrDepth(ball([0, 0, 1.5], 2.5), DOWN, [plate])).toBeCloseTo(4.5, 3);
+    expect(burrDepth(ball([0, 0, 5.5], 2.5), DOWN, [plate])).toBeCloseTo(0.5, 3);
+    // Not in the bone at all
+    expect(burrDepth(ball([0, 0, 6.5], 2.5), DOWN, [plate])).toBe(0);
+    expect(burrDepth(ball([0, 0, 1.5], 2.5), DOWN, [])).toBe(0);
+  });
+
+  it('counts from the outer surface beside an opening, not from its wall', async () => {
+    // An opening of 20 mm; its wall passes 1 mm beside the burr, whose tip lies 5 mm deep.
+    const opened = (await createGeometryEngine().subtractTools(plate, [{ kind: 'frustum', a: [20, 0, 10], b: [20, 0, -10], radiusA: 10, radiusB: 10 }])).mesh;
+    expect(burrDepth(ball([7, 0, 0.5], 2), DOWN, [opened])).toBeCloseTo(5, 3);
+  });
+
+  it('is measured along the drill when the drill is held at a slant', () => {
+    // 45 degrees off the surface: the ball reaches 2 mm below it, which is 2.83 mm along the drill.
+    const slanted = normalize([1, 0, -1]);
+    expect(burrDepth(ball([0, 0, 4.5], 3), slanted, [plate])).toBeCloseTo(2 / Math.cos(Math.PI / 4), 2);
+    // A flat end: its rim reaches deepest, on the side where the slope rises.
+    const end: Vec3 = [0, 0, 2.5];
+    const flat: ToolSolid = { kind: 'frustum', a: along(end, slanted, -12), b: end, radiusA: 3, radiusB: 3 };
+    const rim = (1 + 0.98 * 3 * Math.sin(Math.PI / 4)) / Math.cos(Math.PI / 4);
+    expect(burrDepth(flat, slanted, [plate])).toBeCloseTo(rim, 2);
+    // Held straight, the flat end is as deep everywhere.
+    expect(burrDepth({ kind: 'frustum', a: [0, 0, 15], b: [0, 0, 0.5], radiusA: 3, radiusB: 3 }, DOWN, [plate])).toBeCloseTo(3, 3);
+    expect(burrDepth({ kind: 'matchhead', a: [0, 0, 15], b: [0, 0, 2], radius: 2 }, DOWN, [plate])).toBeCloseTo(3.5, 3);
+  });
+
+  it('follows a round burr along its whole movement', () => {
+    // A ridge 2 mm wide; the burr was moved across it from one side to the other.
+    const ridge = box([2, 60, 20], 2);
+    expect(burrDepth(ball([5, 0, 8], 2, [-5, 0, 8]), DOWN, [ridge])).toBeCloseTo(4, 3);
+    expect(burrDepth(ball([5, 0, 8], 2), DOWN, [ridge])).toBe(0);
+    expect(leadingPoints(ball([5, 0, 8], 2, [-5, 0, 8]), DOWN)).toHaveLength(3 * leadingPoints(ball([5, 0, 8], 2), DOWN).length);
+  });
+
+  it('takes two tables with diploe between them as one bone, and the far wall of a cavity as another', () => {
+    const outer = box([60, 60, 2], 2, [0, 0, 5]);
+    const tables = together(outer, box([60, 60, 2], 2, [0, 0, 1]));
+    // The tip 1 mm into the inner table lies 5 mm below the outer surface.
+    expect(burrDepth(ball([0, 0, 3], 2), DOWN, [tables])).toBeCloseTo(5, 3);
+    const cavity = together(outer, box([60, 60, 2], 2, [0, 0, -25]));
+    expect(burrDepth(ball([0, 0, -23], 2), DOWN, [cavity])).toBeCloseTo(1, 3);
+  });
+
+  it('is the deepest among several structures', () => {
+    const flap = box([20, 20, 3], 2, [0, 0, 30]);
+    expect(burrDepth(ball([0, 0, 1.5], 2.5), DOWN, [flap, plate])).toBeCloseTo(4.5, 3);
+  });
+});
+
+describe('a bite under a depth limit', () => {
+  const thick = box([60, 60, 30], 6, [0, 0, -15]);
+  const round = (radius: number) => (center: Vec3, from: Vec3 | null): ToolSolid => ball(center, radius, from ?? center);
+  /** The burr held still on the bone: every bite goes `feed` below what it touches. Returns the depth of the pit. */
+  function holdStill(limit: number, radius: number, feed: number, before: MeshData[], shape = round(radius)): { depth: number; bites: number } {
+    let floor = 0;
+    let last: Vec3 | null = null;
+    for (let bites = 0; bites < 200; bites++) {
+      // The burr rests on the floor of the pit, and reaches `feed` below it.
+      const center: Vec3 = [0, 0, floor + radius - feed];
+      const made = limitedBite(shape, { center, from: last }, DOWN, feed, limit, before);
+      if (!made) return { depth: -floor, bites };
+      floor = made.center[2] - radius;
+      last = made.center;
+    }
+    throw new Error('The limit never stopped the drill.');
+  }
+
+  it('stops the drill at the limit, and the pit ends there', () => {
+    const { depth, bites } = holdStill(4, 2.5, 1.25, [thick]);
+    expect(depth).toBeCloseTo(4, 2);
+    // Three full bites and a shorter one
+    expect(bites).toBe(4);
+    expect(holdStill(3, 5, 1.4, [thick]).depth).toBeCloseTo(3, 2);
+    expect(holdStill(2.8, 2, 1, [thick]).depth).toBeCloseTo(2.8, 2);
+  });
+
+  it('stops in bone that is thinner than twice the limit', () => {
+    // 7 mm of bone, limit 4 mm: the inner surface stays.
+    expect(holdStill(4, 2.5, 1.25, [plate].map((mesh) => ({ ...mesh, positions: mesh.positions.map((v, i) => (i % 3 === 2 ? v - 3.5 : v)) }))).depth).toBeCloseTo(4, 2);
+  });
+
+  it('measures from the surface it is given, whatever has been drilled since', () => {
+    // The pit is 3 mm deep already, by strokes that were stored: with the surface from before them the limit of 3 mm is reached,
+    const resting: Vec3 = [0, 0, -3 + 2.5 - 1.25];
+    expect(limitedBite(round(2.5), { center: resting, from: null }, DOWN, 1.25, 3, [thick])).toBeNull();
+    // while a surface that has the pit in it would let the drill go on for another 3 mm.
+    const pitted = box([60, 60, 27], 6, [0, 0, -16.5]);
+    expect(limitedBite(round(2.5), { center: resting, from: null }, DOWN, 1.25, 3, [pitted])).toEqual({ center: resting, from: null });
+  });
+
+  it('does not join a bite to the one before when the way between them goes too deep', () => {
+    const ridge = box([2, 60, 20], 2, [0, 0, -10]);
+    const [from, center]: Vec3[] = [[-5, 0, -1], [5, 0, -1]];
+    // Across the ridge the burr would cut 3 mm into it; on either side there is nothing to cut.
+    expect(limitedBite(round(2), { center, from }, DOWN, 1, 2, [ridge])).toEqual({ center, from: null });
+    expect(limitedBite(round(2), { center, from }, DOWN, 1, 4, [ridge])).toEqual({ center, from });
+  });
+
+  it('makes no bite where the burr is put beyond the limit, as on slices', () => {
+    // No feed: the burr is where the pointer is.
+    expect(limitedBite(round(2), { center: [0, 0, -1], from: null }, DOWN, 0, 2, [thick])).toBeNull();
+    expect(limitedBite(round(2), { center: [0, 0, 0.5], from: null }, DOWN, 0, 2, [thick])).toEqual({ center: [0, 0, 0.5], from: null });
+  });
+});

@@ -3,8 +3,8 @@ import { GeometryError } from '@/lib/geometry/contract';
 import { fromManifold, withManifold, type Manifold, type ManifoldScope } from '@/lib/geometry/manifold';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
-import { add, along, centroid, cross, dist, dot, lerp, norm, normalize, scale, sub } from '@/lib/vec';
-import { chartFor, fromChart, measureLayer, openingArea, sampleLayer, solidIntervals, toChart, type LayerMap, type Point2 } from './chart';
+import { add, along, centroid, cross, dist, dot, lerp, norm, normalize, perpendicular, scale, sub } from '@/lib/vec';
+import { chartFor, fromChart, measureLayer, openingArea, sampleLayer, solidIntervals, toChart, type LayerMap, type Point2, type Shape } from './chart';
 import { flatten, layerCutter, region, track } from './cutter';
 import { foldFor, type FlapFold } from './flap';
 
@@ -33,10 +33,15 @@ export interface LayerOpening {
   /** Removed by the blade, drill and burr holes, loose bits included */
   lostMm3: number;
   crumbs: number;
-  /** Of the opening, on the outer and on the inner surface of the layer */
+  /**
+   * Of the opening, on the outer and on the inner surface of the layer. The opening is everything the cut takes out of
+   * the layer: the pieces that come free or fold away, the path of the blade or saw at its full width, and the burr holes.
+   */
   areaMm2: number;
   innerAreaMm2: number;
-  /** Longest extent and the one across it, along the surface */
+  /** Of the outer surface inside the outlines of the pieces alone: up to the middle of the blade, without burr holes */
+  panelAreaMm2: number;
+  /** Longest extent of the opening and the one across it, along the surface */
   lengthMm: number;
   widthMm: number;
   /** Mean thickness of the layer in the opening */
@@ -59,10 +64,16 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     if (layer.coverage < 0.05) throw new GeometryError('empty_result', `The line does not lie on ${name}.`);
     const before = target.volume();
 
-    const blades: Manifold[] = cut.slits.map((slit) => layerCutter(scope, layer, track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm)));
+    const tracks = cut.slits.map((slit) => track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm));
+    const blades: Manifold[] = tracks.map((path) => layerCutter(scope, layer, path));
     for (const hole of cut.burrHoles) blades.push(burrHole(scope, mesh, hole, cut));
     let rest = blades.length ? keep(target.subtract(blades.length > 1 ? keep(wasm.Manifold.union(blades)) : blades[0])) : target;
-    if (blades.length && before - rest.volume() < 1e-3) throw new GeometryError('empty_result', `The cut does not reach ${name}.`);
+    if (blades.length && before - rest.volume() < 1e-3) {
+      // A blade that runs in a cut made before finds nothing to remove, and the pieces along it come free all the same.
+      // The layer is then right beside its path; where it is not, the blade has not reached it.
+      const beside = cut.panels.length ? cut.slits.map((slit) => layerCutter(scope, layer, track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm * 2))) : [];
+      if (!beside.some((wide) => keep(target.intersect(wide)).volume() > 1e-3)) throw new GeometryError('empty_result', `The cut does not reach ${name}.`);
+    }
     let lostMm3 = before - rest.volume();
 
     const regions = cut.panels.map((panel) => region(scope, flatten(chart, [...panel.line, ...(panel.closing ?? [])])));
@@ -83,11 +94,28 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     lostMm3 += tidy.mm3;
     crumbs += tidy.count;
 
-    const open = regions.length ? regions : cut.slits.map((slit) => track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm));
-    const areas = open.map((polygons) => [openingArea(layer, polygons), openingArea(layer, polygons, 'inner')]);
-    const sum = (k: 0 | 1) => areas.reduce((total, a) => total + a[k], 0);
-    return { rest: tidy.mesh, pieces, lostMm3, crumbs, areaMm2: sum(0), innerAreaMm2: sum(1), ...extent(open.flat(2) as Point2[]), thicknessMm: meanThickness(layer, open), hollowed };
+    // A bit keeps its width through the layer; the walls of the other cuts run towards the apex, as the chart does.
+    const opened = (on: 'outer' | 'inner'): Shape[] => [...regions, ...tracks, ...cut.burrHoles.map((hole) => [bitOutline(layer, hole, on)])];
+    return {
+      rest: tidy.mesh, pieces, lostMm3, crumbs, hollowed,
+      areaMm2: openingArea(layer, opened('outer')), innerAreaMm2: openingArea(layer, opened('inner'), 'inner'), panelAreaMm2: openingArea(layer, regions),
+      ...extent(opened('outer').flat(2) as Point2[]), thicknessMm: meanThickness(layer, regions.length ? regions : tracks),
+    };
   });
+}
+
+/** Where the bit of a burr hole passes the outer or the inner surface of the layer, on the chart. */
+function bitOutline(layer: LayerMap, hole: LayerCut['burrHoles'][number], on: 'outer' | 'inner'): Point2[] {
+  const { u, v } = toChart(layer.chart, hole.center);
+  const depth = on === 'inner' ? sampleLayer(layer, layer.outer, u, v) - sampleLayer(layer, layer.inner, u, v) : 0;
+  const axis = normalize(hole.normal);
+  const middle = along(hole.center, axis, -depth);
+  const a = perpendicular(axis);
+  const b = cross(axis, a);
+  return flatten(layer.chart, Array.from({ length: 32 }, (_, i) => {
+    const angle = (i / 32) * Math.PI * 2;
+    return add(middle, add(scale(a, Math.cos(angle) * hole.radiusMm), scale(b, Math.sin(angle) * hole.radiusMm)));
+  }));
 }
 
 /** The surface moved inwards by a small distance, with corners kept sharp. */

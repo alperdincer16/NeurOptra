@@ -2,6 +2,7 @@
 import { confirm, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { MeasurementUnit, Mesh, Operation, Plan, PlanData, StageObject } from '@/lib/api/types';
+import { formatExtent, formatMeasure } from '@/lib/format';
 import { pathLength } from '@/lib/vec';
 import { tissueOf } from './anatomy';
 import { caseId, putPlan, useCase } from './case';
@@ -13,39 +14,81 @@ import { switchPlan } from './workspace';
 export type FigureKey = 'incision' | 'boneOpening' | 'boneRemoved' | 'dura' | 'tissue' | 'extent' | 'residual' | 'path';
 export const FIGURES: { key: FigureKey; label: string; unit: MeasurementUnit; description: string }[] = [
   { key: 'incision', label: 'Skin incision', unit: 'mm', description: 'Length of all incisions' },
-  { key: 'boneOpening', label: 'Bone opening', unit: 'cm²', description: 'Craniotomies, measured on the inner surface' },
+  { key: 'boneOpening', label: 'Bone opening', unit: 'cm²', description: 'Craniotomies with saw cut and burr holes, measured on the inner surface' },
   { key: 'boneRemoved', label: 'Bone removed', unit: 'mL', description: 'Drilled, sawn or taken out. A bone flap that is put back does not count' },
   { key: 'dura', label: 'Dural opening', unit: 'cm²', description: 'Area opened in the dura' },
   { key: 'tissue', label: 'Tissue removed', unit: 'mL', description: 'Everything removed that is neither bone nor tumor' },
-  { key: 'extent', label: 'Extent of resection', unit: '%', description: 'Of the segmented tumor, in the last step' },
+  { key: 'extent', label: 'Extent of resection', unit: '%', description: 'Of the tumor as the first step of the plan shows it, in the last step' },
   { key: 'residual', label: 'Residual tumor', unit: 'mL', description: 'Left in the last step' },
   { key: 'path', label: 'Preferred path', unit: 'mm', description: 'Length of the trajectory marked as preferred' },
 ];
-export type Figures = Partial<Record<FigureKey, number>>;
+export type Figures = Partial<Record<FigureKey, number>> & {
+  /**
+   * Names of the tumors of which the first step shows another surface than the case has now. The
+   * extent refers to the surface in the first step; REPLACED_NOTICE of state/measures.ts says so.
+   */
+  replacedTumors?: string[];
+};
+
+/**
+ * A figure as it is shown. The extent of resection reads as in the report: in whole percent,
+ * "100%" only when no tumor is left and "0%" only when nothing was removed. Null when the plan
+ * has no such figure.
+ */
+export function formatFigure(key: FigureKey, figures: Figures): string | null {
+  const value = figures[key];
+  if (value === undefined) return null;
+  if (key === 'extent') return formatExtent(value / 100, (figures.residual ?? 0) > 0);
+  return formatMeasure(value, FIGURES.find((f) => f.key === key)!.unit);
+}
 
 /** Volume in mL of what a step shows of a structure; null while it is unknown. */
 export type VolumeOf = (object: Pick<StageObject, 'version_id' | 'transform'>) => number | null;
 
-/** Everything that can be read from a plan without loading its surfaces. Missing means not planned, or not known. */
-export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf): Figures {
+/**
+ * Everything that can be read from a plan without loading its surfaces. Missing means not planned, or not known.
+ * `reconstruction`: the version that counts as the reconstruction of a structure now; the current one of the case when not given.
+ */
+export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, reconstruction: (mesh: Mesh) => string = (mesh) => mesh.current_version.id): Figures {
   const figures: Figures = {};
   const add = (key: FigureKey, value: number) => (figures[key] = (figures[key] ?? 0) + value);
   const byId = new Map(meshes.map((m) => [m.id, m]));
   const tissue = (id: string) => tissueOf(byId.get(id)?.structure ?? '');
   const value = (operation: Operation, key: string) => operation.metrics.find((m) => m.key === key)?.value;
+  const last = data.stages[data.stages.length - 1];
 
+  // Lines that were cut open without a flap. Reflecting a flap along one later cuts nothing new;
+  // operations stored before the two were told apart list the length of the line a second time.
+  const cutOpen = new Set<string>();
   for (const operation of data.stages.flatMap((s) => s.operations)) {
     switch (operation.type) {
-      case 'incision': add('incision', value(operation, 'incision_length') ?? 0); break;
-      case 'craniotomy':
+      case 'incision': {
+        const line = Array.isArray(operation.params.line) ? JSON.stringify(operation.params.line) : null;
+        if (line && operation.params.flap && cutOpen.has(line)) break;
+        if (line && !operation.params.flap) cutOpen.add(line);
+        add('incision', value(operation, 'incision_length') ?? 0);
+        break;
+      }
+      case 'craniotomy': {
         add('boneOpening', value(operation, 'opening_inner_area') ?? 0);
         add('boneRemoved', value(operation, 'bone_lost') ?? 0);
+        // A flap that was taken away is removed bone, too. One that the last step shows has been put back or lies beside the opening.
+        const flaps = operation.changes.filter((c) => c.before_version_id === null && byId.get(c.mesh_id)?.structure === 'bone_flap');
+        const taken = flaps.length ? !flaps.some((c) => last.objects.some((o) => o.mesh_id === c.mesh_id && o.visible)) : operation.params.flap === 'remove';
+        if (taken) add('boneRemoved', value(operation, 'flap_volume') ?? 0);
         break;
+      }
       case 'laminectomy': add('boneRemoved', value(operation, 'removed') ?? 0); break;
       case 'dura': add('dura', value(operation, 'dural_opening') ?? 0); break;
-      case 'corridor':
-        for (const m of operation.metrics) if (m.key.startsWith('removed:') && !['tumor', 'bone'].includes(tissue(m.key.slice(8)))) add('tissue', m.value);
+      case 'corridor': {
+        const parts = operation.metrics.filter((m) => m.key.startsWith('removed:'));
+        const soft = parts.filter((m) => !['tumor', 'bone'].includes(tissue(m.key.slice(8))));
+        const total = value(operation, 'removed');
+        // Structures overlap, an automatic brain contains the edema. The total of the operation counts what they share once;
+        // it is the tissue removed when neither tumor nor bone is among the structures, and a corridor cuts neither.
+        add('tissue', total !== undefined && soft.length === parts.length ? total : soft.reduce((sum, m) => sum + m.value, 0));
         break;
+      }
       case 'carve': {
         const removed = value(operation, 'removed') ?? 0;
         const kinds = new Set(operation.changes.map((c) => tissue(c.mesh_id)));
@@ -56,14 +99,19 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf):
     }
   }
 
-  const last = data.stages[data.stages.length - 1];
-  const tumors = data.stages[0].objects.map((o) => byId.get(o.mesh_id)).filter((m) => m && m.origin !== 'simulation' && tissueOf(m.structure) === 'tumor');
-  let original = 0;
+  let original: number | null = 0;
   let residual: number | null = 0;
-  for (const tumor of tumors as Mesh[]) {
+  const replaced: string[] = [];
+  for (const first of data.stages[0].objects) {
+    const tumor = byId.get(first.mesh_id);
+    if (!tumor || tumor.origin === 'simulation' || tissueOf(tumor.structure) !== 'tumor') continue;
     const family = new Set([tumor.id]);
     for (const m of meshes) if (m.origin === 'simulation' && m.parent_mesh_id && family.has(m.parent_mesh_id) && tissueOf(m.structure) === 'tumor') family.add(m.id);
-    original += tumor.current_version.volume_ml ?? 0;
+    // What the plan started from: the surface in its first step, as in the report. The residual was made
+    // from it, and not from the surface the case has by now, which may have been rebuilt or corrected since.
+    const began = volumeOf(first);
+    original = original === null || began === null ? null : original + began;
+    if (first.version_id !== reconstruction(tumor)) replaced.push(tumor.name);
     for (const object of last.objects) {
       // Separated parts count until they are taken out.
       if (!family.has(object.mesh_id) || (!object.visible && object.mesh_id !== tumor.id)) continue;
@@ -71,13 +119,28 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf):
       residual = residual === null || volume === null ? null : residual + volume;
     }
   }
-  if (original > 0 && residual !== null) {
+  if (original && residual !== null) {
     figures.residual = residual;
     figures.extent = Math.min(100, Math.max(0, (1 - residual / original) * 100));
+    if (replaced.length) figures.replacedTumors = replaced;
   }
   const path = last.trajectories.find((t) => t.preferred);
   if (path) figures.path = pathLength(path.points);
   return figures;
+}
+
+/** By how much a transform changes volumes: nothing for a movement, as the report counts it. */
+function volumeScale(m: number[]): number {
+  const det = Math.abs(m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]));
+  return Math.abs(det - 1) < 1e-6 ? 1 : det;
+}
+/** Volumes as the server measured them, of objects as a step shows them: a resized object has its volume as shown. */
+export function storedVolumes(versions: { id: string; volume_ml: number | null }[]): VolumeOf {
+  const volumes = new Map(versions.map((v) => [v.id, v.volume_ml]));
+  return (object) => {
+    const volume = volumes.get(object.version_id) ?? null;
+    return volume === null ? null : volume * volumeScale(object.transform);
+  };
 }
 
 const loaded = new Map<string, Promise<Figures>>();
@@ -91,8 +154,7 @@ export function storedFigures(plan: Plan): Promise<Figures> {
       if (!data?.stages.length) return {};
       const tumors = meshes.filter((m) => tissueOf(m.structure) === 'tumor');
       const versions = (await Promise.all(tumors.map((m) => api.meshes.versions(m.id)))).flat();
-      const volumes = new Map(versions.map((v) => [v.id, v.volume_ml]));
-      return planFigures(data, meshes, (object) => volumes.get(object.version_id) ?? null);
+      return planFigures(data, meshes, storedVolumes(versions));
     })();
     loaded.set(key, figures);
     figures.catch(() => loaded.delete(key));

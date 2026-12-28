@@ -5,12 +5,12 @@ import { toast } from '@/components/ui';
 import type { MeshVersion, PlanData, PlanStage, StageObject } from '@/lib/api/types';
 import type { MeshQuality } from '@/lib/geometry/contract';
 import { transformMesh } from '@/lib/geometry/mesh';
-import { IDENTITY } from '@/lib/vec';
 import { live, type HeatMap } from '../engine/live';
 import { hasSession, session } from '../session';
 import { redrawScenes } from '../views/panes';
 import { tissueOf } from './anatomy';
 import { findMesh, useCase } from './case';
+import { finalId } from './ids';
 import { baseVersion } from './operations';
 import { onFinalIds, planData, stageObjectOf } from './plan';
 
@@ -90,13 +90,23 @@ export interface Resection {
   meshId: string;
   name: string;
   color: string;
-  /** Null while a volume is being computed or cannot be determined */
+  /** The tumor as the first step of the plan shows it. Null while a volume is being computed or cannot be determined */
   originalMm3: number | null;
   residualMm3: number | null;
   /** 0..1 */
   extent: number | null;
+  /** The first step shows another surface of the tumor than the case has now, so the original is not the current reconstruction */
+  replaced: boolean;
 }
-/** Reconstructed tumors, with what is left of them in a step. Separated parts count until they are taken out. */
+/** Said with original and extent of a tumor that is marked as `replaced`, and with the figures of such a plan in the comparison. */
+export const REPLACED_NOTICE = 'The first step of this plan shows another tumor surface than the case has now. Original and extent of resection refer to the surface in the first step.';
+
+/**
+ * Reconstructed tumors, with what is left of them in a step. Separated parts count until they are
+ * taken out. The original is what the plan started from, the surface in its first step; the report
+ * and the comparison of plans use the same one, so the three agree for a plan whose tumor was
+ * rebuilt or corrected elsewhere since.
+ */
 export function resections(data: PlanData, stage: PlanStage, sizes: Record<string, Size>): { rows: Resection[]; needed: Placed[] } {
   const meshes = useCase.getState().meshes;
   const needed: Placed[] = [];
@@ -111,12 +121,13 @@ export function resections(data: PlanData, stage: PlanStage, sizes: Record<strin
     const family = new Set([mesh.id]);
     for (const m of meshes) if (m.origin === 'simulation' && m.parent_mesh_id && family.has(m.parent_mesh_id) && tissueOf(m.structure) === 'tumor') family.add(m.id);
     const parts = stage.objects.filter((o) => family.has(o.mesh_id) && (o.visible || o.mesh_id === mesh.id));
-    // The reconstruction, also when the first step has been changed.
-    const originalMm3 = volume({ version_id: baseVersion(mesh.id) ?? first.version_id, transform: IDENTITY });
+    // The residual was made from the surface in the first step, not from whatever the case shows by now.
+    const originalMm3 = volume(first);
     const volumes = parts.map(volume);
     const residualMm3 = volumes.some((v) => v === null) ? null : volumes.reduce<number>((sum, v) => sum + v!, 0);
     const extent = originalMm3 && residualMm3 !== null ? Math.min(1, Math.max(0, 1 - residualMm3 / originalMm3)) : null;
-    return [{ meshId: mesh.id, name: mesh.name, color: first.color, originalMm3, residualMm3, extent }];
+    const current = baseVersion(mesh.id);
+    return [{ meshId: mesh.id, name: mesh.name, color: first.color, originalMm3, residualMm3, extent, replaced: current !== null && finalId(current) !== finalId(first.version_id) }];
   });
   return { rows, needed };
 }

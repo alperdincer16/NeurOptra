@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
-import type { StageObject, Vec3 } from '@/lib/api/types';
+import type { Operation, StageObject, Vec3 } from '@/lib/api/types';
 import type { Point2 } from '@/lib/surgery/chart';
 import { cruciateArms, incisionPreset, openingOutline, place2 } from '@/lib/surgery/presets';
 import { add, along, centroid, cross, dist, dot, invertAffine, normalize, norm, pathLength, resample, scale, spline, sub, transformDirection, transformPoint } from '@/lib/vec';
@@ -14,7 +14,7 @@ import { tissueOf, type Tissue } from './anatomy';
 import { findMesh } from './case';
 import { runOperation } from './operations';
 import { onFinalIds, currentStage, isSimulated, planData, stageObjectOf } from './plan';
-import { craniotomy, detachMuscle, incise, objectsOf, openDura, type IncisionParams } from './surgery';
+import { craniotomy, detachMuscle, incise, objectsOf, openDura, reflection, type IncisionParams } from './surgery';
 import { options } from './tool-options';
 import { setView } from './view';
 
@@ -284,20 +284,21 @@ export async function applyOutline(): Promise<boolean> {
 }
 
 /** The latest incision up to this step that was only cut open, to turn it into a flap. */
-export function lastIncision(): IncisionParams | null {
+function openIncision(): Operation | null {
   const { stages } = planData();
   const at = stages.indexOf(currentStage());
   for (const stage of stages.slice(0, at + 1).reverse()) {
     const found = stage.operations.findLast((op) => op.type === 'incision');
-    if (found) return (found.params as unknown as IncisionParams).flap ? null : (found.params as unknown as IncisionParams);
+    if (found) return (found.params as unknown as IncisionParams).flap ? null : found;
   }
   return null;
 }
+export const lastIncision = (): IncisionParams | null => (openIncision()?.params as unknown as IncisionParams | undefined) ?? null;
 export async function reflectLastIncision(): Promise<void> {
-  const params = lastIncision();
-  if (!params) return;
+  const incision = openIncision();
+  if (!incision) return;
   const { angleDeg, bendRadiusMm } = options().incision;
-  await runOperation(incise, { ...params, flap: true, angleDeg, bendMm: bendRadiusMm }, 'Reflecting the flap', 'scalp_reflection');
+  await runOperation(incise, reflection(incision, angleDeg, bendRadiusMm), 'Reflecting the flap', 'scalp_reflection');
 }
 export const tissueNames: Record<OutlineTool, string> = { incision: 'skin', muscle: 'muscle', craniotomy: 'bone', dura: 'dura' };
 export const isLayer = (tool: OutlineTool, structure: string): boolean => tissueOf(structure) === LAYER_OF[tool];

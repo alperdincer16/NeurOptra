@@ -8,10 +8,21 @@ import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { prepareMesh, type PreparedMesh } from '@/workstation/engine/mesh-prep';
 
 export interface CarvedSurface { mesh: MeshData; prepared: PreparedMesh }
-interface Work { whole: Manifold; block: Manifold | null; generation: number }
+interface Box { min: Vec3; max: Vec3 }
+interface Work {
+  whole: Manifold;
+  /** The structure as it was opened; `whole` is the same object until the first tool has worked on it */
+  opened: Manifold;
+  /** Where tools have worked on the whole structure; 'everywhere' when a tool has no simple bounds */
+  reach: Box | 'everywhere' | null;
+  block: Manifold | null;
+  generation: number;
+}
 
 /** Chord error of the tool shapes; fewer facets keep every step fast */
 const TOLERANCE_MM = 0.05;
+/** Beyond the tools on every side, when the removed part is cut out of the structure as it was opened */
+const REACH_MARGIN_MM = 1;
 const works = new Map<number, Work>();
 let last = 0;
 
@@ -32,12 +43,49 @@ const minus = (target: Manifold, tools: ToolSolid[]): Promise<Manifold> =>
     next.isEmpty();
     return next;
   });
+/** The structure as it was opened must stay until the work is closed. */
+const discard = (work: Work, solid: Manifold): void => {
+  if (solid !== work.opened) solid.delete();
+};
+function reached(work: Work, tools: ToolSolid[]): void {
+  for (const t of tools) {
+    if (work.reach === 'everywhere') return;
+    if (t.kind !== 'capsule' && t.kind !== 'matchhead' && t.kind !== 'frustum') {
+      work.reach = 'everywhere';
+      return;
+    }
+    const radius = (t.kind === 'frustum' ? Math.max(t.radiusA, t.radiusB) : t.radius) + REACH_MARGIN_MM;
+    const box: Box = work.reach ?? { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
+    for (const p of [t.a, t.b]) {
+      for (let c = 0; c < 3; c++) {
+        box.min[c] = Math.min(box.min[c], p[c] - radius);
+        box.max[c] = Math.max(box.max[c], p[c] + radius);
+      }
+    }
+    work.reach = box;
+  }
+}
+/**
+ * What the tools have removed since the structure was opened, as one solid. Only the part of the
+ * structure near the tools is compared: taking a large structure from its former self as a whole
+ * takes seconds, because nearly all of their surfaces coincide.
+ */
+const removedFrom = (work: Work): Promise<MeshData | null> =>
+  withManifold(({ wasm, keep }) => {
+    const { reach } = work;
+    if (!reach || work.whole === work.opened) return null;
+    const near = reach === 'everywhere'
+      ? work.opened
+      : keep(work.opened.intersect(keep(keep(wasm.Manifold.cube([reach.max[0] - reach.min[0], reach.max[1] - reach.min[1], reach.max[2] - reach.min[2]])).translate(reach.min))));
+    const gone = keep(near.subtract(work.whole));
+    return gone.isEmpty() ? null : fromManifold(gone);
+  });
 
 export const carver = {
   async carverOpen(mesh: MeshData, name?: string): Promise<{ id: number; volumeMm3: number }> {
     const wasm = await loadManifold();
     const whole = toManifold(wasm, mesh, name);
-    works.set(++last, { whole, block: null, generation: manifoldGeneration() });
+    works.set(++last, { whole, opened: whole, reach: null, block: null, generation: manifoldGeneration() });
     return { id: last, volumeMm3: whole.volume() };
   },
   /** Takes the part inside a box; `carverStep` works on it until the next focus or commit. */
@@ -54,26 +102,37 @@ export const carver = {
     const work = get(id);
     const before = work.block ?? work.whole;
     const next = await minus(before, tools);
-    before.delete();
-    if (work.block) work.block = next;
-    else work.whole = next;
+    if (work.block) {
+      before.delete();
+      work.block = next;
+    } else {
+      discard(work, before);
+      work.whole = next;
+      reached(work, tools);
+    }
     return surface(next);
   },
-  /** Exact result on the whole structure. `tools` are all since the last commit. */
-  async carverCommit(id: number, tools: ToolSolid[]): Promise<{ mesh: MeshData; volumeMm3: number }> {
+  /**
+   * Exact result on the whole structure. `tools` are all since the last commit. With `removed`,
+   * also the part that was taken out since the structure was opened, as a solid of its own; null
+   * when nothing was.
+   */
+  async carverCommit(id: number, tools: ToolSolid[], removed = false): Promise<{ mesh: MeshData; volumeMm3: number; removed: MeshData | null }> {
     const work = get(id);
     if (tools.length) {
       const next = await minus(work.whole, tools);
-      work.whole.delete();
+      discard(work, work.whole);
       work.whole = next;
+      reached(work, tools);
     }
-    return { mesh: fromManifold(work.whole), volumeMm3: work.whole.isEmpty() ? 0 : work.whole.volume() };
+    return { mesh: fromManifold(work.whole), volumeMm3: work.whole.isEmpty() ? 0 : work.whole.volume(), removed: removed ? await removedFrom(work) : null };
   },
   async carverClose(id: number): Promise<void> {
     const work = works.get(id);
     works.delete(id);
     if (!work || work.generation !== manifoldGeneration()) return;
     work.block?.delete();
-    work.whole.delete();
+    discard(work, work.whole);
+    work.opened.delete();
   },
 };

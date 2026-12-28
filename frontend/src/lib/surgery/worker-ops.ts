@@ -10,6 +10,7 @@ import { carver } from './carver';
 import { retractTissue } from './corridor';
 import { visibleArea, workingAngles } from './exposure';
 import { detachAbove, openLayer } from './open';
+import { removeTools } from './removal';
 import { debulk } from './resect';
 import { screwFit } from './screw';
 import { sightPrism } from './sight';
@@ -51,6 +52,7 @@ export const surgeryOps = {
   openLayer,
   detachAbove,
   retractTissue,
+  removeTools,
   debulk,
   sightPrism,
   async visibleArea(...args: Parameters<typeof visibleArea>): Promise<ReturnType<typeof visibleArea>> {

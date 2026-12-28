@@ -64,30 +64,34 @@ export function directionAt(chart: Chart, u: number, v: number): Vec3 {
 export const fromChart = (chart: Chart, u: number, v: number, r: number): Vec3 => along(chart.apex, directionAt(chart, u, v), r);
 
 const ray = new THREE.Ray();
-/** Stretches of a ray inside a closed surface, by distance from the origin. */
-export function solidIntervals(mesh: MeshData, origin: Vec3, direction: Vec3, limit = Infinity): [number, number][] {
+/** A stretch of a ray inside a closed surface, by distance from the origin, with the triangle through which the ray leaves it */
+export interface Stretch { from: number; to: number; face: number }
+export function solidStretches(mesh: MeshData, origin: Vec3, direction: Vec3, limit = Infinity): Stretch[] {
   ray.origin.set(...origin);
   ray.direction.set(...direction);
   const hits = bvhOf(mesh)
     .raycast(ray, THREE.DoubleSide)
-    .map((h) => ({ t: h.distance, enter: normalAt(mesh, h.faceIndex!, direction) < 0 }))
+    .map((h) => ({ t: h.distance, face: h.faceIndex!, enter: normalAt(mesh, h.faceIndex!, direction) < 0 }))
     .sort((a, b) => a.t - b.t);
-  const out: [number, number][] = [];
+  const out: Stretch[] = [];
   let from: number | null = null;
   for (let i = 0; i < hits.length; i++) {
-    const { t, enter } = hits[i];
+    const { t, face, enter } = hits[i];
     // A ray through an edge meets both triangles.
     if (i && t - hits[i - 1].t < 1e-5 && enter === hits[i - 1].enter) continue;
     if (enter) from ??= t;
     else {
       // Leaving without having entered: the origin lies inside.
-      if (from !== null || !out.length) out.push([from ?? 0, t]);
+      if (from !== null || !out.length) out.push({ from: from ?? 0, to: t, face });
       from = null;
     }
     if (t > limit) break;
   }
   return out;
 }
+/** Stretches of a ray inside a closed surface, by distance from the origin. */
+export const solidIntervals = (mesh: MeshData, origin: Vec3, direction: Vec3, limit = Infinity): [number, number][] =>
+  solidStretches(mesh, origin, direction, limit).map(({ from, to }) => [from, to]);
 function normalAt({ positions: p, indices: t }: MeshData, face: number, direction: Vec3): number {
   const [a, b, c] = [t[face * 3] * 3, t[face * 3 + 1] * 3, t[face * 3 + 2] * 3];
   const [ux, uy, uz] = [p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]];
@@ -123,7 +127,8 @@ export interface LayerOptions {
 
 /**
  * Measures the layer that carries the outline by casting rays from the apex. Where a ray misses
- * (an earlier opening), the values of the neighborhood are used.
+ * (an earlier opening) or ends on the floor of the layer (an earlier cut in a filled body), the
+ * values of the neighborhood are used.
  */
 export function measureLayer(mesh: MeshData, chart: Chart, outline: Vec3[], options: LayerOptions): LayerMap {
   const flat = outline.map((p) => toChart(chart, p));
@@ -156,7 +161,16 @@ export function measureLayer(mesh: MeshData, chart: Chart, outline: Vec3[], opti
       const top = intervals[best][1];
       let bottom = intervals[best][0];
       while (best > 0 && bottom - intervals[best - 1][1] <= options.gapMm) bottom = intervals[--best][0];
-      if (options.floor) for (const [, outside] of solidIntervals(options.floor, chart.apex, directionAt(chart, u, v))) if (outside < top) bottom = Math.max(bottom, outside);
+      if (options.floor) {
+        let opened = false;
+        for (const [inside, outside] of solidIntervals(options.floor, chart.apex, directionAt(chart, u, v))) {
+          if (outside < top) bottom = Math.max(bottom, outside);
+          // The surface found lies in the floor or right under it: the layer was cut open here before, down to its floor.
+          // Like a ray that misses, this is no measure of the layer. A floor further out is another part of the body.
+          else if (inside - top < options.gapMm) opened = true;
+        }
+        if (opened) continue;
+      }
       outer[at] = top;
       inner[at] = Math.max(top - (options.thicknessMm ?? options.maxDepthMm), options.thicknessMm === undefined ? bottom : 0, 0.5);
       found++;
@@ -220,14 +234,18 @@ export function insidePolygon(polygon: Point2[], u: number, v: number): boolean 
   return inside;
 }
 
-/** Area of the layer's outer surface inside a region of the chart. */
-export function openingArea(map: LayerMap, polygons: Point2[][], field: 'outer' | 'inner' = 'outer'): number {
+/** Loops of one shape on the chart: its outlines and the holes in it. */
+export type Shape = Point2[][];
+const insideShape = (shape: Shape, u: number, v: number): boolean => shape.reduce((count, loop) => count + (insidePolygon(loop, u, v) ? 1 : 0), 0) % 2 === 1;
+
+/** Area of the layer's outer or inner surface inside shapes on the chart. Where shapes overlap, the surface counts once. */
+export function openingArea(map: LayerMap, shapes: Shape[], field: 'outer' | 'inner' = 'outer'): number {
   const h = map.step / 2;
   const values = map[field];
   let area = 0;
   for (let v = map.v0; v < map.v0 + (map.nv - 1) * map.step; v += h) {
     for (let u = map.u0; u < map.u0 + (map.nu - 1) * map.step; u += h) {
-      if (!polygons.some((p) => insidePolygon(p, u + h / 2, v + h / 2))) continue;
+      if (!shapes.some((shape) => insideShape(shape, u + h / 2, v + h / 2))) continue;
       const at = (a: number, b: number) => fromChart(map.chart, a, b, sampleLayer(map, values, a, b));
       const [p, q, r, s] = [at(u, v), at(u + h, v), at(u + h, v + h), at(u, v + h)];
       area += (norm(cross(sub(q, p), sub(r, p))) + norm(cross(sub(r, p), sub(s, p)))) / 2;

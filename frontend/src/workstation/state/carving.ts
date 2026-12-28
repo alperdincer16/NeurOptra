@@ -12,10 +12,12 @@ import { GpuMesh, type Capsule } from '../engine/scene-renderer';
 import { session } from '../session';
 import { redrawScenes } from '../views/panes';
 import { worldMesh } from './analysis';
+import { tissueOf } from './anatomy';
 import { findMesh } from './case';
-import { commit, pending, type MeshChange } from './operations';
-import { currentStage, onFinalIds, stageObjectOf } from './plan';
-import { packTools, type CarveParams } from './surgery';
+import { drillReference, referenceMesh, surfaceRemoved, type DrillReference } from './drill-reference';
+import { commit, contextFor, pending, type MeshChange, type MeshCreation } from './operations';
+import { currentStage, onFinalIds, planData, stageObjectOf } from './plan';
+import { carveMetrics, intoCavity, packTools, type CarveParams } from './surgery';
 
 /** Structures above this size are shown through a block around the tool while it moves */
 const BLOCK_FROM = 90_000;
@@ -26,6 +28,10 @@ interface Target {
   meshId: string;
   versionId: string;
   id: Promise<number>;
+  /** The structure in the world as these strokes found it */
+  before: Promise<MeshData>;
+  /** Where drilling began on it in the step; the removed bone surface is measured on that surface */
+  reference: DrillReference | null;
   volumeMm3: number;
   large: boolean;
   /** Not yet part of the shown surface */
@@ -61,9 +67,11 @@ function open(meshId: string): Target | null {
   if (!object || object.locked) return null;
   const data = session().meshes.exact(object.version_id);
   if (!data) return null;
+  const before = worldMesh(object);
   const target: Target = {
     meshId, versionId: object.version_id, volumeMm3: 0, large: data.indices.length / 3 > BLOCK_FROM, waiting: [], all: [], busy: false, focus: null, shown: null,
-    id: worldMesh(object).then(async (mesh) => {
+    before, reference: drillReference(currentStage(), object.mesh_id),
+    id: before.then(async (mesh) => {
       const { id, volumeMm3 } = await session().geometry.carverOpen(mesh, findMesh(meshId)?.name);
       target.volumeMm3 = volumeMm3;
       return id;
@@ -161,27 +169,46 @@ export function finish(): Promise<void> {
   finishing = (async () => {
     try {
       const { geometry } = session();
+      const stage = planData().stages.find((s) => s.id === done.stageId);
       const changes: MeshChange[] = [];
+      const created: MeshCreation[] = [];
+      const resumed: string[] = [];
       let removed = 0;
+      let boneSurface: number | null = null;
+      let surfaceUnknown = false;
       for (const target of done.targets.values()) {
         const id = await target.id;
         while (target.busy) await new Promise((resolve) => setTimeout(resolve, 15));
-        const { mesh, volumeMm3 } = await geometry.carverCommit(id, target.large ? target.all.splice(0) : target.waiting.splice(0));
+        const tissue = tissueOf(findMesh(target.meshId)?.structure ?? '');
+        // What was removed is needed as a solid for the cavity a tumor leaves and for the surface a bone lost.
+        const { mesh, volumeMm3, removed: part } = await geometry.carverCommit(id, target.large ? target.all.splice(0) : target.waiting.splice(0), tissue === 'tumor' || tissue === 'bone');
         const difference = target.volumeMm3 - volumeMm3;
         // A stroke through empty space changes nothing.
         if (difference > 1e-3) {
           changes.push({ meshId: target.meshId, mesh });
           removed += difference;
+          if (tissue === 'tumor' && part && stage) {
+            const cavity = await intoCavity(contextFor(stage.objects), target.meshId, part);
+            changes.push(...cavity.changes);
+            created.push(...cavity.created);
+          }
+          if (tissue === 'bone') {
+            if (target.reference?.resumed) resumed.push(target.meshId);
+            try {
+              if (!part) throw new Error('The removed part is missing.');
+              boneSurface = (boneSurface ?? 0) + surfaceRemoved(part, target.reference?.resumed ? await referenceMesh(target.reference) : await target.before);
+            } catch {
+              surfaceUnknown = true;
+            }
+          }
         }
         await geometry.carverClose(id);
       }
-      const params: CarveParams = { targets: [...done.targets.keys()], label: done.label, strokes: packTools(done.strokes) };
+      const params: CarveParams = { targets: [...done.targets.keys()], label: done.label, strokes: packTools(done.strokes), resumed };
       if (changes.length) {
-        await commit('carve', {
-          label: done.label, step: done.step, changes, params: { ...params },
-          metrics: [{ key: 'removed', label: 'Volume removed', value: removed / 1000, unit: 'mL', basis: 'simulated' }],
-        }, done.stageId);
+        await commit('carve', { label: done.label, step: done.step, changes, created, params: { ...params }, metrics: carveMetrics(removed, surfaceUnknown ? null : boneSurface) }, done.stageId);
         useCarving.setState({ lastRemovedMl: removed / 1000 });
+        if (surfaceUnknown) toast.info('Removed bone surface not given', { description: 'The surface from before drilling could not be loaded.' });
       }
     } catch (error) {
       toast.error('The last strokes were not kept', error);
