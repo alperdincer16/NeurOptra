@@ -540,6 +540,13 @@ With slices thicker than 3 mm, scalp, bone and brain run into each other where t
 on the head. Scalp and skull are then not offered, and the note at the brain says that its top can
 lie several millimeters off.
 
+Hemispheres, lobes, cerebellum and brainstem are placed with the help of an average head that is
+matched with your MRI. If it fits only weakly, these parts are refused, and brain, ventricles, scalp
+and skull ask you, as the first of their limits, to check that front, back, top and bottom of the
+image are where its markers say. Wrong directions in the headers of an image are the usual cause.
+If the directions are right, outline the parts by hand. If the average head does not fit at all,
+nothing is made from that series.
+
 Tumor, edema, vessels, cranial nerves and all structures of the spine have to be drawn or imported,
 and fiber tracts imported. The person who runs your server can add trained models that find more;
 NeurOptra comes without any.
