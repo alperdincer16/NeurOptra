@@ -89,7 +89,7 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
         <p className="mt-2 text-xs text-faint">Shortest distance from the edge of the corridor to each surface. Geometry only: brain shift and image accuracy are not included.</p>
       </Section>
 
-      <Section title="Views along the path" id="ws-scopes"><Scopes trajectory={t} /></Section>
+      <Section title="Views along the path" id="ws-scopes"><Scopes trajectory={t} inFront={t.purpose === 'surgical' ? (analysis?.before ?? []) : []} /></Section>
       <Section title="Notes" id="ws-trajectory-notes" defaultOpen={!!t.notes}>
         <TextArea label="" aria-label="Notes" rows={3} value={t.notes} disabled={readOnly} placeholder="Why this path, what to watch for" onChange={(e) => updateTrajectory(t.id, { notes: e.target.value }, 'Edit notes')} />
       </Section>
@@ -215,7 +215,7 @@ function breachSide(points: Vec3[], atMm: number, direction: Vec3): Side {
   return Math.abs(m) > Math.abs(u) ? (m > 0 ? 'medial' : 'lateral') : u > 0 ? 'up' : 'down';
 }
 
-function Scopes({ trajectory: t }: { trajectory: Trajectory }) {
+function Scopes({ trajectory: t, inFront }: { trajectory: Trajectory; inFront: string[] }) {
   const { viewScope, workingMm, fieldMm, depthMm, scopeAngle, scopeRotation } = useOptions((s) => s.trajectory);
   const length = useMemo(() => t.points.slice(1).reduce((sum, p, i) => sum + dist(p, t.points[i]), 0), [t.points]);
   const look = (change: Partial<ReturnType<typeof options>['trajectory']> = {}) => {
@@ -243,7 +243,11 @@ function Scopes({ trajectory: t }: { trajectory: Trajectory }) {
           <Slider label="Rotation" value={scopeRotation} min={0} max={360} step={5} format={(v) => `${v}°`} onChange={(v) => look({ scopeRotation: v })} />
         </>
       )}
-      <p className="text-xs text-faint">Hidden layers are not cut away automatically. Open them first, or hide them.</p>
+      {inFront.length > 0 && viewScope === 'microscope' ? (
+        <p className="text-xs text-warn">In front of the entry point: {inFront.join(', ')}. A view from outside is blocked until {inFront.length === 1 ? 'it is' : 'they are'} opened, taken away or hidden.</p>
+      ) : (
+        <p className="text-xs text-faint">Closed layers are not cut away automatically. Open them first, or hide them.</p>
+      )}
     </div>
   );
 }
