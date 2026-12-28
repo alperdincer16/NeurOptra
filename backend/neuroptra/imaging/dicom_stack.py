@@ -76,6 +76,30 @@ def distances(frames: Sequence[Frame], normal: Vector) -> npt.NDArray[np.float64
     return np.array([float(frame.position @ normal) for frame in frames])
 
 
+def lateral(
+    frames: Sequence[Frame], normal: Vector
+) -> tuple[npt.NDArray[np.float64] | None, tuple[int, int], npt.NDArray[np.float64]]:
+    """In-plane displacement of the slices relative to a stack at right angles.
+
+    Returns the shift of every slice in pixels (None if there is none), the pixels to add, and
+    the position of the first voxel of the resulting grid.
+    """
+    first = frames[0]
+    offset = np.array([frame.position - first.position for frame in frames])
+    u = offset @ first.along_columns / first.spacing[0]
+    v = offset @ first.along_rows / first.spacing[1]
+    if max(np.abs(u).max(), np.abs(v).max()) <= 0.1:
+        return None, (0, 0), first.position
+    low_u, low_v = float(u.min()), float(v.min())
+    extra = int(np.ceil(u.max() - low_u - 1e-6)), int(np.ceil(v.max() - low_v - 1e-6))
+    origin = (
+        first.position
+        + first.along_columns * low_u * first.spacing[0]
+        + first.along_rows * low_v * first.spacing[1]
+    )
+    return np.stack([u - low_u, v - low_v], axis=1), extra, origin
+
+
 def _levels(frames: list[Frame]) -> npt.NDArray[np.int64]:
     """Number of the slice position of every image, counted along the normal."""
     along = distances(frames, frames[0].normal)

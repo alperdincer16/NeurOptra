@@ -104,7 +104,9 @@ def neutral_name(position: int, name: str) -> str:
     return f"file_{position + 1:04d}{_ending(name)}"
 
 
-def _library_options(options: UploadOptions, known: list[Series], salt: bytes) -> IngestOptions:
+def _library_options(
+    options: UploadOptions, known: list[Series], salt: bytes, max_volume_mb: int
+) -> IngestOptions:
     positions = {item.id: index for index, item in enumerate(known)}
     return IngestOptions(
         deidentify=options.deidentify,
@@ -114,6 +116,7 @@ def _library_options(options: UploadOptions, known: list[Series], salt: bytes) -
         mesh_unit=options.mesh_unit,
         preferred_reference=positions.get(options.reference_series_id or ""),
         uid_salt=salt,
+        max_volume_mb=max_volume_mb,
     )
 
 
@@ -340,8 +343,8 @@ def run(context: JobContext) -> Finish:
     )
     found = engine.ingest_files(
         files,
-        _library_options(options, known, salt),
-        [GridReference(item.dims, matrix(item.affine)) for item in known],
+        _library_options(options, known, salt, rt.settings.max_volume_mb),
+        [GridReference(item.dims, matrix(item.affine), item.frame_of_reference_uid) for item in known],
         context.workdir / "work",
         ScaledProgress(progress, 0.15, 0.75),
     )

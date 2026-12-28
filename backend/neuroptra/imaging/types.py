@@ -208,6 +208,7 @@ class GridReference:
 
     dims: tuple[int, int, int]
     affine: Affine
+    frame_of_reference_uid: str | None = None  # as stored: a replaced one if the file was de-identified
 
 
 @dataclass(slots=True)
@@ -219,6 +220,7 @@ class IngestOptions:
     mesh_unit: Literal["mm", "cm", "m"] = "mm"
     preferred_reference: int | None = None
     uid_salt: bytes = b""  # per case, so that de-identified UIDs stay consistent across uploads
+    max_volume_mb: int = 2048  # a volume that would need more memory is refused
 
 
 @dataclass(slots=True)

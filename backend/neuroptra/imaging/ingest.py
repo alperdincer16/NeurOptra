@@ -517,7 +517,10 @@ def _add_masks(job: _Job, read: Callable[[], LabelMap]) -> None:
 def _read_surfaces(job: _Job, progress: Progress) -> None:
     kinds: tuple[MeshKind, ...] = ("stl", "obj", "ply", "gltf", "glb")
     found = [(item, kind) for kind in kinds for item in job.files.get(kind, [])]
-    volumes = [GridReference(volume.dims, volume.affine) for volume in job.result.volumes]
+    volumes = [
+        GridReference(volume.dims, volume.affine, volume.frame_of_reference_uid)
+        for volume in job.result.volumes
+    ]
     for number, (item, kind) in enumerate(found):
         progress.report(number / len(found), "Reading the surface models")
 
