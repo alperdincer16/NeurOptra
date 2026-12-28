@@ -152,6 +152,11 @@ const lookOf = ({ visible, opacity, color, wireframe, locked, material }: StageO
  * the same list with the recomputed steps. Only geometry and operations of those are taken; notes,
  * measurements, the view and steps that were not computed stay as they are now. A step whose
  * geometry was changed meanwhile is kept as it is (`skipped`): it then shows as out of date.
+ *
+ * The case can change meanwhile as well (a surface job ends), which `adoptMeshes` writes into
+ * every step without touching `updated_at`. Those changes are kept: a structure the case gained
+ * stays, one it lost stays away, and a reconstruction that was replaced stays replaced wherever
+ * the computation did not change that object itself.
  */
 export function mergeUpdated(current: PlanStage[], before: PlanStage[], computed: PlanStage[]): { stages: PlanStage[]; skipped: string[] } {
   const skipped: string[] = [];
@@ -164,14 +169,25 @@ export function mergeUpdated(current: PlanStage[], before: PlanStage[], computed
       skipped.push(stage.name);
       return stage;
     }
-    // How an object looks is chosen per step: a choice made meanwhile wins.
-    const looked = new Map(was.objects.map((o) => [o.mesh_id, lookOf(o)]));
-    const objects = done.objects.map((o) => {
-      const own = stage.objects.find((x) => x.mesh_id === o.mesh_id);
-      return own && looked.has(o.mesh_id) && looked.get(o.mesh_id) !== lookOf(own)
-        ? { ...o, visible: own.visible, opacity: own.opacity, color: own.color, wireframe: own.wireframe, locked: own.locked, material: own.material }
-        : o;
-    });
+    const earlier = new Map(was.objects.map((o) => [o.mesh_id, o]));
+    const now = new Map(stage.objects.map((o) => [o.mesh_id, o]));
+    const objects: StageObject[] = [];
+    for (const o of done.objects) {
+      const old = earlier.get(o.mesh_id);
+      const own = now.get(o.mesh_id);
+      if (!old) {
+        objects.push(o); // made by the computation
+        continue;
+      }
+      if (!own) continue; // the case lost it meanwhile
+      let next = o;
+      if (own.version_id !== old.version_id && o.version_id === old.version_id) next = { ...next, version_id: own.version_id };
+      // How an object looks is chosen per step: a choice made meanwhile wins.
+      if (lookOf(old) !== lookOf(own)) next = { ...next, visible: own.visible, opacity: own.opacity, color: own.color, wireframe: own.wireframe, locked: own.locked, material: own.material };
+      objects.push(next);
+    }
+    const computedIds = new Set(done.objects.map((o) => o.mesh_id));
+    for (const own of stage.objects) if (!earlier.has(own.mesh_id) && !computedIds.has(own.mesh_id)) objects.push(own); // the case gained it meanwhile
     return { ...stage, objects, operations: done.operations, based_on: done.based_on, adjusted: done.adjusted, updated_at: done.updated_at };
   });
   return { stages, skipped };

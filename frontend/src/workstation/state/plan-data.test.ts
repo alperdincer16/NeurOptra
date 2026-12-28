@@ -215,6 +215,35 @@ describe('plan data', () => {
     expect(reordered.stages[2]).toBe(added);
   });
 
+  it('keeps what the case changed while stages were computed again', () => {
+    let plan = initialPlanData(meshes);
+    plan = insertStage(plan, plan.stages[0].id, 'Craniotomy', 'craniotomy');
+    plan = insertStage(plan, plan.stages[1].id, 'Dura', 'dural_opening');
+    const before = plan.stages;
+    // The computation gave the second and third stage a new skull and a bone flap.
+    const flap: StageObject = { ...before[1].objects[0], mesh_id: 'local-flap', version_id: 'local-flap-v1' };
+    const again = (stage: (typeof before)[number], version: string) => ({
+      ...updateObject(stage, 'skull', { version_id: version }), objects: [...updateObject(stage, 'skull', { version_id: version }).objects, flap],
+      operations: [operation([{ mesh_id: 'skull', before_version_id: 'skull-v1', after_version_id: version }, { mesh_id: 'local-flap', before_version_id: null, after_version_id: 'local-flap-v1' }])], updated_at: 'computed',
+    });
+    const computed = [before[0], again(before[1], 'skull-a'), again(before[2], 'skull-b')];
+
+    // Meanwhile a surface job ended: the case gained vessels, lost the lobe, and has a new brain and a new skull.
+    const now = [mesh('skull', 'skull', 'skull-v2'), mesh('brain', 'brain', 'brain-v2'), mesh('art', 'arteries'), mesh('veins', 'veins')];
+    const live = adoptMeshes(plan, now, meshes).stages;
+    expect(live[1].objects.map((o) => o.version_id)).toEqual(['skull-v2', 'brain-v2', 'art-v1', 'veins-v1']);
+
+    const { stages, skipped } = mergeUpdated(live, before, computed);
+    expect(skipped).toEqual([]);
+    expect(stages[0]).toBe(live[0]);
+    for (const [index, skull] of [[1, 'skull-a'], [2, 'skull-b']] as const) {
+      const versions = Object.fromEntries(stages[index].objects.map((o) => [o.mesh_id, o.version_id]));
+      // The skull was cut by the computation: its result stays. The brain was not touched: the new reconstruction stays.
+      expect(versions).toEqual({ skull, brain: 'brain-v2', art: 'art-v1', 'local-flap': 'local-flap-v1', veins: 'veins-v1' });
+      expect(stages[index].operations).toHaveLength(1);
+    }
+  });
+
   it('forgets a hand mark when an operation replaces the object', () => {
     const stage = markAdjusted(markAdjusted(activeStage(initialPlanData(meshes)), 'skull', 'reset'), 'art', 'moved');
     expect(clearAdjusted(stage, ['skull']).adjusted).toEqual([{ mesh_id: 'art', moved: true }]);
