@@ -50,6 +50,94 @@ test('the landing page introduces the product and leads to an account', async ({
   expect(complaints).toEqual([]);
 });
 
+/** Share of a picture whose colors have a hue in this range, in degrees. Pale and dark colors do not count. */
+const shareOfHue = (page, picture, from, to) => page.evaluate(async ({ url, from, to }) => {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+  context.drawImage(image, 0, 0);
+  const { data } = context.getImageData(0, 0, image.width, image.height);
+  let hits = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
+    const high = Math.max(r, g, b);
+    const range = high - Math.min(r, g, b);
+    if (high < 60 || range < 0.3 * high) continue;
+    const sector = high === r ? (g - b) / range : high === g ? 2 + (b - r) / range : 4 + (r - g) / range;
+    const hue = (sector * 60 + 360) % 360;
+    if (hue >= from && hue <= to) hits += 1;
+  }
+  return hits / (data.length / 4);
+}, { url: `data:image/png;base64,${picture.toString('base64')}`, from, to });
+
+test('the demonstration on the landing page shows a head layer by layer', async ({ page }) => {
+  const complaints = listen(page);
+  await page.goto('/');
+  const head = page.getByRole('img', { name: /^3D model of a head with a brain tumor/ });
+  await expect(head).toBeVisible({ timeout: 60_000 });
+  const depth = page.getByRole('radiogroup', { name: 'Layer to show' });
+  const names = page.getByRole('list', { name: 'Structures shown' }).getByRole('listitem');
+  const green = async () => shareOfHue(page, await head.screenshot(), 70, 100); // the color of the tumor
+
+  await expect(depth.getByRole('radio', { name: 'Inside' })).toBeChecked();
+  await expect(names).toHaveText(['Arteries', 'Ventricles', 'Tumor']);
+  await expect.poll(green).toBeGreaterThan(0.002);
+
+  // Under each of the other layers the tumor is gone from the picture, not only from the list.
+  for (const [layer, structures] of [
+    ['Skin', ['Scalp and skin']],
+    ['Skull', ['Skull']],
+    ['Brain', ['Brain', 'Cerebellum', 'Brainstem', 'Dural venous sinuses', 'Arteries']],
+  ]) {
+    await depth.getByRole('radio', { name: layer }).click();
+    await expect(names).toHaveText(structures);
+    await expect.poll(green, { message: `the tumor under the layer ${layer}` }).toBeLessThan(0.0002);
+  }
+  await depth.getByRole('radio', { name: 'Inside' }).click();
+  await expect.poll(green).toBeGreaterThan(0.002);
+
+  // The head turns without a mouse, too.
+  const before = await head.screenshot();
+  await head.press('ArrowRight');
+  await expect.poll(async () => before.equals(await head.screenshot())).toBe(false);
+  expect(complaints).toEqual([]);
+});
+
+test('without 3D graphics the landing page says so and stays usable', async ({ page }) => {
+  await page.addInitScript(() => { HTMLCanvasElement.prototype.getContext = () => null; });
+  await page.goto('/');
+  await expect(page.getByText('The 3D demonstration could not be shown in this browser. It needs WebGL.')).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'Skull' })).toHaveCount(0);
+  await page.getByRole('main').getByRole('link', { name: 'Create account' }).first().click();
+  await expect(page.getByRole('heading', { name: 'Create an account' })).toBeVisible();
+});
+
+test('the tabs beside the screenshots switch the picture', async ({ page }) => {
+  await page.goto('/');
+  const tabs = page.getByRole('tablist', { name: 'Screenshots' });
+  const picture = page.getByRole('tabpanel').getByRole('img');
+  const seen = new Set();
+  for (const [title, name] of [
+    ['Surgical timeline', 'timeline'],
+    ['Craniotomy', 'craniotomy'],
+    ['Segmentation under review', 'segmentation'],
+    ['Slices and model, linked', 'workstation'],
+  ]) {
+    const tab = tabs.getByRole('tab', { name: title });
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await expect(picture).toHaveCount(1); // one picture at a time
+    await expect(picture).toHaveAttribute('src', `/screens/${name}.webp`);
+    await expect.poll(() => picture.evaluate((image) => image.complete && image.naturalWidth), { message: `${name} is loaded` }).toBeGreaterThan(1000);
+    seen.add(await picture.getAttribute('alt'));
+  }
+  expect(seen.size).toBe(4); // each picture has a description of its own
+
+  await tabs.getByRole('tab', { name: 'Slices and model, linked' }).press('ArrowDown');
+  await expect(picture).toHaveAttribute('src', '/screens/segmentation.webp');
+});
+
 test('every link on the public pages leads somewhere', async ({ page, request }) => {
   const complaints = listen(page);
   const waiting = ['/'];

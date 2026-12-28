@@ -23,19 +23,19 @@ const screens: Screen[] = [
     name: 'segmentation',
     title: 'Segmentation under review',
     text: 'Outlines over the original images, with the origin, the volume and the review state of every structure.',
-    alt: 'Segmentation view: colored structure outlines on an MRI slice, and a panel that lists each structure with its origin and review state.',
+    alt: 'Segmentation view: colored outlines of the structures on an MRI slice, a list of all structures with their volumes, and below it the origin and the review state of the tumor.',
   },
   {
     name: 'craniotomy',
     title: 'Craniotomy',
-    text: 'A bone flap cut from the skull model, with its area and its distance to the structures below.',
-    alt: 'Simulated craniotomy: a bone flap lifted from the 3D skull model exposes the surface of the brain, with measurements beside it.',
+    text: 'A bone flap cut from the model of the skull and lifted off. The dura below is still closed.',
+    alt: 'Simulated craniotomy: the scalp is folded down and a bone flap is lifted from the 3D model of the skull, which exposes the dura. The settings of the craniotomy are beside it.',
   },
   {
     name: 'timeline',
     title: 'Surgical timeline',
     text: 'A plan as a sequence of steps. Go back to any of them, or branch off to try another approach.',
-    alt: 'Surgical plan with a timeline of steps from the intact head to the exposed target, below the 3D view.',
+    alt: 'Surgical plan with a timeline of six steps below the 3D view, up to the resection of the tumor.',
   },
 ];
 

@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { expect, test } = require('playwright/test');
-const { createAccount, createCase, ctFolder, openCases, person, run } = require('./support.cjs');
+const { createAccount, createCase, ctFolder, meanOf, openCases, pairFolders, person, run } = require('./support.cjs');
 
 const PARTS = '**/api/uploads/*/files/*/chunks/*';
 
@@ -38,7 +38,7 @@ test('an upload can be paused, survives a lost connection, and ends complete', a
   await expect(page.getByText(/Nothing that has arrived is sent twice/)).toBeVisible();
   await context.setOffline(false);
   await expect(page.getByText('Imported 1 series')).toBeVisible({ timeout: 90_000 });
-  await expect(page.getByText(/not imported/)).toHaveCount(0);
+  await expect(page.getByText(/not imported/i)).toHaveCount(0);
 });
 
 test('after a reload the same files continue an upload where it stopped', async ({ page, request }, testInfo) => {
@@ -64,4 +64,22 @@ test('after a reload the same files continue an upload where it stopped', async 
 
   // Nothing about the files stays behind in the browser.
   expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).not.toMatch(/IM0|examination|upload/);
+});
+
+test('scans whose files have the same names are not mixed up', async ({ page, request }, testInfo) => {
+  const user = await createAccount(request, person('Tilda Noor'));
+  await openCases(page, user);
+  const address = await createCase(page, { name: `Two scans ${run}`, region: 'Cranial' });
+  await page.getByTestId('upload-folder').setInputFiles(pairFolders(testInfo.outputDir));
+  await page.getByRole('button', { name: 'Start upload' }).click();
+  await expect(page.getByText('Imported 2 series')).toBeVisible({ timeout: 90_000 });
+  // The folder tells which of the three files of this name was left without its partner.
+  await expect(page.getByRole('listitem').filter({ hasText: 'needs the .img file' })).toHaveText(/^third\/T1\.hdr/);
+
+  const series = await (await page.request.get(`/api${address}/series`)).json();
+  expect(series.map((entry) => entry.spacing[0]).sort()).toEqual([1, 2]);
+  for (const { id, spacing } of series) {
+    const file = await (await page.request.get(`/api/series/${id}/download?format=nifti`)).body();
+    expect(meanOf(file), `the voxels of ${spacing[0]} mm`).toBeCloseTo(spacing[0] * 100, 0);
+  }
 });

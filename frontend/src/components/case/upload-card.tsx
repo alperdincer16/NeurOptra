@@ -1,6 +1,6 @@
 'use client';
 import { CircleAlert, CircleCheck, FileMinus2, FileX2, TriangleAlert } from 'lucide-react';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { CancelJob, JobProgress } from '@/components/cases/jobs';
 import { Banner, Button, confirm, Progress } from '@/components/ui';
 import type { IngestResult, Job, Upload } from '@/lib/api/types';
@@ -140,6 +140,18 @@ export function UploadCard({ view, onInterrupted }: { view: UploadView; onInterr
 
 const LISTED = 8;
 
+/** A file with its folders, because these often hold files of the same names. Long paths break after a slash. */
+function FileName({ path }: { path: string }) {
+  const name = baseName(path);
+  const folders = path.slice(0, path.length - name.length).match(/[^/]*\//g) ?? [];
+  return (
+    <span className="[overflow-wrap:anywhere]" dir="auto">
+      {folders.map((folder, index) => <Fragment key={index}><span className="text-dim">{folder}</span><wbr /></Fragment>)}
+      {name}
+    </span>
+  );
+}
+
 /** Files that are not part of the case, and why. One line can stand for many of them: "1,240 .jpg files". */
 function FileNotes({ title, icon, entries }: { title: string; icon: ReactNode; entries: IngestResult['rejected'] }) {
   const [all, setAll] = useState(false);
@@ -151,7 +163,7 @@ function FileNotes({ title, icon, entries }: { title: string; icon: ReactNode; e
       <ul className="mt-1">
         {shown.map((item, index) => (
           <li key={`${item.file}-${index}`} className="grid grid-cols-1 gap-x-4 border-t border-line py-1.5 sm:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
-            <span className="truncate" title={item.file} dir="auto">{baseName(item.file)}</span>
+            <FileName path={item.file} />
             <span className="text-dim">{item.reason}</span>
           </li>
         ))}

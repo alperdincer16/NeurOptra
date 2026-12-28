@@ -34,8 +34,8 @@ export const administration: HelpTopic = {
       title: 'When somebody is locked out',
       body: (
         <>
-          <p>A forgotten password can be replaced from the sign-in page. Whoever lost both the phone and the recovery codes needs the person who operates the server. This command turns the second factor off and signs the account out everywhere:</p>
-          <ScrollBox label="Command" className="mt-3 bg-sunken px-3 py-2"><code className="num whitespace-nowrap text-[13px] text-text">python -m neuroptra.cli reset-mfa person@example.org</code></ScrollBox>
+          <p>A forgotten password can be replaced from the sign-in page. Whoever lost both the phone and the recovery codes needs the person who operates the server. There, this command turns the second factor off and signs the account out everywhere:</p>
+          <ScrollBox label="Command" className="mt-3 bg-sunken px-3 py-2"><code className="num whitespace-nowrap text-[13px] text-text">neuroptra reset-mfa person@example.org</code></ScrollBox>
           <p>Make sure first that the request really comes from the owner of the account.</p>
         </>
       ),
@@ -46,14 +46,14 @@ export const administration: HelpTopic = {
       body: (
         <>
           <ul>
-            <li><strong>Second factor</strong>: members without one must set it up before they can go on.</li>
+            <li><strong>Require a second factor</strong>: members without one must set it up before they can go on.</li>
             <li><strong>Sign out after inactivity</strong>: between 5 and 240 minutes.</li>
-            <li><strong>Sharing outside the institution</strong>: turning it off blocks existing external access at once. Shares that have not expired come back when it is turned on again, so end them on the case if they should stay closed.</li>
-            <li><strong>Longest duration of a share</strong>: applies to new and changed shares.</li>
-            <li><strong>De-identification</strong>: members can no longer turn it off. Files that are already stored stay as they are.</li>
-            <li><strong>Retention</strong>: archived cases are deleted after the number of days you set.</li>
+            <li><strong>Allow sharing outside the institution</strong>: turning it off blocks existing external access at once. Shares that have not expired come back when it is turned on again, so end them on the case if they should stay closed.</li>
+            <li><strong>Limit how long shares last</strong>: applies to new and changed shares.</li>
+            <li><strong>Always remove identifying header fields</strong>: members can no longer turn the de-identification off. Files that are already stored stay as they are.</li>
+            <li><strong>Delete archived cases automatically</strong>: they are destroyed after the number of days you set.</li>
           </ul>
-          <Caution><p>Retention destroys cases for good. Tell your members before you turn it on, and check that it agrees with the record-keeping rules that apply to you.</p></Caution>
+          <Caution><p>The last rule destroys cases for good. Tell your members before you turn it on, and check that it agrees with the record-keeping rules that apply to you.</p></Caution>
         </>
       ),
     },

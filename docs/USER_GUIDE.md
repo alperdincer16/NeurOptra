@@ -1,0 +1,1279 @@
+# User guide
+
+This guide follows the work in NeurOptra in its natural order: sign in, create a case, upload the
+images, find the structures, plan the operation, export the result. It is written for surgeons,
+researchers and students, and it needs no technical knowledge. Somebody has to run a NeurOptra
+server for you; [Deployment](DEPLOYMENT.md) is written for that person. To run one on your own
+computer, follow the [README](../README.md).
+
+Names that you see on the screen are set in **bold**, keys in `this type`. The application has the
+same topics in a shorter form under **Help**.
+
+> Research and education only. NeurOptra is not a medical device, it has no regulatory clearance,
+> and it has not been clinically validated. Do not use it to make decisions about patients. Read
+> [What this software is not](#what-this-software-is-not) first.
+
+## Contents
+
+* Before you start: [What this software is not](#what-this-software-is-not), [What you
+  need](#what-you-need), [Words used in this guide](#words-used-in-this-guide), [Your
+  account](#your-account)
+* First steps: [A first tour with a sample case](#a-first-tour-with-a-sample-case), [Cases](#cases)
+* Images: [Upload images](#upload-images), [Series and registration](#series-and-registration)
+* Anatomy: [The workstation](#the-workstation), [Segmentation](#segmentation), [Surfaces](#surfaces)
+* Planning: [Simulate a cranial operation](#simulate-a-cranial-operation), [Trajectories and
+  electrodes](#trajectories-and-electrodes), [Simulate a spinal
+  operation](#simulate-a-spinal-operation), [Steps, plans and
+  alternatives](#steps-plans-and-alternatives), [Measurements and notes](#measurements-and-notes)
+* Results: [Saving and resuming](#saving-and-resuming), [Export](#export), [Share and
+  discuss](#share-and-discuss), [Archive and delete](#archive-and-delete)
+* For administrators: [Administration](#administration)
+* To look things up: [What the labels mean](#what-the-labels-mean), [Units and
+  coordinates](#units-and-coordinates), [Keyboard shortcuts](#keyboard-shortcuts), [The sample
+  cases](#the-sample-cases), [When something does not work](#when-something-does-not-work)
+
+## What this software is not
+
+* It is not a medical device. It has no regulatory clearance or approval in any country, and no
+  certification of any kind.
+* It has not been clinically validated. Nobody has compared its results with measurements on
+  patients. [Validation and limitations](VALIDATION.md) lists what was checked, and on which data.
+* It must not be used to diagnose a patient, to decide on, plan or guide a treatment, or to position
+  an instrument. It is not connected to navigation or to any other device in the operating room.
+* Simulated results are not predictions. The simulation changes shapes by geometry. It is not a
+  biomechanical model: elasticity, tension, pressure, bleeding, swelling and brain shift are not
+  calculated. The software does not know what a tissue does, or whether it can be removed without
+  harm.
+* It does not tell you what is safe. A structure that nobody segmented does not exist for the
+  software, so a path that crosses nothing in the model can cross something in the patient.
+* Automatic results are proposals. They can be wrong without any warning, most of all near lesions,
+  after earlier operations and in children.
+* It is not a diagnostic viewer and not an archive. Keep the original images, and your own copies of
+  every result that you cannot afford to lose.
+
+The page **Known limitations** under **Help** goes further into images, segmentation, registration,
+simulation and measurements. It is part of the terms of use.
+
+## What you need
+
+* An account on a NeurOptra server; see [Your account](#your-account).
+* A current version of Chrome or Edge. NeurOptra was tested in Chromium, which both are built on.
+  Current versions of Firefox and Safari have what the workstation needs as well, WebGL 2, but it
+  was not tested in them.
+* A computer with a graphics card. Without one the workstation works, but slowly.
+* Enough memory for the images. A thin-slice CT takes several hundred megabytes, and every series
+  you display adds to it.
+* A mouse with a wheel and a large window for the workstation. The other pages fit the screen of a
+  tablet as well.
+
+## Words used in this guide
+
+| Word | Meaning |
+|---|---|
+| Case | Everything about one patient or one question: images, structures, surfaces and plans |
+| Series | One stack of images from one scan, for example a T1 with contrast agent |
+| Reference series | The series whose coordinates the whole case uses |
+| Segmentation, or mask | The voxels of a series that belong to one structure |
+| Surface, or 3D model | The surface of one structure, built from its mask or imported from a file |
+| Plan | A simulated operation. It consists of steps, and each step shows the anatomy after one more part of the surgery |
+
+## Your account
+
+### Create an account
+
+1. Open the address of your server and choose **Create account**.
+2. Say who will use it:
+
+   | Choice | What you get |
+   |---|---|
+   | **Only me** | A personal account. You can share cases with other people who have an account on the same server. |
+   | **My institution** | A new institution, with you as its first administrator. You then invite colleagues and set the rules; see [Administration](#administration). |
+   | **I was invited** | A place in an institution that sent you an invitation; see [Join an institution](#join-an-institution). |
+
+3. Enter your name, your email address and a password. The password needs at least 12 characters,
+   must not contain the name in your email address, and must not be a common one. A sentence of
+   several unrelated words works well.
+4. Read the terms, tick the box, and choose **Create account**.
+5. Open the email that you receive, follow its link, and choose **Confirm email address** on the
+   page that opens. The link is valid for 48 hours. Then sign in.
+
+If nothing arrives, look in the spam folder or choose **Send the link again**. A server that was
+only set up to try NeurOptra out sends no mail. It shows the message on the page itself, under
+**Development mail**.
+
+### Join an institution
+
+You can only join an institution by invitation. An invitation is valid for seven days.
+
+1. Open the link in the email. You can also choose **I was invited** and paste it there.
+2. If you are new, enter your name and a password and choose **Create account**. You can sign in at
+   once. No second email follows, because the invitation has already reached your address.
+3. If you already have a personal account with the invited address, choose **Move your account**,
+   enter your current password, and choose **Move my account**. Your cases move with you, and from
+   then on the rules of the institution apply to them.
+
+### Sign in
+
+Enter your email address and password and choose **Sign in**. If your account has a second factor,
+the next page asks for the six digits from your authenticator app.
+
+* If you forgot the password, choose **Forgot password?** and enter your email address. The link you
+  receive is valid for one hour. A new password signs you out everywhere.
+* Five wrong attempts lock the account for a while. The page says how many minutes are left.
+
+### Second factor
+
+With a second factor, a stolen password alone does not open your account. Your institution may
+require it.
+
+1. Open the menu with your name at the top right and choose **Settings**, then **Security**.
+2. Choose **Set up second factor** and scan the code with an authenticator app on your phone. If you
+   cannot scan it, type in the key that is shown.
+3. Enter the six digits from the app and choose **Confirm**.
+4. Save the ten recovery codes with **Copy codes** or **Download**. Each works once in place of the
+   app: choose **Use a recovery code** when you sign in. Keep them somewhere else than on the phone.
+
+If you lose both the phone and the codes, only the person who runs the server can help; see
+[Administration](#administration).
+
+### Automatic sign-out
+
+NeurOptra signs you out after 30 minutes without activity, unless your institution chose another
+time. It asks two minutes before; choose **Stay signed in** to go on. A session ends after 12 hours
+in any case.
+
+After signing in again you are back on the page where you were. An interrupted upload continues, and
+work on the server has gone on in the meantime.
+
+### Settings
+
+| Section | What you find there |
+|---|---|
+| **Profile** | Your name, title and specialty |
+| **Security** | Password, second factor, and **Where you are signed in**. End every session that you do not recognize, and change your password. |
+| **Preferences** | Dark or light appearance, the arrangement of the workstation in a case you open for the first time, and the case list as cards or as a table |
+| **Storage** | How much each of your cases takes up |
+
+## A first tour with a sample case
+
+A sample case is the quickest way to see what NeurOptra does, and nothing in it can go wrong. It
+shows no patient; [The sample cases](#the-sample-cases) says where its anatomy comes from. The tour
+takes about ten minutes.
+
+1. On the page **Cases**, choose **Open the cranial sample case**. If you have cases already, it is
+   in the menu **Sample cases**. The server needs a minute or two to prepare it, and you can leave
+   the page meanwhile.
+2. Choose **Open workstation**. You see an axial, a coronal and a sagittal slice, and the head in 3D
+   with see-through layers.
+3. On the axial slice, click into the tumor. It has a green outline and lies at the upper left,
+   because the patient’s right is on the left of the screen. The crosshair jumps to the same point
+   in all views.
+4. Turn the mouse wheel over a slice to scroll through the head. Drag in the 3D view to turn it.
+5. Click **Tumor** in the list on the left. The panel on the right shows its volume, 19.8 mL, and
+   three labels that say where the surface comes from: **Original**, **Imported**, **Unreviewed**.
+6. Press `D` and click two points on a slice. The distance is written between them, and it is listed
+   under **Measurements and notes** at the bottom left. Press `Esc` to put the tool away.
+7. Open **Layout** at the top right and choose **Large 3D**. Then open the menu **Views**, the
+   camera in the corner of the 3D view, and choose **Pterional, right**.
+8. Open the menu with the three dots next to **Structures** and choose **Solid layers**. The skin
+   closes. Now click the eyes next to the scalp, the temporalis muscles, the skull and the dura, one
+   after the other. Each click takes one layer away, until you look at the brain.
+9. Choose the arrow at the top left, **Back to the case**. Everything is saved, and the workstation
+   opens again as you left it.
+
+The case belongs to you alone. Go on with [Simulate a cranial
+operation](#simulate-a-cranial-operation), change what you like, or delete it and open a new one.
+
+## Cases
+
+### Create a case
+
+1. On the page **Cases**, choose **New case**.
+2. Enter a **Case name** and a **Case identifier**; an identifier is suggested. Both appear in
+   lists, reports and exports. Use a study code or a description such as “Left temporal glioma,
+   awake”, not the name or the hospital number of the patient.
+3. Choose the **Region**. In a case of the cervical, thoracic or lumbar spine, the workstation
+   offers the tools for the spine, in all others those for the head.
+4. **Pathology**, **Procedure**, **Tags** and **Notes** are optional. They make the case easier to
+   find.
+5. If your institution permits identifying data and the case contains some, turn on **Contains
+   identifying patient data**. The case then carries a badge, as a reminder for everyone who works
+   with it.
+6. Choose **Create case**. The page of the case opens, ready for the images.
+
+### Find a case
+
+* **Search cases** looks in the name, the identifier, pathology, procedure, notes and tags. With
+  several words, a case has to contain all of them.
+* The filters narrow the list by ownership, region, modality, pathology and procedure. **Active**,
+  **Archived** and **All** say whether archived cases are included.
+* Search and filters are part of the address of the page, so you can bookmark a view that you need
+  often.
+* **Continue where you left off** leads straight back into the workstation of the case you opened
+  last.
+
+### The page of a case
+
+| Tab | What it is for |
+|---|---|
+| **Imaging** | Upload files, read the notes on each series, align series with each other |
+| **Segmentation** | Start automatic segmentations; review, restore and export masks |
+| **Models** | The 3D models, their versions, and how far a version is from the original |
+| **Plans** | The simulated operations, the preferred one, and reports |
+| **Sharing** | Who may open the case |
+| **Comments** | The discussion of the case |
+| **Activity** | Who opened, changed, shared or exported it. Only the owner sees this tab. |
+
+**Open workstation** at the top works as soon as the case has images or a surface. The menu **More
+actions** next to it holds **Edit details**, **Duplicate**, **Archive** and **Delete permanently**.
+Your notes on the case are under **Details**.
+
+### Duplicate a case
+
+A duplicate is an independent copy that belongs to you: images, segmentations and 3D models, with or
+without the plans. Use it to let several people plan the same operation without seeing each other’s
+work. Comments, shares, the activity and earlier versions of plans stay with the original.
+
+## Upload images
+
+### Which files
+
+| Kind | Formats | Becomes |
+|---|---|---|
+| Images | DICOM, also compressed or multi-frame; NIfTI; NRRD | Series |
+| Masks and label maps | NIfTI, NRRD, DICOM SEG | Segmentations |
+| Surfaces | STL, OBJ, PLY, GLTF, GLB | 3D models |
+| Fiber tracts | TRK, TCK | Tracts in the workstation |
+| Gradient tables | bval and bvec files next to a diffusion series | Part of that series |
+
+Files are recognized by their content, not by their name, so DICOM files without an extension are
+fine. Upload a study or a disc as you received it, as a folder or as a ZIP archive. There is no need
+to sort anything: what does not belong to the images is left out and listed.
+
+Some images consist of several files, such as an `.hdr` with its `.img` file, or a diffusion series
+with its bval and bvec files. Upload them together, as one folder, and do not rename them.
+
+Pictures such as JPEG or PNG are refused, because they carry no position and no scale. Unless the
+operator of your server set other limits, one file may have up to 8 GB, and one upload up to 20 GB
+and 20,000 files.
+
+Upload only images that you are allowed to use for your purpose, for example under an ethics
+approval or with the consent of the patient.
+
+### Upload
+
+1. Open the tab **Imaging** of the case.
+2. Drop files, a folder or a ZIP archive anywhere on the page, or use **Choose files** or **Choose
+   folder**. You can add more before you start.
+3. Check the options. The defaults suit an ordinary study.
+
+   | Option | When to change it |
+   |---|---|
+   | **Remove identifying header fields** | It is on. Turn it off only if you are allowed to store identifying data and need them. Your institution may not allow it. |
+   | **Read as** | A NIfTI or NRRD file is a segmentation mask or an activation map, and you want to be sure that it is taken for one. |
+   | **Drawn on series** | Appears with a mask or an activation map: the series that it belongs to. Upload that series first. |
+   | **Sequence** | The files do not say what they show, as with most NIfTI files, and you know it. |
+   | **Surface coordinates**, **Surface unit** | Appear with a surface file; see [Import a surface](#import-a-surface). |
+
+4. Choose **Start upload**. You can go to other pages of NeurOptra meanwhile; the progress is shown
+   at the top.
+5. When all files have arrived, the server reads them. This takes from a few seconds to several
+   minutes.
+
+To practice with files that show no patient, ask the person who runs your server to write the two
+sample cases out as files. In the folder `backend` of NeurOptra, this command does it:
+
+```bash
+python3 -m neuroptra.samples export --out ../sample-data
+```
+
+It makes one folder for each case, with the images as NIfTI, the CT also as DICOM in a ZIP archive,
+and the masks. The folder of the cranial case also holds fiber tracts. Upload one of them as a whole
+into a new case. The masks arrive as segmentations without surfaces; [Build a
+surface](#build-a-surface) says how to add these.
+
+### De-identification
+
+Unless you turn it off, NeurOptra removes names, dates, numbers, institutions and free text from the
+headers of the files during the import. The stored original is the cleaned file. Two things cannot
+be removed:
+
+* Text that is burned into the pixels, for example on screenshots and secondary captures.
+* The face. A person can be recognized from a thin-slice scan of the head.
+
+Treat such images as identifiable.
+
+### If an upload is interrupted
+
+* The connection drops: the upload waits and continues by itself. **Try now** shortens the wait.
+* You want to stop for a while: choose **Pause**, and later **Resume**.
+* The tab was closed or the computer restarted: open the case again and choose the same files or the
+  same folder. Only what is missing is sent. An unfinished upload is kept until the time that is
+  shown next to it, normally for 24 hours.
+
+### What the report says
+
+After the import, a report says what was added to the case. A check mark means that nothing needs
+your attention. Files that were not used are in two lists, with the reason:
+
+* **Not imported**: files that you may miss, for example damaged images, a series of only a few
+  slices, or a ZIP archive with a password.
+* **Left out, not needed for planning**: what most discs carry along, such as pictures, documents, a
+  viewer program, and the localizer scans that only served to plan the examination.
+
+Files of one kind share a line, for example “1,240 .jpg files”.
+
+## Series and registration
+
+### The list of series
+
+Series are listed in the order in which they were acquired. Choose one to open its details, and
+correct its **Sequence** there if it is wrong, because the automatic segmentation chooses its method
+by the sequence.
+
+Not every series was measured by the scanner. A line such as “Reformat of”, “Projection of” or
+“Calculated from” names the series it was made from. For segmentation and measurements, prefer the
+series that was acquired.
+
+### Notes on a series
+
+Errors come first, then warnings. Notes without a warning sign are for information.
+
+| Note | What it means for you |
+|---|---|
+| The sequence is a guess | The header does not name the sequence clearly, and NeurOptra inferred it. Correct it if it is wrong. |
+| It is not known whether contrast agent was given | The images were calculated from a series that was not part of the upload. Find out before you compare them with others. |
+| Not aligned with the reference series | The series was not acquired together with the reference series, so an overlay would be wrong. Register it. |
+| Check whether it is aligned with the reference series | The files do not say whether the series fits the reference series. This is usual for NIfTI and NRRD. Compare the two in the workstation, and register the series if it does not match. |
+| Projection through thick slabs | Each slice sums up a block of tissue. Do not measure, segment or plan on it. |
+| Missing slices, uneven spacing | Everything built from the series is distorted there. Export the study again, completely. |
+| Values are not Hounsfield units | Thresholds for bone and soft tissue do not work on this CT. |
+| Text in the images | It may name the patient, and it cannot be removed. |
+
+### The reference series
+
+One series defines the coordinates of the case. It carries the badge **Reference**, and every
+surface, point and measurement refers to it. Choose the scan with the best resolution that covers
+the whole region, usually a 3D T1 or a thin-slice CT, and then **Use as reference** in its menu. Do
+this before you build surfaces and plans.
+
+### Align two series
+
+Series of the same examination usually share their coordinates already. A CT and an MRI, or scans
+from different days, have to be registered first.
+
+1. On the tab **Imaging**, choose **Register two series**.
+2. Under **Move this series**, choose the one whose position is to change. Under **Onto this
+   series**, choose the one that stays where it is, normally the reference series.
+3. Choose the **Transformation**:
+
+   | Transformation | What it does |
+   |---|---|
+   | **Rigid** | Turns and shifts. Right for two scans of the same person. |
+   | **Affine** | Also scales and shears, for example to make up for distortion by the scanner. |
+   | **Deformable** | Warps the image locally and stores a changed copy. It can invent anatomy that looks plausible and is wrong. |
+
+4. Choose **Start registration**. The result appears under **Registrations**.
+5. Read the result and choose **Accept** or **Reject**. Only an accepted registration changes the
+   position of the series.
+
+   | Result | What it means |
+   |---|---|
+   | **Checks passed** | None of the checks found a problem. Compare the images all the same. |
+   | **Needs a close look** | At least one check was not clear. Its text says what to look for. |
+   | **Checks failed** | The series do not fit, and the result cannot be accepted. Try another transformation, or check that both series show the same region of the same person. |
+
+6. Compare both series in the workstation, with one of them as **Overlay** on the other: at the
+   skull, the ventricles and the target. If they do not match, go back and choose **Reject**, and
+   the series returns to its own position.
+
+One of the checks compares the scan with its own mirror image. If that fits as well or better, left
+and right may be swapped in one of the files.
+
+The checks find gross errors. They cannot prove that the alignment is accurate at your target. In
+the spine, a rigid registration is only valid for the vertebrae whose position to each other did not
+change between the scans.
+
+To try it, use the cranial sample case: its T2 stands for an examination on another day and is
+turned and shifted against the T1.
+
+## The workstation
+
+![The workstation with an axial, a coronal and a sagittal slice, the 3D view, the list of structures on the left and the properties of the tumor on the right](../frontend/public/screens/workstation.webp)
+
+### What is where
+
+| Area | What it shows |
+|---|---|
+| Top bar | The way back to the case, the four modes, undo and redo, whether everything is saved, **Layout**, **Export** and help. The line below holds the tools of the mode. |
+| Left: anatomy panel | Images, structures, trajectories, fiber tracts, measurements and notes |
+| Middle: the views | Three slices and the 3D view. The crosshair marks the same point in all of them. |
+| Right: properties panel | The settings of the active tool, then the selected object, then how the images are displayed |
+| Below the views | The tabs **Timeline**, **Plans**, **Views**, **History** and **Comments** |
+| Bottom edge | What the active tool expects next, and work that is still running |
+
+Drag the lines between the areas to resize them. `[`, `]` and `\` hide and show the three panels.
+
+### Four modes
+
+The mode at the top of the screen decides which tools are offered.
+
+| Mode | What it is for |
+|---|---|
+| **Review** | Look at images and surfaces, compare series, measure |
+| **Segment** | Create and correct masks on the images, and turn them into surfaces |
+| **Edit model** | Correct the reconstructed surfaces themselves |
+| **Surgery** | Simulate the operation, step by step |
+
+### Arrange the views
+
+The menu **Layout** offers **Four panes**, **Large 3D**, **Slices only** and **One pane**. `Z`
+enlarges the view that you clicked last, and brings the others back. **Compare images** shows two
+series in the same plane. **Compare steps** shows two steps or two plans in 3D, seen from the same
+direction.
+
+### Mouse and touch
+
+| Action | 3D view | Slices |
+|---|---|---|
+| Drag | Turn the model, or use the tool | Move the crosshair, or use the tool |
+| Click with **Navigate** | Place the crosshair and select the structure | Place the crosshair |
+| Double-click with **Navigate** | Turn the model around this point from now on | |
+| Right button, drag | Turn the model while a tool is active | Change contrast and brightness |
+| Middle button, or `Shift` and right button, drag | Move the view | Move the image |
+| Wheel | Zoom | Scroll through the slices. With `Ctrl`: zoom |
+| `Alt` and wheel | Change the size of the brush, burr or outline | Change the size of the brush or burr |
+| Two fingers | Move, zoom and turn | Move and zoom |
+
+`Esc` puts a tool away and goes back to **Navigate**. `?` opens a list of the tools of each mode and
+of all keys.
+
+### How the images are shown
+
+Click a series under **Images** on the left to make it the main image. **Images on the slices** on
+the right says how it is drawn. These settings change the picture, never the data.
+
+| Setting | What it does |
+|---|---|
+| Window | Contrast and brightness, as **Center** and **Width**. For CT there are presets such as **Brain**, **Bone** and **Vessels**. |
+| **Overlay** | Shows a second series in color on the main image. It is only as accurate as the registration of the two. |
+| **Slab** | Shows the maximum, the minimum or the average of several slices at once, for example for vessels |
+| **Outlines of surfaces** | Draws the surfaces of the 3D view on the slices |
+| **Mask fill** | How strongly masks are colored in |
+| **Patient’s right** | On the left of the screen, as radiologists are used to, or on the right |
+| **Smooth between voxels** | Off shows each voxel as it is stored |
+
+To see oblique slices, choose **Navigate** and drag one of the circles on the crosshair.
+**Straighten oblique slices** leads back.
+
+### The 3D view
+
+The menu **Views** in the corner turns the model to each of its six sides, and to the surgeon’s line
+of sight in common approaches such as **Pterional**, **Retrosigmoid** or **Posterior spine, prone**.
+**Show everything** brings the whole model back into view. In a **Parallel projection**, sizes do
+not depend on the distance.
+
+To keep a view, open the tab **Views** below and choose **Save this view**.
+
+### Structures
+
+Every row under **Structures** has an eye to hide the structure, its color, its name, a slider for
+the opacity, and a lock that keeps tools from changing it. A dot marks what a surgical step has
+changed or created. Double-click a name to rename the structure. The menu of a row can also isolate,
+duplicate and remove it, and mark it as **Critical structure**, so that trajectories warn about it.
+
+Click a structure, in the list or in the 3D view, to see its volume, its surface area and its origin
+on the right.
+
+### Look inside
+
+* **See through the layers**, in the menu of the list, makes skin, muscle, bone, dura and brain
+  translucent. **Solid layers** leads back.
+* **Clip planes** on the right cut the scene open along a plane; choose **Add** and drag the slider.
+  The cut faces show the image. Nothing is removed from the structures.
+* **Image in 3D** on the right adds the slices to the 3D view, or shows the image itself as **Volume
+  rendering**.
+
+## Segmentation
+
+![The mode Segment with colored outlines on an axial slice, and on the right the list of masks with the review of the tumor below](../frontend/public/screens/segmentation.webp)
+
+A segmentation, or mask, says which voxels of a series belong to a structure. Surfaces, volumes and
+distances are only as good as the masks behind them.
+
+### Start an automatic segmentation
+
+1. On the page of the case, open the tab **Segmentation** and choose a series under **Images**.
+2. Read what is possible with this series. **Can be found in these images** lists structures that
+   are looked for in the voxels. **Can only be estimated** lists structures that come from an
+   average anatomy. Below them stands what has to be drawn by hand, with the reason.
+3. Select what you need. Leave **Build 3D models from the result** on to get the surfaces as well.
+4. Choose **Segment structures**; the button names how many. This takes up to a few minutes, and you
+   can leave the page.
+
+In the workstation, **Automatic** in the mode **Segment** does the same with the images that are
+shown there.
+
+A structure that cannot be found is left out, and the result says why. NeurOptra does not fill the
+gap with generic anatomy.
+
+### What can be found automatically
+
+The list on the tab **Segmentation** is what counts, because it is made for your images. Without
+additional models it offers this:
+
+| Images | Found in the images | Only estimated |
+|---|---|---|
+| CT of the head | Skull, scalp, subcutaneous tissue, temporalis muscle, brain, ventricles | Skull base, dura |
+| MRI of the head, T1 with or without contrast | Scalp, brain, ventricles | Skull without its base, hemispheres, lobes, cerebellum, brainstem |
+| MRI of the head, T2 or FLAIR | Brain, ventricles | Hemispheres, lobes, cerebellum, brainstem |
+
+MRI does not show bone. The skull that is estimated from a T1 is the dark layer between the scalp
+and the brain, and its thickness is uncertain. Use a CT for any work on the bone.
+
+In many T1 images with contrast agent the fat under the skin is dark, so that scalp and bone look
+alike. NeurOptra then needs a second T1 of the case with bright fat, from the same examination or
+registered to it.
+
+Tumor, edema, vessels, cranial nerves and all structures of the spine have to be drawn or imported,
+and fiber tracts imported. The person who runs your server can add trained models that find more;
+NeurOptra comes without any.
+
+Nothing can be found automatically on a series with fewer than 10 slices, with slices more than 7 mm
+apart, or with several images over time. A CT needs Hounsfield units.
+
+### Draw by hand
+
+1. In the workstation, choose the mode **Segment**, and on the left the series on which the
+   structure is seen best.
+2. Choose **New** on the right, then the **Structure**, and **Create**. To correct a mask that
+   exists, select it in the list instead.
+3. Draw on the slices:
+
+   | Tool | Key | How it works |
+   |---|---|---|
+   | **Brush** | `B` | Paints voxels. `Ctrl` removes instead, `Alt` and the wheel change the size. |
+   | **Eraser** | `E` | Removes voxels |
+   | **Freehand contour** | `C` | Draw around a region; the inside is filled on this slice. `Ctrl` removes it instead. |
+   | **Polygon** | `G` | Click the corners. A double-click or `Enter` fills the region, `Backspace` deletes the last corner. |
+   | **Region growing** | `R` | Click a voxel: connected voxels with similar intensity are added. **Tolerance** and **Stay within** limit how far it goes. |
+
+4. Go through the slices in the other two planes and correct what you see there.
+5. Choose **Build surface** to see the structure in 3D.
+
+Two settings on the right save much work. **Across slices** lets the brush paint in depth. **Only
+values in a range** makes it take only voxels of a certain brightness, for example those that
+enhance. **Leave other masks untouched** keeps neighboring masks as they are.
+
+### Change a whole mask
+
+**Refine** on the right works on the selected mask:
+
+| Function | What it does |
+|---|---|
+| Threshold | **Replace** takes all voxels with values in the range. **Keep only in range** removes the others from the mask. |
+| **Grow**, **Shrink** | Moves the border outward or inward by the given distance |
+| Smooth surface | Evens out steps between the slices |
+| Largest parts | Keeps only the largest separate parts and removes specks |
+| Enclosed holes | Fills holes inside the mask |
+| Between slices | Outline a structure on every few slices, then let the slices in between be filled |
+| Combine with another mask | **Add**, **Subtract** or **Overlap only** |
+
+### Review every result
+
+Every mask starts as **Unreviewed**. Go through the slices and compare the outline with the image,
+especially at the borders to neighboring structures. Then choose **Approve** or **Reject**, in the
+workstation or on the tab **Segmentation**.
+
+Any change to the voxels sets a mask back to **Unreviewed**, because the approval was given for
+something else. Some results carry a note, for example that the mask consists of separate pieces or
+reaches the edge of the image. Such a note points to a likely problem. A result without one can
+still be wrong.
+
+### Go back to an earlier version
+
+Masks are saved by themselves, and every saved change is a new version. Open **Versions** and choose
+**Restore** to return to an earlier one. It becomes the newest version, so nothing is lost.
+
+## Surfaces
+
+### Build a surface
+
+An automatic segmentation builds the surfaces if you let it. Otherwise choose **Build surface**
+below the selected mask in the mode **Segment**, or **Build 3D model** in the menu of the mask on
+the page of the case.
+
+**Smoothing** decides how far the surface may move away from the voxels: not at all with **None**,
+at most half a voxel with **Light**, and at most one voxel with **Standard**.
+
+When a mask changes, its surface no longer matches and is marked as outdated. **Update surface** in
+the workstation, or **Rebuild 3D model** on the page of the case, builds it again. Existing plans
+keep the surface they were made with.
+
+### Import a surface
+
+Upload the file on the tab **Imaging**. Surface files rarely say which unit and which axes they use.
+If a file says nothing, NeurOptra assumes millimeters and LPS, as 3D Slicer does. Set both in the
+upload options if you know better.
+
+Check an imported surface against the images before you use it. If it is turned by 180 degrees, it
+was written in the other coordinate system: delete it and import it with the other setting.
+
+### Check a surface against the images
+
+Set **Outlines of surfaces** to **All** and scroll through the slices. Where an outline leaves the
+border that you see in the image, the surface is wrong. Correct the mask and update the surface, or
+correct the surface itself.
+
+### Correct a surface
+
+The mode **Edit model** changes the surface directly:
+
+| Tool | Key | What it does |
+|---|---|---|
+| **Select** | `S` | Selects whole structures, or vertices, edges and faces by brush, lasso, polygon or box |
+| **Sculpt** | `K` | Shapes the surface with a brush: push and pull, inflate, flatten, smooth, grab, pinch |
+| **Cut** | `X` | Cuts with a plane, a freehand line or a shape. You see both parts before anything changes. |
+| **Surface eraser** | | Deletes the triangles under the brush and leaves an open surface |
+| **Transform** | `M` | Moves, turns or scales a structure or the selected region along the anatomical axes |
+
+More is in the panel on the right:
+
+| Section | What it is for |
+|---|---|
+| **Selected region** | Extrude, separate or delete the part that you selected |
+| **Repair and optimize** | Check the surface, close holes, smooth, and change the number of triangles |
+| **Separate and combine** | Split loose parts; unite, subtract or intersect two structures; turn the surface into a mask |
+| **Versions** | Compare the shown version with another one, or go back to it |
+
+Every tool says how far the surface has moved, and warns when it is more than 1 mm.
+
+### Original, edited and simulated surfaces
+
+The first surface built from a mask is the original. It is never overwritten. A correction in the
+mode **Edit model** makes a new version with the label **Edited**. It applies to every step that
+shows the structure as reconstructed.
+
+Moving a structure, dividing it, and merging it with another one are different. They belong to the
+step in which you do them and count as **Simulated**, because the anatomy of the patient does not
+look like that.
+
+Under **Versions**, **Compare** shows in colors where two versions differ, and **Use** makes an
+earlier one the current one.
+
+Volume is only defined for a closed surface. If a surface has holes, NeurOptra shows no volume
+instead of a wrong one. **Fill holes** closes them.
+
+## Simulate a cranial operation
+
+![The mode Surgery: a flap of scalp is folded down and a bone flap is lifted from the skull, with the settings of the craniotomy on the right](../frontend/public/screens/craniotomy.webp)
+
+In the mode **Surgery** you try out an operation on the model, layer by layer, from the skin to the
+target. Every action changes a copy that belongs to the plan. The anatomy of the patient stays as it
+was reconstructed.
+
+A tool needs a surface to work on: without a model of the skin there is no skin to cut. Build
+missing surfaces first; see [Segmentation](#segmentation).
+
+### A complete example
+
+The example uses the cranial sample case. The order is the same in a case of your own.
+
+1. Open the workstation, choose the mode **Surgery**, and choose **Four panes** in the menu
+   **Layout**.
+2. Plan the path. Press `T`. On the axial slice, click the skin where you want to go in, and then
+   the tumor. On the right, choose **Target tumor center**. **Nearby structures** lists how close
+   the path comes to vessels, nerves and other structures.
+3. Cut the skin. Choose **Large 3D** in the menu **Layout**, and **Pterional, right** in the menu
+   **Views** in the corner of the 3D view, so that the path points at you. Then choose **Skin
+   incision**. The shape **Horseshoe** is set already. Click the skin where the path enters it, and
+   choose **Cut and reflect** on the right. The skin turns down as a flap. The timeline has a new
+   step, which records the length of the incision and the area of the flap.
+4. Detach the muscle. Choose **Muscle**, draw a line across the lower part of the temporalis muscle,
+   and choose **Detach and reflect**.
+5. Open the bone. Choose **Craniotomy** and click the skull where the path enters it. An outline
+   with two burr holes appears. Drag its points, or change **Width** and **Height** on the right.
+   Then choose **Cut bone flap**.
+6. Open the dura. Choose **Dura**, click the dura in the middle of the bone opening, and choose
+   **Open dura**.
+7. Make a way through the brain. Choose **Corridor**. It follows the path from step 2. Set the
+   **Diameter** and choose **Open corridor**.
+8. Remove the tumor. Choose **Resect**, change **Aspirator** on the right to **What the corridor
+   reaches**, and choose **Remove from Tumor**. **Extent of resection**, further down on the right,
+   compares what is left with the original volume. With a corridor of 18 mm, more than half of this
+   tumor remains.
+9. Go through the operation with `←` and `→`, or play it with `Space`.
+
+`Ctrl`+`Z` takes back one action at a time. To see what another approach would give, go on with
+[Alternatives](#alternatives).
+
+### Place an opening
+
+**Skin incision**, **Muscle**, **Craniotomy** and **Dura** work in the same way:
+
+1. Choose the tool, then a shape on the right.
+2. Click on the structure to place the shape. The line at the bottom of the screen says where to
+   click. With **Draw freehand**, draw the line, or click its points one by one; `Backspace` deletes
+   the last point.
+3. Drag the points of the outline, or change its size and rotation on the right. `Alt` and the wheel
+   change the size as well.
+4. Press `Enter`, or choose the button on the right, to cut. `Esc` drops the outline.
+
+While a tool is active, the layers above its target turn translucent. **Not exposed yet** names the
+layers that still cover the outline, and how much of it they hide. A reflected flap counts as well
+when it hangs over the outline. This is a hint and not a barrier: you can cut all the same.
+
+| Tool | What you can choose |
+|---|---|
+| **Skin incision** | A common incision, its size, whether a flap is reflected and how far, and whether the muscle goes with it |
+| **Muscle** | Where the flap stays attached: draw a line across the lower part of the muscle. The technique can be submuscular, interfascial or subfascial. |
+| **Craniotomy** | Shape and size of the bone flap, burr holes, the width of the saw cut, and whether the flap is lifted, taken away or left in place |
+| **Dura** | A C-shaped flap, a straight cut with two flaps, a cruciate cut, or a round excision |
+
+Each skin incision has its own point of reference:
+
+| Incision | Where to click |
+|---|---|
+| **Linear**, **Curvilinear**, **S-shaped** | The middle of the incision |
+| **Horseshoe** | The middle of the area to expose |
+| **Pterional**, **Question mark** | Just in front of the ear, at the root of the zygoma |
+| **Bicoronal** | The top of the head, in the midline |
+| **Retrosigmoid** | Two finger widths behind the ear |
+| **Midline** | The middle of the incision, in the midline of the back |
+
+The shapes are starting points to adjust, not recommendations. To turn a flap farther back or to
+close it again, select it and change **Turned back by** on the right.
+
+Routine images do not show the dura, so it has to be created first: automatically from a CT as an
+estimated layer, or by hand.
+
+### Drill bone
+
+Hold the **Drill** (`B`) on the bone; if you keep still, it goes deeper. The shape of the burr, its
+diameter and a depth limit are on the right. Choose there what you are drilling, for example
+**Sphenoid wing** or **Mastoidectomy**: the name goes into the step and the report, together with
+the removed volume.
+
+The drill never cuts other tissue, and it does not warn you about what lies behind the bone. Watch
+the slices.
+
+### Corridor and resection
+
+A **Corridor** follows a trajectory, so place that first. **Corticectomy** removes the brain inside
+the corridor. **Retraction** opens a narrow slit and pushes the tissue around it aside. Vessels and
+nerves inside the corridor are never cut.
+
+**Resect** (`R`) removes tumor in one of four ways:
+
+| Choice | What it does |
+|---|---|
+| **Aspirator** | Removes tumor under the tip while you hold it there |
+| **Debulk from inside** | Hollows the tumor out and leaves a rim |
+| **What the corridor reaches** | Removes the part of the tumor that lies inside the corridor |
+| **Remove completely** | Removes the whole segmented tumor |
+
+The border of the tumor is the one that was segmented. **Extent of resection** compares the residual
+volume with the original one. It describes this simulation, not what can be achieved in a patient.
+
+### Measure what is exposed
+
+1. Turn the 3D view to the direction in which you would look.
+2. Open **Exposure** on the right, choose the structure that you want to reach, and then **From this
+   view**.
+
+You see how much of the target is visible, the widest and the narrowest working angle, and what is
+in the way. Every structure that is shown blocks the view, even a translucent one. **Keep in this
+step** adds the numbers to the step.
+
+## Trajectories and electrodes
+
+### Plan and check a trajectory
+
+1. Choose **Trajectory** (`T`), click the entry point, then the target. Slices are more exact than
+   the 3D view.
+2. Drag the points to adjust the path, or set them to the crosshair on the right. **Target tumor
+   center** moves the target into the middle of the tumor. **Add bend** makes a path that is not
+   straight.
+3. Under **Corridor**, give the path the width of a tube, or of a cone for a microscope.
+
+The panel on the right then shows the length of the path and its angles to the sagittal, coronal and
+axial plane. **From outside** says what lies on the straight line in front of the entry point, and
+would block a microscope or a straight instrument.
+
+**Nearby structures** lists the distance from the edge of the corridor to each visible surface, and
+which structures the path crosses. It warns when the path cuts into a critical structure. Vessels,
+ventricles, fiber tracts, the brainstem, nerves, and the spinal cord and canal are marked as
+critical from the start; you can change this in the menu of each structure.
+
+**Views along the path** shows what a probe, a microscope or an endoscope would see from there.
+
+Only structures that exist as a model can be checked. Brain shift and the inaccuracy of the images
+and of the registration are not part of the distances.
+
+If a plan has several trajectories, mark one with the star, **Mark as preferred**. Its length then
+appears in the comparison of plans.
+
+### Depth electrodes
+
+An **Electrode** is placed like a trajectory. On the right you set its **Diameter**, the number of
+**Contacts**, their length and the gap between them.
+
+For functional targets, use **AC–PC coordinates**, which appear on the right together with an
+electrode. Choose **Set** and click the anterior commissure, then the posterior commissure, then any
+other point in the midline, each on a slice. NeurOptra then shows the crosshair and the target of
+the electrode in millimeters from the midcommissural point.
+
+## Simulate a spinal operation
+
+The tools for the spine appear in cases whose region is the cervical, thoracic or lumbar spine. To
+practice, use the spine sample case. It has an intradural tumor at L2, and each vertebra is a
+structure of its own.
+
+### Open the spinal canal
+
+1. In the mode **Surgery**, choose **Laminectomy**, then the procedure on the right:
+
+   | Procedure | What it does |
+   |---|---|
+   | **Laminectomy** | Removes the spinous process and both laminae of a vertebra |
+   | **Hemilaminectomy** | Removes the lamina of one side |
+   | **Laminotomy** | Cuts a small window into one lamina |
+   | **Laminoplasty** | Opens the laminae like a door on one side |
+   | **Facetectomy** | Removes the facet joint of one side |
+
+2. Click a lamina or spinous process at the level you want. A box shows the opening, aligned with
+   the spinal canal there. **Level** names the vertebra you clicked.
+3. Adjust the box with its handles, or change **Width**, **Height** and **Depth** on the right.
+4. Choose **Remove bone**, or **Open laminae** for a laminoplasty.
+5. Choose **Dura**, click the dural sac in the opening, and choose **Open dura**. In the spine, a
+   straight cut with two flaps is set from the start.
+6. Remove the tumor with **Resect**, as in the head.
+
+If each vertebra is a structure of its own, laminectomy, hemilaminectomy and laminoplasty take the
+whole arch of the one you click. Turn on **Also cut neighboring levels** to cut everything inside
+the box. If the spinal canal is not segmented, check the direction of the opening on the slices.
+
+### Measure the canal
+
+Place the crosshair at the level you want, open **Spinal canal** on the right, and choose **Measure
+at the crosshair**. You see the cross-section, the size from front to back and from side to side,
+and how much of it cord and lesion take up. Measure before and after the decompression.
+
+### Pedicle screws
+
+1. With **Navigate**, click the pedicle on the coronal slice. The axial slice now runs through it.
+   Click the axial slice and press `Z` to enlarge it.
+2. Choose **Pedicle screw**, click the entry point on the bone, then a point along the pedicle.
+3. Set **Diameter** and **Length** on the right.
+
+The shaft is checked against the model of the bone and of the canal:
+
+| Result | What it means |
+|---|---|
+| **The shaft stays within the bone.** | No breach was found. |
+| **Breach** | How far the shaft leaves the bone, in which direction, and at what depth |
+| **Enters the canal** | The shaft reaches into the canal, the dural sac or a nerve. |
+| **Leaves the vertebra in front** | The tip is outside of the bone. |
+| **Gertzbein–Robbins grade** | A: no breach. B: less than 2 mm. C: 2 to 4 mm. D: 4 to 6 mm. E: more. Judged along the whole shaft, not only in the pedicle |
+
+The check compares shapes. It says nothing about bone quality, hold, or whether a screw of this size
+is suitable. Without a closed surface of the bone, no breach can be found.
+
+## Steps, plans and alternatives
+
+![A plan with a timeline of six steps below the 3D view, up to the resection of the tumor](../frontend/public/screens/timeline.webp)
+
+### Steps
+
+The first step shows the anatomy as reconstructed. Surgery begins in a second one, and each further
+kind of work, such as the craniotomy after the skin incision, starts another. **Add step** adds one
+yourself. The menu of a step can rename, duplicate, move and delete it. **Use current view** sets
+the direction from which the step is shown. Each step has room for notes, which appear in the
+report.
+
+Click a step to go to it, or use `←` and `→`. `Space` plays all steps. On a narrow screen, the
+button **Details** beside the steps opens the notes and what is out of date.
+
+### Change an earlier step
+
+You can go back to any step and work there. The later steps are then marked as out of date.
+**Update** repeats their operations on the changed anatomy, so there is no need to do them again. A
+flap that you turned by hand keeps its angle, and a structure that you moved stays where you put it.
+
+Work that cannot be repeated, such as sculpting or cutting a structure apart, is left as it is, and
+NeurOptra names these steps. Look at all later steps again afterwards.
+
+### Alternatives
+
+1. Open the menu of the step after which the other approach would begin, and choose **New
+   alternative from here**. A new plan with the steps up to this one opens; the first plan stays as
+   it is.
+2. Do the rest of the operation in the other way.
+3. Open the tab **Plans** below the views. It compares the figures of all plans: length of the
+   incision, area of the bone opening, removed bone and tissue, extent of resection.
+4. Choose **Compare steps** in the menu **Layout** to see two of them side by side.
+5. Mark the plan you settled on with the star, **Mark as preferred**. It is shown first in the case
+   and named in the report.
+
+On the page of the case, the tab **Plans** shows alternatives below the plan they came from.
+**Branch** in the menu of a plan makes an alternative with all its steps, **Duplicate** an
+independent copy.
+
+### Earlier versions of a plan
+
+The tab **History** below the views lists your changes since you opened the plan, and the saved
+versions of the plan. **Restore** brings an older version back as the newest one, so nothing is
+overwritten.
+
+Every save is kept for 24 hours. After that the last version of each hour remains, and after 30 days
+the last one of each day.
+
+## Measurements and notes
+
+| Tool | Key | What it does |
+|---|---|---|
+| **Distance** | `D` | A straight line between two points, on slices or on the model |
+| **Angle** | `A` | Three points; the second one is the corner |
+| **Path length** | | Click along a curve, and double-click to finish. On the model it follows the surface. |
+| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model |
+| **Probe** | `I` | The value of the image and the position under the pointer |
+| **Note** | `N` | A text that is attached to a point |
+
+Volumes and surface areas need no tool: they are shown on the right when you select a structure.
+
+A measurement belongs to the step in which you take it, and it is listed on the left under
+**Measurements and notes**. Click it to see on the right whether it was taken on the **original** or
+on the **simulated** anatomy, and whether the structure has changed since. The volume of a tumor
+before a resection is an original value; the residual volume is a simulated one. Reports and tables
+keep the two apart, and you should too when you quote them.
+
+A measurement cannot be more exact than the images. Nothing smaller than a voxel can be resolved,
+and additional decimals do not add accuracy.
+
+## Saving and resuming
+
+The workstation saves your work a few seconds after each change. The top bar says how things stand:
+
+| It shows | What it means |
+|---|---|
+| **Saved** | Everything is stored on the server. |
+| **Unsaved** | The last change will be saved in a few seconds. `Ctrl`+`S` saves it now. |
+| **Not saved** | The server cannot be reached. Your work stays in the window and is saved as soon as possible. Leave the window open. |
+| **Conflict** | Somebody else has changed the same plan. **Keep mine as a new plan** keeps both versions, **Discard mine, open theirs** drops yours. |
+| **View only: changes are not saved** | You may only view this case. You can look around and measure, but nothing is stored. |
+
+When you open the case again, it shows the plan, the step and the views where you stopped. Undo
+covers the last 200 changes since you opened the plan. For anything older, use the saved versions;
+see [Earlier versions of a plan](#earlier-versions-of-a-plan).
+
+## Export
+
+Everything that leaves the application starts with **Export** at the top of the workstation.
+
+| Tab | What you get | What you can choose |
+|---|---|---|
+| **Report** | A PDF, or a presentation that you can edit | Which steps have a picture, which chapters it contains, notes at the end |
+| **Models** | Surfaces as STL, OBJ, PLY or GLB | As they are in this step or as reconstructed, the coordinates, one file or several |
+| **Masks** | Segmentations as NIfTI, NRRD or DICOM SEG | Which ones, one file for each image series |
+| **Picture** | A PNG file of the 3D view or of all panes | Size up to 3840 × 2160, dark or white background |
+| **Video** | All steps of the plan, or one turn around the model | Speed or duration, size. It is made in your browser; nothing is uploaded. |
+
+**Measurements (CSV)**, on the tab **Report**, saves a table with one row for each measurement and
+each result of a step. A column tells original from simulated anatomy.
+
+A picture carries a line that says whether the anatomy is a reconstruction or simulated. The report
+has a chapter **Before you rely on this plan**, which names structures that nobody reviewed,
+estimates, and series that are not aligned.
+
+You can also export without opening the workstation: masks on the tab **Segmentation** of the case,
+surfaces on the tab **Models**, and reports in the menu of a plan on the tab **Plans**. Reports made
+there have no pictures of the steps.
+
+### Formats
+
+| Format | Use it for |
+|---|---|
+| STL | 3D printing and engineering software. It has no colors. |
+| OBJ, PLY | General 3D software; mesh processing |
+| GLB | Presentations, and viewers on the web or on a phone |
+| NIfTI | Research tools |
+| NRRD | Research tools that read names and colors from the file, such as 3D Slicer |
+| DICOM SEG | Systems that expect masks as DICOM objects. It needs a series that was uploaded as DICOM. |
+
+For surfaces, choose the coordinates **RAS** for research software and **LPS** for software that
+follows DICOM. The file states the choice, and 3D Slicer reads it.
+
+Exported files leave the protection of NeurOptra. The shape of a head can identify a person, so
+think of this before you pass on a surface or a picture.
+
+## Share and discuss
+
+Nobody sees your cases unless you share them. This includes the administrators of your institution.
+
+### Share a case
+
+1. Open the tab **Sharing** of the case.
+2. Enter the email address of your colleague. They need an account on the same server, with a
+   confirmed address.
+3. Choose the **Permission** and when the **Access ends**, then **Share case**.
+
+| Action | Can view | Can edit | Owner |
+|---|---|---|---|
+| Open, measure, export, comment | Yes | Yes | Yes |
+| Change images, segmentations, models and plans | No | Yes | Yes |
+| Share, archive, delete, see the activity | No | No | Yes |
+
+You can change or remove access at any time, and it takes effect immediately. Files that somebody
+has already exported are out of your control. Your institution may forbid sharing with people
+outside, or limit how long a share lasts. Accounts with the role **Viewer** can neither change a
+case nor comment on it, whatever permission you give them.
+
+### Comments
+
+Everyone with access can read the comments of a case. In the workstation, the tab **Comments** below
+the views attaches a comment to the point under the crosshair and to the step of the plan. The tab
+**Comments** of the case leads back to that plan. Mark a comment as resolved when it is dealt with;
+it stays available under **All**.
+
+Comments are stored as written. Do not mention the patient by name.
+
+## Archive and delete
+
+| | Archive | Delete |
+|---|---|---|
+| What happens | The case leaves the active list and can no longer be changed. You can still open and export it. | The case and everything in it is destroyed, for everyone it was shared with. |
+| Can it be undone? | Yes, with **Move back to active** | No |
+| Storage | Still counts | Is freed |
+| Who can do it | The owner | The owner, after typing the identifier of the case |
+
+Both are in the menu **More actions** of the case: **Archive** and **Delete permanently**.
+
+Each case is encrypted with its own key. Deleting a case destroys that key first, which makes every
+stored file unreadable at once. Backups of the server follow their own schedule.
+
+Single items are deleted where they are listed: a series on the tab **Imaging**, a mask on the tab
+**Segmentation**, a surface on the tab **Models**, a plan on the tab **Plans**. Deleting a plan also
+deletes the simulated surfaces that belong to it. Alternatives that were made from it stay.
+
+When your storage is full, uploads are refused until you delete something. **Settings**, **Storage**
+shows how much each case takes. Archived cases count as well.
+
+## Administration
+
+An administrator manages who can use NeurOptra in the institution, and under which rules. The page
+**Administration** is in the header. The role gives no access to cases: an administrator sees a case
+only if its owner shares it. [Security](SECURITY.md) lists what the server protects, what is
+missing, and what your institution has to add.
+
+### Members and roles
+
+Whoever registered the institution is its first administrator. Everybody else joins by invitation:
+
+1. Open **Members**. Under **Invitations**, enter the email address and choose the **Role**.
+2. Choose **Send invitation**. The link works once, for this address only, until the date shown in
+   the list.
+
+| Role | What it is for |
+|---|---|
+| Administrator | Manages members, policy and the audit log |
+| Surgeon, Resident, Researcher | Create, edit and share cases. The three have the same rights; the names only say what somebody does. |
+| Viewer | Opens cases that were shared and cannot change anything |
+
+### When somebody leaves
+
+1. In the menu of the member, choose **Disable account**. The person is signed out everywhere and
+   loses all access at once. The account and its cases are kept.
+2. Choose **Transfer cases** and name the colleague who continues the work. Existing shares stay as
+   they are.
+
+### When somebody is locked out
+
+A forgotten password can be replaced from the sign-in page. Whoever lost both the phone and the
+recovery codes needs the person who runs the server. There, this command turns the second factor off
+and signs the account out everywhere; [Deployment](DEPLOYMENT.md#people-and-institutions) shows how
+to run it:
+
+```bash
+neuroptra reset-mfa person@example.org
+```
+
+Make sure first that the request really comes from the owner of the account.
+
+### Policy
+
+| Rule | What it does |
+|---|---|
+| **Require a second factor** | Members without one must set it up before they can go on. |
+| **Sign out after inactivity** | Between 5 and 240 minutes |
+| **Allow sharing outside the institution** | Turning it off blocks existing access from outside at once. Shares that have not expired come back when it is turned on again. |
+| **Limit how long shares last** | Applies to new and changed shares |
+| **Always remove identifying header fields** | Members can no longer turn the de-identification off. Files that are already stored stay as they are. |
+| **Delete archived cases automatically** | Destroys archived cases for good after the number of days you set. Tell your members first, and check that it agrees with the record-keeping rules that apply to you. |
+
+### Audit log
+
+The log records sign-ins, access to cases, changes, shares, exports and deletions, with person, time
+and network address. It contains no patient names and no image content. Filter it, or save it with
+**Download all as CSV**.
+
+**Check integrity** reports the first entry that was changed, inserted or removed. Somebody with
+full control over the server could still replace the whole log. That can only be seen by comparing
+it with an earlier download, so store one regularly in a separate place.
+
+### System and AI models
+
+**System** shows the version of the server, which functions work, and which trained models are
+installed. NeurOptra comes without any. Whoever runs the server can add one; [AI
+models](AI_MODELS.md) describes how. NeurOptra does not know how well a model works, so test it on
+images of your own before anybody relies on it.
+
+## What the labels mean
+
+Every mask, surface and number says where it comes from.
+
+| Label | On | Meaning |
+|---|---|---|
+| **Original** | Surfaces | The reconstruction exactly as derived from the images. It is never changed. |
+| **Edited** | Masks, surfaces | Changed by a person. For a surface, the original is kept. |
+| **Simulated** | Surfaces, numbers | Changed by a simulated surgical step. This is not the anatomy of the patient. |
+| **Automated** | Masks | Found by an algorithm in the images of this patient. It needs human review. |
+| **Estimated** | Masks | Inferred from an average anatomy or a geometric rule. It was not seen directly in the images. |
+| **Manual** | Masks | Drawn by a person |
+| **Imported** | Masks, surfaces | Loaded from a file. NeurOptra does not know how it was made. |
+| **Unreviewed** | Masks | Nobody has compared it with the images yet. |
+| **Approved** | Masks | A person compared it with the images and accepted it. |
+| **Rejected** | Masks | A person judged it incorrect. Do not plan with it. |
+
+A structure can carry several labels at once. An automatic mask that nobody checked is **Automated**
+and **Unreviewed**; a surface built from it is also **Original**.
+
+## Units and coordinates
+
+| Quantity | Unit |
+|---|---|
+| Distances, sizes, positions | Millimeters |
+| Volumes | Milliliters, equal to cubic centimeters |
+| Areas | Square centimeters |
+| Angles | Degrees |
+| Values of a CT | Hounsfield units (HU) |
+| Values of an MRI | No unit; they cannot be compared between scanners. Calculated maps state their unit, for example 10⁻⁶ mm²/s for a diffusion map. |
+| Files and storage | MB and GB in steps of 1,024: one GB is 1,024 MB |
+
+Positions are written with letters, such as `R 45.4 A 35.6 S 18.0`: 45.4 mm to the patient’s right,
+35.6 mm anterior and 18.0 mm superior of the origin. The opposite directions are L, P and I. The
+origin comes from the scanner and has no anatomical meaning.
+
+All positions refer to the reference series of the case. When you export surfaces, **RAS** counts
+toward right, anterior and superior, and **LPS** toward left, posterior and superior. GLB files are
+in meters, as the format prescribes.
+
+## Keyboard shortcuts
+
+These work in the workstation. The keys of the tools are listed with the tools; `?` shows everything
+at once.
+
+| Keys | What they do |
+|---|---|
+| `Ctrl`+`Z`, `Ctrl`+`Shift`+`Z` | Undo, redo |
+| `Ctrl`+`S` | Save now |
+| `?` | Help and shortcuts |
+| `Alt`+`1` to `Alt`+`4` | The modes **Review**, **Segment**, **Edit model** and **Surgery** |
+| `Esc` | Put the tool away, or drop an outline |
+| `V`, `H`, `W` | **Navigate**, **Pan**, **Window / level** |
+| `Z` | Enlarge the active view, or show all views again |
+| `[`, `]`, `\` | Hide or show the panels on the left, on the right and below |
+| `Shift`+`F` | Full screen |
+| `1` to `6` | View from the front, from behind, from the patient’s left, from the right, from above, from below |
+| `F` | Show everything |
+| `P` | Parallel or perspective projection |
+| `L` | Labels on or off |
+| `↑`, `↓` | Next or previous slice |
+| `O` | Masks on or off |
+| `U` | Outlines of surfaces: off, selected, all |
+| `.` | Crosshair on or off |
+| `Q` | Show only the selected structure |
+| `Y` | Hide or show the selected structure |
+| `J` | Make the selected structure solid or translucent |
+| `Delete` | Delete the selected trajectory or measurement |
+| `←`, `→` | Previous or next step |
+| `Space` | Play the steps, or pause |
+
+On a Mac, use `Command` in place of `Ctrl`. This was not tested on one.
+
+## The sample cases
+
+Both cases are marked **Sample**. They show no patient, and their numbers must not be taken for
+anatomical facts.
+
+**Right frontal glioma (demonstration)** is for the tools of the head.
+
+* The brain, cerebellum, brainstem, ventricles and the outline of the head come from the ICBM 152
+  average head of the McConnell Brain Imaging Centre, McGill University. It is the average of 152
+  adults, so folds are smoother than in a single person, and the brain is larger than most.
+* Scalp, temporalis muscles, skull and dura are derived from it and simplified. The lower jaw, the
+  cervical spine, the falx and the tentorium are missing.
+* The tumor and its edema, the arteries, the venous sinuses, the optic nerves and the corticospinal
+  tracts are invented. The tumor does not push the tissue aside, as a real one would.
+* All images were calculated from this model: T1, T1 with contrast agent, FLAIR, T2 and CT. The T2
+  is turned and shifted, as if it came from another day, so that you can try the registration.
+
+**Intradural tumor at L2 (demonstration)** is for the tools of the spine. It is entirely synthetic:
+vertebrae, discs, dural sac, nerve roots, vessels and the tumor are made from formulas with typical
+adult measures. Muscles and organs appear in the images only.
+
+## When something does not work
+
+### Signing in
+
+* *The email with the link does not arrive.* Look in the spam folder, then choose **Send the link
+  again**. If nothing helps, ask the person who runs the server whether it can send mail.
+* *“Too many failed attempts.”* Wait for the number of minutes shown, or reset the password.
+
+### Images
+
+* *An upload was interrupted.* Open the case again and choose the same files; see [If an upload is
+  interrupted](#if-an-upload-is-interrupted).
+* *Files were not imported.* The report gives the reason:
+
+  | Reason | What to do |
+  |---|---|
+  | A series of fewer than four parallel slices, or a localizer | Upload the complete series. A localizer is not needed. |
+  | Damaged or incomplete files | Copy them again from the source. |
+  | A ZIP archive with a password | Unpack it and upload the folder. |
+  | Another kind of archive | Unpack it, or pack it as ZIP. |
+  | A file that needs a second one, such as an `.hdr` without its `.img` file | Upload both together, as one folder, and do not rename them. |
+  | JPEG, PNG and other pictures | Ask for the original DICOM files. |
+
+* *A series does not line up with the others.* [Register it](#align-two-series) to the reference
+  series. If a registration was accepted and the images still do not match, reject it.
+* *Left and right seem swapped.* Check **Patient’s right** under **Images on the slices** first. If
+  the side of a known finding is wrong in every view, the file names the wrong side. Do not plan on
+  it.
+
+### Segmentation and surfaces
+
+* *A structure cannot be found automatically.* The tab **Segmentation** gives the reason. Often the
+  sequence is wrong in the details of the series, or the slices are too thick.
+* *A structure shows no volume.* Its surface has a hole. Close it with **Fill holes** in the mode
+  **Edit model**, or build the surface again.
+* *A surface is marked as outdated.* Its mask has changed since. Choose **Update surface**.
+
+### Workstation
+
+* *It is slow, and “Software rendering” stands at the bottom.* The browser draws without the
+  graphics card. Turn on hardware acceleration in the settings of the browser. Hiding structures and
+  closing other tabs with images helps as well.
+* *It does not open and says that the browser has no WebGL 2.* Use a current version of Chrome or
+  Edge, and allow hardware acceleration.
+* *A tool is missing.* Look at the mode first. The tools for the head and for the spine depend on
+  the **Region** in the details of the case.
+* *A tool does nothing.* It may need a structure that the case does not have: the panel on the right
+  says so, for example **No dura in this case**. Tools also leave hidden and locked structures
+  alone.
+* *It shows “Not saved”.* Leave the window open until the connection is back; see [Saving and
+  resuming](#saving-and-resuming).
+* *A slice says “shown at 1/2 resolution”.* The graphics card has too little memory for this series,
+  so it is drawn more coarsely. Close other tabs, and reload the page.
+
+If you need help from the person who runs your server, tell them what you did, what the message
+said, and when it happened. Do not send images or names of patients.

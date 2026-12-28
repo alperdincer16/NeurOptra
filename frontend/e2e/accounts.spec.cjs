@@ -176,7 +176,7 @@ test('the profile and the storage are shown and kept up to date', async ({ page,
   const { address } = await createCaseWithImages(page, { name: `Stored ${run}` });
   await page.goto('/settings?section=storage');
   const entry = page.getByRole('listitem').filter({ hasText: `Stored ${run}` });
-  await expect(entry).toContainText(/[\d.]+ [kM]B/);
+  await expect(entry).toContainText(/[\d.]+ [KM]B/);
   await entry.getByRole('link').click();
   await expect(page).toHaveURL(new RegExp(`${address}$`));
 });

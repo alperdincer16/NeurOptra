@@ -50,9 +50,12 @@ export const segmentation: HelpTopic = {
             head={['Images', 'Found in the images', 'Only estimated']}
             rows={[
               ['CT of the head', 'Skull, scalp, subcutaneous tissue, temporalis muscle, brain, ventricles', 'Skull base, dura'],
-              ['MRI of the head: T1 with or without contrast, T2, FLAIR', 'Brain, ventricles', 'Hemispheres, lobes, cerebellum, brainstem'],
+              ['MRI of the head, T1 with or without contrast', 'Scalp, brain, ventricles', 'Skull without its base, hemispheres, lobes, cerebellum, brainstem'],
+              ['MRI of the head, T2 or FLAIR', 'Brain, ventricles', 'Hemispheres, lobes, cerebellum, brainstem'],
             ]}
           />
+          <p>MRI does not show bone. The skull that is estimated from a T1 is the dark layer between the scalp and the brain, and its thickness is uncertain. Use a CT for any work on the bone.</p>
+          <p>In many T1 images with contrast agent the fat under the skin is dark, so that scalp and bone look alike. NeurOptra then needs a second T1 of the case with bright fat, from the same examination or registered to it.</p>
           <p>Tumor, edema, vessels, cranial nerves and all structures of the spine have to be drawn or imported, and fiber tracts imported. The operator of your server can add trained models that find more; see <Link href="/help/administration#system">System and AI models</Link>.</p>
           <p>Nothing can be found automatically on a series with fewer than 10 slices, with slices more than 7 mm apart, or with several images over time. A CT needs Hounsfield units.</p>
         </>
@@ -74,7 +77,7 @@ export const segmentation: HelpTopic = {
             ]}
           />
           <p>Any change to the voxels sets it back to unreviewed, because the approval was given for something else.</p>
-          <Caution><p>Quality notes such as “several separate parts” or “touches the edge of the image” point to likely problems. Their absence does not mean that the result is right.</p></Caution>
+          <Caution><p>Some results carry a note, for example that the mask consists of separate pieces or reaches the edge of the image. Such a note points to a likely problem. A result without one can still be wrong.</p></Caution>
         </>
       ),
     },

@@ -3,7 +3,7 @@
 const { createHmac, randomBytes } = require('node:crypto');
 const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
-const { gzipSync } = require('node:zlib');
+const { gunzipSync, gzipSync } = require('node:zlib');
 const { expect } = require('playwright/test');
 
 /** Makes addresses and names unique, so that every run is independent of the ones before. */
@@ -110,22 +110,31 @@ function createNoise(seed = 7) {
   };
 }
 
-/** A small T1-weighted head as a compressed NIfTI-1 file. */
-function headNifti({ size = 56, spacing = 3.2 } = {}) {
-  const header = Buffer.alloc(352);
+/**
+ * The header of a NIfTI-1 image of 16-bit numbers around the origin of the scanner. The voxels
+ * follow in the same file, or, for a pair, in a file of their own.
+ */
+function niftiHeader({ size, spacing, description = '', pair = false }) {
+  const header = Buffer.alloc(pair ? 348 : 352);
   header.writeInt32LE(348, 0);
   [3, size, size, size, 1, 1, 1, 1].forEach((value, index) => header.writeInt16LE(value, 40 + index * 2));
   header.writeInt16LE(4, 70); // int16
   header.writeInt16LE(16, 72);
   [1, spacing, spacing, spacing].forEach((value, index) => header.writeFloatLE(value, 76 + index * 4));
-  header.writeFloatLE(352, 108);
+  header.writeFloatLE(pair ? 0 : 352, 108);
   header.writeFloatLE(1, 112);
   header.writeUInt8(2, 123); // millimeters
-  header.write('T1 MPRAGE', 148, 'latin1');
+  header.write(description, 148, 'latin1');
   header.writeInt16LE(1, 254); // sform: scanner coordinates
   const origin = (-spacing * (size - 1)) / 2;
   [[spacing, 0, 0, origin], [0, spacing, 0, origin], [0, 0, spacing, origin]].flat().forEach((value, index) => header.writeFloatLE(value, 280 + index * 4));
-  header.write('n+1\0', 344, 'latin1');
+  header.write(pair ? 'ni1\0' : 'n+1\0', 344, 'latin1');
+  return header;
+}
+
+/** A small T1-weighted head as a compressed NIfTI-1 file. */
+function headNifti({ size = 56, spacing = 3.2 } = {}) {
+  const origin = (-spacing * (size - 1)) / 2;
   const voxels = Buffer.alloc(size ** 3 * 2);
   const noise = createNoise();
   let at = 0;
@@ -133,7 +142,38 @@ function headNifti({ size = 56, spacing = 3.2 } = {}) {
     voxels.writeInt16LE(Math.max(0, Math.round(headIntensity(origin + i * spacing, origin + j * spacing, origin + k * spacing, noise()))), at);
     at += 2;
   }
-  return { name: 'subject_T1w.nii.gz', mimeType: 'application/gzip', buffer: gzipSync(Buffer.concat([header, voxels])) };
+  return { name: 'subject_T1w.nii.gz', mimeType: 'application/gzip', buffer: gzipSync(Buffer.concat([niftiHeader({ size, spacing, description: 'T1 MPRAGE' }), voxels])) };
+}
+
+/**
+ * A folder with two scans whose files have the same names: voxels of 1 mm with values around 100, and
+ * of 2 mm with values around 200. A third folder holds a header without its voxels.
+ */
+function pairFolders(parent) {
+  const folder = join(parent, 'study');
+  for (const [name, spacing] of [['first', 1], ['second', 2], ['third', 3]]) {
+    mkdirSync(join(folder, name), { recursive: true });
+    writeFileSync(join(folder, name, 'T1.hdr'), niftiHeader({ size: 20, spacing, pair: true }));
+    if (name === 'third') continue;
+    const voxels = Buffer.alloc(20 ** 3 * 2);
+    for (let at = 0; at < voxels.length; at += 2) voxels.writeInt16LE(spacing * 100 - 3 + ((at / 2) % 7), at);
+    writeFileSync(join(folder, name, 'T1.img'), voxels);
+  }
+  return folder;
+}
+
+/** Mean value of the voxels in a compressed NIfTI-1 file. */
+function meanOf(file) {
+  const content = gunzipSync(file);
+  const [bytes, read] = { 4: [2, 'readInt16LE'], 16: [4, 'readFloatLE'], 512: [2, 'readUInt16LE'] }[content.readInt16LE(70)];
+  const [slope, intercept] = [content.readFloatLE(112) || 1, content.readFloatLE(116)];
+  let sum = 0;
+  let count = 0;
+  for (let at = content.readFloatLE(108); at < content.length; at += bytes) {
+    sum += content[read](at) * slope + intercept;
+    count += 1;
+  }
+  return sum / count;
 }
 
 /** One element of a DICOM data set, explicit VR little endian. */
@@ -360,6 +400,6 @@ function planData(meshes, stages) {
 }
 
 module.exports = {
-  run, person, mailLink, createAccount, signIn, openCases, signOut, oneTimeCode, headNifti, headCt, createCase, downloadFrom, ctFolder,
+  run, person, mailLink, createAccount, signIn, openCases, signOut, oneTimeCode, headNifti, pairFolders, meanOf, headCt, createCase, downloadFrom, ctFolder,
   connect, createCaseWithImages, drawBall, paintBall, finished, boxSurface, planData,
 };

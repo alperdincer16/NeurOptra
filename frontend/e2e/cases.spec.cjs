@@ -78,15 +78,20 @@ test('images are uploaded, imported and segmented', async ({ page, request }) =>
   await openCases(page, user);
   await createCase(page, { name: `Glioma study ${run}`, region: 'Cranial' });
 
-  await page.getByTestId('upload-files').setInputFiles([headNifti(), { name: 'damaged.nii', mimeType: 'application/octet-stream', buffer: Buffer.from('Not an image.') }]);
-  await expect(page.getByRole('heading', { name: /^2 files/ })).toBeVisible();
+  await page.getByTestId('upload-files').setInputFiles([
+    headNifti(),
+    { name: 'damaged.nii', mimeType: 'application/octet-stream', buffer: Buffer.from('Not an image.') },
+    { name: 'photo.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex') },
+  ]);
+  await expect(page.getByRole('heading', { name: /^3 files/ })).toBeVisible();
   await expect(page.getByRole('switch', { name: 'Remove identifying header fields' })).toBeChecked();
   await page.getByRole('button', { name: 'Start upload' }).click();
 
-  // The import says what became of every file.
+  // The import says what became of every file, and keeps what may be missed apart from the rest.
   await expect(page.getByText('Imported 1 series')).toBeVisible({ timeout: 90_000 });
-  await expect(page.getByText('1 file not imported')).toBeVisible();
-  await expect(page.getByText('damaged.nii')).toBeVisible();
+  const files = (title) => page.getByRole('heading', { name: title, exact: true }).locator('xpath=following-sibling::ul[1]').getByRole('listitem');
+  await expect(files('Not imported')).toHaveText([/^damaged\.nii/]);
+  await expect(files('Left out, not needed for planning')).toHaveText([/^photo\.jpg.*Pictures are not medical images/]);
   await expect(page.getByText(/T1/).first()).toBeVisible();
 
   await page.getByRole('tab', { name: /Segmentation/ }).click();
@@ -125,9 +130,8 @@ test('series are corrected, registered, downloaded and deleted', async ({ page, 
   const row = (name) => page.getByRole('listitem').filter({ has: page.getByRole('button', { name, exact: true }) });
   await expect(row('T1').getByText('Reference', { exact: true })).toBeVisible();
 
-  // The files do not say how the two examinations relate, so the CT has to be aligned.
-  const unknown = page.getByRole('button', { name: 'Alignment with the reference series is unknown.' });
-  await unknown.click();
+  // A NIfTI file does not say which examination it comes from, so nobody knows whether the CT fits to it.
+  await page.getByRole('button', { name: 'Check whether it is aligned with the reference series.' }).click();
   await row('CT').getByRole('button', { name: 'Register this series' }).click();
   await page.getByRole('dialog', { name: 'Register two series' }).getByRole('button', { name: 'Start registration' }).click();
   await expect(page.getByText('Waiting for your decision')).toBeVisible({ timeout: 90_000 });
@@ -139,7 +143,7 @@ test('series are corrected, registered, downloaded and deleted', async ({ page, 
   await expect(row('CT').getByText(/aligned with the reference series/)).toBeVisible();
 
   // The sequence was guessed from the image; a person knows better.
-  await row('T1').getByRole('button', { name: 'Sequence was guessed from the image. Check it.' }).click();
+  await row('T1').getByRole('button', { name: 'The sequence is a guess. Check it.' }).click();
   await row('T1').getByLabel('Sequence').click();
   await page.getByRole('option', { name: 'T1 with contrast' }).click();
   await expect(page.getByText('Sequence corrected')).toBeVisible();

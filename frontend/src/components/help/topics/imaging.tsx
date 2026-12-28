@@ -23,6 +23,7 @@ export const imaging: HelpTopic = {
             ]}
           />
           <p>Files are recognized by their content, not by their extension, so DICOM files without one are fine. Folders and ZIP archives can be nested. Leave a study or a disc as you received it; there is no need to sort anything. What does not belong to the images, such as a viewer program, is left out and listed.</p>
+          <p>Some images consist of several files, such as an .hdr with its .img file, or a diffusion series with its bval and bvec files. Upload them together, as one folder, and do not rename them.</p>
           <p>Pictures such as JPEG or PNG are refused: they carry no position and no scale.</p>
           <p>Unless the operator of your server set other limits, one file may have up to 8 GB, and one upload up to 20 GB and 20,000 files.</p>
         </>
@@ -101,13 +102,14 @@ export const imaging: HelpTopic = {
               ['The sequence is a guess', 'The header does not name the sequence clearly, and NeurOptra inferred it. Correct it if it is wrong.'],
               ['It is not known whether contrast agent was given', 'The images were calculated from a series that was not part of the upload. Find out before you compare them with others.'],
               ['Not aligned with the reference series', 'The series was not acquired together with the reference series, so an overlay would be wrong. Register it.'],
+              ['Check whether it is aligned', 'The files do not say whether the series fits the reference series. This is usual for NIfTI and NRRD. Compare the two in the workstation, and register the series if it does not match.'],
               ['Projection through thick slabs', 'Each slice sums up a block of tissue. Do not measure, segment or plan on it.'],
               ['Missing slices, uneven spacing', 'Everything built from the series is distorted there. Export the study again, completely.'],
               ['Values are not Hounsfield units', 'Thresholds for bone and soft tissue do not work on this CT.'],
               ['Text in the images', 'It may name the patient, and it cannot be removed.'],
             ]}
           />
-          <p>Errors come first, then warnings. Notes without a warning sign are for information and need no action.</p>
+          <p>Errors come first, then warnings. Notes without a warning sign are for information.</p>
         </>
       ),
     },
