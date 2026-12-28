@@ -171,6 +171,19 @@ class UploadOut(Model):
     expires_at: datetime
 
 
+class OpenUploadOut(Model):
+    """An upload somebody can continue or give up. The files are listed by the upload itself."""
+
+    id: str
+    status: Literal["receiving", "failed"]
+    created_by: PersonRef | None
+    created_at: datetime
+    expires_at: datetime
+    file_count: int
+    total_bytes: int
+    received_bytes: int
+
+
 # ---------------------------------------------------------------------------- collaboration
 
 

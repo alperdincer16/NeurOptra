@@ -56,15 +56,29 @@ _FEATURES: dict[str, tuple[str, ...]] = {
     "reports": (),
     "presentations": (),
 }
+# These are done by background jobs, which start only when somebody takes them
+_BACKGROUND = frozenset({"import", "registration", "segmentation", "meshing", "sample_cases"})
+
+
+def _standstill(rt: Runtime) -> str:
+    """Why background jobs would not start now, or an empty text."""
+    try:
+        workers = rt.runner.backend.workers(limit=1)
+    except Exception as exc:
+        log.warning("The workers cannot be asked (%s)", type(exc).__name__)
+        return "The queue for background jobs does not answer. Jobs wait until it does."
+    if workers == 0:
+        return "No background worker is running. Jobs wait until one is started."
+    return ""
 
 
 def _features(rt: Runtime) -> dict[str, Feature]:
-    found = {
-        name: Feature(available=True, reason="")
-        if engine.available(*targets)
-        else Feature(available=False, reason="This function is not installed on this server.")
-        for name, targets in _FEATURES.items()
-    }
+    standstill, found = _standstill(rt), {}
+    for name, targets in _FEATURES.items():
+        reason = standstill if name in _BACKGROUND else ""
+        if not engine.available(*targets):
+            reason = "This function is not installed on this server."
+        found[name] = Feature(available=not reason, reason=reason)
     found["email"] = (
         Feature(available=True, reason="")
         if rt.mailer.available

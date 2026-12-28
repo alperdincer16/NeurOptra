@@ -42,6 +42,10 @@ class Backend(Protocol):
     def check(self) -> None:
         """Raises when jobs cannot be handed over."""
 
+    def workers(self, *, limit: int | None = None) -> int | None:
+        """How many workers answer. ``limit`` stops asking after that many, which is quicker. None
+        when this process does the work itself."""
+
     def close(self) -> None: ...
 
 
@@ -59,6 +63,9 @@ class InlineBackend:
         execute(self._rt, job_id)
 
     def check(self) -> None:
+        return None
+
+    def workers(self, *, limit: int | None = None) -> None:
         return None
 
     def close(self) -> None:
@@ -111,6 +118,9 @@ class ThreadBackend:
         if self._stop.is_set():
             raise RuntimeError("The job threads are shutting down")
 
+    def workers(self, *, limit: int | None = None) -> None:
+        return None
+
     def close(self) -> None:
         """Running jobs stop at their next report and go back to the queue."""
         self._stop.set()
@@ -148,6 +158,11 @@ class CeleryBackend:
     def check(self) -> None:
         with self._app.connection_for_write() as connection:
             connection.ensure_connection(max_retries=1, timeout=3)
+
+    def workers(self, *, limit: int | None = None) -> int:
+        """They answer within milliseconds, also while they are busy."""
+        self.check()  # fails sooner than the question itself when the broker is away
+        return len(self._app.control.broadcast("ping", reply=True, timeout=1, limit=limit) or ())
 
     def close(self) -> None:
         self._app.close()

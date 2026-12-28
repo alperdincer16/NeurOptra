@@ -36,9 +36,14 @@ from neuroptra.services import sharing
 router = APIRouter()
 
 
+def _who(share: Share) -> dict[str, Any]:
+    """With the address, because the person may be unknown to those who read the audit trail."""
+    return {"user_id": share.user_id, "email": share.user.email}
+
+
 def _terms(share: Share) -> dict[str, Any]:
     return {
-        "user_id": share.user_id,
+        **_who(share),
         "permission": share.permission,
         "expires_at": share.expires_at.isoformat(timespec="seconds") if share.expires_at else None,
     }
@@ -75,8 +80,8 @@ def revoke_share(ctx: ShareView) -> None:
     if ctx.item.user_id != ctx.user.id:
         ctx.require("owner")
     share = ctx.lock()
+    ctx.audit("share.deleted", "share", share.id, _who(share))
     ctx.db.delete(share)
-    ctx.audit("share.deleted", "share", share.id, {"user_id": share.user_id})
 
 
 # -------------------------------------------------------------------------------- comments

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-from support import PASSWORD, Browser, World, token_of
+from support import PASSWORD, Browser, World, token_of, turn_on_mfa
 
 from neuroptra import clock
 from neuroptra.jobs import maintenance
@@ -139,6 +139,49 @@ def test_moving_cases_to_another_member(world, home, admin):
     assert reader.get(f"/cases/{cases[1]}").json()["permission"] == "view"
     assert "case.transferred" in staying.audit(cases[0])
     admin.get(f"/cases/{cases[0]}", 404)
+
+
+def test_a_member_who_lost_the_second_factor(world, home, admin, alice):
+    member = world.person("member", institution=home)
+    path = f"/institution/members/{member.user['id']}/reset-mfa"
+    assert admin.post(path, status=409).json()["code"] == "mfa_not_enabled"
+    turn_on_mfa(member)
+    credentials = {"email": "member@example.org", "password": PASSWORD}
+    assert world.anonymous().post("/auth/login", credentials, 200).json()["status"] == "mfa_required"
+
+    member.post(path, status=404)  # only administrators, and only for their own members
+    alice.post(path, status=404)
+    world.person("other", institution=world.institution(name="Away"), role="admin").post(path, status=404)
+    assert member.get("/account").json()["mfa_enabled"]
+
+    changed = admin.post(path, status=200).json()
+    assert changed["email"] == "member@example.org" and changed["mfa_enabled"] is False
+    member.get("/account", 401)  # signed out everywhere
+    assert member.sign_in("member@example.org")["status"] == "authenticated"
+    assert world.outbox()[0].to == "member@example.org" and "turned off" in world.outbox()[0].subject
+    [entry] = admin.get("/institution/audit?action=institution.member_second_factor_reset").json()["items"]
+    assert entry["user"]["email"] == "chief@example.org" and entry["resource_id"] == member.user["id"]
+
+
+def test_a_new_second_factor_is_required_where_the_policy_says_so(world, home, admin):
+    member = world.person("member", institution=home)
+    turn_on_mfa(member)
+    turn_on_mfa(admin)
+    settings_of(admin, require_mfa=True)
+    admin.post(f"/institution/members/{member.user['id']}/reset-mfa", status=200)
+    assert member.sign_in("member@example.org")["status"] == "mfa_enrollment_required"
+    assert member.get("/cases", 401).json()["code"] == "mfa_enrollment_required"
+
+
+def test_administrators_cannot_reset_their_own_second_factor(world, home, admin):
+    """An unattended screen must not be enough to turn it off."""
+    turn_on_mfa(admin)
+    path = f"/institution/members/{admin.user['id']}/reset-mfa"
+    assert admin.post(path, status=409).json()["code"] == "own_account"
+    assert admin.get("/account").json()["mfa_enabled"]
+    second = world.person("second", institution=home, role="admin")
+    second.post(path, status=200)
+    admin.get("/account", 401)
 
 
 # ---------------------------------------------------------------------------------- policy

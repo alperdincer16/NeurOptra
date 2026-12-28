@@ -125,6 +125,34 @@ def change_member(
     return member
 
 
+def reset_second_factor(rt: Runtime, db: Session, admin: User, member_id: str, ip: str | None) -> User:
+    """For a member who lost phone and recovery codes. Their password alone is enough after this, so
+    they get an email about it, and an institution that requires a second factor has them set up a
+    new one the next time they sign in."""
+    if member_id == admin.id:
+        # Otherwise an unattended screen would be enough to turn it off without a code
+        raise conflict(
+            "own_account",
+            "You cannot reset your own second factor. Use your account settings, or ask another "
+            "administrator.",
+        )
+    member = lock_row(db, User, member_id)
+    assert member is not None
+    if not member.mfa_enabled:
+        raise conflict("mfa_not_enabled", "This member does not use two-factor authentication.")
+    accounts.remove_second_factor(rt, db, member)
+    rt.audit(
+        db,
+        "institution.member_second_factor_reset",
+        user=admin,
+        resource_type="user",
+        resource_id=member.id,
+        ip=ip,
+    )
+    db.flush()
+    return member
+
+
 def transfer_cases(
     rt: Runtime, db: Session, admin: User, member: User, target_id: str, ip: str | None
 ) -> int:

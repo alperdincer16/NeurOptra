@@ -145,6 +145,20 @@ def _list_models(settings: Settings, rows: list[tuple[str, str, str]]) -> str | 
     return None
 
 
+def _count_workers(rt: Runtime, rows: list[tuple[str, str, str]]) -> str | None:
+    """Adds the number of workers to the list. Returns a warning when there is none."""
+    try:
+        workers = rt.runner.backend.workers()
+    except Exception:  # the check of the queue has said why
+        return None
+    if workers is None:
+        return None
+    rows.append(("Workers", str(workers), ""))
+    if workers:
+        return None
+    return "No background worker answers. Imports and other jobs wait until one is started."
+
+
 def _check_config(_: argparse.Namespace) -> int:
     with _runtime(current=False) as rt:
         settings, states = rt.settings, check_services(rt)
@@ -152,6 +166,7 @@ def _check_config(_: argparse.Namespace) -> int:
         titles = {"database": "Database", "storage": "File storage", "queue": "Background jobs"}
         for name, place in _places(settings).items():
             rows.append((titles[name], place, states[name].word))
+        warnings = [_count_workers(rt, rows)]
         if settings.smtp_configured:
             mail = f"{settings.smtp_host}:{settings.smtp_port}, {settings.smtp_security}"
         elif settings.dev_outbox_enabled:
@@ -162,7 +177,7 @@ def _check_config(_: argparse.Namespace) -> int:
         rows.append(("Master key", rt.master_keys.current_id, ""))
         if settings.trusted_proxies:
             rows.append(("Trusted proxies", settings.trusted_proxies, ""))
-        warning = _list_models(settings, rows)
+        warnings.append(_list_models(settings, rows))
     for title, value, word in rows:
         print(f"{title:<17}{value}{f'  [{word}]' if word else ''}")
     for name, state in states.items():
@@ -170,7 +185,7 @@ def _check_config(_: argparse.Namespace) -> int:
             print(f"\nThe {titles[name].lower()} cannot be used: {_reason(state.error)}", file=sys.stderr)
     if states["database"].word == PENDING:
         print(f"\n{_MIGRATE}", file=sys.stderr)
-    if warning is not None:  # everything else works without them, so the exit status stays the same
+    for warning in filter(None, warnings):  # not an error, so the exit status stays the same
         print(f"\nWarning: {warning}", file=sys.stderr)
     return 0 if all(state.word == OK for state in states.values()) else 1
 

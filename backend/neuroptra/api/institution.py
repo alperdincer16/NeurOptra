@@ -94,6 +94,12 @@ def update_member(
     return institutions.present_members(db, [changed])[0]
 
 
+@router.post("/members/{user_id}/reset-mfa")
+def reset_second_factor(member: Member, rt: RuntimeDep, db: DbSession, principal: Administrator) -> MemberOut:
+    changed = institutions.reset_second_factor(rt, db, principal.user, member.id, principal.ip)
+    return institutions.present_members(db, [changed])[0]
+
+
 @router.post("/members/{user_id}/transfer-cases")
 def transfer_cases(
     body: TransferIn, member: Member, rt: RuntimeDep, db: DbSession, principal: Administrator

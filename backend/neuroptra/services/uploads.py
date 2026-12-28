@@ -10,14 +10,21 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from neuroptra import clock
 from neuroptra.config import Settings
 from neuroptra.db import Database, Session, new_id
 from neuroptra.errors import ApiError, invalid
-from neuroptra.models import Upload, UploadChunk, UploadFile
-from neuroptra.schemas.cases import UploadFileIn, UploadFileOut, UploadOptions, UploadOut
+from neuroptra.models import Blob, Upload, UploadChunk, UploadFile, User
+from neuroptra.schemas.cases import (
+    OpenUploadOut,
+    UploadFileIn,
+    UploadFileOut,
+    UploadOptions,
+    UploadOut,
+)
+from neuroptra.schemas.common import PersonRef
 from neuroptra.storage.backends import BlobStore
 from neuroptra.storage.names import unique_names
 from neuroptra.storage.vault import CaseVault, remove_blobs
@@ -142,6 +149,51 @@ def present(db: Session, upload: Upload) -> UploadOut:
         options=upload.options,
         expires_at=upload.expires_at,
     )
+
+
+def unfinished(db: Session, case_id: str, *, limit: int = 50) -> list[OpenUploadOut]:
+    """What can still be continued, newest first. Until then its parts take up storage."""
+    query = select(Upload, User).outerjoin(User, User.id == Upload.created_by)
+    query = query.where(
+        Upload.case_id == case_id,
+        Upload.status.in_(("receiving", "failed")),
+        Upload.expires_at > clock.utcnow(),
+    )
+    rows = db.execute(query.order_by(Upload.created_at.desc(), Upload.id).limit(limit)).all()
+    ours = UploadFile.upload_id.in_([upload.id for upload, _ in rows])
+    announced = {
+        upload_id: (count, int(size))
+        for upload_id, count, size in db.execute(
+            select(UploadFile.upload_id, func.count(), func.sum(UploadFile.size))
+            .where(ours)
+            .group_by(UploadFile.upload_id)
+        )
+    }
+    arrived = {
+        upload_id: int(size)
+        for upload_id, size in db.execute(
+            select(UploadFile.upload_id, func.sum(Blob.size))
+            .join(UploadChunk, UploadChunk.file_id == UploadFile.id)
+            .join(Blob, Blob.id == UploadChunk.blob_id)
+            .where(ours)
+            .group_by(UploadFile.upload_id)
+        )
+    }
+    return [
+        OpenUploadOut(
+            id=upload.id,
+            status=upload.status,
+            created_by=PersonRef(id=person.id, full_name=person.full_name) if person else None,
+            created_at=upload.created_at,
+            expires_at=upload.expires_at,
+            file_count=announced[upload.id][0],
+            total_bytes=announced[upload.id][1],
+            received_bytes=arrived.get(upload.id, 0),
+        )
+        for upload, person in rows
+        # A failed import whose files are gone has nothing left to continue
+        if upload.status == "receiving" or upload.id in arrived
+    ]
 
 
 def expected_size(upload: Upload, file: UploadFile, index: int) -> int:

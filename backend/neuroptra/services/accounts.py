@@ -620,6 +620,15 @@ def disable_mfa(rt: Runtime, db: Session, user: User, password: str, code: str, 
     rt.send_after_commit(db, rt.messages.mfa_disabled(user.email))
 
 
+def remove_second_factor(rt: Runtime, db: Session, user: User) -> None:
+    """For a locked account whose owner lost phone and recovery codes. Whoever calls this makes
+    sure that it is asked for by them, and records it."""
+    totp.disable(db, user)
+    rt.sessions.end_all(db, user.id)
+    if rt.mailer.available:
+        rt.send_after_commit(db, rt.messages.mfa_disabled(user.email))
+
+
 def replace_recovery_codes(rt: Runtime, db: Session, user: User, code: str, ip: str | None) -> list[str]:
     if not user.mfa_enabled:
         raise conflict("mfa_not_enabled", "Two-factor authentication is not turned on.")
@@ -717,11 +726,8 @@ def reset_second_factor(rt: Runtime, db: Session, email: str) -> bool:
         raise ApiError(404, "not_found", "There is no account with this address.")
     if not user.mfa_enabled:
         return False
-    totp.disable(db, user)
-    db.execute(delete(UserSession).where(UserSession.user_id == user.id))
+    remove_second_factor(rt, db, user)
     _audit_operator(rt, db, "auth.second_factor_disabled", user, ("user", user.id))
-    if rt.mailer.available:
-        rt.send_after_commit(db, rt.messages.mfa_disabled(user.email))
     return True
 
 

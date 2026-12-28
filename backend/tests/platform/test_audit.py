@@ -164,6 +164,39 @@ def test_opening_a_case_is_recorded_once_per_visit(alice, bob):
     assert [entry["user"]["email"] for entry in entries].count("bob@example.org") == 1
 
 
+def test_seeing_the_list_of_cases_is_not_opening_them(alice, bob):
+    cases = [alice.case(case_identifier=f"C-{number}") for number in range(2)]
+    for case in cases:
+        alice.series(case)
+        alice.share(case, bob)
+
+    def openings(case: str) -> int:
+        entries = alice.get(f"/cases/{case}/audit?action=case.accessed").json()["items"]
+        return [entry["user"]["email"] for entry in entries].count("bob@example.org")
+
+    assert bob.get("/cases").json()["total"] == 2
+    for case in cases:
+        bob.get(f"/cases/{case}/thumbnail")
+    assert [openings(case) for case in cases] == [0, 0]
+    bob.get(f"/cases/{cases[0]}")
+    assert [openings(case) for case in cases] == [1, 0]
+
+
+def test_the_trail_names_who_got_access(alice, bob):
+    case = alice.case()
+    share = alice.share(case, bob)
+    alice.patch(f"/shares/{share['id']}", {"permission": "edit"})
+    alice.delete(f"/shares/{share['id']}")
+    entries = alice.get(f"/cases/{case}/audit?action=share").json()["items"][::-1]
+    assert [entry["action"] for entry in entries] == ["share.created", "share.updated", "share.deleted"]
+    person = {"user_id": bob.user["id"], "email": "bob@example.org"}
+    assert [entry["detail"] for entry in entries] == [
+        {**person, "permission": "view", "expires_at": None},
+        {**person, "permission": "edit", "expires_at": None},
+        person,
+    ]
+
+
 def test_filtering_and_paging(admin, world):
     for number in range(7):
         world.anonymous().post("/auth/login", {"email": "chief@example.org", "password": f"{number}"})

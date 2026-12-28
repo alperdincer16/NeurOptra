@@ -115,6 +115,7 @@ class ModelInfo(Model):
     reason: str
     license: str
     intended_use: str
+    source: str | None = None
 
 
 class SystemCapabilities(Model):

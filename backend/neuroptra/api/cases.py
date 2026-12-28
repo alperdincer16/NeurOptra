@@ -18,6 +18,7 @@ from neuroptra.deps import (
     CaseContext,
     CaseContribute,
     CaseEdit,
+    CaseListed,
     CaseOwner,
     CaseView,
     DbSession,
@@ -183,7 +184,7 @@ def duplicate_case(body: CaseDuplicateIn, ctx: CaseContribute) -> CaseOut:
 
 
 @router.get("/{case_id}/thumbnail")
-def read_thumbnail(ctx: CaseView, request: Request) -> Response:
+def read_thumbnail(ctx: CaseListed, request: Request) -> Response:
     """The picture somebody saved from the workstation, or a slice of the reference series."""
     blob_id, media_type = ctx.case.thumbnail_blob_id, ctx.case.thumbnail_type or "image/png"
     if blob_id is None and ctx.case.reference_series_id:

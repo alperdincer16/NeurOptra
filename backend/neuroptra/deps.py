@@ -355,7 +355,7 @@ def _log_access(rt: Runtime, principal: Principal, case: Case) -> None:
 
 
 def _open_case(
-    rt: Runtime, db: Session, principal: Principal, case_id: str, need: Need, what: str
+    rt: Runtime, db: Session, principal: Principal, case_id: str, need: Need, what: str, *, log: bool = True
 ) -> tuple[Case, Permission]:
     found = find_case(db, principal.user, case_id)
     db.commit()
@@ -363,7 +363,8 @@ def _open_case(
         raise not_found(what)
     case, permission = found
     check_permission(principal.user, permission, need)
-    _log_access(rt, principal, case)
+    if log:
+        _log_access(rt, principal, case)
     return case, permission
 
 
@@ -381,9 +382,9 @@ def _with_signature(guard: Callable[..., Any], param: str) -> Callable[..., Any]
     return guard
 
 
-def _case(need: Need) -> Any:
+def _case(need: Need, *, log: bool = True) -> Any:
     def guard(rt: Runtime, db: Session, principal: Principal, case_id: str) -> CaseContext:
-        case, permission = _open_case(rt, db, principal, case_id, need, "case")
+        case, permission = _open_case(rt, db, principal, case_id, need, "case", log=log)
         return CaseContext(rt, db, principal, case, permission)
 
     return Depends(_with_signature(guard, "case_id"))
@@ -405,6 +406,9 @@ def _item(model: type[M], param: str, need: Need, what: str) -> Any:
 
 
 CaseView = Annotated[CaseContext, _case("view")]
+# For what a list shows about a case. Somebody who sees the list has not opened every case in it, and
+# the audit trail must not say so
+CaseListed = Annotated[CaseContext, _case("view", log=False)]
 CaseContribute = Annotated[CaseContext, _case("contribute")]
 CaseEdit = Annotated[CaseContext, _case("edit")]
 CaseOwner = Annotated[CaseContext, _case("owner")]

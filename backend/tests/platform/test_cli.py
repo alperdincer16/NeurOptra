@@ -16,6 +16,7 @@ from support import PASSWORD, SECRETS, Browser, code_of, tamper, test_settings, 
 
 from neuroptra import audit, cli, clock, engine
 from neuroptra.config import BACKEND_DIR, generate_master_key
+from neuroptra.jobs.runner import InlineBackend
 from neuroptra.models import Institution, User
 from neuroptra.runtime import Runtime
 
@@ -195,6 +196,16 @@ def test_the_state_of_the_server(run):
     assert "geheim" not in output + problem and "Traceback" not in problem
     status, _, problem = run("verify-audit", database_url=away)
     assert status == 1 and "The database refused:" in problem and "Traceback" not in problem
+
+
+def test_the_number_of_workers(run, monkeypatch):
+    """Without one every job waits forever, and nothing else would say so."""
+    assert "Workers" not in run("check-config")[1]  # jobs run in the process of the API
+    for answer, line, warned in ((lambda *_: 2, "2", False), (lambda *_: 0, "0", True)):
+        monkeypatch.setattr(InlineBackend, "workers", answer)
+        status, output, problem = run("check-config")
+        assert status == 0 and f"\nWorkers          {line}\n" in output
+        assert ("No background worker answers" in problem) is warned
 
 
 def test_installed_models(run, tmp_path, monkeypatch):

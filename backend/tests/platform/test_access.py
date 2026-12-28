@@ -37,7 +37,7 @@ OWNER_ONLY = {
     ("DELETE", "/api/comments/{comment_id}"),  # or its author
     ("DELETE", "/api/meshes/{mesh_id}"),  # when it was made from images
 }
-UPLOAD = ("GET", "/api/uploads/{upload_id}")  # part of changing a case
+PART_OF_EDITING = {("GET", "/api/uploads/{upload_id}"), ("GET", "/api/cases/{case_id}/uploads")}
 CASE_PARAMETERS = {
     "case_id", "upload_id", "job_id", "series_id", "registration_id", "segmentation_id", "mesh_id",
     "mesh_version_id", "tractogram_id", "plan_id", "share_id", "comment_id",
@@ -198,7 +198,7 @@ def test_people_who_may_only_view_cannot_change_anything(app, scene):
             assert status == 204
         elif key in OPEN_TO_VIEW_SHARES:
             assert status != 403, key
-        elif key[0] == "GET" and key not in OWNER_ONLY | {UPLOAD}:
+        elif key[0] == "GET" and key not in OWNER_ONLY | PART_OF_EDITING:
             assert status == 200, key
         elif key == ("DELETE", "/api/meshes/{mesh_id}"):
             assert (status, code) == (403, "view_only")  # with an imported one, "edit" would do
@@ -215,7 +215,7 @@ def test_the_role_viewer_cannot_change_anything_even_with_edit_permission(app, w
             assert status == 204
         elif key in OPEN_TO_VIEWERS:
             assert status != 403, key
-        elif key[0] == "GET" and key not in OWNER_ONLY | {UPLOAD}:
+        elif key[0] == "GET" and key not in OWNER_ONLY | PART_OF_EDITING:
             assert status == 200, key
         else:
             assert (status, code) == (403, "read_only_role"), key

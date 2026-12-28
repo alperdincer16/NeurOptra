@@ -16,7 +16,7 @@ from neuroptra.deps import CaseEdit, ItemContext, JobEdit, JobView, UploadEdit
 from neuroptra.errors import ApiError, conflict, invalid, not_found
 from neuroptra.jobs.control import cancel
 from neuroptra.models import Job, Series, Upload, UploadChunk, UploadFile
-from neuroptra.schemas.cases import JobOut, UploadIn, UploadOut
+from neuroptra.schemas.cases import JobOut, OpenUploadOut, UploadIn, UploadOut
 from neuroptra.services import cases, uploads
 
 router = APIRouter()
@@ -57,6 +57,11 @@ def create_upload(ctx: CaseEdit, raw: Annotated[bytes, Depends(_file_list)]) -> 
         {"files": len(wanted.files), "bytes": total, "deidentify": wanted.options.deidentify},
     )
     return uploads.present(db, upload)
+
+
+@router.get("/cases/{case_id}/uploads", tags=["Uploads"])
+def list_unfinished_uploads(ctx: CaseEdit) -> list[OpenUploadOut]:
+    return uploads.unfinished(ctx.db, ctx.case.id)
 
 
 @router.get("/uploads/{upload_id}", tags=["Uploads"])

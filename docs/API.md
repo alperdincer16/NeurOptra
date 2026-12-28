@@ -123,6 +123,7 @@ characters, not containing the email's local part, not in the bundled common-pas
 | PATCH | /institution/settings | `Settings = {idle_timeout_minutes: 5..240, require_mfa: bool, allow_external_sharing: bool, max_share_days: int\|null, archived_retention_days: int\|null, force_deidentification: bool}` |
 | GET | /institution/members | `[User & {disabled, last_login_at, case_count}]` |
 | PATCH | /institution/members/{user_id} | `{role?, disabled?}`; an institution always keeps one active admin (409 `last_admin`) |
+| POST | /institution/members/{user_id}/reset-mfa | `User & {…}` as above. Turns off the second factor of a member who lost it, ends all their sessions and sends them an email. 409 `own_account` for oneself, `mfa_not_enabled` |
 | POST | /institution/members/{user_id}/transfer-cases | `{to_user_id}` → `{transferred: n}` |
 | GET / POST | /institution/invitations | `[{id, email, role, expires_at, created_at}]`; POST `{email, role}` → 201 |
 | DELETE | /institution/invitations/{id} | 204 |
@@ -170,6 +171,7 @@ Resumable and chunked. Chunks are encrypted at rest the moment they arrive.
 | Method | Path | Body → Response |
 |---|---|---|
 | POST | /cases/{id}/uploads | `{files: [{name, size}], options: UploadOptions}` → 201 `Upload` |
+| GET | /cases/{id}/uploads | Uploads of this case that were not finished, newest first: `[{id, status: "receiving"\|"failed", created_by, created_at, expires_at, file_count, total_bytes, received_bytes}]`. Needs edit access |
 | GET | /uploads/{id} | `Upload` |
 | PUT | /uploads/{id}/files/{file_id}/chunks/{index} | raw bytes; optional `X-Chunk-SHA256` (mismatch 422 `checksum_mismatch`). Idempotent. 204 |
 | POST | /uploads/{id}/complete | 202 `Job` (kind `ingest`). 409 `incomplete_upload` listing what is missing |

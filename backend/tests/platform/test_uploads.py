@@ -11,7 +11,7 @@ from fake_imaging import image_file, mask_file, tract_file
 from sqlalchemy import func, select
 from support import test_settings
 
-from neuroptra import clock
+from neuroptra import clock, engine
 from neuroptra.jobs import maintenance
 from neuroptra.models import Blob, Upload, UploadChunk
 from neuroptra.runtime import Runtime
@@ -142,6 +142,45 @@ def test_uploads_expire_when_nobody_continues_them(alice, rt):
     maintenance.cleanup(rt)
     alice.get(f"/uploads/{upload['id']}", 404)
     assert stored(rt) == 0
+
+
+def test_unfinished_uploads_are_listed(alice, bob, rt):
+    """So that somebody can continue or give up what was begun in another browser."""
+    case, other = alice.case(), alice.case()
+    alice.share(case, bob, "edit")
+    alice.series(case)  # finished
+    first = start(alice, case, {"Mustermann.npz": MIB + 4, "b": 10})
+    alice.chunk(first["id"], first["files"][0]["id"], 1, b"data")
+    clock.shift(timedelta(minutes=1))
+    second = start(bob, case, {"c": 3})
+    start(alice, other, {"d": 1})
+    listed = bob.get(f"/cases/{case}/uploads").json()
+    assert [item["id"] for item in listed] == [second["id"], first["id"]]
+    expected = {"status": "receiving", "file_count": 2, "total_bytes": MIB + 14, "received_bytes": 4}
+    assert listed[1].items() >= expected.items()
+    assert listed[1]["created_by"] == {"id": alice.user["id"], "full_name": alice.user["full_name"]}
+    assert "Mustermann" not in str(listed)
+    alice.delete(f"/uploads/{second['id']}")
+    clock.shift(timedelta(hours=24))
+    alice.sign_in("alice@example.org")
+    assert alice.get(f"/cases/{case}/uploads").json() == []
+
+
+def test_a_failed_import_is_listed_while_it_can_be_repeated(alice, monkeypatch):
+    def crash(*_):
+        raise RuntimeError("no memory")
+
+    case = alice.case()
+    with monkeypatch.context() as patch:
+        patch.setitem(engine.overrides, "imaging.ingest:ingest_files", crash)
+        alice.upload(case, {"a.npz": image_file()}, status="failed")
+    [listed] = alice.get(f"/cases/{case}/uploads").json()
+    assert listed["status"] == "failed" and listed["received_bytes"] == listed["total_bytes"] > 0
+    alice.job(alice.post(f"/uploads/{listed['id']}/complete", status=202).json())
+    assert alice.get(f"/cases/{case}/uploads").json() == []
+
+    alice.upload(case, {"broken.npz": b"not an image"}, status="failed")  # its files are of no use
+    assert alice.get(f"/cases/{case}/uploads").json() == []
 
 
 def test_limits(alice, app, database_url, tmp_path):
