@@ -3,11 +3,14 @@
 Prints the tables of docs/validation/imaging.md. Load the studies first:
 
     python scripts/fetch_public_data.py STUDY --out DIR     for every study it lists
-    python scripts/validate_imaging.py DIR                  everything but the pairs, ten minutes
+    python scripts/validate_imaging.py DIR                  everything but the pairs, a quarter of an hour
     python scripts/validate_imaging.py DIR --only meshes
-    python scripts/validate_imaging.py DIR --only pairs     every series with every other one, an hour
-    python scripts/validate_imaging.py DIR --only registration pairs \\
-        --studies ct-and-head-mr-2 ct-and-head-mr-3         two more persons with CT and MR
+    python scripts/validate_imaging.py DIR --only pairs --studies ct-and-head-mr
+                                                            every series of a person with every other one
+    python scripts/validate_imaging.py DIR --only strangers --most 50
+                                                            series of different persons, 50 random pairs
+
+A registration takes about 20 seconds.
 """
 
 from __future__ import annotations
@@ -41,38 +44,34 @@ from neuroptra.imaging.types import (
 from neuroptra.meshing.build import mask_from_mesh, mesh_from_mask
 from neuroptra.meshing.topology import to_manifold
 
-STUDIES = ("head-ct", "glioblastoma-mr", "brain-mr-segmented", "spine-ct", "ct-and-head-mr")
-MORE_STUDIES = ("ct-and-head-mr-2", "ct-and-head-mr-3")  # only on request
+WITH_CT_AND_MR = ("ct-and-head-mr", "ct-and-head-mr-2", "ct-and-head-mr-3", "spine-ct-and-mr")
+STUDIES = ("head-ct", "glioblastoma-mr", "brain-mr-segmented", "spine-ct", *WITH_CT_AND_MR)
+WITHOUT_BRAIN = ("body-ct-and-head-mr", "body-ct-and-head-mr-2")  # the CT ends at the jaw; on request
 FLIP = np.array([-1.0, -1.0, 1.0])  # between DICOM (LPS) and RAS
 
-# Study and description or sequence of the two series, moving first
+# Study and sequence of the two series, moving first
 SAME_PERSON = (
     ("glioblastoma-mr", "T1C", "glioblastoma-mr", "T1"),
     ("glioblastoma-mr", "T2", "glioblastoma-mr", "T1C"),
     ("glioblastoma-mr", "FLAIR", "glioblastoma-mr", "T1C"),
     ("brain-mr-segmented", "T2", "brain-mr-segmented", "T1C"),
     ("brain-mr-segmented", "FLAIR", "brain-mr-segmented", "T1C"),
-    ("ct-and-head-mr", "T2", "ct-and-head-mr", "T1"),
-    ("ct-and-head-mr", "T1C", "ct-and-head-mr", "T1"),
-    ("ct-and-head-mr", "T1", "ct-and-head-mr", "CT"),
-    ("ct-and-head-mr", "T2", "ct-and-head-mr", "CT"),
-    ("ct-and-head-mr", "T1C", "ct-and-head-mr", "CT"),
-    *((study, moving, study, "T1") for study in MORE_STUDIES for moving in ("T2", "FLAIR", "T1C")),
-    *((study, moving, study, "CT") for study in MORE_STUDIES for moving in ("T1", "T2", "FLAIR", "T1C")),
+    *((study, moving, study, "T1") for study in WITH_CT_AND_MR for moving in ("T2", "T1C")),
+    *((study, moving, study, "CT") for study in WITH_CT_AND_MR for moving in ("T1", "T2", "T1C")),
 )
 UNRELATED = (
     ("glioblastoma-mr", "T1C", "head-ct", "CT"),
     ("glioblastoma-mr", "T1C", "brain-mr-segmented", "T1C"),
     ("brain-mr-segmented", "T1C", "spine-ct", "CT"),
     ("head-ct", "CT", "spine-ct", "CT"),
+    *((study, "T1", study, "CT") for study in WITHOUT_BRAIN),
 )
 # Three series A, B, C: B to A after C to B must do the same as C to A
 LOOPS = (
     ("glioblastoma-mr", "T1", "T1C", "T2"),
     ("glioblastoma-mr", "T1", "T1C", "FLAIR"),
     ("brain-mr-segmented", "T1C", "T2", "FLAIR"),
-    ("ct-and-head-mr", "CT", "T1", "T2"),
-    *((study, "CT", "T1", moving) for study in MORE_STUDIES for moving in ("T2", "FLAIR")),
+    *((study, "CT", "T1", "T2") for study in WITH_CT_AND_MR),
 )
 # Pairs whose moving scan is displaced on purpose, to see whether the registration finds back
 DISPLACED = (
@@ -103,8 +102,8 @@ def table(head: Iterable[str], rows: Iterable[Iterable[object]]) -> None:
 class Data:
     """Imports each study once."""
 
-    def __init__(self, folder: Path, work: Path, names: Sequence[str] = STUDIES) -> None:
-        self.folder, self.work, self.names = folder, work, names
+    def __init__(self, folder: Path, work: Path, names: Sequence[str], most: int | None) -> None:
+        self.folder, self.work, self.names, self.most = folder, work, names, most
         self.results: dict[str, tuple[IngestResult, list[Path], float]] = {}
 
     def study(self, name: str) -> tuple[IngestResult, list[Path], float]:
@@ -253,7 +252,7 @@ def check_registration(data: Data) -> None:
         """Those whose studies were asked for."""
         return [pair for pair in pairs if all(pair[place] in data.names for place in places)]
 
-    for title, pairs in (("Same person", SAME_PERSON), ("Unrelated scans", UNRELATED)):
+    for title, pairs in (("Same person", SAME_PERSON), ("Little or nothing in common", UNRELATED)):
         rows = []
         for pair in wanted(pairs, 0, 2):
             found, seconds = run(*pair)
@@ -357,72 +356,136 @@ def spread(values: Iterable[float | int | None], unit: str, digits: int = 0) -> 
     return f"{min(known):.{digits}f} to {max(known):.{digits}f} {unit}" if known else "none"
 
 
-def check_pairs(data: Data) -> None:
-    """Registers every series with every other one, also with the sides of one of them swapped.
+class Pairs:
+    """Registers pairs of series and sums up the verdicts by the kind of pair."""
 
-    The verdict has to tell the persons apart and must not let swapped sides pass.
-    """
-    print("### Every series with every other one\n")
-    series = [
-        (name, f"{name} {volume.description or volume.sequence}", volume)
-        for name in data.names
-        for volume in data.study(name)[0].volumes
-    ]
-    kinds = ("same person", "same person, sides swapped", "different persons")
-    found: dict[str, list[tuple[str, str, RegistrationResult]]] = {kind: [] for kind in kinds}
+    FACTS = (
+        *("Moving", "Fixed", "Verdict", "Inverse consistency", "Overlap", "Loss when displaced"),
+        *("Mirror image worse by", "Doubts"),
+    )
 
-    def run(kind: str, moving_name: str, moving: Volume, fixed_name: str, fixed: Volume) -> None:
-        result = register(fixed, moving, "rigid", NullProgress())
-        found[kind].append((moving_name, fixed_name, result))
-        print(f"{kind}: {moving_name} to {fixed_name}: {result.quality}", file=sys.stderr, flush=True)
+    def __init__(self, data: Data) -> None:
+        self.series = [
+            (study, f"{study} {volume.description or volume.sequence}", volume)
+            for study in data.names
+            for volume in sorted(data.study(study)[0].volumes, key=lambda volume: volume.modality != "CT")
+        ]
+        self.found: dict[str, list[tuple[str, str, RegistrationResult]]] = {}
 
-    for number, (study, moving_name, moving) in enumerate(series):
-        # The same grid, but the voxels run the other way: a file whose header names the wrong side
-        swapped = replace(moving, data=moving.data[::-1].copy(), frame_of_reference_uid=None)
-        for other, fixed_name, fixed in series[:number]:
-            if study != other:
-                run(kinds[2], moving_name, moving, fixed_name, fixed)
-                continue
-            run(kinds[0], moving_name, moving, fixed_name, fixed)
-            run(kinds[1], moving_name, swapped, fixed_name, fixed)
+    def run(self, kind: str, moving: int, fixed: int, swap: bool = False) -> RegistrationResult:
+        """With ``swap``, the voxels of the moving scan run the other way on the same grid, as in a
+        file whose header names the wrong side."""
+        volume = self.series[moving][2]
+        if swap:
+            volume = replace(volume, data=volume.data[::-1].copy(), frame_of_reference_uid=None)
+        result = register(self.series[fixed][2], volume, "rigid", NullProgress())
+        pair = (self.series[moving][1], self.series[fixed][1], result)
+        self.found.setdefault(kind, []).append(pair)
+        print(" | ".join((kind, *self.facts(*pair))), file=sys.stderr, flush=True)
+        return result
 
-    rows = []
-    for kind, results in found.items():
-        verdicts = [result.quality for *_, result in results]
-        rows.append(
-            (
-                kind,
-                len(results),
-                *(verdicts.count(verdict) for verdict in ("good", "review", "failed")),
-                spread((r.inverse_consistency_mm for *_, r in results), "mm", 1),
-                spread((percent(r, "Distinct optimum") for *_, r in results), "%"),
-                spread((percent(r, "Left and right") for *_, r in results), "%"),
-            )
+    @staticmethod
+    def facts(moving: str, fixed: str, result: RegistrationResult) -> tuple[str, ...]:
+        away, doubts = (
+            result.inverse_consistency_mm,
+            [name for name, passed, _ in result.checks if not passed],
         )
-    head = "Pairs of|Number|Good|Review|Failed|Inverse consistency|Loss when displaced|Mirror image worse by"
-    table(head.split("|"), rows)
-    print("Pairs that did not get the verdict they deserve:\n")
-    rows = []
-    for kind, results in found.items():
-        for moving_name, fixed_name, result in results:
-            if result.quality != ("good" if kind == "same person" else "failed"):
-                away = result.inverse_consistency_mm
-                doubts = ", ".join(name for name, passed, _ in result.checks if not passed)
-                rows.append(
-                    (
-                        kind,
-                        moving_name,
-                        fixed_name,
-                        result.quality,
-                        "none" if away is None else f"{away:.2f} mm",
-                        f"{100 * result.overlap_fraction:.0f} %",
-                        f"{percent(result, 'Distinct optimum')} %",
-                        f"{percent(result, 'Left and right')} %",
-                        doubts or "none",
-                    )
+        return (
+            moving,
+            fixed,
+            result.quality,
+            "none" if away is None else f"{away:.2f} mm",
+            f"{100 * result.overlap_fraction:.0f} %",
+            f"{percent(result, 'Distinct optimum')} %",
+            f"{percent(result, 'Left and right')} %",
+            ", ".join(doubts) or "none",
+        )
+
+    def show(self) -> None:
+        rows = []
+        for kind, results in sorted(self.found.items()):
+            verdicts = [result.quality for *_, result in results]
+            rows.append(
+                (
+                    kind,
+                    len(results),
+                    *(verdicts.count(verdict) for verdict in ("good", "review", "failed")),
+                    spread((r.inverse_consistency_mm for *_, r in results), "mm", 1),
+                    spread((percent(r, "Distinct optimum") for *_, r in results), "%"),
+                    spread((percent(r, "Left and right") for *_, r in results), "%"),
                 )
-    head = "Pair|Moving|Fixed|Verdict|Inverse consistency|Overlap|Loss when displaced|Mirror image worse by"
-    table([*head.split("|"), "Doubts"], rows)
+            )
+        head = "Pairs|Number|Good|Review|Failed|Inverse consistency|Loss when displaced|Mirror image worse by"
+        table(head.split("|"), rows)
+        print("Pairs that did not get the verdict they deserve:\n")
+        odd = [
+            (kind, *self.facts(*pair))
+            for kind, results in sorted(self.found.items())
+            for pair in results
+            if pair[2].quality != ("good" if " to " in kind else "failed")
+        ]
+        table(("Pair", *self.FACTS), odd)
+
+
+def check_pairs(data: Data) -> None:
+    """Every series of a person with every other one, also with the sides of one of them swapped.
+
+    Three series make a closed loop of independent registrations.
+    """
+    print("### Every series of a person with every other one\n")
+    pairs = Pairs(data)
+    known: dict[tuple[int, int], RegistrationResult] = {}
+    for last, (study, _, moving) in enumerate(pairs.series):
+        for first, (other, _, fixed) in enumerate(pairs.series[:last]):
+            if study == other and study in WITHOUT_BRAIN and fixed.modality == "CT":
+                pairs.run("CT without the brain", last, first)
+            elif study == other:
+                known[last, first] = pairs.run(f"{moving.modality} to {fixed.modality}", last, first)
+                pairs.run("Sides swapped", last, first, swap=True)
+    pairs.show()
+
+    loops: dict[tuple[str, str, str], list[tuple[float, float]]] = {}
+    for (last, first), direct in known.items():
+        points = tissue(pairs.series[last][2])
+        for between in range(first + 1, last):
+            there, back = known[last, between], known[between, first]
+            verdicts = {direct.quality, there.quality, back.quality}
+            if "failed" in verdicts:
+                continue
+            around = apply_affine(back.matrix @ there.matrix, points)
+            error = np.linalg.norm(around - apply_affine(direct.matrix, points), axis=1)
+            scans = " and ".join(sorted({pairs.series[n][2].modality for n in (last, between, first)}))
+            key = (pairs.series[last][0], scans, "all good" if verdicts == {"good"} else "review among them")
+            loops.setdefault(key, []).append((error.mean(), error.max()))
+    print("Closed loops of three separate registrations that did not fail:\n")
+    rows = [
+        (
+            *key,
+            len(errors),
+            f"{np.median([mean for mean, _ in errors]):.2f} mm",
+            f"{max(mean for mean, _ in errors):.2f} mm",
+            f"{max(largest for _, largest in errors):.2f} mm",
+        )
+        for key, errors in sorted(loops.items())
+    ]
+    head = "Study|Scans|Verdicts|Loops|Median of the mean errors|Largest mean error|Largest error anywhere"
+    table(head.split("|"), rows)
+
+
+def check_strangers(data: Data) -> None:
+    """Series of different persons, which the verdict has to reject."""
+    print("### Series of different persons\n")
+    pairs = Pairs(data)
+    strangers = [
+        (last, first)
+        for last, (study, *_) in enumerate(pairs.series)
+        for first, (other, *_) in enumerate(pairs.series[:last])
+        if study != other
+    ]
+    chosen = np.random.default_rng(3).permutation(len(strangers))[: data.most]
+    for number in sorted(chosen):
+        pairs.run("Different persons", *strangers[number])
+    pairs.show()
 
 
 def check_meshes(data: Data) -> None:
@@ -465,15 +528,17 @@ def main() -> None:
         "registration": check_registration,
         "meshes": check_meshes,
         "pairs": check_pairs,
+        "strangers": check_strangers,
     }
     parser.add_argument("data", type=Path, help="folder with the downloaded studies")
     parser.add_argument("--only", nargs="+", choices=list(checks), default=list(checks)[:3])
     parser.add_argument(
-        "--studies", nargs="+", choices=STUDIES + MORE_STUDIES, default=STUDIES, help="not for the meshes"
+        "--studies", nargs="+", choices=STUDIES + WITHOUT_BRAIN, default=STUDIES, help="not for the meshes"
     )
+    parser.add_argument("--most", type=int, metavar="N", help="of different persons, only N random pairs")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        data = Data(options.data, Path(work), options.studies)
+        data = Data(options.data, Path(work), options.studies, options.most)
         for name in options.only:
             checks[name](data)
 

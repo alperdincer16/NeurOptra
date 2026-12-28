@@ -177,6 +177,65 @@ def test_affine_mode_finds_a_change_of_size_and_reports_it() -> None:
     assert result.quality == "failed" and "Size" in failures(result)
 
 
+@pytest.mark.parametrize("lost", [False, True])
+def test_searches_that_disagree_are_repeated_thoroughly(monkeypatch: pytest.MonkeyPatch, lost: bool) -> None:
+    """The mirror image gets the same search. Otherwise it would look worse than it is."""
+    truth = movement((6, -4, 5), (4, -6, 8))
+    fixed, moving = scan("T1"), scan("T2", truth)
+    first = registration._prepare(fixed, 4.0)
+    asked = []
+
+    def search(small: registration._Scan, large: object, second: bool, thorough: bool = False) -> np.ndarray:
+        asked.append((second, thorough))
+        pose = np.linalg.inv(truth) if np.array_equal(small.values, first.values) else truth.copy()
+        pose[0, 3] += 60.0 * (lost and second and not thorough)
+        return pose
+
+    monkeypatch.setattr(registration, "_WORK_MM", 4.0)
+    monkeypatch.setattr(registration, "_search", search)
+    monkeypatch.setattr(registration, "_refine", lambda fixed, moving, start, rigid, report: start)
+    result = register(fixed, moving, "rigid", NullProgress())
+    again = [(False, True), (True, True), (False, True)]
+    assert asked == [(False, False), (True, False), *(again if lost else [(False, False)])]
+    assert result.inverse_consistency_mm == pytest.approx(0.0, abs=1e-9)
+    assert error(result, truth).max() < 1e-9
+
+
+@pytest.mark.parametrize(
+    ("contrast", "mirrored", "consistency", "quality"),
+    [
+        (0.25, 0.80, 0.4, "good"),
+        (0.25, 0.80, 2.5, "review"),
+        (0.12, 0.80, 2.5, "review"),
+        (0.12, 0.99, 0.4, "review"),
+        (0.12, 0.99, 2.5, "failed"),  # each of them could still be right, but not all together
+        (0.05, 0.80, 0.4, "failed"),
+        (0.25, 1.05, 0.4, "failed"),
+        (0.25, 0.80, 5.0, "failed"),
+    ],
+)
+def test_the_verdict_weighs_the_evidence(
+    contrast: float, mirrored: float, consistency: float, quality: str
+) -> None:
+    evidence = registration._Evidence(0.1, 0.8, 0.9, 0.95, contrast, mirrored, consistency)
+    volume = scan("T1")
+    verdict = registration._judge_result(evidence, np.eye(4), volume, volume, np.zeros(3), "rigid")
+    assert verdict.quality == quality
+    doubts = [name for name, passed, _ in verdict.checks if not passed]
+    assert ("Chance fit" in doubts) is (len(doubts) >= 3)
+
+
+@pytest.mark.parametrize(("apart", "quality"), [(6.5, "good"), (12.0, "review")])
+def test_slices_far_apart_are_never_good(apart: float, quality: str) -> None:
+    evidence = registration._Evidence(0.1, 0.8, 0.9, 0.95, 0.4, 0.7, 0.3)
+    dense = scan("T1")
+    sparse = scan("T2", affine=np.diag([2.5, 2.5, apart, 1.0]), dims=(76, 92, 12))
+    for fixed, moving in ((dense, sparse), (sparse, dense)):
+        verdict = registration._judge_result(evidence, np.eye(4), fixed, moving, np.zeros(3), "rigid")
+        assert verdict.quality == quality
+        assert ("Slice distance" in {name for name, passed, _ in verdict.checks if not passed}) is (apart > 8)
+
+
 FINE = pytest.param(2.0, marks=pytest.mark.slow)  # the voxel size in mm that users get
 
 
@@ -210,6 +269,9 @@ def test_hopeless_pairs_are_never_called_good(
     monkeypatch: pytest.MonkeyPatch, case: str, step: float
 ) -> None:
     monkeypatch.setattr(registration, "_WORK_MM", step)
+    if step > 2:  # the thorough search takes too long for the quick tests
+        search = registration._search
+        monkeypatch.setattr(registration, "_search", lambda a, b, second, thorough: search(a, b, second))
     fixed = scan("T1")
     if case == "other person":
         moving = scan("T2", movement((10, 0, 5), (10, 5, 0)), seed=7)

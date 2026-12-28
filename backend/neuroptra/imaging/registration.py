@@ -38,7 +38,7 @@ from neuroptra.imaging.types import (
     Volume,
 )
 
-ALGORITHM = {"name": "Mutual information registration", "version": "1.2"}
+ALGORITHM = {"name": "Mutual information registration", "version": "1.3"}
 METRIC = "Mutual information (higher is better)"
 Mode = Literal["rigid", "affine", "deformable"]
 
@@ -244,12 +244,15 @@ def _pose(parameters: npt.NDArray[np.float64], center: Points, target: Points) -
     return matrix
 
 
-def _search(small: _Scan, large: _Scan, second: bool) -> Affine:
+def _search(small: _Scan, large: _Scan, second: bool, thorough: bool = False) -> Affine:
     """The most promising starting pose, from the smaller to the larger scan.
 
     The scanner's own placement is one candidate; the others put the smaller patient volume at
     different heights of the larger one, each with several head positions. The second search uses
     other samples and other starting poses, so that it is an independent opinion.
+
+    The thorough search also varies the place from back to front and follows more candidates, but
+    not more than two at one place. Thin slabs of a large body part need it.
     """
     judge = _Judge.of(small, large, 6_000, 0.0 if second else 0.5)
     center, target = small.points.mean(axis=0), large.points.mean(axis=0)
@@ -259,6 +262,9 @@ def _search(small: _Scan, large: _Scan, second: bool) -> Affine:
     reach = max(45.0, 0.5 * (high - low))
     step = 18.0 if second else 22.0
     lifts = np.arange(room.min() - reach, room.max() + reach, step) + (step / 2 if second else 0.0)
+    depths = [0.0]
+    if thorough:
+        depths = [-37.5, -12.5, 12.5, 37.5] if second else [-50.0, -25.0, 0.0, 25.0, 50.0]
 
     def cost(parameters: npt.NDArray[np.float64], base: Points) -> float:
         information, share = judge(_pose(parameters, center, base))
@@ -268,13 +274,13 @@ def _search(small: _Scan, large: _Scan, second: bool) -> Affine:
     angle = 12.0 if second else 15.0
     grid = np.array(list(np.ndindex(3, 3, 3)), dtype=float) - 1
     turns = [angle * turn for turn in grid[np.argsort(np.abs(grid).sum(axis=1), kind="stable")]]
+    # The width of a body part is centered in most scans, its height is not
+    places = [(center, 0.0, 0.0), *((target, depth, lift) for lift in lifts.tolist() for depth in depths)]
     starts: list[tuple[float, npt.NDArray[np.float64], Points]] = []
-    for base, shifts in ((center, [0.0]), (target, lifts.tolist())):
-        for lift in shifts:
-            # The width of a body part is centered in most scans, its height is not
-            for turn in turns:
-                parameters = np.concatenate([turn, [0.0, 0.0, lift]])
-                starts.append((cost(parameters, base), parameters, base))
+    for base, depth, lift in places:
+        here = [np.concatenate([turn, [0.0, depth, lift]]) for turn in turns]
+        found_here = [(cost(parameters, base), parameters, base) for parameters in here]
+        starts += sorted(found_here, key=lambda item: item[0])[:2] if thorough else found_here
     starts.sort(key=lambda item: item[0])
 
     def improve(start: npt.NDArray[np.float64], base: Points, size: float, steps: int) -> Any:
@@ -283,9 +289,10 @@ def _search(small: _Scan, large: _Scan, second: bool) -> Affine:
         return optimize.minimize(cost, start, args=(base,), method="Nelder-Mead", options=options)
 
     # Many candidates get a short run, the best of them a long one
-    short = [(improve(parameters, base, 1.0, 80), base) for _, parameters, base in starts[:8]]
+    many, few = (40, 8) if thorough else (8, 3)
+    short = [(improve(parameters, base, 1.0, 80), base) for _, parameters, base in starts[:many]]
     short.sort(key=lambda item: float(item[0].fun))
-    long = [(improve(found.x, base, 0.5, 180), base) for found, base in short[:3]]
+    long = [(improve(found.x, base, 0.5, 180), base) for found, base in short[:few]]
     found, base = min(long, key=lambda item: float(item[0].fun))
     return _pose(found.x, center, base)
 
@@ -492,9 +499,8 @@ def _contrast(judge: _Judge, matrix: Affine, center: Points) -> float:
 # -------------------------------------------------------------------------------- the verdict
 
 # Limits for (good, usable). Between the two a person has to look closely; beyond the second the
-# result is rejected. They were set from real pairs, see docs/validation/imaging.md: correct
-# alignments of the same patient reached a contrast of 0.16 to 0.49 and agreed within 0.04 to
-# 2.3 mm in both directions; different patients or body parts 0.00 to 0.09 and 3 to 260 mm.
+# result is rejected. They were set with public scans of five persons and checked with the heads of
+# four others, see docs/validation/imaging.md.
 _OVERLAP = (0.6, 0.2)
 _OUTLINE = (0.8, 0.6)
 _CONTRAST = (0.15, 0.10)
@@ -504,6 +510,12 @@ _ROTATION = (35.0, 60.0)  # degrees
 _SCALE = (0.07, 0.15)  # deviation of the size from 1
 _SAME_FRAME = 10.0  # mm that a patient moves within one examination
 _VOLUME_CHANGE = (0.4, 0.1)  # smallest local volume ratio of a deformation
+# Results for slices 12 mm apart contradicted others by up to 3 mm although all other checks were
+# passed. With slices up to 6.6 mm apart, such results agreed within 1.4 mm
+_SLICE_DISTANCE = 8.0  # mm
+# One of these doubts may have a harmless reason, such as thick slices. All of them at once were seen
+# with scans of different persons, and with one person only where the result was wrong anyway
+_CHANCE_FIT = ("Distinct optimum", "Left and right", "Both directions")
 
 
 @dataclass(slots=True)
@@ -517,6 +529,18 @@ class _Verdict:
         sign = 1.0 if good >= usable else -1.0
         self.checks.append((name, bool(sign * value >= sign * good), detail))
         self.failed |= not sign * value >= sign * usable
+
+    def look_for_a_chance_fit(self) -> None:
+        """Rejects a result that raises all those doubts at once, although each is within its limit."""
+        if not {name for name, passed, _ in self.checks if not passed}.issuperset(_CHANCE_FIT):
+            return
+        self.failed = True
+        text = (
+            "The best position is not distinct, the mirror image fits about as well, and a second "
+            "registration ends elsewhere. This is typical of scans that show different persons or have "
+            "too little in common."
+        )
+        self.checks.append(("Chance fit", False, text))
 
     @property
     def quality(self) -> Literal["good", "review", "failed"]:
@@ -558,7 +582,7 @@ def _judge_result(
         evidence.contrast,
         _CONTRAST,
         f"Moving the images apart by 5 mm or 5 degrees lowers their similarity by "
-        f"{100 * evidence.contrast:.0f}%. Scans of one person lose 15% or more.",
+        f"{100 * evidence.contrast:.0f}%. Scans of one person usually lose 15% or more.",
     )
     verdict.add("Left and right", evidence.mirrored, _MIRRORED, _about_sides(evidence.mirrored))
     if evidence.consistency is not None:
@@ -603,6 +627,17 @@ def _judge_result(
                 f"registration moves the patient by {shift:.1f} mm.",
             )
         )
+    apart = max(float(spacing_of(volume.affine).max()) for volume in (fixed, moving))
+    if apart > _SLICE_DISTANCE:
+        verdict.checks.append(
+            (
+                "Slice distance",
+                False,
+                f"The slices of one scan are {apart:.0f} mm apart. The position may be wrong by several "
+                "millimeters even if all other checks are passed.",
+            )
+        )
+    verdict.look_for_a_chance_fit()
     return verdict
 
 
@@ -621,7 +656,9 @@ def _mean_pose(a: Affine, b: Affine, center: Points, rigid: bool) -> Affine:
     return matrix
 
 
-def _fit_of_the_mirror_image(fixed: _Scan, moving: _Scan, judge: _Judge, progress: Progress) -> float:
+def _fit_of_the_mirror_image(
+    fixed: _Scan, moving: _Scan, judge: _Judge, thorough: bool, progress: Progress
+) -> float:
     """Mutual information after registering the moving scan with its sides swapped.
 
     A head is almost symmetric. If one of the files names the wrong side, both scans still fit
@@ -633,11 +670,43 @@ def _fit_of_the_mirror_image(fixed: _Scan, moving: _Scan, judge: _Judge, progres
     pose = _refine(
         fixed,
         other,
-        _search(fixed, other, False),
+        _search(fixed, other, False, thorough),
         True,
         lambda done: progress.report(0.4 + 0.6 * done, "Comparing left and right"),
     )
     return _Judge(fixed, other, judge.points, judge.values)(pose)[0]
+
+
+def _register_twice(
+    small: _Scan, large: _Scan, rigid: bool, thorough: bool, progress: Progress
+) -> tuple[list[Affine], list[Affine]]:
+    """Two independent registrations of the smaller to the larger scan.
+
+    The second list holds the same poses before any change of size.
+    """
+    results: list[Affine] = []
+    turned: list[Affine] = []
+    for second in (False, True):
+        window = ScaledProgress(progress, 0.5 * second, 0.5 + 0.5 * second)
+        window.report(0.0, "Checking the result" if second else "Searching for the position")
+        pose = _search(small, large, second, thorough)
+        # The first run refines in one direction, the second in the other
+        near = _cut_out(large, apply_affine(pose, small.points), 30.0)
+        a, b = (near, small) if second else (small, near)
+        pose = np.linalg.inv(pose) if second else pose
+        stages = (True,) if rigid else (True, False)
+        for number, only_turned in enumerate(stages):
+            part = ScaledProgress(
+                window, 0.5 + 0.5 * number / len(stages), 0.5 + 0.5 * (number + 1) / len(stages)
+            )
+            stage = "Checking the result" if second else "Refining the position"
+            pose = _refine(
+                a, b, pose, only_turned, lambda done, part=part, stage=stage: part.report(done, stage)
+            )
+            if only_turned:
+                turned.append(np.linalg.inv(pose) if second else pose)
+        results.append(np.linalg.inv(pose) if second else pose)
+    return results, turned
 
 
 def register(fixed: Volume, moving: Volume, mode: Mode, progress: Progress) -> RegistrationResult:
@@ -658,30 +727,14 @@ def register(fixed: Volume, moving: Volume, mode: Mode, progress: Progress) -> R
     small, large = (other, one) if swapped else (one, other)
     points, center = small.points, small.points.mean(axis=0)
 
-    results: list[Affine] = []
-    turned: list[Affine] = []  # the same poses before any change of size
-    for second in (False, True):
-        window = ScaledProgress(progress, (0.12 + 0.37 * second) * share, (0.49 + 0.37 * second) * share)
-        window.report(0.0, "Checking the result" if second else "Searching for the position")
-        pose = _search(small, large, second)
-        # The first run refines in one direction, the second in the other
-        near = _cut_out(large, apply_affine(pose, points), 30.0)
-        a, b = (near, small) if second else (small, near)
-        pose = np.linalg.inv(pose) if second else pose
-        stages = (True,) if mode == "rigid" else (True, False)
-        for number, rigid in enumerate(stages):
-            part = ScaledProgress(
-                window, 0.5 + 0.5 * number / len(stages), 0.5 + 0.5 * (number + 1) / len(stages)
-            )
-            stage = "Checking the result" if second else "Refining the position"
-            pose = _refine(a, b, pose, rigid, lambda done, part=part, stage=stage: part.report(done, stage))
-            if rigid:
-                turned.append(np.linalg.inv(pose) if second else pose)
-        results.append(np.linalg.inv(pose) if second else pose)
-
-    consistency = float(
-        np.linalg.norm(apply_affine(results[0], points) - apply_affine(results[1], points), axis=1).mean()
-    )
+    for thorough in (False, True):
+        part = (0.62, 0.86) if thorough else (0.12, 0.62)
+        window = ScaledProgress(progress, part[0] * share, part[1] * share)
+        results, turned = _register_twice(small, large, mode == "rigid", thorough, window)
+        apart = apply_affine(results[0], points) - apply_affine(results[1], points)
+        consistency = float(np.linalg.norm(apart, axis=1).mean())
+        if consistency < _CONSISTENCY[1]:
+            break
     near = _cut_out(large, apply_affine(results[0], points), 30.0)
     judge = _Judge.of(small, near, 40_000)
     # Judging in the full image: the placement at the start may lie outside the cut-out
@@ -692,7 +745,8 @@ def register(fixed: Volume, moving: Volume, mode: Mode, progress: Progress) -> R
     if before >= judge(pose)[0]:  # the images were aligned already, and nothing better was found
         pose = np.eye(4)
     after = max(before, judge(pose)[0])
-    mirrored = _fit_of_the_mirror_image(small, near, judge, ScaledProgress(progress, 0.86 * share, share))
+    window = ScaledProgress(progress, 0.86 * share, share)
+    mirrored = _fit_of_the_mirror_image(small, near, judge, thorough, window)
     mirrored /= max(1e-6, before, *(judge(candidate)[0] for candidate in turned))
     evidence = _Evidence(before, after, 0.0, 0.0, _contrast(judge, pose, center), mirrored, consistency)
     evidence.overlap, evidence.outline = _agreement(small, near, _Warp(pose))
@@ -773,6 +827,7 @@ def _deformable(
         f"The deformation moves tissue by {np.percentile(size, 95):.1f} mm at most in 95% of the head and "
         f"changes local volumes by factors of {ratio.min():.2f} to {ratio.max():.2f}.",
     )
+    verdict.look_for_a_chance_fit()
     progress.report(start + 0.5, "Deforming the images")
     return _apply(fixed, moving, warps[0], ScaledProgress(progress, start + 0.5, 1.0))
 
