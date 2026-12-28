@@ -10,7 +10,8 @@ because the same tissue has different brightness on CT and on each MR sequence:
 Mutual information always finds *some* best pose, even for images of different body parts. The
 reported quality therefore rests on evidence beyond the metric: a second, independent
 registration with swapped roles must lead to the same transform, the heads must cover each
-other, the optimum must be distinct, and the transform must be anatomically plausible.
+other, the optimum must be distinct, the mirror image must fit worse, and the transform must be
+anatomically plausible.
 Everything is seeded and summed in a fixed order: the same images give the same result, bit for bit.
 """
 
@@ -37,7 +38,7 @@ from neuroptra.imaging.types import (
     Volume,
 )
 
-ALGORITHM = {"name": "Mutual information registration", "version": "1.1"}
+ALGORITHM = {"name": "Mutual information registration", "version": "1.2"}
 METRIC = "Mutual information (higher is better)"
 Mode = Literal["rigid", "affine", "deformable"]
 
@@ -289,6 +290,14 @@ def _search(small: _Scan, large: _Scan, second: bool) -> Affine:
     return _pose(found.x, center, base)
 
 
+def _mirrored(scan: _Scan) -> _Scan:
+    """The same scan with its sides swapped. The search does not mind where the mirror stands."""
+    values, head, field = scan.values[::-1].copy(), scan.head[::-1].copy(), scan.field[::-1].copy()
+    zone = sitk.GetArrayViewFromImage(scan.zone).transpose(2, 1, 0)[::-1].copy()
+    grid = scan.affine
+    return _Scan(values, grid, head, to_sitk(values, grid), to_sitk(zone, grid), field, scan.spacing)
+
+
 def _cut_out(scan: _Scan, points: Points, margin: float) -> _Scan:
     """The part of a scan around some positions, for example the head of a whole-body scan."""
     index = apply_affine(np.linalg.inv(scan.affine), points)
@@ -441,6 +450,7 @@ class _Evidence:
     overlap: float  # of the smaller patient volume that both images show at the same place
     outline: float  # Dice of the patient outlines where both images exist
     contrast: float  # relative loss of mutual information when the pose is disturbed
+    mirrored: float  # mutual information of the mirror image at its own best pose, relative
     consistency: float | None  # mm between the results of both directions
 
 
@@ -489,6 +499,7 @@ _OVERLAP = (0.6, 0.2)
 _OUTLINE = (0.8, 0.6)
 _CONTRAST = (0.15, 0.10)
 _CONSISTENCY = (1.5, 4.0)  # mm
+_MIRRORED = (0.97, 1.03)
 _ROTATION = (35.0, 60.0)  # degrees
 _SCALE = (0.07, 0.15)  # deviation of the size from 1
 _SAME_FRAME = 10.0  # mm that a patient moves within one examination
@@ -514,6 +525,17 @@ class _Verdict:
         return "good" if all(passed for _, passed, _ in self.checks) else "review"
 
 
+def _about_sides(mirrored: float) -> str:
+    worse = round(100 * (1 - mirrored))
+    if mirrored <= _MIRRORED[0]:
+        return f"The mirror image of the scan fits {worse}% worse, so both scans agree on left and right."
+    fit = f"only {worse}% worse" if worse > 0 else "just as well" if worse == 0 else f"{-worse}% better"
+    return (
+        f"The mirror image of the scan fits {fit}. Left and right may be swapped in one of the files, "
+        "or the scans show different persons. Check on which side a known finding lies."
+    )
+
+
 def _judge_result(
     evidence: _Evidence, matrix: Affine, fixed: Volume, moving: Volume, center: Points, mode: Mode
 ) -> _Verdict:
@@ -536,8 +558,9 @@ def _judge_result(
         evidence.contrast,
         _CONTRAST,
         f"Moving the images apart by 5 mm or 5 degrees lowers their similarity by "
-        f"{100 * evidence.contrast:.0f}%. Unrelated images lose less than 10%.",
+        f"{100 * evidence.contrast:.0f}%. Scans of one person lose 15% or more.",
     )
+    verdict.add("Left and right", evidence.mirrored, _MIRRORED, _about_sides(evidence.mirrored))
     if evidence.consistency is not None:
         verdict.add(
             "Both directions",
@@ -598,6 +621,25 @@ def _mean_pose(a: Affine, b: Affine, center: Points, rigid: bool) -> Affine:
     return matrix
 
 
+def _fit_of_the_mirror_image(fixed: _Scan, moving: _Scan, judge: _Judge, progress: Progress) -> float:
+    """Mutual information after registering the moving scan with its sides swapped.
+
+    A head is almost symmetric. If one of the files names the wrong side, both scans still fit
+    well, and nothing else in the evidence shows it. The true sides fit better, though: vessels,
+    folds, ventricles and lesions differ from side to side.
+    """
+    other = _mirrored(moving)
+    progress.report(0.0, "Comparing left and right")
+    pose = _refine(
+        fixed,
+        other,
+        _search(fixed, other, False),
+        True,
+        lambda done: progress.report(0.4 + 0.6 * done, "Comparing left and right"),
+    )
+    return _Judge(fixed, other, judge.points, judge.values)(pose)[0]
+
+
 def register(fixed: Volume, moving: Volume, mode: Mode, progress: Progress) -> RegistrationResult:
     """Finds where the moving image lies in the fixed one.
 
@@ -616,9 +658,10 @@ def register(fixed: Volume, moving: Volume, mode: Mode, progress: Progress) -> R
     small, large = (other, one) if swapped else (one, other)
     points, center = small.points, small.points.mean(axis=0)
 
-    results = []
+    results: list[Affine] = []
+    turned: list[Affine] = []  # the same poses before any change of size
     for second in (False, True):
-        window = ScaledProgress(progress, (0.12 + 0.44 * second) * share, (0.56 + 0.44 * second) * share)
+        window = ScaledProgress(progress, (0.12 + 0.37 * second) * share, (0.49 + 0.37 * second) * share)
         window.report(0.0, "Checking the result" if second else "Searching for the position")
         pose = _search(small, large, second)
         # The first run refines in one direction, the second in the other
@@ -632,6 +675,8 @@ def register(fixed: Volume, moving: Volume, mode: Mode, progress: Progress) -> R
             )
             stage = "Checking the result" if second else "Refining the position"
             pose = _refine(a, b, pose, rigid, lambda done, part=part, stage=stage: part.report(done, stage))
+            if rigid:
+                turned.append(np.linalg.inv(pose) if second else pose)
         results.append(np.linalg.inv(pose) if second else pose)
 
     consistency = float(
@@ -647,7 +692,9 @@ def register(fixed: Volume, moving: Volume, mode: Mode, progress: Progress) -> R
     if before >= judge(pose)[0]:  # the images were aligned already, and nothing better was found
         pose = np.eye(4)
     after = max(before, judge(pose)[0])
-    evidence = _Evidence(before, after, 0.0, 0.0, _contrast(judge, pose, center), consistency)
+    mirrored = _fit_of_the_mirror_image(small, near, judge, ScaledProgress(progress, 0.86 * share, share))
+    mirrored /= max(1e-6, before, *(judge(candidate)[0] for candidate in turned))
+    evidence = _Evidence(before, after, 0.0, 0.0, _contrast(judge, pose, center), mirrored, consistency)
     evidence.overlap, evidence.outline = _agreement(small, near, _Warp(pose))
     to_moving = np.linalg.inv(pose) if swapped else pose
     middle = apply_affine(pose, center) if swapped else center

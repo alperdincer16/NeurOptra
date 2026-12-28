@@ -5,7 +5,7 @@ Prints the tables of docs/validation/imaging.md. Load the studies first:
     python scripts/fetch_public_data.py STUDY --out DIR     for every study it lists
     python scripts/validate_imaging.py DIR                  everything but the pairs, ten minutes
     python scripts/validate_imaging.py DIR --only meshes
-    python scripts/validate_imaging.py DIR --only pairs     every series with every other one, half an hour
+    python scripts/validate_imaging.py DIR --only pairs     every series with every other one, an hour
 """
 
 from __future__ import annotations
@@ -324,61 +324,87 @@ def check_registration(data: Data) -> None:
     table(head.split("|"), rows)
 
 
+def percent(result: RegistrationResult, check: str) -> int | None:
+    """The number that a check of the registration reports."""
+    for name, _, detail in result.checks:
+        if name == check and (match := re.search(r"(\d+)% (worse|better)|by (-?\d+)%", detail)):
+            return int(match[3]) if match[3] else int(match[1]) * (1 if match[2] == "worse" else -1)
+        if name == check and "just as well" in detail:
+            return 0
+    return None
+
+
+def spread(values: Iterable[float | int | None], unit: str, digits: int = 0) -> str:
+    known = [value for value in values if value is not None]
+    return f"{min(known):.{digits}f} to {max(known):.{digits}f} {unit}" if known else "none"
+
+
 def check_pairs(data: Data) -> None:
-    """Registers every series with every other one. The verdict has to tell the persons apart."""
+    """Registers every series with every other one, also with the sides of one of them swapped.
+
+    The verdict has to tell the persons apart and must not let swapped sides pass.
+    """
     print("### Every series with every other one\n")
     series = [
         (name, f"{name} {volume.description or volume.sequence}", volume)
         for name in STUDIES
         for volume in data.study(name)[0].volumes
     ]
-    found: dict[bool, list[tuple[str, str, RegistrationResult]]] = {True: [], False: []}
-    for number, (study, moving_name, moving) in enumerate(series):
-        for other, fixed_name, fixed in series[:number]:
-            result = register(fixed, moving, "rigid", NullProgress())
-            found[study == other].append((moving_name, fixed_name, result))
-            print(f"{moving_name} to {fixed_name}: {result.quality}", file=sys.stderr, flush=True)
+    kinds = ("same person", "same person, sides swapped", "different persons")
+    found: dict[str, list[tuple[str, str, RegistrationResult]]] = {kind: [] for kind in kinds}
 
-    def losses(results: list[tuple[str, str, RegistrationResult]]) -> str:
-        """The range of the check "Distinct optimum", in percent."""
-        texts = [text for *_, r in results for name, _, text in r.checks if name == "Distinct optimum"]
-        values = [int(match.group(1)) for text in texts if (match := re.search(r"by (-?\d+)%", text))]
-        return f"{min(values)} to {max(values)} %"
+    def run(kind: str, moving_name: str, moving: Volume, fixed_name: str, fixed: Volume) -> None:
+        result = register(fixed, moving, "rigid", NullProgress())
+        found[kind].append((moving_name, fixed_name, result))
+        print(f"{kind}: {moving_name} to {fixed_name}: {result.quality}", file=sys.stderr, flush=True)
+
+    for number, (study, moving_name, moving) in enumerate(series):
+        # The same grid, but the voxels run the other way: a file whose header names the wrong side
+        swapped = replace(moving, data=moving.data[::-1].copy(), frame_of_reference_uid=None)
+        for other, fixed_name, fixed in series[:number]:
+            if study != other:
+                run(kinds[2], moving_name, moving, fixed_name, fixed)
+                continue
+            run(kinds[0], moving_name, moving, fixed_name, fixed)
+            run(kinds[1], moving_name, swapped, fixed_name, fixed)
 
     rows = []
-    for same, results in found.items():
+    for kind, results in found.items():
         verdicts = [result.quality for *_, result in results]
-        away = [r.inverse_consistency_mm for *_, r in results if r.inverse_consistency_mm is not None]
         rows.append(
             (
-                "same person" if same else "different persons",
+                kind,
                 len(results),
                 *(verdicts.count(verdict) for verdict in ("good", "review", "failed")),
-                f"{min(away):.2f} to {max(away):.1f} mm",
-                losses(results),
+                spread((r.inverse_consistency_mm for *_, r in results), "mm", 1),
+                spread((percent(r, "Distinct optimum") for *_, r in results), "%"),
+                spread((percent(r, "Left and right") for *_, r in results), "%"),
             )
         )
-    head = "Pairs of|Number|Good|Review|Failed|Inverse consistency|Loss of similarity when displaced"
+    head = "Pairs of|Number|Good|Review|Failed|Inverse consistency|Loss when displaced|Mirror image worse by"
     table(head.split("|"), rows)
-    print("Verdicts that differ from what one would wish for:\n")
+    print("Pairs that did not get the verdict they deserve:\n")
     rows = []
-    for same, results in found.items():
+    for kind, results in found.items():
         for moving_name, fixed_name, result in results:
-            if result.quality != ("good" if same else "failed"):
-                doubts = ", ".join(name for name, passed, _ in result.checks if not passed)
+            if result.quality != ("good" if kind == "same person" else "failed"):
                 away = result.inverse_consistency_mm
+                doubts = ", ".join(name for name, passed, _ in result.checks if not passed)
                 rows.append(
                     (
+                        kind,
                         moving_name,
                         fixed_name,
-                        "same person" if same else "different persons",
                         result.quality,
                         "none" if away is None else f"{away:.2f} mm",
                         f"{100 * result.overlap_fraction:.0f} %",
+                        f"{percent(result, 'Distinct optimum')} %",
+                        f"{percent(result, 'Left and right')} %",
                         doubts or "none",
                     )
                 )
-    table(("Moving", "Fixed", "Truth", "Verdict", "Inverse consistency", "Overlap", "Doubts"), rows)
+    head = "Pair|Moving|Fixed|Verdict|Inverse consistency|Overlap|Loss when displaced|Mirror image worse by"
+    table([*head.split("|"), "Doubts"], rows)
 
 
 def check_meshes(data: Data) -> None:

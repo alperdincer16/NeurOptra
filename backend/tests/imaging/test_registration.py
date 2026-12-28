@@ -177,6 +177,27 @@ def test_affine_mode_finds_a_change_of_size_and_reports_it() -> None:
     assert result.quality == "failed" and "Size" in failures(result)
 
 
+FINE = pytest.param(2.0, marks=pytest.mark.slow)  # the voxel size in mm that users get
+
+
+@pytest.mark.parametrize("step", [3.0, FINE])
+@pytest.mark.parametrize(
+    ("fixed", "moving"), [("T1", "CT"), pytest.param("T1", "T2", marks=pytest.mark.slow)]
+)
+def test_swapped_sides_are_noticed(
+    monkeypatch: pytest.MonkeyPatch, fixed: str, moving: str, step: float
+) -> None:
+    """The head is almost symmetric: without a look at the mirror image everything seems to fit."""
+    monkeypatch.setattr(registration, "_WORK_MM", step)
+    wrong = scan(moving, movement((6, -4, 5), (4, -6, 8)))
+    wrong = dataclasses.replace(wrong, data=wrong.data[::-1].copy())
+    result = register(scan(fixed), wrong, "rigid", NullProgress())
+    assert result.quality == "failed" and "Left and right" in failures(result)
+    [detail] = [detail for name, _, detail in result.checks if name == "Left and right"]
+    assert "swapped" in detail and "better" in detail
+
+
+@pytest.mark.parametrize("step", [3.0, FINE])
 @pytest.mark.parametrize(
     "case",
     [
@@ -185,7 +206,10 @@ def test_affine_mode_finds_a_change_of_size_and_reports_it() -> None:
         pytest.param("tiny overlap", marks=pytest.mark.slow),
     ],
 )
-def test_hopeless_pairs_are_never_called_good(case: str) -> None:
+def test_hopeless_pairs_are_never_called_good(
+    monkeypatch: pytest.MonkeyPatch, case: str, step: float
+) -> None:
+    monkeypatch.setattr(registration, "_WORK_MM", step)
     fixed = scan("T1")
     if case == "other person":
         moving = scan("T2", movement((10, 0, 5), (10, 5, 0)), seed=7)
