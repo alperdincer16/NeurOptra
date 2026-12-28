@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import re
+import tomllib
+from pathlib import Path
+
 import pytest
 
 from neuroptra import engine
 from neuroptra.imaging.types import ImagingError
+from neuroptra.segmentation import models
 
 BACKGROUND = {"import", "registration", "segmentation", "meshing", "sample_cases"}
 MODEL = {
@@ -70,3 +75,12 @@ def test_a_missing_library_does_not_hide_the_rest(alice, monkeypatch):
     monkeypatch.setitem(engine.overrides, "segmentation.auto:model_registry", missing)
     found = alice.get("/system/capabilities").json()
     assert found["models"] == [] and found["environment"] == "test" and found["job_backend"] == "inline"
+
+
+def test_the_extra_for_trained_models_installs_what_they_need():
+    """Otherwise a model stays "Python packages are missing" after following docs/AI_MODELS.md."""
+    project = tomllib.loads((Path(__file__).parents[2] / "pyproject.toml").read_text())["project"]
+    lines = project["dependencies"] + project["optional-dependencies"]["ai"]
+    installed = {re.split(r"[<>=!~\[; ]", line)[0].lower() for line in lines}
+    needed = {package for packages in models._PACKAGES.values() for package in packages}
+    assert {{"ignite": "pytorch-ignite"}.get(package, package) for package in needed} <= installed

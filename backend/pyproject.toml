@@ -50,8 +50,9 @@ dependencies = [
 [project.optional-dependencies]
 worker = ["celery>=5.4", "redis>=5.2"]
 s3 = ["boto3>=1.35"]
-# Install on GPU workers only. NeurOptra runs without it; see docs/AI_MODELS.md.
-ai = ["torch>=2.4", "monai>=1.4"]
+# Install on GPU workers only. NeurOptra runs without it; see docs/AI_MODELS.md. What segmentation/models.py
+# looks for, so that both formats of trained models can run.
+ai = ["torch>=2.8", "monai>=1.4", "pytorch-ignite>=0.5", "nnunetv2>=2.5"]
 dev = [
   "pytest>=8.3",
   "pytest-cov>=6.0",
