@@ -15,9 +15,10 @@ from neuroptra.db import lock_row
 from neuroptra.deps import CaseEdit, ItemContext, JobEdit, JobView, UploadEdit
 from neuroptra.errors import ApiError, conflict, invalid, not_found
 from neuroptra.jobs.control import cancel
-from neuroptra.models import Blob, Job, Series, Upload, UploadChunk, UploadFile, User
+from neuroptra.models import Blob, Job, Series, Upload, UploadChunk, UploadFile
 from neuroptra.schemas.cases import JobOut, OpenUploadOut, UploadIn, UploadOut
 from neuroptra.services import cases, uploads
+from neuroptra.services.quota import require_room
 
 router = APIRouter()
 
@@ -108,16 +109,11 @@ def _same_as_before(ctx: ItemContext[Upload], target: _Target, digest: str) -> b
 def _check_room(ctx: ItemContext[Upload], replaced: UploadChunk | None) -> None:
     """Refuses a chunk that no longer fits into the storage of the owner of the case.
 
-    Called with the new chunk flushed and the case locked. What is refused here is removed from
-    the storage when the transaction ends.
+    An upload is announced against the space that is free at that moment. Several uploads can be
+    announced against the same space, so the announcement alone does not keep the quota.
     """
-    owner_id = ctx.case.owner_id
-    # Chunks for other cases of the same person wait here, so that each one counts the others
-    lock_row(ctx.db, User, owner_id)
-    used = cases.used_bytes(ctx.db, owner_id)
-    if replaced is not None and (old := ctx.db.get(Blob, replaced.blob_id)) is not None:
-        used -= old.stored_size  # makes room for what replaces it
-    uploads.check_room(ctx.rt.settings, used)
+    old = ctx.db.get(Blob, replaced.blob_id) if replaced is not None else None
+    require_room(ctx.db, ctx.rt.settings, ctx.case.owner_id, freed=old.stored_size if old else 0)
 
 
 @router.put(

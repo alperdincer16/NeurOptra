@@ -41,10 +41,11 @@ from neuroptra.schemas.cases import (
     SampleOut,
 )
 from neuroptra.schemas.common import Page, checked_json
-from neuroptra.services import cases, journal, uploads
+from neuroptra.services import cases, journal
 from neuroptra.services.cases import CaseFilter
 from neuroptra.services.duplicates import Duplicate
 from neuroptra.services.placement import Placement
+from neuroptra.services.quota import check_quota
 
 router = APIRouter(prefix="/cases", tags=["Cases"])
 
@@ -96,7 +97,7 @@ def create_case(body: CaseIn, rt: RuntimeDep, db: DbSession, principal: SignedIn
 @router.post("/sample", status_code=202)
 def create_sample(body: SampleIn, rt: RuntimeDep, db: DbSession, principal: SignedIn) -> SampleOut:
     refuse_read_only_role(principal.user)
-    uploads.check_quota(rt.settings, cases.used_bytes(db, principal.user.id), 0)
+    check_quota(rt.settings, cases.used_bytes(db, principal.user.id), 0)
     # Both texts are replaced by those of the sample once it is ready
     texts = CaseIn(case_identifier="SAMPLE", name=f"Sample case ({body.sample})")
     case = cases.create(db, rt, principal.user, texts, is_sample=True)
@@ -162,7 +163,7 @@ def duplicate_case(body: CaseDuplicateIn, ctx: CaseContribute) -> CaseOut:
     """Whoever may open a case may take its files along, so no permission to edit is needed."""
     with ctx.rt.db.read() as db:
         size = cases.storage_by_case(db, [ctx.case.id]).get(ctx.case.id, 0)
-        uploads.check_quota(ctx.rt.settings, cases.used_bytes(db, ctx.user.id), size)
+        check_quota(ctx.rt.settings, cases.used_bytes(db, ctx.user.id), size)
     copy = Duplicate(
         ctx.rt,
         ctx.case,

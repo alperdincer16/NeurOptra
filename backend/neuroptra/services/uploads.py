@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy import delete, func, select
 
 from neuroptra import clock
-from neuroptra.config import Settings
+from neuroptra.config import GIB, Settings
 from neuroptra.db import Database, Session, new_id
 from neuroptra.errors import ApiError, invalid
 from neuroptra.models import Blob, Upload, UploadChunk, UploadFile, User
@@ -25,15 +25,10 @@ from neuroptra.schemas.cases import (
     UploadOut,
 )
 from neuroptra.schemas.common import PersonRef
+from neuroptra.services.quota import check_quota, gigabytes
 from neuroptra.storage.backends import BlobStore
 from neuroptra.storage.names import unique_names
 from neuroptra.storage.vault import CaseVault, remove_blobs
-
-GIB = 1024**3
-
-
-def _gigabytes(size: float) -> str:
-    return f"{size / GIB:.1f} GB"
 
 
 def check_limits(files: list[UploadFileIn], settings: Settings, used: int) -> int:
@@ -51,45 +46,19 @@ def check_limits(files: list[UploadFileIn], settings: Settings, used: int) -> in
             413,
             "file_too_large",
             f"A single file can have at most {settings.upload_max_file_gb:g} GB; the largest one has "
-            f"{_gigabytes(largest)}.",
+            f"{gigabytes(largest)}.",
         )
     if total > settings.upload_max_total_gb * GIB:
         raise ApiError(
             413,
             "upload_too_large",
             f"One upload can have at most {settings.upload_max_total_gb:g} GB; this one has "
-            f"{_gigabytes(total)}. Split it into several uploads.",
+            f"{gigabytes(total)}. Split it into several uploads.",
         )
     if total == 0:
         raise invalid("The selected files are empty.", field="files", code="empty_upload")
     check_quota(settings, used, total)
     return total
-
-
-def check_quota(settings: Settings, used: int, more: int) -> None:
-    if used + more > settings.storage_quota_bytes:
-        free = max(settings.storage_quota_bytes - used, 0)
-        raise ApiError(
-            413,
-            "quota_exceeded",
-            f"This needs {_gigabytes(more)}, but only {_gigabytes(free)} of the storage of this account "
-            "are free. Delete cases you no longer need, or ask your administrator for more space.",
-        )
-
-
-def check_room(settings: Settings, used: int) -> None:
-    """The same limit for bytes that arrive; ``used`` already counts them.
-
-    An upload is announced against the space that is free at that moment. Several uploads can be
-    announced against the same space, so the announcement alone does not keep the quota.
-    """
-    if used > settings.storage_quota_bytes:
-        raise ApiError(
-            413,
-            "quota_exceeded",
-            "The storage of this account is full, so the rest of this upload cannot be stored. Delete "
-            "cases you no longer need, or ask your administrator for more space.",
-        )
 
 
 def create(
