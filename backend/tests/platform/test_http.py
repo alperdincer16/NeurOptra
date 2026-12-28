@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import io
 import json
@@ -226,6 +227,43 @@ def test_an_unexpected_error_reveals_nothing(app, alice, lines, monkeypatch):
     assert "secret" not in answer.text and answer.headers["x-content-type-options"] == "nosniff"
     [entry] = [line for line in lines() if line["level"] == "error"]
     assert "secret detail" in entry["traceback"] and entry["request_id"] == answer.headers["x-request-id"]
+
+
+def test_a_visitor_who_leaves_while_sending_is_no_error(app, alice, lines):
+    """A closed window or a lost connection during an upload must not look like a fault."""
+    files = {"files": [{"name": "T1.npz", "size": 1000}]}
+    upload = alice.post(f"/cases/{alice.case()}/uploads", files, 201).json()
+    path = f"/api/uploads/{upload['id']}/files/{upload['files'][0]['id']}/chunks/0"
+    request = alice.http.build_request("PUT", path, content=b"x" * 1000)
+    headers = {**request.headers, "x-csrf-token": alice.csrf}
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "PUT",
+        "scheme": "https",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()],
+        "client": ("203.0.113.7", 4000),
+        "server": ("testserver", 443),
+    }
+    received = iter([{"type": "http.request", "body": b"x" * 100, "more_body": True}])
+    answers = []
+
+    async def receive():
+        return next(received, {"type": "http.disconnect"})
+
+    async def send(message):
+        answers.append(message)
+
+    asyncio.run(app(scope, receive, send))
+    assert answers == []
+    assert [line for line in lines() if line["level"] == "error"] == []
+    assert lines()[-1]["message"].startswith("PUT /api/uploads/") and lines()[-1]["status"] == 499
+    alice.chunk(upload["id"], upload["files"][0]["id"], 0, b"x" * 1000)  # and can be sent again
 
 
 def test_unknown_methods_and_paths(alice):

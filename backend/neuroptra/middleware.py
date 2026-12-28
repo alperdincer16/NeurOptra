@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from neuroptra import logs
@@ -87,6 +88,8 @@ class RequestMiddleware:
                 )
                 return
             await self._app(scope, receive, send_with_headers)
+        except ClientDisconnect:  # while sending, for example an upload: no fault, and nobody to answer
+            status = status or 499
         except Exception:
             log.exception("Unexpected error")
             if status is not None:

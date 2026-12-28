@@ -787,6 +787,7 @@ Watch for these:
 | `Job ... lost its process`, `Job ... was given up` | Usually too little memory for the workers |
 | `An email could not be delivered` | Look at the mail server. The message is lost |
 | `Unexpected error` | A fault in NeurOptra. The log has the details |
+| A request line with status 499 | Nothing to do. The visitor left while sending, for example by closing the window during an upload |
 | `A stored file cannot be read` | A damaged or missing file. Restore it from the backup, and check the disk |
 | `Cleanup step ... failed` | Expired or deleted data may still be there |
 | `neuroptra verify-audit` ends with status 1 | Entries were changed or removed. Run it every night |
