@@ -86,10 +86,15 @@ None of this is done. In an order that seems sensible:
 
 1. **Validation.** A reader study of the automatic segmentations and of the measurements against a
    reference workstation, on data of more than one scanner vendor. Nothing else on this list matters
-   for patients before that.
+   for patients before that. Smaller steps that need no readers: scalp and skull from MR against a CT
+   of the same head on thin slices, which was never measured; the public brain and ventricle outlines
+   that `docs/validation/segmentation.md` names as not yet used; CT masks against a reference.
 2. **More automatic methods**: tumor and edema from multi-sequence MR, vessels from angiography,
    scalp and skull from MR with thick slices, vertebrae and levels from CT. Where a public model with
-   a suitable license exists, an installer instead of new training.
+   a suitable license exists, an installer instead of new training. For MR, a check of the directions
+   that the headers of an image state: today an average head that fits only weakly leads to a
+   warning or a refusal, but the program does not try the other directions to say which one is
+   wrong.
 3. **Diffusion and fMRI processing** from raw data (tensor fit, tractography, activation maps),
    instead of import only.
 4. **Registration**: landmark-based checks, more robust deformable registration, registration of
