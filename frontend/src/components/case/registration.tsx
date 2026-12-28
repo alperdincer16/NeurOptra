@@ -123,7 +123,7 @@ function RegistrationRow({ registration, series, mayEdit }: { registration: Regi
           <p className="mt-2 text-[13px] text-dim">Make sure that both examinations are of the same person: the checks cannot tell. After accepting, look at both images together in the workstation, and reject the registration if they do not fit.</p>
         )}
         {registration.quality === 'failed' && (
-          <p className="mt-2 text-[13px] text-dim">A registration with failed checks cannot be accepted. Check that both series show the same region, try another mode, or try another series of the same examination: series of one examination move together.</p>
+          <p className="mt-2 text-[13px] text-dim">A registration with failed checks cannot be accepted. Try another series of the same examination, because the others move along with it. Otherwise the series may show different regions or different persons. An MRI may not fit a CT that lacks the upper part of the head.</p>
         )}
       </div>
       <div className="min-w-0">

@@ -346,7 +346,7 @@ Errors come first, then warnings. Notes without a warning sign are for informati
 | Not aligned with the reference series | The series was not acquired together with the reference series, so an overlay would be wrong. Register it. |
 | Check whether it is aligned with the reference series | The files do not say whether the series fits the reference series. This is usual for NIfTI and NRRD. Compare the two in the workstation, and register the series if it does not match. |
 | Projection through thick slabs | Each slice sums up a block of tissue. Do not measure, segment or plan on it. |
-| Missing slices, uneven spacing | Everything built from the series is distorted there. Export the study again, completely. |
+| Missing slices, uneven spacing | Every slice is at its true position, but the gaps are empty or were filled in from the neighboring slices. Do not rely on surfaces and measurements there. Export the study again, completely. |
 | Values are not Hounsfield units | Thresholds for bone and soft tissue do not work on this CT. |
 | Text in the images | It may name the patient, and it cannot be removed. |
 
@@ -381,7 +381,7 @@ from different days, have to be registered first.
    |---|---|
    | **Checks passed** | None of the checks found a problem. Compare the images all the same. |
    | **Needs a close look** | At least one check was not clear. Its text says what to look for. |
-   | **Checks failed** | The series do not fit, and the result cannot be accepted. Try another transformation, or check that both series show the same region of the same person. |
+   | **Checks failed** | The series do not fit, and the result cannot be accepted. Try another series of the same examination, because the others move along with it. Otherwise the series may show different regions or different persons. An MRI may not fit a CT that lacks the upper part of the head. |
 
 6. Compare both series in the workstation, with one of them as **Overlay** on the other: at the
    skull, the ventricles and the target. If they do not match, go back and choose **Reject**, and
@@ -525,7 +525,7 @@ additional models it offers this:
 | Images | Found in the images | Only estimated |
 |---|---|---|
 | CT of the head | Skull, scalp, subcutaneous tissue, temporalis muscle, brain, ventricles | Skull base, dura |
-| MRI of the head, T1 with or without contrast | Scalp, brain, ventricles | Skull without its base, hemispheres, lobes, cerebellum, brainstem |
+| MRI of the head, T1 with or without contrast | Brain, ventricles; scalp if the slices are 3 mm or thinner | Hemispheres, lobes, cerebellum, brainstem; skull without its base if the slices are 3 mm or thinner |
 | MRI of the head, T2 or FLAIR | Brain, ventricles | Hemispheres, lobes, cerebellum, brainstem |
 
 MRI does not show bone. The skull that is estimated from a T1 is the dark layer between the scalp
@@ -533,7 +533,12 @@ and the brain, and its thickness is uncertain. Use a CT for any work on the bone
 
 In many T1 images with contrast agent the fat under the skin is dark, so that scalp and bone look
 alike. NeurOptra then needs a second T1 of the case with bright fat, from the same examination or
-registered to it.
+registered to it. If that second T1 has thick slices, one more in another direction may be needed;
+the refusal says so.
+
+With slices thicker than 3 mm, scalp, bone and brain run into each other where the slices lie flat
+on the head. Scalp and skull are then not offered, and the note at the brain says that its top can
+lie several millimeters off.
 
 Tumor, edema, vessels, cranial nerves and all structures of the spine have to be drawn or imported,
 and fiber tracts imported. The person who runs your server can add trained models that find more;
@@ -603,8 +608,10 @@ An automatic segmentation builds the surfaces if you let it. Otherwise choose **
 below the selected mask in the mode **Segment**, or **Build 3D model** in the menu of the mask on
 the page of the case.
 
-**Smoothing** decides how far the surface may move away from the voxels: not at all with **None**,
-at most half a voxel with **Light**, and at most one voxel with **Standard**.
+**Smoothing** decides how much of the voxel steps remains visible: **None** keeps them, **Light**
+and **Standard** round them off. With every setting the surface stays within 0.6 of the longest voxel
+edge: 0.6 mm for voxels of 1 mm, 1.8 mm for slices of 3 mm. If that is not possible, a note at the
+surface says so.
 
 When a mask changes, its surface no longer matches and is marked as outdated. **Update surface** in
 the workstation, or **Rebuild 3D model** on the page of the case, builds it again. Existing plans

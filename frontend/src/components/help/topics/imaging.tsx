@@ -104,7 +104,7 @@ export const imaging: HelpTopic = {
               ['Not aligned with the reference series', 'The series was not acquired together with the reference series, so an overlay would be wrong. Register it.'],
               ['Check whether it is aligned', 'The files do not say whether the series fits the reference series. This is usual for NIfTI and NRRD. Compare the two in the workstation, and register the series if it does not match.'],
               ['Projection through thick slabs', 'Each slice sums up a block of tissue. Do not measure, segment or plan on it.'],
-              ['Missing slices, uneven spacing', 'Everything built from the series is distorted there. Export the study again, completely.'],
+              ['Missing slices, uneven spacing', 'Every slice is at its true position, but the gaps are empty or were filled in from the neighboring slices. Do not rely on surfaces and measurements there. Export the study again, completely.'],
               ['Values are not Hounsfield units', 'Thresholds for bone and soft tissue do not work on this CT.'],
               ['Text in the images', 'It may name the patient, and it cannot be removed.'],
             ]}
@@ -141,7 +141,7 @@ export const imaging: HelpTopic = {
             rows={[
               ['Checks passed', 'None of the checks found a problem. Compare the images all the same.'],
               ['Needs a close look', 'At least one check was not clear. Its text says what to look for.'],
-              ['Checks failed', 'The series do not fit. This result cannot be accepted. Try another transformation, or check that both series show the same region of the same person.'],
+              ['Checks failed', 'The series do not fit, and the result cannot be accepted. Try another series of the same examination, because the others move along with it. Otherwise the series may show different regions or different persons. An MRI may not fit a CT that lacks the upper part of the head.'],
             ]}
           />
           <p>One of the checks compares the scan with its own mirror image. If the mirror image fits as well or better, left and right may be swapped in one of the files.</p>
