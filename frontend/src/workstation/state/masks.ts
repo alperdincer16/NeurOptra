@@ -29,7 +29,7 @@ import { redrawSlices } from '../views/panes';
 import { findSeries, putSegmentation, useCase } from './case';
 import { maskHistory, useMaskHistory } from './history';
 import { busy } from './operations';
-import { setView, sliceAxes, view, type SliceKind } from './view';
+import { frameOf, setView, sliceAxes, view, type SliceKind } from './view';
 
 interface Edit { id: string; label: string; box: Box; before: Uint8Array; after: Uint8Array }
 export interface MaskEditState {
@@ -269,7 +269,7 @@ export function replaceMask(id: string, label: string, mask: Uint8Array): { adde
 
 /** The image values under a mask: those of its own series, in the frame that is shown. Null while they are not in memory; they are fetched then. */
 export function imageValues(series: Series): ArrayLike<number> | null {
-  const frame = Math.min(view().frame, series.frames - 1);
+  const frame = frameOf(series);
   const image = session().images.peek(series.id, frame);
   if (!image) void session().images.load(series, frame).catch(() => undefined);
   return image?.volume.data ?? null;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from itertools import pairwise
 
 from neuroptra.imaging.types import Sequence_
 
@@ -18,7 +19,7 @@ def _any(*patterns: str) -> re.Pattern[str]:
 # What else a series can be taken before or after than the injection of contrast agent
 _EVENT = (
     r"(?:op|sur|proc|stent|coil|embol|clip|bypass|treat|therap|interv|resect|craniot|craniec|biops|shunt"
-    r"|evd|trauma)"
+    r"|evd|trauma|angio)"
 )
 _CONTRAST = _any(
     rf"\bpost(?!\s*(?:er|ict|{_EVENT}))\w*",
@@ -30,9 +31,17 @@ _CONTRAST = _any(
 _NO_CONTRAST = _any(
     rf"\bpre(?!\s*{_EVENT})\b(?:\s*(?:contrast|gad\w*|gd|km))?",
     r"\b(?:w\s?o|without|non|no|sans|ohne)\s*(?:(?:contrast|gad\w*|gd|km)(?: enhanced)?|enhanced)\b",
-    r"\b(?:w\s?o|without)\b(?!\s(?:bones?|skull|mask|table)\b)",  # what a computer takes out of a CTA
-    r"\bunenhanced\b|\bnativ?e?\b|\bnoncontrast\b",
+    r"\b(?:w\s?o|without)\b|\bunenhanced\b|\bnativ?e?\b|\bnoncontrast\b",
 )
+# "w/wo", "with and without", "w+wo": images of both phases, or an examination that has them
+_BOTH_PHASES = _any(
+    r"\b(?:w|with|mit)\b[ +]*(?:(?:and|or|und|oder) )?(?:w\s?o|without|ohne)\b",
+    r"\b(?:w\s?o|without|ohne)\b[ +]*(?:(?:and|or|und|oder) )?(?:w|with|mit)\b",
+)
+# What a computer takes out of the images of the vessels. "Head without bone" on the other hand is the usual
+# name of a plain scan that was not calculated for the bone
+_VESSELS = re.compile(r"\b(?:cta|mra|mrv)\b|(?<!chol)angio(?!ma)")
+_TAKEN_OUT = re.compile(r"\b(?:w\s?o|without)\s(?:bones?|skull|mask|table)\b")
 _PHASE = re.compile(r"\b(?:pre|post)\b(?!\s(?:contrast|gad\w*|gd|km)\b)|\bnativ?e?\b")
 # "Enhanced" is also a kind of DICOM object. Its name, and the note that programs add to a series when
 # they convert it into one, say nothing about a contrast agent
@@ -44,12 +53,19 @@ _FORMAT = re.compile(
 _T1 = _any(r"\bt1\w*", r"mprage|\bmp\s?rage\b|\bmp2rage\b", r"bravo|spgr\b|\bvibe\b|\btfl(?:3?d)?\b")
 _T2 = re.compile(r"\bt2\w*")
 _FLAIR = re.compile(r"flair|\bt2f\b|\bdark\s?fluid\b")
+_VENOUS = r"ven(?:o|ous|en)"
+_FLOW = r"(?:tof|pca?|mra|phase\scontrast|(?<!chol)angio(?!ma)\w*)"
 _RULES: tuple[tuple[re.Pattern[str], Sequence_], ...] = (
     # Calculated from the diffusion coefficient, but not one: bright where that is low
     (_any(r"\be{1,2}\s?adc\b", r"\bexp(?:onential)?\s?(?:adc|apparent)"), "OTHER"),
     (_any(r"\badc\w*", r"\bapparent diffusion"), "ADC"),
     (_any(r"\bcta\b", r"\bct\s?angio(?!ma)", r"\bangio\s?(?:ct|tc)\b"), "CTA"),
-    (_any(r"\bdti\b", r"\btensor\b", r"\b\d+\s?dir(?:s|ections?)?\b(?! (?:ap|pa|lr|rl|is|si)\b)"), "DTI"),
+    (
+        _any(
+            r"\bdti\b", r"\btensor\b|\bhardi\b", r"\b\d+\s?dir(?:s|ections?)?\b(?! (?:ap|pa|lr|rl|is|si)\b)"
+        ),
+        "DTI",
+    ),
     (
         _any(
             r"\bdwi\w*|\bdiff(?:usion)?\b|\btracew?\b|\bresolve\b",
@@ -58,7 +74,8 @@ _RULES: tuple[tuple[re.Pattern[str], Sequence_], ...] = (
         "DWI",
     ),
     (_any(r"\bswi\w*|\bswan\b|\bsuscept\w*|\bven(?:o|ous)?\s?bold\b|\bqsm\b"), "SWI"),
-    (_any(r"\bmrv\b|\bvenogra\w*"), "MRV"),
+    # "Venous" alone may be said of an angioma
+    (_any(r"\bmrv\b|\bvenogra\w*", rf"\b{_FLOW}\b.*\b{_VENOUS}\b|\b{_VENOUS}\b.*\b{_FLOW}\b"), "MRV"),
     (_any(r"\bmra\b|\btof\b|\bangio(?!ma)\w*"), "MRA"),
     (
         _any(
@@ -73,21 +90,39 @@ _METHODS: tuple[tuple[re.Pattern[str], Sequence_], ...] = (
     (re.compile(r"\b(?:rs|[rt])?fmri\b"), "FMRI"),
     (re.compile(r"\bdmri\b"), "DWI"),
 )
-_BESIDES = _any(r"\banat\w*", r"\b(?:field|b0)\s?map\w*")
+_BESIDES = _any(r"\banat\w*", r"\b(?:field|b0)\s?map\w*", r"\bcalib\w*|\bshim\w*|\blocali[sz]er\b|\bscout\b")
+# Abbreviations that are written together with a word: "CTAHead", "MRAneck"
+_JOINED = re.compile(
+    r"(?<![a-z])(cta|mra|mrv|ct)(?=head|neck|brain|skull|cow|carot|kopf|hals|angio|scan)", re.IGNORECASE
+)
+# A CT that is called an angiography: also "CarotidAngio", "HeadAngio", "AngioCT" and "3DCTA"
+_CT_ANGIOGRAPHY = _any(
+    r"(?<!chol)angio(?:\b|\d|gra|c?t|scan|head|neck|kopf|hals)",
+    r"(?:\b|\dd|head|neck|kopf|hals)cta(?:\b|\d)",
+)
+# In "control after angiography" it is what was done before, mostly through a catheter
+_OTHER_ANGIOGRAPHY = re.compile(
+    r"\b(?:post|after|following|before|prior to|status|nach|vor)\s(?:cerebral\s|catheter\s|der\s)?angio\w*"
+)
 
 
 def _normalize(text: str) -> str:
     """The words of a text in lower case. A capital letter within a word begins another one."""
     known = re.sub("([fd])MRI", r" \1mri ", text[:_LONGEST])  # but these are one word
-    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", known)
+    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", _JOINED.sub(r"\1 ", known))
     return re.sub(r"[^a-z0-9+*]+", " ", spaced.lower()).strip()
 
 
-def mentions_contrast(text: str) -> bool | None:
-    """True or False if the text says so, None when it is silent or contradictory."""
+def mentions_contrast(text: str, *, vessels: bool = False) -> bool | None:
+    """True or False if the text says so, None when it is silent or contradictory.
+
+    ``vessels`` says that the images are those of an angiography, also where the text does not name one.
+    """
     lowered = _normalize(text)
-    if re.search(r"\bw (?:and )?w\s?o\b|\bw\s?o (?:and )?w\b", lowered):  # "w/wo": both phases
+    if _BOTH_PHASES.search(lowered):
         return None
+    if vessels or _VESSELS.search(lowered):
+        lowered = _TAKEN_OUT.sub(" ", lowered)
     rest = _NO_CONTRAST.sub(" ", lowered)
     without, with_ = rest != lowered, bool(_CONTRAST.search(_FORMAT.sub(" ", rest)))
     if without == with_:
@@ -102,6 +137,12 @@ def without_phase(text: str) -> str:
     mean the time before and after a treatment.
     """
     return " ".join(_PHASE.sub(" ", _normalize(text)).split())
+
+
+def names_ct_angiography(text: str) -> bool:
+    """Whether a CT with this name is an angiography, and not one of an "angioma" or after an angiography."""
+    lowered = _OTHER_ANGIOGRAPHY.sub(" ", _normalize(text))
+    return _CT_ANGIOGRAPHY.search(lowered) is not None
 
 
 def method_from_text(text: str) -> Sequence_ | None:
@@ -161,15 +202,38 @@ _VOCABULARY = (
     "chest thorax lung abdomen liver pelvis body whole kernel atten attenuation corrected correction",
     "stent stents stenting coil coils coiling embolization embolisation clip clips clipping bypass biopsy",
     "treatment therapy intervention evd trauma",
+    # Parts of the head, as masks and models are called
+    "frontal parietal temporal occipital insula insular lobe lobes gyrus gyri sulcus condyle condyles",
+    "petrous mastoid sphenoid ethmoid maxillary mandible maxilla zygomatic flap sigmoid cavernous",
+    "superior inferior",
+    "anterior posterior medial lateral middle falx tentorium dura scalp skin muscle optic chiasm facial",
+    "trigeminal pons midbrain medulla fossa foramen csf lesion lesions",
+    # What a functional series, a calibration or a stored screen shows
+    "resting rest state task motor sensory language visual auditory verb generation finger tapping",
+    "fingertapping naming memory calibration calib asset hardi screen save report field",
 )
 _SAFE_WORDS = frozenset(word for line in _VOCABULARY for word in line.split())
+# These words can be names of people as well. Beside the other one they are not
+_SAFE_PAIRS = re.compile(
+    r"(?:frontal|temporal|occipital|anterior|posterior|inferior) horns?|(?:gray|grey|white) matter"
+    r"|(?:left|right|motor|finger) (?:hand|foot|arm|leg)|(?:hand|foot|arm|leg) (?:motor|tapping|area)"
+)
 _SAFE_PATTERN = re.compile(r"\d+\.\d+|\d+(?:\.\d+)?mm|b\d{1,4}|\d{1,3}dir|[zt]stat\d{0,3}|[zt]map")
 _SEPARATORS = re.compile(
     r"[\s_/,;:()\[\]\\=]+|(?<![0-9])\.|\.(?![0-9])|(?<=[A-Za-z0-9])-(?=[A-Za-z0-9])|(?<=[a-z])(?=\+c\b)",
     re.IGNORECASE,
 )
 _SPELLINGS = (
-    (re.compile(r"\bw\s*/\s*o\b", re.IGNORECASE), "without"),
+    # "W_WO", both phases: without the single letter, which is dropped, it would say the opposite
+    (
+        re.compile(r"(?<![a-z0-9])w[\s/_+&-]{0,4}(?:and[\s_-])?(?=w[\s/_]?o(?![a-z0-9]))", re.IGNORECASE),
+        "with ",
+    ),
+    (
+        re.compile(r"(?<![a-z0-9])w[\s/_]?o[\s/_+&-]{1,4}(?:and[\s_-])?w/?(?![a-z0-9])", re.IGNORECASE),
+        "without with ",
+    ),
+    (re.compile(r"(?<![a-z0-9])w(?:\s*/\s*|[\s_])o(?![a-z0-9])", re.IGNORECASE), "without"),
     (re.compile(r"\bw\s*/(?=\s*\w)", re.IGNORECASE), "with "),
     (re.compile(r"\b(pre|post)[\s_-]*op(?:erative)?(?=\b|_)", re.IGNORECASE), r"\1op"),
 )
@@ -206,12 +270,30 @@ def is_vocabulary(word: str) -> bool:
 
 def clean_description(text: str) -> str:
     """Keeps only technical vocabulary, so that no name, number or remark slips through."""
-    text = _FORMAT.sub(" ", text[:_LONGEST])
+    text = _JOINED.sub(r"\1 ", _FORMAT.sub(" ", text[:_LONGEST]))
     for pattern, spelling in _SPELLINGS:
         text = pattern.sub(spelling, text)
-    kept = []
-    for word in _SEPARATORS.split(text):
-        plain = word.strip("-.").lower()
-        if plain in _SAFE_WORDS or _SAFE_PATTERN.fullmatch(plain):
-            kept.append(word.strip("-."))
-    return " ".join(kept) if any(word.lower() in _SAFE_WORDS for word in kept) else ""
+    words = [word.strip("-.") for word in _SEPARATORS.split(text)]
+    words = [part for word in words for part in _parts(word)]
+    plain = [word.lower() for word in words]
+    told = [word in _SAFE_WORDS for word in plain]
+    for index, pair in enumerate(pairwise(plain)):
+        if _SAFE_PAIRS.fullmatch(" ".join(pair)):
+            told[index] = told[index + 1] = True
+    if not any(told):
+        return ""
+    return " ".join(
+        word
+        for word, known in zip(words, told, strict=True)
+        if known or _SAFE_PATTERN.fullmatch(word.lower())
+    )
+
+
+def _parts(word: str) -> list[str]:
+    """A word, or those that were written together with capital letters: "CarotidAngio".
+
+    Not the marks of a scanner that say the same twice, "faFA" and "isoISO".
+    """
+    parts = re.sub(r"([a-z])([A-Z])", r"\1 \2", word).split()
+    different = {part.lower() for part in parts}
+    return parts if len(different) == len(parts) and different <= _SAFE_WORDS else [word]

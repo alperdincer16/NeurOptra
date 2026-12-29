@@ -2,26 +2,26 @@
 /** The panes in the middle of the workstation and the controls that sit on them. */
 import clsx from 'clsx';
 import { Box, Camera, Expand, Focus, Minimize2, SlidersHorizontal } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import { useShallow } from 'zustand/react/shallow';
 import { api } from '@/lib/api/client';
 import type { PlanData, PlanStage } from '@/lib/api/types';
 import { IconButton, Menu, Popover, Segmented, SelectField, Slider, type MenuItem } from '@/components/ui';
-import { dot } from '@/lib/vec';
-import { frameSphere, setProjection, STANDARD_VIEWS, SURGICAL_VIEWS, type StandardView } from '../engine/camera';
+import { dot, type Vec3 } from '@/lib/vec';
+import { setProjection, STANDARD_VIEWS, SURGICAL_VIEWS, type StandardView } from '../engine/camera';
 import { TRANSFERS, type TransferKey } from '../engine/transfer';
-import { gridOf, sliceRange, toSlice } from '../engine/volume';
+import { gridOf, sliceRange, slideByKey, toSlice } from '../engine/volume';
 import { useCase } from '../state/case';
 import { usePlan, useStage } from '../state/plan';
-import { setView, SLICE_KINDS, sliceAxes, useView, view, type PaneKind, type SliceKind } from '../state/view';
+import { isOtherActive, setView, SLICE_KINDS, sliceAxes, toggleSingle, useView, view, type PaneKind, type SliceKind } from '../state/view';
 import { ScenePane } from './scene-pane';
 import { compareSeries, countingDirection, SlicePane } from './slice-pane';
 
 const TITLES: Record<PaneKind, string> = { axial: 'Axial', coronal: 'Coronal', sagittal: 'Sagittal', '3d': '3D' };
 
 export function Viewport() {
-  const { layout, focused, comparePlane } = useView(useShallow((s) => ({ layout: s.layout, focused: s.focused, comparePlane: s.comparePlane })));
+  const { layout, focused, focusedOther, comparePlane } = useView(useShallow((s) => ({ layout: s.layout, focused: s.focused, focusedOther: s.focusedOther, comparePlane: s.comparePlane })));
   switch (layout) {
     case 'quad':
       return (
@@ -44,7 +44,8 @@ export function Viewport() {
     case 'stages':
       return <CompareStages />;
     case 'single':
-      return focused === '3d' ? <SceneView /> : <SliceView key={focused} kind={focused} />;
+      if (focused === '3d') return focusedOther ? <CompareStages alone /> : <SceneView />;
+      return <SliceView key={focused} kind={focused} compare={focusedOther} />;
   }
 }
 
@@ -60,13 +61,14 @@ function Split({ id, direction, parts, sizes }: { id: string; direction: 'horizo
   );
 }
 
-function PaneFrame({ kind, children, controls }: { kind: PaneKind; children: ReactNode; controls: ReactNode }) {
-  const active = useView((s) => s.activePane === kind);
+/** `other`: the pane with the second series or the step to compare with, of two that are of the same kind */
+function PaneFrame({ kind, other, children, controls }: { kind: PaneKind; other: boolean; children: ReactNode; controls: ReactNode }) {
+  const active = useView((s) => s.activePane === kind && isOtherActive(s) === other);
   const single = useView((s) => s.layout === 'single');
   const canExpand = useView((s) => s.layout === 'quad' || s.layout === 'main3d' || s.layout === 'slices' || s.layout === 'single');
-  const before = useRef<'quad' | 'main3d' | 'slices'>('quad');
+  const enter = () => !active && setView({ activePane: kind, activeOther: other });
   return (
-    <section aria-label={`${TITLES[kind]} view`} className={clsx('group/pane relative size-full overflow-hidden bg-black', active && !single && 'shadow-[inset_0_0_0_1px_var(--accent)]')}>
+    <section aria-label={`${TITLES[kind]} view`} onPointerEnter={enter} onFocus={enter} className={clsx('group/pane relative size-full overflow-hidden bg-black', active && !single && 'shadow-[inset_0_0_0_1px_var(--accent)]')}>
       {children}
       <div className="absolute right-2 top-7 flex flex-col gap-0.5 rounded-md bg-[#0a101bcc] p-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/pane:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100 [&_button]:text-[#c5d0e0] [&_button:hover]:text-white">
         {canExpand && (
@@ -75,14 +77,7 @@ function PaneFrame({ kind, children, controls }: { kind: PaneKind; children: Rea
             tooltipSide="left"
             label={single ? 'Back to all panes' : 'Enlarge this pane'}
             shortcut="Z"
-            onClick={() => {
-              const { layout } = view();
-              if (layout === 'single') setView({ layout: before.current });
-              else {
-                before.current = layout as 'quad';
-                setView({ layout: 'single', focused: kind });
-              }
-            }}
+            onClick={() => toggleSingle(kind, other)}
           >
             {single ? <Minimize2 size={14} /> : <Expand size={14} />}
           </IconButton>
@@ -101,21 +96,21 @@ export function SliceView({ kind, compare = false }: { kind: SliceKind; compare?
     return () => pane.dispose();
   }, [kind, compare]);
   return (
-    <PaneFrame kind={kind} controls={<SliceControls kind={kind} compare={compare} />}>
+    <PaneFrame kind={kind} other={compare} controls={<SliceControls kind={kind} />}>
       <div ref={attach} className="absolute inset-0" />
       <SliceScroller kind={kind} compare={compare} />
     </PaneFrame>
   );
 }
 
-function SliceControls({ kind, compare }: { kind: SliceKind; compare: boolean }) {
+function SliceControls({ kind }: { kind: SliceKind }) {
   const layout = useView((s) => s.layout);
   return (
     <>
       <IconButton size="sm" tooltipSide="left" label="Fit image to pane" description="Resets zoom and position of this slice." onClick={() => setView({ slices: { ...view().slices, [kind]: { center: null, mmPerPixel: null } } })}>
         <Focus size={14} />
       </IconButton>
-      {(compare || layout === 'images') && <ComparePlaneMenu />}
+      {layout === 'images' && <ComparePlaneMenu />}
     </>
   );
 }
@@ -144,6 +139,7 @@ function SliceScroller({ kind, compare }: { kind: SliceKind; compare: boolean })
   }, [series, kind, axes, neurological]);
   if (!range) return null;
   const position = dot(cursor, range.direction);
+  const go = (to: Vec3) => setView({ cursor: to, activePane: kind });
   return (
     <input
       type="range"
@@ -153,7 +149,13 @@ function SliceScroller({ kind, compare }: { kind: SliceKind; compare: boolean })
       step={range.step}
       value={Math.min(range.max, Math.max(range.min, position))}
       aria-valuetext={(Math.abs(position) < 0.05 ? 0 : position).toFixed(1)}
-      onChange={(event) => setView({ cursor: toSlice(range.grid, view().cursor, range.direction, Number(event.target.value)), activePane: kind })}
+      onChange={(event) => go(toSlice(range.grid, view().cursor, range.direction, Number(event.target.value)))}
+      onKeyDown={(event) => {
+        const next = event.ctrlKey || event.metaKey || event.altKey ? null : slideByKey(range.grid, view().cursor, range.direction, event.key);
+        if (!next) return;
+        event.preventDefault();
+        go(next);
+      }}
       className="slice-scroller absolute bottom-8 right-0 top-36 w-4 cursor-ns-resize opacity-0 transition-opacity focus-visible:opacity-100 group-hover/pane:opacity-80 pointer-coarse:opacity-80"
     />
   );
@@ -173,7 +175,7 @@ export function SceneView({ source = null }: { source?: { label: string; stage: 
   }, []);
   useEffect(() => pane?.setSource(source), [pane, source]);
   return (
-    <PaneFrame kind="3d" controls={pane && <SceneControls pane={pane} />}>
+    <PaneFrame kind="3d" other={source !== null} controls={pane && <SceneControls pane={pane} />}>
       <div ref={attach} className="absolute inset-0" />
     </PaneFrame>
   );
@@ -184,10 +186,7 @@ function SceneControls({ pane }: { pane: ScenePane }) {
   const orthographic = useView((s) => s.camera?.orthographic ?? false);
   const { volume, planesIn3d } = useView(useShallow((s) => ({ volume: s.volume, planesIn3d: s.planesIn3d })));
   const spinal = region?.startsWith('spine') ?? false;
-  const look = (from: [number, number, number], up: [number, number, number]) => {
-    const camera = pane.camera();
-    pane.move(frameSphere(pane.sphere(), from, up, { aspect: pane.width / Math.max(1, pane.height), fov: camera.fov, orthographic: camera.orthographic }));
-  };
+  const look = (from: Vec3, up: Vec3) => pane.frame(undefined, { from, up });
   const surgical = SURGICAL_VIEWS.filter((v) => (v.region === 'spinal') === spinal);
   const items: MenuItem[] = [
     { kind: 'label', label: 'Anatomical views' },
@@ -262,7 +261,8 @@ export function ImageIn3d() {
 
 // -------------------------------------------------------------- comparisons
 
-function CompareStages() {
+/** Two steps side by side, or `alone` the one to compare with */
+function CompareStages({ alone = false }: { alone?: boolean }) {
   const stage = useStage();
   const reference = useView((s) => s.compareStage);
   const meta = usePlan((s) => s.meta);
@@ -286,7 +286,7 @@ function CompareStages() {
   const planName = otherId ? (plans.find((p) => p.id === otherId)?.name ?? 'Plan') : null;
   const source = useMemo(() => (chosen ? { label: planName ? `${planName}: ${chosen.name}` : chosen.name, stage: chosen } : null), [chosen, planName]);
   return (
-    <Split id="stages" direction="horizontal" parts={[
+    <Split id={alone ? 'stage' : 'stages'} direction="horizontal" parts={[
       <div key="a" className="flex size-full flex-col">
         <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line bg-surface px-2">
           <SelectField small ariaLabel="Plan to compare" className="w-40" value={otherId ?? 'current'} onChange={(id) => setView({ compareStage: { planId: id === 'current' ? null : id, stageId: '' } })} options={[{ value: 'current', label: 'This plan' }, ...plans.filter((p) => p.id !== meta.id).map((p) => ({ value: p.id, label: p.name }))]} />
@@ -299,6 +299,6 @@ function CompareStages() {
         <div className="flex h-9 shrink-0 items-center border-b border-line bg-surface px-3 text-[13px]"><span className="text-dim">Active step:&nbsp;</span><span className="font-medium">{stage.name}</span></div>
         <div className="relative min-h-0 flex-1"><SceneView /></div>
       </div>,
-    ]} />
+    ].slice(0, alone ? 1 : 2)} />
   );
 }

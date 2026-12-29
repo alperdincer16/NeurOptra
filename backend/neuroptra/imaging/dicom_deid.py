@@ -105,6 +105,9 @@ _IDENTIFYING = _words(
     PhysiciansOfRecord NameOfPhysiciansReadingStudy InstitutionName MedicalRecordLocator PatientBirthDate
     """
 )
+# Every word of a name is looked for in every text that is kept. A real header has a few dozen words and
+# up to ten values that describe the kind of the image
+_MOST_NAMES, _MOST_VALUES = 1_000, 64
 
 
 def replace_uid(uid: str, salt: bytes) -> str:
@@ -130,6 +133,8 @@ def _personal_words(dataset: Dataset) -> frozenset[str]:
         for value in re.split(r"[\^=,;\\\s]+", text_of(dataset, keyword).upper()):
             if len(value) >= 3 and not is_vocabulary(value):
                 words.add(value)
+    if len(words) > _MOST_NAMES:
+        raise ValueError("more names than can be looked for")
     return frozenset(words)
 
 
@@ -181,7 +186,7 @@ def _clean(dataset: Dataset, uid: Callable[[str], str], personal: frozenset[str]
                 if keyword in ("ImageType", "FrameType"):
                     element.value = [
                         part
-                        for part in as_strings(element.value)
+                        for part in as_strings(element.value)[:_MOST_VALUES]
                         if not any(word in part for word in personal)
                     ]
                 elif keyword not in _ESSENTIAL:

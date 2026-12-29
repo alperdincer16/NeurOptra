@@ -32,7 +32,8 @@ class Content:
 
 
 def _content(name: str, role: Role, label: str, types: str, said: str, **more: Any) -> Content:
-    return Content(name, role, label, re.compile(f"(?:{types})$"), re.compile(said), **more)
+    # DICOM allows 16 characters. The time that a pattern needs can grow with the square of the length
+    return Content(name, role, label, re.compile(f"(?=.{{0,64}}$)(?:{types})$"), re.compile(said), **more)
 
 
 # The first match counts. Vendors write "SW_P_FFE" as well as "P" or "PHASE MAP" for the same thing.

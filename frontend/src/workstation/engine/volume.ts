@@ -104,15 +104,24 @@ export function sliceRange(grid: Grid, direction: Vec3): { min: number; max: num
   const faces = gridCorners(grid).map((corner) => dot(corner, direction));
   return { min: Math.min(...faces) + step / 2, max: Math.max(...faces) - step / 2 + step * 1e-6, step };
 }
+/** A point moved along `direction` to a position of such a slider. The browser rounds the position it reports; the slice it stands for is exact. */
+export const toSlice = (grid: Grid, point: Vec3, direction: Vec3, position: number): Vec3 =>
+  stepSlices(grid, along(point, direction, position - dot(point, direction)), direction, 0);
+
 /**
- * A point moved along `direction` to a position of such a slider. The browser rounds the position it reports; the slice
- * it stands for is exact. From between two slices the browser counts from the nearest one, so that an arrow key could
- * pass over the next: a move that short is one step, as with the wheel.
+ * Where a key takes a point on such a slider: an arrow key to the next slice, as the wheel does, Home and End to the
+ * outermost ones; null for other keys. The browser would count from the nearest slice and pass over the next one where
+ * the point lies between two, and it would do nothing where the point lies outside of the image.
  */
-export function toSlice(grid: Grid, point: Vec3, direction: Vec3, position: number): Vec3 {
-  const way = position - dot(point, direction);
-  const short = parallelAxis(grid, direction) >= 0 && Math.abs(way) < (1.5 + ON_LAYER) * sliceDistance(grid, direction);
-  return short ? stepSlices(grid, point, direction, Math.sign(way)) : stepSlices(grid, along(point, direction, way), direction, 0);
+export function slideByKey(grid: Grid, point: Vec3, direction: Vec3, key: string): Vec3 | null {
+  const { min, max } = sliceRange(grid, direction);
+  if (key === 'Home') return toSlice(grid, point, direction, min);
+  if (key === 'End') return toSlice(grid, point, direction, max);
+  const way = ['ArrowUp', 'ArrowRight'].includes(key) ? 1 : ['ArrowDown', 'ArrowLeft'].includes(key) ? -1 : 0;
+  if (!way) return null;
+  const next = stepSlices(grid, point, direction, way);
+  const position = dot(next, direction);
+  return position < min ? toSlice(grid, point, direction, min) : position > max ? toSlice(grid, point, direction, max) : next;
 }
 
 /** Whether a plane at right angles to `direction` through a point lies between two acquired slices, where smoothing mixes the two. */

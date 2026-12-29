@@ -11,7 +11,6 @@ from typing import Any, TypeVar
 
 import numpy as np
 import numpy.typing as npt
-from sqlalchemy import select
 
 from neuroptra import engine, logs
 from neuroptra.db import Session, lock_row
@@ -306,7 +305,7 @@ class _Import:
                 surfaces.store(self.context.vault, geometry),
                 case_id=self.context.claim.case_id,
                 name=mesh.name,
-                structure=engine.structure_from_name(mesh.name),
+                structure=mesh.structure or engine.structure_from_name(mesh.name),
                 origin="imported",
                 label="Imported",
                 author=self.context.user_id,
@@ -413,11 +412,13 @@ def run(context: JobContext) -> Finish:
         upload = db.get(Upload, context.params["upload_id"])
         if upload is None:
             raise JobFailed("The uploaded files are no longer available. Upload them again.")
-        room.check(rt, db, db.get_one(Case, context.claim.case_id))
+        case = db.get_one(Case, context.claim.case_id)
+        room.check(rt, db, case)
         names = [Path(file.name) for file in upload.files]
         options = UploadOptions.model_validate(upload.options)
-        query = select(Series).where(Series.case_id == context.claim.case_id)
-        known = list(db.scalars(query.order_by(Series.created_at, Series.id)))
+        placement = Placement(db, case)
+        # Nothing is built on images that a registration deformed and nobody has looked at
+        known = [item for item in placement.series.values() if not placement.is_unreviewed_copy(item)]
         salt = read_uid_salt(db, rt.master_keys, context.claim.case_id)
     logs.private_names.set(logs.names_in(names))
 
@@ -433,7 +434,10 @@ def run(context: JobContext) -> Finish:
     found = engine.ingest_files(
         files,
         _library_options(options, known, salt, rt.settings.max_volume_mb),
-        [GridReference(item.dims, matrix(item.affine), item.frame_of_reference_uid) for item in known],
+        [
+            GridReference(item.dims, matrix(item.affine), item.frame_of_reference_uid, item.series_uid)
+            for item in known
+        ],
         context.workdir / "work",
         ScaledProgress(progress, 0.15, 0.75),
     )

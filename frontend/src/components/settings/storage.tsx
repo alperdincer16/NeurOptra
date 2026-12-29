@@ -18,10 +18,10 @@ export function StorageSettings() {
         const largest = cases[0]?.bytes || 1;
         return (
           <>
-            <SettingsBlock title="Storage" description="Counts the cases you own: original files, images, segmentations, models and plans.">
+            <SettingsBlock title="Storage" description="Counts the cases you own: original files, images, segmentations and models, also those of simulated steps. The documents of plans are small and have room of their own, as much again.">
               <p className="mb-2"><span className="text-xl font-medium">{formatBytes(usage.used_bytes)}</span> <span className="text-dim">of {formatBytes(usage.quota_bytes)} used{share >= 0.01 && ` (${formatPercent(share)})`}</span></p>
               <Progress value={share} label="Storage used" tone={share > 0.95 ? 'danger' : share > 0.8 ? 'warn' : 'accent'} />
-              {share > 0.8 && <p className="mt-2 text-[13px] text-warn">Uploads are refused once the storage is full. Delete cases you no longer need. Archiving does not free space.</p>}
+              {share > 0.8 && <p className="mt-2 text-[13px] text-warn">Once the storage is full, uploads, copies of cases, and new or changed masks and models are refused. Delete cases you no longer need. Archiving does not free space.</p>}
             </SettingsBlock>
             <SettingsBlock title="By case">
               {cases.length ? (

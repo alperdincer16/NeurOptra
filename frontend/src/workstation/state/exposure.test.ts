@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CameraState } from '@/lib/api/types';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
+import { IDENTITY, translation } from '@/lib/vec';
 import { orbit, pan, setProjection, zoom } from '../engine/camera';
 import { scenePanes } from '../views/panes';
 import { ScenePane } from '../views/scene-pane';
-import { openBench, resetBench } from './analysis.fixtures';
+import { openBench, resetBench, showAs } from './analysis.fixtures';
+import { useCase } from './case';
 import { exposureKey, keepExposure, measureExposure, resetExposure, useExposure } from './exposure';
 import { setVisible } from './objects';
+import { measuredOn } from '../tools/measured';
 import { currentStage } from './plan';
 import { resetView, setView, view } from './view';
 
@@ -66,6 +69,26 @@ describe('exposure from the current view', () => {
     expect(result().visibleMm2).toBeGreaterThan(1000);
     keepExposure();
     expect(currentStage().measurements.map((m) => m.label)).toEqual(['Exposed surface of Tumor', 'Narrowest working angle at Tumor']);
+  });
+
+  it('is kept with what can be in the way, and is out of date once that is moved or changed', async () => {
+    await openBench({ tumor, skull: plate, skin: box([90, 2, 90], 4, [30, 60, 20]), brain: icosphere(5, 1, [30, -60, 20]) });
+    setVisible(['skin'], false);
+    setView({ camera: from(-400) });
+    await measureExposure('tumor');
+    keepExposure();
+    const { measurements } = currentStage();
+    expect(measurements.map((m) => [m.mesh_version_ids, m.in_the_way!.mesh_version_ids])).toEqual([[['tumor-v1'], ['skull-v1', 'brain-v1']], [['tumor-v1'], ['skull-v1', 'brain-v1']]]);
+    const said = () => measurements.map((m) => measuredOn(m, currentStage(), useCase.getState().meshes));
+    expect(said()).toEqual([{ names: ['Tumor'], doubt: null }, { names: ['Tumor'], doubt: null }]);
+    // The plate is put between the tumor and the eye.
+    showAs('skull', { transform: translation([0, -60, 0]) });
+    expect(said()[0]).toEqual({ names: ['Tumor'], doubt: 'Out of date: a structure that can be in the way (Skull) has been moved since.' });
+    showAs('skull', { transform: IDENTITY });
+    expect(said()[0].doubt).toBeNull();
+    // One that was hidden counted as removed.
+    showAs('skin', { transform: translation([0, -60, 0]) });
+    expect(said()[0].doubt).toBeNull();
   });
 
   it('tells the panel once when the view leaves the one that was measured, and once when it returns', async () => {

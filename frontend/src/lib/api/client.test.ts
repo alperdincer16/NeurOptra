@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, onSecondFactorNeeded, onSessionActivity, onSessionLost, request } from './client';
+import { api, ApiError, onSecondFactorNeeded, onSessionActivity, onSessionLost, request } from './client';
 
 function answer(status: number, body: unknown): void {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })));
@@ -104,5 +104,25 @@ describe('a request that got no answer', () => {
     });
     expect(await outcome(request('/cases/1', { signal: stop.signal }))).toBe('AbortError');
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the picture of a case', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const item = { id: 'case-1', updated_at: '2026-01-05T08:00:00Z' };
+  const picture = new Blob(['png'], { type: 'image/png' });
+  const answered = (status: number) => vi.stubGlobal('fetch', vi.fn(async () => new Response(status === 204 ? null : '{"detail":"Not now.","code":"unavailable"}', { status, headers: { 'Content-Type': 'application/json' } })));
+
+  it('has a new address once another one was stored, although the case keeps its date', async () => {
+    const before = api.cases.thumbnailUrl(item);
+    answered(500);
+    await expect(api.cases.saveThumbnail(item.id, picture)).rejects.toBeInstanceOf(ApiError);
+    expect(api.cases.thumbnailUrl(item)).toBe(before);
+    answered(204);
+    await api.cases.saveThumbnail(item.id, picture);
+    const after = api.cases.thumbnailUrl(item);
+    await api.cases.saveThumbnail(item.id, picture);
+    expect(new Set([before, after, api.cases.thumbnailUrl(item)]).size).toBe(3);
+    expect(api.cases.thumbnailUrl({ ...item, id: 'case-2' })).toBe(before.replace('case-1', 'case-2'));
   });
 });

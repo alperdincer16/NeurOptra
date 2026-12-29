@@ -18,6 +18,8 @@ export interface VideoSpec {
   stages: PlanStage[];
   /** For a turn: the only surfaces of the step that are shown */
   objects?: StageObject[];
+  /** For a turn: false leaves the fiber tracts out */
+  tracts?: boolean;
   /** What each step shows (`shownInVideo`), if that was worked out when the steps were taken */
   shown?: Shown[];
   camera: CameraState | null;
@@ -30,7 +32,7 @@ export interface VideoSpec {
   marks: boolean;
   background: string;
 }
-interface Frame { stage: PlanStage; objects?: StageObject[]; camera: CameraState | null; title: string; /** What it shows, for the line at the bottom */ caption: string; marks: boolean }
+interface Frame { stage: PlanStage; objects?: StageObject[]; tracts?: boolean; camera: CameraState | null; title: string; /** What it shows, for the line at the bottom */ caption: string; marks: boolean }
 const FPS = 30;
 const FINAL_HOLD_SECONDS = 2;
 
@@ -63,7 +65,7 @@ export function frameAt(spec: VideoSpec, seconds: number): Frame {
   const name = (i: number) => `${i + 1}  ${stages[i].name}`;
   const step = (i: number): PlanStage => drawn(stages[i], spec.marks);
   if (spec.kind === 'turn') {
-    return { stage: step(0), objects: spec.objects, camera: spec.camera && turntable(spec.camera, (seconds / spec.seconds) * Math.PI * 2), title: stages[0].name, caption: captionFor([shown[0]]), marks: spec.marks };
+    return { stage: step(0), objects: spec.objects, tracts: spec.tracts, camera: spec.camera && turntable(spec.camera, (seconds / spec.seconds) * Math.PI * 2), title: stages[0].name, caption: captionFor([shown[0]]), marks: spec.marks };
   }
   const opening = openingCamera(stages) ?? spec.camera;
   const cycle = HOLD_SECONDS + MOVE_SECONDS;

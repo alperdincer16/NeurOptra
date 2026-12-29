@@ -5,7 +5,7 @@
  */
 import { create } from 'zustand';
 import type { CameraState, PlanStage, StageObject, Vec3 } from '@/lib/api/types';
-import { interpolateCamera } from '../engine/camera';
+import { interpolateCamera, withAngle } from '../engine/camera';
 import { live } from '../engine/live';
 import type { GpuMesh } from '../engine/scene-renderer';
 import { hasSession, session } from '../session';
@@ -17,6 +17,8 @@ import { transformBetween } from './motion';
 
 interface PlayerState { playing: boolean; /** Position in steps, e.g. 1.5 = halfway from the second to the third */ position: number; speed: number }
 export const usePlayer = create<PlayerState>(() => ({ playing: false, position: 0, speed: 1 }));
+/** Whether the 3D view leaves the active step: the steps play, or somebody drags the position. */
+export const isPlaying = (): boolean => usePlayer.getState().playing || live.playback !== null;
 
 /** Seconds a transition and the pause on a step take at normal speed */
 export const MOVE_SECONDS = 1.6;
@@ -27,7 +29,7 @@ const ease = (t: number) => t * t * (3 - 2 * t);
 const middleOf = (versionId: string): Vec3 => (hasSession() ? session().meshes.peek(versionId)?.gpu.sphere.center : null) ?? [0, 0, 0];
 
 /** State between two steps; t from 0 (first) to 1 (second). */
-export function blendStages(a: PlanStage, b: PlanStage, t: number, fallback: CameraState | null): { objects: StageObject[]; camera: CameraState | null; meshes: Map<string, GpuMesh> } {
+export function blendStages(a: PlanStage, b: PlanStage, t: number, fallback: CameraState | null): { objects: StageObject[]; camera: CameraState | null; angle?: number; meshes: Map<string, GpuMesh> } {
   const from = new Map(a.objects.map((o) => [o.mesh_id, o]));
   const to = new Map(b.objects.map((o) => [o.mesh_id, o]));
   const objects: StageObject[] = [];
@@ -40,9 +42,10 @@ export function blendStages(a: PlanStage, b: PlanStage, t: number, fallback: Cam
     if (!before && !after) continue;
     if (x && y && x.version_id === y.version_id) {
       // Color, wireframe and material do not blend: they are those of the nearer step, or of the only one that shows it.
+      // What only one of them shows stays where that one has it. Where the other keeps it out of sight, nobody has seen.
       const near = !after || (before && t < 0.5) ? x : y;
-      const moved = x.transform.some((v, i) => v !== y.transform[i]);
-      objects.push({ ...near, visible: true, opacity: mix(before, after), transform: moved ? transformBetween(x.transform, y.transform, t, middleOf(y.version_id)) : y.transform });
+      const moved = before > 0 && after > 0 && x.transform.some((v, i) => v !== y.transform[i]);
+      objects.push({ ...near, visible: true, opacity: mix(before, after), transform: moved ? transformBetween(x.transform, y.transform, t, middleOf(y.version_id)) : near.transform });
       continue;
     }
     // The shape changed: fade the new shape in over the old one, which then disappears.
@@ -51,7 +54,7 @@ export function blendStages(a: PlanStage, b: PlanStage, t: number, fallback: Cam
   }
   const ca = a.camera ?? fallback;
   const cb = b.camera ?? ca;
-  return { objects: objects.filter((o) => o.opacity > 0.01), camera: ca && cb ? interpolateCamera(ca, cb, t) : null, meshes: new Map() };
+  return { objects: objects.filter((o) => o.opacity > 0.01), camera: ca && cb ? interpolateCamera(ca, cb, t) : null, angle: ca && cb ? mix(ca.fov, cb.fov) : undefined, meshes: new Map() };
 }
 
 /** Steps without a view of their own are seen as the first step that has one. */
@@ -132,7 +135,7 @@ export const player = {
   },
 };
 
-const PATIENCE_MS = 20_000;
+export const PATIENCE_MS = 20_000;
 /** A surface that did not arrive, and why. Without a reason it is still on its way. */
 export interface MissingSurface { object: StageObject; reason: string | null }
 
@@ -165,4 +168,9 @@ export async function preloadSurfaces(objects: StageObject[], signal?: AbortSign
   }
   return wanted.filter((o) => !meshes.exact(o.version_id)).map((object) => ({ object, reason: failed.get(object.version_id) ?? null }));
 }
-export const activeCamera = (): CameraState | null => mainScene()?.camera() ?? view().camera;
+/** What the 3D view shows, to be kept for a step or as a saved view. */
+export function activeCamera(): CameraState | null {
+  const camera = mainScene()?.camera() ?? view().camera;
+  const angle = live.playback?.angle;
+  return camera && angle !== undefined ? withAngle(camera, angle) : camera;
+}

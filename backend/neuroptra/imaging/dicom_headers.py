@@ -119,7 +119,7 @@ _PIXELS = (0x7FE00008, 0x7FE00009, 0x7FE00010)
 _UNDEFINED = 0xFFFFFFFF
 # What is added to the name of a series when its slices are converted into one "enhanced" DICOM object.
 # Read as words about the images, it would claim a contrast agent
-_CONVERSION_NOTE = re.compile(r"\s*\(enhanced conversion\)", re.IGNORECASE)
+_CONVERSION_NOTE = re.compile(r"\s?\(enhanced conversion\)", re.IGNORECASE)
 
 
 @dataclass(slots=True)

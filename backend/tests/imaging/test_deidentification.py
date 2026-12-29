@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import gzip
 import json
+import time
+import warnings
 from pathlib import Path
 
 import nibabel as nib
@@ -17,6 +19,7 @@ from pydicom.dataset import Dataset
 from pydicom.sequence import Sequence
 
 from neuroptra.imaging.dicom_deid import _TEXT_KEPT, replace_uid
+from neuroptra.imaging.dicom_headers import without_conversion_note
 from neuroptra.imaging.naming import clean_description
 
 WORD = "ZQXJOHN"
@@ -141,6 +144,33 @@ def test_words_of_a_name_are_found_in_technical_text_too(tmp_path: Path) -> None
     assert b"syngo MR B17" in raw
     assert volume.metadata["manufacturer"] == "ACME"
     assert "model" not in volume.metadata
+
+
+def test_a_header_with_countless_names_is_refused_at_once(tmp_path: Path) -> None:
+    """Every word of a name is looked for in every text. Such a header is damaged or made to cost time."""
+    words = " ".join(f"NAME{number}" for number in range(6_000))
+    kinds = ["DERIVED", "SECONDARY", *(f"KIND{number}" for number in range(6_000))]
+    files = Series(tmp_path / "in", header={"PatientName": words, "ImageType": kinds}).write()
+    start = time.process_time()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = ingest(files, tmp_path / "work")
+    assert time.process_time() - start < 5.0
+    assert not result.volumes
+    assert {reason for _, reason in result.rejected} == {
+        "The DICOM header is damaged or incomplete, so personal data could not be removed from it."
+    }
+
+
+def test_the_note_of_a_converter_after_many_blanks_costs_no_time() -> None:
+    dataset = Dataset()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        dataset.SeriesDescription = "T1 MPRAGE" + " " * 200_000 + "(enhanced conversion)"
+        start = time.process_time()
+        without_conversion_note(dataset)
+        assert time.process_time() - start < 2.0
+    assert clean_description(dataset.SeriesDescription) == "T1 MPRAGE"
 
 
 def test_multiframe_objects_are_cleaned_too(tmp_path: Path) -> None:

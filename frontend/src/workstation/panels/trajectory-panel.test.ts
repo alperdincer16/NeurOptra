@@ -1,10 +1,10 @@
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Trajectory, Vec3 } from '@/lib/api/types';
+import type { StructureInfo, Trajectory, Vec3 } from '@/lib/api/types';
 import { createGeometryEngine } from '@/lib/geometry/engine';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { box, icosphere, translated, tube, withoutFaces } from '@/lib/geometry/testing/shapes';
-import { analyzeTrajectory, useAnalysis } from '../state/analysis';
+import { analysisKey, analyzeTrajectory, useAnalysis } from '../state/analysis';
 import { fiber, markCritical, openBench, resetBench, showAs, streamlines } from '../state/analysis.fixtures';
 import { findMesh, putMesh, useCase } from '../state/case';
 import { keepMargin, updateMargins } from '../state/margins';
@@ -217,5 +217,87 @@ describe('the structures near a path', () => {
     expect(there).not.toContain('Cannot be updated');
     updateMargins(path(), rows());
     expect(panel()).not.toContain('out of date');
+  });
+
+  it('say nothing of a conflict that was found before the path or the anatomy was changed', async () => {
+    await openBench({ arteries: ARTERY });
+    const paths = [planned({ id: 'First', points: down(3) }), planned({ id: 'Second', points: down(30) })];
+    const found = await panelOf(...paths);
+    expect(wordsOf(found)).toContain('Conflict with arteries');
+    expect(wordsOf(rowOf(found, 'First'))).toBe('First 70.0 crosses 1');
+    expect(found).not.toMatch(/Calculating|opacity-55/);
+
+    updateTrajectory('First', { points: [[40, 0, 0], [40, 0, 60]] });
+    const waiting = panel();
+    expect(waiting).not.toContain('Conflict with');
+    expect(waiting).toContain('aria-label="Calculating"');
+    expect(waiting).toContain('opacity-55'); // the row of before
+    expect(wordsOf(waiting)).toContain('Length 60.0 mm');
+    expect(wordsOf(rowOf(waiting, 'First'))).toBe('First 60.0 …');
+    const moved = await analyzed();
+    expect(wordsOf(rowOf(moved, 'First'))).toMatch(/^First 60\.0 3\d\.\d 0$/);
+    expect(moved).not.toMatch(/Calculating|opacity-55|Conflict with/);
+
+    // The structure is moved into the way of both
+    showAs('arteries', { transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 37, 0, 0, 1] });
+    expect(wordsOf(rowOf(panel(), 'Second'))).toBe('Second 70.0 …');
+    const [path] = currentStage().trajectories;
+    useAnalysis.setState((s) => ({ results: { ...s.results, First: { ...s.results.First, key: analysisKey(path, currentStage()), status: 'error', error: 'There is not enough memory.' } } }));
+    const failed = panel();
+    expect(wordsOf(failed)).toContain('The margins could not be measured There is not enough memory. Try again');
+    expect(failed).not.toMatch(/Calculating|show the closest point/);
+    expect(wordsOf(rowOf(failed, 'First'))).toBe('First 60.0 failed');
+    expect(wordsOf(rowOf(await analyzed(), 'Second'))).toMatch(/^Second 70\.0 [\d.]+ 0$/);
+  });
+
+  it('are measured from the line, the corridor or the implant, and the panel says from which', async () => {
+    await openBench({ arteries: ARTERY });
+    const text = async (change: Partial<Trajectory>) => wordsOf(await panelOf(planned({ id: 'T', points: down(20), ...change })));
+    expect(await text({})).toContain('Smallest distance between the path and each surface.');
+    expect(await text({ corridor: { ...LINE, shape: 'cylinder' } })).toContain('Smallest distance between the wall of the corridor and each surface. A corridor starts in front of the entry');
+    const electrode = { kind: 'electrode', diameter_mm: 1.3, contacts: 8, contact_length_mm: 2, contact_spacing_mm: 1.5, tip_length_mm: 1.5 } as const;
+    expect(await text({ purpose: 'electrode', implant: electrode })).toContain('Smallest distance between the surface of the electrode and each structure.');
+  });
+
+  it('are not all that matters: what the model does not have is named', async () => {
+    const known = (key: string, label: string, critical = true, region: StructureInfo['region'] = 'cranial') => ({ key, label, critical, region }) as StructureInfo;
+    await openBench({ arteries: ARTERY }, { hidden: ['arteries'] });
+    useCase.setState({ structures: [known('brain', 'Brain', false), known('arteries', 'Arteries'), known('venous_sinuses', 'Dural venous sinuses'), known('white_matter_tracts', 'White matter tracts'), known('spinal_cord', 'Spinal cord', true, 'spinal')] });
+    const path = planned({ id: 'T', points: down(20) });
+    expect(wordsOf(await panelOf(path))).toContain('Not part of the model: dural venous sinuses, white matter tracts. Nothing is known about their distance.');
+    useCase.setState({ tractograms: [{ id: 'cst', name: 'CST' }] as never });
+    expect(wordsOf(panel())).toContain('Not part of the model: dural venous sinuses. Nothing');
+    putMesh({ ...findMesh('arteries')!, structure: 'venous_sinuses' });
+    expect(wordsOf(panel())).toContain('Not part of the model: arteries. Nothing');
+    useCase.setState({ structures: [known('venous_sinuses', 'Dural venous sinuses')], tractograms: [] });
+    expect(wordsOf(panel())).not.toContain('Not part of the model');
+    useCase.setState({ structures: [] });
+  });
+
+  it('that were kept follow a new name of the path or the structure, unless a person has named them', async () => {
+    await openBench({ arteries: ARTERY });
+    await panelOf(planned({ id: 'T', points: down(0) }));
+    const path = () => currentStage().trajectories[0];
+    const rows = () => useAnalysis.getState().results.T.structures.map((row) => ({ ...row, name: findMesh(row.id)!.name }));
+    const label = () => currentStage().measurements[0].label;
+    keepMargin(path(), rows()[0]);
+    expect(label()).toBe('Margin of T to Arteries');
+    updateTrajectory('T', { name: 'Left pterional' });
+    putMesh({ ...findMesh('arteries')!, name: 'Left MCA' });
+    const renamed = panel();
+    expect(wordsOf(renamed)).toContain('1 kept margin has an earlier name');
+    expect(wordsOf(renamed)).not.toContain('out of date');
+    expect(renamed).toContain('>Update<');
+    updateMargins(path(), rows());
+    expect(label()).toBe('Margin of Left pterional to Left MCA');
+    expect(panel()).not.toMatch(/earlier name|out of date|>Update</);
+
+    changeStage('Rename', (stage) => ({ ...stage, measurements: stage.measurements.map((m) => ({ ...m, label: 'Room beside the M1' })) }));
+    updateTrajectory('T', { name: 'Right pterional' });
+    expect(panel()).not.toMatch(/earlier name|out of date|>Update</);
+    updateTrajectory('T', { points: down(-2) });
+    expect(wordsOf(await analyzed())).toContain('1 kept margin is out of date');
+    updateMargins(path(), rows());
+    expect(label()).toBe('Room beside the M1');
   });
 });

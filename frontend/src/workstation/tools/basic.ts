@@ -2,6 +2,7 @@
 import type { Measurement, MeasurementType, MeasurementUnit, StageObject, Vec3 } from '@/lib/api/types';
 import { toast } from '@/components/ui';
 import { formatMeasure } from '@/lib/format';
+import { seriesName } from '@/lib/series';
 import { angleAt, dist, formatPoint, pathLength } from '@/lib/vec';
 import { gridOf } from '../engine/volume';
 import { session } from '../session';
@@ -9,25 +10,51 @@ import { findMesh, findSeries, useCase } from '../state/case';
 import { finalId } from '../state/ids';
 import { changeStage, isSimulated, stageObjectOf } from '../state/plan';
 import { newId, now } from '../state/plan-data';
-import { setView, setWindow, view, windowOf } from '../state/view';
-import { drawDot, drawPlate, drawText, strokeLine } from '../views/pane';
+import { frameOf, setView, setWindow, view, windowOf } from '../state/view';
+import { isNamed, nameOf } from '../views/names';
+import { drawDot, drawPlate, drawText, SANS, strokeLine } from '../views/pane';
 import { redrawOverlays } from '../views/panes';
+import { takenOn } from './measured';
 import { SURFACE_PATHS } from './surface-path';
 import { registerTool, type Tool, type ToolPointer } from './types';
 
-/** World position a click stands for: the slice point, or the surface in 3D. */
-export const pointOf = (p: ToolPointer): Vec3 | null => (p.on === 'slice' ? p.world : (p.hit?.point ?? null));
+/** World position a click stands for: the slice point, or what is seen in 3D, a surface or the images drawn there. */
+export const pointOf = (p: ToolPointer): Vec3 | null => (p.on === 'slice' ? p.world : (p.hit?.point ?? p.pane.inVolume(p.x, p.y)));
 
 // ----------------------------------------------------------------- navigate
 
-/** Dragging turns the model; a click places the crosshair and selects the structure. */
+/** Where the pointer rests on a structure in 3D */
+let pointed: { pane: unknown; x: number; y: number } | null = null;
+const point = (next: typeof pointed): void => {
+  if (!pointed && !next) return;
+  pointed = next;
+  redrawOverlays();
+};
+/** Dragging turns the model; a click places the crosshair and selects the structure. The structure under the pointer is named. */
 registerTool({
   id: 'navigate',
   works: '3d',
   cursor: () => 'grab',
-  down: () => false,
+  down: () => {
+    point(null);
+    return false;
+  },
+  hover: (p) => point(p.on === '3d' && p.hit && view().names !== 'off' && view().labels ? { pane: p.pane, x: p.x, y: p.y } : null),
+  leave: () => point(null),
+  deactivate: () => point(null),
+  drawScene(ctx, pane) {
+    // Looked up anew: the model may have turned under the pointer, or the structure may be gone.
+    const id = pointed?.pane === pane ? pane.pick(pointed.x, pointed.y)?.id : undefined;
+    const name = id && !isNamed(pane, id) ? nameOf(id, stageObjectOf(id)) : null;
+    if (!pointed || !id || !name) return;
+    ctx.font = `500 11px ${SANS}`;
+    const half = ctx.measureText(name).width / 2 + 5;
+    drawPlate(ctx, name, Math.min(Math.max(pointed.x + 12 + half, half + 2), pane.width - half - 2), Math.max(pointed.y - 16, 11), stageObjectOf(id)?.color ?? '#9fb0c8');
+  },
   click(p) {
-    if (p.on === '3d') setView(p.hit ? { cursor: p.hit.point, selectedMesh: p.hit.id } : { selectedMesh: null });
+    if (p.on !== '3d') return;
+    const cursor = pointOf(p);
+    setView({ ...(cursor && { cursor }), selectedMesh: p.hit?.id ?? null });
   },
 });
 
@@ -58,9 +85,9 @@ function readProbe(p: ToolPointer): void {
   if (at) {
     lines.push(formatPoint(at));
     for (const series of useCase.getState().series) {
-      const image = session().images.peek(series.id, Math.min(view().frame, series.frames - 1));
+      const image = session().images.peek(series.id, frameOf(series));
       const value = image?.volume.valueAt(at);
-      if (value !== null && value !== undefined) lines.push(`${series.sequence === 'OTHER' ? series.description : series.sequence}  ${Number.isInteger(value) ? value : value.toFixed(3)}${series.unit === 'HU' ? ' HU' : ''}`);
+      if (value !== null && value !== undefined) lines.push(`${seriesName(series)}  ${Number.isInteger(value) ? value : value.toFixed(3)}${series.unit === 'HU' ? ' HU' : ''}`);
     }
     for (const s of useCase.getState().segmentations) {
       const volume = session().masks.volumes.get(s.series_id);
@@ -125,17 +152,18 @@ function place({ at, under }: NonNullable<ReturnType<typeof spot>>): void {
   if (under) draft.under.push(under);
 }
 /** The ends of a line may lie on different structures; a path and an outline stay on the one they were started on. */
-const strays = (p: ToolPointer): boolean => p.on === '3d' && !!draft?.mesh && NEED[draft.tool] === Infinity && (!p.hit || finalId(p.hit.id) !== finalId(draft.mesh));
+const strays = (p: ToolPointer): boolean => p.on === '3d' && !!draft?.mesh && NEED[draft.tool] === Infinity && (!p.hit || p.hit.face < 0 || finalId(p.hit.id) !== finalId(draft.mesh));
 
 /**
  * Where a measurement comes from. In 3D it names the shape of every structure one of its points
  * lies on, and it describes the simulation as soon as one of them was changed by a simulated step.
  */
-function provenance(on: 'slice' | '3d', touched: StageObject[]): Pick<Measurement, 'basis' | 'source' | 'mesh_version_ids'> {
+type Provenance = Pick<Measurement, 'basis' | 'source' | 'mesh_version_ids' | 'mesh_transforms'>;
+function provenance(on: 'slice' | '3d', touched: StageObject[]): Provenance {
   if (on === 'slice') return { basis: 'original', source: 'image', mesh_version_ids: [] };
-  return { basis: touched.some(isSimulated) ? 'simulated' : 'original', source: 'model', mesh_version_ids: [...new Set(touched.map((object) => object.version_id))] };
+  return { basis: touched.some(isSimulated) ? 'simulated' : 'original', source: 'model', ...takenOn(touched) };
 }
-export function addMeasurement(type: MeasurementType, value: number, unit: MeasurementUnit, points: Vec3[], options: Pick<Measurement, 'basis' | 'source' | 'mesh_version_ids'> & { label?: string }): void {
+export function addMeasurement(type: MeasurementType, value: number, unit: MeasurementUnit, points: Vec3[], options: Provenance & { label?: string }): void {
   const { label = '', ...rest } = options;
   const measurement: Measurement = { id: newId(), type, label, points, value, unit, created_at: now(), ...rest };
   changeStage(`Measure ${formatMeasure(value, unit)}`, (stage) => ({ ...stage, measurements: [...stage.measurements, measurement] }));
@@ -212,6 +240,10 @@ for (const id of ['distance', 'angle', 'path', 'area']) {
     down(p) {
       const found = spot(p);
       if (!found) return false;
+      if (p.on === '3d' && p.hit!.face < 0 && NEED[id] === Infinity) {
+        toast.info('This follows the surface of a structure', { description: 'A clip plane has cut through it here. Click on its surface, or measure on the slices.' });
+        return true;
+      }
       if (!draft || draft.on !== p.on || draft.tool !== id) draft = { tool: id, points: [], under: [], on: p.on, mesh: p.on === '3d' ? (p.hit?.id ?? null) : null, hover: null };
       // Picking the second point on another structure is fine for lines, but a path stays on one surface.
       if (strays(p)) return true;

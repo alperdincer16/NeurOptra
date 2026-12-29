@@ -6,9 +6,11 @@ import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, flipped, icosphere, translated, warped } from '@/lib/geometry/testing/shapes';
 import { openBench, resetBench, serveSurface } from './analysis.fixtures';
 import { useCase } from './case';
-import { compareWith, measureObject, overlapNote, resections, REPLACED_NOTICE, resetMeasures, sizeOf, useMeasures, type Size } from './measures';
-import { currentStage, planData, resetPlan, usePlan } from './plan';
+import { clearLive, live } from '../engine/live';
+import { compareWith, measureObject, overlapNote, resections, REPLACED_NOTICE, resetMeasures, showHeat, sizeOf, useMeasures, type Size } from './measures';
+import { applyIds, changeData, changeObject, currentStage, planData, resetPlan, undo, usePlan } from './plan';
 import { initialPlanData, insertStage, updateStage } from './plan-data';
+import { resetView, setView } from './view';
 
 // A workstation without a browser: see analysis.fixtures.ts
 vi.mock('../session', async (original) => {
@@ -146,6 +148,19 @@ describe('a volume that counts what parts of a surface share more than once', ()
     expect(sizeOf(object)).toBe(measured);
   });
 
+  it('is not said to count twice where the server has taken it off already', async () => {
+    const object = await open(cubes, { sha256: 'a', area_cm2: 48, volume_ml: 12.02, quality: { overlap_mm3: 3980 } });
+    const measured = (await measureObject(object))!;
+    expect(measured.volumeMm3).toBeCloseTo(12_020, 6);
+    expect(overlapNote(measured)).toBeNull();
+    expect(resections(planData(), currentStage(), useMeasures.getState().sizes).rows[0].overlapping).toBe(false);
+    // In another size it is measured here, and counts twice.
+    const half = await measureObject({ ...object, transform: [0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1] });
+    expect(overlapNote(half!)).toContain('about 0.50 mL counts more than once');
+    // The server could not measure it: the volume counts it twice.
+    expect(overlapNote((await measureObject(await open(cubes, { sha256: 'a', area_cm2: 48, volume_ml: 16, quality: { overlap_mm3: null } })))!)).toContain('about 4.00 mL counts more than once');
+  });
+
   it('gets no note when the figure would be the same without it', () => {
     expect(overlapNote({ areaMm2: 0, volumeMm3: 1_465_373.6, overlapMm3: 1.4 })).toBeNull();
     expect(overlapNote({ areaMm2: 0, volumeMm3: 48, overlapMm3: 6.25 })).toBe('Parts of this surface overlap: about 6.3 mm³ counts more than once in the volume.');
@@ -180,5 +195,73 @@ describe('a hidden structure whose surface nothing has loaded yet', () => {
     await compareWith('tumor', 'tumor-v0');
     expect(useMeasures.getState().deviation).toBeNull();
     expect(said).toHaveBeenCalledWith('The versions could not be compared', expect.objectContaining({ message: 'The surface is not available.' }));
+  });
+});
+
+describe('the colors of a comparison', () => {
+  const colored = () => [live.heat?.versionId ?? null, useMeasures.getState().heat];
+  /** The tumor of the first step, compared with a larger version of it */
+  const compared = ['tumor-v1', true];
+  let meshes: Awaited<ReturnType<typeof openBench>>;
+  beforeEach(async () => {
+    resetBench();
+    resetMeasures();
+    resetView();
+    meshes = await openBench({ tumor: icosphere(10, 2), skull: icosphere(60, 2) });
+    serveSurface('tumor-v0', icosphere(12, 2));
+    setView({ selectedMesh: 'tumor' });
+    await compareWith('tumor', 'tumor-v0');
+    expect(colored()).toEqual(compared);
+  });
+
+  it('stay while other things are looked at, and with every tool', () => {
+    setView({ cursor: [1, 2, 3], selectedMeasurement: 'some', selectedMesh: null });
+    clearLive();
+    changeObject('Change opacity', 'skull', { opacity: 0.3 });
+    // A step in which the tumor has another shape. The one before still shows the shape that was compared.
+    changeData('New step', (data) => insertStage(data, data.stages[0].id, 'Resection', 'resection'));
+    changeObject('Resect', 'tumor', { version_id: 'tumor-resected' });
+    setView({ selectedMesh: 'tumor' });
+    expect(colored()).toEqual(compared);
+  });
+
+  it('go when another structure is chosen, also while the versions are still being compared', async () => {
+    setView({ selectedMesh: 'skull' });
+    expect(colored()).toEqual([null, false]);
+    setView({ selectedMesh: 'tumor' });
+    expect(colored()).toEqual([null, false]);
+    showHeat(true);
+    expect(colored()).toEqual(compared);
+    const again = compareWith('tumor', 'tumor-v0');
+    setView({ selectedMesh: 'skull' });
+    await again;
+    expect(colored()).toEqual([null, false]);
+  });
+
+  it('go when the plan has lost the version that is shown, or the one it was compared with', async () => {
+    changeObject('Simplify', 'tumor', { version_id: 'local-simple' });
+    expect(colored()).toEqual([null, false]);
+    await meshes.put('local-simple', icosphere(10, 1));
+    await compareWith('tumor', 'tumor-v1');
+    expect(colored()).toEqual(['local-simple', true]);
+    // Storing gives it another id, and nothing more.
+    applyIds(new Map([['local-simple', 'tumor-v2']]));
+    expect(colored()).toEqual(['tumor-v2', true]);
+    undo();
+    expect(colored()).toEqual([null, false]);
+
+    changeData('New step', (data) => insertStage(data, data.stages[0].id, 'Resection', 'resection'));
+    changeObject('Resect', 'tumor', { version_id: 'local-resected' });
+    changeData('Go to step', (data) => ({ ...data, active_stage_id: data.stages[0].id }));
+    await meshes.put('local-resected', icosphere(5, 1));
+    await compareWith('tumor', 'local-resected');
+    expect(colored()).toEqual(compared);
+    changeData('Delete step', (data) => ({ ...data, stages: data.stages.slice(0, 1) }));
+    expect(colored()).toEqual([null, false]);
+  });
+
+  it('go with the plan', () => {
+    resetMeasures();
+    expect(colored()).toEqual([null, false]);
   });
 });

@@ -8,7 +8,7 @@ import { EditableName } from '../panels/anatomy';
 import { useCase } from '../state/case';
 import { changeData, usePlan, useStage } from '../state/plan';
 import { newId } from '../state/plan-data';
-import { mainScene } from '../views/panes';
+import { shownScene } from '../views/panes';
 import { fly } from '../views/look';
 import { activeCamera } from './player';
 import { CardMenu } from './steps';
@@ -26,7 +26,7 @@ export function Viewpoints() {
       {viewpoints.map((v) => <Card key={v.id} viewpoint={v} readOnly={readOnly} />)}
       {readOnly ? !viewpoints.length && <li className="p-2 text-[13px] text-dim">No views have been saved in this plan.</li> : (
         <li className="shrink-0">
-          <button type="button" disabled={!mainScene()} onClick={add} className="flex h-[108px] w-28 flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-line-strong text-[13px] text-dim hover:border-accent hover:text-accent"><Plus size={16} />Save this view</button>
+          <button type="button" disabled={!shownScene()} onClick={add} className="flex h-[108px] w-28 flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-line-strong text-[13px] text-dim hover:border-accent hover:text-accent"><Plus size={16} />Save this view</button>
         </li>
       )}
     </ul>

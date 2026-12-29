@@ -139,6 +139,20 @@ describe('the way from one step to the next', () => {
   });
 });
 
+describe('a structure that only one of two steps shows', () => {
+  it('stays where that step has it, for nobody has seen where the other one keeps it', () => {
+    surfaces.current = { peek: () => null };
+    const tumor = (more: Partial<StageObject>): StageObject => ({ mesh_id: 'tumor', version_id: 'tumor-1', visible: true, opacity: 1, color: '#c0392b', wireframe: false, locked: false, transform: IDENTITY, flap: null, ...more });
+    const step = (object: StageObject) => ({ objects: [object], camera: null }) as unknown as PlanStage;
+    const aside = translation([40, 0, 0]);
+    for (const t of [0.1, 0.5, 0.9]) {
+      expect(blendStages(step(tumor({})), step(tumor({ visible: false, transform: aside })), t, null).objects[0]).toMatchObject({ transform: IDENTITY, opacity: 1 - t });
+      expect(blendStages(step(tumor({ visible: false })), step(tumor({ transform: aside })), t, null).objects[0]).toMatchObject({ transform: aside, opacity: t });
+    }
+    surfaces.current = null;
+  });
+});
+
 describe('playing', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });

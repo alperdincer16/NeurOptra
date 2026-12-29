@@ -12,7 +12,7 @@ import { useResource } from '@/lib/resource';
 import { canContinue, discardInterrupted, isInterrupted, removeUpload, useUploads } from '@/lib/uploads';
 import { Block, Loaded, type CaseTabProps } from './parts';
 import { RegisterDialog, RegistrationList } from './registration';
-import { alignmentWarning, SeriesList } from './series-list';
+import { needsRegistration, SeriesList } from './series-list';
 import { ImportFailure, ImportReport, InterruptedUpload, Outcome, UploadCard, useInterruptedUploads } from './upload-card';
 import { UploadZone } from './upload-zone';
 
@@ -72,7 +72,7 @@ export function ImagingTab(props: CaseTabProps) {
         <Block
           title="Registrations"
           description="Series from different examinations have different coordinate systems. A registration aligns them. It takes effect when you accept it. Then compare both series in the workstation; you can still reject it."
-          actions={mayEdit && <Button size="sm" onClick={() => setMoving(list.find(alignmentWarning) ?? list.find((entry) => entry.id !== item.reference_series_id) ?? list[0])}>Register two series</Button>}
+          actions={mayEdit && <Button size="sm" onClick={() => setMoving(toRegister(list, item.reference_series_id))}>Register two series</Button>}
         >
           <Loaded resource={registrations} what="registrations">
             {(entries) => entries.length ? <RegistrationList registrations={entries} series={list} mayEdit={mayEdit} /> : <p className="border-t border-line py-4 text-[13px] text-dim">Nothing has been registered yet.</p>}
@@ -83,6 +83,10 @@ export function ImagingTab(props: CaseTabProps) {
     </div>
   );
 }
+
+/** The series that a registration is most likely for. Copies that one has deformed are not. */
+export const toRegister = (list: Series[], referenceId: string | null): Series =>
+  list.find(needsRegistration) ?? list.find((entry) => entry.id !== referenceId && !entry.derived_from) ?? list[0];
 
 /** An upload that had not ended when the case was archived. The server takes nothing more of it until the case is active again. */
 function UploadOnHold({ item, arrived, files, onDiscard }: { item: Case; arrived: number; files: number; onDiscard: () => void }) {

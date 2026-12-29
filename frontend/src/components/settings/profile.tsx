@@ -14,15 +14,17 @@ export function ProfileSettings({ user }: { user: User }) {
   const [name, setName] = useState(user.full_name);
   const [title, setTitle] = useState(user.title ?? '');
   const [specialty, setSpecialty] = useState(user.specialty ?? '');
+  const [affiliation, setAffiliation] = useState(user.affiliation ?? '');
   const { pending, message, fieldError, submit } = useSubmit();
-  const changed = name.trim() !== user.full_name || title.trim() !== (user.title ?? '') || specialty.trim() !== (user.specialty ?? '');
+  const changed = name.trim() !== user.full_name || title.trim() !== (user.title ?? '') || specialty.trim() !== (user.specialty ?? '') || affiliation.trim() !== (user.affiliation ?? '');
   const save = () => submit(async () => {
-    const saved = await api.account.update({ full_name: name.trim(), title: title.trim() || null, specialty: specialty.trim() || null });
+    const saved = await api.account.update({ full_name: name.trim(), title: title.trim() || null, specialty: specialty.trim() || null, affiliation: affiliation.trim() || null });
     const { auth, apply } = useAuth.getState();
     if (auth) apply({ ...auth, user: saved });
     setName(saved.full_name);
     setTitle(saved.title ?? '');
     setSpecialty(saved.specialty ?? '');
+    setAffiliation(saved.affiliation ?? '');
     toast.success('Profile saved');
   }, { full_name: !name.trim() && 'Enter your name.' });
 
@@ -34,6 +36,7 @@ export function ProfileSettings({ user }: { user: User }) {
           <TextField className="sm:col-span-2" label="Full name" autoComplete="name" maxLength={200} value={name} onChange={(event) => setName(event.target.value)} error={fieldError('full_name')} />
           <TextField label="Title" required={false} maxLength={100} placeholder="MD, PhD" value={title} onChange={(event) => setTitle(event.target.value)} error={fieldError('title')} />
           <TextField label="Specialty" required={false} maxLength={100} placeholder="Neurosurgery" value={specialty} onChange={(event) => setSpecialty(event.target.value)} error={fieldError('specialty')} />
+          <TextField className="sm:col-span-2" label="Affiliation" required={false} maxLength={200} placeholder="Department and hospital" hint="Where you work, in your own words. It gives nobody access to anything." value={affiliation} onChange={(event) => setAffiliation(event.target.value)} error={fieldError('affiliation')} />
           <div className="sm:col-span-2"><Button type="submit" variant="primary" loading={pending} disabled={!changed}>Save profile</Button></div>
         </form>
       </SettingsBlock>

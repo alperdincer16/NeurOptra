@@ -26,13 +26,14 @@ export const live = {
   objects: new Map<string, LiveObject>(),
   solids: new Map<string, THREE.Object3D>(),
   glass: new Map<string, THREE.Object3D>(),
+  /** Colors of a comparison; managed by state/measures.ts, survives `clearLive` */
   heat: null as HeatMap | null,
   /** Highlighted elements of the structure being edited; managed by state/edit.ts, survives `clearLive` */
   selection: null as THREE.Object3D | null,
   /** What the active tool works on, shown solid, and what lies in front of it, shown translucent */
   aim: null as Aim | null,
   /** Replaces the active step while the timeline plays. `stage` is the step nearest to the position, whose clip planes and trajectories are drawn */
-  playback: null as { stage: PlanStage; objects: StageObject[]; camera: CameraState | null; meshes: Map<string, GpuMesh> } | null,
+  playback: null as { stage: PlanStage; objects: StageObject[]; camera: CameraState | null; /** Angle of view of a perspective view between the two steps. A flight to a parallel one narrows it; whoever takes over in between gets this one. */ angle?: number; meshes: Map<string, GpuMesh> } | null,
 };
 
 /** Structures got their final ids. */
@@ -70,6 +71,5 @@ export function clearLive(): void {
     map.forEach(dispose);
     map.clear();
   }
-  live.heat = null;
   live.playback = null;
 }

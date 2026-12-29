@@ -78,12 +78,12 @@ function Invite({ item }: Pick<CaseTabProps, 'item'>) {
       setEmail('');
       // The institution may allow less time than was asked for, so say what the server made of it.
       const until = created.expires_at ? ` until ${formatDate(created.expires_at)}` : '';
-      toast.success('Case shared', { description: `${created.user.full_name} can ${created.permission} it${until}.` });
+      toast.success('Case shared', { description: `${created.user.full_name} can ${created.permission} it${until}. ${created.notified ? 'An email tells them.' : 'No email was sent, so tell them yourself.'}` });
     },
     { email: !isEmail(email) && 'Enter the email address of a NeurOptra user.', expires_at: expiry === 'date' && !date && 'Choose a date.' },
   );
   return (
-    <Block title="Share this case" description="The person needs a NeurOptra account with this address. They see the case in their list at once.">
+    <Block title="Share this case" description="The person needs a NeurOptra account with this address. They see the case in their list at once. An email tells them about a new case, without its name or any other detail.">
       <div className="space-y-3">
         <PhiReminder item={item} action="share it" />
         {message && <Banner tone="danger">{message}</Banner>}
@@ -114,7 +114,9 @@ function Row({ share, item, isOwner }: { share: Share; item: Case; isOwner: bool
     try {
       const saved = await api.collaboration.updateShare(share.id, change);
       setResource<Share[]>(key, (list) => list.map((entry) => (entry.id === saved.id ? saved : entry)));
-      toast.success('Access changed', { description: share.user.full_name });
+      // The rules of the institution can move the end when anything about the access changes.
+      const end = saved.expires_at ? `, until ${formatDate(saved.expires_at)}` : ', without an end date';
+      toast.success('Access changed', { description: `${share.user.full_name}${saved.expires_at === share.expires_at ? '' : end}` });
       setEnding(null);
     } catch (cause) {
       toast.error('The access was not changed', cause);

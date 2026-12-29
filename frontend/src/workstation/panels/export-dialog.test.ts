@@ -7,7 +7,7 @@ import { exportable } from '../state/exports';
 import { currentStage, resetPlan, usePlan } from '../state/plan';
 import { createStage } from '../state/plan-data';
 import { resetView, setView } from '../state/view';
-import { ExportDialog, modelNote } from './export-dialog';
+import { ExportDialog, finerSizes, modelNote } from './export-dialog';
 import { markupOf, wordsOf } from './panel.fixtures';
 
 // The page puts the dialog into the document and shows one tab at a time. Here all of them are read together.
@@ -23,7 +23,7 @@ const faces = (): number => wordsOf(markup()).split(FACE).length - 1;
 
 /** A structure from the T2, which was registered to the T1 */
 const mesh = (id: string, structure: string, more: Partial<Mesh> = {}): Mesh =>
-  ({ id, name: id, structure, origin: 'imaging', segmentation_id: 'mask', parent_mesh_id: null, outdated: false, current_version: { id: `${id}-1` }, original_version: { id: `${id}-1` }, ...more }) as unknown as Mesh;
+  ({ id, name: id, structure, origin: 'imaging', segmentation_id: 'mask', parent_mesh_id: null, outdated: false, current_version: { id: `${id}-1` }, original_version: { id: `${id}-1` }, reconstruction_ids: [`${id}-1`], ...more }) as unknown as Mesh;
 const series = (id: string, ...warnings: string[]): Series => ({ id, warnings: warnings.map((code) => ({ code, severity: 'info', message: '' })) }) as unknown as Series;
 const mask = (id: string, series_id: string): Segmentation => ({ id, name: 'Tumor', series_id, color: '#ffffff', volume_ml: 3 }) as Segmentation;
 const show = (id: string, visible = true): StageObject => ({ mesh_id: id, version_id: `${id}-1`, visible, opacity: 1, color: '#ffffff', wireframe: false, locked: false, transform: IDENTITY, flap: null });
@@ -42,6 +42,15 @@ beforeEach(() => {
     segmentations: [mask('mask', 't2')], series: [series('t1'), series('t2')],
   });
   open(false);
+});
+
+describe('the sizes of a picture of all panes', () => {
+  it('are multiples of the screen up to 8K', () => {
+    expect(finerSizes({ width: 1400, height: 900 }).map(({ value, label }) => `${value}: ${label}`)).toEqual(['1: 1400 × 900 (screen)', '2: 2800 × 1800', '3: 4200 × 2700', '4: 5600 × 3600']);
+    expect(finerSizes({ width: 3000, height: 1700 }).map((size) => size.value)).toEqual(['1', '2']);
+    // The screen itself is always offered.
+    expect(finerSizes({ width: 9000, height: 2000 }).map((size) => size.value)).toEqual(['1']);
+  });
 });
 
 describe('what the export dialog says about the files', () => {
@@ -70,6 +79,24 @@ describe('what the export dialog says about the files', () => {
       open(true);
       expect(wordsOf(markup())).toContain(`True to size, in millimeters, in the coordinates of the reference series. ${remark} The export includes the skin surface: a person can be recognizable by it.`);
     }
+  });
+
+  it('claims nothing for a model that the case has built again since, and neither for what the plan cut from it', () => {
+    // The plan was made with the first version of the tumor, and has made a part of it.
+    const stage = createStage('Step 1', 'custom', null, [show('tumor'), show('part')]);
+    usePlan.setState((s) => ({ document: { ...s.document, data: { ...s.document.data, stages: [stage], active_stage_id: stage.id } } }));
+    const note = (current: object, ...ids: string[]) => {
+      useCase.setState({ meshes: [mesh('tumor', 'tumor', { current_version: { id: 'tumor-2', ...current } as unknown as Mesh['current_version'] }), mesh('part', 'tumor', { origin: 'simulation', segmentation_id: null, parent_mesh_id: 'tumor' })] });
+      return modelNote('stl', true, exportable('step', currentStage()).filter((item) => ids.includes(item.id)));
+    };
+    const size = 'True to size, in millimeters';
+    const again = { parent_version_id: 'tumor-1', quality: { algorithm: 'surface nets' } };
+    expect(note(again, 'tumor')).toBe(`${size}. tumor is an earlier version of its model, and the place of the series can have changed since.`);
+    expect(note(again, 'tumor', 'part')).toBe(`${size}. tumor and part are earlier versions of their models, and the place of the series can have changed since.`);
+    // Corrected by a person since: it lies where it lay.
+    expect(note({ parent_version_id: 'tumor-1', quality: {} }, 'tumor', 'part')).toBe(`${size}, in the coordinates of the reference series.`);
+    // Several versions later nothing here tells how the last one came about.
+    expect(note({ parent_version_id: 'tumor-3', quality: {} }, 'tumor')).toContain('earlier version');
   });
 
   it('follows a part to the structure it was made from, and names several models in one sentence', () => {
@@ -107,6 +134,58 @@ describe('what the export dialog says about the files', () => {
 
   it('says which line a picture carries', () => {
     expect(wordsOf(markup())).toContain('A line at the bottom says what the picture shows: a reconstruction, imported models or a simulated plan.');
+  });
+});
+
+describe('what nobody has approved', () => {
+  const ADVICE = 'Compare every structure with the images before others rely on this file.';
+  const reviewed = (tumor: Mesh['review_status'], more: Partial<Mesh> = {}) => {
+    useCase.setState((s) => ({
+      meshes: [mesh('skin', 'scalp', { review_status: 'approved' }), mesh('tumor', 'tumor', { review_status: tumor, ...more })],
+      segmentations: s.segmentations.map((m) => ({ ...m, review_status: tumor ?? 'approved' })),
+    }));
+    return wordsOf(markup());
+  };
+  beforeEach(() => useCase.setState({ readOnly: false }));
+
+  it('is said before a report, models and masks are made, and has to be exported knowingly', () => {
+    open(true); // both structures are visible and thus chosen
+    const words = reviewed('unreviewed');
+    expect(words.split(`1 structure not reviewed ${ADVICE}`)).toHaveLength(4);
+    expect(markup().split('>Review<')).toHaveLength(4);
+    expect(words).toContain('Export 2 structures anyway');
+    expect(words).toContain('Export 1 mask anyway');
+    expect(words).toContain('Create report anyway');
+    expect(reviewed('rejected')).toContain('1 structure rejected');
+  });
+  it('is not said when everything was approved, or of what the plan itself has made', () => {
+    open(true);
+    expect(reviewed('approved')).not.toContain(ADVICE);
+    expect(reviewed('approved')).not.toContain('anyway');
+    expect(wordsOf(markup())).toContain('Create report');
+    // A tool that the plan has placed was cut from nothing.
+    useCase.setState((s) => ({ segmentations: s.segmentations.map((m) => ({ ...m, review_status: 'approved' as const })) }));
+    const made = (parent_mesh_id: string | null) => [mesh('skin', 'scalp', { review_status: 'approved' }), mesh('tumor', 'tumor', { review_status: null, origin: 'simulation', parent_mesh_id }), mesh('whole', 'tumor', { review_status: 'unreviewed' })];
+    useCase.setState({ meshes: made(null) });
+    expect(wordsOf(markup())).not.toContain(ADVICE);
+    // A piece of a structure is as good as that structure, also when the plan does not show it whole.
+    useCase.setState({ meshes: made('whole') });
+    expect(wordsOf(markup())).toContain(`1 structure not reviewed ${ADVICE}`);
+  });
+  it('leaves out the way to the review for somebody who can only read', () => {
+    reviewed('unreviewed');
+    useCase.setState({ readOnly: true });
+    expect(markup()).not.toContain('>Review<');
+    expect(wordsOf(markup())).toContain(ADVICE);
+  });
+  it('names estimates in the lists of what can be exported', () => {
+    open(true);
+    expect(reviewed('approved', { source_method: 'estimated' })).toMatch(/tumor estimated/);
+    expect(reviewed('approved', { source_method: 'automated' })).not.toMatch(/tumor estimated/);
+    useCase.setState({ meshes: [mesh('skin', 'scalp'), mesh('tumor', 'tumor', { origin: 'simulation', source_method: null, parent_mesh_id: 'dura' }), mesh('dura', 'dura', { source_method: 'estimated' })] });
+    expect(wordsOf(markup())).toMatch(/tumor simulated, estimated/);
+    useCase.setState((s) => ({ segmentations: s.segmentations.map((m) => ({ ...m, method: 'estimated' as const })) }));
+    expect(wordsOf(markup())).toMatch(/Tumor 3.0+ mL, estimated/);
   });
 });
 

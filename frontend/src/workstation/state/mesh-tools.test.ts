@@ -165,7 +165,6 @@ describe('what a tool says about the shape it made', () => {
 
   it.each<[string, MeshData]>([
     ['has a turned triangle', turned(icosphere(10, 10), 40)],
-    ['has an open sheet inside', joined([icosphere(10, 10), sheet(8, 8, 8, 8)])],
     ['has thin gaps between its triangles', drawnIn(icosphere(10, 6), 0.01)],
     ['has gaps too narrow for a figure', drawnIn(icosphere(10, 6), 0.025)],
     ['lost one small triangle', withoutFaces(icosphere(10, 16), (t) => t === 77)],
@@ -176,12 +175,18 @@ describe('what a tool says about the shape it made', () => {
     expect(said('success')).toMatch(/^The surface moved by up to 0\.\d mm\.$/);
   }, 60_000);
 
+  it('says which parts the new surface does not have', async () => {
+    await openBench({ tumor: joined([icosphere(10, 10), sheet(8, 8, 8, 8), icosphere(2, 2)]) });
+    await closeMesh(0.8);
+    expect(said('warn')).toMatch(/^The surface moved by up to 0\.\d mm\. 2 separate parts \(1\.1\d cm²\) were left out\. Only what encloses a volume, larger than the grid and not inside another part, is in the new surface\. Compare it with the images or undo\.$/);
+  }, 60_000);
+
   it('gives the distance of the new surface over small openings, not the size of its triangles', async () => {
-    // Three triangles are missing. The sheet inside is left out, which is far from everything that remains.
+    // Three triangles are missing. The sheet inside is left out and does not count as moved.
     const tumor = joined([withoutFaces(icosphere(10, 8), (t) => [77, 400, 900].includes(t)), sheet(8, 8, 8, 8)]);
     await openBench({ tumor });
     await closeMesh(0.8);
-    const [, largest] = /^Openings were closed with new surface up to ([\d.]+) mm from the old one\. It is interpolated, not anatomy\. The surface moved by up to 9\.\d mm\. /.exec(said('warn')!)!;
+    const [, largest] = /^Openings were closed with new surface up to ([\d.]+) mm from the old one\. It is interpolated, not anatomy\. The surface moved by up to 0\.\d mm\. 1 separate part \(0\.64 cm²\) was left out\./.exec(said('warn')!)!;
     // Nowhere else is the new surface as far from the old one as there.
     const real = sampledDistance(stored(currentStage().id, 'tumor'), tumor, 20);
     expect(real).toBeGreaterThan(0.3);

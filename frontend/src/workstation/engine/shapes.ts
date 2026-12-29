@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import type { Implant, Trajectory, Vec3 } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
-import { add, along, cross, dist, dot, normalize, pathLength, perpendicular, pointAlong, scale, sub } from '@/lib/vec';
+import { corridorShape } from '@/lib/surgery/corridor';
+import { add, along, cross, dot, normalize, pathLength, perpendicular, pointAlong, scale, sub } from '@/lib/vec';
 
 /**
  * Closed surface swept along a path. `radii` gives the radius at every point; rings are mitered
@@ -88,15 +89,11 @@ export function corridorRadius(trajectory: Trajectory, at: number, length = path
   return shape === 'none' ? 0 : shape === 'cylinder' ? a : a + (b - a) * Math.min(1, Math.max(0, at / Math.max(length, 1e-6)));
 }
 
-export function corridorMesh(trajectory: Trajectory): MeshData | null {
-  if (trajectory.corridor.shape === 'none' || trajectory.points.length < 2) return null;
-  const length = pathLength(trajectory.points);
-  let at = 0;
-  const radii = trajectory.points.map((p, i) => {
-    if (i) at += dist(p, trajectory.points[i - 1]);
-    return Math.max(0.05, corridorRadius(trajectory, at, length));
-  });
-  return sweep(trajectory.points, radii, 48);
+/** The corridor as it is opened and as margins are measured to it: it starts in front of the entry. */
+export function corridorMesh({ points, corridor: { shape, entry_radius_mm: entryRadiusMm, target_radius_mm: target } }: Trajectory): MeshData | null {
+  if (shape === 'none' || points.length < 2) return null;
+  const { path, radii } = corridorShape({ path: points, entryRadiusMm, targetRadiusMm: shape === 'cylinder' ? entryRadiusMm : target });
+  return sweep(path, radii.map((radius) => Math.max(0.05, radius)), 48);
 }
 
 /** Screw or electrode in its planned position, in parts with their own appearance. */

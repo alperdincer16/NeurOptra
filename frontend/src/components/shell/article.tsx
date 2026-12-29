@@ -47,9 +47,3 @@ export function Article({ title, intro, sections, nav, footer }: { title: string
 export const FillIn = ({ children }: { children: ReactNode }) => (
   <mark className="rounded-sm bg-warn-soft px-1 py-0.5 text-warn [box-decoration-break:clone]">[{children}]</mark>
 );
-
-export const FillInNotice = () => (
-  <div className="mt-6 border-l-2 border-warn pl-4 text-[15px] text-dim">
-    NeurOptra is run by the institution that installed it, not by its developers. Passages marked <FillIn>like this</FillIn> must be completed by that institution before the page is valid.
-  </div>
-);

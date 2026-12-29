@@ -14,10 +14,9 @@ import { formatPoint } from '@/lib/vec';
 import { refreshPlans, useCase } from '../state/case';
 import { usePlan, useStage } from '../state/plan';
 import { hasUnsaved, save } from '../state/sync';
-import { setView, useView, view } from '../state/view';
-import { switchPlan } from '../state/workspace';
+import { useView, view } from '../state/view';
 import { commentPlace } from './comment-place';
-import { player } from './player';
+import { goTo } from './open-comment';
 
 const put = (caseId: string, saved: Comment) =>
   setResource<Comment[]>(queries.comments(caseId).key, (list) => (list.some((c) => c.id === saved.id) ? list.map((c) => (c.id === saved.id ? saved : c)) : [...list, saved]));
@@ -67,15 +66,6 @@ function Entry({ caseId, comment: c, mayComment, fresh }: { caseId: string; comm
   const stages = usePlan((s) => s.document.data.stages);
   const { anchor } = c;
   const place = commentPlace(anchor, { id: planId, stages }, plans, fresh);
-  const go = async () => {
-    try {
-      if (place.planId && !(await switchPlan(place.planId, place.stageId ?? undefined))) return;
-    } catch (error) {
-      return void toast.error('The plan was not opened', error);
-    }
-    if (!place.planId && place.stageId) player.show(place.stageId);
-    if (anchor?.point) setView({ cursor: anchor.point });
-  };
   const act = async (failed: string, task: () => Promise<void>) => {
     try {
       await task();
@@ -103,7 +93,7 @@ function Entry({ caseId, comment: c, mayComment, fresh }: { caseId: string; comm
       </div>
       <p className="whitespace-pre-wrap break-words">{c.body}</p>
       {place.lost && <p className="mt-0.5 text-xs text-faint">{place.lost}</p>}
-      {place.text && <button type="button" onClick={() => void go()} className="mt-0.5 inline-flex items-center gap-1 text-xs text-accent hover:underline"><MapPin size={12} aria-hidden />{place.text}</button>}
+      {place.text && <button type="button" onClick={() => void goTo(place, anchor?.point)} className="mt-0.5 inline-flex items-center gap-1 text-xs text-accent hover:underline"><MapPin size={12} aria-hidden />{place.text}</button>}
     </li>
   );
 }

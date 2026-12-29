@@ -1,16 +1,16 @@
 import type * as THREE from 'three';
 import type { CameraState, ClipPlane, PlanStage, StageObject, Vec3 } from '@/lib/api/types';
-import { add, along, dist, dot, frameMatrix, IDENTITY, scale, sub, transformPoint } from '@/lib/vec';
-import { frameSphere, orbit, pan, STANDARD_VIEWS, ViewProjection, zoom, type Sphere, type StandardView } from '../engine/camera';
+import { add, along, dist, dot, frameMatrix, IDENTITY, norm, scale, sub, transformPoint } from '@/lib/vec';
+import { frameOutline, frameSphere, orbit, pan, STANDARD_VIEWS, ViewProjection, withAngle, zoom, type Sphere, type StandardView } from '../engine/camera';
 import { live } from '../engine/live';
 import { raycast, SceneRenderer, type HalfSpace, type PickHit, type SceneItem, type SlicePlaneItem, type VolumeRendering } from '../engine/scene-renderer';
-import { resolveTransfer, transferTexture } from '../engine/transfer';
+import { resolveTransfer, transferTexture, veilAlong } from '../engine/transfer';
 import { gridCorners, gridOf } from '../engine/volume';
 import { session } from '../session';
 import { findMesh, findSeries } from '../state/case';
 import { currentStage } from '../state/plan';
-import { PLANE_COLORS, setView, SLICE_KINDS, sliceAxes, view, windowOf } from '../state/view';
-import { toolById, type ScenePointer } from '../tools/types';
+import { frameOf, PLANE_COLORS, setView, SLICE_KINDS, sliceAxes, view, windowOf } from '../state/view';
+import { toolById, type ScenePointer, type Tool } from '../tools/types';
 import { decorations, drawSceneMarks } from './marks';
 import { drawText, Pane, SANS, type PanePointer } from './pane';
 import { redrawScenes, scenePanes } from './panes';
@@ -26,6 +26,8 @@ export interface SceneSource {
   camera?: CameraState | null;
   /** Shown exactly like this, e.g. halfway from one step to the next */
   objects?: StageObject[];
+  /** Whether fiber tracts are shown. Without a word, they are unless a structure is isolated */
+  tracts?: boolean;
 }
 
 /** The old shape of a structure that fades out between two steps has an id of its own (`blendStages` in timeline/player.ts). It is still that structure. */
@@ -33,10 +35,10 @@ const structureOf = (id: string): string => id.replace(/:before$/, '');
 
 const WIDGET = { size: 34, margin: 46 };
 
-/** The 3D view of one step. All 3D panes share the camera, so comparisons stay aligned. */
 /** Simplified surfaces have triangles of a few millimeters. */
 const COARSE_MM = 0.4;
 
+/** The 3D view of one step. All 3D panes share the camera, so comparisons stay aligned. */
 export class ScenePane extends Pane {
   private readonly renderer = new SceneRenderer(session().gpu);
   private gesture: Gesture = null;
@@ -47,11 +49,18 @@ export class ScenePane extends Pane {
   private transfer: { key: string; value: ReturnType<typeof transferTexture> } | null = null;
   private pressed: PanePointer | null = null;
   source: SceneSource | null = null;
+  /** Whether the names of structures are drawn, if the view shows them */
+  names = true;
 
   constructor(host: HTMLElement) {
     super(host);
     scenePanes.add(this);
     this.invalidate();
+  }
+
+  /** Nothing in the pane is being moved */
+  get resting(): boolean {
+    return !this.moving && !this.playing && (!!this.source || !live.objects.size);
   }
 
   setSource(source: SceneSource | null): void {
@@ -122,7 +131,7 @@ export class ScenePane extends Pane {
     return items;
   }
 
-  /** The visible surfaces, for framing; the depth range adds what else is drawn. */
+  /** Holds the visible surfaces; the depth range adds what else is drawn. */
   sphere(items: SceneItem[] = this.items()): Sphere {
     const spheres = items.map((item) => {
       const { center, radius } = item.live?.sphere ?? item.mesh.sphere;
@@ -151,11 +160,22 @@ export class ScenePane extends Pane {
   }
 
   camera(): CameraState {
-    return this.source?.camera ?? this.playing?.camera ?? view().camera ?? this.framed('anterior');
+    return this.chosenCamera ?? this.framed('anterior');
+  }
+  /** Null until somebody turned the model or chose a view */
+  private get chosenCamera(): CameraState | null {
+    return this.source?.camera ?? this.playing?.camera ?? view().camera;
   }
   private framed(name: StandardView): CameraState {
     const { from, up } = STANDARD_VIEWS[name];
-    return frameSphere(this.sphere(), from, up, { aspect: this.width / Math.max(1, this.height) });
+    return this.fitted(this.items(), from, up);
+  }
+  /** Surfaces from a direction, as large as the pane allows, with the paths if everything is meant. Without surfaces, the space that the image takes. */
+  private fitted(items: SceneItem[], from: Vec3, up: Vec3, projection: { fov?: number; orthographic?: boolean } = {}, all = true): CameraState {
+    const options = { ...projection, aspect: this.width / Math.max(1, this.height) };
+    const points = items.flatMap(outline);
+    if (points.length && all) for (const path of this.stage.trajectories) if (path.visible) points.push(...path.points);
+    return points.length ? frameOutline(points, from, up, options) : frameSphere(this.sphere(items), from, up, options);
   }
 
   projection(width = this.width, height = this.height, items = this.items()): ViewProjection {
@@ -165,7 +185,7 @@ export class ScenePane extends Pane {
   /** Trajectories, fiber tracts and what the active tool shows: three.js objects in world coordinates. */
   private extras(): { solids: THREE.Object3D[]; glass: THREE.Object3D[] } {
     const ghosts = this.source || this.playing ? null : live;
-    const { solids, glass } = decorations(this.stage);
+    const { solids, glass } = decorations(this.stage, this.chosenCamera, this.source?.tracts ?? !view().isolated);
     return {
       solids: [...solids, ...(ghosts?.solids.values() ?? []), ...(ghosts?.selection ? [ghosts.selection] : [])],
       glass: [...glass, ...(ghosts?.glass.values() ?? [])],
@@ -195,7 +215,18 @@ export class ScenePane extends Pane {
     return spheres;
   }
 
-  protected drawImage(width: number, height: number): void {
+  /** Always in full quality, also while the view still moves. */
+  override picture(ratio: number): HTMLCanvasElement {
+    const { moving } = this;
+    this.moving = false;
+    try {
+      return super.picture(ratio);
+    } finally {
+      this.moving = moving;
+    }
+  }
+
+  protected drawImage(target: CanvasRenderingContext2D, width: number, height: number): void {
     const { gpu } = session();
     const now = performance.now();
     if (this.moving) {
@@ -208,7 +239,7 @@ export class ScenePane extends Pane {
     const w = Math.max(2, Math.round(width * quality));
     const h = Math.max(2, Math.round(height * quality));
     this.render(w, h);
-    gpu.present(this.imageContext, w, h, width, height);
+    gpu.present(target, w, h, width, height);
   }
 
   /** Draws into the shared canvas. */
@@ -227,7 +258,7 @@ export class ScenePane extends Pane {
       solids,
       glass,
       planes: this.slicePlanes(),
-      volume: this.volumeRendering(),
+      volume: this.volume(),
       cutImage: this.cutImage(),
       moving: this.moving || coarse,
     }, width, height);
@@ -236,9 +267,13 @@ export class ScenePane extends Pane {
   private currentImage() {
     const series = findSeries(view().seriesId);
     if (!series) return null;
-    const frame = Math.min(view().frame, series.frames - 1);
+    const frame = frameOf(series);
     const loaded = session().images.peek(series.id, frame);
-    if (!loaded) return void session().images.load(series, frame).catch(() => undefined), null;
+    if (!loaded) {
+      // What failed is asked for again when somebody wants it, not with every picture.
+      if (session().images.state(series.id, frame)?.status !== 'error') void session().images.load(series, frame).catch(() => undefined);
+      return null;
+    }
     const w = windowOf(series);
     return { series, volume: loaded.texture, lower: w.center - w.width / 2, upper: w.center + w.width / 2 };
   }
@@ -265,7 +300,8 @@ export class ScenePane extends Pane {
     });
   }
 
-  private volumeRendering(): VolumeRendering | null {
+  /** The images as they are drawn in the scene */
+  volume(): VolumeRendering | null {
     const { volume } = view();
     const image = volume.enabled ? this.currentImage() : null;
     if (!image) return null;
@@ -326,12 +362,23 @@ export class ScenePane extends Pane {
 
   // --------------------------------------------------------------- picking
 
-  /** Nearest visible surface at a pane position. `targets` limits which meshes count. */
+  /** The structure that is seen at a pane position. With `targets`, the nearest surface of these: a tool finds none on the face that a clip plane cuts. */
   pick(x: number, y: number, targets: string[] | null = null): PickHit | null {
     const ray = this.projection().rayAt(x, y);
     // Glass-like structures are looked through unless they are the target.
     const items = this.items().filter((item) => (targets ? targets.includes(item.id) : item.opacity > 0.25));
-    return raycast(items, ray.origin, ray.direction)[0] ?? null;
+    const hit = raycast(items, ray.origin, ray.direction)[0] ?? null;
+    if (!hit || targets) return hit && hit.face < 0 ? null : hit;
+    const volume = this.volume();
+    return volume && veilAlong(volume, ray.origin, ray.direction, hit.distance).passing < 0.25 ? null : hit;
+  }
+  /** Where the images drawn in the scene get dense at a pane position: what is seen there if no structure is. */
+  inVolume(x: number, y: number): Vec3 | null {
+    const volume = this.volume();
+    if (!volume) return null;
+    const ray = this.projection().rayAt(x, y);
+    const { half } = veilAlong(volume, ray.origin, ray.direction);
+    return half === null ? null : along(ray.origin, ray.direction, half);
   }
   pickAll(x: number, y: number, targets: string[] | null = null): PickHit[] {
     const ray = this.projection().rayAt(x, y);
@@ -339,10 +386,16 @@ export class ScenePane extends Pane {
   }
 
   private hovered: ScenePointer | null = null;
-  private tool() {
+  /**
+   * The tool that works here. Tools measure and change the active step. So none works where another step is seen: in the
+   * pane for comparison, and while the steps play. The model can still be turned and moved there.
+   */
+  private tool(): Tool | null {
     const tool = toolById(view().tool);
-    return tool && tool.works !== 'slice' && !this.source ? tool : null;
+    return tool && tool.works !== 'slice' && !this.source && !this.playing ? tool : null;
   }
+  /** The tool that the button was pressed with. It is told when the button is let go, whatever is shown by then. */
+  private using: Tool | null = null;
   private pointerFor(p: PanePointer): ScenePointer {
     return { ...p, on: '3d', pane: this, hit: this.pick(p.x, p.y, this.tool()?.targets?.() ?? null) };
   }
@@ -351,8 +404,9 @@ export class ScenePane extends Pane {
 
   /** Marks the camera as moving; full quality returns shortly after the last change. */
   move(camera: CameraState): void {
+    const angle = live.playback?.angle;
     scenePanes.forEach((pane) => pane.startMoving());
-    setView({ camera });
+    setView({ camera: angle === undefined ? camera : withAngle(camera, angle) });
   }
   private startMoving(): void {
     this.moving = true;
@@ -372,8 +426,10 @@ export class ScenePane extends Pane {
       this.gesture = 'widget';
       this.lookFrom(widget);
     } else if (p.button === 1 || (p.button === 0 && p.shift && !tool) || (p.button === 2 && (!tool || p.shift))) this.gesture = 'pan';
-    else if (p.button === 0 && tool?.down && tool.down(this.pointerFor(p)) !== false) this.gesture = 'tool';
-    else this.gesture = 'orbit';
+    else if (p.button === 0 && tool?.down && tool.down(this.pointerFor(p)) !== false) {
+      this.gesture = 'tool';
+      this.using = tool;
+    } else this.gesture = 'orbit';
     this.updateCursor(p);
   }
   protected onMove(p: PanePointer, dx: number, dy: number): void {
@@ -389,10 +445,11 @@ export class ScenePane extends Pane {
     this.move(pan(this.camera(), dx / this.height, -dy / this.height));
   }
   protected onUp(p: PanePointer): void {
-    if (this.gesture === 'tool') this.tool()?.up?.(this.pointerFor(p));
+    if (this.gesture === 'tool') this.using?.up?.(this.pointerFor(p));
     else if (this.gesture === 'orbit' && this.pressed && p.button === 0) this.tool()?.click?.(this.pointerFor(p));
     this.pressed = null;
     this.gesture = null;
+    this.using = null;
     this.updateCursor(p);
   }
   protected onHover(p: PanePointer): void {
@@ -427,17 +484,22 @@ export class ScenePane extends Pane {
   }
 
   lookFrom(name: StandardView): void {
-    const camera = this.camera();
-    const { from, up } = STANDARD_VIEWS[name];
-    this.move({ ...camera, position: along(camera.target, from, dist(camera.position, camera.target)), up });
+    this.frame(undefined, STANDARD_VIEWS[name]);
   }
-  /** Shows everything, or one structure, from the current direction. */
-  frame(meshId?: string): void {
+  /** Whether any part of a structure lies inside the pane */
+  shows(meshId: string): boolean {
+    const items = this.items().filter((item) => item.id === meshId);
+    const projection = this.projection(this.width, this.height, items);
+    const seen = items.flatMap(outline).map((point) => projection.project(point)).filter((point) => point.visible);
+    const [x, y] = [seen.map((p) => p.x), seen.map((p) => p.y)];
+    return seen.length > 0 && Math.max(...x) > 0 && Math.min(...x) < this.width && Math.max(...y) > 0 && Math.min(...y) < this.height;
+  }
+  /** Shows everything, or one structure, from the current direction or another one. */
+  frame(meshId?: string, look?: { from: Vec3; up: Vec3 }): void {
     const items = this.items();
     const chosen = meshId ? items.filter((item) => item.id === meshId) : items;
-    const camera = this.camera();
-    const from = sub(camera.position, camera.target);
-    this.move(frameSphere(this.sphere(chosen.length ? chosen : items), from, camera.up, { aspect: this.width / Math.max(1, this.height), fov: camera.fov, orthographic: camera.orthographic }));
+    const { position, target, up, fov, orthographic } = this.camera();
+    this.move(this.fitted(chosen.length ? chosen : items, look?.from ?? sub(position, target), look?.up ?? up, { fov, orthographic }, !meshId || !chosen.length));
   }
 
   private updateCursor(p: PanePointer): void {
@@ -453,6 +515,17 @@ export class ScenePane extends Pane {
     this.renderer.dispose();
     super.dispose();
   }
+}
+
+/** The outermost points of a surface where it is placed. The shape in hand of a tool changes too often for that; its sphere stands in. */
+export function outline(item: Pick<SceneItem, 'live' | 'matrix'> & { mesh: { prepared: { support: Float32Array } } }): Vec3[] {
+  if (item.live) {
+    const { center, radius } = item.live.sphere;
+    const directions = Array.from({ length: 27 }, (_, i): Vec3 => [(i % 3) - 1, (Math.floor(i / 3) % 3) - 1, Math.floor(i / 9) - 1]).filter((d) => norm(d) > 0);
+    return directions.map((d) => transformPoint(item.matrix, along(center, d, radius / norm(d))));
+  }
+  const { support } = item.mesh.prepared;
+  return Array.from({ length: support.length / 3 }, (_, i) => transformPoint(item.matrix, [support[i * 3], support[i * 3 + 1], support[i * 3 + 2]]));
 }
 
 /**
@@ -472,10 +545,11 @@ export function depthSphere(surfaces: Sphere, others: Sphere[]): Sphere {
 /**
  * Loads what a step shows. Triangle counts are only known for current versions; others load as if large.
  * A version made in the browser has nothing to load: the store unpacks it when it was put aside to save memory.
+ * This runs with every picture that is drawn, so a surface that could not be loaded is only asked for `again` by the user.
  */
-export function requestSurface(object: Pick<StageObject, 'mesh_id' | 'version_id'>): void {
+export function requestSurface(object: Pick<StageObject, 'mesh_id' | 'version_id'>, again = false): void {
   const { meshes } = session();
-  if (meshes.error(object.version_id)) return;
+  if (!again && meshes.error(object.version_id)) return;
   const mesh = findMesh(object.mesh_id);
   const version = [mesh?.current_version, mesh?.original_version].find((v) => v?.id === object.version_id);
   // A surface that the store still prepares is announced by the store; asking again at once would only repeat this.

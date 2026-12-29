@@ -128,7 +128,8 @@ def test_the_report_tells_the_places_of_the_files_but_no_names(alice, rt):
     assert report == {
         "6 files of type .jpg": {"count": 6, "positions": [4, 5, 6, 7, 8, 9]},
         "3 files of type .nii": {"count": 3, "positions": [1, 3], "archives": [2]},
-        "2 other files": {"count": 2, "positions": [10], "archives": [2]},
+        "1 file of type .txt": {"count": 1, "positions": [10]},
+        "1 other file": {"count": 1, "archives": [2]},
     }
     assert names_in(kept(rt)) == []
 

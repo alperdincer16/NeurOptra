@@ -291,7 +291,7 @@ describe('tools that work on the slice in view', () => {
     session.images.peek = (id, frame) => (asked.push([id, frame]), image);
     const load = vi.fn(() => new Promise(() => undefined));
     session.images.load = load;
-    setView({ frame: 1 });
+    setView({ frames: { series: 1 } });
     setOptions('brush', { diameterMm: 6, shape: 'disc', limit: true, ranges: { [series.id]: { low: 100, high: 200 } } });
     click('brush', 'axial');
     expect(painted()).toBe(0);
@@ -369,11 +369,11 @@ describe('tools that work on the slice in view', () => {
     session.images.load = load;
     session.images.peek = (_id, frame) => (frame === 2 ? { volume: { data: bright } } : null);
     setOptions('grow', { tolerance: 0.05, radiusMm: 100, flat: true });
-    setView({ frame: 1 });
+    setView({ frames: { series: 1 } });
     click('grow', 'axial', 3, 3);
     expect(painted()).toBe(0);
     expect(load).toHaveBeenCalledWith(series, 1);
-    setView({ frame: 2 });
+    setView({ frames: { series: 2 } });
     click('grow', 'axial', 3, 3);
     expect(painted()).toBe(400);
     expect(extent()).toEqual([20, 20, 1]);

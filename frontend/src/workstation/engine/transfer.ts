@@ -1,6 +1,8 @@
 /** Transfer functions for volume rendering, in voxel units (HU for CT, relative for MR). */
 import * as THREE from 'three';
-import type { Series } from '@/lib/api/types';
+import type { Series, Vec3 } from '@/lib/api/types';
+import { dot, transformDirection, transformPoint } from '@/lib/vec';
+import type { VolumeRendering } from './scene-renderer';
 
 export type TransferKey = 'auto' | 'ct-bone' | 'ct-vessels' | 'ct-soft' | 'mr-tissue' | 'mr-vessels' | 'mip';
 type Stop = [value: number, color: string, alpha: number];
@@ -65,4 +67,49 @@ export function transferTexture(key: Exclude<TransferKey, 'auto'>, series: Serie
   texture.minFilter = texture.magFilter = THREE.LinearFilter;
   texture.needsUpdate = true;
   return { texture, lower, upper, mip: TRANSFERS[key].mip ?? false };
+}
+
+/** Of what lies along a ray, for the volume in front of it */
+export interface Veil {
+  /** Share of a point at the end of the ray that is seen through the volume, 0 to 1 */
+  passing: number;
+  /** Distance at which the volume has covered half of what is behind it, if it does */
+  half: number | null;
+}
+const STEP_MM = 1;
+/** What the volume hides along a ray, up to a distance: the sum that `volumeFragment` in shading.ts draws, for the names of structures and for the pointer. */
+export function veilAlong({ image, transfer, lower, upper, mip, density, clips }: VolumeRendering, origin: Vec3, dir: Vec3, distance = Infinity): Veil {
+  const { grid, data } = image.volume;
+  const [nx, ny, nz] = grid.dims;
+  const o = transformPoint(grid.voxelFromWorld, origin);
+  const d = transformDirection(grid.voxelFromWorld, dir);
+  let [from, to] = [0, distance];
+  /** Keeps the part of the ray where `at + t * slope` is not negative. */
+  const keep = (at: number, slope: number) => {
+    if (Math.abs(slope) < 1e-12) return void (at < 0 && (to = -Infinity));
+    if (slope > 0) from = Math.max(from, -at / slope);
+    else to = Math.min(to, -at / slope);
+  };
+  for (let c = 0; c < 3; c++) {
+    keep(o[c] + 0.5, d[c]);
+    keep(grid.dims[c] - 0.5 - o[c], -d[c]);
+  }
+  for (const { normal, constant } of clips) keep(dot(normal, origin) + constant, dot(normal, dir));
+  const table = transfer.image.data as Uint8Array;
+  const scale = 255 / (upper - lower);
+  let [passing, half, brightest] = [1, null as number | null, 0];
+  for (let t = from + STEP_MM / 2; t < to && passing > 0.01; t += STEP_MM) {
+    const [i, j, k] = [Math.round(o[0] + d[0] * t), Math.round(o[1] + d[1] * t), Math.round(o[2] + d[2] * t)];
+    if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) continue;
+    const value = Math.min(255, Math.max(0, (data[i + nx * (j + ny * k)] - lower) * scale));
+    if (mip) {
+      brightest = Math.max(brightest, value / 255);
+      passing = 1 - brightest;
+    } else {
+      const alpha = table[Math.round(value) * 4 + 3] / 255;
+      if (alpha >= 0.004) passing *= (1 - alpha) ** (STEP_MM * density);
+    }
+    if (half === null && passing < 0.5) half = t;
+  }
+  return { passing, half };
 }

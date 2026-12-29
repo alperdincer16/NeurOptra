@@ -10,6 +10,13 @@ const contentLabel: Record<string, string> = { activation: 'Activation map', lab
 export const seriesKind = ({ sequence, metadata }: Pick<Series, 'sequence' | 'metadata'>): string =>
   (sequence === 'OTHER' ? contentLabel[String(metadata.role)] : undefined) ?? sequenceLabel[sequence];
 
+/** Short name of a series in the workstation, never an empty one: its sequence, the words of the file, or its number. */
+export function seriesName({ sequence, metadata, description }: Pick<Series, 'sequence' | 'metadata' | 'description'>): string {
+  if (sequence !== 'OTHER') return sequence;
+  const { role, series_number: number } = metadata;
+  return description || contentLabel[String(role)] || (typeof number === 'number' ? `Series ${number}` : 'Unnamed series');
+}
+
 /** Name of a series in running text. A description such as "CT head" already says what it is. */
 export function describeSeries(series: Pick<Series, 'sequence' | 'metadata' | 'description'>): string {
   const kind = seriesKind(series);
@@ -38,9 +45,10 @@ export const isMoved = ({ to_world }: Pick<Series, 'to_world'>): boolean =>
   to_world.some((row, i) => row.some((value, j) => Math.abs(value - Number(i === j)) > 1e-6));
 
 /** How many volumes a series holds and what distinguishes them. Null for a single one. */
-export function describeFrames({ frames, metadata }: Pick<Series, 'frames' | 'metadata'>): string | null {
+export function describeFrames({ frames, sequence, metadata }: Pick<Series, 'frames' | 'sequence' | 'metadata'>): string | null {
   if (frames < 2) return null;
-  if (Array.isArray(metadata.b_values)) return `${formatCount(frames)} diffusion volumes`;
+  // Their files give a time as well, but it is not what tells the volumes apart.
+  if (Array.isArray(metadata.b_values) || sequence === 'DWI' || sequence === 'DTI') return `${formatCount(frames)} diffusion volumes`;
   return typeof metadata.frame_spacing_s === 'number' ? `${formatCount(frames)} time points` : plural(frames, 'volume');
 }
 

@@ -1,11 +1,12 @@
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
+import { mergeMeshes } from '@/lib/geometry/parts';
 import { icosphere } from '@/lib/geometry/testing/shapes';
 import { session } from '../session';
 import { openBench, resetBench } from '../state/analysis.fixtures';
 import { useCase } from '../state/case';
-import { measureObject, REPLACED_NOTICE } from '../state/measures';
+import { measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, resetMeasures } from '../state/measures';
 import { takeCurrentSurface } from '../state/objects';
 import { runOperation, updateFollowing } from '../state/operations';
 import { currentStage, planData } from '../state/plan';
@@ -30,7 +31,18 @@ const extent = (text: string): number => Number(/(\d+)%/.exec(text)![1]);
 
 beforeEach(() => {
   resetBench();
+  resetMeasures();
   for (const kind of ['info', 'success', 'warn', 'error'] as const) vi.spyOn(toast, kind).mockImplementation(() => undefined);
+});
+
+describe('extent of resection of a tumor whose parts overlap', () => {
+  it('says that its volumes are not exact', async () => {
+    await openBench({ tumor: icosphere(10, 5) });
+    expect(await said()).not.toContain(OVERLAP_NOTICE);
+    await openBench({ tumor: mergeMeshes([icosphere(10, 5), icosphere(10, 5, [6, 0, 0])]) });
+    resetMeasures();
+    expect(await said()).toContain(OVERLAP_NOTICE);
+  });
 });
 
 describe('extent of resection of a tumor that was rebuilt since the plan was made', () => {

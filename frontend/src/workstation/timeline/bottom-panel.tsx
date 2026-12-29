@@ -5,6 +5,7 @@ import { Pause, Play, SkipBack, SkipForward } from 'lucide-react';
 import { Tabs as RadixTabs } from 'radix-ui';
 import { useState } from 'react';
 import { IconButton, SelectField } from '@/components/ui';
+import { Kept } from '../panels/kept';
 import { useCase } from '../state/case';
 import { usePlan } from '../state/plan';
 import { stageIndex } from '../state/plan-data';
@@ -41,7 +42,7 @@ export function BottomPanel() {
         </RadixTabs.List>
         <Playback />
       </div>
-      {tabs.map((t) => <RadixTabs.Content key={t.value} value={t.value} className="min-h-0 flex-1 outline-none">{t.content}</RadixTabs.Content>)}
+      {tabs.map((t) => <RadixTabs.Content key={t.value} value={t.value} forceMount className="min-h-0 flex-1 outline-none data-[state=inactive]:hidden"><Kept open={t.value === tab}>{t.content}</Kept></RadixTabs.Content>)}
     </RadixTabs.Root>
   );
 }

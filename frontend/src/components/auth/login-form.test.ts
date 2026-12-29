@@ -1,6 +1,7 @@
 import { createElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api/client';
+import { endSession, useAuth } from '@/lib/auth';
 import { buttonIn, signIn, textOf } from '../page.fixtures';
 import { LoginForm } from './login-form';
 
@@ -29,6 +30,31 @@ function show(answer: ApiError | null) {
 }
 
 beforeEach(() => signIn(null));
+
+describe('an account for somebody new', () => {
+  const page = () => {
+    show(null);
+    return show(null).text;
+  };
+  it('is offered where anybody can create one, also when the server does not say', () => {
+    for (const registration of ['open', undefined] as const) {
+      signIn(null, { registration });
+      expect(page()).toMatch(/New here\? Create an account/);
+    }
+  });
+
+  it('is not promised where accounts are created by invitation only', () => {
+    signIn(null, { registration: 'invitation' });
+    expect(page()).toMatch(/This server creates accounts by invitation only\. I have an invitation/);
+    expect(page()).not.toMatch(/Create an account/);
+  });
+
+  it('is still known when a session has ended, which is how most people get to this page', () => {
+    signIn({ id: 'me' }, { registration: 'invitation' });
+    endSession('expired');
+    expect(useAuth.getState()).toMatchObject({ ended: 'expired', auth: { status: 'anonymous', user: null, csrf_token: null, registration: 'invitation' } });
+  });
+});
 
 describe('asking for a new link after a refused sign-in', () => {
   it('says so when the server does not accept the address', () => {

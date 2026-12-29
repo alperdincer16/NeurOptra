@@ -223,8 +223,8 @@ describe('the words and the color of a distance', () => {
     expect(labels).toEqual([{ text: 'Arteries 12.0 mm', color: GREEN }]);
   });
 
-  it('says how far a corridor cuts into the structure', async () => {
-    expect((await shown({ points: down(-40), corridor: cylinder(15.5) })).labels).toEqual([{ text: 'cuts 1.0 mm into Arteries', color: RED }]);
+  it('says how far a structure lies behind the wall of a corridor, and calls that no depth', async () => {
+    expect((await shown({ points: down(-40), corridor: cylinder(15.5) })).labels).toEqual([{ text: 'Arteries 1.0 mm inside the corridor', color: RED }]);
     // Less than what the figures can show, but not free of it either
     const { analysis, labels } = await shown({ points: down(-40), corridor: cylinder(14.55) });
     expect(analysis.structures.find((s) => s.id === 'arteries')!.marginMm).toBeCloseTo(-0.03, 2);
@@ -270,6 +270,24 @@ describe('the words and the color of a distance', () => {
     const { labels, dashes } = await shown({ points: down(-40) });
     expect(labels).toEqual([{ text: 'Arteries 14.5 mm (open surface)', color: AMBER }]);
     expect(dashes.map((line) => line.color)).toEqual([AMBER]);
+  });
+
+  it('shortens a long name and never the figure', async () => {
+    const name = 'Middle cerebral artery '.repeat(9).slice(0, 200);
+    await openBench({ skin: icosphere(100, 3), arteries: withoutFaces(icosphere(1, 3, ARTERY), (triangle) => triangle === 0) }, { meshes: { arteries: { name, source_method: 'estimated' } } });
+    markCritical(['arteries']);
+    const { labels } = await shown({ points: down(-40) });
+    expect(labels.map((label) => label.text)).toEqual([`${name.slice(0, 58)}… 14.5 mm (estimated structure; open surface)`]);
+  });
+
+  it('says that a screw passes through a thin structure or ends in it, where the margin is not how deep it reaches', async () => {
+    // A nerve 1.2 mm thick beside the axis of a screw 5 mm wide: the margin of 1.6 mm is more than the nerve is thick.
+    const screw = { kind: 'screw' as const, diameter_mm: 5, length_mm: 60, head_diameter_mm: 9, head_length_mm: 5 };
+    const nerve = (z: number) => icosphere(0.6, 3, [ARTERY[0] + 1.5, ARTERY[1], z]);
+    await openBench({ skin: icosphere(100, 3), arteries: nerve(50) });
+    markCritical(['arteries']);
+    const { labels } = await shown({ points: down(ARTERY[0]), implant: screw });
+    expect(labels).toEqual([{ text: 'passes through Arteries', color: RED }]);
   });
 
   it('says what limits the figure, for a picture has no panel beside it', async () => {

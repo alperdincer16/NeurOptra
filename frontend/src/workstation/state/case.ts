@@ -5,7 +5,7 @@ import { api, ApiError, isJobActive, waitForJob } from '@/lib/api/client';
 import { maskEdits } from '../masks/edits';
 import { refreshRows, removedHere } from '../masks/rows';
 import { finalId } from './ids';
-import type { Case, Job, Mesh, Plan, Registration, Segmentation, Series, StructureInfo, SystemCapabilities, Tractogram } from '@/lib/api/types';
+import type { Case, Job, Mesh, MeshVersion, Plan, Registration, ReviewStatus, Segmentation, Series, StructureInfo, SystemCapabilities, Tractogram } from '@/lib/api/types';
 
 export interface CaseState {
   status: 'loading' | 'ready' | 'error';
@@ -43,7 +43,17 @@ export const caseId = (): string => {
 };
 export const structureInfo = (key: string): StructureInfo | undefined => useCase.getState().structures.find((s) => s.key === key);
 export const findMesh = (id: string): Mesh | undefined => useCase.getState().meshes.find((mesh) => mesh.id === finalId(id));
+/** The structure from the images that a structure goes back to: itself, or the one that a step has cut it from. Undefined where that is unknown. */
+export function fromImages(mesh: Mesh): Mesh | undefined {
+  let root: Mesh | undefined = mesh;
+  while (root?.origin === 'simulation') root = findMesh(root.parent_mesh_id ?? '');
+  return root;
+}
 export const findSeries = (id: string | null): Series | undefined => useCase.getState().series.find((series) => series.id === id);
+
+export const OWNER_ONLY = 'Only the owner of the case may change this surface.';
+/** Whether the owner of the case has kept a surface to themselves, and this person is somebody else. */
+export const isReserved = (mesh: Mesh): boolean => mesh.owner_only && useCase.getState().case?.permission !== 'owner';
 
 /** Why a person can only view a case, in the words the server uses when it refuses a change. Null when they can change it. */
 export function onlyView(record: Pick<Case, 'permission' | 'status'>, role: string): string | null {
@@ -144,12 +154,40 @@ export async function refreshImagery(): Promise<void> {
   if (deleted.length) toast.warn(`${deleted.join(', ')} ${deleted.length > 1 ? 'were' : 'was'} deleted from the case`, { description: `The plan goes on without ${deleted.length > 1 ? 'them' : 'it'}.`, durationMs: 12_000 });
 }
 
+/** Whether the current surface of a structure was built from its segmentation, and nobody has corrected it since. */
+export const isBuilt = ({ origin, original_version, current_version: { id, quality } }: Mesh): boolean =>
+  (origin === 'imaging' && id === original_version.id) || !!(quality?.built_from || quality?.algorithm);
+/**
+ * The review of the current surface of a structure, from that of its segmentation. A surface that was built from a mask is
+ * reviewed with it, one that a person corrected since has a review of its own. The server says the same.
+ */
+function reviewWith(mesh: Mesh, mask: ReviewStatus, outdated: boolean): Pick<Mesh, 'review_status' | 'changed_since_review' | 'reviewed_by' | 'reviewed_at'> {
+  const none = { changed_since_review: false, reviewed_by: null, reviewed_at: null };
+  if (outdated) return { ...none, review_status: 'unreviewed' };
+  if (isBuilt(mesh)) return { ...none, review_status: mask };
+  if (mesh.reviewed_at) return { ...none, review_status: 'approved', reviewed_by: mesh.reviewed_by, reviewed_at: mesh.reviewed_at };
+  return { ...none, review_status: 'unreviewed', changed_since_review: mask !== 'unreviewed' };
+}
+/** A structure whose current surface becomes another one here. What was approved of the surface before does not hold for it. */
+export function withSurface(mesh: Mesh, version: MeshVersion, mask = useCase.getState().segmentations.find(({ id }) => id === mesh.segmentation_id)): Mesh {
+  const next = { ...mesh, current_version: version, reviewed_by: null, reviewed_at: null };
+  return { ...next, ...(mesh.review_status && reviewWith(next, mask?.review_status ?? 'unreviewed', mesh.outdated)) };
+}
 export const putSegmentation = (segmentation: Segmentation): void =>
-  useCase.setState((s) => ({
-    segmentations: s.segmentations.some((other) => other.id === segmentation.id)
-      ? s.segmentations.map((other) => (other.id === segmentation.id ? segmentation : other))
-      : [...s.segmentations, segmentation],
-  }));
+  useCase.setState((s) => {
+    const surface = s.meshes.find((mesh) => mesh.id === segmentation.mesh_id);
+    const sameVoxels = s.segmentations.find((other) => other.id === segmentation.id)?.version === segmentation.version;
+    // The segmentation knows this of the surface that was built last. An earlier one that was chosen again stays out of date.
+    const outdated = segmentation.mesh_outdated || (sameVoxels && !!surface?.outdated);
+    const now = surface && { outdated, ...reviewWith(surface, segmentation.review_status, outdated) };
+    const changed = now && Object.entries(now).some(([key, value]) => surface[key as keyof Mesh] !== value);
+    return {
+      segmentations: s.segmentations.some((other) => other.id === segmentation.id)
+        ? s.segmentations.map((other) => (other.id === segmentation.id ? segmentation : other))
+        : [...s.segmentations, segmentation],
+      ...(changed && { meshes: s.meshes.map((mesh) => (mesh === surface ? { ...mesh, ...now } : mesh)) }),
+    };
+  });
 export const putMesh = (mesh: Mesh): void =>
   useCase.setState((s) => ({ meshes: s.meshes.some((other) => other.id === mesh.id) ? s.meshes.map((other) => (other.id === mesh.id ? mesh : other)) : [...s.meshes, mesh] }));
 /** The plans that others have made, renamed, marked or deleted since the list was read. */

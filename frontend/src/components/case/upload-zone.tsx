@@ -5,7 +5,7 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Button, SelectField, Switch, toast } from '@/components/ui';
 import type { Case, Sequence, Series, UploadOptions } from '@/lib/api/types';
 import { formatBytes, plural } from '@/lib/format';
-import { fromDrop, fromInput, looksLikeMesh, type Selection } from '@/lib/files';
+import { fromDrop, fromInput, looksLikeMesh, looksLikeTract, type Selection } from '@/lib/files';
 import { sequenceOptions } from '@/lib/labels';
 import { describeSeries } from '@/lib/series';
 import { startUpload } from '@/lib/uploads';
@@ -104,7 +104,14 @@ export function UploadZone({ item, series, busy }: { item: Case; series: Series[
   );
 }
 
-function Review({ item, series, selection, onAdd, onDone, over }: { item: Case; series: Series[]; selection: Selection; onAdd: (selection: Selection) => void; onDone: () => void; over: boolean }) {
+/** Chooses the images that files without an image of their own belong to. What was made in the space of a series lies where that series lies. */
+function BelongsTo({ kind, series, value, onChange }: { kind: UploadOptions['kind']; series: Series[]; value: string; onChange: (id: string) => void }) {
+  const options = series.map((entry) => ({ value: entry.id, label: describeSeries(entry) }));
+  if (kind === 'mask') return <SelectField label="Drawn on series" value={value} onChange={onChange} options={options} />;
+  return <SelectField label="Belongs to series" hint="The series in whose space it was made. If that series was aligned with the reference series, this file is moved with it." value={value} onChange={onChange} options={options} />;
+}
+
+export function Review({ item, series, selection, onAdd, onDone, over }: { item: Case; series: Series[]; selection: Selection; onAdd: (selection: Selection) => void; onDone: () => void; over: boolean }) {
   const [deidentify, setDeidentify] = useState(true);
   const [kind, setKind] = useState<NonNullable<UploadOptions['kind']>>('auto');
   const [sequence, setSequence] = useState<Sequence | 'auto'>('auto');
@@ -115,13 +122,15 @@ function Review({ item, series, selection, onAdd, onDone, over }: { item: Case; 
   const bytes = files.reduce((sum, { file }) => sum + file.size, 0);
   const meshes = files.some(({ path }) => looksLikeMesh(path));
   const needsReference = kind !== 'auto';
+  // Surfaces and tracts are recognized without a word, but nothing in them says to which images they belong
+  const belongsToSeries = needsReference || (series.length > 0 && files.some(({ path }) => looksLikeMesh(path) || looksLikeTract(path)));
 
   const start = () => {
     startUpload(item.id, files, {
       deidentify,
       kind,
       ...(sequence === 'auto' || kind !== 'auto' ? {} : { sequence }),
-      ...(needsReference && reference ? { reference_series_id: reference } : {}),
+      ...(belongsToSeries && reference ? { reference_series_id: reference } : {}),
       ...(meshes ? { mesh_space: space, mesh_unit: unit } : {}),
     });
     onDone();
@@ -158,15 +167,11 @@ function Review({ item, series, selection, onAdd, onDone, over }: { item: Case; 
               { value: 'activation', label: 'Activation map', description: 'Statistical map of a functional study' },
             ]}
           />
-          {needsReference ? (
-            series.length ? (
-              <SelectField label="Drawn on series" value={reference} onChange={setReference} options={series.map((entry) => ({ value: entry.id, label: describeSeries(entry) }))} />
-            ) : (
-              <p className="self-end text-[13px] text-warn">Upload the images this file belongs to first.</p>
-            )
-          ) : (
+          {needsReference && !series.length && <p className="self-end text-[13px] text-warn">Upload the images this file belongs to first.</p>}
+          {!needsReference && (
             <SelectField label="Sequence" hint="Only if the files do not say it, e.g. NIfTI" value={sequence} onChange={(value) => setSequence(value as Sequence | 'auto')} options={[{ value: 'auto', label: 'Recognize automatically' }, ...sequenceOptions]} />
           )}
+          {belongsToSeries && series.length > 0 && <BelongsTo kind={kind} series={series} value={reference} onChange={setReference} />}
           {meshes && (
             <>
               <SelectField label="Surface coordinates" value={space} onChange={(value) => setSpace(value as typeof space)} options={[{ value: 'auto', label: 'As stated in the file' }, { value: 'RAS', label: 'RAS', description: 'x to the right, y to the front' }, { value: 'LPS', label: 'LPS', description: 'x to the left, y to the back, as in DICOM' }]} />

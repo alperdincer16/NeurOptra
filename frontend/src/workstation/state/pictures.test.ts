@@ -1,23 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, saveFile } from '@/lib/api/client';
-import type { Case, Mesh, MeshVersion, Operation, Plan, PlanStage, ReportRequest, Series, StageObject, Trajectory, Vec3 } from '@/lib/api/types';
+import type { Case, Mesh, MeshVersion, Operation, Plan, PlanStage, ReportRequest, Segmentation, Series, StageObject, Trajectory, Vec3 } from '@/lib/api/types';
 import { icosphere } from '@/lib/geometry/testing/shapes';
 import { translation } from '@/lib/vec';
 import { clearLive, setLive } from '../engine/live';
-import type { MeshStore } from '../session';
+import { session, type MeshStore } from '../session';
 import { player, showPosition } from '../timeline/player';
 import { frameAt, recordVideo } from '../timeline/recorder';
 import { scenePanes, slicePanes } from '../views/panes';
 import { ScenePane, type SceneSource } from '../views/scene-pane';
 import { SlicePane } from '../views/slice-pane';
 import { stillCanvas } from '../views/still';
-import { openBench, resetBench, serveSurface, showAs, type BenchSetup } from './analysis.fixtures';
+import { fiber, openBench, resetBench, serveSurface, serveTract, showAs, streamlines, type BenchSetup } from './analysis.fixtures';
 import { useCase } from './case';
 import { followCase } from './corrections';
-import { exportPicture, exportReport, exportVideo } from './exports';
+import { exportPicture, exportReport, exportVideo, panesSize } from './exports';
 import { addMesh, changeData, changeStage, currentStage, planData, usePlan } from './plan';
 import { insertStage } from './plan-data';
 import { toggleIsolate } from './objects';
+import { setTractView, useTracts } from './tracts';
 import { resetView, setView, view, type SliceKind } from './view';
 
 /*
@@ -50,8 +51,8 @@ const written = async (): Promise<string[]> => (await vi.mocked(saveFile).mock.c
 /** Puts a pane on the page: the real one, without a page around it. Every pane has the size of its box. */
 function put<T extends ScenePane | SlicePane>(type: { prototype: T }, panes: Set<T>, fields: object, width = 600): T {
   const pane = Object.assign(Object.create(type.prototype as object) as object, {
-    width, height: 400, element: { getBoundingClientRect: () => ({ left: 0, top: 0, width, height: 400, right: width, bottom: 400 }) }, snapshot: () => paper(), invalidate: () => undefined, ...fields,
-  }) as T;
+    width, height: 400, element: { getBoundingClientRect: () => ({ left: 0, top: 0, width, height: 400, right: width, bottom: 400 }) }, snapshot: () => paper(), picture: () => paper(), invalidate: () => undefined, ...fields,
+  }) as unknown as T;
   Object.defineProperty(pane, 'pixelRatio', { value: 1 });
   panes.add(pane);
   return pane;
@@ -79,7 +80,7 @@ function caseHas(change: (meshes: Mesh[]) => Mesh[]): void {
   followCase(useCase.getState().meshes, before);
 }
 /** A structure like the skull that has just been reconstructed */
-const arrives = (id: string): void => caseHas((meshes) => [...meshes, { ...meshes[0], id, name: id, structure: id, current_version: { ...meshes[0].current_version, id: `${id}-v1` }, original_version: { ...meshes[0].original_version, id: `${id}-v1` } }]);
+const arrives = (id: string): void => caseHas((meshes) => [...meshes, { ...meshes[0], id, name: id, structure: id, current_version: { ...meshes[0].current_version, id: `${id}-v1` }, original_version: { ...meshes[0].original_version, id: `${id}-v1` }, reconstruction_ids: [`${id}-v1`] }]);
 /** Holds back the next surface that the server is asked for. Returns the function that waits for the request, does something in between, and lets the surface go. */
 function heldBack(): (meanwhile: () => void) => Promise<void> {
   const { geometry } = api.meshes;
@@ -102,7 +103,13 @@ const I4 = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
 /** A series of 1 mm voxels around the origin */
 const T1 = { id: 't1', description: 'T1', sequence: 'T1', frames: 1, dims: [201, 201, 201], spacing: [1, 1, 1], affine: [[1, 0, 0, -100], [0, 1, 0, -100], [0, 0, 1, -100], [0, 0, 0, 1]], to_world: I4 } as unknown as Series;
 
-const allPanes = () => exportPicture({ what: 'panes', width: 0, height: 0, background: '#000000', marks: true });
+/** For a test that opens the case several times */
+function resetBenchPanes(): void {
+  scenePanes.clear();
+  slicePanes.clear();
+  useTracts.setState(useTracts.getInitialState());
+}
+const allPanes = (finer?: number) => exportPicture({ what: 'panes', width: 0, height: 0, finer, background: '#000000', marks: true });
 const picture = () => exportPicture({ what: '3d', width: 1200, height: 800, background: '#000000', marks: true });
 const VIDEO = { width: 1280, height: 720, seconds: 8, speed: 1, marks: true, background: '#000000' };
 const video = (kind: 'turn' | 'plan', signal = new AbortController().signal) => exportVideo({ kind, ...VIDEO }, () => undefined, signal);
@@ -144,6 +151,52 @@ afterEach(() => {
   clearLive();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe('the size of a picture of all panes', () => {
+  /** What the audit trail learned about the last picture */
+  const logged = () => vi.mocked(api.exports.log).mock.calls.at(-1)![2]!;
+  const at = (left: number) => ({ element: { getBoundingClientRect: () => ({ left, top: 0, width: 600, height: 400, right: left + 600, bottom: 400 }) } });
+
+  it('is that of the screen, or as many times as fine as was asked for', async () => {
+    await open();
+    const [snapshot, picture] = [vi.fn(() => paper()), vi.fn(() => paper())];
+    slice('axial', { ...at(0), snapshot, picture });
+    scene(null, { ...at(610), snapshot, picture });
+    expect(panesSize()).toEqual({ width: 1210, height: 400 });
+    await allPanes();
+    expect(logged()).toMatchObject({ content: 'panes', width: 1210, height: 430 });
+    expect([snapshot.mock.calls.length, picture.mock.calls.length]).toEqual([2, 0]);
+    await allPanes(3);
+    // The line at the bottom grows with the picture.
+    expect(logged()).toMatchObject({ content: 'panes', width: 3630, height: 1290 });
+    // Every pane is drawn once more. Enlarging what is on the screen would show nothing that was not there before.
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    expect(picture.mock.calls).toEqual([[3], [3]]);
+  });
+
+  it('is not known without a pane', () => expect(panesSize()).toBeNull());
+});
+
+describe('the entry in the audit trail for a picture of all panes', () => {
+  const logged = () => vi.mocked(api.exports.log).mock.calls.at(-1)![2]!;
+
+  it('names the step that the pane for comparison shows', async () => {
+    await open();
+    usePlan.setState((s) => ({ meta: { ...s.meta, id: 'plan1' } }));
+    const later = addStep('Resected', without('tumor'));
+    scene();
+    scene(later);
+    await allPanes();
+    expect(logged()).toMatchObject({ plan_id: 'plan1', stage_id: currentStage().id, step: 1, compared_plan_id: 'plan1', compared_stage_id: later.id, compared_step: 2 });
+  });
+
+  it('names no step for comparison when there is none on the picture', async () => {
+    await open();
+    scene();
+    await allPanes();
+    expect(Object.keys(logged()).filter((key) => key.startsWith('compared'))).toEqual([]);
+  });
 });
 
 describe('the line on a picture of all panes', () => {
@@ -222,7 +275,7 @@ describe('the line on a picture of all panes', () => {
     const [anatomy] = planData().stages;
     const version = (number: number, kind: MeshVersion['kind']) => ({ ...useCase.getState().meshes[1].current_version, id: `tumor-c${number}`, number, kind }) as MeshVersion;
     const versions = [version(3, 'edited'), version(2, 'edited'), version(1, 'original')];
-    caseHas((meshes) => meshes.map((mesh) => (mesh.id === 'tumor' ? { ...mesh, current_version: versions[0], original_version: versions[2] } : mesh)));
+    caseHas((meshes) => meshes.map((mesh) => (mesh.id === 'tumor' ? { ...mesh, current_version: versions[0], original_version: versions[2], reconstruction_ids: versions.map(({ id }) => id) } : mesh)));
     for (const { id } of versions) serveSurface(id, ALL.tumor);
     const older = { ...anatomy, id: 'older', objects: anatomy.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, version_id: 'tumor-c2' } : o)) };
     vi.spyOn(api.plans, 'get').mockResolvedValue({ id: 'plan2', data: { ...planData(), stages: [older] } } as Plan);
@@ -536,6 +589,18 @@ describe('the pictures of a report', () => {
     expect(await captions()).toEqual(['Axial slice through the crosshair, with the outline of a simulated surface', 'Coronal slice through the crosshair, with outlines of simulated surfaces and the outline of a planned implant or corridor']);
   });
 
+  it('are drawn finer than a small pane shows the slice', async () => {
+    await open();
+    useCase.setState({ series: [T1] });
+    setView({ seriesId: 't1', selectedMesh: 'tumor', cursor: [30, 0, 20] });
+    const picture = vi.fn(() => paper());
+    slice('axial', { picture });
+    slice('coronal', { picture, width: 2000 });
+    slice('sagittal', { picture, width: 300 });
+    await report(true);
+    expect(picture.mock.calls).toEqual([[2.5], [1], [5]]);
+  });
+
   it('carry the line on such a slice, too: without the words below it, it would pass for the image of the patient', async () => {
     await open();
     useCase.setState({ series: [T1] });
@@ -562,5 +627,110 @@ describe('the pictures of a report', () => {
     showAs('tumor', { visible: false });
     await report(true);
     expect(slicesOf()).toEqual([['Axial slice through the crosshair, with the outline of an imported model', 'Imported models. Research and education only.']]);
+  });
+});
+
+describe('what is seen besides surfaces', () => {
+  const TRACT = streamlines([fiber(0, 20)]);
+  const stores = () => session() as unknown as { images: Record<string, unknown>; masks: Record<string, unknown> };
+  const nothing = () => expect(saveFile).not.toHaveBeenCalled();
+  const everything = { '3D view': picture, 'all panes': allPanes, 'turning model': () => video('turn'), plan: () => video('plan'), report };
+
+  it('is waited for: a fiber tract that has not arrived', async () => {
+    for (const make of Object.values(everything)) {
+      await open({ tracts: { pyramidal: { lines: TRACT, loaded: false } } });
+      scene();
+      await make();
+      expect(useTracts.getState().loaded.pyramidal).toBeDefined();
+      expect(saveFile).toHaveBeenCalledTimes(1);
+      vi.mocked(saveFile).mockClear();
+      resetBenchPanes();
+    }
+  });
+
+  it('stops the export when it does not come, and is named', async () => {
+    for (const make of Object.values(everything)) {
+      await open({ tracts: { pyramidal: { lines: TRACT, gone: true } } });
+      scene();
+      await expect(make()).rejects.toThrow('Pyramidal would be missing. The tract is not available.');
+      nothing();
+      resetBenchPanes();
+    }
+    serveTract('pyramidal', TRACT);
+    await picture();
+    expect(saveFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not needed where it is not shown', async () => {
+    await open({ tracts: { pyramidal: { lines: TRACT, gone: true } } });
+    setTractView('pyramidal', { visible: false });
+    await picture();
+    setTractView('pyramidal', { visible: true });
+    toggleIsolate('tumor');
+    await picture();
+    await video('turn');
+    expect(saveFile).toHaveBeenCalledTimes(3);
+    // A video of the plan and a report show the steps as they are, not the structure that is looked at alone.
+    await expect(video('plan')).rejects.toThrow('Pyramidal would be missing.');
+    await expect(report()).rejects.toThrow('Pyramidal would be missing.');
+  });
+
+  it('can be the image itself: in 3D only where the view shows it, on slices always', async () => {
+    await open();
+    useCase.setState({ series: [T1, { ...T1, id: 'flair', sequence: 'FLAIR' }] });
+    const asked: string[] = [];
+    stores().images.load = async (series: Series) => {
+      asked.push(series.id);
+      throw new Error('The connection was lost.');
+    };
+    setView({ seriesId: 't1', planesIn3d: { axial: false, coronal: false, sagittal: false }, volume: { ...view().volume, enabled: false }, fusion: { ...view().fusion, seriesId: 'flair' } });
+    scene();
+    await picture();
+    await allPanes();
+    expect(asked).toEqual([]);
+    setView({ volume: { ...view().volume, enabled: true } });
+    for (const make of Object.values(everything)) await expect(make()).rejects.toThrow('The image “T1” would be missing. The connection was lost.');
+    setView({ volume: { ...view().volume, enabled: false } });
+    slice('axial');
+    await expect(allPanes()).rejects.toThrow('The image “T1” and the image “FLAIR” would be missing. The connection was lost.');
+    await expect(report(true)).rejects.toThrow('The image “T1” and the image “FLAIR” would be missing.');
+  });
+
+  it('can be a mask on a slice', async () => {
+    await open();
+    const mask = (id: string, voxel_count: number) => ({ id, name: id, series_id: 't1', voxel_count }) as Segmentation;
+    useCase.setState({ series: [T1], segmentations: [mask('Edema', 900), mask('Empty', 0), mask('Loaded', 700)] });
+    setView({ seriesId: 't1' });
+    stores().masks.arriving = (id: string) => id !== 'Loaded';
+    const load = vi.fn(async (_mask: Segmentation) => {
+      throw new Error('The connection was lost.');
+    });
+    stores().masks.load = load;
+    slice('axial');
+    await expect(allPanes()).rejects.toThrow('The mask “Edema” would be missing. The connection was lost.');
+    expect(load.mock.calls.map(([asked]) => asked.id)).toEqual(['Edema']);
+    setView({ hiddenMasks: { Edema: true } });
+    await allPanes();
+    expect(saveFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('is waited for as long as it still comes nearer, and then named', async () => {
+    await open();
+    useCase.setState({ series: [T1] });
+    setView({ seriesId: 't1', volume: { ...view().volume, enabled: true } });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    let progress: () => void = () => undefined;
+    Object.assign(stores().images, { load: () => new Promise(() => undefined), subscribe: (listener: () => void) => ((progress = listener), () => undefined) });
+    let error: Error | null = null;
+    const made = picture().catch((reason: Error) => (error = reason));
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      progress();
+    }
+    expect(error).toBeNull();
+    await vi.advanceTimersByTimeAsync(21_000);
+    await made;
+    expect(error).toEqual(new Error('The image “T1” would be missing. It is still loading. Try again in a moment.'));
+    nothing();
   });
 });

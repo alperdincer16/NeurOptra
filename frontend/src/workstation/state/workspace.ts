@@ -23,7 +23,7 @@ import { resetAcPc } from './stereotaxy';
 import { resetMeasures } from './measures';
 import { DEFAULTS, setOptions, SPINAL_DEFAULTS, useOptions } from './tool-options';
 import { resetTracts, useTracts } from './tracts';
-import { useUi } from './ui';
+import { resetUi } from './ui';
 import { resetView, restoreView, savedView, setView, SLICE_KINDS, useView, view, type LayoutKey, type ViewState } from './view';
 
 const PREFERRED_LAYOUT: Record<string, LayoutKey> = { quad: 'quad', '3d': 'main3d', slices: 'slices' };
@@ -85,7 +85,7 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     closing = (async () => {
       await Promise.all([keepPlan(), saveMasks()]);
       stop.forEach((f) => f());
-      useUi.setState({ dialog: null });
+      resetUi();
       clearLive();
       resetAnalysis();
       resetMeasures();
@@ -209,10 +209,10 @@ export const followMeshes = (changed: Mesh[], before: Mesh[]): void => following
 
 // ---------------------------------------------------------------- redrawing
 
-const SLICE_KEYS: (keyof ViewState)[] = ['cursor', 'axes', 'slices', 'neurological', 'seriesId', 'compareSeriesId', 'comparePlane', 'frame', 'windows', 'luts', 'smooth', 'fusion', 'slab', 'masks', 'hiddenMasks', 'selectedSegmentation'];
+const SLICE_KEYS: (keyof ViewState)[] = ['cursor', 'axes', 'slices', 'neurological', 'seriesId', 'compareSeriesId', 'comparePlane', 'frames', 'frameWindows', 'windows', 'luts', 'smooth', 'fusion', 'slab', 'masks', 'hiddenMasks', 'selectedSegmentation'];
 const SCENE_KEYS: (keyof ViewState)[] = ['camera', 'planesIn3d', 'imageOnCuts', 'volume', 'selectedMesh', 'hoveredMesh', 'isolated', 'mode', 'compareStage'];
-const SCENE_IMAGE_KEYS: (keyof ViewState)[] = ['seriesId', 'frame', 'windows', 'axes'];
-const OVERLAY_KEYS: (keyof ViewState)[] = ['contours', 'crosshair', 'overlayText', 'labels', 'selectedMesh', 'selectedTrajectory', 'selectedMeasurement', 'tool', 'cursor', 'selectedSegmentation'];
+const SCENE_IMAGE_KEYS: (keyof ViewState)[] = ['seriesId', 'frames', 'frameWindows', 'windows', 'axes'];
+const OVERLAY_KEYS: (keyof ViewState)[] = ['contours', 'crosshair', 'overlayText', 'labels', 'names', 'selectedMesh', 'selectedTrajectory', 'selectedMeasurement', 'tool', 'cursor', 'selectedSegmentation'];
 
 function connect(current: Session): () => void {
   const stops = [

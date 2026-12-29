@@ -1,7 +1,7 @@
 'use client';
 /** What the simulated surgery achieved in this step: resection, distances to critical structures, exposure, canal, and every operation with its numbers. */
 import clsx from 'clsx';
-import { Check, Crosshair, EyeOff, Pin } from 'lucide-react';
+import { Check, Crosshair, Eye, EyeOff, Pin } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Banner, Button, Datum, IconButton, KindBadge, MethodBadge, Section, SelectField, Spinner, toast } from '@/components/ui';
 import { formatArea, formatCount, formatExtent, formatMeasure, formatMm, formatPercent, formatVolume } from '@/lib/format';
@@ -12,7 +12,7 @@ import { findMesh, useCase } from '../state/case';
 import { distanceMeaning, distanceSetup, distanceText, distanceTone, fiberText, groupDistances, isKept, keepDistance, keptAs, measureDistances, openMeaning, useDistances, type StepDistance } from '../state/distances';
 import { exposureKey, keepExposure, measureExposure, useExposure } from '../state/exposure';
 import { isEstimated } from '../state/kept';
-import { measureObject, REPLACED_NOTICE, resections, useMeasures } from '../state/measures';
+import { measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, resections, useMeasures } from '../state/measures';
 import { meshOptions } from '../state/operations';
 import { currentSurfaceFor, setVisible, takeCurrentSurface } from '../state/objects';
 import { usePlan, useStage } from '../state/plan';
@@ -72,6 +72,7 @@ function ExtentSection() {
               </div>
               <div role="img" aria-label={extent === null ? 'Extent of resection unknown' : `${extent.replace('> ', 'More than ').replace('< ', 'Less than ')} resected`} className="mt-1 h-1.5 overflow-hidden rounded-full bg-sunken"><div className="h-full bg-sim" style={{ width: `${(r.extent ?? 0) * 100}%` }} /></div>
               <div className="mt-1.5 flex justify-between text-xs text-dim"><span>Original <span className="num text-text">{r.originalMm3 === null ? 'open surface' : formatVolume(r.originalMm3)}</span></span><span className="text-sim">Residual <span className="num">{r.residualMm3 === null ? '–' : formatVolume(r.residualMm3)}</span></span></div>
+              {r.overlapping && <p className="mt-1 text-xs text-warn">{OVERLAP_NOTICE}</p>}
               {r.replaced && <p className="mt-1 text-xs text-warn">{REPLACED_NOTICE}</p>}
               {r.replaced && !readOnly && currentSurfaceFor(r.meshId) && <Button size="sm" className="mt-1.5" onClick={() => void takeCurrentSurface(r.meshId)}>Use the current surface</Button>}
             </div>
@@ -196,7 +197,7 @@ function OperationsSection() {
   );
 }
 
-function ExposureSection() {
+export function ExposureSection() {
   const { result, running } = useExposure();
   const stage = useStage();
   const readOnly = useCase((s) => s.readOnly);
@@ -228,16 +229,20 @@ function ExposureSection() {
             {result.inTheWay.length > 0 && (
               <div className="mt-2">
                 <p className="text-xs text-dim">In the way, each on its own</p>
-                {result.inTheWay.slice(0, 5).map((b) => (
-                  <div key={b.meshId} className="flex h-6 items-center gap-2 text-[13px]">
-                    <span className="min-w-0 flex-1 truncate" title={b.name}>{b.name}</span>
-                    <span className="num text-xs text-dim">{formatPercent(b.share)}</span>
-                    <IconButton size="sm" label={`Hide ${b.name}`} description="Counts as retracted or removed." disabled={!current} onClick={() => setVisible([b.meshId], false)}><EyeOff size={13} /></IconButton>
-                  </div>
-                ))}
+                {result.inTheWay.slice(0, 5).map((b) => {
+                  // Several layers can be hidden before the next measurement, although the figures no longer hold after the first one.
+                  const shown = stage.objects.find((o) => o.mesh_id === b.meshId)?.visible;
+                  return (
+                    <div key={b.meshId} className="flex h-6 items-center gap-2 text-[13px]">
+                      <span className="min-w-0 flex-1 truncate" title={b.name}>{b.name}</span>
+                      <span className="num text-xs text-dim">{formatPercent(b.share)}</span>
+                      {shown !== undefined && <IconButton size="sm" label={`${shown ? 'Hide' : 'Show'} ${b.name}`} description={shown ? 'Counts as retracted or removed.' : undefined} onClick={() => setVisible([b.meshId], !shown)}>{shown ? <EyeOff size={13} /> : <Eye size={13} />}</IconButton>}
+                    </div>
+                  );
+                })}
               </div>
             )}
-            {!current && <p className="mt-1 text-xs text-warn">The step has changed since. Measure again.</p>}
+            {!current && <p className="mt-1 text-xs text-warn">The step or the view has changed since. Measure again.</p>}
             {current && !readOnly && <Button size="sm" className="mt-1.5" onClick={keepExposure}>Keep in this step</Button>}
           </div>
         )}

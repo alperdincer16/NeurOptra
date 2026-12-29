@@ -6,11 +6,14 @@ import { useCase } from '../state/case';
 import { noteFinalIds, remapIds } from '../state/ids';
 import { changeStage, currentStage, openPlan, undo } from '../state/plan';
 import { cancelDraft } from './basic';
+import { measuredOn } from './measured';
 import { SURFACE_PATHS } from './surface-path';
+import { recordingContext } from '../views/canvas.fixtures';
+import { setView, view } from '../state/view';
 import { toolById, type ToolPointer } from './types';
 
 const mesh = (id: string, structure: string): Mesh =>
-  ({ id, name: structure[0].toUpperCase() + structure.slice(1), structure, plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: `${id}-v1` }, original_version: { id: `${id}-v1` } }) as unknown as Mesh;
+  ({ id, name: structure[0].toUpperCase() + structure.slice(1), structure, plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: `${id}-v1` }, original_version: { id: `${id}-v1` }, reconstruction_ids: [`${id}-v1`] }) as unknown as Mesh;
 const MESHES = [mesh('brain', 'brain'), mesh('skull', 'skull'), mesh('tumor', 'tumor')];
 
 const pane = { projection: () => ({ mmPerPixel: () => 0.5 }), plane: () => ({ mmPerPixel: 0.5 }) };
@@ -25,6 +28,42 @@ beforeEach(() => {
   useCase.setState({ meshes: MESHES });
   openPlan(null, MESHES);
   changeStage('Craniotomy', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === 'skull' ? { ...o, version_id: 'skull-opened' } : o)) }));
+});
+
+describe('the pointer in the 3D view', () => {
+  const navigate = () => tool('navigate');
+  /** A pane that finds `id` under every place, and in which the volume gets dense at a point */
+  const seeing = (id: string | null, dense: Vec3 | null = null) => ({ ...pane, width: 900, height: 600, pick: () => (id ? { id } : null), inVolume: () => dense });
+  const over = (shown: ReturnType<typeof seeing>, id: string | null, at: Vec3 = [1, 2, 3]) => ({ ...on3d(id ?? '', at), pane: shown, ...(id ? {} : { hit: null }), x: 200, y: 150 }) as unknown as ToolPointer;
+  const texts = (shown: ReturnType<typeof seeing>): string[] => {
+    const { ctx, texts: said } = recordingContext();
+    navigate().drawScene!(ctx, shown as never);
+    return said;
+  };
+
+  it('sets the crosshair on what is clicked: a structure, or the images drawn in the scene', () => {
+    setView({ cursor: [0, 0, 0], selectedMesh: null });
+    navigate().click!(over(seeing('brain'), 'brain', [4, 5, 6]) as never);
+    expect(view()).toMatchObject({ cursor: [4, 5, 6], selectedMesh: 'brain' });
+    navigate().click!(over(seeing(null, [7, 8, 9]), null) as never);
+    expect(view()).toMatchObject({ cursor: [7, 8, 9], selectedMesh: null });
+    navigate().click!(over(seeing(null), null) as never);
+    expect(view().cursor).toEqual([7, 8, 9]);
+  });
+
+  it('names what is under it now, also when the model has changed since it came to rest', () => {
+    setView({ names: 'selected', labels: true });
+    const shown = seeing('skull');
+    navigate().hover!(over(shown, 'skull'));
+    expect(texts(shown)).toEqual(['Skull, simulated']);
+    shown.pick = () => ({ id: 'tumor' });
+    expect(texts(shown)).toEqual(['Tumor']);
+    shown.pick = () => null;
+    expect(texts(shown)).toEqual([]);
+    navigate().leave!();
+    shown.pick = () => ({ id: 'tumor' });
+    expect(texts(shown)).toEqual([]);
+  });
 });
 
 describe('what a measurement in 3D was taken on', () => {
@@ -45,12 +84,42 @@ describe('what a measurement in 3D was taken on', () => {
     expect(last()).toMatchObject({ value: 5, basis: 'original', source: 'model', mesh_version_ids: ['brain-v1', 'tumor-v1'] });
   });
 
+  it('keeps where the structures stood, so that moving one afterwards is noticed', () => {
+    const aside = IDENTITY.with(12, 25);
+    changeStage('Move', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, transform: aside } : o)) }));
+    tool('distance').down!(on3d('brain', [0, 0, 0]));
+    tool('distance').down!(on3d('tumor', [3, 4, 0]));
+    expect(last()).toMatchObject({ mesh_version_ids: ['brain-v1', 'tumor-v1'], mesh_transforms: [[...IDENTITY], [...aside]] });
+    expect(measuredOn(last(), currentStage(), MESHES)).toEqual({ names: ['Brain', 'Tumor'], doubt: null });
+    changeStage('Move', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === 'brain' ? { ...o, transform: aside } : o)) }));
+    expect(measuredOn(last(), currentStage(), MESHES)).toEqual({ names: ['Brain', 'Tumor'], doubt: 'Out of date: a structure (Brain) has been moved since.' });
+    undo();
+    expect(measuredOn(last(), currentStage(), MESHES)).toMatchObject({ doubt: null });
+  });
+
   it('counts the structure under the point where a dragged distance is released', () => {
     const distance = tool('distance');
     distance.down!(on3d('brain', [0, 0, 0]));
     distance.move!(on3d('skull', [0, 30, 40]), 5, 5);
     distance.up!(on3d('skull', [0, 30, 40]));
     expect(last()).toMatchObject({ value: 50, basis: 'simulated', mesh_version_ids: ['brain-v1', 'skull-opened'] });
+  });
+
+  it('starts no path and no outline on the face that a clip plane cuts, where no surface leads on', () => {
+    const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
+    const cut = on3d('brain', [0, 0, 0]) as unknown as { hit: { face: number } };
+    cut.hit.face = -1;
+    for (const id of ['path', 'area']) {
+      const before = currentStage().measurements.length;
+      expect(tool(id).down!(cut as unknown as ToolPointer)).toBe(true);
+      expect(tool(id).key!({ key: 'Enter' } as KeyboardEvent)).toBe(true);
+      expect(currentStage().measurements).toHaveLength(before);
+    }
+    expect(info).toHaveBeenCalledWith('This follows the surface of a structure', expect.anything());
+    // The ends of a straight line may lie there.
+    tool('distance').down!(cut as unknown as ToolPointer);
+    tool('distance').down!(on3d('tumor', [3, 4, 0]));
+    expect(last().value).toBe(5);
   });
 
   it('counts every corner of an angle', () => {

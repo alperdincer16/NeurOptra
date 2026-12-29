@@ -45,7 +45,9 @@ vec3 shade(vec3 base, vec3 N, vec3 V, float crease, vec4 mat) {
   float f = max((dot(N, fill) + mat.x) / (1.0 + mat.x), 0.0);
   vec3 light = mix(vec3(0.24, 0.26, 0.30), vec3(0.36, 0.37, 0.38), N.y * 0.5 + 0.5) + vec3(0.66, 0.65, 0.63) * k + vec3(0.15, 0.17, 0.20) * f;
   float relief = 1.0 + (crease < 0.0 ? crease * mat.w : crease * mat.w * 0.35);
-  float s = mat.y * pow(max(dot(N, normalize(key + V)), 0.0), mat.z) * k;
+  // Seen exactly against the light there is no highlight, and no direction half way between the two.
+  vec3 between = key + V;
+  float s = mat.y * pow(max(dot(N, between / max(length(between), 1e-4)), 0.0), mat.z) * k;
   return (base * light * relief + vec3(s)) * (1.0 + uLight.x);
 }`;
 
@@ -291,31 +293,32 @@ void main() {
   gl_FragDepth = min(texture(uDepth, vUv).r + 1e-6, 1.0);
 }`;
 
-/** Front-to-back ray marching with gradient shading. */
-export const volumeFragment = /* glsl */ `
+/** What the volume and the veil over a structure share: the image, how it is drawn, and where its samples lie. */
+const volumeChunk = /* glsl */ `
 precision highp float;
 precision highp sampler3D;
 ${imageChunk}
-uniform sampler2D uTransfer, uOpaqueDepth;
-uniform mat4 uWorldFromClip, uClipFromWorld;
-uniform vec3 uTexel;
-uniform vec2 uRange, uViewport;
+uniform sampler2D uTransfer;
+uniform mat4 uWorldFromClip;
+uniform vec2 uRange;
 uniform float uStepMm, uDensity, uJitter;
-uniform int uMode;
+uniform int uMode; // 1: maximum intensity
+uniform int uEvery; // samples from one mark to the next
 ${clipChunk}
 in vec2 vUv;
-out vec4 outColor;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-void main() {
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }`;
+
+/** In main(): the line of sight up to `depth`, and where on it, in mm, the volume begins (t0) and ends (t1). */
+const sightChunk = /* glsl */ `
   vec4 a = uWorldFromClip * vec4(vUv * 2.0 - 1.0, -1.0, 1.0);
-  vec4 b = uWorldFromClip * vec4(vUv * 2.0 - 1.0, texture(uOpaqueDepth, vUv).r * 2.0 - 1.0, 1.0);
+  vec4 b = uWorldFromClip * vec4(vUv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
   vec3 from = a.xyz / a.w, to = b.xyz / b.w;
   float total = distance(from, to);
   vec3 dir = (to - from) / total;
   float t0 = 0.0, t1 = total;
   for (int i = 0; i < uClipCount; i++) {
     float d = dot(uClip[i].xyz, dir), h = dot(uClip[i].xyz, from) + uClip[i].w;
-    if (abs(d) < 1e-6) { if (h < 0.0) discard; continue; }
+    if (abs(d) < 1e-6) { if (h < 0.0) t1 = -1.0; continue; }
     float t = -h / d;
     if (d > 0.0) t0 = max(t0, t); else t1 = min(t1, t);
   }
@@ -323,16 +326,32 @@ void main() {
   vec3 inv = 1.0 / (r + vec3(equal(r, vec3(0.0))) * 1e-9);
   vec3 first = (uImageLow - o) * inv, last = (uImageHigh - o) * inv, lo = min(first, last), hi = max(first, last);
   t0 = max(t0, max(lo.x, max(lo.y, lo.z)));
-  t1 = min(t1, min(hi.x, min(hi.y, hi.z)));
+  t1 = min(t1, min(hi.x, min(hi.y, hi.z)));`;
+
+/**
+ * Front-to-back ray marching with gradient shading. Beside the picture it writes how much of the light is taken away
+ * up to eight marks along the line of sight: what a structure somewhere in the volume needs to know (see `veilFragment`).
+ */
+export const volumeFragment = /* glsl */ `
+${volumeChunk}
+uniform sampler2D uOpaqueDepth;
+uniform vec3 uTexel;
+layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outMarks[2];
+void main() {
+  float depth = texture(uOpaqueDepth, vUv).r;
+${sightChunk}
   if (t1 <= t0) discard;
   vec4 sum = vec4(0.0);
-  float best = -1e30;
+  float marks[8];
+  int mark = 0;
   float t = t0 + uStepMm * hash(gl_FragCoord.xy) * uJitter;
   vec3 light = normalize(-dir + vec3(0.0, 0.0, 0.35));
   for (int i = 0; i < 1400 && t < t1; i++, t += uStepMm) {
+    if (mark < 8 && i == uEvery * (mark + 1)) marks[mark++] = sum.a;
     vec3 p = o + r * t;
     float v = (texture(uImage, p).r - uRange.x) * uRange.y;
-    if (uMode == 1) { best = max(best, v); continue; }
+    if (uMode == 1) { sum.a = max(sum.a, min(v, 1.0)); continue; }
     vec4 c = texture(uTransfer, vec2(clamp(v, 0.0, 1.0), 0.5));
     if (c.a < 0.004) continue;
     float alpha = 1.0 - pow(1.0 - c.a, uStepMm * uDensity);
@@ -347,7 +366,59 @@ void main() {
     sum.a += (1.0 - sum.a) * alpha;
     if (sum.a > 0.985) break;
   }
-  if (uMode == 1) { float g = clamp(best, 0.0, 1.0); sum = vec4(vec3(g) * g, g); }
+  if (uMode == 1) sum.rgb = vec3(sum.a * sum.a);
   if (sum.a < 0.003) discard;
+  for (; mark < 8; mark++) marks[mark] = sum.a;
   outColor = sum;
+  outMarks[0] = vec4(marks[0], marks[1], marks[2], marks[3]);
+  outMarks[1] = vec4(marks[4], marks[5], marks[6], marks[7]);
+}`;
+
+/**
+ * Lays the volume in front of a translucent structure over it: the structure keeps what the volume lets through, and
+ * takes on the light of the volume in front of it as far as it is opaque. Drawn over the whole volume, it then dims
+ * only what lies behind it.
+ */
+export const veilFragment = /* glsl */ `
+${volumeChunk}
+uniform sampler2D uLayer, uDepth, uCloud, uMarks[2];
+out vec4 outColor;
+// What is taken away "way" mm further on, through the volume as it is at p.
+// In a loop of varying length, texture() does not compile with Direct3D.
+float further(float taken, vec3 p, float way) {
+  float v = clamp((textureLod(uImage, p, 0.0).r - uRange.x) * uRange.y, 0.0, 1.0);
+  if (uMode == 1) return max(taken, v);
+  float a = textureLod(uTransfer, vec2(v, 0.5), 0.0).a;
+  return a < 0.004 ? taken : 1.0 - (1.0 - taken) * pow(1.0 - a, way * uDensity);
+}
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  outColor = texelFetch(uLayer, at, 0);
+  vec4 cloud = texelFetch(uCloud, at, 0);
+  if (outColor.a <= 0.0 || cloud.a <= 0.0) return;
+  float depth = texelFetch(uDepth, at, 0).r;
+  // With several samples per pixel, the depth at an outline can be that of the background: then a neighbor's counts.
+  for (int i = 0; i < 9 && depth >= 1.0; i++) depth = texelFetch(uDepth, clamp(at + ivec2(i % 3, i / 3) - 1, ivec2(0), textureSize(uDepth, 0) - 1), 0).r;
+${sightChunk}
+  if (t1 <= t0) return;
+  vec4 near = texelFetch(uMarks[0], at, 0), far = texelFetch(uMarks[1], at, 0);
+  float marks[10] = float[10](0.0, near.x, near.y, near.z, near.w, far.x, far.y, far.z, far.w, cloud.a);
+  // A sample stands for half a step to both sides.
+  float start = t0 + uStepMm * (hash(gl_FragCoord.xy) * uJitter - 0.5), gap = uStepMm * float(uEvery);
+  int mark = int(clamp((t1 - start) / gap, 0.0, 8.0));
+  float since = mark == 0 ? t0 : start + gap * float(mark), way = t1 - since;
+  float taken = marks[mark];
+  if (marks[mark + 1] - taken < 0.02) taken = mix(taken, marks[mark + 1], min(way / gap, 1.0));
+  else {
+    // From the last mark on, the line of sight is followed again. Where between two samples of the volume the
+    // structure lies is chance: the last step counts as the mean of four such places.
+    float tail = min(way, uStepMm), rest = way - tail;
+    float steps = ceil(rest / uStepMm), each = rest / max(steps, 1.0);
+    for (float i = 0.5; i < steps; i++) taken = further(taken, o + r * (since + each * i), each);
+    float mean = 0.0;
+    for (float i = 0.5; i < 4.0; i++) mean += 0.25 * further(taken, o + r * (t1 - tail * i / 4.0), tail);
+    taken = mean;
+  }
+  vec3 light = uMode == 1 ? vec3(taken * taken) : cloud.rgb * min(taken / cloud.a, 1.0);
+  outColor.rgb = outColor.rgb * (1.0 - taken) + outColor.a * light;
 }`;

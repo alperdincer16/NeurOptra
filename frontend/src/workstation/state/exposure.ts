@@ -1,7 +1,7 @@
 /** What an opening gives access to: visible surface and room for instruments, from the current geometry. */
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
-import type { CameraState, Vec3 } from '@/lib/api/types';
+import type { CameraState, StageObject, Vec3 } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { boundsOf } from '@/lib/geometry/mesh';
 import { add, normalize, scale, sub } from '@/lib/vec';
@@ -11,6 +11,7 @@ import { mainScene } from '../views/panes';
 import { worldMesh } from './analysis';
 import { findMesh } from './case';
 import { addMeasurement } from '../tools/basic';
+import { takenOn } from '../tools/measured';
 import { currentStage, stageObjectOf, usePlan } from './plan';
 import { useView, view } from './view';
 
@@ -49,6 +50,10 @@ function check(): void {
 useView.subscribe((s, before) => s.camera !== before.camera && check());
 usePlan.subscribe((s, before) => s.document !== before.document && check());
 
+/** What can be in the way. Hidden structures count as removed; translucent ones are still in the way. */
+const aroundOf = (targetId: string): StageObject[] =>
+  currentStage().objects.filter((object) => object.visible && object.mesh_id !== targetId && findMesh(object.mesh_id)?.structure !== 'cavity');
+
 /** From the position the user looks from now: the surgeon's eye or microscope. */
 export async function measureExposure(targetId: string): Promise<void> {
   const target = stageObjectOf(targetId);
@@ -58,8 +63,7 @@ export async function measureExposure(targetId: string): Promise<void> {
   const camera = pane.camera();
   const key = exposureKey(targetId, camera);
   const from = eyeOf(camera);
-  // Hidden structures count as removed; translucent ones are still in the way.
-  const around = currentStage().objects.filter((object) => object.visible && object.mesh_id !== targetId && findMesh(object.mesh_id)?.structure !== 'cavity');
+  const around = aroundOf(targetId);
   useExposure.setState({ running: true });
   try {
     const { background } = session();
@@ -94,6 +98,7 @@ export function keepExposure(): void {
   const target = result && stageObjectOf(result.targetId);
   if (!result || !target) return;
   if (result.key !== exposureKey(result.targetId)) return void toast.info('Measure the exposure again first', { description: 'The step or the view has changed since.' });
-  addMeasurement('derived', result.visibleMm2 / 100, 'cm²', [], { basis: 'simulated', source: 'model', mesh_version_ids: [target.version_id], label: `Exposed surface of ${result.targetName}` });
-  if (result.angles) addMeasurement('derived', result.angles.narrowestDeg, '°', [], { basis: 'simulated', source: 'model', mesh_version_ids: [target.version_id], label: `Narrowest working angle at ${result.targetName}` });
+  const on = { basis: 'simulated', source: 'model', ...takenOn([target]), in_the_way: takenOn(aroundOf(result.targetId)) } as const;
+  addMeasurement('derived', result.visibleMm2 / 100, 'cm²', [], { ...on, label: `Exposed surface of ${result.targetName}` });
+  if (result.angles) addMeasurement('derived', result.angles.narrowestDeg, '°', [], { ...on, label: `Narrowest working angle at ${result.targetName}` });
 }

@@ -3,7 +3,7 @@ import { confirm, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Mesh, StageObject, Trajectory } from '@/lib/api/types';
 import { session } from '../session';
-import { mainScene } from '../views/panes';
+import { shownScene } from '../views/panes';
 import { findMesh, putMesh, useCase } from './case';
 import { finalId } from './ids';
 import { changeObject, changeStage, currentStage, planData, stageObjectOf } from './plan';
@@ -24,8 +24,11 @@ export function toggleIsolate(meshId: string): void {
   const next = isolated?.length === 1 && isolated[0] === meshId ? null : [meshId];
   if (next && !stageObjectOf(meshId)?.visible) setVisible([meshId], true);
   setView({ isolated: next });
+  // The others showed where it is. Alone and outside the picture, it would leave an empty view.
+  const scene = shownScene();
+  if (next && scene && !scene.shows(meshId)) scene.frame(meshId);
 }
-export const focusOn = (meshId: string): void => mainScene()?.frame(meshId);
+export const focusOn = (meshId: string): void => shownScene()?.frame(meshId);
 
 export async function renameMesh(mesh: Mesh, name: string): Promise<void> {
   const text = name.trim();
@@ -48,6 +51,14 @@ export async function regroupMesh(mesh: Mesh, group: string): Promise<void> {
   } catch (error) {
     putMesh(mesh);
     toast.error('The group was not saved', error);
+  }
+}
+/** Keeps a surface for the owner of the case, or lets everybody change it who may edit the case. It is shown as soon as the server has stored it. */
+export async function reserveMesh(mesh: Mesh, owner_only: boolean): Promise<void> {
+  try {
+    putMesh(await api.meshes.update(mesh.id, { owner_only }));
+  } catch (error) {
+    toast.error('The change was not saved', error);
   }
 }
 
@@ -76,7 +87,7 @@ export async function removeObject(meshId: string): Promise<void> {
 export async function deleteFromCase(mesh: Mesh): Promise<void> {
   const ok = await confirm({
     title: `Delete “${mesh.name}” from the case?`,
-    body: 'The surface and all its versions are deleted for everyone, in every plan. The segmentation it was made from is kept.',
+    body: `The surface is deleted for everyone, with all its versions. Plans that show it lose it the next time they are opened. Its files are removed after a day at the earliest, once no plan and no earlier version of a plan refers to them.${mesh.segmentation_id ? ' The segmentation it was made from is kept.' : ''}`,
     confirmLabel: 'Delete surface',
     danger: true,
   });
@@ -121,11 +132,21 @@ export async function takeCurrentSurface(meshId: string): Promise<void> {
 
 // ------------------------------------------------------------ trajectories
 
+/**
+ * "Trajectory 3": the number after the highest one that a path of the plan has, or that a margin was kept for. Counting
+ * them would give a second path the name of another as soon as one was deleted, and a margin knows its path by the name.
+ */
+export function nextPathName(what: string): string {
+  const { stages } = planData();
+  const used = stages.flatMap(({ trajectories, measurements }) => [...trajectories.map((t) => t.name), ...measurements.flatMap((m) => (m.trajectory_id ? [m.label] : []))]);
+  const numbers = used.flatMap((text) => [...text.matchAll(new RegExp(`\\b${what} (\\d+)\\b`, 'g'))].map((found) => Number(found[1])));
+  return `${what} ${Math.max(0, ...numbers) + 1}`;
+}
 export const TRAJECTORY_COLORS = ['#f2c14e', '#56c4db', '#e58fc1', '#9ccc65', '#f08a5d', '#b388eb'];
 export function addTrajectory(trajectory: Partial<Trajectory> & Pick<Trajectory, 'points'>): Trajectory {
   const count = currentStage().trajectories.length;
   const next: Trajectory = {
-    id: newId(), name: `Trajectory ${count + 1}`, purpose: 'surgical', color: TRAJECTORY_COLORS[count % TRAJECTORY_COLORS.length], visible: true, preferred: false,
+    id: newId(), name: nextPathName('Trajectory'), purpose: 'surgical', color: TRAJECTORY_COLORS[count % TRAJECTORY_COLORS.length], visible: true, preferred: false,
     corridor: { shape: 'none', entry_radius_mm: 8, target_radius_mm: 5 }, implant: null, notes: '', created_at: now(), ...trajectory,
   };
   changeStage(`Add ${next.name}`, (stage) => ({ ...stage, trajectories: [...stage.trajectories, next] }));

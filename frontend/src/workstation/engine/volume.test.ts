@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Series, Vec3 } from '@/lib/api/types';
 import { along, dot, transformPoint } from '@/lib/vec';
 import type { Gpu } from './gpu';
-import { betweenSlices, gridCenter, gridMiddle, gridOf, parallelAxis, sliceDistance, sliceRange, stepSlices, textureFromWorld, toSlice, Volume, VolumeTexture, type Grid } from './volume';
+import { betweenSlices, gridCenter, gridMiddle, gridOf, parallelAxis, sliceDistance, sliceRange, slideByKey, stepSlices, textureFromWorld, toSlice, Volume, VolumeTexture, type Grid } from './volume';
 
 const I4 = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
 const series = (dims: Vec3, spacing: Vec3, origin: Vec3 = [-100, -90, -70]): Series => ({
@@ -149,10 +149,8 @@ describe('a slider over the slices', () => {
   it('puts the crosshair on the slice it is set to, and leads from there to each of its neighbors', () => {
     const grid = gridOf(series([256, 256, 24], [0.9, 0.9, 6], [-115, -115, -43]));
     const up: Vec3 = [0, 0, 1];
-    const { min, max, step } = sliceRange(grid, up);
+    const { min, step } = sliceRange(grid, up);
     const slice = (p: Vec3) => transformPoint(grid.voxelFromWorld, p)[2];
-    /** What the browser makes of the position of the crosshair: the nearest value that the slider offers. */
-    const shown = (p: Vec3) => min + Math.round((Math.min(max, Math.max(min, dot(p, up))) - min) / step) * step;
     // A drag to a place on the track: the values come as texts with a limited number of digits.
     const placed = toSlice(grid, transformPoint(grid.worldFromVoxel, [100.2, 90.7, 3.4]), up, Number((min + 11 * step).toPrecision(6)));
     expect(slice(placed)).toBeCloseTo(11, 9);
@@ -162,25 +160,38 @@ describe('a slider over the slices', () => {
     for (const [way, last] of [[1, 23], [-1, 0]]) {
       for (let i = 0; i < 23; i++) {
         const before = slice(at);
-        at = toSlice(grid, at, up, shown(at) + way * step);
+        at = slideByKey(grid, at, up, way > 0 ? 'ArrowUp' : 'ArrowDown')!;
         expect(slice(at) - before).toBeCloseTo(way, 9);
       }
       expect(slice(at)).toBeCloseTo(last, 9);
     }
-    // From between two slices, where a click in another pane has put it, a key press leads to a slice, too. It is the
-    // next one, as with the wheel, although the browser counts from the nearest one.
-    for (const k of [11.02, 11.2, 11.4, 11.5, 11.6, 11.8, 11.98]) {
-      for (const way of [1, -1]) {
-        const start = transformPoint(grid.worldFromVoxel, [100, 90, k]);
-        const next = slice(toSlice(grid, start, up, shown(start) + way * step));
-        expect(Math.abs(next - Math.round(next))).toBeLessThan(1e-9);
-        expect(Math.sign(next - k), `from ${k}`).toBe(way);
-        expect(next, `from ${k}`).toBeCloseTo(way > 0 ? 12 : 11, 9);
-        expect(next, `from ${k}`).toBeCloseTo(slice(stepSlices(grid, start, up, way)), 9);
-      }
-      // Dragged farther it goes where the thumb is.
+    // From between two slices, where a click in another pane has put it, a key press leads to the next one, as with the wheel.
+    for (const k of [1.2, 11.02, 11.2, 11.4, 11.5, 11.6, 11.8, 11.98, 21.8]) {
       const start = transformPoint(grid.worldFromVoxel, [100, 90, k]);
-      for (const to of [9, 14, 0, 23]) expect(slice(toSlice(grid, start, up, min + to * step)), `from ${k} to ${to}`).toBeCloseTo(to, 9);
+      const pressed = (key: string) => slice(slideByKey(grid, start, up, key)!);
+      for (const key of ['ArrowUp', 'ArrowRight']) expect(pressed(key), `${key} from ${k}`).toBeCloseTo(Math.ceil(k), 9);
+      for (const key of ['ArrowDown', 'ArrowLeft']) expect(pressed(key), `${key} from ${k}`).toBeCloseTo(Math.floor(k), 9);
+      expect(pressed('Home'), `from ${k}`).toBeCloseTo(0, 9);
+      expect(pressed('End'), `from ${k}`).toBeCloseTo(23, 9);
+      expect(slideByKey(grid, start, up, 'z')).toBeNull();
+      // Set to a place on the track it goes exactly there, also when that is close.
+      for (let to = 0; to < 24; to++) expect(slice(toSlice(grid, start, up, min + to * step)), `from ${k} to ${to}`).toBeCloseTo(to, 9);
+    }
+  });
+
+  it('leads a crosshair that lies outside of the image, as in the second pane, to the slice that is nearest to it', () => {
+    const grid = gridOf(series([256, 256, 24], [0.9, 0.9, 6], [-115, -115, -43]));
+    const pressed = (from: number, key: string) => transformPoint(grid.voxelFromWorld, slideByKey(grid, transformPoint(grid.worldFromVoxel, [100, 90, from]), [0, 0, 1], key)!)[2];
+    for (const from of [-0.4, -1, -7.3]) {
+      expect(pressed(from, 'ArrowUp'), `up from ${from}`).toBeCloseTo(0, 9);
+      expect(pressed(from, 'ArrowDown'), `down from ${from}`).toBeCloseTo(0, 9);
+      expect(pressed(from, 'Home')).toBeCloseTo(0, 9);
+      expect(pressed(from, 'End')).toBeCloseTo(23, 9);
+    }
+    for (const from of [23.4, 24, 31.7]) {
+      expect(pressed(from, 'ArrowDown'), `down from ${from}`).toBeCloseTo(23, 9);
+      expect(pressed(from, 'ArrowUp'), `up from ${from}`).toBeCloseTo(23, 9);
+      expect(pressed(from, 'Home')).toBeCloseTo(0, 9);
     }
   });
 

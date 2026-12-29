@@ -128,6 +128,8 @@ export type MenuItem =
       label: ReactNode;
       /** Below the label: why the entry is off, or what is special about it */
       description?: ReactNode;
+      /** Id of an element of the menu that this entry is read out with */
+      describedBy?: string;
       icon?: ReactNode;
       shortcut?: string;
       onSelect: () => void;
@@ -160,9 +162,9 @@ function renderItems(items: MenuItem[], parts: Pick<typeof RadixMenu, 'Item' | '
     );
     const className = clsx(menuRow, item.danger && 'text-danger');
     return item.checked !== undefined ? (
-      <parts.CheckboxItem key={index} checked={item.checked} disabled={item.disabled} onSelect={item.onSelect} className={className}>{content}</parts.CheckboxItem>
+      <parts.CheckboxItem key={index} checked={item.checked} disabled={item.disabled} onSelect={item.onSelect} aria-describedby={item.describedBy} className={className}>{content}</parts.CheckboxItem>
     ) : (
-      <parts.Item key={index} disabled={item.disabled} onSelect={item.onSelect} className={className}>{content}</parts.Item>
+      <parts.Item key={index} disabled={item.disabled} onSelect={item.onSelect} aria-describedby={item.describedBy} className={className}>{content}</parts.Item>
     );
   });
 }

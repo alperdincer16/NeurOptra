@@ -1,18 +1,19 @@
 /** Cameras derived from the plan: along a trajectory, through a microscope or an endoscope. */
 import type { CameraState, Trajectory, Vec3 } from '@/lib/api/types';
+import { distinctPoints } from '@/lib/surgery/corridor';
 import { along, dist, dot, normalize, perpendicular, pointAlong, sub } from '@/lib/vec';
-import { mainScene } from './panes';
+import { shownScene } from './panes';
 import { view } from '../state/view';
 
 const upFor = (direction: Vec3): Vec3 => (Math.abs(dot(direction, [0, 0, 1])) > 0.9 ? perpendicular(direction, [0, 1, 0]) : perpendicular(direction, [0, 0, 1]));
 
 export function fly(camera: CameraState): void {
-  mainScene()?.move(camera);
+  shownScene()?.move(camera);
 }
 
 /** Straight down the path from outside, parallel: the classic probe's-eye view. */
 export function lookAlong(trajectory: Trajectory): void {
-  const { points } = trajectory;
+  const points = distinctPoints(trajectory.points);
   if (points.length < 2) return;
   const direction = normalize(sub(points[1], points[0]));
   const height = Math.max(40, trajectory.corridor.entry_radius_mm * 5);
@@ -23,7 +24,7 @@ export function lookAlong(trajectory: Trajectory): void {
 
 /** Operating microscope: working distance outside the entry point, narrow field, looking at the target. */
 export function microscope(trajectory: Trajectory, options: { workingDistanceMm: number; fieldMm: number }): void {
-  const { points } = trajectory;
+  const points = distinctPoints(trajectory.points);
   if (points.length < 2) return;
   const direction = normalize(sub(points[1], points[0]));
   const position = along(points[0], direction, -options.workingDistanceMm);
@@ -34,7 +35,7 @@ export function microscope(trajectory: Trajectory, options: { workingDistanceMm:
 
 /** Endoscope with its tip at a depth along the path; `angleDeg` is the scope's viewing angle (0, 30, 45, 70). */
 export function endoscope(trajectory: Trajectory, options: { depthMm: number; angleDeg: number; rotationDeg: number; fovDeg: number }): void {
-  const { point, direction } = pointAlong(trajectory.points, options.depthMm);
+  const { point, direction } = pointAlong(distinctPoints(trajectory.points), options.depthMm);
   const up = upFor(direction);
   const side = normalize([direction[1] * up[2] - direction[2] * up[1], direction[2] * up[0] - direction[0] * up[2], direction[0] * up[1] - direction[1] * up[0]]);
   const turn = (options.rotationDeg * Math.PI) / 180;

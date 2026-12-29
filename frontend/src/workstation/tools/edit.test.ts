@@ -11,7 +11,7 @@ import { useCut } from '../state/cut';
 import { setSelection, useEdit } from '../state/edit';
 import { addStep, openBench, place, scenePane, shownIn, showStep, structure } from '../state/edit.fixtures';
 import { useBusy } from '../state/operations';
-import { applyIds, currentStage } from '../state/plan';
+import { applyIds, changeStage, currentStage } from '../state/plan';
 import { setOptions } from '../state/tool-options';
 import { setView } from '../state/view';
 import { depthRange, transformBy, worldCopy } from './edit';
@@ -138,6 +138,57 @@ describe('sculpting a structure that was moved or scaled by hand', () => {
     expect(Math.max(...reached)).toBeLessThanOrEqual(5);
     // Not narrower than asked for either: it reaches the vertices 3.9 mm away along the stretched axis.
     expect(Math.max(...reached)).toBeGreaterThan(3.5);
+  });
+});
+
+describe('working on a structure that a clip plane cuts', () => {
+  /** Takes away what lies in front of z = 4 of a ball of 10 mm, seen from the front. */
+  async function cutBall() {
+    const sphere = icosphere(10, 12);
+    const { meshes } = await openBench({ tumor: sphere });
+    const stage = currentStage();
+    changeStage('Clip', (s) => ({ ...s, clips: [{ id: 'c', name: 'Clip', normal: [0, 0, -1], constant: 4, enabled: true, scope: null }] }));
+    return { sphere, stage, shown: () => meshes.exact(shownIn(stage.id, 'tumor')!.version_id)!, view: scenePane([0, 0, 300], [0, 0, 0]) };
+  }
+
+  it('sculpts nothing that is hidden, and nothing behind the face of the cut', async () => {
+    const { shown, stage, view, sphere } = await cutBall();
+    const sculpt = choose('sculpt');
+    setOptions('sculpt', { tool: 'draw', radiusMm: 3, strength: 1 });
+    expect(view.at([0, 0, 4]).hit).toBeNull();
+    // Not begun: the view is turned instead.
+    expect(sculpt.down!(view.at([0, 0, 4]))).toBe(false);
+    expect(useBusy.getState().label).toBeNull();
+    // What is left of the ball beside the cut is worked on as always.
+    const beside = view.at([9.4, 0, 2]);
+    expect(beside.hit!.point[2]).toBeLessThan(4);
+    expect(sculpt.down!(beside)).toBeUndefined();
+    sculpt.move!(view.at([9.4, 2, 2]), 0, 0);
+    sculpt.up!(view.at([9.4, 2, 2]));
+    await vi.waitFor(() => expect(shownIn(stage.id, 'tumor')!.version_id).not.toBe('tumor-v1'));
+    const moved = movedVertices(sphere, shown());
+    expect(moved.length).toBeGreaterThan(3);
+    // The brush reaches 3 mm around the place, so nothing in the middle of the hidden cap has moved.
+    expect(moved.every((v) => Math.hypot(vertex(sphere, v)[0], vertex(sphere, v)[1]) > 6)).toBe(true);
+  });
+
+  it('selects by a rectangle what is seen: not the hidden cap, nor what the face of the cut covers', async () => {
+    const { view, sphere } = await cutBall();
+    const select = choose('select');
+    const drag = () => {
+      const [from, to] = [view.project([-12, 12, 0]), view.project([12, -12, 0])];
+      select.down!(view.pixel(Math.min(from.x, to.x), Math.min(from.y, to.y)));
+      select.move!(view.pixel(Math.max(from.x, to.x), Math.max(from.y, to.y)), 0, 0);
+      select.up!(view.pixel(Math.max(from.x, to.x), Math.max(from.y, to.y)));
+      return [...(useEdit.getState().selection?.elements ?? [])].map((v) => vertex(sphere, v));
+    };
+    setOptions('select', { mode: 'vertex', method: 'box', visibleOnly: true });
+    const seen = drag();
+    // Seen from the front, a ring between the cut and the widest part of the ball is left.
+    expect(seen.length).toBeGreaterThan(10);
+    expect(seen.every(([, , z]) => z <= 4 && z > -1)).toBe(true);
+    setOptions('select', { visibleOnly: false });
+    expect(drag().length).toBe(sphere.positions.length / 3);
   });
 });
 

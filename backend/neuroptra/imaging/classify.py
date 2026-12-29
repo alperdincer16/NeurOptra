@@ -12,7 +12,12 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from neuroptra.imaging.derived import content_of
-from neuroptra.imaging.naming import mentions_contrast, sequence_from_text
+from neuroptra.imaging.naming import (
+    mentions_contrast,
+    method_from_text,
+    names_ct_angiography,
+    sequence_from_text,
+)
 from neuroptra.imaging.types import Modality, Sequence_
 
 Source = Literal["header", "inferred"]
@@ -36,8 +41,8 @@ _NO_SEQUENCE = frozenset(
 _NO_AGENT = re.compile(
     r"(?:no|none|non|without|w/?o|n/?a|0|-|null|unenhanced|nein|kein.*|no .*)?", re.IGNORECASE
 )
-# A CT with contrast agent that is no angiography
-_PERFUSION = re.compile(r"(?<!su)perf|(?<![a-z])(?:ctp|vpct)(?![a-z])", re.IGNORECASE)
+# A CT with contrast agent that is no angiography, an echo planar series that is not functional
+_PERFUSION = re.compile(r"(?<!su)perf|(?<![a-z])(?:ctp|vpct|dsc|dce|asl|pwi)(?![a-z])", re.IGNORECASE)
 
 
 @dataclass(slots=True)
@@ -155,15 +160,44 @@ def _special(a: Acquisition, name: str, text: Sequence_ | None) -> tuple[Sequenc
     return None
 
 
-def _says_angiography(text: str) -> bool:
-    """Whether a CT is called one: "CTAHead", "CarotidAngio", "ANGIO COW" or "AngioCT", but not "angioma"."""
-    words = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text).lower()
-    named = re.search(
-        r"(?<!chol)angio(?:\b|_|\d|gra|c?t|scan|head|neck|kopf|hals)"
-        r"|(?:\b|\dd|head|neck|kopf|hals)cta(?:\b|_|\d)",
-        words,
-    )
-    return named is not None or sequence_from_text(text) == "CTA"
+def _of_protocol(a: Acquisition, timing: Sequence_ | None) -> Sequence_ | None:
+    """What the name of the protocol tells of a series whose own name does not say what it is.
+
+    Some scanners name the protocol after the examination, "BRAIN DTI" with its calibration, T1 and FLAIR
+    images. So a special kind of image only counts if the acquisition is one of that kind.
+    """
+    claim, kinds = sequence_from_text(a.protocol), set(a.scanning_sequence)
+    if timing is None and not (kinds or a.text.strip()):
+        return claim  # nothing else is known of the series
+    claim = claim or method_from_text(a.protocol)
+    if claim in ("DTI", "DWI"):
+        fits = "EP" in kinds and "GR" not in kinds
+    elif claim == "FMRI":
+        looks = timing == "OTHER" or ("EP" in kinds and "SE" not in kinds and _within(a.te, 10, 80))
+        fits = looks and not _PERFUSION.search(a.text)
+    elif claim in ("MRA", "MRV"):
+        fits = "GR" in kinds and "EP" not in kinds and _within(a.te, 0, 12) and _within(a.tr, 0, 80)
+    elif claim == "SWI":
+        fits = timing == "OTHER"
+    else:
+        fits = timing is None and claim != "ADC"
+    return claim if fits else None
+
+
+def _method(a: Acquisition, name: str, timing: Sequence_ | None) -> Sequence_ | None:
+    """What "fMRI" or "dMRI" in the name of a series tells of it, None if it cannot be such an image.
+
+    Whole examinations are called so as well, with their images of the anatomy. So the word only counts
+    where the acquisition tells nothing or is what such a series looks like.
+    """
+    method, kinds = method_from_text(name), set(a.scanning_sequence)
+    if a.te is not None and a.te < 10 and "EP" not in kinds:
+        return None  # far too short for both: a calibration or a map of the field
+    if timing == "OTHER":  # a gradient echo with a long echo time
+        return method if method == "FMRI" else None
+    if timing is None or (timing in ("T2", "PD") and (not kinds or kinds & {"EP", "RM"})):
+        return method
+    return None
 
 
 def _classify_ct(a: Acquisition) -> Classification:
@@ -173,12 +207,13 @@ def _classify_ct(a: Acquisition) -> Classification:
     angiography after it. So it only counts for a series without a name, or if an agent was given.
     """
     own, given = a.text.strip(), agent_given(a.agent)
-    angiography, perfusion = _says_angiography(a.protocol), bool(_PERFUSION.search(own))
-    said = mentions_contrast(own)
+    angiography, perfusion = names_ct_angiography(a.protocol), bool(_PERFUSION.search(own))
+    # "Head w/o bone" of an angiography is said of the bone, which a computer took out
+    said = mentions_contrast(own, vessels=angiography and given is True)
     contrast = said if said is not None else given
     if contrast is None and not (angiography or perfusion or _PERFUSION.search(a.protocol)):
         contrast = mentions_contrast(a.protocol)  # true of all its scans, as none of them needs an agent
-    if _says_angiography(own):
+    if names_ct_angiography(own):
         if given or said is not False:  # a name with "CTA" and "without" leaves it to the agent
             sure = given and said is not False
             return Classification("CTA", "header" if sure else "inferred", True if given else contrast)
@@ -195,17 +230,28 @@ def classify(a: Acquisition) -> Classification:
     if modality not in ("MR", ""):
         return Classification("OTHER", "header")
 
-    name = f"{a.text} {a.protocol}".strip()
-    text = sequence_from_text(name)
+    timing = _weighting(a)
+    own = a.text.strip()
+    name = own or a.protocol.strip()  # what the series is called, as it is shown to the user
+    claim = sequence_from_text(name)
+    if modality == "MR" and claim in ("CT", "CTA"):
+        claim = None
+    text = claim if own and claim is not None else _of_protocol(a, timing)
     said = mentions_contrast(name)
+    if said is None and own and sequence_from_text(a.protocol) in ("T1", "T1C"):
+        said = mentions_contrast(a.protocol)  # it is the protocol of one series, not of an examination
     given = agent_given(a.agent)
     contrast = said if said is not None else given
+    if contrast is None and mentions_contrast(a.protocol) is False:
+        contrast = False  # true of a whole examination. One with contrast agent begins without it
 
     special = _special(a, name, text)
     if special is not None:
         return Classification(*special, contrast)
+    method = _method(a, name, timing) if claim in (None, "OTHER") else None
+    if method is not None:
+        return Classification(method, "inferred", contrast)
 
-    timing = _weighting(a)
     # "PD T2" describes a dual echo sequence, not this image
     dual = re.search(r"\bpd\w*\W+(?:and\W+)?t2|\bt2\w*\W+(?:and\W+)?pd", name, re.IGNORECASE)
     plain = None if dual else "T1" if text == "T1C" else text

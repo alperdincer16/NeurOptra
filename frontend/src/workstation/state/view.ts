@@ -7,6 +7,7 @@ import type { LutKey } from '../engine/luts';
 import type { Light } from '../engine/shading';
 import type { SlabMode } from '../engine/slice-renderer';
 import type { TransferKey } from '../engine/transfer';
+import { firstFrame, windowOfFrame } from './frames';
 
 export type Mode = 'review' | 'segment' | 'edit' | 'surgery';
 export type SliceKind = 'axial' | 'coronal' | 'sagittal';
@@ -35,11 +36,14 @@ export interface StageRef { planId: string | null; stageId: string }
 export interface ViewState {
   mode: Mode;
   layout: LayoutKey;
-  /** Pane shown alone in the single layout */
+  /** The arrangement that an enlarged pane goes back to: the last one with more than one pane */
+  several: LayoutKey;
+  /** Pane shown alone in the single layout; `focusedOther` for the second series, or the step to compare with */
   focused: PaneKind;
-  /** Pane last clicked; keyboard commands go there */
+  focusedOther: boolean;
+  /** Pane that the pointer or the focus entered last; keyboard commands go there. Two panes of a comparison are of the same kind: `activeOther` tells them apart. */
   activePane: PaneKind;
-  imageOnlyFullscreen: boolean;
+  activeOther: boolean;
 
   /** Crosshair position in the world */
   cursor: Vec3;
@@ -52,7 +56,10 @@ export interface ViewState {
   compareSeriesId: string | null;
   comparePlane: SliceKind;
   compareStage: StageRef | null;
-  frame: number;
+  /** The volume that was chosen of a series with several of them; see `frameOf` */
+  frames: Record<string, number>;
+  /** Windows of single volumes that the window of their series does not fit, by `series:volume` */
+  frameWindows: Record<string, ImageWindow>;
   windows: Record<string, ImageWindow>;
   luts: Record<string, LutKey>;
   smooth: boolean;
@@ -70,6 +77,8 @@ export interface ViewState {
   imageOnCuts: boolean;
   volume: { enabled: boolean; transfer: TransferKey; density: number };
   labels: boolean;
+  /** Names of structures in 3D: that of the selected one and the one under the pointer, or of all in view */
+  names: 'off' | 'selected' | 'all';
   /** Light on the surfaces in 3D */
   light: Light;
   /** Unit that volumes are written in; the numbers are the same */
@@ -88,12 +97,12 @@ export interface ViewState {
 
 const slice = () => ({ center: null, mmPerPixel: null });
 const INITIAL: ViewState = {
-  mode: 'review', layout: 'quad', focused: '3d', activePane: '3d', imageOnlyFullscreen: false,
+  mode: 'review', layout: 'quad', several: 'quad', focused: '3d', focusedOther: false, activePane: '3d', activeOther: false,
   cursor: [0, 0, 0], axes: STRAIGHT, slices: { axial: slice(), coronal: slice(), sagittal: slice() }, neurological: false,
-  seriesId: null, compareSeriesId: null, comparePlane: 'axial', compareStage: null, frame: 0, windows: {}, luts: {}, smooth: true,
+  seriesId: null, compareSeriesId: null, comparePlane: 'axial', compareStage: null, frames: {}, frameWindows: {}, windows: {}, luts: {}, smooth: true,
   fusion: { seriesId: null, opacity: 0.5, lut: 'hot', threshold: null }, slab: { mode: 'none', thicknessMm: 10 },
   masks: { visible: true, fill: 0.14, outline: 0.9 }, hiddenMasks: {}, contours: 'selected', crosshair: true, overlayText: true,
-  camera: null, planesIn3d: { axial: false, coronal: false, sagittal: false }, imageOnCuts: true, volume: { enabled: false, transfer: 'auto', density: 1 }, labels: true,
+  camera: null, planesIn3d: { axial: false, coronal: false, sagittal: false }, imageOnCuts: true, volume: { enabled: false, transfer: 'auto', density: 1 }, labels: true, names: 'selected',
   light: { brightness: 1, from: 'camera' }, volumeUnit: 'mL',
   tool: 'navigate', selectedMesh: null, hoveredMesh: null, selectedSegmentation: null, selectedTrajectory: null, selectedMeasurement: null, isolated: null, hint: null,
 };
@@ -103,7 +112,33 @@ export const view = (): ViewState => useView.getState();
 export const setView = (patch: Partial<ViewState>): void => useView.setState(patch);
 export const resetView = (): void => useView.setState(INITIAL, true);
 
-export const windowOf = (series: Series): ImageWindow => view().windows[series.id] ?? series.window;
+useView.subscribe(({ layout, several }) => { if (layout !== 'single' && layout !== several) setView({ several: layout }); });
+/** Whether the active pane is the other one of a comparison. Other arrangements have no such pane. */
+export const isOtherActive = ({ layout, activeOther }: Pick<ViewState, 'layout' | 'activeOther'> = view()): boolean => activeOther && (layout === 'images' || layout === 'stages');
+/** Shows one pane alone, or all of them again as they were arranged before. */
+export const toggleSingle = (kind: PaneKind, other = false): void =>
+  setView(view().layout === 'single' ? { layout: view().several } : { layout: 'single', focused: kind, focusedOther: other });
+
+/** Which volume of a series is shown. */
+export function frameOf(series: Series): number {
+  const chosen = view().frames[series.id];
+  return Math.min(Number.isInteger(chosen) && chosen >= 0 ? chosen : firstFrame(series), series.frames - 1);
+}
+export const setFrame = (series: Series, frame: number): void =>
+  useView.setState((s) => ({ frames: { ...s.frames, [series.id]: Math.min(Math.max(Math.round(frame), 0), series.frames - 1) } }));
+
+const frameKey = (series: Series, frame: number) => `${series.id}:${frame}`;
+/** The window that fits the volume shown better than that of its series, if there is one. */
+export const fittedWindow = (series: Series): ImageWindow | null => view().frameWindows[frameKey(series, frameOf(series))] ?? null;
+/** To be called with every volume that arrives. */
+export function noteWindow(series: Series, frame: number, values: ArrayLike<number>): void {
+  const fitted = windowOfFrame(series, frame, values);
+  if (fitted) useView.setState((s) => ({ frameWindows: { ...s.frameWindows, [frameKey(series, frame)]: fitted } }));
+}
+
+export const windowOf = (series: Series): ImageWindow => view().windows[series.id] ?? fittedWindow(series) ?? series.window;
+/** Back to the window that belongs to the images. */
+export const releaseWindow = (seriesId: string): void => useView.setState((s) => ({ windows: Object.fromEntries(Object.entries(s.windows).filter(([id]) => id !== seriesId)) }));
 export const setWindow = (seriesId: string, window: ImageWindow): void =>
   useView.setState((s) => ({ windows: { ...s.windows, [seriesId]: { center: window.center, width: Math.max(window.width, 1e-6) } } }));
 
@@ -130,7 +165,7 @@ export const straightenSlices = (): void => setView({ axes: STRAIGHT });
 
 // ------------------------------------------------------- remembered layout
 
-const PERSISTED = ['layout', 'focused', 'neurological', 'seriesId', 'compareSeriesId', 'smooth', 'windows', 'luts', 'masks', 'hiddenMasks', 'contours', 'crosshair', 'overlayText', 'cursor', 'camera', 'planesIn3d', 'imageOnCuts', 'volume', 'labels', 'light', 'volumeUnit', 'mode', 'slab', 'fusion'] as const;
+const PERSISTED = ['layout', 'several', 'focused', 'focusedOther', 'neurological', 'seriesId', 'compareSeriesId', 'smooth', 'frames', 'windows', 'luts', 'masks', 'hiddenMasks', 'contours', 'crosshair', 'overlayText', 'cursor', 'camera', 'planesIn3d', 'imageOnCuts', 'volume', 'labels', 'names', 'light', 'volumeUnit', 'mode', 'slab', 'fusion'] as const;
 export type SavedView = Partial<Pick<ViewState, (typeof PERSISTED)[number]>>;
 export function savedView(): SavedView {
   const state = view();
@@ -147,5 +182,6 @@ export function restoreView(saved: unknown): void {
     else if (typeof value === 'string' && INITIAL[key] === null) patch[key] = value;
   }
   if (patch.layout && !((patch.layout as string) in LAYOUTS)) delete patch.layout;
+  if (patch.several === 'single' || !((patch.several as string) in LAYOUTS)) delete patch.several;
   setView(patch as SavedView);
 }

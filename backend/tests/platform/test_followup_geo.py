@@ -12,7 +12,7 @@ import fake_imaging
 import nibabel as nib
 import numpy as np
 import pytest
-from fake_imaging import AFFINE, DIMS, box, image_file
+from fake_imaging import AFFINE, DIMS, box, image_file, mask_file
 from sqlalchemy import select
 from support import empty_mask
 
@@ -573,6 +573,21 @@ def test_a_copy_that_can_never_be_accepted_says_so(alice, given, deformed, rt, c
         assert given(alice, reference) == {}
 
 
+def test_an_imported_mask_is_not_laid_onto_an_unreviewed_deformed_copy(alice, deformed, monkeypatch):
+    """The copy has the grid of the reference, so a mask would fit it as well."""
+    offered = []
+
+    def ingest(files, options, references, workdir, progress):
+        offered.append(len(references))
+        return fake_imaging.ingest_files(files, options, references, workdir, progress)
+
+    monkeypatch.setitem(engine.overrides, "imaging.ingest:ingest_files", ingest)
+    alice.upload(deformed.case, {"tumor.npz": mask_file()})
+    review(alice, deformed.registration, "accepted")
+    alice.upload(deformed.case, {"edema.npz": mask_file(structure="edema")})
+    assert offered == [2, 3]
+
+
 def test_what_only_an_unreviewed_copy_would_make_possible_is_told(alice, deformed, monkeypatch):
     """A person who misses a structure learns that accepting the registration would help."""
 
@@ -881,7 +896,7 @@ def download(answer) -> dict[str, bytes]:
 
 
 @pytest.mark.real_library
-@pytest.mark.parametrize(("identifier", "deidentify"), [("L3", True), ("Brain 07", False)])
+@pytest.mark.parametrize(("identifier", "deidentify"), [("L3", True), ("Brain 07", False), ("GBM-03", False)])
 def test_what_was_exported_is_recognized_when_it_is_imported(alice, identifier, deidentify):
     """The name of a file begins with the identifier of its case, which can look like a structure, and the
     name of a mask can look like an identifier with a structure: "Metastasis 1 Cerebellum"."""

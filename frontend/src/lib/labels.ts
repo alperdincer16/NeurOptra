@@ -48,10 +48,10 @@ export const planeLabel: Record<Series['acquisition_plane'], string> = {
 export const sourceFormatLabel: Record<Series['source_format'], string> = { dicom: 'DICOM', nifti: 'NIfTI', nrrd: 'NRRD', derived: 'computed' };
 
 export const roleInfo: Record<Role, { label: string; description: string }> = {
-  admin: { label: 'Administrator', description: 'Manages members, policy and the audit log. Has no access to cases of others.' },
+  admin: { label: 'Administrator', description: 'Manages members, policy and the audit log. The role alone gives no access to cases of others.' },
   surgeon: { label: 'Surgeon', description: 'Creates, edits and shares cases.' },
-  resident: { label: 'Resident', description: 'Creates and edits cases, for training and preparation.' },
-  researcher: { label: 'Researcher', description: 'Creates and edits cases for research projects.' },
+  resident: { label: 'Resident', description: 'Creates, edits and shares cases. The same rights as a surgeon.' },
+  researcher: { label: 'Researcher', description: 'Creates, edits and shares cases. The same rights as a surgeon.' },
   viewer: { label: 'Viewer', description: 'Opens cases that were shared. Cannot change anything.' },
 };
 export const roleOptions = (Object.keys(roleInfo) as Role[]).map((value) => ({ value, ...roleInfo[value] }));
@@ -64,6 +64,10 @@ export const jobLabel: Record<Job['kind'], string> = {
   sample: 'Preparing the sample case',
   export: 'Preparing the export',
 };
+
+/** What to say about a model that was built again and took the place of one that a person had corrected. */
+export const replacedCorrection = ({ result }: Pick<Job, 'result'>): string | undefined =>
+  typeof result?.replaced_correction === 'number' ? `It replaced version ${result.replaced_correction}, which was corrected by hand. That version is still in the list of versions.` : undefined;
 
 export const registrationModes: { value: Registration['mode']; label: string; description: string }[] = [
   { value: 'rigid', label: 'Rigid', description: 'Rotation and translation. The right choice for two scans of the same patient.' },

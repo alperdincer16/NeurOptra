@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Article, FillIn, FillInNotice, type ArticleSection } from '@/components/shell/article';
+import { Article, type ArticleSection } from '@/components/shell/article';
+import { OperatorNotice, OperatorText } from '@/components/shell/operator-text';
 
 export const metadata: Metadata = { title: 'Privacy' };
 
@@ -12,9 +13,9 @@ const sections: ArticleSection[] = [
       <>
         <p>The institution that operates this installation decides who may use it and what it is used for. It is responsible for the personal data processed here.</p>
         <ul>
-          <li>Operator: <FillIn>name and address of the institution</FillIn></li>
-          <li>Data protection contact: <FillIn>name, email and phone number</FillIn></li>
-          <li>Purpose and legal basis: <FillIn>for example the ethics approval, the consent form or the legal provision that covers the project</FillIn></li>
+          <li>Operator: <OperatorText of="operator">name and address of the institution</OperatorText></li>
+          <li>Data protection contact: <OperatorText of="dataProtection">name, email and phone number</OperatorText></li>
+          <li>Purpose and legal basis: <OperatorText of="legalBasis">for example the ethics approval, the consent form or the legal provision that covers the project</OperatorText></li>
         </ul>
         <p>The developers of NeurOptra receive no data from this installation.</p>
       </>
@@ -27,7 +28,7 @@ const sections: ArticleSection[] = [
       <>
         <h3>About people with an account</h3>
         <ul>
-          <li>Name, email address, title, specialty, role and institution.</li>
+          <li>Name, email address, title, specialty, affiliation, role and institution.</li>
           <li>A one-way hash of the password. The password itself is never stored.</li>
           <li>The secret of the second factor, if one is set up, and hashes of the recovery codes.</li>
           <li>For every active session: start, last activity, network address and browser identification.</li>
@@ -55,7 +56,7 @@ const sections: ArticleSection[] = [
         <ul>
           <li>Text burned into the pixels of an image is not removed.</li>
           <li>A face can be reconstructed from an MRI or CT of the head. Such images stay identifiable in principle, whatever the header says.</li>
-          <li>File names, case names, notes and comments are stored as entered. Do not put a patient’s name there.</li>
+          <li>Case names, notes and comments are stored as entered. Do not put a patient’s name there. Names of uploaded files are replaced as soon as the files are imported or discarded; only where the removal of identifying attributes is switched off do they stay as they are.</li>
         </ul>
       </>
     ),
@@ -80,7 +81,7 @@ const sections: ArticleSection[] = [
           <li>Administrators manage accounts and policy. Their role does not open cases of others. They can assign the cases of a person who left to somebody else, which is recorded.</li>
           <li>Image files, masks and models are encrypted on the server with a separate key for each case. Whoever operates the server and holds its master key can technically decrypt them.</li>
         </ul>
-        <p>Technical operation of the server: <FillIn>department or contractor, location of the servers</FillIn></p>
+        <p>Technical operation of the server: <OperatorText of="hosting">department or contractor, location of the servers</OperatorText></p>
       </>
     ),
   },
@@ -90,7 +91,7 @@ const sections: ArticleSection[] = [
     body: (
       <>
         <p>Cases are kept until their owner deletes them, or until the period that the institution set for archived cases has passed. Deleting a case first destroys its encryption key, then its files and database records. This cannot be undone.</p>
-        <p>Audit entries remain after a case is deleted, because they document the deletion. Backups are made by the operator and follow their own schedule: <FillIn>backup retention period</FillIn></p>
+        <p>Audit entries remain after a case is deleted, because they document the deletion. Backups are made by the operator and follow their own schedule: <OperatorText of="backups">backup retention period</OperatorText></p>
       </>
     ),
   },
@@ -100,7 +101,7 @@ const sections: ArticleSection[] = [
     body: (
       <>
         <p>You can see and change your profile, end sessions and view your storage under <Link href="/settings">Settings</Link>. For access, correction, erasure or an objection beyond that, contact the operator named above. Patients should contact the institution that treated them.</p>
-        <p>Supervisory authority: <FillIn>name and contact of the competent authority</FillIn></p>
+        <p>Supervisory authority: <OperatorText of="authority">name and contact of the competent authority</OperatorText></p>
       </>
     ),
   },
@@ -110,7 +111,7 @@ export default function PrivacyPage() {
   return (
     <Article
       title="Privacy"
-      intro={<><p>How this installation of NeurOptra handles personal data: what is stored, where, for how long, and who can see it.</p><FillInNotice /></>}
+      intro={<><p>How this installation of NeurOptra handles personal data: what is stored, where, for how long, and who can see it.</p><OperatorNotice of={['operator', 'dataProtection', 'legalBasis', 'hosting', 'backups', 'authority']} /></>}
       sections={sections}
     />
   );

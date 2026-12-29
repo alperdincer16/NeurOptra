@@ -16,7 +16,7 @@ vi.mock('../timeline/recorder', async (original) => ({ ...(await original<typeof
 vi.mock('../views/still', async (original) => ({ ...(await original<typeof import('../views/still')>()), releaseStills: vi.fn(), stillCanvas: vi.fn(() => canvas) }));
 
 const mesh = (id: string, current: string, more: Partial<Mesh> = {}): Mesh =>
-  ({ id, name: id[0].toUpperCase() + id.slice(1), structure: id, plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: current }, original_version: { id: `${id}-v1` }, ...more }) as unknown as Mesh;
+  ({ id, name: id[0].toUpperCase() + id.slice(1), structure: id, plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: current }, original_version: { id: `${id}-v1` }, reconstruction_ids: [`${id}-v1`, current], ...more }) as unknown as Mesh;
 /** The tumor was corrected after its first reconstruction; the skull is as first reconstructed. */
 const MESHES = [mesh('skull', 'skull-v1'), mesh('tumor', 'tumor-v2')];
 const sent = () => vi.mocked(api.exports.models).mock.calls.at(-1)![1];
@@ -52,6 +52,14 @@ describe('models as reconstructed', () => {
     expect(exportable('step', planData().stages[0]).map((i) => [i.name, i.kind])).toEqual([['Skull', 'original'], ['Tumor', 'edited']]);
   });
 
+  it('are offered in a step that no longer has them as well', async () => {
+    changeStage('Take out', (stage) => ({ ...stage, objects: stage.objects.filter((o) => o.mesh_id !== 'tumor') }));
+    expect(exportable('step', currentStage()).map((i) => i.name)).toEqual(['Skull']);
+    expect(exportable('original', currentStage()).map((i) => [i.name, i.kind])).toEqual([['Skull', 'original'], ['Tumor', 'edited']]);
+    await exportModels({ source: 'original', meshIds: ['tumor'], format: 'stl', space: 'RAS', combined: false });
+    expect(sent().items).toEqual([{ mesh_version_id: 'tumor-v2', name: 'Tumor', color: '#ffffff' }]);
+  });
+
   it('store a correction of this session first and then send what was stored', async () => {
     localVersions.set('local-fix', { mesh_id: 'tumor', kind: 'edited', label: 'Smooth', parent: 'tumor-v2' });
     usePlan.setState((s) => ({ document: { ...s.document, corrected: { tumor: 'local-fix' } } }));
@@ -81,21 +89,21 @@ describe('the audit entry of a picture or a video', () => {
   it('says what a picture shows and which step of which plan it was made from', async () => {
     usePlan.setState((s) => ({ meta: { ...s.meta, id: 'plan1' } }));
     await exportPicture({ what: '3d', width: 1920, height: 1080, background: '#000000', marks: true });
-    expect(logged()).toEqual(['case1', 'screenshot', { content: '3d', width: 1920, height: 1080, plan_id: 'plan1', stage_id: currentStage().id }]);
+    expect(logged()).toEqual(['case1', 'screenshot', { content: '3d', width: 1920, height: 1080, plan_id: 'plan1', stage_id: currentStage().id, step: 2 }]);
     expect(saveFile).toHaveBeenCalledTimes(1);
   });
 
   it('tells a turn of one step from a video of the whole plan', async () => {
     usePlan.setState((s) => ({ meta: { ...s.meta, id: 'plan1' } }));
     await exportVideo({ kind: 'turn', ...video }, () => undefined, never);
-    expect(logged()).toEqual(['case1', 'video', { content: 'turn', ...size, plan_id: 'plan1', stage_id: currentStage().id }]);
+    expect(logged()).toEqual(['case1', 'video', { content: 'turn', ...size, plan_id: 'plan1', stage_id: currentStage().id, step: 2 }]);
     await exportVideo({ kind: 'plan', ...video }, () => undefined, never);
     expect(logged()).toEqual(['case1', 'video', { content: 'plan', ...size, plan_id: 'plan1', steps: 2 }]);
   });
 
   it('names no plan while the plan is not stored, and never a free text', async () => {
     await exportVideo({ kind: 'turn', ...video }, () => undefined, never);
-    expect(logged()[2]).toEqual({ content: 'turn', ...size, stage_id: currentStage().id });
+    expect(logged()[2]).toEqual({ content: 'turn', ...size, stage_id: currentStage().id, step: 2 });
     for (const [, , detail] of vi.mocked(api.exports.log).mock.calls) expect(JSON.stringify(detail)).not.toContain('Resection');
   });
 });

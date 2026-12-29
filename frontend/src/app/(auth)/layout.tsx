@@ -15,7 +15,7 @@ export default function AuthLayout({ children }: { children: ReactNode }) {
       <SkipLink />
       <div className="flex flex-col px-5 sm:px-10 lg:px-14">
         <header className="flex h-16 items-center justify-between">
-          <Link href="/" aria-label="NeurOptra, start page" className="rounded-sm"><Logo size={24} /></Link>
+          <Link href="/" aria-label="NeurOptra, start page" className="flex rounded-sm"><Logo size={24} /></Link>
           <ThemeSwitch />
         </header>
         <main id="content" className="mx-auto w-full max-w-[25rem] flex-1 py-10 lg:mx-0 lg:pt-[max(2.5rem,12dvh)]">{children}</main>

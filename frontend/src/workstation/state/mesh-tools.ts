@@ -5,7 +5,7 @@ import type { MeshVersion, StageObject, Vec3 } from '@/lib/api/types';
 import { GeometryError, type MeshQuality, type RepairReport } from '@/lib/geometry/contract';
 import { transformMesh, type MeshData } from '@/lib/geometry/mesh';
 import { CallStopped } from '@/lib/geometry/rpc';
-import { formatCount, formatExtent, formatMm, formatPercent, formatVolume, plural } from '@/lib/format';
+import { formatArea, formatCount, formatExtent, formatMm, formatPercent, formatVolume, plural } from '@/lib/format';
 import { cross, dot, IDENTITY, isIdentity } from '@/lib/vec';
 import { session } from '../session';
 import { findMesh, findSeries, putSegmentation } from './case';
@@ -167,11 +167,13 @@ async function closedOver(mesh: MeshData, old: MeshData, voxelMm: number): Promi
 }
 export const closeMesh = (voxelMm: number): Promise<void> =>
   change('Make watertight', 'Rebuilding a closed surface', async (data) => {
-    const { mesh, errorMm } = await session().geometry.makeWatertight(data, { voxelMm });
+    const { mesh, errorMm, leftOut } = await session().geometry.makeWatertight(data, { voxelMm });
     const closed = await closedOver(mesh, data, voxelMm);
     // Below that the figure would read 0.0 mm. What is said about the whole surface covers it.
     const text = closed >= 0.05 ? `Openings were closed with new surface up to ${formatMm(closed)} from the old one. It is interpolated, not anatomy.` : undefined;
-    return { mesh, errorMm, ...(closed > TOLERANCE_MM ? { doubt: text } : { note: text }) };
+    const lost = leftOut.parts > 0 && `${plural(leftOut.parts, 'separate part')} (${formatArea(leftOut.areaMm2)}) ${leftOut.parts === 1 ? 'was' : 'were'} left out. Only what encloses a volume, larger than the grid and not inside another part, is in the new surface.`;
+    const doubt = [closed > TOLERANCE_MM && text, lost].filter(Boolean).join(' ');
+    return { mesh, errorMm, note: closed > TOLERANCE_MM ? undefined : text, doubt: doubt || undefined };
   });
 export const flipNormals = (): Promise<void> =>
   change('Flip normals of', 'Turning triangles', (data) => {

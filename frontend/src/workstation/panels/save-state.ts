@@ -20,6 +20,12 @@ export interface SaveState {
   act: 'save' | 'decide' | 'mask' | 'access' | null;
 }
 
+/** Everything is stored within half a minute, unless something is in the way. */
+export const USUAL_MS = 30_000;
+/** Whether something is not stored that should be: what is left of the state where there is no room for the save button */
+export const needsNote = ({ mark }: Pick<SaveState, 'mark'>, late: boolean): boolean => mark === 'failed' || mark === 'conflict' || (late && isWaiting({ mark }));
+export const isWaiting = ({ mark }: Pick<SaveState, 'mark'>): boolean => mark === 'dirty' || mark === 'saving';
+
 /** Only what is really tried again is promised to be saved. */
 export function saveState({ plan, masks, ended, readOnly, unsaved }: SaveFacts): SaveState {
   if (readOnly) {

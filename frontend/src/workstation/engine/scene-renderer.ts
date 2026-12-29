@@ -7,16 +7,19 @@
  * visible through brain, dura and skull at the same time. The layers are collected from the
  * inner to the outer structures, and each goes above or below the collected ones pixel by
  * pixel: the skull lies in front of the brain, but behind it where a cut opens both.
+ *
+ * Volume rendering is drawn once, over the opaque surfaces. What of it lies in front of a
+ * translucent structure is laid over the layer of that structure before it is collected.
  */
 import * as THREE from 'three';
 import type { Vec3 } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
-import { dot, perpendicular } from '@/lib/vec';
+import { along, dot, perpendicular, scale } from '@/lib/vec';
 import type { Sphere, ViewProjection } from './camera';
 import { asShown, screenQuad, type Gpu } from './gpu';
 import { bufferGeometryOf, bvhOf, withSides, type PreparedMesh } from './mesh-prep';
 import {
-  capFragment, collectFragment, compositeFragment, compositeVertex, flatFragment, flatVertex, LIGHT, MATERIALS, planeFragment, planeVertex, stencilFragment, surfaceFragment, surfaceVertex, volumeFragment,
+  capFragment, collectFragment, compositeFragment, compositeVertex, flatFragment, flatVertex, LIGHT, MATERIALS, planeFragment, planeVertex, stencilFragment, surfaceFragment, surfaceVertex, veilFragment, volumeFragment,
   type MaterialKey,
 } from './shading';
 import type { VolumeTexture } from './volume';
@@ -139,7 +142,7 @@ export class LiveSurface {
 }
 
 export interface SlicePlaneItem { matrix: number[]; halfWidth: number; halfHeight: number; image: CutImage; border: string }
-export interface VolumeRendering { image: VolumeTexture; transfer: THREE.Texture; lower: number; upper: number; mip: boolean; density: number; clips: HalfSpace[] }
+export interface VolumeRendering { image: VolumeTexture; transfer: THREE.DataTexture; lower: number; upper: number; mip: boolean; density: number; clips: HalfSpace[] }
 
 export interface SceneFrame {
   view: ViewProjection;
@@ -234,11 +237,14 @@ export class SceneRenderer {
   private main: THREE.WebGLRenderTarget | null = null;
   private layer: THREE.WebGLRenderTarget | null = null;
   private shells: THREE.WebGLRenderTarget | null = null;
+  private cloud: THREE.WebGLRenderTarget | null = null;
+  private veiled: THREE.WebGLRenderTarget | null = null;
   private readonly over: THREE.ShaderMaterial;
   private readonly under: THREE.ShaderMaterial;
   private readonly quad: THREE.Mesh;
   private readonly composite: THREE.ShaderMaterial;
   private readonly volumeMaterial: THREE.ShaderMaterial;
+  private readonly veil: THREE.ShaderMaterial;
   private readonly planeGeometry = screenQuad();
   private readonly planeMeshes: THREE.Mesh[] = [];
   private readonly counter: THREE.Mesh;
@@ -259,13 +265,17 @@ export class SceneRenderer {
     });
     this.over = collecting({ depthFunc: THREE.LessDepth, depthWrite: true });
     this.under = collecting({ depthFunc: THREE.GreaterEqualDepth, depthWrite: false, blendSrc: THREE.OneMinusDstAlphaFactor, blendDst: THREE.OneFactor });
+    const volume = {
+      ...clipUniforms(), ...imageUniforms(), uTransfer: { value: null }, uWorldFromClip: { value: new THREE.Matrix4() }, uRange: { value: new THREE.Vector2() },
+      uStepMm: { value: 1 }, uDensity: { value: 1 }, uJitter: { value: 1 }, uMode: { value: 0 }, uEvery: { value: 1 },
+    };
     this.volumeMaterial = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: compositeVertex, fragmentShader: volumeFragment, depthTest: false, depthWrite: false,
-      uniforms: {
-        ...clipUniforms(), ...imageUniforms(), uTransfer: { value: null }, uOpaqueDepth: { value: null },
-        uWorldFromClip: { value: new THREE.Matrix4() }, uClipFromWorld: { value: new THREE.Matrix4() }, uTexel: { value: new THREE.Vector3() }, uRange: { value: new THREE.Vector2() },
-        uViewport: { value: new THREE.Vector2() }, uStepMm: { value: 1 }, uDensity: { value: 1 }, uJitter: { value: 1 }, uMode: { value: 0 },
-      },
+      uniforms: { ...volume, uOpaqueDepth: { value: null }, uTexel: { value: new THREE.Vector3() } },
+    });
+    this.veil = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: compositeVertex, fragmentShader: veilFragment, depthTest: false, depthWrite: false,
+      uniforms: { ...volume, uLayer: { value: null }, uDepth: { value: null }, uCloud: { value: null }, uMarks: { value: [] } },
     });
     this.quad = new THREE.Mesh(screenQuad(), this.composite);
     this.quad.frustumCulled = false;
@@ -292,8 +302,9 @@ export class SceneRenderer {
   }
 
   /**
-   * Fills the cut of a closed structure. Counting surface crossings on the visible side leaves a
-   * non-zero stencil exactly where the line of sight enters the structure through the cut.
+   * Fills the cut of a closed structure. Counting the surface crossings behind a plane leaves a non-zero stencil exactly
+   * where the line of sight is inside the structure at that plane. Each plane counts for itself: a wall that another one
+   * takes away closes the structure all the same. `cutFace` finds the same places for the pointer.
    */
   private drawCaps(item: SceneItem, frame: SceneFrame, width: number, height: number, tie = 0): void {
     const { renderer } = this.gpu;
@@ -304,11 +315,6 @@ export class SceneRenderer {
     this.counter.geometry = frame.moving && item.mesh.lod ? item.mesh.lod : item.mesh.geometry;
     this.counter.matrix.fromArray(item.matrix);
     this.counter.matrixWorldNeedsUpdate = true;
-    for (const material of [this.countIn, this.countOut]) {
-      setClips(material.uniforms, item.clips);
-      this.counter.material = material;
-      renderer.render(this.counter, view.three);
-    }
     const u = (this.cap.material as THREE.ShaderMaterial).uniforms;
     const shell = item.opacity < 0.995;
     u.uColor.value.set(item.color).convertLinearToSRGB();
@@ -324,6 +330,11 @@ export class SceneRenderer {
     const center = new THREE.Vector3(...item.mesh.sphere.center).applyMatrix4(this.counter.matrix);
     const radius = item.mesh.sphere.radius * this.counter.matrix.getMaxScaleOnAxis() * 1.01;
     for (const clip of facing) {
+      for (const material of [this.countIn, this.countOut]) {
+        setClips(material.uniforms, [clip]);
+        this.counter.material = material;
+        renderer.render(this.counter, view.three);
+      }
       const n = new THREE.Vector3(...clip.normal);
       const at = center.clone().addScaledVector(n, -(n.dot(center) + clip.constant));
       const side = new THREE.Vector3(...perpendicular(clip.normal)).multiplyScalar(radius);
@@ -332,8 +343,8 @@ export class SceneRenderer {
       u.uFacing.value.copy(n).negate().transformDirection(view.three.matrixWorldInverse);
       setClips(u, item.clips.filter((other) => other !== clip));
       renderer.render(this.cap, view.three);
+      renderer.clear(false, false, true);
     }
-    renderer.clear(false, false, true);
   }
 
   /** Between Gpu.begin() and Gpu.present(). */
@@ -370,9 +381,11 @@ export class SceneRenderer {
       for (const item of cut) if (item.opacity >= 0.995) this.drawCaps(item, frame, width, height);
 
       renderer.setClearColor(0x000000, 0);
+      let cloud: THREE.WebGLRenderTarget | null = null;
       if (frame.volume) {
-        this.drawVolume(frame.volume, frame, width, height, layer, main);
-        this.blend(layer, main);
+        cloud = this.cloudTarget(width, height);
+        this.drawVolume(frame.volume, frame, width, height, cloud, main);
+        this.blend(cloud, main);
       }
       if (shells.length) {
         shells.sort((a, b) => b.depth - a.depth);
@@ -387,9 +400,10 @@ export class SceneRenderer {
           renderer.render(node.object, camera);
           if (cut.includes(item)) this.drawCaps(item, frame, width, height, item.mesh.sphere.radius < widestOpaque ? 1e-6 : -1e-6);
           node.object.visible = false;
+          const shown = cloud ? this.behind(cloud, layer) : layer.texture;
           renderer.setRenderTarget(collected);
           for (const material of [this.under, this.over]) {
-            material.uniforms.uLayer.value = layer.texture;
+            material.uniforms.uLayer.value = shown;
             material.uniforms.uDepth.value = layer.depthTexture;
             this.quad.material = material;
             renderer.render(this.quad, this.still);
@@ -434,6 +448,20 @@ export class SceneRenderer {
     this.quad.material = this.composite;
     this.gpu.renderer.setRenderTarget(main);
     this.gpu.renderer.render(this.quad, this.still);
+  }
+
+  /** A translucent structure as it is seen through the volume in front of it. */
+  private behind(cloud: THREE.WebGLRenderTarget, layer: THREE.WebGLRenderTarget): THREE.Texture {
+    const [picture, ...marks] = cloud.textures;
+    const u = this.veil.uniforms;
+    u.uLayer.value = layer.texture;
+    u.uDepth.value = layer.depthTexture;
+    u.uCloud.value = picture;
+    u.uMarks.value = marks;
+    this.quad.material = this.veil;
+    this.gpu.renderer.setRenderTarget(this.veiled);
+    this.gpu.renderer.render(this.quad, this.still);
+    return this.veiled!.texture;
   }
 
   /** Smallest distance along the view direction: which shell is in front of which. */
@@ -575,8 +603,7 @@ export class SceneRenderer {
     placeImage(u, image);
     u.uTransfer.value = rendering.transfer;
     u.uOpaqueDepth.value = main.depthTexture;
-    u.uClipFromWorld.value.fromArray(frame.view.viewProjection);
-    u.uWorldFromClip.value.copy(u.uClipFromWorld.value).invert();
+    u.uWorldFromClip.value.fromArray(frame.view.viewProjection).invert();
     u.uTexel.value.set(1 / nx, 1 / ny, 1 / nz);
     const low = image.encode(rendering.lower);
     u.uRange.value.set(low, 1 / Math.max(1e-6, image.encode(rendering.upper) - low));
@@ -584,7 +611,10 @@ export class SceneRenderer {
     u.uStepMm.value = Math.max(finest * (frame.moving ? 1.6 : 0.6), 0.25) * (this.gpu.software ? 2 : 1);
     u.uDensity.value = rendering.density;
     u.uMode.value = rendering.mip ? 1 : 0;
-    u.uViewport.value.set(width, height);
+    // Eight marks divide the way through the middle of the image evenly.
+    const rate = new THREE.Vector3(...frame.view.axes.forward).applyMatrix3(new THREE.Matrix3().setFromMatrix4(image.fromWorld));
+    const through = Math.min(...(['x', 'y', 'z'] as const).map((axis) => (image.high[axis] - image.low[axis]) / Math.abs(rate[axis])));
+    u.uEvery.value = Math.ceil(through / u.uStepMm.value / 9);
     setClips(u, rendering.clips);
     this.quad.material = this.volumeMaterial;
     this.gpu.renderer.setRenderTarget(layer);
@@ -609,11 +639,23 @@ export class SceneRenderer {
     return [this.main, this.layer, this.shells];
   }
 
+  /** Where the volume is drawn: its picture, and two more that hold what it takes away up to eight marks along each line of sight. */
+  private cloudTarget(width: number, height: number): THREE.WebGLRenderTarget {
+    if (!this.cloud) {
+      const options = { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false } as const;
+      this.cloud = new THREE.WebGLRenderTarget(width, height, { ...options, count: 3 });
+      this.veiled = new THREE.WebGLRenderTarget(width, height, options);
+    }
+    return this.cloud;
+  }
+
   private disposeTargets(): void {
-    for (const target of [this.main, this.layer, this.shells]) {
+    for (const target of [this.main, this.layer, this.shells, this.cloud, this.veiled]) {
       target?.depthTexture?.dispose();
       target?.dispose();
     }
+    this.cloud = null;
+    this.veiled = null;
   }
 
   dispose(): void {
@@ -621,6 +663,7 @@ export class SceneRenderer {
     this.disposeTargets();
     for (const material of [this.composite, this.over, this.under]) material.dispose();
     this.volumeMaterial.dispose();
+    this.veil.dispose();
     this.quad.geometry.dispose();
     this.planeGeometry.dispose();
     this.planeMeshes.forEach((mesh) => (mesh.material as THREE.Material).dispose());
@@ -631,7 +674,11 @@ export class SceneRenderer {
 }
 
 const nodeKey = (item: SceneItem): string => (item.part ? `${item.id}/${item.part}` : item.id);
-const isCapped = (item: SceneItem): boolean => item.mesh.prepared.closed && !item.live && !item.carve?.length && !item.box;
+/** Whether clip planes hide a point */
+export const isClipped = (clips: HalfSpace[], p: Vec3): boolean => clips.some((clip) => dot(clip.normal, p) + clip.constant < 0);
+
+type Shape = Pick<SceneItem, 'id' | 'mesh' | 'matrix' | 'clips' | 'box' | 'live' | 'carve'>;
+const isCapped = (item: Shape): boolean => item.mesh.prepared.closed && !item.live && !item.carve?.length && !item.box;
 
 /** The uniforms of `imageChunk` in shading.ts */
 const imageUniforms = (): Record<string, THREE.IUniform> => ({
@@ -656,6 +703,7 @@ export interface PickHit {
   /** World point and outward unit normal of the triangle */
   point: Vec3;
   normal: Vec3;
+  /** Its number; -1 on the face that a clip plane cuts, which has no triangles */
   face: number;
   distance: number;
   /** The ray met the inside of the surface */
@@ -667,10 +715,41 @@ const inverse = new THREE.Matrix4();
 const point = new THREE.Vector3();
 const direction = new THREE.Vector3();
 
-/** Every surface a ray crosses, nearest first, leaving out what clipping planes hide. */
-export function raycast(items: Pick<SceneItem, 'id' | 'mesh' | 'matrix' | 'clips' | 'box'>[], origin: Vec3, dir: Vec3): PickHit[] {
+/** Where a ray enters a closed structure through the face that a clip plane leaves of it. `walls` are all crossings of its surface, hidden ones as well. */
+function cutFace(item: Shape, origin: Vec3, dir: Vec3, walls: PickHit[]): PickHit | null {
+  let plane: HalfSpace | null = null;
+  let at = 0;
+  for (const clip of item.clips) {
+    const height = dot(clip.normal, origin) + clip.constant;
+    if (height >= 0) continue;
+    // The planes leave a convex space: the ray enters it through the last one that it meets, or never.
+    const t = -height / dot(clip.normal, dir);
+    if (!(t > 0) || !Number.isFinite(t)) return null;
+    if (t > at) [plane, at] = [clip, t];
+  }
+  if (!plane) return null;
+  const p = along(origin, dir, at);
+  if (isClipped(item.clips.filter((clip) => clip !== plane), p)) return null;
+  const distance = Math.hypot(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]);
+  // Inside, more walls lead out than in. At an edge or a corner the ray meets several triangles, which are one wall all the same.
+  let [depth, last] = [0, -Infinity];
+  const met = new Set<boolean>();
+  for (const wall of walls.filter((w) => w.distance >= distance).sort((a, b) => a.distance - b.distance)) {
+    if (wall.distance - last > 1e-4) met.clear();
+    last = wall.distance;
+    if (!met.has(wall.back)) depth += wall.back ? 1 : -1;
+    met.add(wall.back);
+  }
+  if (depth === 0) return null;
+  return { id: item.id, point: p, normal: scale(plane.normal, -1), face: -1, distance, back: false };
+}
+
+/** Everything a ray crosses, nearest first: surfaces without what clip planes hide, and the faces that these planes cut. */
+export function raycast(items: Shape[], origin: Vec3, dir: Vec3): PickHit[] {
   const hits: PickHit[] = [];
+  const cuts: { hit: PickHit; radius: number }[] = [];
   for (const item of items) {
+    const walls: PickHit[] = [];
     const world = new THREE.Matrix4().fromArray(item.matrix);
     inverse.copy(world).invert();
     threeRay.origin.set(...origin).applyMatrix4(inverse);
@@ -679,15 +758,18 @@ export function raycast(items: Pick<SceneItem, 'id' | 'mesh' | 'matrix' | 'clips
     for (const hit of found) {
       point.copy(hit.point).applyMatrix4(world);
       const p = point.toArray() as Vec3;
-      if (item.clips.some((clip) => dot(clip.normal, p) + clip.constant < 0)) continue;
       if (item.box && [0, 1, 2].every((c) => p[c] > item.box!.min[c] + 0.004 && p[c] < item.box!.max[c] - 0.004) === (item.box.show === 'outside')) continue;
       // Normals transform with the inverse transpose; for rigid and uniform scaling this is the rotation.
       direction.copy(hit.face.normal).applyMatrix3(normalMatrix(world)).normalize();
       const n = direction.toArray() as Vec3;
-      hits.push({ id: item.id, point: p, normal: n, face: hit.faceIndex, distance: Math.hypot(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]), back: dot(n, dir) > 0 });
+      walls.push({ id: item.id, point: p, normal: n, face: hit.faceIndex, distance: Math.hypot(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]), back: dot(n, dir) > 0 });
     }
+    const cut = item.clips.length && isCapped(item) ? cutFace(item, origin, dir, walls) : null;
+    if (cut) cuts.push({ hit: cut, radius: item.mesh.sphere.radius });
+    hits.push(...walls.filter((wall) => !isClipped(item.clips, wall.point)));
   }
-  return hits.sort((a, b) => a.distance - b.distance);
+  // Cut faces lie in one plane: that of the smaller structure, which is inside, is drawn over the other.
+  return [...cuts.sort((a, b) => a.radius - b.radius).map(({ hit }) => hit), ...hits].sort((a, b) => a.distance - b.distance);
 }
 const normalMatrix = (() => {
   const m = new THREE.Matrix3();

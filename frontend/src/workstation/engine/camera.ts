@@ -80,7 +80,7 @@ export const SURGICAL_VIEWS: { key: string; label: string; region: 'cranial' | '
   { key: 'anterior-spine', label: 'Anterior cervical', region: 'spinal', sided: false, from: [0, 1, 0], up: [0, 0, 1] },
 ];
 
-/** Looks at a sphere from a direction, filling the pane. */
+/** Looks at a sphere from a direction, filling the pane. For what is known by its size only; surfaces are fitted by their outline. */
 export function frameSphere(sphere: Sphere, from: Vec3, up: Vec3, options: { aspect?: number; fov?: number; orthographic?: boolean } = {}): CameraState {
   const fov = options.fov ?? 28;
   const fit = (sphere.radius * 1.08) / Math.min(1, options.aspect ?? 1);
@@ -96,6 +96,62 @@ export function frameSphere(sphere: Sphere, from: Vec3, up: Vec3, options: { asp
   };
 }
 
+/** What stays free on each side of a pane around the surfaces that are fitted into it */
+const MARGIN = 0.08;
+/** The eye comes no nearer than this to the first surface, in mm. */
+const NEAREST = 12;
+
+/**
+ * Looks from a direction at what lies between the outermost `points` of the surfaces, as large as the pane allows without
+ * cutting anything off. Nothing but the pane limits it: a head that is seen from the front fills the height of the pane,
+ * while the sphere around it, which `frameSphere` fits, is a good deal larger than what is seen of it from any side.
+ */
+export function frameOutline(points: Vec3[], from: Vec3, up: Vec3, options: { aspect?: number; fov?: number; orthographic?: boolean } = {}): CameraState {
+  const fov = options.fov ?? 28;
+  const aspect = options.aspect ?? 1;
+  const direction = normalize(from, [0, 1, 0]);
+  const top = perpendicular(direction, up);
+  const right = cross(top, direction);
+  const share = 1 - 2 * MARGIN;
+  const tall = Math.tan((fov * Math.PI) / 360) * share;
+  /** Range of a value over all points, given how it changes to the right, upward and toward the eye */
+  const reach = (x: number, y: number, z: number) => {
+    let low = Infinity;
+    let high = -Infinity;
+    for (const p of points) {
+      const value = x * dot(p, right) + y * dot(p, top) + z * dot(p, direction);
+      if (value < low) low = value;
+      if (value > high) high = value;
+    }
+    return { low, high };
+  };
+  const depth = reach(0, 0, 1);
+  const middle = (depth.low + depth.high) / 2;
+  const at = (x: number, y: number, z: number) => add(add(scale(right, x), scale(top, y)), scale(direction, z));
+
+  // Parallel: the outline itself. Never less than a few millimeters, for a single point or a thin sheet seen from its edge.
+  const wide = reach(1, 0, 0);
+  const high = reach(0, 1, 0);
+  const orthoHeight = Math.max(high.high - high.low, (wide.high - wide.low) / aspect, 5) / share;
+  if (options.orthographic) {
+    const x = (wide.low + wide.high) / 2;
+    const y = (high.low + high.high) / 2;
+    const distance = orthoHeight / 2 / Math.tan((fov * Math.PI) / 360) + (depth.high - depth.low) / 2;
+    return { position: at(x, y, middle + distance), target: at(x, y, middle), up: top, fov, orthographic: true, orthoHeight };
+  }
+
+  // In perspective what is nearer looks larger. A point is inside when the eye lies behind the two lines that run through
+  // it at the angle of the edges of the pane; where the outermost of those lines cross, both edges are just touched.
+  const [sideways, upward] = [tall * aspect, tall].map((slope, axis) => {
+    const plus = reach(axis ? 0 : 1 / slope, axis ? 1 / slope : 0, 1).high;
+    const minus = reach(axis ? 0 : -1 / slope, axis ? -1 / slope : 0, 1).high;
+    return { place: (slope * (plus - minus)) / 2, eye: (plus + minus) / 2 };
+  });
+  const eye = Math.max(sideways.eye, upward.eye, depth.high + NEAREST);
+  const state = { position: at(sideways.place, upward.place, eye), target: at(sideways.place, upward.place, middle), up: top, fov, orthographic: false };
+  return { ...state, orthoHeight: 2 * (eye - middle) * Math.tan((fov * Math.PI) / 360) };
+}
+
 /** Same picture at the target with the other projection. */
 export function setProjection(camera: CameraState, orthographic: boolean): CameraState {
   if (camera.orthographic === orthographic) return camera;
@@ -103,6 +159,9 @@ export function setProjection(camera: CameraState, orthographic: boolean): Camer
   const distance = camera.orthoHeight / 2 / Math.tan((camera.fov * Math.PI) / 360);
   return { ...camera, orthographic, position: along(camera.target, viewDirection(camera), -distance) };
 }
+
+/** The same picture at the target with another angle of view: the eye moves nearer or farther away. */
+export const withAngle = (camera: CameraState, fov: number): CameraState => (camera.orthographic || camera.fov === fov ? { ...camera, fov } : setProjection({ ...camera, fov, orthographic: true, orthoHeight: visibleHeight(camera) }, false));
 
 /** From this far, in mm, a view passes for a parallel one: what lies 50 mm in front of the target is drawn 1 % larger. */
 const FAR = 5000;

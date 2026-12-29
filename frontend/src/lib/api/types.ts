@@ -20,6 +20,8 @@ export interface User {
   full_name: string;
   title: string | null;
   specialty: string | null;
+  /** Where the person says they work. It gives no access; `institution` does. */
+  affiliation: string | null;
   role: Role;
   institution: { id: string; name: string } | null;
   email_verified: boolean;
@@ -402,6 +404,8 @@ export interface Measurement {
   mesh_version_ids: string[];
   /** For a distance to a structure: where the step showed these surfaces then, in the same order. The number says nothing of one that was moved since. */
   mesh_transforms?: Matrix4Elements[];
+  /** For an exposure: the same of the structures that were tested for being in the way. */
+  in_the_way?: { mesh_version_ids: string[]; mesh_transforms: Matrix4Elements[] };
   /** For the margin of a path: the path, the structure or tract, and the shape the path had then. The number says nothing of a path that was changed since. */
   trajectory_id?: string;
   structure_id?: string;

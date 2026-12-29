@@ -80,6 +80,7 @@ class Refused(tuple[str, str]):
 @dataclass(slots=True)
 class Unpacked:
     files: list[InputFile] = field(default_factory=list)
+    documents: list[InputFile] = field(default_factory=list)  # ZIP files inside, but not for the user
     rejected: list[Refused] = field(default_factory=list)
 
 
@@ -174,6 +175,14 @@ def _overlaps(archive: zipfile.ZipFile) -> bool:
     return False
 
 
+def _is_document(archive: zipfile.ZipFile) -> bool:
+    """Whether it is a text, a table, a presentation or a program: these are ZIP files inside as well."""
+    names = [info.filename for info in archive.infolist()]
+    return names[:1] == ["mimetype"] or any(
+        name in ("[Content_Types].xml", "META-INF/MANIFEST.MF") for name in names
+    )
+
+
 def _extract(zipped: InputFile, label: str, target: Path, budget: _Budget, depth: int, out: Unpacked) -> None:
     """Writes the members of an archive to ``target``. ``label`` goes in front of their names."""
 
@@ -190,6 +199,12 @@ def _extract(zipped: InputFile, label: str, target: Path, budget: _Budget, depth
             out.rejected.append(
                 Refused(zipped.name, "The ZIP file is malformed and was not opened.", [zipped])
             )
+            return
+        if _is_document(archive):
+            out.documents.append(zipped)
+            return
+        if all(info.is_dir() for info in archive.infolist()):
+            out.rejected.append(Refused(zipped.name, "The ZIP file holds no files.", [zipped]))
             return
         for info in archive.infolist():
             if info.is_dir():
@@ -254,7 +269,7 @@ def unpack(files: list[Path], workdir: Path, progress: Progress, limits: Limits 
             out.files.append(item)
             continue
         progress.report(index / len(files), "Unpacking the archive")
-        before = len(out.files)
+        before, documents = len(out.files), len(out.documents)
         files_before, written_before, opened_before = budget.files, budget.written, budget.opened
         budget.packed, budget.own = path.stat().st_size, 0
         budget.opened += budget.packed
@@ -263,7 +278,7 @@ def unpack(files: list[Path], workdir: Path, progress: Progress, limits: Limits 
             _extract(item, f"{item.name}/" if len(files) > 1 else "", target, budget, 0, out)
         except _TooMuch as problem:
             shutil.rmtree(target, ignore_errors=True)
-            del out.files[before:]
+            del out.files[before:], out.documents[documents:]
             # What was given up is gone from the disk and no longer counts
             budget.files, budget.written, budget.opened = files_before, written_before, opened_before
             earlier = problem.shared and (files_before or written_before)

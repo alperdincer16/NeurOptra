@@ -56,4 +56,5 @@ async function walk(entry: FileSystemEntry, found: PickedFile[]): Promise<void> 
 
 export const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 export const looksLikeMesh = (path: string): boolean => /\.(stl|obj|ply|gltf|glb)$/i.test(path);
+export const looksLikeTract = (path: string): boolean => /\.(trk|tck)$/i.test(path);
 export const looksLikeVolume = (path: string): boolean => /\.(nii|nii\.gz|nrrd|nhdr)$/i.test(path);

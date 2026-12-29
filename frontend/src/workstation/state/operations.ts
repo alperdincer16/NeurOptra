@@ -12,7 +12,7 @@ import { CallStopped } from '@/lib/geometry/rpc';
 import { foldFlap, type FlapFold } from '@/lib/surgery/flap';
 import { IDENTITY } from '@/lib/vec';
 import { onCalculating, stopCalculation } from '../calculations';
-import { clearLive } from '../engine/live';
+import { clearLive, live } from '../engine/live';
 import { session } from '../session';
 import { worldMesh } from './analysis';
 import { tissueOf, type Tissue } from './anatomy';
@@ -194,11 +194,18 @@ export function contextFor(objects: StageObject[], read?: Set<string>, going?: (
   };
 }
 
+/** Why nothing can be applied while the steps play */
+export const PLAYING = { title: 'The steps are playing', description: 'Pause them first. What is on the screen now is not the step that would be changed.' };
+
 /**
  * Runs an operation on the step that is shown and commits it there, also when another step is
  * chosen meanwhile. Returns null when nothing was changed.
  */
 export async function runOperation<P extends object>(operation: OperationType<P>, params: P, busyLabel: string, step = operation.step): Promise<OperationResult | null> {
+  if (live.playback) {
+    toast.info(PLAYING.title, { description: PLAYING.description });
+    return null;
+  }
   const here = stepHere();
   return busy(busyLabel, async (going) => {
     const stage = here();

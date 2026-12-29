@@ -12,7 +12,7 @@ import { createElement, isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { MenuItem } from '@/components/ui';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import type { Case, Mesh, MeshVersion, User } from '@/lib/api/types';
+import type { AuthState, Case, Mesh, MeshVersion, User } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
 
 type Store = typeof import('@/lib/resource');
@@ -22,11 +22,11 @@ export const storeOnly = (real: Store): Store => ({
   useResource: (query) => ({ data: query ? real.peekResource(query.key) : undefined, error: null, loading: false, reload: async () => undefined }),
 });
 
-/** Who is signed in while a page is rendered, if anybody. */
-export function signIn(user: Partial<User> | null): void {
-  const auth = {
-    status: user ? 'authenticated' : 'anonymous', user: user && ({ id: 'me', full_name: 'Petra Lang', role: 'surgeon', institution: null, ...user } as User), csrf_token: 'token', idle_timeout_seconds: 1800, expires_at: null,
-  } as const;
+/** Who is signed in while a page is rendered, if anybody, and what else the server said about it. */
+export function signIn(user: Partial<User> | null, more: Partial<AuthState> = {}): void {
+  const auth: AuthState = {
+    status: user ? 'authenticated' : 'anonymous', user: user && ({ id: 'me', full_name: 'Petra Lang', role: 'surgeon', institution: null, ...user } as User), csrf_token: 'token', idle_timeout_seconds: 1800, expires_at: null, ...more,
+  };
   // Rendering to text reads what the store started with.
   Object.assign(useAuth.getInitialState(), { auth });
   useAuth.setState({ auth });

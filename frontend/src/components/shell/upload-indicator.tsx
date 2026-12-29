@@ -7,6 +7,7 @@ import { useEffect, useEffectEvent } from 'react';
 import { toast } from '@/components/ui';
 import type { Case } from '@/lib/api/types';
 import { formatPercent } from '@/lib/format';
+import { needsAttention } from '@/lib/import-report';
 import { queries } from '@/lib/queries';
 import { peekResource } from '@/lib/resource';
 import { useUploads, type UploadState, type UploadView } from '@/lib/uploads';
@@ -64,8 +65,7 @@ export function UploadNotices() {
     const name = peekResource<Case>(queries.case(view.caseId).key)?.name;
     const where = name ? ` for ${name}` : '';
     if (view.state === 'done') {
-      const { rejected = [], warnings = [] } = view.result ?? {};
-      if (rejected.length || warnings.some((warning) => warning.severity !== 'info')) toast.warn(`Import finished with notes${where}`, { description: 'Read them before you rely on the images.', action, durationMs: 12_000 });
+      if (view.result && needsAttention(view.result)) toast.warn(`Import finished with notes${where}`, { description: 'Read them before you rely on the images.', action, durationMs: 12_000 });
       else toast.success(`Import finished${where}`, { action });
     } else {
       toast.warn(`${view.job ? 'Import failed' : 'Upload stopped'}${where}`, { description: view.error ?? undefined, action, durationMs: 30_000 });

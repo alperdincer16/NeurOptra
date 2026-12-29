@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Series, Trajectory, Vec3 } from '@/lib/api/types';
+import type { Measurement, Series, Trajectory, Vec3 } from '@/lib/api/types';
 import { dist } from '@/lib/vec';
 import { ViewProjection } from '../engine/camera';
 import { resetCase, useCase } from '../state/case';
-import { addTrajectory, findTrajectory } from '../state/objects';
-import { resetPlan, usePlan } from '../state/plan';
+import { addTrajectory, findTrajectory, removeTrajectory } from '../state/objects';
+import { changeStage, currentStage, resetPlan, usePlan } from '../state/plan';
 import { resetView, setView, tiltSlices, type SliceKind } from '../state/view';
 import { SlicePane } from '../views/slice-pane';
 import { implantFor } from './trajectory';
@@ -26,6 +26,37 @@ const pointer = (pane: SlicePane, x: number, y: number): SlicePointer => ({ x, y
 const ENTRY: Vec3 = [0, -10, 90];
 const TARGET: Vec3 = [5, -10, 10];
 const near = (a: Vec3, b: Vec3) => a.forEach((v, i) => expect(v).toBeCloseTo(b[i], 6));
+
+describe('the name of a new path', () => {
+  let row = 0;
+  /** Each a little below the one before: a click on the end of a path would move that. */
+  const place = (tool: 'trajectory' | 'electrode') => {
+    const axial = slice('axial');
+    row += 60;
+    for (const x of [100, 300]) toolById(tool)!.down!(pointer(axial, x, row));
+    return currentStage().trajectories.at(-1)!;
+  };
+  beforeEach(() => {
+    resetCase();
+    resetPlan();
+    resetView();
+    useCase.setState({ series: [image], readOnly: false });
+    setView({ seriesId: 'T1', tool: 'trajectory' });
+  });
+
+  it('is never one that another path has, or that a kept margin speaks of', () => {
+    const [first, second] = [place('trajectory'), place('trajectory')];
+    expect([first.name, second.name, place('electrode').name]).toEqual(['Trajectory 1', 'Trajectory 2', 'Electrode 1']);
+    removeTrajectory(first.id);
+    expect(place('trajectory').name).toBe('Trajectory 3');
+    // The last one goes as well, but what was measured along it stays.
+    const last = currentStage().trajectories.at(-1)!;
+    const margin = { id: 'm1', type: 'clearance', label: 'Margin of Trajectory 3 to Arteries', trajectory_id: last.id, points: [], value: 2, unit: 'mm' } as unknown as Measurement;
+    changeStage('Keep', (stage) => ({ ...stage, measurements: [margin] }));
+    removeTrajectory(last.id);
+    expect(place('trajectory').name).toBe('Trajectory 4');
+  });
+});
 
 describe('dragging a point of a path on a slice', () => {
   const tool = toolById('trajectory')!;

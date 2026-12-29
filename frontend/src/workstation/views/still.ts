@@ -12,6 +12,8 @@ export interface Still {
   stage: PlanStage;
   /** Shown instead of the step's own objects, e.g. halfway to the next step */
   objects?: StageObject[];
+  /** False leaves the fiber tracts out, as the 3D view does while a structure is isolated */
+  tracts?: boolean;
   camera: CameraState | null;
   /** Pixels */
   width: number;
@@ -19,6 +21,8 @@ export interface Still {
   background?: string;
   /** Labels, measurements and the orientation marker */
   marks?: boolean;
+  /** With `marks`: the names of all structures too, if the view shows them */
+  names?: boolean;
   /** Fewer triangles, for small pictures */
   coarse?: boolean;
 }
@@ -37,7 +41,8 @@ class StillPane extends ScenePane {
     const unit = Math.max(1, still.height / LAYOUT_HEIGHT);
     this.width = still.width / unit;
     this.height = still.height / unit;
-    this.source = { label: '', stage: still.stage, camera: still.camera, objects: still.objects ?? still.stage.objects };
+    this.names = !!still.names;
+    this.source = { label: '', stage: still.stage, camera: still.camera, objects: still.objects ?? still.stage.objects, tracts: still.tracts ?? true };
     this.render(still.width, still.height, still);
     session().gpu.present(ctx, still.width, still.height);
     setPaper(ctx.canvas, still.background ?? SCENE_BACKGROUND);

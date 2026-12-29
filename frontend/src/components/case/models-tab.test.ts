@@ -2,9 +2,9 @@ import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { confirm, toast, type MenuItem } from '@/components/ui';
 import type { Mesh, MeshVersion, SegmentationMethod } from '@/lib/api/types';
-import { loadResource } from '@/lib/resource';
+import { loadResource, peekResource } from '@/lib/resource';
 import { caseOf, entriesOf, modelOf, signIn, textOf } from '../page.fixtures';
-import { Details, ModelsTab } from './models-tab';
+import { Details, ModelsTab, restoreVersion } from './models-tab';
 
 const menus = vi.hoisted((): MenuItem[][] => []);
 const buttons = vi.hoisted(() => new Map<unknown, () => void>());
@@ -73,6 +73,49 @@ describe('where the shape of a model comes from', () => {
     const list = detailsOf(mesh).split('Versions')[1];
     expect(list).toMatch(/2 Edited Smoothed/);
     expect(list).not.toMatch(/Estimated/);
+  });
+});
+
+describe('how far a changed model is from the original', () => {
+  const changed = (deviation: MeshVersion['deviation']): Mesh => {
+    const mesh = modelOf('Skull', { version_count: 2 });
+    return { ...mesh, current_version: { ...mesh.current_version, id: 'v2', number: 2, kind: 'edited', deviation } };
+  };
+  it('is said to have been compared only when it was', () => {
+    expect(detailsOf(changed({ max_mm: 1.2, mean_mm: 0.1, tolerance_mm: 1 }))).toMatch(/The current version was compared with the original\./);
+    const unknown = detailsOf(changed(null));
+    expect(unknown).toMatch(/How far the current version is from the original was not measured\./);
+    expect(unknown).not.toMatch(/was compared with the original/);
+    expect(detailsOf(modelOf('Skull'))).not.toMatch(/current version/);
+  });
+});
+
+describe('restoring an earlier version', () => {
+  const mesh = { ...modelOf('Skull', { version_count: 2 }), current_version: { ...modelOf('Skull').current_version, id: 'v2', number: 2 } };
+  const answer = (status: number, body: unknown) => {
+    const spy = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', spy);
+    return spy;
+  };
+  beforeEach(() => loadResource({ key: '/cases/c1/meshes', load: async () => [mesh] }, true));
+
+  it('names the version that it replaces', async () => {
+    const spy = answer(200, { ...mesh, current_version: mesh.original_version });
+    await restoreVersion(mesh, mesh.original_version);
+    expect(JSON.parse(String(spy.mock.calls[0][1].body))).toEqual({ version_id: mesh.original_version.id, base_version_id: 'v2' });
+    expect(peekResource<Mesh[]>('/cases/c1/meshes')![0].current_version.id).toBe(mesh.original_version.id);
+    expect(toast.success).toHaveBeenCalledWith('Original restored', expect.anything());
+  });
+
+  it('does not replace what somebody else has made meanwhile, and shows what is current then', async () => {
+    const theirs = { ...mesh, current_version: { ...mesh.current_version, id: 'v3', number: 3 }, version_count: 3 };
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, { method }: RequestInit) => (method === 'POST'
+      ? Response.json({ detail: 'Somebody else changed this model in the meantime.', code: 'version_conflict', current_version_id: 'v3' }, { status: 409 })
+      : Response.json([theirs]))));
+    await restoreVersion(mesh, mesh.original_version);
+    expect(toast.error).toHaveBeenCalledWith('The version was not restored', expect.objectContaining({ code: 'version_conflict' }));
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(peekResource<Mesh[]>('/cases/c1/meshes')![0].current_version.id).toBe('v3');
   });
 });
 

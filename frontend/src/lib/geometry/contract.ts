@@ -173,8 +173,11 @@ export interface GeometryApi {
   /** `midpoint` keeps the shape exactly; `loop` smooths it. A face subset stays conforming with its surroundings */
   subdivide(mesh: MeshData, options: { method: 'midpoint' | 'loop'; faces?: Uint32Array }): Promise<MeshData>;
   repair(mesh: MeshData, options?: RepairOptions): Promise<{ mesh: MeshData; report: RepairReport }>;
-  /** Rebuilds a closed manifold surface through a voxel distance field. Last resort: `errorMm` tells the price */
-  makeWatertight(mesh: MeshData, options: { voxelMm: number }): Promise<{ mesh: MeshData; errorMm: number }>;
+  /**
+   * Rebuilds a closed manifold surface through a voxel distance field. Last resort: `errorMm` tells
+   * the price, `leftOut` which separate parts the new surface does not have
+   */
+  makeWatertight(mesh: MeshData, options: { voxelMm: number }): Promise<{ mesh: MeshData; errorMm: number; leftOut: { parts: number; areaMm2: number } }>;
   /** Triangulates and fairs boundary loops. `nearFaces` restricts it to loops touching those triangles */
   fillHoles(mesh: MeshData, options?: { maxPerimeterMm?: number; nearFaces?: Uint32Array }): Promise<{ mesh: MeshData; filled: number }>;
   /** Moves the faces by `offset` (or along their normals by `distanceMm`) and builds the side walls */

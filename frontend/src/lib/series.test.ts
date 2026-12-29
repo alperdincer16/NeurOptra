@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Matrix4Rows, Series } from './api/types';
-import { describeFrames, describeRange, describeSeries, isMoved, seriesOrigin } from './series';
+import { describeFrames, describeRange, describeSeries, isMoved, seriesName, seriesOrigin } from './series';
 
 const series = (part: Partial<Series>) => ({ id: 'a', description: '', sequence: 'T1', source_format: 'dicom', frames: 1, metadata: {}, derived_from: null, ...part }) as Series;
 
@@ -33,6 +33,8 @@ describe('naming a series', () => {
     expect(describeFrames(series({ frames: 40, metadata: { frame_spacing_s: 2 } }))).toBe('40 time points');
     expect(describeFrames(series({ frames: 65, metadata: { b_values: [0, 1000] } }))).toBe('65 diffusion volumes');
     expect(describeFrames(series({ frames: 2 }))).toBe('2 volumes');
+    // Diffusion volumes are not points in time, also when the file gives a time and no weightings.
+    expect(describeFrames(series({ frames: 3, sequence: 'DWI', metadata: { frame_spacing_s: 5 } }))).toBe('3 diffusion volumes');
   });
 
   it('shows small values with decimals and separates numbers from powers of ten', () => {
@@ -55,5 +57,15 @@ describe('where a series lies', () => {
   it('follows the server in what is only rounding', () => {
     expect(isMoved({ to_world: at(5e-7) })).toBe(false);
     expect(isMoved({ to_world: at(2e-6) })).toBe(true);
+  });
+});
+
+describe('the short name of a series', () => {
+  it('is never empty', () => {
+    expect(seriesName(series({ sequence: 'T1C', description: 'Ax T1 post' }))).toBe('T1C');
+    expect(seriesName(series({ sequence: 'OTHER', description: 'Localizer' }))).toBe('Localizer');
+    expect(seriesName(series({ sequence: 'OTHER', description: '', metadata: { role: 'activation' } }))).toBe('Activation map');
+    expect(seriesName(series({ sequence: 'OTHER', description: '', metadata: { series_number: 7 } }))).toBe('Series 7');
+    expect(seriesName(series({ sequence: 'OTHER', description: '' }))).toBe('Unnamed series');
   });
 });

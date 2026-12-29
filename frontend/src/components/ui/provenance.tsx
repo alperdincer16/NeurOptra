@@ -34,7 +34,7 @@ export function ReviewBadge({ status }: { status: ReviewStatus }) {
 
 const kinds: Record<MeshVersion['kind'], { label: string; tone: Tone; meaning: string }> = {
   // Not “as derived from the images”: the segmentation it was built from can be estimated or changed by hand.
-  original: { label: 'Original', tone: 'accent', meaning: 'The surface exactly as it was built from the segmentation. It is never changed.' },
+  original: { label: 'Original', tone: 'accent', meaning: 'The first surface built from the segmentation, never changed since.' },
   edited: { label: 'Edited', tone: 'ok', meaning: 'A person changed this surface or had it built again from the segmentation. The original is kept.' },
   simulated: { label: 'Simulated', tone: 'sim', meaning: 'Changed by a simulated surgical step. This is not the patient’s anatomy.' },
 };

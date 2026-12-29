@@ -42,7 +42,8 @@ export function corridorShape({ path: points, entryRadiusMm, targetRadiusMm }: C
   let run = 0;
   const radii = path.map((point, i) => {
     if (i) run += dist(path[i - 1], point);
-    return entryRadiusMm + slope * run;
+    // A cone may end in a point, and rounding must not take it further.
+    return Math.max(0, entryRadiusMm + slope * run);
   });
   const front = along(path[0], normalize(sub(path[1], path[0])), -leadMm);
   // The entry is a point of its own only where the wall bends there.

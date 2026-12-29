@@ -341,6 +341,13 @@ describe('closing the workstation', () => {
     return notes;
   };
 
+  it('brings the bars back, so that the next case says whose it is', async () => {
+    const { close } = await openCase();
+    useUi.setState({ panesOnly: true, dialog: 'help' });
+    await close();
+    expect(useUi.getState()).toMatchObject({ panesOnly: false, dialog: null });
+  });
+
   it('stores what is there, with the last strokes, and has nothing to say then', async () => {
     const { id, close } = await openCase();
     note('Mine');

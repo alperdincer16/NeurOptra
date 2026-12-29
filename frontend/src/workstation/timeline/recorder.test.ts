@@ -81,7 +81,7 @@ const SIMULATED = 'Simulated surgical plan';
 
 /** The structures of the case: two from the images, one that was estimated, and one from a file */
 const structure = (id: string, more: Partial<Mesh> = {}): Mesh =>
-  ({ id, name: id, structure: id, origin: 'imaging', source_method: 'automated', plan_id: null, current_version: { id: `${id}-1` }, original_version: { id: `${id}-1` }, ...more }) as unknown as Mesh;
+  ({ id, name: id, structure: id, origin: 'imaging', source_method: 'automated', plan_id: null, current_version: { id: `${id}-1` }, original_version: { id: `${id}-1` }, reconstruction_ids: [`${id}-1`], ...more }) as unknown as Mesh;
 const show = (...ids: string[]): StageObject[] => ids.map((id) => object(id, `${id}-1`));
 const hide = (...ids: string[]): StageObject[] => show(...ids).map((o) => ({ ...o, visible: false }));
 const path = (more: Partial<Trajectory> = {}): Trajectory =>
@@ -159,7 +159,7 @@ describe('what a picture says about itself', () => {
     expect(captionFor([shownOf(step)])).toBe(IMAGES);
     noteFinalIds(new Map([['unstored', 'skull-2']]));
     localVersions.delete('unstored');
-    const stored = structure('skull', { current_version: { id: 'skull-2' } as Mesh['current_version'] });
+    const stored = structure('skull', { current_version: { id: 'skull-2' } as Mesh['current_version'], reconstruction_ids: ['skull-1', 'skull-2'] });
     useCase.setState((s) => ({ meshes: s.meshes.map((mesh) => (mesh.id === 'skull' ? stored : mesh)) }));
     expect(captionFor([shownOf(step)])).toBe(IMAGES);
   });

@@ -2,8 +2,9 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { Banner, Button, Checkbox, Segmented, TextField } from '@/components/ui';
+import { Banner, Button, Checkbox, Segmented, Spinner, TextField } from '@/components/ui';
 import { api } from '@/lib/api/client';
+import { useAuth } from '@/lib/auth';
 import { isEmail, passwordProblem, useSubmit } from '@/lib/use-submit';
 import { AuthHeading, authLink } from './auth-heading';
 import { CheckYourEmail } from './check-your-email';
@@ -12,8 +13,16 @@ import { PASSWORD_HINT, PasswordField } from './password-field';
 type Kind = 'individual' | 'institutional' | 'invited';
 
 export function RegisterForm() {
+  // Whether everybody may register here is known once the server has answered. What is typed before would be lost.
+  const waiting = useAuth((s) => !s.auth && !s.error);
+  return waiting ? <div className="py-10 text-faint"><Spinner size={20} label="Loading" /></div> : <Registration />;
+}
+
+function Registration() {
   const router = useRouter();
-  const [kind, setKind] = useState<Kind>('individual');
+  const byInvitation = useAuth((s) => s.auth?.registration === 'invitation');
+  const [chosen, setKind] = useState<Kind>('individual');
+  const kind = byInvitation ? 'invited' : chosen;
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -34,25 +43,29 @@ export function RegisterForm() {
   return (
     <>
       <AuthHeading title="Create an account">Already registered? <Link href="/login" className={authLink}>Sign in</Link></AuthHeading>
-      <fieldset>
-        <legend className="mb-1.5 text-[13px] font-medium">Who will use it?</legend>
-        <Segmented
-          ariaLabel="Type of account"
-          className="w-full"
-          value={kind}
-          onChange={(value) => { setKind(value); reset(); }}
-          options={[
-            { value: 'individual', label: 'Only me' },
-            { value: 'institutional', label: 'My institution' },
-            { value: 'invited', label: 'I was invited' },
-          ]}
-        />
-        <p className="mt-2 text-[13px] text-dim">
-          {kind === 'individual' && 'A personal account. You can share cases with other users later.'}
-          {kind === 'institutional' && 'Registers a new institution with you as its administrator. You can then invite colleagues and set the security policy.'}
-          {kind === 'invited' && 'An institution can only be joined by invitation. Open the link in the email, or paste it here.'}
-        </p>
-      </fieldset>
+      {byInvitation ? (
+        <p className="text-[13px] text-dim">This server creates accounts by invitation only. Open the link in the email with your invitation, or paste it here.</p>
+      ) : (
+        <fieldset>
+          <legend className="mb-1.5 text-[13px] font-medium">Who will use it?</legend>
+          <Segmented
+            ariaLabel="Type of account"
+            className="w-full"
+            value={kind}
+            onChange={(value) => { setKind(value); reset(); }}
+            options={[
+              { value: 'individual', label: 'Only me' },
+              { value: 'institutional', label: 'My institution' },
+              { value: 'invited', label: 'I was invited' },
+            ]}
+          />
+          <p className="mt-2 text-[13px] text-dim">
+            {kind === 'individual' && 'A personal account. You can share cases with other users later.'}
+            {kind === 'institutional' && 'Registers a new institution with you as its administrator. You can then invite colleagues and set the security policy.'}
+            {kind === 'invited' && 'An institution can only be joined by invitation. Open the link in the email, or paste it here.'}
+          </p>
+        </fieldset>
+      )}
 
       {kind === 'invited' ? (
         <form

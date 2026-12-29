@@ -12,7 +12,7 @@ import type { Sight } from '@/lib/surgery/sight';
 import { add, cross, dist, dot, frameMatrix, IDENTITY, invertAffine, isIdentity, multiply, normalize, perpendicular, scale, sub, transformDirection, transformPoint } from '@/lib/vec';
 import { live, setGhost, setLive } from '../engine/live';
 import { bvhOf } from '../engine/mesh-prep';
-import { boundingSphere, LiveSurface, solidMaterial } from '../engine/scene-renderer';
+import { boundingSphere, isClipped, LiveSurface, solidMaterial } from '../engine/scene-renderer';
 import { shadedGeometry } from '../engine/shapes';
 import { session } from '../session';
 import { findMesh } from '../state/case';
@@ -115,15 +115,20 @@ function pickRegion(): void {
   const polygon = corners.map((q): [number, number] => [(q.x / width) * 2 - 1, 1 - (q.y / height) * 2]);
   const { object, data } = target;
   const eye = localPoint(object, projection.state.position);
-  const bvh = bvhOf(data, session().meshes.peek(object.version_id)?.gpu.prepared);
+  const prepared = session().meshes.peek(object.version_id)?.gpu.prepared;
+  const bvh = bvhOf(data, prepared);
   const ray = new THREE.Ray();
   const toward = transformDirection(invertAffine(object.transform), projection.axes.forward);
-  // Hidden elements lie behind another part of the same surface as seen from the camera.
+  const clips = done.pane.clipsFor(object.mesh_id);
+  // Hidden elements lie behind another part of the same surface as seen from the camera, or are taken away by a clip plane.
   const accept = (_element: number, point: Vec3): boolean => {
+    if (isClipped(clips, transformPoint(object.transform, point))) return false;
     const back = projection.state.orthographic ? scale(normalize(toward), -1) : normalize(sub(eye, point));
     ray.origin.set(...add(point, scale(back, 0.05)));
     ray.direction.set(...back);
-    return !bvh.raycastFirst(ray, THREE.DoubleSide, 0, projection.state.orthographic ? Infinity : dist(eye, point));
+    const wall = bvh.raycastFirst(ray, THREE.DoubleSide, 0, projection.state.orthographic ? Infinity : dist(eye, point));
+    // A wall that is taken away hides nothing. But where the line leaves a closed structure there, it has passed the face that the plane cuts.
+    return !wall || (isClipped(clips, transformPoint(object.transform, wall.point.toArray() as Vec3)) && (!prepared?.closed || dot(wall.face!.normal.toArray() as Vec3, back) < 0));
   };
   const found = select.withinScreenPolygon(topologyOf(data), polygon, multiply(projection.viewProjection, object.transform), mode as SelectionMode, visibleOnly ? { visibleOnly, eye, accept } : {});
   const base = currentSelection()?.selection;
@@ -236,12 +241,17 @@ function movingTree(data: MeshData, positions: Float32Array, versionId: string):
   const { roots, indirectBuffer } = prepared.bvh;
   return MeshBVH.deserialize({ version: 1, roots: roots.map((r) => r.slice(0)), indirectBuffer, index: null } as unknown as Parameters<typeof MeshBVH.deserialize>[0], geometry, { setIndex: false });
 }
-function surfaceAt(bvh: MeshBVH, pane: ScenePane, x: number, y: number): { point: Vec3; normal: Vec3; face: number } | null {
+/** Where the pointer meets a surface in world coordinates. What a clip plane takes away cannot be touched, nor what lies behind the face that it cuts. */
+function surfaceAt(bvh: MeshBVH, pane: ScenePane, meshId: string, x: number, y: number): { point: Vec3; normal: Vec3; face: number } | null {
   const { origin, direction } = pane.projection().rayAt(x, y);
   ray.origin.set(...origin);
   ray.direction.set(...normalize(direction));
-  const hit = bvh.raycastFirst(ray, THREE.FrontSide);
-  return hit ? { point: hit.point.toArray() as Vec3, normal: hit.face!.normal.toArray() as Vec3, face: hit.faceIndex! } : null;
+  const clips = pane.clipsFor(meshId);
+  const hit = clips.length
+    ? bvh.raycast(ray, THREE.DoubleSide).filter((wall) => !isClipped(clips, wall.point.toArray() as Vec3)).sort((a, b) => a.distance - b.distance)[0]
+    : bvh.raycastFirst(ray, THREE.FrontSide);
+  if (!hit || dot(hit.face!.normal.toArray() as Vec3, direction) > 0) return null;
+  return { point: hit.point.toArray() as Vec3, normal: hit.face!.normal.toArray() as Vec3, face: hit.faceIndex! };
 }
 /** The last stroke of a structure in a step, for as long as it is being stored. Saving may have given both their final ids since. */
 const strokeBefore = (meshId: string | null, stageId: string): FinishedStroke | null =>
@@ -250,11 +260,11 @@ const strokeBefore = (meshId: string | null, stageId: string): FinishedStroke | 
  * The stroke whose surface is on the screen in place of the stored one: the one being drawn, or
  * the last one for as long as it is being stored.
  */
-const shownStroke = (): { bvh: MeshBVH } | null => sculpting ?? strokeBefore(view().selectedMesh, currentStage().id);
+const shownStroke = (): { bvh: MeshBVH; meshId: string } | null => sculpting ?? strokeBefore(view().selectedMesh, currentStage().id);
 /** Where the pointer meets the structure as the screen shows it. The pane asks the stored surface, which a stroke has left behind. */
 function brushAt(p: ScenePointer): { point: Vec3; normal: Vec3 } | null {
   const shown = shownStroke();
-  return shown ? surfaceAt(shown.bvh, p.pane, p.x, p.y) : p.hit;
+  return shown ? surfaceAt(shown.bvh, p.pane, finalId(shown.meshId), p.x, p.y) : p.hit;
 }
 function applyDab(s: Sculpting, center: Vec3, seedTriangle: number, delta?: Vec3): void {
   const changed = s.stroke.dab({ center, seedTriangle, delta });
@@ -302,7 +312,7 @@ registerTool({
     }
     const surface = new LiveSurface(data.indices, stroke.positions, shading, boundingSphere(stroke.positions));
     sculpting = { meshId: object.mesh_id, stageId: target.start.stageId, start: chained ? null : target.start, stroke, surface, shading, bvh, last: { x: p.x, y: p.y }, grabbed: null, face: 0, touched: false };
-    const hit = surfaceAt(bvh, p.pane, p.x, p.y);
+    const hit = surfaceAt(bvh, p.pane, object.mesh_id, p.x, p.y);
     if (!hit) return void (sculpting = null);
     sculpting.face = hit.face;
     sculpting.grabbed = tool === 'grab' ? hit.point : null;
@@ -328,11 +338,12 @@ registerTool({
       }
     } else {
       const { radiusMm } = options().sculpt;
-      const from = surfaceAt(s.bvh, p.pane, p.x, p.y);
+      const meshId = finalId(s.meshId);
+      const from = surfaceAt(s.bvh, p.pane, meshId, p.x, p.y);
       const mm = from ? p.pane.projection().mmPerPixel(from.point) : 0.5;
       const steps = Math.min(24, Math.max(1, Math.ceil((Math.hypot(p.x - s.last.x, p.y - s.last.y) * mm) / (radiusMm * 0.25))));
       for (let i = 1; i <= steps; i++) {
-        const hit = surfaceAt(s.bvh, p.pane, s.last.x + ((p.x - s.last.x) * i) / steps, s.last.y + ((p.y - s.last.y) * i) / steps);
+        const hit = surfaceAt(s.bvh, p.pane, meshId, s.last.x + ((p.x - s.last.x) * i) / steps, s.last.y + ((p.y - s.last.y) * i) / steps);
         if (hit) applyDab(s, hit.point, hit.face);
       }
     }
@@ -596,9 +607,11 @@ registerTool({
       shapeStart = shape.matrix;
       return;
     }
-    const at = p.on === 'slice' ? p.world : p.hit?.point;
+    // The face that a clip plane cuts is as good a place as the surface.
+    const hit = p.on === '3d' ? (p.pane.pickAll(p.x, p.y, [target.object.mesh_id])[0] ?? null) : null;
+    const at = p.on === 'slice' ? p.world : hit?.point;
     if (!at) return false;
-    const normal = p.on === '3d' && p.hit ? p.hit.normal : ([0, 0, 1] as Vec3);
+    const normal = hit?.normal ?? ([0, 0, 1] as Vec3);
     const x = perpendicular(normal, [0, 0, 1]);
     const matrix = multiply(frameMatrix(x, cross(normal, x), normal, at), [sizeMm[0], 0, 0, 0, 0, sizeMm[1], 0, 0, 0, 0, sizeMm[2], 0, 0, 0, 0, 1]);
     useCut.setState({ shape: { meshId: target.object.mesh_id, matrix }, pending: null });

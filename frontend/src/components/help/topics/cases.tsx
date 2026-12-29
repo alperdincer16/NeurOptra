@@ -64,7 +64,7 @@ export const cases: HelpTopic = {
     {
       id: 'storage',
       title: 'Storage',
-      body: <p>The cases you own count toward your storage, whoever added the files. <Link href="/settings?section=storage">Settings, Storage</Link> shows how much each of them takes. When the storage is full, uploads and new masks, models and changed surfaces are refused until you delete something. Plans can still be saved, but not new shapes that a surgical step makes. Sizes count in steps of 1,024: one gigabyte (GB) is 1,024 megabytes.</p>,
+      body: <p>The cases you own count toward your storage, whoever added the files. <Link href="/settings?section=storage">Settings, Storage</Link> shows how much each of them takes. When the storage is full, uploads, copies of cases, and new or changed masks and models are refused until you delete something. Plans can still be saved, but not new shapes that a surgical step makes. Sizes count in steps of 1,024: one gigabyte (GB) is 1,024 megabytes.</p>,
     },
   ],
 };

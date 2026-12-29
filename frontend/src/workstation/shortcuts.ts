@@ -5,31 +5,34 @@ import { STANDARD_VIEWS, setProjection, type StandardView } from './engine/camer
 import { currentStage, changeStage, planData } from './state/plan';
 import { redoStep, undoStep } from './state/history';
 import { useUi } from './state/ui';
-import { setView, view, type SliceKind } from './state/view';
+import { frameOf, isOtherActive, setFrame, setView, toggleSingle, view, type SliceKind } from './state/view';
 import { toolsFor } from './tools/catalog';
 import { chooseMode, chooseTool } from './tools/choose';
 import { toolById } from './tools/types';
 import { saveAll, toggleFullscreen } from './panels/top-bar';
-import { mainScene, slicePanes } from './views/panes';
-import { player } from './timeline/player';
+import { shownScene, slicePanes } from './views/panes';
+import { compareSeries } from './views/slice-pane';
+import { isPlaying, player } from './timeline/player';
 import { setObject, setVisible, toggleIsolate } from './state/objects';
-import { useCase } from './state/case';
+import { findSeries, useCase } from './state/case';
 
 export interface Shortcut { keys: string; label: string; group: string; match: (e: KeyboardEvent) => boolean; run: () => void }
 const key = (k: string, options: { ctrl?: boolean; shift?: boolean; alt?: boolean } = {}) => (e: KeyboardEvent) =>
   e.key.toLowerCase() === k.toLowerCase() && (e.ctrlKey || e.metaKey) === (options.ctrl ?? false) && e.altKey === (options.alt ?? false) && (options.shift === undefined || e.shiftKey === options.shift);
 
+/** The pane that the keys for slices and volumes act on. Of two in the same plane, it is the one with the series that is looked at. */
 const activeSlice = () => {
-  const { activePane, layout, comparePlane } = view();
-  const kind: SliceKind = activePane !== '3d' ? activePane : layout === 'images' ? comparePlane : 'axial';
-  return [...slicePanes].find((p) => p.kind === kind) ?? null;
+  const { activePane, layout, comparePlane, seriesId } = view();
+  const kind: SliceKind = layout === 'images' ? comparePlane : activePane !== '3d' ? activePane : 'axial';
+  const series = isOtherActive() ? compareSeries() : findSeries(seriesId);
+  const panes = [...slicePanes].filter((p) => p.kind === kind);
+  return panes.find((p) => p.series === series) ?? panes[0] ?? [...slicePanes][0] ?? null;
 };
 export function stepStage(by: number): void {
   const data = planData();
   const at = data.stages.findIndex((s) => s.id === data.active_stage_id) + by;
   if (at >= 0 && at < data.stages.length) player.show(data.stages[at].id);
 }
-let beforeSingle: 'quad' | 'main3d' | 'slices' = 'quad';
 
 export const SHORTCUTS: Shortcut[] = [
   { keys: 'Ctrl+Z', label: 'Undo', group: 'General', match: key('z', { ctrl: true, shift: false }), run: undoStep },
@@ -38,28 +41,24 @@ export const SHORTCUTS: Shortcut[] = [
   { keys: '?', label: 'Help and shortcuts', group: 'General', match: (e) => e.key === '?', run: () => useUi.setState({ dialog: 'help' }) },
   ...(['review', 'segment', 'edit', 'surgery'] as const).map((mode, i) => ({ keys: `Alt+${i + 1}`, label: `${{ review: 'Review', segment: 'Segment', edit: 'Edit model', surgery: 'Surgery' }[mode]} mode`, group: 'General', match: (e: KeyboardEvent) => e.altKey && e.code === `Digit${i + 1}`, run: () => chooseMode(mode) })),
 
-  { keys: 'Z', label: 'Enlarge the active pane, or show all panes again', group: 'Layout', match: key('z'), run: () => {
-    const { layout, activePane } = view();
-    if (layout === 'single') setView({ layout: beforeSingle });
-    else {
-      if (layout === 'quad' || layout === 'main3d' || layout === 'slices') beforeSingle = layout;
-      setView({ layout: 'single', focused: activePane });
-    }
-  } },
+  { keys: 'Z', label: 'Enlarge the active pane, or show all panes again', group: 'Layout', match: key('z', { shift: false }), run: () => toggleSingle(view().activePane, isOtherActive()) },
+  { keys: 'Shift+Z', label: 'Only the views, or all controls again', group: 'Layout', match: key('z', { shift: true }), run: () => useUi.setState((s) => ({ panesOnly: !s.panesOnly })) },
   { keys: '[', label: 'Anatomy panel', group: 'Layout', match: key('['), run: () => useUi.getState().toggle('left') },
   { keys: ']', label: 'Properties panel', group: 'Layout', match: key(']'), run: () => useUi.getState().toggle('right') },
   { keys: '\\', label: 'Timeline', group: 'Layout', match: key('\\'), run: () => useUi.getState().toggle('bottom') },
   { keys: 'Shift+F', label: 'Full screen', group: 'Layout', match: key('f', { shift: true }), run: toggleFullscreen },
 
-  ...(Object.keys(STANDARD_VIEWS) as StandardView[]).map((name) => ({ keys: STANDARD_VIEWS[name].shortcut, label: `${STANDARD_VIEWS[name].label} view`, group: '3D view', match: key(STANDARD_VIEWS[name].shortcut), run: () => mainScene()?.lookFrom(name) })),
-  { keys: 'F', label: 'Show everything', group: '3D view', match: key('f', { shift: false }), run: () => mainScene()?.frame() },
+  ...(Object.keys(STANDARD_VIEWS) as StandardView[]).map((name) => ({ keys: STANDARD_VIEWS[name].shortcut, label: `${STANDARD_VIEWS[name].label} view`, group: '3D view', match: key(STANDARD_VIEWS[name].shortcut), run: () => shownScene()?.lookFrom(name) })),
+  { keys: 'F', label: 'Show everything', group: '3D view', match: key('f', { shift: false }), run: () => shownScene()?.frame() },
   { keys: 'P', label: 'Parallel or perspective projection', group: '3D view', match: key('p'), run: () => {
-    const pane = mainScene();
+    const pane = shownScene();
     if (pane) pane.move(setProjection(pane.camera(), !pane.camera().orthographic));
   } },
-  { keys: 'L', label: 'Labels on or off', group: '3D view', match: key('l'), run: () => setView({ labels: !view().labels }) },
+  { keys: 'L', label: 'Labels on or off', group: '3D view', match: key('l', { shift: false }), run: () => setView({ labels: !view().labels }) },
+  { keys: 'Shift+L', label: 'Names of all structures in view, or only of the selected one', group: '3D view', match: key('l', { shift: true }), run: () => setView({ labels: true, names: view().labels && view().names === 'all' ? 'selected' : 'all' }) },
 
   { keys: '↑ ↓', label: 'Next or previous slice in the active pane', group: 'Slices', match: (e) => ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(e.key) && !e.ctrlKey && !e.altKey, run: () => undefined },
+  { keys: 'Shift+↑ ↓', label: 'Next or previous volume, for a series with several', group: 'Slices', match: () => false, run: () => undefined },
   { keys: 'O', label: 'Mask overlays on or off', group: 'Slices', match: key('o'), run: () => setView({ masks: { ...view().masks, visible: !view().masks.visible } }) },
   { keys: 'U', label: 'Surface outlines: off, selected, all', group: 'Slices', match: key('u'), run: () => setView({ contours: ({ off: 'selected', selected: 'all', all: 'off' } as const)[view().contours] }) },
   { keys: '.', label: 'Crosshair on or off', group: 'Slices', match: key('.'), run: () => setView({ crosshair: !view().crosshair }) },
@@ -92,14 +91,20 @@ export function useShortcuts(): void {
       const target = event.target as HTMLElement | null;
       if (event.defaultPrevented || target?.closest('input:not([type=range]):not([type=checkbox]), textarea, select, [contenteditable], [role=dialog], [role=menu], [role=listbox]')) return;
       const { tool, mode } = view();
-      if (toolById(tool)?.key?.(event)) return event.preventDefault();
+      // What the tool works on is not on the screen while the steps play.
+      const playing = isPlaying();
+      if (!playing && toolById(tool)?.key?.(event)) return event.preventDefault();
       if (event.key === 'Escape') {
-        if (tool !== 'navigate') chooseTool('navigate');
+        if (playing) player.stop();
+        else if (tool !== 'navigate') chooseTool('navigate');
+        else if (useUi.getState().panesOnly) useUi.setState({ panesOnly: false });
         else setView({ isolated: null, selectedTrajectory: null, selectedMeasurement: null });
         return;
       }
       if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(event.key) && !event.ctrlKey && !event.altKey && !target?.closest('[role=slider], [role=tablist], input')) {
         event.preventDefault();
+        const series = event.shiftKey && !event.key.startsWith('Page') ? activeSlice()?.series : null;
+        if (series && series.frames > 1) return setFrame(series, frameOf(series) + (event.key === 'ArrowUp' ? 1 : -1));
         return activeSlice()?.scroll((event.key === 'ArrowUp' || event.key === 'PageUp' ? 1 : -1) * (event.key.startsWith('Page') ? 5 : 1));
       }
       if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.ctrlKey && !event.altKey && !target?.closest('[role=slider], [role=tablist], [role=radiogroup], [role=group], input')) {

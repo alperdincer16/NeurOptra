@@ -2,7 +2,8 @@
 /** Settings of the active tool, at the top of the right panel. */
 import clsx from 'clsx';
 import { useMemo, useState, type ComponentType, type ReactNode } from 'react';
-import { Banner, Button, NumberField, Section, SelectField, Segmented, Slider, Switch, Tooltip } from '@/components/ui';
+import { useShallow } from 'zustand/react/shallow';
+import { Banner, Button, NumberField, Section, SelectField, Segmented, Slider, Switch, Tooltip, type ButtonProps } from '@/components/ui';
 import type { SculptBrush, SelectionMode } from '@/lib/geometry/contract';
 import { formatCount, formatMeasure, formatPercent, formatVolume } from '@/lib/format';
 import { incisionPreset, INCISIONS } from '@/lib/surgery/presets';
@@ -13,11 +14,12 @@ import { findMesh, useCase } from '../state/case';
 import { applyCut, cancelCut, showCut, useCut } from '../state/cut';
 import { changeSelection, setSelection, useEdit } from '../state/edit';
 import { applyOutline, coveredBy, lastIncision, reflectLastIncision, refreshOutline, setDraft, useOutline, usesPreset, type OutlineTool } from '../state/outline';
-import { runOperation, useBusy } from '../state/operations';
+import { PLAYING, runOperation, useBusy } from '../state/operations';
 import { usePlan, useStage } from '../state/plan';
 import { objectsOf, resect, SPINE_LABELS, tissueAround } from '../state/surgery';
 import { setOptions, useOptions, type ToolOptions } from '../state/tool-options';
 import { setView, useView } from '../state/view';
+import { usePlayer } from '../timeline/player';
 import { toolInfo } from '../tools/catalog';
 import { chooseTool, refreshTool } from '../tools/choose';
 import { cutByShape, moveShape, resetTransform, transformBy, transformFrame } from '../tools/edit';
@@ -42,12 +44,31 @@ const SETTINGS: Record<string, ComponentType> = {
   incision: IncisionSettings, muscle: MuscleSettings, craniotomy: CraniotomySettings, dura: DuraSettings, laminectomy: LaminectomySettings,
   drill: DrillSettings, corridor: CorridorSettings, resect: ResectSettings,
 };
+/** What the panel on the right is needed for now: the settings of the active tool and the button that applies it. */
+export function useWhatToSet(): string | null {
+  const { tool, mode, path } = useView(useShallow((s) => ({ tool: s.tool, mode: s.mode, path: s.selectedTrajectory })));
+  const readOnly = useCase((s) => s.readOnly);
+  const chosen = useStage().trajectories.some((t) => t.id === path);
+  if (readOnly) return null;
+  if (mode === 'segment') return 'Segmentation';
+  const info = toolInfo(tool);
+  // The tools that place a path have their settings in the panel of the path.
+  return info && (SETTINGS[tool] || (info.group === 'plan' && chosen)) ? info.label : null;
+}
+
 export function ToolSettings() {
   const tool = useView((s) => s.tool);
   const readOnly = useCase((s) => s.readOnly);
   const Settings = SETTINGS[tool];
   if (!Settings || readOnly) return null;
   return <Section title={toolInfo(tool)?.label ?? 'Tool'} id={`ws-tool-${tool}`}><div className="space-y-3"><Settings /></div></Section>;
+}
+
+/** A button that changes the step. While the steps play, another one is on the screen: the button waits, and says so. */
+function Apply({ className, ...button }: ButtonProps) {
+  const playing = usePlayer((s) => s.playing);
+  if (!playing) return <Button size="sm" className={className} {...button} />;
+  return <Tooltip title={PLAYING.title} description={PLAYING.description}><span tabIndex={0} className={clsx('inline-flex cursor-not-allowed rounded-md', className)}><Button size="sm" className="pointer-events-none flex-1" {...button} disabled /></span></Tooltip>;
 }
 
 // ------------------------------------------------------------------ editing
@@ -159,13 +180,13 @@ function CutSettings() {
           <Pair label="Stays"><span className="num text-xs">{formatVolume(kept)}</span></Pair>
           <Pair label={result === 'remove' ? 'Removed' : 'Second part'}><span className="num text-xs">{formatVolume(other)}</span></Pair>
           <div className="flex gap-1.5">
-            <Button size="sm" variant="primary" onClick={() => void applyCut()}>Apply cut</Button>
+            <Apply variant="primary" onClick={() => void applyCut()}>Apply cut</Apply>
             <Button size="sm" onClick={() => set({ keep: keep === 'a' ? 'b' : 'a' })}>Swap parts</Button>
             <Button size="sm" onClick={cancelCut}>Cancel</Button>
           </div>
         </>
       ) : shape ? (
-        <div className="flex gap-1.5"><Button size="sm" variant="primary" onClick={cutByShape}>Preview cut</Button><Button size="sm" onClick={cancelCut}>Remove shape</Button></div>
+        <div className="flex gap-1.5"><Apply variant="primary" onClick={cutByShape}>Preview cut</Apply><Button size="sm" onClick={cancelCut}>Remove shape</Button></div>
       ) : <Note>{solid ? 'Click where the shape goes. It can then be moved, turned and resized with its handles.' : 'You see both parts before anything changes. The right mouse button turns the view.'}</Note>}
     </>
   );
@@ -205,19 +226,19 @@ function TransformSettings() {
       <Pair label="Pivot"><Segmented size="sm" ariaLabel="Pivot" value={o.pivot} onChange={(pivot) => set({ pivot })} options={[{ value: 'center', label: 'Center' }, { value: 'cursor', label: 'Crosshair' }]} /></Pair>
       <div className="border-t border-line pt-3">
         <div className="grid grid-cols-3 gap-1.5">{names.map((name, i) => <NumberField key={name} label={<span className="text-xs font-normal text-dim">{name}</span>} value={move[i]} step={1} unit="mm" onChange={(v) => setMove(move.with(i, v))} />)}</div>
-        <Button size="sm" className="mt-1.5" disabled={!move.some(Boolean)} onClick={() => { act('Move', (f) => translation(f.axes.reduce((sum, axis, i) => { const step = scale(axis, move[i]); return [sum[0] + step[0], sum[1] + step[1], sum[2] + step[2]]; }, [0, 0, 0] as [number, number, number]))); setMove([0, 0, 0]); }}>Move</Button>
+        <Apply className="mt-1.5" disabled={!move.some(Boolean)} onClick={() => { act('Move', (f) => translation(f.axes.reduce((sum, axis, i) => { const step = scale(axis, move[i]); return [sum[0] + step[0], sum[1] + step[1], sum[2] + step[2]]; }, [0, 0, 0] as [number, number, number]))); setMove([0, 0, 0]); }}>Move</Apply>
       </div>
       <div className="flex items-center gap-1.5">
         <SelectField small className="min-w-0 flex-1" ariaLabel="Axis of rotation" value={String(turn.axis)} onChange={(axis) => setTurn({ ...turn, axis: Number(axis) })} options={names.map((name, i) => ({ value: String(i), label: `About ${name.toLowerCase()}` }))} />
         <NumberField className="w-20" ariaLabel="Angle" value={turn.angle} min={-360} max={360} step={5} unit="°" onChange={(angle) => setTurn({ ...turn, angle })} />
-        <Button size="sm" disabled={!turn.angle} onClick={() => { act('Rotate', (f) => rotationAbout(f.pivot, f.axes[turn.axis], (turn.angle * Math.PI) / 180)); setTurn({ ...turn, angle: 0 }); }}>Turn</Button>
+        <Apply disabled={!turn.angle} onClick={() => { act('Rotate', (f) => rotationAbout(f.pivot, f.axes[turn.axis], (turn.angle * Math.PI) / 180)); setTurn({ ...turn, angle: 0 }); }}>Turn</Apply>
       </div>
       <div className="flex items-center gap-1.5">
         <span className="flex-1 text-[13px] text-dim">Size</span>
         <NumberField className="w-20" ariaLabel="Size" value={size} min={5} max={500} step={5} decimals={0} unit="%" onChange={setSize} />
-        <Button size="sm" disabled={size === 100} onClick={() => { act('Scale', (f) => scaling(f, null, size / 100)); setSize(100); }}>Scale</Button>
+        <Apply disabled={size === 100} onClick={() => { act('Scale', (f) => scaling(f, null, size / 100)); setSize(100); }}>Scale</Apply>
       </div>
-      {!isIdentity(object.transform) && <Button size="sm" onClick={() => resetTransform(object.mesh_id)}>Back to original position</Button>}
+      {!isIdentity(object.transform) && <Apply onClick={() => resetTransform(object.mesh_id)}>Back to original position</Apply>}
       <Note>Moving anatomy is a simulation. The structure is marked as simulated in this step and in reports.</Note>
     </>
   );
@@ -241,7 +262,7 @@ function OutlineActions({ tool, label, idle, closed }: { tool: OutlineTool; labe
       )}
       {mine && mine.line.length > 1 && !(tool === 'dura' && mine.line.length < 12) && <Pair label={closed ? 'Circumference' : 'Length on the surface'}><span className="num text-xs">{formatMeasure(pathLength(closed ? [...mine.line, mine.line[0]] : mine.line), 'mm')}</span></Pair>}
       <div className="mt-1 flex gap-1.5">
-        <Button size="sm" variant="primary" className="flex-1" disabled={!ready || working} onClick={() => void applyOutline()}>{label}</Button>
+        <Apply variant="primary" className="flex-1" disabled={!ready || working} onClick={() => void applyOutline()}>{label}</Apply>
         <Button size="sm" disabled={!mine} onClick={() => setDraft(null)}>Clear</Button>
       </div>
       {!mine && <div className="mt-2"><Note>{idle}</Note></div>}
@@ -295,7 +316,7 @@ function IncisionSettings() {
       {!slit && o.action === 'flap' && <FlapShape angleDeg={o.angleDeg} bendRadiusMm={o.bendRadiusMm} onChange={(change) => set(change)} />}
       {!spinal && <Switch label="Include the muscle" description="One layer, for a myocutaneous flap" checked={o.withMuscle} onChange={(withMuscle) => set({ withMuscle })} />}
       <OutlineActions tool="incision" label={slit || o.action === 'incise' ? 'Cut' : 'Cut and reflect'} idle={preset?.place ?? 'Draw on the skin, or click point by point.'} />
-      {open && <div><Button size="sm" onClick={() => void reflectLastIncision()}>Reflect a flap along the last incision</Button></div>}
+      {open && <div><Apply onClick={() => void reflectLastIncision()}>Reflect a flap along the last incision</Apply></div>}
     </>
   );
 }
@@ -394,7 +415,7 @@ function LaminectomySettings() {
       {o.kind === 'laminoplasty' && <Slider label="Opened by" value={o.openDeg} min={10} max={90} step={5} format={degrees} onChange={(openDeg) => set({ openDeg })} />}
       <div className="border-t border-line pt-3">
         <div className="flex gap-1.5">
-          <Button size="sm" variant="primary" className="flex-1" disabled={!box || working} onClick={() => void applyBox()}>{o.kind === 'laminoplasty' ? 'Open laminae' : 'Remove bone'}</Button>
+          <Apply variant="primary" className="flex-1" disabled={!box || working} onClick={() => void applyBox()}>{o.kind === 'laminoplasty' ? 'Open laminae' : 'Remove bone'}</Apply>
           <Button size="sm" disabled={!box} onClick={clearAccess}>Clear</Button>
         </div>
         {!box && <div className="mt-2"><Note>Click a lamina or spinous process at the level you want. The opening is aligned with the spinal canal there.</Note></div>}
@@ -458,7 +479,7 @@ function CorridorSettings() {
           <Num label="Reach of the displacement" tip="How far around the corridor tissue moves, in corridor radii." unit="×" value={o.influence} min={1.2} max={8} step={0.2} onChange={(influence) => set({ influence })} />
         </>
       )}
-      <Button size="sm" variant="primary" disabled={working} onClick={() => void applyCorridor()}>{o.method === 'retraction' ? 'Retract' : 'Open corridor'}</Button>
+      <Apply variant="primary" disabled={working} onClick={() => void applyCorridor()}>{o.method === 'retraction' ? 'Retract' : 'Open corridor'}</Apply>
       <Note>{o.method === 'retraction' ? 'Tissue is displaced by geometry alone. Stiffness, pressure and injury are not calculated.' : 'Vessels and nerves inside the corridor are not cut. The list of nearby structures counts from its walls: a negative margin means that something lies inside.'}</Note>
     </>
   );
@@ -490,7 +511,7 @@ function ResectSettings() {
       {o.method === 'aspirate' && <Removed ml={lastRemovedMl} busy={active || writing} />}
       {o.method === 'debulk' && <Slider label="Remaining rim" value={o.rimMm} min={0.5} max={20} step={0.5} format={mm} onChange={(rimMm) => set({ rimMm })} />}
       {o.method === 'exposed' && <Note>{path ? `Uses the corridor along “${path.name}”, with the size of its corridor.` : 'Place a trajectory first; the corridor follows it.'}</Note>}
-      {o.method !== 'aspirate' && <Button size="sm" variant="primary" disabled={!target || working || (o.method === 'exposed' && !path)} onClick={run}>Remove{name ? ` from ${name.length > 22 ? 'tumor' : name}` : ''}</Button>}
+      {o.method !== 'aspirate' && <Apply variant="primary" disabled={!target || working || (o.method === 'exposed' && !path)} onClick={run}>Remove{name ? ` from ${name.length > 22 ? 'tumor' : name}` : ''}</Apply>}
       {!target && <Note>{o.targets === 'selected' ? 'Select the structure to remove.' : 'There is no visible tumor in this step.'}</Note>}
       <Note>What is removed is also cut out of brain and edema that are shown and not locked. The border is the segmented one. Whether tissue can be removed safely is not something this simulation can tell.</Note>
     </>

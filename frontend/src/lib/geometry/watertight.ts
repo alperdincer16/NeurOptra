@@ -2,11 +2,14 @@
 import { TriangleTree, visitSegment } from './bvh';
 import { GrowingPoints } from './buffers';
 import { DistanceBound } from './change';
+import { findComponents, isCollapsed } from './connectivity';
 import { GeometryError } from './contract';
 import { windingNumber } from './intersections';
 import { extractSurface } from './isosurface';
 import { findBoundaryLoops } from './loops';
-import { boundsOf, type MeshData, type Vec3 } from './mesh';
+import { surfaceArea } from './measure';
+import { boundsOf, vertexCount, type MeshData, type Vec3 } from './mesh';
+import { subsetMesh } from './parts';
 import { ENTERS, LEAVES, MISSES, segmentCrossing } from './predicates';
 import { repairMesh } from './repair';
 import { planeParameter } from './segments';
@@ -14,6 +17,7 @@ import { SolidAngle } from './solidangle';
 import { topologyOf } from './topology';
 import { triangulateLoop } from './triangulate';
 import { assertMesh, assertNotEmpty, assertPositive } from './validate';
+import { applyMerge, mergeCloseVertices } from './weld';
 import { windingOnGrid } from './winding';
 
 const MAX_VOXELS = 30_000_000;
@@ -27,14 +31,16 @@ const MAX_VOXELS = 30_000_000;
  *
  * `errorMm` is an upper bound for the distance of the old surface from the new one, and of the new
  * surface from the old one except where it closes gaps and holes. Walls that ended up inside,
- * where parts overlapped, do not count.
+ * where parts overlapped, do not count, nor do parts the new surface does not have at all: open
+ * sheets, parts inside others, and parts that slip through the grid. Those are in `leftOut`.
  */
-export function makeWatertight(mesh: MeshData, { voxelMm }: { voxelMm: number }): { mesh: MeshData; errorMm: number } {
+export function makeWatertight(mesh: MeshData, { voxelMm }: { voxelMm: number }): { mesh: MeshData; errorMm: number; leftOut: { parts: number; areaMm2: number } } {
   assertMesh(mesh);
   assertNotEmpty(mesh, 'This surface');
   assertPositive(voxelMm, 'The voxel size');
-  const field = new InsideField(repairMesh(mesh).mesh, voxelMm);
-  const { mesh: result, closes } = field.extract();
+  const clean = repairMesh(mesh).mesh;
+  const field = new InsideField(clean, voxelMm);
+  const { mesh: result, closes, met } = field.extract();
   if (result.indices.length === 0) {
     throw new GeometryError(
       'empty_result',
@@ -45,8 +51,46 @@ export function makeWatertight(mesh: MeshData, { voxelMm }: { voxelMm: number })
   for (let t = 0, c = 0; t < follows.length; t++, c += 3) {
     follows[t] = closes[result.indices[c]] || closes[result.indices[c + 1]] || closes[result.indices[c + 2]] ? 0 : 1;
   }
-  const errorMm = Math.max(outerDistance(mesh, new DistanceBound(result), field, voxelMm), new DistanceBound(mesh).of(result, follows));
-  return { mesh: result, errorMm };
+  const toNew = new DistanceBound(result);
+  const { gone, parts } = missingParts(clean, met, toNew, voxelMm);
+  const kept = parts > 0 ? subsetMesh(clean, gone, 0) : mesh;
+  const joined = joinNearby(clean, 0.05 * voxelMm);
+  const errorMm = Math.max(outerDistance(kept, toNew, field, voxelMm), new DistanceBound(joined.mesh).of(result, follows) + joined.movedMm);
+  return { mesh: result, errorMm, leftOut: { parts, areaMm2: parts > 0 ? surfaceArea(subsetMesh(clean, gone, 1)) : 0 } };
+}
+
+/** Flags the triangles of parts that no corner of the new surface lies on and that reach farther than a voxel from it */
+function missingParts(surface: MeshData, met: Uint8Array, toNew: DistanceBound, voxel: number): { gone: Uint8Array; parts: number } {
+  const { positions, indices } = surface;
+  const { count, ofTriangle } = findComponents(indices, vertexCount(surface));
+  const isMet = new Uint8Array(count);
+  for (let t = 0; t < met.length; t++) if (met[t]) isMet[ofTriangle[t]] = 1;
+  const isGone = new Uint8Array(count);
+  for (let c = 0; c < indices.length; c++) {
+    const part = ofTriangle[Math.floor(c / 3)];
+    const v = 3 * indices[c];
+    if (!isMet[part] && !isGone[part] && toNew.at(positions[v], positions[v + 1], positions[v + 2]) > voxel) isGone[part] = 1;
+  }
+  return { gone: Uint8Array.from(ofTriangle, (part) => isGone[part]), parts: isGone.reduce((sum, flag) => sum + flag, 0) };
+}
+
+/**
+ * The surface with points joined that nearly touch, and how far a point moved. Distances from
+ * loose triangles are bounded one by one, far too coarsely when a surface consists of them.
+ */
+function joinNearby(surface: MeshData, reach: number): { mesh: MeshData; movedMm: number } {
+  const merge = mergeCloseVertices(surface.positions, reach);
+  if (merge.count === vertexCount(surface)) return { mesh: surface, movedMm: 0 };
+  const { positions, indices } = applyMerge(surface, merge);
+  let movedMm = 0;
+  for (let v = 0; v < merge.remap.length; v++) {
+    const to = 3 * merge.remap[v];
+    movedMm = Math.max(movedMm, Math.hypot(...[0, 1, 2].map((k) => surface.positions[3 * v + k] - positions[to + k])));
+  }
+  const kept = new Uint8Array(indices.length / 3);
+  for (let t = 0; t < kept.length; t++) kept[t] = isCollapsed(indices, 3 * t) ? 0 : 1;
+  const mesh = subsetMesh({ positions, indices }, kept, 1);
+  return mesh.indices.length > 0 ? { mesh, movedMm } : { mesh: surface, movedMm: 0 };
 }
 
 const MAX_PIECES = 200_000;
@@ -155,8 +199,11 @@ class InsideField {
     return windingNumber(this.closedTree, i, j, k) - (this.lids?.at(i, j, k) ?? 0) > 0.5;
   }
 
-  /** The surface where the winding number passes one half, and which of its vertices close a gap of the old surface */
-  extract(): { mesh: MeshData; closes: number[] } {
+  /**
+   * The surface where the winding number passes one half, which of its vertices close a gap of the
+   * old surface, and which triangles of the old surface the others lie on.
+   */
+  extract(): { mesh: MeshData; closes: number[]; met: Uint8Array } {
     const { dims, voxel, origin } = this;
     const winding = windingOnGrid(this.closed.positions, this.closed.indices, dims);
     if (this.lids) this.subtractLids(winding, this.lids);
@@ -165,6 +212,7 @@ class InsideField {
 
     const tree = new TriangleTree(this.surface);
     const closes: number[] = [];
+    const met = new Uint8Array(this.surface.indices.length / 3);
     const steps = [1, dims[0], dims[0] * dims[1]];
     const { points, indices } = extractSurface(inside, dims, (x, y, z, axis) => {
       const from = x + dims[0] * (y + dims[1] * z);
@@ -174,11 +222,13 @@ class InsideField {
       const goesIn = inside[to] === 1;
       const crossing = entryInto(tree, [x, y, z], end, goesIn, goesIn ? winding[from] : winding[to]);
       closes.push(crossing === null ? 1 : 0);
-      return crossing ?? this.halfway([x, y, z], end, goesIn);
+      if (!crossing) return this.halfway([x, y, z], end, goesIn);
+      met[tree.order[crossing.position]] = 1;
+      return crossing.at;
     });
     const positions = points.finish();
     for (let i = 0; i < positions.length; i++) positions[i] = origin[i % 3] + voxel * positions[i];
-    return { mesh: { positions, indices }, closes };
+    return { mesh: { positions, indices }, closes, met };
   }
 
   /** Where the winding number passes one half between two grid points with a gap of the surface between them, 0 to 1 */
@@ -242,6 +292,8 @@ interface Crossing {
   at: number;
   /** Change of the winding number on the way from p to q; 0 where the way only touches the surface */
   step: number;
+  /** The triangle, by its position in the tree */
+  position: number;
 }
 
 /** Where the way from p to q crosses a surface, in order */
@@ -252,25 +304,25 @@ function crossingsBetween(tree: TriangleTree, p: Vec3, q: Vec3): Crossing[] {
     const kind = segmentCrossing(corners, 9 * i, p[0], p[1], p[2], q[0], q[1], q[2]);
     if (kind === MISSES) return;
     const at = planeParameter(corners, 9 * i, p[0], p[1], p[2], q[0], q[1], q[2]);
-    found.push({ at, step: kind === ENTERS ? 1 : kind === LEAVES ? -1 : 0 });
+    found.push({ at, step: kind === ENTERS ? 1 : kind === LEAVES ? -1 : 0, position: i });
   });
   return found.length > 1 ? found.sort((a, b) => a.at - b.at) : found;
 }
 
 /**
- * Where the way between an outside and an inside point enters the solid, 0 at p and 1 at q, or
- * null when it passes no surface. `outer` is the winding number around the outside point, which
+ * Where the way between an outside and an inside point enters the solid, or null when it passes
+ * no surface. `outer` is the winding number around the outside point, which
  * is p when the way `goesIn`.
  */
-function entryInto(tree: TriangleTree, p: Vec3, q: Vec3, goesIn: boolean, outer: number): number | null {
+function entryInto(tree: TriangleTree, p: Vec3, q: Vec3, goesIn: boolean, outer: number): Crossing | null {
   const crossings = crossingsBetween(tree, p, q);
   if (crossings.length === 0) return null;
   if (!goesIn) crossings.reverse();
   let winding = outer;
-  for (const { at, step } of crossings) {
-    winding += goesIn ? step : -step;
-    if (winding > 0) return at;
+  for (const crossing of crossings) {
+    winding += goesIn ? crossing.step : -crossing.step;
+    if (winding > 0) return crossing;
   }
   // Met only borders of triangles, or came through a gap: the first contact is as good as any
-  return crossings[0].at;
+  return crossings[0];
 }

@@ -13,7 +13,7 @@ import { refreshResources, setResource, useResource, type Query } from '@/lib/re
 import { useDownload } from '@/lib/use-download';
 import { useSubmit } from '@/lib/use-submit';
 import { NameDialog } from './name-dialog';
-import { Block, Loaded, type CaseTabProps } from './parts';
+import { Block, downloads, Loaded, type CaseTabProps } from './parts';
 import { removePlan } from './remove-plan';
 
 interface Node { plan: Plan; depth: number }
@@ -107,10 +107,11 @@ function Row({ item, mayEdit, plan, depth }: CaseTabProps & { plan: Plan; depth:
     { label: 'Duplicate', icon: <Copy size={15} aria-hidden />, disabled: !mayEdit, onSelect: () => setDialog('duplicate') },
     { label: 'Earlier versions', icon: <History size={15} aria-hidden />, onSelect: () => setDialog('versions') },
     { kind: 'separator' },
-    { kind: 'label', label: 'Download' },
-    { label: 'Report (PDF)', icon: <FileText size={15} aria-hidden />, onSelect: () => void run('report', () => api.plans.report(plan.id, { images: [], sections: [] })) },
-    { label: 'Presentation (PPTX)', icon: <Presentation size={15} aria-hidden />, onSelect: () => void run('presentation', () => api.plans.presentation(plan.id, { images: [], sections: [] })) },
-    { label: 'Measurements (CSV)', icon: <FileSpreadsheet size={15} aria-hidden />, onSelect: () => void run('csv', () => api.plans.measurementsCsv(plan.id)) },
+    ...downloads(item, [
+      { label: 'Report (PDF)', icon: <FileText size={15} aria-hidden />, onSelect: () => void run('report', () => api.plans.report(plan.id, { images: [], sections: [] })) },
+      { label: 'Presentation (PPTX)', icon: <Presentation size={15} aria-hidden />, onSelect: () => void run('presentation', () => api.plans.presentation(plan.id, { images: [], sections: [] })) },
+      { label: 'Measurements (CSV)', icon: <FileSpreadsheet size={15} aria-hidden />, onSelect: () => void run('csv', () => api.plans.measurementsCsv(plan.id)) },
+    ]),
     { kind: 'separator' },
     { label: 'Delete plan', icon: <Trash2 size={15} aria-hidden />, danger: true, disabled: !mayEdit, onSelect: () => void remove() },
   ];

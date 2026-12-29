@@ -7,7 +7,7 @@ import { Badge, Button, Checkbox, confirm, Dialog, EmptyState, IconButton, Menu,
 import { api, ApiError } from '@/lib/api/client';
 import type { Job, ReviewStatus, Segmentation, Series } from '@/lib/api/types';
 import { formatDateTime, formatMeasure, formatPercent, formatRelative, plural } from '@/lib/format';
-import { algorithmKindLabel } from '@/lib/labels';
+import { algorithmKindLabel, replacedCorrection } from '@/lib/labels';
 import { queries } from '@/lib/queries';
 import { loadResource, refreshResources, setResource, useResource, type Query } from '@/lib/resource';
 import { describeSeries } from '@/lib/series';
@@ -27,7 +27,7 @@ export function SegmentationTab(props: CaseTabProps) {
   const active = useCaseJobs(item.id, {
     onFinished: (job) => {
       if (job.kind === 'segment') setReport(job);
-      else if (job.kind === 'mesh' && job.status === 'done') toast.success('Model built');
+      else if (job.kind === 'mesh' && job.status === 'done') toast.success('Model built', { description: replacedCorrection(job) });
     },
   }).filter((job) => job.kind === 'segment' || job.kind === 'mesh');
   const [selected, setSelected] = useState<Set<string>>(() => new Set());

@@ -360,11 +360,8 @@ def read_sidecar(path: Path) -> dict[str, Any]:
     result["ContrastAgent"] = bool(
         content.get("ContrastBolusIngredient") or content.get("ContrastBolusAgent")
     )
-    result["Description"] = " ".join(
-        str(content[key])
-        for key in ("SeriesDescription", "ProtocolName")
-        if isinstance(content.get(key), str)
-    )
+    for key in ("SeriesDescription", "ProtocolName"):
+        result[key] = content[key] if isinstance(content.get(key), str) else ""
     return result
 
 

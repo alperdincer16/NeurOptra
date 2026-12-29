@@ -13,7 +13,9 @@ import { tissueOf } from './anatomy';
 import { findMesh, useCase } from './case';
 import { finalId } from './ids';
 import { baseVersion } from './operations';
-import { onFinalIds, planData, stageObjectOf } from './plan';
+import { onFinalIds, planData, stageObjectOf, usePlan } from './plan';
+import { referencedIds } from './plan-data';
+import { useView, view } from './view';
 
 export interface Size {
   areaMm2: number;
@@ -22,6 +24,8 @@ export interface Size {
   overlapMm3?: number;
   /** Parts are inside out and subtract from the volume */
   insideOut?: boolean;
+  /** What the server has taken off the volume already, because parts share it */
+  sharedMm3?: number;
 }
 export interface DeviationResult { versionId: string; referenceId: string; maxMm: number; meanMm: number; p95Mm: number; perVertex: Float32Array }
 interface MeasureState {
@@ -34,6 +38,7 @@ export const useMeasures = create<MeasureState>(() => ({ sizes: {}, quality: {},
 export const resetMeasures = (): void => {
   running.clear();
   useMeasures.setState({ sizes: {}, quality: {}, deviation: null, heat: false }, true);
+  live.heat = null;
 };
 
 onFinalIds((map) => {
@@ -61,9 +66,15 @@ export function sizeOf(object: Placed, sizes = useMeasures.getState().sizes): Si
   }
   return null;
 }
-export const fromVersion = (version: Pick<MeshVersion, 'area_cm2' | 'volume_ml'>): Size => ({ areaMm2: version.area_cm2 * 100, volumeMm3: version.volume_ml === null ? null : version.volume_ml * 1000 });
+export function fromVersion({ area_cm2, volume_ml, quality }: Pick<MeshVersion, 'area_cm2' | 'volume_ml' | 'quality'>): Size {
+  const shared = quality?.overlap_mm3;
+  return { areaMm2: area_cm2 * 100, volumeMm3: volume_ml === null ? null : volume_ml * 1000, ...(typeof shared === 'number' && { sharedMm3: shared }) };
+}
 /** An open surface has no volume that could be wrong. */
 const isComplete = (size: Size | null): boolean => size !== null && (size.volumeMm3 === null || size.overlapMm3 !== undefined);
+
+/** What is still wrong in a volume that parts share `takenOff` of. Both are estimates, so a small difference between them is none. */
+const stillCounted = (overlap: number, takenOff = 0): number => (Math.abs(overlap - takenOff) < 0.1 * takenOff ? 0 : overlap - takenOff);
 
 /** Computes what is not known yet about the size of an object. */
 export async function measureObject(object: Placed): Promise<Size | null> {
@@ -76,8 +87,8 @@ export async function measureObject(object: Placed): Promise<Size | null> {
     // Versions of other steps may not be in memory.
     const data = meshes.exact(object.version_id) ?? (await meshes.load({ id: object.version_id, triangle_count: 0 }, 2));
     const measured = await background.measure(scaled(object.transform) ? transformMesh(data, object.transform) : data);
-    // The figures of the server stay. It does not look for parts that overlap or are inside out.
-    const size = known ? { ...known, overlapMm3: measured.overlapMm3, insideOut: measured.insideOut } : measured;
+    // The figures of the server stay. It does not look for cavities that overlap or for parts that are inside out.
+    const size = known ? { ...known, overlapMm3: stillCounted(measured.overlapMm3, known.sharedMm3), insideOut: measured.insideOut } : measured;
     useMeasures.setState((s) => ({ sizes: { ...s.sizes, [key]: size } }));
     return size;
   } catch {
@@ -181,10 +192,25 @@ export async function compareWith(meshId: string, referenceId: string): Promise<
     const { maxMm, meanMm, p95Mm, perVertex } = await background.deviation(scaled(object.transform) || object.transform.some((v, i) => v !== (i % 5 ? 0 : 1)) ? transformMesh(now, object.transform) : now, reference);
     useMeasures.setState({ deviation: { versionId: object.version_id, referenceId, maxMm, meanMm, p95Mm, perVertex }, heat: true });
     showHeat();
+    dropHeat(); // Something else may have been chosen meanwhile.
   } catch (error) {
     if (hasSession()) toast.error('The versions could not be compared', error);
   }
 }
+/** Colors belong to the structure that was compared: they go when another one is chosen, and when the plan has lost one of the two versions. */
+function dropHeat(): void {
+  const { heat, deviation } = useMeasures.getState();
+  if (!heat || !deviation) return;
+  const { data, corrected } = usePlan.getState().document;
+  const [shown, reference] = [deviation.versionId, deviation.referenceId].map(finalId);
+  const compared = data.stages.flatMap((stage) => stage.objects).find((o) => o.version_id === shown);
+  const chosen = view().selectedMesh;
+  // What the server has stays in the list of versions, also when no step refers to it.
+  const listed = !reference.startsWith('local-') || referencedIds(data).versions.has(reference) || Object.values(corrected).includes(reference);
+  if (!compared || !listed || (chosen && finalId(chosen) !== compared.mesh_id)) showHeat(false);
+}
+useView.subscribe((now, before) => void (now.selectedMesh !== before.selectedMesh && dropHeat()));
+usePlan.subscribe((now, before) => void (now.document !== before.document && dropHeat()));
 /** Tolerance above which a change counts as clinically relevant and is pointed out. */
 export const TOLERANCE_MM = 1;
 /** Distance at which the colors are full. */

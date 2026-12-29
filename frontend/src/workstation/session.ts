@@ -15,6 +15,7 @@ import { GpuMesh } from './engine/scene-renderer';
 import { SliceRenderer } from './engine/slice-renderer';
 import { gridOf, Volume, voxelArray, VolumeTexture } from './engine/volume';
 import { maskEdits } from './masks/edits';
+import { noteWindow } from './state/view';
 
 type Listener = () => void;
 class Emitter {
@@ -118,6 +119,7 @@ export class ImageStore extends Emitter {
       this.makeRoom(bytes);
       const image = { volume, texture: new VolumeTexture(this.gpu, volume), usedAt: performance.now() };
       this.loaded.set(key, image);
+      noteWindow(series, frame, volume.data);
       set({ status: 'ready' });
       return image;
     } catch (error) {
@@ -373,6 +375,8 @@ export class MeshStore extends Emitter {
     if (exact) return Promise.resolve(exact);
     let promise = this.full.get(version.id);
     if (!promise) {
+      // A new attempt: the lists show that it is being loaded, not the old error.
+      if (this.errors.delete(version.id)) this.emit();
       promise = (async () => {
         try {
           if (version.triangle_count > 60_000 && !this.surfaces.has(version.id)) {
@@ -381,7 +385,6 @@ export class MeshStore extends Emitter {
           }
           const data = await this.queue.run(priority, () => this.fetch(version.id, 0));
           await this.accept(version.id, data, false);
-          this.errors.delete(version.id);
           return data;
         } catch (error) {
           if (!this.signal.aborted) {

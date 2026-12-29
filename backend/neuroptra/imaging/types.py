@@ -212,6 +212,7 @@ class GridReference:
     dims: tuple[int, int, int]
     affine: Affine
     frame_of_reference_uid: str | None = None  # as stored: a replaced one if the file was de-identified
+    series_uid: str | None = None  # likewise
 
 
 @dataclass(slots=True)

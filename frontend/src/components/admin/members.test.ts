@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { confirm, toast, type MenuItem } from '@/components/ui';
 import type { Member } from '@/lib/api/types';
-import { loadResource, peekResource } from '@/lib/resource';
+import { dropResources, loadResource, peekResource, setResource } from '@/lib/resource';
 import { entriesOf, signIn, textOf } from '../page.fixtures';
 import { Members } from './members';
 
@@ -16,13 +16,14 @@ vi.mock('@/components/ui', async (original) => ({
 }));
 
 const member = (more: Partial<Member>): Member => ({
-  id: 'quinn', email: 'quinn@hospital.example', full_name: 'Quinn Adler', title: null, specialty: null, role: 'resident', institution: { id: 'i1', name: 'University Hospital' }, email_verified: true, mfa_enabled: false,
+  id: 'quinn', email: 'quinn@hospital.example', full_name: 'Quinn Adler', title: null, specialty: null, affiliation: null, role: 'resident', institution: { id: 'i1', name: 'University Hospital' }, email_verified: true, mfa_enabled: false,
   created_at: '2026-01-05T08:00:00Z', disabled: false, last_login_at: null, case_count: 0, ...more,
 });
 /** The menu of the only member that the page lists. */
 async function menuOf(more: Partial<Member>, settings: { require_mfa: boolean } = { require_mfa: false }) {
   await loadResource({ key: '/institution', load: async () => ({ settings }) });
   await loadResource({ key: '/institution/members', load: async () => [member(more)] });
+  await loadResource({ key: '/system/capabilities', load: async () => ({ features: { email: { available: true, reason: '' } } }) });
   menus.length = 0;
   textOf(createElement(Members));
   return entriesOf(menus[0]);
@@ -78,6 +79,7 @@ describe('the second factor of a member who lost it', () => {
     await vi.waitFor(() => expect(toast.success).toHaveBeenCalled());
     const body = textOf(question().body);
     expect(body).toMatch(/Quinn Adler is signed out everywhere/);
+    expect(body).toMatch(/An email tells them about it\./);
     expect(body).toMatch(/password alone/);
     expect(body).toMatch(/recovery codes stop working/);
     expect(body).not.toMatch(/requires/);
@@ -113,11 +115,37 @@ describe('the second factor of a member who lost it', () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it('shows the refusal of the server as it is', async () => {
+  it('shows the refusal of the server as it is, and reads the list again when somebody else was first', async () => {
     const menu = await menuOf({ mfa_enabled: true });
-    answer(409, { detail: 'This member does not use two-factor authentication.', code: 'mfa_not_enabled' });
+    const spy = vi.fn(async (url: string) => (url.endsWith('/reset-mfa')
+      ? new Response(JSON.stringify({ detail: 'This member does not use two-factor authentication.', code: 'mfa_not_enabled' }), { status: 409, headers: { 'Content-Type': 'application/json' } })
+      : new Response(JSON.stringify([member({ mfa_enabled: false })]), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+    vi.stubGlobal('fetch', spy);
     menu['Remove second factor']!.onSelect();
     await vi.waitFor(() => expect(toast.error).toHaveBeenCalled());
     expect(vi.mocked(toast.error).mock.calls[0]).toEqual(['The second factor was not removed', expect.objectContaining({ message: 'This member does not use two-factor authentication.' })]);
+    await vi.waitFor(() => expect(peekResource<Member[]>('/institution/members')?.[0].mfa_enabled).toBe(false));
+  });
+
+  it('promises an email only where one can be sent', async () => {
+    for (const [email, expected] of [[{ available: false, reason: 'No mail server is configured.' }, /No mail server is set up here, so tell them yourself\./], [undefined, /in their settings\. This is for/]] as const) {
+      const menu = await menuOf({ mfa_enabled: true });
+      setResource<unknown>('/system/capabilities', () => ({ features: { email } }));
+      answer(200, member({}));
+      vi.mocked(confirm).mockClear();
+      menu['Remove second factor']!.onSelect();
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+      expect(textOf(question().body)).toMatch(expected);
+      expect(textOf(question().body)).not.toMatch(/An email tells them/);
+    }
+  });
+
+  it('says nothing about a new one while the rule of the institution is not known', async () => {
+    const menu = await menuOf({ mfa_enabled: true });
+    dropResources('/institution');
+    answer(200, member({}));
+    menu['Remove second factor']!.onSelect();
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+    expect(textOf(question().body)).toMatch(/to sign in again\. An email tells them about it\./);
   });
 });

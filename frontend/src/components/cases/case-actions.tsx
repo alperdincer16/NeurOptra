@@ -2,6 +2,7 @@
 import { Archive, ArchiveRestore, Copy, Pencil, Trash2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { PhiReminder } from '@/components/case/parts';
 import { DialogActions } from '@/components/shell/dialog-actions';
 import { Banner, Button, Checkbox, confirm, Dialog, TextField, toast, type MenuItem } from '@/components/ui';
 import { api } from '@/lib/api/client';
@@ -118,6 +119,7 @@ function DuplicateForm({ item, onDone }: { item: Case; onDone: () => void }) {
       }}
     >
       {message && <Banner tone="danger">{message}</Banner>}
+      <PhiReminder item={item} action="copy it" />
       <TextField label="Name of the copy" autoFocus maxLength={200} value={name} onChange={(event) => setName(event.target.value)} error={fieldError('name')} />
       <TextField label="Case identifier" className="[&_input]:num" maxLength={100} value={identifier} onChange={(event) => setIdentifier(event.target.value)} error={fieldError('case_identifier')} />
       <Checkbox

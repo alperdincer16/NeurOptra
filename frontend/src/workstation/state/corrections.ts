@@ -8,7 +8,7 @@ import { api, ApiError } from '@/lib/api/client';
 import type { Mesh } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
 import { session } from '../session';
-import { caseId, findMesh, putMesh, useCase } from './case';
+import { caseId, findMesh, putMesh, useCase, withSurface } from './case';
 import { finalId, noteFinalIds, remapIds } from './ids';
 import { applyIds, caseVersion, localVersions, onFinalIds, replaced, usePlan, type HistoryEntry, type PlanDocument, type VersionInfo } from './plan';
 import { adoptMeshes, referencedIds } from './plan-data';
@@ -232,7 +232,7 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
       const version = await change(mesh, (base) => api.meshes.addVersion(mesh.id, { kind: 'edited', label: info.label, plan_id: null, parent_version_id: parent, base_version_id: base }, bytes), () => checksum(bytes), gone);
       const now = findMesh(mesh.id) ?? mesh;
       const reconstructions = [...new Set([...now.reconstruction_ids, version.id])];
-      stored(new Map([[id, version.id]]), () => took({ ...now, current_version: version, reconstruction_ids: reconstructions, version_count: mesh.version_count + 1, updated_at: later(mesh.updated_at, version.created_at) }, gone));
+      stored(new Map([[id, version.id]]), () => took({ ...withSurface(now, version), reconstruction_ids: reconstructions, version_count: mesh.version_count + 1, updated_at: later(mesh.updated_at, version.created_at) }, gone));
       // The server answered with the version only. Without the exact record nothing is wrong, only the count of versions.
       await look(mesh.id).catch(() => undefined);
     } else {

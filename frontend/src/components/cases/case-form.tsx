@@ -93,7 +93,7 @@ function CaseForm({ existing, onCancel, onSaved }: { existing?: Case; onCancel: 
             checked={phi}
             onChange={setPhi}
             label="Contains identifying patient data"
-            description="Turn this on if the name, the notes or the files could identify a patient. You are then reminded before you share or export."
+            description="Turn this on if the name, the notes or the files could identify a patient. The case then carries a badge, and you are reminded before you share or export it."
           />
         </div>
       </div>

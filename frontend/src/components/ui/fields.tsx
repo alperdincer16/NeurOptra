@@ -154,8 +154,8 @@ export function Checkbox({ checked, onChange, label, description, disabled }: { 
       <RadixCheckbox.Root id={id} checked={checked} onCheckedChange={(state) => onChange(state === true)} disabled={disabled} className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-sm border border-line-strong bg-surface data-[state=checked]:border-accent data-[state=checked]:bg-accent disabled:opacity-45">
         <RadixCheckbox.Indicator><Check size={12} strokeWidth={3} className="text-accent-ink" aria-hidden /></RadixCheckbox.Indicator>
       </RadixCheckbox.Root>
-      <label htmlFor={id} className={clsx('text-sm', disabled ? 'opacity-55' : 'cursor-pointer')}>
-        {label}
+      <label htmlFor={id} className={clsx('text-sm', !disabled && 'cursor-pointer')}>
+        <span className={clsx(disabled && 'opacity-55')}>{label}</span>
         {description && <span className="block text-[13px] text-dim">{description}</span>}
       </label>
     </div>
@@ -166,8 +166,8 @@ export function Switch({ checked, onChange, label, description, disabled }: { ch
   const id = useId();
   return (
     <div className="flex items-start justify-between gap-4">
-      <label htmlFor={id} className={clsx('text-sm', disabled ? 'opacity-55' : 'cursor-pointer')}>
-        <span className="font-medium">{label}</span>
+      <label htmlFor={id} className={clsx('text-sm', !disabled && 'cursor-pointer')}>
+        <span className={clsx('font-medium', disabled && 'opacity-55')}>{label}</span>
         {description && <span className="block text-[13px] text-dim">{description}</span>}
       </label>
       <RadixSwitch.Root id={id} checked={checked} onCheckedChange={onChange} disabled={disabled} className="relative mt-0.5 h-5 w-9 shrink-0 rounded-full border border-line-strong bg-raised transition-colors data-[state=checked]:border-accent data-[state=checked]:bg-accent disabled:cursor-not-allowed disabled:opacity-45">

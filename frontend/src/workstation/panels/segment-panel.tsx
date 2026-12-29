@@ -10,6 +10,7 @@ import {
 import { api, ApiError } from '@/lib/api/client';
 import type { Segmentation, SegmentationCapability, SegmentationVersion, Series } from '@/lib/api/types';
 import { formatDateTime, formatMeasure, formatMm, formatPercent, plural } from '@/lib/format';
+import { replacedCorrection } from '@/lib/labels';
 import { surfaceToleranceMm } from '@/lib/masks/measure';
 import { threshold } from '@/lib/masks/ops';
 import { useMasks } from '../hooks';
@@ -156,12 +157,13 @@ function SegmentationRow({ segmentation: s, selected }: { segmentation: Segmenta
       {s.review_status === 'approved' && <Check size={13} className="text-ok" aria-label="Approved" />}
       {s.review_status === 'rejected' && <X size={13} className="text-danger" aria-label="Rejected" />}
       <span className="num shrink-0 text-xs text-dim">{formatMeasure(liveVolumeMl(s), 'mL')}</span>
-      <Menu align="end" trigger={<button type="button" aria-label={`Actions for ${s.name}`} onClick={(e) => e.stopPropagation()} className="flex size-5 items-center justify-center rounded-sm text-faint opacity-0 hover:text-text focus-visible:opacity-100 group-hover/row:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100"><MoreHorizontal size={14} /></button>} items={[
+      {/* A click on an entry reaches the row as well, although the menu is not drawn inside it. It must not choose the mask. */}
+      <span onClick={(e) => e.stopPropagation()} className="flex shrink-0"><Menu align="end" trigger={<button type="button" aria-label={`Actions for ${s.name}`} className="flex size-5 items-center justify-center rounded-sm text-faint opacity-0 hover:text-text focus-visible:opacity-100 group-hover/row:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100"><MoreHorizontal size={14} /></button>} items={[
         { label: 'Rename', disabled: readOnly, onSelect: () => setTimeout(() => setEditing(true), 30) },
         { label: 'Duplicate', disabled: readOnly, onSelect: () => void duplicate(s) },
         { kind: 'separator' },
         { label: 'Delete', danger: true, disabled: readOnly, onSelect: () => void remove() },
-      ]} />
+      ]} /></span>
     </div>
   );
 }
@@ -222,7 +224,7 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
     try {
       const done = await track(await api.segmentations.buildMesh(s.id, { smoothing }));
       if (done.status === 'failed') toast.error('The surface was not built', new Error(done.error ?? ''));
-      else toast.success(`Surface of “${s.name}” is ready`);
+      else toast.success(`Surface of “${s.name}” is ready`, { description: replacedCorrection(done) });
     } catch (e) {
       toast.error('The surface was not built', e);
     }

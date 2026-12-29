@@ -40,7 +40,7 @@ export function SiteHeader() {
   return (
     <header className="sticky top-0 z-40 border-b border-line bg-surface">
       <div className={clsx(pageWidth, 'flex h-13 items-center gap-3')}>
-        <Link href={user ? '/cases' : '/'} aria-label={user ? 'NeurOptra, all cases' : 'NeurOptra, start page'} className="mr-3 rounded-sm">
+        <Link href={user ? '/cases' : '/'} aria-label={user ? 'NeurOptra, all cases' : 'NeurOptra, start page'} className="mr-3 flex rounded-sm">
           <Logo size={22} />
         </Link>
         <nav aria-label="Main" className="hidden h-full items-stretch gap-1 md:flex">

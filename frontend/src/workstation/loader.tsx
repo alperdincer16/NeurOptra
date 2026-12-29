@@ -12,4 +12,4 @@ const Workstation = dynamic(() => import('./workstation').then((m) => m.Workstat
   ),
 });
 
-export const WorkstationLoader = (props: { caseId: string; planId: string | null }) => <Workstation {...props} />;
+export const WorkstationLoader = (props: { caseId: string; planId: string | null; commentId: string | null }) => <Workstation {...props} />;

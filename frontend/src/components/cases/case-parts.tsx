@@ -10,7 +10,11 @@ import { refreshResources } from '@/lib/resource';
 import { JobProgress, useCaseJobs } from './jobs';
 
 export const casePath = (id: string) => `/cases/${id}`;
-export const workstationPath = (id: string, planId?: string) => `/cases/${id}/workstation${planId ? `?plan=${encodeURIComponent(planId)}` : ''}`;
+/** The workstation, with a certain plan, or where a comment leads to. */
+export function workstationPath(id: string, planId?: string, commentId?: string): string {
+  const query = new URLSearchParams({ ...(planId && { plan: planId }), ...(commentId && { comment: commentId }) }).toString();
+  return `/cases/${id}/workstation${query && `?${query}`}`;
+}
 
 /** Something to look at in the workstation. */
 export const hasContent = (item: Case) => item.counts.series + item.counts.meshes > 0;
@@ -55,6 +59,7 @@ export function Modalities({ item }: { item: Case }) {
 export function CaseBadges({ item }: { item: Case }) {
   return (
     <>
+      {item.contains_phi && <Badge tone="warn">Identifying data</Badge>}
       {item.status === 'archived' && <Badge>Archived</Badge>}
       {item.is_sample && <Badge tone="accent">Sample</Badge>}
       {item.permission !== 'owner' && <Badge tone="auto">{item.permission === 'edit' ? 'Shared, can edit' : 'Shared, view only'}</Badge>}

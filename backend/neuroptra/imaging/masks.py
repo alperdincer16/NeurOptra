@@ -363,7 +363,7 @@ def fit(
     order += [n for n in range(len(references)) if n not in order]
     grids = []
     for n in order:
-        item, series = references[n], getattr(references[n], "series_uid", None)
+        item, series = references[n], references[n].series_uid
         grids.append(_Target(n, None, item.dims, item.affine, item.frame_of_reference_uid, series))
     grids += [
         _Target(None, n, volume.dims, volume.affine, volume.frame_of_reference_uid, volume.series_uid)

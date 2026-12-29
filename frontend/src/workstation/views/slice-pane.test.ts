@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Series, StageObject, Vec3 } from '@/lib/api/types';
 import { IDENTITY, transformPoint } from '@/lib/vec';
+import { live } from '../engine/live';
 import { prepareMesh } from '../engine/mesh-prep';
 import { GpuMesh } from '../engine/scene-renderer';
 import { sphereMesh } from '../engine/shapes';
@@ -9,8 +10,10 @@ import { gridCenter, gridOf, sliceRange } from '../engine/volume';
 import { resetCase, useCase } from '../state/case';
 import { resetPlan, usePlan } from '../state/plan';
 import { resetView, restoreView, savedView, setView, sliceAxes, view, type SliceKind } from '../state/view';
+import { registerTool } from '../tools/types';
 import type { PanePointer } from './pane';
 import { compareSeries, countingDirection, inSecondPane, SlicePane, wheelSteps } from './slice-pane';
+import { recordingContext } from './canvas.fixtures';
 
 /** The stores of an open workstation; each test puts in what it needs. */
 const stores = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
@@ -19,7 +22,7 @@ vi.mock('../session', async (original) => ({ ...(await original<typeof import('.
 const I4 = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
 /** A straight grid; a negative spacing counts its voxels against the world axis. */
 const series = (id: string, dims: Vec3 = [256, 256, 24], spacing: Vec3 = [0.9, 0.9, 6], origin: Vec3 = [-115, -115, -70]): Series => ({
-  id, description: id, sequence: 'OTHER', frames: 1, dims, spacing: spacing.map(Math.abs), unit: '',
+  id, description: id, sequence: 'OTHER', metadata: {}, frames: 1, dims, spacing: spacing.map(Math.abs), unit: '',
   affine: [[spacing[0], 0, 0, origin[0]], [0, spacing[1], 0, origin[1]], [0, 0, spacing[2], origin[2]], [0, 0, 0, 1]],
   to_world: I4, window: { center: 500, width: 1000 }, intensity: { min: 0, max: 1000, p01: 0, p50: 100, p99: 900 },
 }) as unknown as Series;
@@ -37,17 +40,6 @@ function pane(kind: SliceKind, compare = false): TestPane {
   return Object.assign(Object.create(SlicePane.prototype) as object, { kind, compare, width: 500, height: 400, wheelRest: 0, contourCache: new Map() }) as unknown as TestPane;
 }
 const pointer: PanePointer = { x: 10, y: 10, button: 0, buttons: 0, shift: false, alt: false, ctrl: false, clicks: 1, touch: false };
-
-/** A drawing context that records the texts and the paths that are stroked. */
-function recordingContext() {
-  const texts: string[] = [];
-  const stroked: unknown[] = [];
-  const ctx = new Proxy({}, {
-    get: (_target, key) => (key === 'fillText' ? (text: string) => texts.push(text) : key === 'stroke' ? (path?: unknown) => stroked.push(path) : key === 'measureText' ? () => ({ width: 10 }) : () => undefined),
-    set: () => true,
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, texts, stroked };
-}
 
 beforeEach(() => {
   resetCase();
@@ -371,5 +363,123 @@ describe('outlines of surfaces on a slice', () => {
     expect(requested).toEqual([]);
     // Dark underlay and colored line of one outline.
     expect(stroked).toHaveLength(2);
+  });
+});
+
+describe('an enlarged slice', () => {
+  /** The part of the constructor that follows the crosshair, for a pane without a page around it */
+  const following = (kind: SliceKind) => {
+    const it = pane(kind) as unknown as { gesture: unknown; follow(from: Vec3, to: Vec3): void; toPane(p: Vec3): { x: number; y: number } };
+    return (cursor: Vec3) => {
+      const from = view().cursor;
+      setView({ cursor });
+      it.follow(from, cursor);
+      return it.toPane(cursor);
+    };
+  };
+  beforeEach(() => {
+    useCase.setState({ series: [series('T1')] });
+    setView({ seriesId: 'T1' });
+  });
+
+  it('moves along when a click elsewhere takes the crosshair out of it', () => {
+    setView({ slices: { ...view().slices, axial: { center: [0, 0, 0], mmPerPixel: 0.1 } } }); // 50 by 40 mm
+    const click = following('axial');
+    expect(click([10, 5, 20])).toMatchObject({ x: 150 }); // still in view: the picture stays (patient's right on the left)
+    expect(view().slices.axial.center).toEqual([0, 0, 0]);
+    expect(click([41, 32, 40])).toMatchObject({ x: 250, y: 200 });
+    // The coronal pane shows the whole image and has nothing to do.
+    expect(following('coronal')([60, 0, 0])).toBeTruthy();
+    expect(view().slices.coronal.center).toBeNull();
+  });
+
+  it('stays where somebody moved it while they go on slice by slice', () => {
+    setView({ cursor: [0, 0, 0], slices: { ...view().slices, axial: { center: [60, 60, 0], mmPerPixel: 0.1 } } });
+    const step = following('axial');
+    step([0, 0, 6]);
+    step([0, 3, 6]);
+    expect(view().slices.axial.center).toEqual([60, 60, 0]);
+    // Much deeper, after a click on the model, but hardly to the side: the picture stays where it is.
+    step([0, 6, -30]);
+    expect(view().slices.axial.center).toEqual([60, 60, 0]);
+    step([0, 40, -30]);
+    expect(view().slices.axial.center).toEqual([0, 40, -30]);
+  });
+});
+
+describe('what a slice does by itself', () => {
+  const at: PanePointer = { ...pointer, x: 250, y: 200 };
+  const working = () => {
+    const calls: string[] = [];
+    registerTool({ id: 'test-slice', works: 'both', down: () => void calls.push('down'), move: () => void calls.push('move'), up: () => void calls.push('up'), hover: () => void calls.push('hover') });
+    setView({ tool: 'test-slice' });
+    const target = Object.assign(pane('axial'), { element: { style: {} }, invalidateOverlay: () => undefined, pointer: null, gesture: null }) as unknown as Record<'onDown' | 'onUp' | 'onHover', (p: PanePointer) => void> & { onMove(p: PanePointer, dx: number, dy: number): void };
+    return () => {
+      target.onHover(at);
+      target.onDown(at);
+      target.onMove({ ...at, x: 260 }, 10, 0);
+      target.onUp({ ...at, x: 260 });
+      return calls.splice(0);
+    };
+  };
+  beforeEach(() => {
+    useCase.setState({ series: [series('T1'), series('FLAIR')] });
+    setView({ seriesId: 'T1', crosshair: false });
+  });
+  afterEach(() => {
+    live.playback = null;
+  });
+
+  it('lets no tool work while the steps play', () => {
+    const drag = working();
+    expect(drag()).toEqual(['hover', 'down', 'move', 'up']);
+    live.playback = {} as typeof live.playback;
+    expect(drag()).toEqual([]);
+    live.playback = null;
+    expect(drag()).toEqual(['hover', 'down', 'move', 'up']);
+  });
+
+  it('asks for images that are not there, and leaves those alone that failed', () => {
+    const load = vi.fn(async () => undefined);
+    const states: Record<string, { status: string } | null> = { T1: null, FLAIR: { status: 'error' } };
+    stores.current = { gpu: { begin: () => undefined, present: () => undefined }, slices: { draw: () => undefined }, masks: { volumes: new Map() }, images: { peek: () => null, state: (id: string) => states[id], load } };
+    setView({ fusion: { ...view().fusion, seriesId: 'FLAIR' } });
+    const target = pane('axial') as unknown as { drawImage(width: number, height: number): void };
+    target.drawImage(500, 400);
+    expect(load.mock.calls.map(([asked]: unknown[]) => (asked as Series).id)).toEqual(['T1']);
+    states.T1 = { status: 'error' };
+    target.drawImage(500, 400);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the text in a slice', () => {
+  it('names the volume of a series with several', () => {
+    const dwi = { ...series('DWI'), sequence: 'DWI', frames: 2, metadata: { b_values: [0, 1000] } } as unknown as Series;
+    useCase.setState({ series: [dwi] });
+    setView({ seriesId: 'DWI' });
+    stores.current = { images: { peek: () => null, state: () => null } };
+    const { ctx, texts } = recordingContext();
+    const shown = pane('axial');
+    shown.drawLabels(ctx, shown.plane()!);
+    expect(texts).toContain('Volume 2 of 2, b = 1,000 s/mm²');
+  });
+  it('names what lies over the main image, with its volume', () => {
+    const dwi = { ...series('DWI'), sequence: 'DWI', frames: 2, metadata: { b_values: [0, 1000] } } as unknown as Series;
+    useCase.setState({ series: [series('T1'), dwi, { ...series('x'), description: '' }] });
+    stores.current = { images: { peek: () => null, state: () => null } };
+    const written = (compare = false) => {
+      const { ctx, texts } = recordingContext();
+      const shown = pane('axial', compare);
+      shown.drawLabels(ctx, shown.plane()!);
+      return texts;
+    };
+    setView({ seriesId: 'T1', fusion: { ...view().fusion, seriesId: 'DWI' } });
+    expect(written()).toContain('Overlay DWI, volume 2 of 2, b = 1,000 s/mm²');
+    expect(written(true).join()).not.toContain('Overlay'); // the second pane shows one series
+    setView({ fusion: { ...view().fusion, seriesId: 'x' } });
+    expect(written()).toContain('Overlay Unnamed series');
+    setView({ fusion: { ...view().fusion, seriesId: null } });
+    expect(written().join()).not.toContain('Overlay');
   });
 });

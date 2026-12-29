@@ -86,7 +86,7 @@ export abstract class Pane {
     }
     if (this.imageStale) {
       this.imageStale = false;
-      this.drawImage(w, h);
+      this.drawImage(this.imageContext, w, h);
     }
     if (this.overlayStale) {
       this.overlayStale = false;
@@ -98,8 +98,8 @@ export abstract class Pane {
     }
   };
 
-  /** Device pixels */
-  protected abstract drawImage(width: number, height: number): void;
+  /** Device pixels. `target` is the canvas on the page or that of a picture. */
+  protected abstract drawImage(target: CanvasRenderingContext2D, width: number, height: number): void;
   /** CSS pixels */
   protected abstract drawOverlay(ctx: CanvasRenderingContext2D): void;
   protected abstract onDown(p: PanePointer): void;
@@ -111,6 +111,18 @@ export abstract class Pane {
   /** Two fingers: movement of their middle and change of their distance */
   protected abstract onPinch(dx: number, dy: number, scale: number, turn: number): void;
   protected onDoubleClick(_p: PanePointer): void {}
+
+  /** The picture as shown, drawn once more with `ratio` pixels for one of the page. What is on the page stays as it is. */
+  picture(ratio: number): HTMLCanvasElement {
+    const out = document.createElement('canvas');
+    out.width = Math.round(this.width * ratio);
+    out.height = Math.round(this.height * ratio);
+    const ctx = out.getContext('2d')!;
+    this.drawImage(ctx, out.width, out.height);
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    this.drawOverlay(ctx);
+    return out;
+  }
 
   /** The picture as shown, for thumbnails and quick screenshots. */
   snapshot(): HTMLCanvasElement {
@@ -209,7 +221,9 @@ export function setPaper(canvas: HTMLCanvasElement, background: string): void {
   if (0.3 * r + 0.59 * g + 0.11 * b > 140) onPaper.add(canvas);
   else onPaper.delete(canvas);
 }
-const PLAIN = /^#(ffffff|e6ecf5)$/;
+const PLAIN = /^#(ffffff|e6ecf5|cfd9e8)$/;
+/** For lettering of second rank, still bright enough to be read on tissue */
+export const QUIET = '#cfd9e8';
 
 /** Text that stays readable on bright and dark parts of an image. */
 export function drawText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, options: { color?: string; font?: string; align?: CanvasTextAlign; baseline?: CanvasTextBaseline } = {}): void {
@@ -217,10 +231,10 @@ export function drawText(ctx: CanvasRenderingContext2D, text: string, x: number,
   ctx.textAlign = options.align ?? 'left';
   ctx.textBaseline = options.baseline ?? 'alphabetic';
   ctx.lineJoin = 'round';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 4;
   const color = options.color ?? '#e6ecf5';
   const paper = onPaper.has(ctx.canvas);
-  ctx.strokeStyle = paper ? 'rgba(255, 255, 255, 0.9)' : 'rgba(5, 9, 16, 0.85)';
+  ctx.strokeStyle = paper ? 'rgba(255, 255, 255, 0.92)' : 'rgba(5, 9, 16, 0.92)';
   ctx.strokeText(text, x, y);
   ctx.fillStyle = paper && PLAIN.test(color) ? '#1b2536' : color;
   ctx.fillText(text, x, y);

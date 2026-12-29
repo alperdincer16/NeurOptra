@@ -2,7 +2,7 @@
 import clsx from 'clsx';
 import { AlertTriangle, Info, XCircle } from 'lucide-react';
 import { Fragment, type ReactNode } from 'react';
-import { Banner, Button, Spinner } from '@/components/ui';
+import { Banner, Button, Spinner, type MenuItem } from '@/components/ui';
 import type { Case, Severity, Warning } from '@/lib/api/types';
 import type { Resource } from '@/lib/resource';
 
@@ -89,6 +89,17 @@ export function Fact({ label, children, className }: { label: string; children: 
 export const Swatch = ({ color, className }: { color: string; className?: string }) => (
   <span aria-hidden className={clsx('inline-block size-3 shrink-0 rounded-sm', className)} style={{ background: color }} />
 );
+
+const REMINDER = 'export-reminder';
+/**
+ * Downloads that start from a menu, without a dialog, below the same reminder. Each of them refers to it, for those who
+ * go from entry to entry and have the menu read out.
+ */
+export const downloads = (item: Case, entries: Extract<MenuItem, { onSelect: () => void }>[]): MenuItem[] => [
+  { kind: 'label', label: 'Download' },
+  ...(item.contains_phi ? [{ kind: 'label' as const, label: <span id={REMINDER} className="block max-w-56 text-[13px] leading-snug text-warn">This case contains identifying data. Check that you are allowed to export it.</span> }] : []),
+  ...entries.map((entry) => (item.contains_phi ? { ...entry, describedBy: REMINDER } : entry)),
+];
 
 /** Reminder in front of everything that takes data out of the case. */
 export function PhiReminder({ item, action }: { item: Case; action: string }) {

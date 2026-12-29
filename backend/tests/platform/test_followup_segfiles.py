@@ -203,3 +203,53 @@ def test_scans_that_follow_a_segmentation_are_told_apart(alice, every_slice):
     assert not _is_aligned(alice, other)
     [scan] = alice.upload(case, _files(images))["result"]["series_ids"]
     assert _is_aligned(alice, scan) and not _is_aligned(alice, other)
+
+
+def _with(files: dict[str, bytes], **changes: str) -> dict[str, bytes]:
+    """The same files with other header values."""
+    found = {}
+    for name, content in files.items():
+        dataset, changed = pydicom.dcmread(io.BytesIO(content)), io.BytesIO()
+        for keyword, value in changes.items():
+            setattr(dataset, keyword, value)
+        dataset.save_as(changed)
+        found[name] = changed.getvalue()
+    return found
+
+
+@pytest.mark.parametrize("silent", ["the mask", "the scan"])
+@pytest.mark.parametrize("deidentify", [True, False], ids=["removed", "kept"])
+def test_a_segmentation_says_that_its_scan_is_not_in_the_case(alice, silent, deidentify):
+    """Without a frame of reference in one of the files, only the series that the mask names can tell."""
+    case, scan, drawn = alice.case(), _files(_scan()), _drawn_on(_scan())
+    if silent == "the mask":
+        drawn = _with(drawn, FrameOfReferenceUID="")
+    else:
+        scan = _with(scan, FrameOfReferenceUID="")
+    alice.upload(case, scan, deidentify=deidentify)
+    result = alice.upload(case, drawn, deidentify=deidentify)["result"]
+    [warning] = result["warnings"]
+    assert warning["code"] == "source_series_missing"
+    segmentation, _, _ = _segmentation(alice, result)
+    assert segmentation["limitations"] == [warning["message"]]
+
+
+def test_a_segmentation_with_a_frame_of_its_own_finds_the_scan_that_it_names(alice):
+    case, images = alice.case(), _scan()
+    [scan] = alice.upload(case, _files(images))["result"]["series_ids"]
+    drawn = _with(_drawn_on(images), FrameOfReferenceUID=generate_uid())
+    result = alice.upload(case, drawn)["result"]
+    segmentation, _, center = _segmentation(alice, result)
+    assert segmentation["series_id"] == scan and not result["warnings"]
+    assert np.linalg.norm(center - TUMOR) < 0.5
+
+
+def test_a_segmentation_on_every_second_one_of_overlapping_slices_stays_as_it_was_drawn(alice):
+    """The slices are 4 mm thick and 2 mm apart, so by the file nothing is missing between the outlines."""
+    case, images = alice.case(), _scan(distance=2.0)
+    alice.upload(case, _files(images))
+    result = alice.upload(case, _without_distance(_drawn_on(images, step=2)))["result"]
+    assert [entry["code"] for entry in result["warnings"]] == ["undrawn_slices"]
+    segmentation, _, _ = _segmentation(alice, result)
+    drawn = sum(np.count_nonzero(_inside(_points(image))) for image in images[::2])
+    assert segmentation["voxel_count"] == drawn

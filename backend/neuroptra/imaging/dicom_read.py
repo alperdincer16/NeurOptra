@@ -59,7 +59,7 @@ from neuroptra.imaging.dicom_stack import (
 )
 from neuroptra.imaging.dicom_tags import number_of, text_of, value_of
 from neuroptra.imaging.geometry import LPS_TO_RAS, canonicalize, plane_of
-from neuroptra.imaging.naming import body_part, clean_description, mentions_contrast
+from neuroptra.imaging.naming import body_part, clean_description
 from neuroptra.imaging.types import (
     Cancelled,
     DataWarning,
@@ -296,9 +296,7 @@ def _origin(volume: Volume, index: int, stack: Stack) -> Origin:
         complete &= moment is not None
         if moment is not None:
             acquisitions.add((text_of(file.dataset, "AcquisitionNumber"), *moment))
-    text = f"{text_of(dataset, 'SeriesDescription')} {text_of(dataset, 'ProtocolName')}"
-    agent = agent_given(_agent(dataset))
-    said = mentions_contrast(text)
+    known = volume.metadata.get("contrast_agent")
     return Origin(
         volume,
         index,
@@ -312,7 +310,7 @@ def _origin(volume: Volume, index: int, stack: Stack) -> Origin:
         frozenset(acquisitions) if complete else frozenset(),
         frozenset(instances),
         frozenset(source for source in sources if source),
-        [state for state in (said if said is not None else agent,) if state is not None],
+        [known] if isinstance(known, bool) else [],
     )
 
 
@@ -684,7 +682,6 @@ def _describe(
     shown = deidentify(copy.deepcopy(dataset), reader.salt) if options.deidentify else dataset
     if float(data.min()) == float(data.max()):
         raise ImagingError("empty_volume", "Every pixel of the series has the same value; it is empty.")
-    raw_text = f"{text_of(dataset, 'SeriesDescription')} {text_of(dataset, 'ProtocolName')}".strip()
     weights = tuple(sets[t][0].b_value for t in range(len(sets)))
     b_values = tuple(value for value in weights if value is not None)
     vectors = {frames[0].b_vector for frames in sets if frames[0].b_vector and (frames[0].b_value or 0) > 50}
@@ -697,7 +694,8 @@ def _describe(
     found = classify(
         Acquisition(
             modality=middle.file.modality,
-            text=raw_text,
+            text=text_of(dataset, "SeriesDescription"),
+            protocol=text_of(dataset, "ProtocolName"),
             image_type=middle.image_type,
             scanning_sequence=as_strings(value_of(dataset, "ScanningSequence"))
             or _enhanced_sequence(dataset),

@@ -179,7 +179,7 @@ export function Details({ mesh, mayEdit }: { mesh: Mesh; mayEdit: boolean }) {
         </table>
         <p className="mt-2 text-[13px] text-dim">
           {mesh.origin === 'imaging' && mesh.source_method ? sourceLabel[mesh.source_method] : originLabel[mesh.origin]}. {original.deviation && `The original was compared with the edge of the segmented voxels, allowing ${formatMm(original.deviation.tolerance_mm)}. `}
-          {changed && 'The current version was compared with the original.'}
+          {changed && (current.deviation ? 'The current version was compared with the original.' : 'How far the current version is from the original was not measured.')}
           {mesh.outdated && ' The segmentation has changed since this model was built; rebuild it on the Segmentation tab.'}
         </p>
         <Findings version={current} />
@@ -218,22 +218,26 @@ function Findings({ version }: { version: MeshVersion }) {
   );
 }
 
+/** Makes an earlier version current again, unless somebody else has changed the model since it was listed. */
+export async function restoreVersion(mesh: Mesh, version: MeshVersion): Promise<void> {
+  try {
+    replace(await api.meshes.restore(mesh.id, version.id, mesh.current_version.id));
+    toast.success(version.kind === 'original' ? 'Original restored' : `Version ${version.number} restored`, { description: 'The other versions are kept.' });
+  } catch (cause) {
+    toast.error('The version was not restored', cause);
+    // Somebody else was faster: show what is current now, before anything is restored on top of it.
+    if (cause instanceof ApiError && cause.code === 'version_conflict') await Promise.all([loadResource(queries.meshes(mesh.case_id), true), refreshResources(`/meshes/${mesh.id}/`)]);
+  }
+}
+
 function Versions({ mesh, mayEdit }: { mesh: Mesh; mayEdit: boolean }) {
   const query: Query<MeshVersion[]> = { key: `/meshes/${mesh.id}/versions?${mesh.version_count}`, load: () => api.meshes.versions(mesh.id) };
   const versions = useResource(query);
   const [restoring, setRestoring] = useState<string | null>(null);
   const restore = async (version: MeshVersion) => {
     setRestoring(version.id);
-    try {
-      // Refused when another version than the one shown here as current is current by now.
-      replace(await api.meshes.restore(mesh.id, version.id, mesh.current_version.id));
-      toast.success(version.kind === 'original' ? 'Original restored' : `Version ${version.number} restored`, { description: 'The other versions are kept.' });
-    } catch (cause) {
-      toast.error('The version was not restored', cause);
-      if (cause instanceof ApiError && cause.status === 409) void loadResource(queries.meshes(mesh.case_id), true);
-    } finally {
-      setRestoring(null);
-    }
+    await restoreVersion(mesh, version);
+    setRestoring(null);
   };
   return (
     <div>

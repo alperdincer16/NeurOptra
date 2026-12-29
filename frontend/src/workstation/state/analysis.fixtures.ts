@@ -65,6 +65,10 @@ export interface BenchSetup {
   tracts?: Record<string, { lines: Streamlines; inFile?: number; loaded?: boolean; gone?: boolean }>;
 }
 
+/** The stores of images and masks, in which everything has arrived. A test replaces what it is about in `session()`. */
+const IMAGES = { load: async (): Promise<unknown> => null, subscribe: () => () => undefined };
+const MASKS = { load: async (): Promise<void> => undefined, arriving: (_id: string) => false, isLoaded: () => true, error: (_id: string): string | null => null };
+
 /**
  * Opens a case with these structures in a plan of one step. The key is the id and the structure
  * of each; its version is `<id>-v1`. Vessels and the like are critical, as in a new plan.
@@ -73,7 +77,7 @@ export async function openBench(parts: Record<string, MeshData>, { notLoaded = [
   const engine = { ...createGeometryEngine(), ...surgeryOps, ...analysisOps } as unknown as GeometryClient;
   const signal = new AbortController().signal;
   const meshes = new sessionModule.MeshStore(engine, signal);
-  holder.current = { geometry: engine, background: engine, meshes, signal };
+  holder.current = { geometry: engine, background: engine, meshes, signal, images: { ...IMAGES }, masks: { ...MASKS } };
   const records = Object.entries(parts).map(([id, mesh]) => ({
     id, name: id[0].toUpperCase() + id.slice(1), structure: id, group: 'anatomy', plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null,
     current_version: { id: `${id}-v1`, triangle_count: mesh.indices.length / 3 }, original_version: { id: `${id}-v1` }, reconstruction_ids: [`${id}-v1`], version_count: 1, ...changes[id],

@@ -9,13 +9,13 @@ import { formatCount, formatMm, formatPercent, plural } from '@/lib/format';
 import { breachGrade } from '@/lib/surgery/screw';
 import { along, dist, dot, formatPoint, normalize, pathLength, scale, sub } from '@/lib/vec';
 import { canalAt, withCorridor } from '../state/access';
-import { analyzeTrajectory, cutsInto, meetsLine, openSurface, presentName, summarize, tumorTarget, useAnalysis, withPresentNames, type Clearance, type TrajectoryAnalysis } from '../state/analysis';
+import { analysisKey, analyzeTrajectory, cutsInto, meetsLine, notInModel, openSurface, pathAngles, presentName, sharpestBend, summarize, tumorTarget, useAnalysis, withPresentNames, type Clearance, type TrajectoryAnalysis } from '../state/analysis';
 import { tissueOf } from '../state/anatomy';
 import { useCase, findMesh } from '../state/case';
 import { currentAnalysis } from '../state/current-analysis';
 import { openMeaning } from '../state/distances';
 import { isEstimated } from '../state/kept';
-import { canalBreach, isMarginKept, keepMargin, marginTone, outdatedMargins, passingText, summaryTone, updateMargins } from '../state/margins';
+import { canalBreach, isMarginKept, keepMargin, marginTone, onlyRenamed, outdatedMargins, passingText, summaryTone, updateMargins } from '../state/margins';
 import { currentStage, usePlan, useStage } from '../state/plan';
 import { removeTrajectory, updateTrajectory } from '../state/objects';
 import { acpcCoordinates, formatAcPc, type AcPc } from '../state/stereotaxy';
@@ -51,12 +51,23 @@ function useFindings(id: string): TrajectoryAnalysis | undefined {
   }, [analysis, meshes, tractograms]);
 }
 
+/** What the margins of a path are measured from */
+function measuredFrom({ corridor, implant }: Pick<Trajectory, 'corridor' | 'implant'>): string {
+  if (corridor.shape !== 'none') return 'Smallest distance between the wall of the corridor and each surface. A corridor starts in front of the entry, as “Open corridor” does.';
+  return implant ? `Smallest distance between the surface of the ${implant.kind} and each structure.` : 'Smallest distance between the path and each surface.';
+}
+
 export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
-  const analysis = useFindings(t.id);
+  const last = useFindings(t.id);
   const stage = useStage();
   const readOnly = useCase((s) => s.readOnly);
   const acpc = usePlan((s) => s.document.data.acpc);
   const tool = useView((s) => s.tool);
+  // The last analysis can be that of another step, or of before a change. Only that of the path and the anatomy as they are tells of conflicts.
+  const measured = withCorridor(t, tool);
+  const analysis = currentAnalysis(measured, stage);
+  const failed = !analysis && last?.status === 'error' && last.key === analysisKey(measured, stage);
+  const angles = pathAngles(t.points);
   const straight = t.points.length === 2;
   const setPoint = (index: number, point: Vec3) => updateTrajectory(t.id, { points: fitImplant({ points: t.points.with(index, point), implant: t.implant }) }, index ? 'Move target' : 'Move entry', false);
   const center = tumorCenter(t.points[t.points.length - 1]);
@@ -69,6 +80,10 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
   const updatable = outdated.filter((m) => present?.some((c) => c.id === m.structure_id));
   // Why something could not be compared stands above the table already.
   const missing = outdated.filter((m) => !updatable.includes(m) && !unchecked.some((u) => u.id === m.structure_id)).map((m) => presentName(m.structure_id ?? '', m.label));
+  const renamed = !!present && onlyRenamed(outdated, t, present, stage);
+  // While the path is measured again the rows of before stay, dimmed, so that the table does not jump at every step of a drag.
+  const rows = analysis?.structures ?? (failed ? [] : (last?.structures ?? []));
+  const absent = notInModel(stage);
   return (
     <>
       <Section title={t.name} id="ws-trajectory" actions={
@@ -79,16 +94,16 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
       }>
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
           <dt className="text-dim">Length</dt>
-          <dd className="num text-right">{analysis ? formatMm(analysis.lengthMm) : '–'}</dd>
+          <dd className="num text-right">{formatMm(pathLength(t.points))}</dd>
           <dt className="text-dim"><Tooltip title="Angle to the anatomical planes" description="Between the line from entry to target and the sagittal, coronal and axial plane."><span className="underline decoration-line-strong decoration-dotted underline-offset-2">Angles S / C / A</span></Tooltip></dt>
-          <dd className="num text-right">{analysis ? `${analysis.angles.sagittal.toFixed(0)}° / ${analysis.angles.coronal.toFixed(0)}° / ${analysis.angles.axial.toFixed(0)}°` : '–'}</dd>
-          {analysis && t.purpose === 'surgical' && (
+          <dd className="num text-right">{angles.sagittal.toFixed(0)}° / {angles.coronal.toFixed(0)}° / {angles.axial.toFixed(0)}°</dd>
+          {t.purpose === 'surgical' && (
             <>
               <dt className="text-dim"><Tooltip title="From outside to the entry" description="What lies on the straight line in front of the entry point. It would block the view of a microscope and straight instruments."><span className="underline decoration-line-strong decoration-dotted underline-offset-2">From outside</span></Tooltip></dt>
-              <dd className={clsx('min-w-0 text-right', !analysis.before.length && 'text-ok')}>{analysis.before.length ? `through ${analysis.before.map((s) => s.name).join(', ')}` : 'free'}</dd>
+              <dd className={clsx('min-w-0 text-right', analysis && !analysis.before.length && 'text-ok')}>{!analysis ? '…' : analysis.before.length ? `through ${analysis.before.map((s) => s.name).join(', ')}` : 'free'}</dd>
             </>
           )}
-          {!straight && <><dt className="text-dim">Sharpest bend</dt><dd className="num text-right">{analysis?.bendDeg.toFixed(0)}°</dd></>}
+          {!straight && <><dt className="text-dim">Sharpest bend</dt><dd className="num text-right">{sharpestBend(t.points).toFixed(0)}°</dd></>}
         </dl>
         <div className="mt-3 space-y-1.5">
           {t.points.map((point, i) => (
@@ -112,26 +127,27 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
 
       {t.implant ? <ImplantSection trajectory={t} implant={t.implant} readOnly={readOnly} /> : tool === 'corridor' && !readOnly ? null : <CorridorSection trajectory={t} readOnly={readOnly} />}
 
-      <Section title="Nearby structures" id="ws-clearance" actions={analysis?.status === 'running' ? <Spinner size={13} label="Calculating" /> : undefined}>
+      <Section title="Nearby structures" id="ws-clearance" actions={analysis || failed ? undefined : <Spinner size={13} label="Calculating" />}>
         {critical.length > 0 && <div className="mb-2"><Banner tone="danger" title={`Conflict with ${critical.length === 1 ? critical[0].name.toLowerCase() : `${critical.length} critical structures`}`}>{critical.some((s) => s.kind === 'tract') ? 'The path or its corridor cuts into a structure marked as critical, or fibers of a tract pass through it.' : 'The path or its corridor cuts into a structure marked as critical.'}</Banner></div>}
         {unchecked.length > 0 && (
           <div className="mb-2">
-            <Banner tone="warn" title={`Not checked: ${unchecked.map((u) => u.name).join(', ')}`} action={<Button size="sm" onClick={() => analyzeTrajectory(withCorridor(t, view().tool), currentStage(), true)}>Try again</Button>}>
+            <Banner tone="warn" title={`Not checked: ${unchecked.map((u) => u.name).join(', ')}`} action={<Button size="sm" onClick={() => analyzeTrajectory(measured, currentStage(), true)}>Try again</Button>}>
               {[...new Set(unchecked.map((u) => u.reason))].join(' ')} The margins below do not include {unchecked.length === 1 ? 'it' : 'them'}.
             </Banner>
           </div>
         )}
-        {analysis?.status === 'error' && <Banner tone="warn">{analysis.error}</Banner>}
+        {failed && <Banner tone="warn" title="The margins could not be measured" action={<Button size="sm" onClick={() => analyzeTrajectory(measured, currentStage(), true)}>Try again</Button>}>{last.error}</Banner>}
         {present && outdated.length > 0 && (
           <div className="mb-2">
-            <Banner tone="warn" title={`${plural(outdated.length, 'kept margin is', 'kept margins are')} out of date`} action={readOnly || !updatable.length ? undefined : <Button size="sm" onClick={() => updateMargins(t, present)}>Update</Button>}>
-              The path or the anatomy has changed since. Reports and exports would still give the earlier {outdated.length === 1 ? 'figure' : 'figures'}.
+            <Banner tone="warn" title={renamed ? `${plural(outdated.length, 'kept margin has', 'kept margins have')} an earlier name` : `${plural(outdated.length, 'kept margin is', 'kept margins are')} out of date`} action={readOnly || !updatable.length ? undefined : <Button size="sm" onClick={() => updateMargins(t, present)}>Update</Button>}>
+              {renamed ? 'The path or the structure was renamed since. Reports and exports would still give the name of before.' : `The path or the anatomy has changed since. Reports and exports would still give the earlier ${outdated.length === 1 ? 'figure' : 'figures'}.`}
               {!readOnly && missing.length > 0 && ` Cannot be updated: ${missing.join(', ')}. ${missing.length === 1 ? 'It is hidden or no longer in this step. Show it, or delete the measurement.' : 'They are hidden or no longer in this step. Show them, or delete the measurements.'}`}
             </Banner>
           </div>
         )}
-        {analysis?.structures.length ? <ClearanceTable trajectory={t} rows={analysis.structures} keepable={!!present && !readOnly} /> : analysis?.status === 'ready' && !unchecked.length ? <p className="text-[13px] text-dim">No structures to compare with.</p> : null}
-        <p className="mt-2 text-xs text-faint">Smallest gap between the corridor and each surface, taken with the width of the corridor at that depth. A corridor starts in front of the entry, as “Open corridor” does. Critical structures and fiber tracts are compared also while they are hidden. Geometry only: brain shift and image accuracy are not included.</p>
+        {rows.length ? <div className={clsx(!analysis && 'opacity-55')}><ClearanceTable trajectory={t} rows={rows} keepable={!!present && !readOnly} /></div> : analysis && !unchecked.length ? <p className="text-[13px] text-dim">No structures to compare with.</p> : null}
+        {absent.length > 0 && <p className="mt-2 text-xs text-dim">Not part of the model: {absent.join(', ')}. Nothing is known about their distance.</p>}
+        <p className="mt-2 text-xs text-faint">{measuredFrom(measured)} Critical structures and fiber tracts are compared also while they are hidden. Geometry only: brain shift and image accuracy are not included.</p>
       </Section>
 
       <CompareSection selected={t.id} />
@@ -195,8 +211,10 @@ function ClearanceTable({ trajectory, rows, keepable }: { trajectory: Trajectory
 
 /** The paths of this step side by side, each with what its own analysis found. Shown when there is more than one. */
 function CompareSection({ selected }: { selected: string }) {
-  const { trajectories } = useStage();
+  const stage = useStage();
+  const { trajectories } = stage;
   const results = useAnalysis((s) => s.results);
+  const tool = useView((s) => s.tool);
   // For the names
   useCase((s) => s.meshes);
   useCase((s) => s.tractograms);
@@ -208,10 +226,13 @@ function CompareSection({ selected }: { selected: string }) {
         <tbody>
           {trajectories.map((other) => {
             // Only shown paths and the selected one are kept analyzed: numbers of an earlier geometry are not put beside current ones.
-            const analysis = other.visible || other.id === selected ? results[other.id] : undefined;
-            const summary = summarize(analysis && withPresentNames(analysis));
+            const compared = other.visible || other.id === selected;
+            const measured = withCorridor(other, tool);
+            const summary = summarize((compared && currentAnalysis(measured, stage)) || undefined);
             const tone = summary && summaryTone(summary);
-            const waiting = !(other.visible || other.id === selected) ? 'hidden' : analysis?.status === 'error' ? 'failed' : '…';
+            const last = results[other.id];
+            const failure = compared && last?.status === 'error' && last.key === analysisKey(measured, stage) ? last.error : null;
+            const waiting = !compared ? 'hidden' : failure ? 'failed' : '…';
             return (
               <tr key={other.id} className={clsx('border-t border-line hover:bg-raised', other.id === selected && 'bg-raised')}>
                 <td className="w-full max-w-0 py-1 pr-2">
@@ -233,7 +254,7 @@ function CompareSection({ selected }: { selected: string }) {
                       {summary.unchecked > 0 && <span className="text-warn" title={`${plural(summary.unchecked, 'critical structure or tract was', 'critical structures or tracts were')} not checked.`}> ?</span>}
                     </td>
                   </>
-                ) : <td colSpan={2} className="whitespace-nowrap py-1 pl-3 text-right text-xs text-faint" title={analysis?.error ?? undefined}>{waiting}</td>}
+                ) : <td colSpan={2} className="whitespace-nowrap py-1 pl-3 text-right text-xs text-faint" title={failure ?? undefined}>{waiting}</td>}
               </tr>
             );
           })}
@@ -293,9 +314,10 @@ function ImplantSection({ trajectory: t, implant, readOnly }: { trajectory: Traj
 
 /** Whether the screw stays in bone and out of the canal. */
 function ScrewCheck({ trajectory }: { trajectory: Trajectory }) {
-  const analysis = useFindings(trajectory.id);
+  useFindings(trajectory.id); // draws this again once the screw is analyzed
+  const analysis = currentAnalysis(trajectory, useStage());
   const structures = useCase((s) => s.meshes);
-  if (!analysis || analysis.status !== 'ready') return null;
+  if (!analysis) return null;
   const { screw } = analysis;
   const canal = analysis.structures.filter((c) => /canal|cord|nerve|dura/.test(structures.find((m) => m.id === c.id)?.structure ?? '')).sort((a, b) => a.marginMm - b.marginMm)[0];
   const entered = canal ? canalBreach(canal) : null;

@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useState } from 'react';
 import { Loaded } from '@/components/case/parts';
 import { SettingsBlock } from '@/components/shell/section-page';
@@ -26,6 +27,8 @@ function PolicyForm({ settings }: { settings: InstitutionSettings }) {
     return Object.fromEntries(Object.entries(next).filter(([key, entry]) => entry !== settings[key as keyof InstitutionSettings]));
   });
   const dirty = Object.keys(changes).length > 0;
+  /** The server refuses the rule to an administrator who has none. */
+  const lacksFactor = useAuth((s) => s.auth?.user?.mfa_enabled === false) && !settings.require_mfa;
 
   const save = async () => {
     if (changes.archived_retention_days && !(await confirm({
@@ -48,7 +51,9 @@ function PolicyForm({ settings }: { settings: InstitutionSettings }) {
       <div>
         <SettingsBlock title="Signing in">
           <div className="max-w-2xl space-y-5">
-            <Switch checked={value.require_mfa} onChange={(require_mfa) => set({ require_mfa })} label="Require a second factor" description="Members without one have to set it up before they can go on, also in sessions that are open now." />
+            <Switch checked={value.require_mfa} onChange={(require_mfa) => set({ require_mfa })} label="Require a second factor" disabled={lacksFactor} description={lacksFactor
+              ? <>Set up your own first, under <Link href="/settings?section=security" className="text-accent hover:underline">Settings, Security</Link>. Then you can require one from every member.</>
+              : 'Members without one have to set it up before they can go on, also in sessions that are open now.'} />
             <div className="grid grid-cols-[minmax(0,1fr)_7rem] items-start gap-4">
               <div>
                 <p className="text-sm font-medium">Sign out after inactivity</p>
@@ -61,7 +66,7 @@ function PolicyForm({ settings }: { settings: InstitutionSettings }) {
         <SettingsBlock title="Sharing">
           <div className="max-w-2xl space-y-5">
             <Switch checked={value.allow_external_sharing} onChange={(allow_external_sharing) => set({ allow_external_sharing })} label="Allow sharing outside the institution" description="Members can then share cases with any NeurOptra user of this installation. Turning it off blocks existing external access at once; turning it on again restores the shares that have not expired." />
-            <OptionalDays label="Limit how long shares last" description="New shares cannot be granted for longer than this." unitHint="Days a share can last" value={value.max_share_days} fallback={90} max={3650} onChange={(max_share_days) => set({ max_share_days })} />
+            <OptionalDays label="Limit how long shares last" description="New shares, and shares that somebody changes, cannot last longer than this." unitHint="Days a share can last" value={value.max_share_days} fallback={90} max={3650} onChange={(max_share_days) => set({ max_share_days })} />
           </div>
         </SettingsBlock>
         <SettingsBlock title="Patient data">

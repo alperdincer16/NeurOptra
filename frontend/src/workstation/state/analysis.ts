@@ -104,7 +104,11 @@ export const pathAngles = (points: Vec3[]): TrajectoryAnalysis['angles'] => {
   const toPlane = (axis: Vec3) => (Math.asin(Math.min(1, Math.abs(dot(d, axis)))) * 180) / Math.PI;
   return { sagittal: toPlane([1, 0, 0]), coronal: toPlane([0, 1, 0]), axial: toPlane([0, 0, 1]) };
 };
-const bend = (points: Vec3[]): number => Math.max(0, ...points.slice(1, -1).map((p, i) => 180 - angleAt(points[i], p, points[i + 2])));
+/** Largest change of direction along a path in degrees */
+export const sharpestBend = (points: Vec3[]): number => {
+  const path = distinctPoints(points);
+  return Math.max(0, ...path.slice(1, -1).map((p, i) => 180 - angleAt(path[i], p, path[i + 2])));
+};
 
 /** Radius that must stay free around the path at a given depth. */
 export function clearRadius(trajectory: Trajectory, at: number): number {
@@ -244,6 +248,18 @@ export function participants(stage: Pick<PlanStage, 'objects'>, critical: Readon
 }
 
 /**
+ * The structures whose distance matters for every path in this part of the body and of which a step
+ * has no surface: no row of the analysis and no conflict would tell of them.
+ */
+export function notInModel({ objects }: Pick<PlanStage, 'objects'>): string[] {
+  const { structures, tractograms, case: record } = useCase.getState();
+  const region = record?.region?.startsWith('spine') ? 'spinal' : 'cranial';
+  const present = new Set(objects.map((o) => findMesh(o.mesh_id)?.structure));
+  if (tractograms.length) present.add('white_matter_tracts');
+  return structures.filter((s) => s.critical && s.region === region && !present.has(s.key)).map((s) => s.label.toLowerCase());
+}
+
+/**
  * All that the result for a path depends on. Whether a structure that takes part is shown belongs
  * to it: only what is shown blocks the way to the entry.
  */
@@ -271,7 +287,7 @@ export function analyzeTrajectory(trajectory: Trajectory, stage: PlanStage, agai
   const arrived = before?.unchecked.some((u) => u.missing !== null && (u.kind === 'tract' ? useTracts.getState().loaded[u.missing] : session().meshes.exact(u.missing)));
   if (before?.key === key && (before.status === 'running' || !(arrived || again))) return;
   const base: TrajectoryAnalysis = {
-    key, status: 'running', error: null, lengthMm: pathLength(trajectory.points), bendDeg: bend(distinctPoints(trajectory.points)), angles: pathAngles(trajectory.points),
+    key, status: 'running', error: null, lengthMm: pathLength(trajectory.points), bendDeg: sharpestBend(trajectory.points), angles: pathAngles(trajectory.points),
     before: before?.before ?? [], structures: before?.structures ?? [], unchecked: before?.unchecked ?? [], screw: before?.screw ?? null,
   };
   const put = (result: TrajectoryAnalysis) => useAnalysis.setState((s) => ({ results: { ...s.results, [trajectory.id]: result } }));

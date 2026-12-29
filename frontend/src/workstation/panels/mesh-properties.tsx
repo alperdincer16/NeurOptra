@@ -1,16 +1,16 @@
 'use client';
 /** The selected structure: where it comes from, its size, its look, its versions, and tools to repair it. */
 import clsx from 'clsx';
-import { Boxes, Focus, Lock, LockOpen, Undo2 } from 'lucide-react';
+import { Boxes, Check, Focus, Lock, LockOpen, Undo2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Badge, Banner, Button, ColorPicker, Datum, IconButton, KindBadge, MethodBadge, NumberField, ReviewBadge, Section, SelectField, Segmented, Slider, Spinner, Switch, Tooltip } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Mesh, MeshVersion, StageObject } from '@/lib/api/types';
-import { formatArea, formatCount, formatDateTime, formatMm, formatPercent, formatVolume } from '@/lib/format';
+import { formatArea, formatCount, formatDateTime, formatMm, formatPercent, formatRelative, formatVolume } from '@/lib/format';
 import { isIdentity } from '@/lib/vec';
 import { useMeshes } from '../hooks';
 import { materialOf } from '../state/anatomy';
-import { putMesh, useCase } from '../state/case';
+import { isReserved, OWNER_ONLY, putMesh, useCase } from '../state/case';
 import { useEdit } from '../state/edit';
 import { commitFold, previewFold } from '../state/flaps';
 import { compareWith, fromVersion, heatScale, showHeat, TOLERANCE_MM, useMeasures, useSize, type Size } from '../state/measures';
@@ -18,10 +18,14 @@ import {
   checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, flipNormals, mergeMeshes, remeshMesh, repairMesh, resetToReconstruction, restoreVersion, separateParts, separateRegion, simplifyMesh,
   smoothMesh, subdivideMesh, surfaceToMask, thickenMesh, VOLUME_TOLERANCE, type BooleanKind,
 } from '../state/mesh-tools';
-import { baseVersion, meshOptions, useBusy } from '../state/operations';
-import { focusOn, setObject, toggleIsolate } from '../state/objects';
+import { baseVersion, canCorrect, meshOptions, useBusy } from '../state/operations';
+import { currentSurfaceFor, focusOn, reserveMesh, setObject, takeCurrentSurface, toggleIsolate } from '../state/objects';
 import { changeData, isSimulated, localVersions, usePlan, useStage } from '../state/plan';
 import { referencedIds } from '../state/plan-data';
+import { whyNotCorrect } from '../state/protected';
+import { goToReview } from '../state/review';
+import { sizeNotes } from '../state/size-notes';
+import { reviewOf, reviewSurface, type SurfaceReview } from '../state/surface-review';
 import { setView, useView } from '../state/view';
 import { resetTransform } from '../tools/edit';
 import { chooseMode } from '../tools/choose';
@@ -30,22 +34,29 @@ import { Note, Pair } from './tool-settings';
 export function MeshProperties({ mesh, object }: { mesh: Mesh; object: StageObject }) {
   const mode = useView((s) => s.mode);
   const readOnly = useCase((s) => s.readOnly);
+  const [stored, setStored] = useState<MeshVersion[] | null>(null);
+  const refused = useCase(() => whyNotCorrect(mesh));
+  // Once a step has changed or moved the structure, the tools change only the plan.
+  const why = usePlan(() => canCorrect(object)) ? refused : null;
   return (
     <>
-      <Overview mesh={mesh} object={object} readOnly={readOnly} />
+      <Overview mesh={mesh} object={object} readOnly={readOnly} stored={stored} />
       {object.flap && !readOnly && <FlapSection object={object} />}
-      {mode === 'edit' && !readOnly && !object.locked && <RegionTools />}
-      {mode === 'edit' && !readOnly && !object.locked && <RepairTools object={object} />}
-      {mode === 'edit' && !readOnly && !object.locked && <CombineTools mesh={mesh} />}
-      <Versions mesh={mesh} object={object} readOnly={readOnly} />
+      {mode === 'edit' && !readOnly && !object.locked && <RegionTools why={why} />}
+      {mode === 'edit' && !readOnly && !object.locked && <RepairTools object={object} why={why} />}
+      {mode === 'edit' && !readOnly && !object.locked && <CombineTools mesh={mesh} why={why} />}
+      {mode === 'edit' && !readOnly && object.locked && refused && <div className="border-b border-line p-3"><WhyOff>{refused}</WhyOff></div>}
+      <Versions mesh={mesh} object={object} readOnly={readOnly} stored={stored} onStored={setStored} why={refused} />
     </>
   );
 }
+/** Why the buttons beside it are off */
+const WhyOff = ({ children }: { children: string }) => <p className="flex gap-1.5 text-xs text-dim"><Lock size={12} className="mt-0.5 shrink-0" aria-hidden />{children}</p>;
 
 // ----------------------------------------------------------------- overview
 
 const signed = (value: number, digits: number) => `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toFixed(digits)}`;
-function Overview({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject; readOnly: boolean }) {
+function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: StageObject; readOnly: boolean; stored: MeshVersion[] | null }) {
   const meshes = useMeshes();
   const isolated = useView((s) => s.isolated?.includes(mesh.id) ?? false);
   const critical = usePlan((s) => s.document.data.critical_mesh_ids.includes(mesh.id));
@@ -56,6 +67,13 @@ function Overview({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
   const error = meshes.error(object.version_id);
   const material = object.material ?? materialOf(mesh.structure);
   const original = mesh.origin === 'simulation' ? null : fromVersion(mesh.original_version);
+  const version = [mesh.current_version, mesh.original_version, ...(stored ?? [])].find((v) => v.id === object.version_id);
+  const base = usePlan(() => baseVersion(mesh.id));
+  const another = !simulated && object.version_id !== base;
+  const mask = useCase((s) => s.segmentations.find((m) => m.id === mesh.segmentation_id));
+  const review = reviewOf(mesh, mask, { base, simulated, another, loaded: !!meshes.exact(object.version_id) });
+  const replaced = usePlan(() => currentSurfaceFor(mesh.id) !== null);
+  const edited = another ? null : mesh.source_edited_fraction;
   const set = (change: Partial<StageObject>, label: string) => setObject(mesh.id, change, label);
   return (
     <Section title={mesh.name} id="ws-structure" actions={
@@ -67,17 +85,22 @@ function Overview({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
     }>
       <div className="mb-2 flex flex-wrap gap-1.5">
         <KindBadge kind={kind} origin={mesh.origin} />
-        {mesh.origin !== 'simulation' && mesh.source_method && <MethodBadge method={mesh.source_method} />}
-        {mesh.origin !== 'simulation' && mesh.review_status && <ReviewBadge status={mesh.review_status} />}
+        {mesh.origin !== 'simulation' && mesh.source_method && <MethodBadge method={mesh.source_method} onSurface />}
+        {review && !simulated && !another && <ReviewBadge status={review.status} />}
       </div>
-      {mesh.outdated && <div className="mb-2"><Banner tone="warn" title="Older than its segmentation" action={<Button size="sm" onClick={() => { chooseMode('segment'); setView({ selectedSegmentation: mesh.segmentation_id }); }}>Open mask</Button>}>The mask was changed after this surface was made. Create the surface again to bring both together.</Banner></div>}
+      {typeof edited === 'number' && <p className="mb-2 text-xs text-dim">Built from a segmentation that was edited by hand ({edited < 0.01 ? 'less than 1%' : formatPercent(edited)} of the voxels)</p>}
+      {mesh.outdated && <div className="mb-2"><Banner tone="warn" title="Out of date" action={<Button size="sm" onClick={() => { chooseMode('segment'); setView({ selectedSegmentation: mesh.segmentation_id }); }}>Open mask</Button>}>The mask was changed, or its series was moved, after this surface was made. Create the surface again to bring both together.</Banner></div>}
       {error && <div className="mb-2"><Banner tone="danger" title="Surface not loaded">{error}</Banner></div>}
       <SizeTable now={size} original={original} simulated={simulated} />
+      {sizeNotes(size, version).map(({ text, warn }) => <p key={text} className={clsx('mt-1 text-xs', warn ? 'text-warn' : 'text-dim')}>{text}</p>)}
+      {replaced && <p className="mt-1.5 text-xs text-warn">The first step of this plan shows another surface of this structure than the case has now.</p>}
+      {replaced && !readOnly && <Button size="sm" className="mt-1.5" onClick={() => void takeCurrentSurface(mesh.id)}>Use the current surface</Button>}
       {!isIdentity(object.transform) && <Datum label="Position"><span className="text-sim">moved</span></Datum>}
       {(simulated || !isIdentity(object.transform)) && mesh.origin !== 'simulation' && !readOnly && (
         <Button size="sm" className="mt-1.5" icon={<Undo2 size={13} />} onClick={() => resetToReconstruction(mesh.id)}>Back to the patient’s anatomy</Button>
       )}
       {mesh.origin === 'simulation' && !isIdentity(object.transform) && !readOnly && <Button size="sm" className="mt-1.5" icon={<Undo2 size={13} />} onClick={() => resetTransform(mesh.id)}>Put back in place</Button>}
+      {review && <Review mesh={mesh} object={object} review={review} label={simulated || another ? 'Review of the surface in the case' : 'Review'} readOnly={readOnly} />}
 
       <div className="mt-3 space-y-2.5 border-t border-line pt-3">
         <Pair label="Color"><ColorPicker label={`Color of ${mesh.name}`} value={object.color} onChange={(color) => set({ color }, 'Color')} /></Pair>
@@ -87,9 +110,44 @@ function Overview({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
         </Pair>
         <Switch label="Wireframe" checked={object.wireframe} onChange={(wireframe) => set({ wireframe }, 'Wireframe')} />
         <Switch label="Critical structure" description="Paths warn about it, and the distance of tumor and cavity to it is measured, also while it is hidden" checked={critical} disabled={readOnly} onChange={(on) => changeData(on ? 'Mark as critical' : 'Not critical', (data) => ({ ...data, critical_mesh_ids: on ? [...data.critical_mesh_ids, mesh.id] : data.critical_mesh_ids.filter((id) => id !== mesh.id) }))} />
+        {mesh.origin !== 'simulation' && <OwnerOnly mesh={mesh} readOnly={readOnly} />}
       </div>
     </Section>
   );
+}
+/** What the review says about the surface, and the button that changes it. */
+function Review({ mesh, object, review, label, readOnly }: { mesh: Mesh; object: StageObject; review: SurfaceReview; label: string; readOnly: boolean }) {
+  const [sending, setSending] = useState(false);
+  const { status, words, by, at, withMask, why } = review;
+  const approved = status === 'approved';
+  const send = async () => {
+    setSending(true);
+    await reviewSurface(mesh, object.version_id, approved ? 'unreviewed' : 'approved');
+    setSending(false);
+  };
+  return (
+    <div className="mt-3 border-t border-line pt-2">
+      <Datum label={label}>{words}</Datum>
+      {at && <Datum label={by ? 'Reviewed by' : 'Reviewed'}>{by && `${by.full_name}, `}{formatRelative(at)}</Datum>}
+      {withMask && <p className="text-xs text-dim">The surface is reviewed with the segmentation it was built from.</p>}
+      {!readOnly && (withMask
+        ? !mesh.outdated && <Button size="sm" className="mt-1.5" onClick={() => goToReview(mesh.segmentation_id)}>Open mask</Button>
+        : <Button size="sm" className="mt-1.5" variant={approved ? 'secondary' : 'primary'} icon={!approved && <Check size={14} />} loading={sending} disabled={why !== null} onClick={() => void send()}>{approved ? 'Withdraw approval' : 'Approve this surface'}</Button>)}
+      {!readOnly && !withMask && why && <p className="mt-1 text-xs text-dim">{why}</p>}
+    </div>
+  );
+}
+/** The owner of the case can keep a surface to themselves. Everybody else sees that it is so. */
+function OwnerOnly({ mesh, readOnly }: { mesh: Mesh; readOnly: boolean }) {
+  const isOwner = useCase((s) => s.case?.permission === 'owner');
+  const [sending, setSending] = useState(false);
+  if (!isOwner) return isReserved(mesh) && <p className="text-[13px] text-dim">{OWNER_ONLY}{!readOnly && ' You can still use it in your plans, and simulated steps can change it there.'}</p>;
+  const set = async (on: boolean) => {
+    setSending(true);
+    await reserveMesh(mesh, on);
+    setSending(false);
+  };
+  return <Switch label="Only the owner may change this surface" description="Others can still use it in their plans, and simulated steps can change it there; its name, color, versions and the surface itself stay as they are" checked={!!mesh.owner_only} disabled={readOnly || sending} onChange={(on) => void set(on)} />;
 }
 /** Original and current values stay in separate columns. */
 function SizeTable({ now, original, simulated }: { now: Size | null; original: Size | null; simulated: boolean }) {
@@ -140,7 +198,7 @@ function FlapSection({ object }: { object: StageObject }) {
 
 // ------------------------------------------------------------------ editing
 
-function RegionTools() {
+function RegionTools({ why }: { why: string | null }) {
   const count = useEdit((s) => s.selection?.elements.length ?? 0);
   const working = useBusy((s) => !!s.label);
   const [mm, setMm] = useState(2);
@@ -151,19 +209,20 @@ function RegionTools() {
         <div className="flex items-center gap-1.5">
           <span className="flex-1 text-[13px] text-dim">Extrude</span>
           <NumberField className="w-24" ariaLabel="Distance" value={mm} min={-50} max={50} step={0.5} unit="mm" onChange={setMm} />
-          <Button size="sm" disabled={working || !mm} onClick={() => void extrudeRegion(mm)}>Extrude</Button>
+          <Button size="sm" disabled={working || !mm || !!why} onClick={() => void extrudeRegion(mm)}>Extrude</Button>
         </div>
         <div className="flex flex-wrap gap-1.5">
           <Button size="sm" disabled={working} onClick={() => void separateRegion()}>Make separate structure</Button>
-          <Button size="sm" disabled={working} onClick={() => void deleteRegion()}>Delete triangles</Button>
+          <Button size="sm" disabled={working || !!why} onClick={() => void deleteRegion()}>Delete triangles</Button>
         </div>
+        {why && <WhyOff>{why}</WhyOff>}
         <Note>Smooth, remesh, subdivide and fill holes below also work on this region only.</Note>
       </div>
     </Section>
   );
 }
 
-function RepairTools({ object }: { object: StageObject }) {
+function RepairTools({ object, why }: { object: StageObject; why: string | null }) {
   const quality = useMeasures((s) => s.quality[checkKey(object)]);
   const triangles = useMeshes().exact(object.version_id)?.indices.length ?? 0;
   const working = useBusy((s) => !!s.label);
@@ -174,14 +233,15 @@ function RepairTools({ object }: { object: StageObject }) {
   const [voxel, setVoxel] = useState(0.8);
   const [thickness, setThickness] = useState(1);
   const line = 'flex items-center gap-1.5 text-[13px]';
-  const run = (action: () => Promise<void>, label: string, variant?: 'primary') => <Button size="sm" variant={variant} disabled={working} onClick={() => void action()}>{label}</Button>;
+  const run = (action: () => Promise<void>, label: string, variant?: 'primary') => <Button size="sm" variant={variant} disabled={working || !!why} onClick={() => void action()}>{label}</Button>;
+  const named = (label: string, title: string, description: string) => <Tooltip title={title} description={description}><span className="flex-1 text-dim underline decoration-line-strong decoration-dotted underline-offset-2">{label}</span></Tooltip>;
   return (
     <Section title="Repair and optimize" id="ws-repair">
       <div className="space-y-3">
         <div>
           <div className={line}>
             <span className="flex-1 text-dim">{formatCount(triangles / 3)} triangles</span>
-            {run(() => checkSurface(object), 'Check surface')}
+            <Tooltip title="Check surface" description="Looks for holes, overlapping parts and other defects without changing anything, for example when a surface has no volume or cannot be cut."><Button size="sm" disabled={working} onClick={() => void checkSurface(object)}>Check surface</Button></Tooltip>
           </div>
           {quality && (
             <ul className="mt-2 space-y-1 text-[13px]">
@@ -190,16 +250,17 @@ function RepairTools({ object }: { object: StageObject }) {
             </ul>
           )}
         </div>
+        {why && <WhyOff>{why}</WhyOff>}
 
         <div className="space-y-1.5 border-t border-line pt-3">
           <div className={line}>
-            <Tooltip title="Repair" description="Joins duplicate vertices, removes broken triangles, fixes their direction and splits non-manifold spots. Holes up to the given circumference are closed."><span className="flex-1 text-dim underline decoration-line-strong decoration-dotted underline-offset-2">Repair, holes up to</span></Tooltip>
+            {named('Repair, holes up to', 'Repair', 'Joins duplicate vertices, removes broken triangles, fixes their direction and splits non-manifold spots. Holes up to the given circumference are closed.')}
             <NumberField className="w-24" ariaLabel="Largest hole" value={holes} min={0} max={1000} step={5} decimals={0} unit="mm" onChange={setHoles} />
             {run(() => repairMesh({ holesMm: holes, fragmentsMm3: 0 }), 'Repair')}
           </div>
-          <div className={line}><span className="flex-1 text-dim">Open edges</span>{run(fillMeshHoles, 'Fill holes')}</div>
+          <div className={line}>{named('Open edges', 'Fill holes', 'Closes every hole with new triangles, so that the surface has a volume and can be cut; what closes it is interpolated, not anatomy.')}{run(fillMeshHoles, 'Fill holes')}</div>
           <div className={line}>
-            <Tooltip title="Make watertight" description="Rebuilds the whole surface on a grid. For surfaces that cannot be repaired; fine detail below the grid size is lost."><span className="flex-1 text-dim underline decoration-line-strong decoration-dotted underline-offset-2">Rebuild closed</span></Tooltip>
+            {named('Rebuild closed', 'Make watertight', 'Rebuilds the whole surface on a grid. For surfaces that cannot be repaired; fine detail below the grid size is lost. An open sheet inside the structure is left out, and the distance it reports is an upper limit.')}
             <NumberField className="w-24" ariaLabel="Grid size" value={voxel} min={0.2} max={5} step={0.1} unit="mm" onChange={setVoxel} />
             {run(() => closeMesh(voxel), 'Rebuild')}
           </div>
@@ -216,42 +277,42 @@ function RepairTools({ object }: { object: StageObject }) {
 
         <div className="space-y-1.5 border-t border-line pt-3">
           <div className={line}>
-            <Tooltip title="Simplify" description="Removes triangles where the shape allows it. The surface never moves farther than this."><span className="flex-1 text-dim underline decoration-line-strong decoration-dotted underline-offset-2">Simplify within</span></Tooltip>
+            {named('Simplify within', 'Simplify', 'Removes triangles where the shape allows it. The surface never moves farther than this.')}
             <NumberField className="w-24" ariaLabel="Tolerance" value={tolerance} min={0.01} max={2} step={0.05} decimals={2} unit="mm" onChange={setTolerance} />
             {run(() => simplifyMesh({ toleranceMm: tolerance }), 'Simplify')}
           </div>
           <div className={line}>
-            <span className="flex-1 text-dim">Even triangles of</span>
+            {named('Even triangles of', 'Remesh', 'Replaces the triangles by even ones with edges of about this length, for example before sculpting where they are large or uneven.')}
             <NumberField className="w-24" ariaLabel="Edge length" value={edge} min={0.2} max={10} step={0.1} unit="mm" onChange={setEdge} />
             {run(() => remeshMesh(edge), 'Remesh')}
           </div>
-          <div className={line}><span className="flex-1 text-dim">Subdivide</span>{run(() => subdivideMesh('midpoint'), 'Same shape')}{run(() => subdivideMesh('loop'), 'Smoother')}</div>
+          <div className={line}>{named('Subdivide', 'Subdivide', 'Splits every triangle into four, for example where they are too large for sculpting; “Same shape” leaves the surface where it is, “Smoother” also rounds it off.')}{run(() => subdivideMesh('midpoint'), 'Same shape')}{run(() => subdivideMesh('loop'), 'Smoother')}</div>
           <div className={line}>
-            <span className="flex-1 text-dim">Sheet to solid</span>
+            {named('Sheet to solid', 'Thicken', 'Gives an open sheet this thickness towards the inside, so that it has a volume and can be cut or printed; a closed surface becomes a hollow shell.')}
             <NumberField className="w-24" ariaLabel="Thickness" value={thickness} min={0.1} max={20} step={0.5} unit="mm" onChange={setThickness} />
             {run(() => thickenMesh(thickness), 'Thicken')}
           </div>
-          <div className={line}><span className="flex-1 text-dim">Inside out</span>{run(flipNormals, 'Flip normals')}</div>
+          <div className={line}>{named('Inside out', 'Flip normals', 'Turns all triangles around, for a surface that is inside out as a whole, as some imported models are, and therefore cannot be cut.')}{run(flipNormals, 'Flip normals')}</div>
         </div>
-        <Note>Each tool reports how far the surface moved. It warns above {TOLERANCE_MM} mm, and when the volume changes by more than {formatPercent(VOLUME_TOLERANCE)}.</Note>
+        <Note>Tools that are meant to keep the shape say how far the surface moved. They warn above {TOLERANCE_MM} mm, and when the volume changes by more than {formatPercent(VOLUME_TOLERANCE)}. Where an edited surface is more than {TOLERANCE_MM} mm from the original, that stands under its size.</Note>
       </div>
     </Section>
   );
 }
 
-function CombineTools({ mesh }: { mesh: Mesh }) {
+function CombineTools({ mesh, why }: { mesh: Mesh; why: string | null }) {
   const working = useBusy((s) => !!s.label);
   useStage(); // the list follows the step
   const others = meshOptions().filter((o) => o.id !== mesh.id);
   const [other, setOther] = useState<string | null>(null);
   const chosen = others.some((o) => o.id === other) ? other : null;
   const combine = (kind: BooleanKind, label: string, description: string) => (
-    <Tooltip title={label} description={description}><Button size="sm" disabled={working || !chosen} onClick={() => void combineMeshes(chosen!, kind)}>{label}</Button></Tooltip>
+    <Tooltip title={label} description={description}><Button size="sm" disabled={working || !chosen || !!why} onClick={() => void combineMeshes(chosen!, kind)}>{label}</Button></Tooltip>
   );
   return (
     <Section title="Separate and combine" id="ws-combine" defaultOpen={false}>
       <div className="space-y-2">
-        <Button size="sm" disabled={working} onClick={() => void separateParts()}>Split into loose parts</Button>
+        <Tooltip title="Split into loose parts" description="Makes every part that is not connected to the rest a structure of its own in this step, for example to take out loose fragments; the largest part keeps the name."><Button size="sm" disabled={working} onClick={() => void separateParts()}>Split into loose parts</Button></Tooltip>
         <SelectField small ariaLabel="Second structure" placeholder="Combine with…" value={chosen} onChange={setOther} options={others.map((o) => ({ value: o.id, label: o.name }))} />
         <div className="flex flex-wrap gap-1.5">
           {combine('union', 'Unite', 'One solid from both. The second structure stays as well.')}
@@ -259,7 +320,8 @@ function CombineTools({ mesh }: { mesh: Mesh }) {
           {combine('intersect', 'Intersect', 'Keeps only what both share.')}
           <Tooltip title="Merge" description="Puts both into one structure without joining their surfaces. Solids that overlap are not merged: unite them."><Button size="sm" disabled={working || !chosen} onClick={() => void mergeMeshes(chosen!)}>Merge</Button></Tooltip>
         </div>
-        <Button size="sm" disabled={working} onClick={() => void surfaceToMask()}>Create mask from surface</Button>
+        {why && <WhyOff>{why}</WhyOff>}
+        <Tooltip title="Create mask from surface" description="Makes a new segmentation of the surface as this step shows it, on the image in view, to check or correct it there slice by slice."><Button size="sm" disabled={working} onClick={() => void surfaceToMask()}>Create mask from surface</Button></Tooltip>
       </div>
     </Section>
   );
@@ -268,8 +330,7 @@ function CombineTools({ mesh }: { mesh: Mesh }) {
 // ----------------------------------------------------------------- versions
 
 interface Row { id: string; number: number | null; kind: MeshVersion['kind']; label: string; at: string | null; by: string | null; deviation: MeshVersion['deviation'] }
-function Versions({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject; readOnly: boolean }) {
-  const [stored, setStored] = useState<MeshVersion[] | null>(null);
+function Versions({ mesh, object, readOnly, stored, onStored, why }: { mesh: Mesh; object: StageObject; readOnly: boolean; stored: MeshVersion[] | null; onStored: (list: MeshVersion[]) => void; why: string | null }) {
   const [failed, setFailed] = useState(false);
   const planId = usePlan((s) => s.meta.id);
   const revision = usePlan((s) => s.meta.revision);
@@ -285,7 +346,7 @@ function Versions({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
     api.meshes.versions(mesh.id).then(
       (list) => {
         if (!open) return;
-        setStored(list);
+        onStored(list);
         setFailed(false);
         // The list knows best how many versions there are.
         if (list.length !== mesh.version_count) putMesh({ ...mesh, version_count: list.length });
@@ -297,8 +358,6 @@ function Versions({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
     };
     // Saved changes appear with the next revision of the plan.
   }, [mesh.id, mesh.version_count, revision]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Colors belong to one structure; they go when another one is selected.
-  useEffect(() => () => showHeat(false), []);
 
   // Not stored yet. Shapes that were replaced before they were stored are found in the editing history.
   const waiting = [...localVersions].filter(([id, v]) => v.mesh_id === mesh.id && needed.has(id));
@@ -314,6 +373,7 @@ function Versions({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
   return (
     <Section title="Versions" id="ws-versions" actions={!stored && !failed && !mesh.id.startsWith('local-') ? <Spinner size={13} label="Loading" /> : undefined}>
       {failed && <p className="mb-2 text-[13px] text-danger">The versions could not be loaded.</p>}
+      {why && !readOnly && rows.some((v) => v.kind !== 'simulated' && v.id !== base && v.id !== object.version_id) && <div className="mb-2"><WhyOff>{why}</WhyOff></div>}
       <ul className="space-y-1">
         {rows.map((v) => {
           const shown = v.id === object.version_id;
@@ -329,12 +389,12 @@ function Versions({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
                 {shown ? <span className="text-accent">Shown</span> : (
                   <>
                     <button type="button" disabled={comparing !== null} className="hover:text-text disabled:opacity-50" onClick={() => void compare(v.id)}>{comparing === v.id ? 'Comparing' : 'Compare'}</button>
-                    {!readOnly && v.id !== base && <button type="button" className="hover:text-text" onClick={() => void restoreVersion({ id: v.id, kind: v.kind, number: v.number ?? 0 }, mesh.id)}>Use</button>}
+                    {!readOnly && v.id !== base && <button type="button" disabled={!!why && v.kind !== 'simulated'} className="hover:not-disabled:text-text disabled:opacity-50" onClick={() => void restoreVersion({ id: v.id, kind: v.kind, number: v.number ?? 0 }, mesh.id)}>Use</button>}
                     {!readOnly && v.id === base && <button type="button" className="hover:text-text" onClick={() => resetToReconstruction(mesh.id)}>Use here</button>}
                   </>
                 )}
               </div>
-              {v.deviation && v.deviation.max_mm > v.deviation.tolerance_mm && <p className="mt-1 text-xs text-warn">Up to {formatMm(v.deviation.max_mm)} from the original</p>}
+              {v.deviation && v.deviation.max_mm > v.deviation.tolerance_mm && <p className="mt-1 text-xs text-warn">Up to {formatMm(v.deviation.max_mm)} from the {v.kind === 'original' ? 'segmentation' : 'original'}</p>}
             </li>
           );
         })}
@@ -349,7 +409,7 @@ function Versions({ mesh, object, readOnly }: { mesh: Mesh; object: StageObject;
           {deviation.maxMm > TOLERANCE_MM && <p className="mt-1.5 text-xs text-warn">More than {TOLERANCE_MM} mm in places. Check the outline against the images.</p>}
         </div>
       )}
-      <div className="mt-2"><Note>The original from the images is never overwritten. Versions of other plans are not listed.</Note></div>
+      <div className="mt-2"><Note>The original is never overwritten. Versions of other plans are not listed.</Note></div>
     </Section>
   );
 }

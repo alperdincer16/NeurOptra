@@ -1,16 +1,19 @@
 import type { Series, Vec3 } from '@/lib/api/types';
 import { formatMeasure } from '@/lib/format';
+import { seriesName } from '@/lib/series';
 import { along, directionLetters, dot, scale, sub } from '@/lib/vec';
 import { contourPath, planeContour } from '../engine/contour';
+import { live } from '../engine/live';
 import type { MaskLayer, SlicePlane, VolumeLayer } from '../engine/slice-renderer';
 import { betweenSlices, gridCorners, gridMiddle, gridOf, stepSlices, type Grid } from '../engine/volume';
 import { session } from '../session';
 import { findSeries, useCase } from '../state/case';
 import { currentStage } from '../state/plan';
-import { isOblique, PLANE_COLORS, setView, setWindow, SLICE_KINDS, sliceAxes, tiltSlices, useView, view, windowOf, type SliceKind, type ViewState } from '../state/view';
+import { describeFrame } from '../state/frames';
+import { frameOf, isOblique, PLANE_COLORS, setView, setWindow, SLICE_KINDS, sliceAxes, tiltSlices, useView, view, windowOf, type SliceKind, type ViewState } from '../state/view';
 import { toolById, type SlicePointer } from '../tools/types';
 import { drawSliceMarks } from './marks';
-import { drawText, MONO, Pane, SANS, strokeLine, type PanePointer } from './pane';
+import { drawText, MONO, Pane, QUIET, SANS, strokeLine, type PanePointer } from './pane';
 import { slicePanes } from './panes';
 import { requestSurface } from './scene-pane';
 
@@ -52,10 +55,31 @@ export class SlicePane extends Pane {
   private readonly contourCache = new Map<string, Path2D>();
   private pointer: PanePointer | null = null;
 
-  constructor(host: HTMLElement, readonly kind: SliceKind, private readonly compare = false) {
+  constructor(host: HTMLElement, readonly kind: SliceKind, readonly compare = false) {
     super(host);
     slicePanes.add(this);
     this.invalidate();
+  }
+  private readonly stopFollowing = useView.subscribe((state, before) => {
+    if (state.cursor !== before.cursor && !this.gesture) this.follow(before.cursor, state.cursor);
+  });
+
+  /**
+   * An enlarged picture follows the crosshair when that leaves it, for example after a click on the model. Whoever has
+   * moved the picture away from the crosshair keeps it there while going on slice by slice.
+   */
+  private follow(from: Vec3, to: Vec3): void {
+    const plane = this.plane();
+    if (!plane || view().slices[this.kind].mmPerPixel === null) return; // the whole image is in view
+    const edge = Math.min(20, this.width / 4, this.height / 4);
+    const inView = (point: Vec3) => {
+      const { x, y } = this.toPane(point, plane);
+      return x >= edge && y >= edge && x <= this.width - edge && y <= this.height - edge;
+    };
+    // How deep the slice lies says nothing about where it is shown.
+    const way = sub(to, from);
+    if (inView(to) || (!inView(from) && Math.hypot(dot(way, plane.right), dot(way, plane.up)) < 10)) return;
+    useView.setState((s) => ({ slices: { ...s.slices, [this.kind]: { ...s.slices[this.kind], center: to } } }));
   }
 
   get series(): Series | undefined {
@@ -115,7 +139,7 @@ export class SlicePane extends Pane {
 
   // --------------------------------------------------------------- drawing
 
-  protected drawImage(width: number, height: number): void {
+  protected drawImage(target: CanvasRenderingContext2D, width: number, height: number): void {
     const { gpu, slices, images, masks } = session();
     gpu.begin(width, height, 0x000000);
     const plane = this.plane();
@@ -123,9 +147,10 @@ export class SlicePane extends Pane {
     if (plane) {
       const volumes: VolumeLayer[] = [];
       const add = (series: Series | undefined, layer: Partial<VolumeLayer>) => {
-        const image = series && images.peek(series.id, Math.min(state.frame, series.frames - 1));
+        const image = series && images.peek(series.id, frameOf(series));
         if (!series || !image) {
-          if (series) void images.load(series, Math.min(state.frame, series.frames - 1)).catch(() => undefined);
+          // What failed is asked for again when somebody wants it, not with every picture.
+          if (series && images.state(series.id, frameOf(series))?.status !== 'error') void images.load(series, frameOf(series)).catch(() => undefined);
           return;
         }
         const w = windowOf(series);
@@ -152,7 +177,7 @@ export class SlicePane extends Pane {
       const ratio = width / this.width;
       slices.draw({ ...plane, mmPerPixel: plane.mmPerPixel / ratio }, width, height, volumes, layers, ratio);
     }
-    gpu.present(this.imageContext, width, height);
+    gpu.present(target, width, height);
   }
 
   protected drawOverlay(ctx: CanvasRenderingContext2D): void {
@@ -260,30 +285,37 @@ export class SlicePane extends Pane {
     drawText(ctx, directionLetters(plane.up), w / 2, 18, { ...letters, align: 'center' });
     drawText(ctx, directionLetters(opposite(plane.up)), w / 2, h - 10, { ...letters, align: 'center' });
     if (!series) {
-      if (this.compare) drawText(ctx, 'No second series to compare', w / 2, h / 2 - 14, { font: `12px ${SANS}`, align: 'center', color: '#a3b2c9' });
+      if (this.compare) drawText(ctx, 'No second series to compare', w / 2, h / 2 - 14, { font: `12px ${SANS}`, align: 'center', color: QUIET });
       return;
     }
 
     const title = { axial: 'Axial', coronal: 'Coronal', sagittal: 'Sagittal' }[this.kind] + (isOblique(state.axes) ? ' oblique' : '');
     drawText(ctx, title, 10, 18, { font: `600 12px ${SANS}`, color: PLANE_COLORS[this.kind] });
-    const image = session().images.peek(series.id, Math.min(state.frame, series.frames - 1));
-    const load = session().images.state(series.id, Math.min(state.frame, series.frames - 1));
-    const name = series.sequence === 'OTHER' ? series.description : series.sequence;
-    if (w > 220) drawText(ctx, name.slice(0, 26), 10, 34, { color: '#a3b2c9' });
-    const reduced = !!image && image.texture.reduction > 1 && w > 260;
-    if (reduced) drawText(ctx, `shown at 1/${image.texture.reduction} resolution`, 10, 50, { color: '#e5ab4f' });
+    const frame = frameOf(series);
+    const image = session().images.peek(series.id, frame);
+    const load = session().images.state(series.id, frame);
+    let line = 34;
+    const note = (text: string, color = QUIET) => {
+      drawText(ctx, text, 10, line, { color });
+      line += 16;
+    };
+    if (w > 220) note(seriesName(series).slice(0, 26));
+    if (series.frames > 1) note(`Volume ${describeFrame(series, frame)}`);
+    const overlay = this.compare ? undefined : findSeries(state.fusion.seriesId);
+    if (overlay && overlay.id !== series.id && w > 220) note(`Overlay ${seriesName(overlay).slice(0, 26)}${overlay.frames > 1 ? `, volume ${describeFrame(overlay, frameOf(overlay))}` : ''}`);
+    if (image && image.texture.reduction > 1 && w > 260) note(`shown at 1/${image.texture.reduction} resolution`, '#e5ab4f');
     // The picture is then a mix of the two. A slab is one of many slices, and its thickness is written on the other side.
-    if (image && state.smooth && state.slab.mode === 'none' && betweenSlices(gridOf(series), state.cursor, plane.normal)) drawText(ctx, 'between two slices', 10, reduced ? 66 : 50, { color: '#a3b2c9' });
+    if (image && state.smooth && state.slab.mode === 'none' && betweenSlices(gridOf(series), state.cursor, plane.normal)) note('between two slices');
     if (!image) {
       const text = load?.status === 'error' ? load.message : `Loading image ${load?.status === 'loading' ? `${Math.round(load.progress * 100)}%` : ''}`;
-      drawText(ctx, text, w / 2, h / 2 - 14, { font: `12px ${SANS}`, align: 'center', color: load?.status === 'error' ? '#f0847c' : '#a3b2c9' });
+      drawText(ctx, text, w / 2, h / 2 - 14, { font: `12px ${SANS}`, align: 'center', color: load?.status === 'error' ? '#f0847c' : QUIET });
       return;
     }
     const wl = windowOf(series);
     const digits = wl.width < 10 ? 2 : 0;
     const value = image.volume.valueAt(state.cursor);
     const unit = series.unit === 'HU' ? ' HU' : '';
-    drawText(ctx, `W ${wl.width.toFixed(digits)}  L ${wl.center.toFixed(digits)}`, 10, h - 26, { color: '#a3b2c9' });
+    drawText(ctx, `W ${wl.width.toFixed(digits)}  L ${wl.center.toFixed(digits)}`, 10, h - 26, { color: QUIET });
     drawText(ctx, value === null ? 'outside the image' : `${value.toFixed(Number.isInteger(value) ? 0 : 3)}${unit}`, 10, h - 10);
     const letter = ({ axial: ['S', 'I'], coronal: ['A', 'P'], sagittal: ['R', 'L'] } as const)[this.kind];
     const position = state.cursor[{ axial: 2, coronal: 1, sagittal: 0 }[this.kind]];
@@ -311,7 +343,8 @@ export class SlicePane extends Pane {
     return { ...p, on: 'slice', pane: this, world: this.toWorld(p.x, p.y) };
   }
   private tool() {
-    const tool = toolById(view().tool);
+    // While the plan is played, the step on the screen changes by itself.
+    const tool = live.playback ? undefined : toolById(view().tool);
     return tool && tool.works !== '3d' ? tool : null;
   }
 
@@ -420,6 +453,7 @@ export class SlicePane extends Pane {
 
   override dispose(): void {
     slicePanes.delete(this);
+    this.stopFollowing();
     super.dispose();
   }
 }

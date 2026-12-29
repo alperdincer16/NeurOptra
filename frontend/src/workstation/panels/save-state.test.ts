@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { saveState, type SaveFacts } from './save-state';
+import { isWaiting, needsNote, saveState, type SaveFacts } from './save-state';
 
 const REFUSED = 'This plan does not exist, or you do not have access to it.';
 const OFFLINE = 'The server cannot be reached. Check the connection.';
@@ -49,4 +49,17 @@ describe('what the save button says', () => {
     expect(saveState(facts({ masks: { unsaved: true } })).text).toBe('Unsaved');
     expect(saveState(facts({ masks: { saving: true, unsaved: true } })).text).toBe('Saving');
   });
+});
+
+it('is said at the bottom while the bars are away, whenever something is not stored and does not go on by itself in the usual time', () => {
+  const said = (change: Parameters<typeof facts>[0]) => [false, true].map((late) => needsNote(saveState(facts(change)), late));
+  expect(said({ plan: { status: 'failed', saveError: OFFLINE, retrying: true } })).toEqual([true, true]);
+  expect(said({ plan: { status: 'conflict' } })).toEqual([true, true]);
+  expect(said({ masks: { unsaved: true, error: 'Changed elsewhere.', refused: true } })).toEqual([true, true]);
+  expect(said({ readOnly: true, ended: 'This case is archived.', unsaved: true })).toEqual([true, true]);
+  for (const waiting of [{ plan: { status: 'dirty' } }, { plan: { status: 'saving' } }, { masks: { unsaved: true } }] as const) {
+    expect(isWaiting(saveState(facts(waiting)))).toBe(true);
+    expect(said(waiting)).toEqual([false, true]);
+  }
+  for (const fine of [{}, { readOnly: true }]) expect(said(fine)).toEqual([false, false]);
 });

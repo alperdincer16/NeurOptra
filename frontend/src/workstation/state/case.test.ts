@@ -1,10 +1,10 @@
 /** What this window knows of the case: the person's access to it, and lists that arrive while people work on it. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/lib/api/client';
-import type { Case } from '@/lib/api/types';
-import { checkAccess, loadCase, onlyView, putMesh, putPlan, refreshImagery, refreshPlans, takeRefusal, useCase } from './case';
+import type { Case, Mesh, Segmentation } from '@/lib/api/types';
+import { checkAccess, isReserved, loadCase, onlyView, putMesh, putPlan, putSegmentation, refreshImagery, refreshPlans, takeRefusal, useCase } from './case';
 import { closeWindow, networkDown, openWindow } from './saving.fixtures';
-import { said, server, they } from './stand-in.fixtures';
+import { said, server, THEM, they } from './stand-in.fixtures';
 
 vi.mock('@/lib/api/client', async (original) => (await import('./stand-in.fixtures')).withStandIn(await original<typeof import('@/lib/api/client')>()));
 vi.mock('../session', async (original) => (await import('./stand-in.fixtures')).withStandInSession(await original<typeof import('../session')>()));
@@ -116,6 +116,66 @@ describe('structures that are listed again', () => {
     answer.release();
     await first;
     expect([meshIds(), said]).toEqual([['skull', 'tumor'], []]);
+  });
+});
+
+describe('the review of a mask', () => {
+  const surface = () => {
+    const { outdated, review_status } = useCase.getState().meshes.find((mesh) => mesh.id === 'tumor-mesh')!;
+    return { outdated, review_status };
+  };
+  it('is the review of the surface built from it, as long as the surface shows the mask', async () => {
+    server.anatomy('skull', 'Skull');
+    await loadCase('case', 'surgeon');
+    putMesh({ ...server.mesh('skull'), id: 'tumor-mesh', segmentation_id: 'tumor', outdated: false, review_status: 'unreviewed' });
+    const mask = { id: 'tumor', mesh_id: 'tumor-mesh', mesh_outdated: false, review_status: 'approved' } as unknown as Segmentation;
+    putSegmentation(mask);
+    expect(surface()).toEqual({ outdated: false, review_status: 'approved' });
+    // Changed since: what was approved is no longer what the surface shows.
+    putSegmentation({ ...mask, mesh_outdated: true });
+    expect(surface()).toEqual({ outdated: true, review_status: 'unreviewed' });
+    const { meshes } = useCase.getState();
+    putSegmentation({ ...mask, mesh_outdated: true, name: 'Glioma' });
+    expect(useCase.getState().meshes).toBe(meshes);
+  });
+
+  /** The structure as the server has it, and what this window makes of an answer about its mask */
+  async function after(mesh: Partial<Mesh>, answer: Partial<Segmentation>, before: Partial<Segmentation> = {}): Promise<Partial<Mesh>> {
+    server.anatomy('skull', 'Skull');
+    await loadCase('case', 'surgeon');
+    putMesh({ ...server.mesh('skull'), id: 'tumor-mesh', segmentation_id: 'tumor', review_status: 'unreviewed', changed_since_review: false, reviewed_by: null, reviewed_at: null, ...mesh });
+    const mask = { id: 'tumor', mesh_id: 'tumor-mesh', mesh_outdated: false, version: 1, review_status: 'unreviewed', ...before } as unknown as Segmentation;
+    useCase.setState({ segmentations: [mask] });
+    putSegmentation({ ...mask, ...answer });
+    const { outdated, review_status, changed_since_review, reviewed_by } = useCase.getState().meshes.find(({ id }) => id === 'tumor-mesh')!;
+    return { outdated, review_status, changed_since_review, reviewed_by };
+  }
+  const version = (id: string, quality = {}) => ({ id, kind: 'edited', quality }) as Mesh['current_version'];
+
+  it('is not the review of a surface that a person has corrected since', async () => {
+    const corrected = { current_version: version('corrected') };
+    expect(await after(corrected, { review_status: 'approved' })).toEqual({ outdated: false, review_status: 'unreviewed', changed_since_review: true, reviewed_by: null });
+    expect(await after(corrected, { review_status: 'unreviewed' }, { review_status: 'approved' })).toMatchObject({ review_status: 'unreviewed', changed_since_review: false });
+    // One that was built again counts as built, also when it is not the first.
+    expect(await after({ current_version: version('again', { built_from: { segmentation_version: 1 } }) }, { review_status: 'approved' })).toMatchObject({ review_status: 'approved', changed_since_review: false });
+  });
+  it('leaves the approval that a corrected surface has of its own', async () => {
+    const own = { current_version: version('corrected'), review_status: 'approved' as const, reviewed_by: THEM, reviewed_at: '2026-01-05T09:00:00Z' };
+    expect(await after(own, { review_status: 'unreviewed' }, { review_status: 'approved' })).toEqual({ outdated: false, review_status: 'approved', changed_since_review: false, reviewed_by: THEM });
+    // It was for the voxels of before.
+    expect(await after(own, { version: 2, mesh_outdated: true })).toMatchObject({ outdated: true, review_status: 'unreviewed', reviewed_by: null });
+  });
+  it('is not the review of an earlier surface that was chosen again', async () => {
+    // What the segmentation says is about the surface that was built last. That one shows its voxels, this one does not.
+    const earlier = { current_version: version('earlier', { built_from: { segmentation_version: 1 } }), outdated: true };
+    expect(await after(earlier, { version: 2, review_status: 'approved' }, { version: 2 })).toMatchObject({ outdated: true, review_status: 'unreviewed' });
+  });
+});
+
+describe('a surface that its owner has kept to themselves', () => {
+  it.each<[Case['permission'], boolean, boolean]>([['owner', true, false], ['edit', true, true], ['view', true, true], ['edit', false, false]])('permission %s, only the owner may change it %s: reserved %s', (permission, owner_only, reserved) => {
+    useCase.setState({ case: { id: 'case', permission } as Case });
+    expect(isReserved({ owner_only } as Mesh)).toBe(reserved);
   });
 });
 

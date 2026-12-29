@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Article, FillIn, FillInNotice, type ArticleSection } from '@/components/shell/article';
+import { Article, type ArticleSection } from '@/components/shell/article';
+import { OperatorNotice, OperatorText } from '@/components/shell/operator-text';
 
 export const metadata: Metadata = { title: 'Terms of use' };
 
@@ -70,7 +71,7 @@ const sections: ArticleSection[] = [
     body: (
       <>
         <p>The software is provided as it is, without warranty of any kind, in particular without a warranty that it is accurate, uninterrupted or fit for a particular purpose. The operator may interrupt it for maintenance. Keep your own copies of images and results that you cannot afford to lose.</p>
-        <p>Liability of the operator: <FillIn>provisions that apply at the institution</FillIn></p>
+        <p>Liability of the operator: <OperatorText of="liability">provisions that apply at the institution</OperatorText></p>
       </>
     ),
   },
@@ -80,7 +81,7 @@ const sections: ArticleSection[] = [
     body: (
       <>
         <p>You can stop using NeurOptra at any time. Delete or hand over your cases first. The operator can disable an account when these terms are violated or when its holder leaves the institution, and can assign the cases to somebody else.</p>
-        <p>Applicable law and place of jurisdiction: <FillIn>to be completed by the institution</FillIn></p>
+        <p>Applicable law and place of jurisdiction: <OperatorText of="law">to be completed by the institution</OperatorText></p>
       </>
     ),
   },
@@ -97,7 +98,7 @@ export default function TermsPage() {
   return (
     <Article
       title="Terms of use"
-      intro={<><p>The conditions for using this installation of NeurOptra. By creating an account you accept them.</p><FillInNotice /></>}
+      intro={<><p>The conditions for using this installation of NeurOptra. By creating an account you accept them.</p><OperatorNotice of={['liability', 'law']} /></>}
       sections={sections}
     />
   );

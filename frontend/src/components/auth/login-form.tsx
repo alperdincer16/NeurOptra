@@ -40,11 +40,15 @@ function CredentialsStep() {
   // not confirmed yet, so that nobody can find out which addresses have an account. The way out
   // for somebody who has not confirmed theirs is therefore offered with every such answer.
   const refused = error?.code === 'invalid_credentials';
+  const byInvitation = useAuth((s) => s.auth?.registration === 'invitation');
   const sendLink = () => resend.submit(async () => setResent((await api.auth.resendVerification(email.trim())).message), { email: !isEmail(email) && 'Enter your email address.' });
 
   return (
     <>
-      <AuthHeading title="Sign in">New here? <Link href="/register" className={authLink}>Create an account</Link></AuthHeading>
+      <AuthHeading title="Sign in">
+        {byInvitation ? 'New here? This server creates accounts by invitation only. ' : 'New here? '}
+        <Link href="/register" className={authLink}>{byInvitation ? 'I have an invitation' : 'Create an account'}</Link>
+      </AuthHeading>
       {ended === 'expired' && !error && <Banner className="mb-5" title="Your session has ended">Sign in to continue where you left off.</Banner>}
       {ended === 'signed_out' && !error && <Banner tone="ok" className="mb-5">You are signed out.</Banner>}
       {message && (

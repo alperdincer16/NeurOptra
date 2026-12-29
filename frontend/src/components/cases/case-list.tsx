@@ -46,7 +46,7 @@ function CaseCard({ item, sort }: { item: Case; sort: string }) {
             <div className="flex items-center justify-between gap-2 text-[13px]">
               <span className="min-w-0 truncate text-dim">
                 {item.processing_status === 'ready'
-                  ? <>{item.counts.plans ? plural(item.counts.plans, 'plan') : 'No plans'}, <CaseDate item={item} sort={sort} /></>
+                  ? item.counts.plans ? plural(item.counts.plans, 'plan') : 'No plans'
                   : <CaseStatusText item={item} />}
               </span>
               {hasContent(item) && (
@@ -56,17 +56,16 @@ function CaseCard({ item, sort }: { item: Case; sort: string }) {
               )}
             </div>
           )}
+          <p className="mt-1.5 flex flex-wrap gap-x-3 text-xs text-faint">
+            <span title={formatDateTime(item.created_at)}>Created {formatDate(item.created_at)}</span>
+            <span title={formatDateTime(item.updated_at)}>Updated {formatRelative(item.updated_at)}</span>
+            {sort === 'opened' && item.last_opened_at && <span title={formatDateTime(item.last_opened_at)}>Opened {formatRelative(item.last_opened_at)}</span>}
+          </p>
         </div>
       </div>
       {dialogs}
     </li>
   );
-}
-
-/** The date the list is sorted by. A narrow card leaves out the word, not the date. */
-function CaseDate({ item, sort }: { item: Case; sort: string }) {
-  const [word, at] = sort === 'created' ? ['created', item.created_at] : sort === 'opened' && item.last_opened_at ? ['opened', item.last_opened_at] : ['updated', item.updated_at];
-  return <span title={`${word[0].toUpperCase()}${word.slice(1)} ${formatDateTime(at)}`}><span className="@max-[15rem]:sr-only">{word} </span>{formatRelative(at)}</span>;
 }
 
 /** Dense list. Columns that carry less leave first when the window gets narrow. */
@@ -105,7 +104,7 @@ function CaseRow({ item }: { item: Case }) {
           <CaseThumbnail item={item} sizes="small" className="h-10 w-16 shrink-0 rounded-sm" />
           <div className="min-w-0">
             <Link href={casePath(item.id)} className="block truncate text-sm font-medium hover:underline" title={item.name}>{item.name}</Link>
-            <div className="mt-px flex items-center gap-1.5"><span className="num truncate text-xs text-faint">{item.case_identifier}</span><CaseBadges item={item} /></div>
+            <div className="mt-px flex flex-wrap items-center gap-x-1.5 gap-y-1"><span className="num max-w-full truncate text-xs text-faint">{item.case_identifier}</span><CaseBadges item={item} /></div>
             {(item.processing_status === 'processing' || item.processing_status === 'error') && <div className="mt-1 text-xs lg:hidden"><CaseStatusText item={item} /></div>}
           </div>
         </div>
@@ -119,8 +118,11 @@ function CaseRow({ item }: { item: Case }) {
       <td className={clsx(cell, 'num hidden text-right text-xs lg:table-cell')}>{item.counts.plans}</td>
       <td className={clsx(cell, 'hidden lg:table-cell')}><CaseStatusText item={item} /></td>
       <td className={clsx(cell, 'num hidden whitespace-nowrap text-right text-xs 2xl:table-cell')}>{formatBytes(item.storage_bytes)}</td>
-      <td className={clsx(cell, 'hidden whitespace-nowrap text-dim xl:table-cell')}>{formatDate(item.created_at)}</td>
-      <td className={clsx(cell, 'hidden whitespace-nowrap text-dim sm:table-cell')}>{formatRelative(item.updated_at)}</td>
+      <td className={clsx(cell, 'hidden whitespace-nowrap text-dim xl:table-cell')} title={formatDateTime(item.created_at)}>{formatDate(item.created_at)}</td>
+      <td className={clsx(cell, 'hidden whitespace-nowrap text-dim sm:table-cell')}>
+        <span className="block" title={formatDateTime(item.updated_at)}>{formatRelative(item.updated_at)}</span>
+        <span className="block text-xs text-faint xl:hidden" title={formatDateTime(item.created_at)}>Created {formatDate(item.created_at)}</span>
+      </td>
       <td className="py-2 pl-1 pr-0">
         <div className="flex items-center justify-end">
           {hasContent(item) && (

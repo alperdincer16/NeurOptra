@@ -17,3 +17,5 @@ export const redrawAll = (): void => {
 };
 /** The 3D pane showing the active step. */
 export const mainScene = (): ScenePane | null => [...scenePanes].find((pane) => pane.source === null) ?? null;
+/** The 3D pane to look around in: that one, or the step to compare with while it is alone on the screen. They share one camera. */
+export const shownScene = (): ScenePane | null => mainScene() ?? [...scenePanes][0] ?? null;

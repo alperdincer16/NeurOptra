@@ -109,6 +109,13 @@ export class DistanceBound {
     return worst;
   }
 
+  /** Distance of a point from the surface */
+  at(x: number, y: number, z: number): number {
+    this.tree.nearest(x, y, z, this.nearest, Infinity, this.hint);
+    this.hint = this.nearest.triangle;
+    return Math.sqrt(this.nearest.squaredDistance);
+  }
+
   /** Upper bound for one triangle given by nine coordinates; values above `enough` need not be exact */
   ofTriangle(corners: Float64Array, enough: number): number {
     const bound = this.byOverlay(corners, false);

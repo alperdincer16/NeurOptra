@@ -434,7 +434,8 @@ def test_the_documents_of_plans_have_a_limit_of_their_own(rt, alice, colleague, 
         colleague.put(f"/plans/{plan['id']}", {"revision": 3, "data": data}, 413),  # counts for the owner
     ]
     for refusal in refusals:
-        assert refusal.json()["code"] == "quota_exceeded" and "has to delete plans" in refusal.json()["detail"]
+        said = refusal.json()
+        assert said["code"] == "quota_exceeded" and "has to delete plans" in said["detail"]
     [left] = alice.get(f"/cases/{case}/plans").json()
     assert (left["name"], left["revision"], rows()) == ("Plan A", 3, before)
     # Everybody has a limit of their own, and deleting a plan makes room again

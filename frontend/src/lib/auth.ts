@@ -27,7 +27,9 @@ interface AuthStore {
   signOut(): Promise<void>;
 }
 
-const ANONYMOUS: AuthState = { status: 'anonymous', user: null, csrf_token: null, idle_timeout_seconds: 1800, expires_at: null };
+/** Nobody is signed in any more. How this server creates accounts stays known, for the sign-in page that follows. */
+const anonymous = (last: AuthState | null): AuthState =>
+  ({ status: 'anonymous', user: null, csrf_token: null, idle_timeout_seconds: 1800, expires_at: null, registration: last?.registration });
 
 // ----------------------------------------------------------- other tabs
 
@@ -58,7 +60,7 @@ export const useAuth = create<AuthStore>((set, get) => {
   const end = (reason: SessionEnd) => {
     generation += 1;
     setCsrfToken(null);
-    set({ auth: ANONYMOUS, loading: false, error: null, ended: reason });
+    set({ auth: anonymous(get().auth), loading: false, error: null, ended: reason });
   };
 
   if (typeof window !== 'undefined') {
@@ -142,7 +144,7 @@ export const useAuth = create<AuthStore>((set, get) => {
 export function endSession(reason: SessionEnd): void {
   generation += 1;
   setCsrfToken(null);
-  useAuth.setState({ auth: ANONYMOUS, loading: false, error: null, ended: reason });
+  useAuth.setState(({ auth }) => ({ auth: anonymous(auth), loading: false, error: null, ended: reason }));
 }
 
 // ---------------------------------------------------------- return paths

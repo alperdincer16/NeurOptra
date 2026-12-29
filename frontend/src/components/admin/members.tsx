@@ -7,24 +7,28 @@ import { DialogActions } from '@/components/shell/dialog-actions';
 import { ScrollBox } from '@/components/shell/scroll-box';
 import { SettingsBlock } from '@/components/shell/section-page';
 import { Badge, Banner, Button, confirm, Dialog, IconButton, Menu, SelectField, TextField, toast } from '@/components/ui';
-import { api } from '@/lib/api/client';
-import type { Institution, Invitation, Member, Role } from '@/lib/api/types';
+import { api, ApiError } from '@/lib/api/client';
+import type { Institution, Invitation, Member, Role, SystemCapabilities } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
 import { formatDate, formatRelative, plural } from '@/lib/format';
 import { roleInfo, roleOptions } from '@/lib/labels';
 import { queries } from '@/lib/queries';
-import { peekResource, refreshResources, setResource, useResource } from '@/lib/resource';
+import { loadResource, peekResource, refreshResources, setResource, useResource } from '@/lib/resource';
 import { isEmail, useSubmit } from '@/lib/use-submit';
 
 const membersKey = queries.members().key;
 const invitationsKey = queries.invitations().key;
 
+/** Whether this installation can send emails; undefined until the server has said so. */
+const sendsEmail = (system: SystemCapabilities | undefined): boolean | undefined => system?.features.email?.available;
+
 export function Members() {
   const members = useResource(queries.members());
+  const mail = sendsEmail(useResource(queries.capabilitiesOfSystem()).data);
   const [transfer, setTransfer] = useState<Member | null>(null);
   return (
     <>
-      <SettingsBlock title="Members" description="Administrators manage accounts and policy. They cannot open the cases of others unless a case is shared with them.">
+      <SettingsBlock title="Members" description="Administrators manage accounts and policy. They open the cases of others only when a case is shared with them, or transferred to them after its owner left. A transfer is recorded in the audit log.">
         <Loaded resource={members} what="members">
           {(list) => (
             <ScrollBox label="Members" className="border-b-0">
@@ -46,7 +50,7 @@ export function Members() {
         </Loaded>
       </SettingsBlock>
       <Invitations />
-      <Dialog open={transfer !== null} onOpenChange={(open) => !open && setTransfer(null)} title="Transfer cases" description={transfer ? `All ${plural(transfer.case_count, 'case')} of ${transfer.full_name} get a new owner. Shares stay as they are.` : undefined}>
+      <Dialog open={transfer !== null} onOpenChange={(open) => !open && setTransfer(null)} title="Transfer cases" description={transfer ? `${transfer.case_count === 1 ? `The case of ${transfer.full_name} gets` : `All ${plural(transfer.case_count, 'case')} of ${transfer.full_name} get`} a new owner. Shares stay as they are.${mail === undefined ? '' : mail ? ` ${transfer.full_name} is told by email.` : ` No mail server is set up here, so tell ${transfer.full_name} yourself.`}` : undefined}>
         {transfer && <TransferForm member={transfer} members={members.data ?? []} onDone={() => setTransfer(null)} />}
       </Dialog>
     </>
@@ -65,6 +69,8 @@ function MemberRow({ member, onTransfer }: { member: Member; onTransfer: () => v
       if (me) await useAuth.getState().refresh();
     } catch (cause) {
       toast.error(refused, cause);
+      // Somebody else may have changed the member meanwhile, for example removed the second factor.
+      if (cause instanceof ApiError && cause.status === 409) void loadResource(queries.members(), true);
     } finally {
       setSaving(false);
     }
@@ -94,12 +100,15 @@ function MemberRow({ member, onTransfer }: { member: Member; onTransfer: () => v
   };
   const removeSecondFactor = async () => {
     const required = peekResource<Institution>(queries.institution().key)?.settings.require_mfa;
+    const again = required === undefined ? '' : required ? 'Your institution requires a second factor, so they have to set up a new one then. ' : 'They can set up a new one in their settings. ';
     const effect = member.disabled
       ? `The recovery codes of ${member.full_name} stop working. The account stays disabled; once it is enabled again, the password alone is enough to sign in.`
       : `${member.full_name} is signed out everywhere, the recovery codes stop working, and the password alone is enough to sign in again.`;
+    const mail = sendsEmail(peekResource<SystemCapabilities>(queries.capabilitiesOfSystem().key));
+    const told = mail === undefined ? '' : mail ? 'An email tells them about it. ' : 'No mail server is set up here, so tell them yourself. ';
     const ok = await confirm({
       title: 'Remove the second factor of this member?',
-      body: `${effect} ${required ? 'Your institution requires a second factor, so they have to set up a new one then.' : 'They can set up a new one in their settings.'} This is for somebody who lost both the phone and the recovery codes. Make sure first that the request really comes from them.`,
+      body: `${effect} ${again}${told}This is for somebody who lost both the phone and the recovery codes. Make sure first that the request really comes from them.`,
       confirmLabel: 'Remove second factor',
       danger: true,
     });

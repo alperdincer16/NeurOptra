@@ -30,6 +30,7 @@ from neuroptra.imaging.mesh_read import read_meshes, scrub_mesh
 from neuroptra.imaging.naming import (
     clean_description,
     method_from_text,
+    names_ct_angiography,
     sequence_from_text,
     without_phase,
 )
@@ -70,7 +71,7 @@ _REASONS: dict[Kind, str] = {
     "picture": "Pictures are not medical images: they carry no position or scale.",
     "unknown": "The file is not in a format NeurOptra reads.",
 }
-_DOCUMENT = re.compile(r"\.(pdf|docx?|rtf|csv|tsv|html?|xml)$", re.IGNORECASE)
+_INDEX = "This is only the index of a disc, without images. Upload the folder with the images."
 # Nobody knows of these files or misses them. The page does not send them either (frontend/src/lib/files.ts)
 _SYSTEM = re.compile(
     r"(?:^|/)(?:\.DS_Store|\._[^/]*|Thumbs\.db|desktop\.ini|\.Spotlight-V100|\.Trashes|__MACOSX)(?:/|$)",
@@ -149,6 +150,8 @@ def ingest_files(
         if number % 200 == 0:
             progress.report(0.1, "Recognizing the files")
         groups.setdefault(sniff(item.path), []).append(item)
+    if unpacked.documents:
+        groups.setdefault("junk", []).extend(unpacked.documents)
     job = _Job(options, references, workdir, groups, Partners(groups))
     job.result.sources |= {item.path: item for item in unpacked.files}
     job.result.rejected += _condensed(unpacked.rejected)
@@ -232,9 +235,8 @@ def _name_leftovers(job: _Job) -> None:
                 others.append(item)
             elif kind in _REASONS:
                 lines.append(Refused(item.name, _REASONS[kind], [item]))
-            elif kind == "junk" and not item.packed and _DOCUMENT.search(item.name):
-                # Documents that come along in an archive are not worth a line of their own, chosen ones are
-                lines.append(Refused(item.name, _REASONS["unknown"], [item]))
+            elif kind == "dicomdir" and "dicom" not in job.files:
+                lines.append(Refused(item.name, _INDEX, [item]))
             elif kind in ("bval", "bvec"):
                 reason = (
                     "No diffusion series with as many images was found that certainly belongs to it. Both "
@@ -253,7 +255,8 @@ def _name_leftovers(job: _Job) -> None:
             lines += [Refused(item.name, reason, [item]) for item in items]
         else:
             lines.append(Refused(f"{len(items):,} {extension} files", reason, items))
-    if any(item.name.lower().endswith((".exe", ".dll")) for item in clutter):
+    program = any(item.name.lower().endswith((".exe", ".dll")) for item in clutter)
+    if program and len(others) + len(clutter) > 1:
         lines.append(
             _counted(others + clutter, "Not medical images: a viewer program and what belongs to it.")
         )
@@ -264,6 +267,11 @@ def _name_leftovers(job: _Job) -> None:
             Refused(item.name, _REASONS["unknown" if item.path.stat().st_size else "empty"], [item])
             for item in others
         ]
+        # What comes along in an archive is not worth a line of its own. What somebody chose is
+        chosen = [item for item in clutter if not item.packed]
+        if len(chosen) <= _LISTED:
+            lines += [Refused(item.name, _LEFT_OUT, [item]) for item in chosen]
+            clutter = [item for item in clutter if item.packed]
         if clutter:
             lines.append(_counted(clutter, _LEFT_OUT))
     job.result.rejected += _condensed(lines)
@@ -323,9 +331,6 @@ def _read_dicom(job: _Job, progress: Progress) -> None:
         )
         job.result.rejected.append(Refused(f"{items[0].name}{more}", reason, items))
         return
-    for volume in found.volumes:
-        if volume.modality == "MR":
-            volume.sequence = _or_method(volume.sequence, volume.sequence_source, volume.description)
     job.result.volumes += found.volumes
     job.result.rejected += _traced(found.rejected, items)
     job.result.warnings += found.warnings
@@ -462,8 +467,9 @@ def _volume(job: _Job, raw: RawImage) -> Volume:
                     "apply.",
                 )
             )
-    text = str(sidecar.get("Description") or "") or stem
-    description = clean_description(text) if options.deidentify else display_name(stem, "custom", False, "")
+    names = [str(sidecar.get(key) or "") for key in ("SeriesDescription", "ProtocolName")]
+    shown = next((text for text in map(clean_description, (*names, stem)) if text), "")
+    description = shown if options.deidentify else display_name(stem, "custom", False, "")
     return Volume(
         data,
         affine,
@@ -521,19 +527,21 @@ def _recognize(
     if b_values or directions:
         distinct = {tuple(np.round(row, 2)) for row, b in zip(directions, b_values, strict=False) if b > 50}
         return ("DTI" if len(distinct) >= 6 else "DWI"), "header", None
-    text = f"{sidecar.get('Description', '')} {stem}".strip()
+    title, protocol = (str(sidecar.get(key) or "") for key in ("SeriesDescription", "ProtocolName"))
+    text = f"{title} {_without_protocol(stem, protocol) if title else stem}".strip()
     if sequence_from_text(text) is None and method_from_text(text) is None and "/" in name:
         text = f"{text} {name.rsplit('/', 2)[-2]}"  # a folder may be named after the sequence
-    claim, modality = sequence_from_text(text), str(sidecar.get("Modality", "")).upper()
-    if not sidecar and (looks_like_hounsfield(data) or claim in ("CT", "CTA")):
+    modality = str(sidecar.get("Modality", "")).upper()
+    if not sidecar and (looks_like_hounsfield(data) or sequence_from_text(text) in ("CT", "CTA")):
         modality = "CT"
-    if claim == "CTA" or (claim == "MRA" and modality == "CT"):  # "angio" alone is said of both
+    if sequence_from_text(text) == "CTA" or (modality == "CT" and names_ct_angiography(text)):
         text = without_phase(text)
     if sidecar:
         found = classify(
             Acquisition(
                 modality=modality,
                 text=text,
+                protocol=protocol,
                 image_type=as_strings(sidecar.get("ImageType")),
                 scanning_sequence=as_strings(sidecar.get("ScanningSequence")),
                 sequence_variant=as_strings(sidecar.get("SequenceVariant")),
@@ -547,19 +555,18 @@ def _recognize(
             )
         )
         warnings += [DataWarning("sequence_conflict", "warning", note) for note in found.notes]
-        return _or_method(found.sequence, found.source, text), found.source, found.contrast
+        return found.sequence, found.source, found.contrast
     found = classify(Acquisition(modality=modality, text=text))
-    return _or_method(found.sequence, found.source, text), "inferred", found.contrast
+    return found.sequence, "inferred", found.contrast
 
 
-def _or_method(sequence: Sequence_, source: str, text: str) -> Sequence_:
-    """The sequence, or what the name of a method suggests if nothing else has told the sequence.
+def _without_protocol(stem: str, protocol: str) -> str:
+    """The name of a file without the name of the protocol, which converters put into it.
 
-    Whole examinations are called "Brain fMRI", so the word must not outweigh the acquisition of a
-    single series.
+    It may be that of the whole examination, so it tells nothing about this series in particular.
     """
-    undecided = sequence == "OTHER" and source == "inferred"
-    return (method_from_text(text) if undecided else None) or sequence
+    words = [re.escape(word) for word in re.findall(r"[A-Za-z0-9]+", protocol[:_LONGEST])]
+    return re.sub(r"[^A-Za-z0-9]*".join(words), " ", stem, flags=re.IGNORECASE) if words else stem
 
 
 def _preserve(job: _Job, raw: RawImage) -> list[Path]:

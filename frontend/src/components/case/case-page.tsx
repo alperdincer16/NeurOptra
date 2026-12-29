@@ -109,10 +109,7 @@ function CaseView({ item }: { item: Case }) {
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-dim">
             <span className="num text-xs">{item.case_identifier}</span>
             <span>{caseSubject(item)}</span>
-            <span className="flex flex-wrap gap-1.5">
-              <CaseBadges item={item} />
-              {item.contains_phi && <Badge tone="warn">Identifying data</Badge>}
-            </span>
+            <span className="flex flex-wrap gap-1.5"><CaseBadges item={item} /></span>
           </div>
         </div>
         <div className="flex items-center gap-2">

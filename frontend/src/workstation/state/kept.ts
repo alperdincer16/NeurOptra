@@ -2,7 +2,8 @@
 import type { Measurement, PlanStage } from '@/lib/api/types';
 import { formatCount } from '@/lib/format';
 import { IDENTITY } from '@/lib/vec';
-import { findMesh } from './case';
+import { findMesh, useCase } from './case';
+import { localVersions, planData } from './plan';
 
 /** Inferred from an atlas or a geometric rule, not seen in the images */
 export const isEstimated = (meshId: string): boolean => findMesh(meshId)?.source_method === 'estimated';
@@ -27,13 +28,69 @@ export function keptLabel(name: string, { estimated, open, passing, fibers }: { 
   return (name.length > room ? `${name.slice(0, room - 1)}…` : name) + end;
 }
 
+type Surfaces = Pick<Measurement, 'mesh_version_ids' | 'mesh_transforms'>;
+type Step = Pick<PlanStage, 'objects' | 'trajectories'>;
+/** What was done since a number was measured, to a path, to a surface it was taken on, or to one that can be in the way of it. */
+export interface Since {
+  of: 'path' | 'structure' | 'cover';
+  /** 'moved?': it is moved, and nothing tells whether that was before or after */
+  how: 'deleted' | 'changed' | 'moved' | 'moved?';
+  /** The surface, as it was measured */
+  versionId?: string;
+}
+
+/** The structure that a surface belongs to, as far as this step, the other ones and the case still tell */
+export function structureOf(versionId: string, { objects }: Pick<Step, 'objects'>): string | undefined {
+  const { stages } = planData();
+  return [...objects, ...stages.flatMap((stage) => stage.objects)].find((o) => o.version_id === versionId)?.mesh_id
+    ?? useCase.getState().meshes.find((mesh) => mesh.current_version.id === versionId || mesh.original_version.id === versionId)?.id
+    ?? localVersions.get(versionId)?.mesh_id
+    ?? stages.flatMap((stage) => stage.operations.flatMap((o) => o.changes)).find((c) => c.before_version_id === versionId || c.after_version_id === versionId)?.mesh_id;
+}
+
 /**
- * Whether a step shows the surfaces that a distance was taken on, and where they lay then. This is
- * the rule by which reports and tables mark a distance as out of date (`_changed_since` in
- * plan_content.py), whatever the figure is by now. One that was kept before their places were
- * stored holds only while none of them is moved.
+ * What was done to the first of these surfaces that a step does not show any more as it was. Where
+ * they lay is not stored with older measurements: one of the original anatomy was taken where that
+ * was reconstructed, any other can have been taken before a surface was moved, or after that.
  */
-export function onSameSurfaces({ mesh_version_ids: versions, mesh_transforms: places }: Pick<Measurement, 'mesh_version_ids' | 'mesh_transforms'>, { objects }: Pick<PlanStage, 'objects'>): boolean {
-  const then = places?.length === versions.length ? places : versions.map(() => IDENTITY);
-  return versions.every((id, i) => objects.some((o) => o.version_id === id && o.transform.every((value, k) => Math.abs(value - then[i][k]) <= 1e-6)));
+function surfaceSince({ mesh_version_ids: versions, mesh_transforms: places }: Surfaces, step: Pick<Step, 'objects'>, original: boolean, structure?: string): Omit<Since, 'of'> | null {
+  const { objects } = step;
+  const shown = versions.map((id) => objects.find((o) => o.version_id === id));
+  const known = places?.length === versions.length;
+  for (const [i, versionId] of versions.entries()) {
+    if (shown[i]) continue;
+    const meshId = structureOf(versionId, step) ?? structure;
+    return { how: meshId && !objects.some((o) => o.mesh_id === meshId) ? 'deleted' : 'changed', versionId };
+  }
+  const moved = shown.findIndex((o, i) => o!.transform.some((value, k) => Math.abs(value - (known ? places[i] : IDENTITY)[k]) > 1e-6));
+  return moved < 0 ? null : { how: known || original ? 'moved' : 'moved?', versionId: versions[moved] };
+}
+
+/**
+ * Whether a step shows the surfaces that a distance was taken on, and where they lay then. One that
+ * was kept before their places were stored holds only while none of them is moved.
+ */
+export const onSameSurfaces = (surfaces: Surfaces, step: Pick<Step, 'objects'>): boolean => !surfaceSince(surfaces, step, true);
+
+type Kept = Surfaces & Pick<Measurement, 'basis' | 'in_the_way' | 'trajectory_id' | 'structure_id' | 'trajectory_shape'>;
+type Shape = NonNullable<Measurement['trajectory_shape']>;
+/** By value, in whatever order the parts were written */
+const shapeText = ({ points, corridor, implant }: Shape): string => JSON.stringify([points, ...[corridor, implant].map((part) => part && Object.entries(part).sort())]);
+
+/**
+ * What a step shows otherwise by now than when a number was measured in it, or null while that is
+ * the same, whatever the figure would be by now. This is the rule by which reports and tables mark
+ * a distance as out of date (`_changed_since` and `_doubt` in plan_content.py).
+ */
+export function changedSince(m: Kept, step: Step): Since | null {
+  if (m.trajectory_id) {
+    const path = step.trajectories.find((t) => t.id === m.trajectory_id);
+    if (!path) return { of: 'path', how: 'deleted' };
+    if (!m.trajectory_shape || shapeText(m.trajectory_shape) !== shapeText(path)) return { of: 'path', how: 'changed' };
+  }
+  const original = m.basis === 'original';
+  const surface = surfaceSince(m, step, original, m.structure_id);
+  if (surface) return { of: 'structure', ...surface };
+  const cover = m.in_the_way && surfaceSince(m.in_the_way, step, original);
+  return cover ? { of: 'cover', ...cover } : null;
 }

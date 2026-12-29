@@ -12,7 +12,7 @@ import { queries } from '@/lib/queries';
 import { peekResource, refreshResources, setResource } from '@/lib/resource';
 import { describeFrames, describeRange, describeSeries, isMoved, seriesKind, seriesOrigin } from '@/lib/series';
 import { useDownload } from '@/lib/use-download';
-import { Fact, WarningList, type CaseTabProps } from './parts';
+import { downloads, Fact, WarningList, type CaseTabProps } from './parts';
 
 const replaceSeries = (saved: Series) => setResource<Series[]>(queries.series(saved.case_id).key, (list) => list.map((entry) => (entry.id === saved.id ? saved : entry)));
 
@@ -21,6 +21,9 @@ const warningOf = (series: Series, code: string) => series.warnings.find((warnin
 /** What the server says about a series whose position relative to the reference series is not known. */
 export const alignmentWarning = (series: Series) => warningOf(series, 'unregistered');
 
+/** Whether a registration would tell where a series lies. A deformed copy comes from one, which has to be accepted instead. */
+export const needsRegistration = (series: Series) => !!alignmentWarning(series) && !series.derived_from;
+
 /** What the closed row says in words, because it decides how a series may be used. */
 function remarksOn(series: Series): { text: string; urgent: boolean }[] {
   const remarks = [];
@@ -28,7 +31,8 @@ function remarksOn(series: Series): { text: string; urgent: boolean }[] {
     remarks.push({ text: warningOf(series, 'contrast_unknown') ? 'It is not known whether contrast agent was given. Check it.' : 'The sequence is a guess. Check it.', urgent: true });
   }
   const unaligned = alignmentWarning(series);
-  if (unaligned?.severity === 'info') remarks.push({ text: 'Check whether it is aligned with the reference series.', urgent: false });
+  if (unaligned && series.derived_from) remarks.push({ text: 'Deformed by a registration that nobody has accepted.', urgent: false });
+  else if (unaligned?.severity === 'info') remarks.push({ text: 'Check whether it is aligned with the reference series.', urgent: false });
   else if (unaligned) remarks.push({ text: 'Not aligned with the reference series.', urgent: true });
   return remarks;
 }
@@ -68,7 +72,7 @@ function SeriesRow({ item, series, all, mayEdit, onRegister }: { item: Case; ser
   };
 
   const moved = isMoved(series);
-  const volume = (name: string, format: 'nifti' | 'nrrd'): MenuItem => ({
+  const volume = (name: string, format: 'nifti' | 'nrrd') => ({
     label: moved ? `${name} (ZIP)` : name,
     description: moved ? 'As scanned, with its position in the case in a second file' : undefined,
     icon: <Download size={15} aria-hidden />,
@@ -78,10 +82,11 @@ function SeriesRow({ item, series, all, mayEdit, onRegister }: { item: Case; ser
     { label: 'Use as reference', icon: <LocateFixed size={15} aria-hidden />, disabled: !mayEdit || isReference, onSelect: () => void makeReference() },
     { label: isReference ? 'Register another series to this one' : 'Register to another series', icon: <Spline size={15} aria-hidden />, disabled: !mayEdit || !several, onSelect: onRegister },
     { kind: 'separator' },
-    { kind: 'label', label: 'Download' },
-    volume('NIfTI volume', 'nifti'),
-    volume('NRRD volume', 'nrrd'),
-    { label: 'Original files (ZIP)', icon: <Download size={15} aria-hidden />, disabled: series.source_format === 'derived', onSelect: () => void run('original', () => api.series.download(series.id, 'original')) },
+    ...downloads(item, [
+      volume('NIfTI volume', 'nifti'),
+      volume('NRRD volume', 'nrrd'),
+      { label: 'Original files (ZIP)', icon: <Download size={15} aria-hidden />, disabled: series.source_format === 'derived', onSelect: () => void run('original', () => api.series.download(series.id, 'original')) },
+    ]),
     { kind: 'separator' },
     { label: 'Delete series', icon: <Trash2 size={15} aria-hidden />, danger: true, disabled: !mayEdit, onSelect: () => void deleteSeries(series) },
   ];
@@ -116,7 +121,7 @@ function SeriesRow({ item, series, all, mayEdit, onRegister }: { item: Case; ser
         </div>
         {busy ? <span className="flex size-8 items-center justify-center text-dim"><Spinner label="Preparing the download" /></span> : <Menu align="end" trigger={<IconButton label={`Actions for ${name}`}><MoreVertical size={16} aria-hidden /></IconButton>} items={items} />}
       </div>
-      {open && <SeriesDetails key={series.id} series={series} mayEdit={mayEdit} onRegister={alignmentWarning(series) && mayEdit && several ? onRegister : undefined} />}
+      {open && <SeriesDetails key={series.id} series={series} mayEdit={mayEdit} onRegister={needsRegistration(series) && mayEdit && several ? onRegister : undefined} />}
     </li>
   );
 }

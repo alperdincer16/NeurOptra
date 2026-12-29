@@ -140,6 +140,9 @@ def test_a_long_text_beside_an_image_does_not_stall_the_import(tmp_path: Path, l
         ("fMRI motor task", "FMRI"),
         ("fMRI_fingertapping", "FMRI"),
         ("sub-01_fMRI_motor", "FMRI"),
+        ("FMRI_motor", "FMRI"),
+        ("fmri_motor", "FMRI"),
+        ("fMRI_motor SENSE", "FMRI"),
         ("rs-fMRI", "FMRI"),
         ("rsfMRI", "FMRI"),
         ("RSFMRI", "FMRI"),
@@ -174,6 +177,14 @@ def test_a_long_text_beside_an_image_does_not_stall_the_import(tmp_path: Path, l
         # A tumor of vessels is no image of vessels
         ("T2_angioma", "T2"),
         ("angioma_pre_op", "OTHER"),
+        ("venous_angioma", "OTHER"),
+        # Veins are named beside the method
+        ("TOF_venous", "MRV"),
+        ("2D TOF veno", "MRV"),
+        ("PC venous", "MRV"),
+        ("3D PCA SAG VENO", "MRV"),
+        ("TOF_3D", "MRA"),
+        ("MRAHead", "MRA"),
     ],
 )
 def test_the_kind_of_image_is_read_from_the_name_of_a_file(tmp_path: Path, name: str, sequence: str) -> None:
@@ -187,6 +198,9 @@ SPIN_ECHO = {"ScanningSequence": "SE", "SequenceVariant": "SK", "RepetitionTime"
 GRADIENT_ECHO = {"ScanningSequence": "GR", "SequenceVariant": "SP", "RepetitionTime": "8", "EchoTime": "3"}
 DARK_FLUID = {"ScanningSequence": ["SE", "IR"], "RepetitionTime": "9000", "EchoTime": "120"}
 ECHO_PLANAR = {"ScanningSequence": "EP", "SequenceVariant": "SK", "RepetitionTime": "2000", "EchoTime": "30"}
+LONG_GRADIENT_ECHO = {"ScanningSequence": "GR", "RepetitionTime": "2000", "EchoTime": "30", "FlipAngle": "77"}
+RESEARCH = {"ScanningSequence": "RM", "RepetitionTime": "2000", "EchoTime": "30"}
+TIMES_ONLY = {"RepetitionTime": "2000", "EchoTime": "30"}
 
 
 @pytest.mark.parametrize("deidentify", [True, False])
@@ -203,6 +217,15 @@ ECHO_PLANAR = {"ScanningSequence": "EP", "SequenceVariant": "SK", "RepetitionTim
         ("fMRI finger tapping", ECHO_PLANAR, "FMRI", "inferred"),
         ("rsfMRI_AP", ECHO_PLANAR, "FMRI", "inferred"),
         ("tfMRI_MOTOR_LR", ECHO_PLANAR, "FMRI", "inferred"),
+        ("fMRI_motor", LONG_GRADIENT_ECHO, "FMRI", "inferred"),
+        ("FMRI_motor", LONG_GRADIENT_ECHO, "FMRI", "inferred"),
+        ("fmri_motor", RESEARCH, "FMRI", "inferred"),
+        ("fMRI_motor SENSE", TIMES_ONLY, "FMRI", "inferred"),
+        ("Fingertapping", ECHO_PLANAR, "FMRI", "inferred"),
+        # A calibration, a map of the field, what a screen showed
+        ("ASSET Calibration", GRADIENT_ECHO | {"EchoTime": "1.5", "FlipAngle": "5"}, "OTHER", "inferred"),
+        ("B0 Map", {}, "OTHER", "inferred"),
+        ("Screen save", {}, "OTHER", "inferred"),
     ],
 )
 def test_the_acquisition_outweighs_the_name_of_a_functional_examination(
@@ -226,6 +249,162 @@ def test_the_acquisition_outweighs_the_name_of_a_functional_examination(
     volume = only(ingest(files, tmp_path / "work", deidentify=deidentify))
     assert (volume.modality, volume.sequence, volume.sequence_source) == ("MR", sequence, source)
     assert volume.warnings == []
+
+
+SPIN_ECHO_T1 = {"ScanningSequence": "SE", "SequenceVariant": "SK", "RepetitionTime": "500", "EchoTime": "9"}
+DIFFUSION = {"ScanningSequence": ["SE", "EP"], "RepetitionTime": "8000", "EchoTime": "90"}
+ALL_KINDS = {
+    "Ax T1": (SPIN_ECHO_T1, "T1"),
+    "Ax T1 +C": (SPIN_ECHO_T1 | {"ContrastBolusAgent": "Gadavist"}, "T1C"),
+    "Ax T2": (SPIN_ECHO, "T2"),
+    "Ax FLAIR": (DARK_FLUID | {"InversionTime": "2500"}, "FLAIR"),
+}
+
+
+@pytest.mark.parametrize(
+    "protocol",
+    ["BRAIN DTI", "MRA HEAD AND BRAIN", "BRAIN SWI STROKE", "BOLD MAPPING", "Brain MRV", "Brain CISS"],
+)
+def test_a_protocol_named_after_the_whole_examination_names_none_of_its_series(
+    tmp_path: Path, protocol: str
+) -> None:
+    """Some scanners write the name of the examination into every series, however it was taken."""
+    for number, (description, (header, sequence)) in enumerate(ALL_KINDS.items()):
+        for name in (description, "Ax"):  # with and without a name of its own
+            files = Series(
+                tmp_path / f"{number}{name}",
+                scene=ramp,
+                rows=16,
+                columns=16,
+                offsets=np.arange(0, 12, 3.0),
+                header={"SeriesDescription": name, "ProtocolName": protocol, **header},
+            ).write()
+            volume = only(ingest(files, tmp_path / f"work{number}{name}"))
+            assert (volume.sequence, volume.sequence_source) == (sequence, "header"), (name, protocol)
+
+
+@pytest.mark.parametrize(
+    ("protocol", "header", "sequence"),
+    [
+        ("ep2d_diff_mddw_30", DIFFUSION, "DWI"),
+        ("BRAIN DTI", DIFFUSION, "DTI"),
+        ("AX DWI", DIFFUSION, "DWI"),
+        ("fMRI_motor", ECHO_PLANAR, "FMRI"),
+        ("TOF_3D_multi-slab", {"ScanningSequence": "GR", "RepetitionTime": "21", "EchoTime": "3.4"}, "MRA"),
+        ("3D PCA SAG VENO", {"ScanningSequence": "GR", "RepetitionTime": "18", "EchoTime": "6"}, "MRV"),
+        ("t2_swi_tra", {"ScanningSequence": "GR", "RepetitionTime": "28", "EchoTime": "20"}, "SWI"),
+    ],
+)
+@pytest.mark.parametrize("description", ["", "Ax"])
+def test_a_protocol_names_a_series_that_was_taken_like_it(
+    tmp_path: Path, description: str, protocol: str, header: dict[str, Any], sequence: str
+) -> None:
+    files = Series(
+        tmp_path / "in",
+        scene=ramp,
+        rows=16,
+        columns=16,
+        offsets=np.arange(0, 12, 3.0),
+        header={"SeriesDescription": description, "ProtocolName": protocol, **header},
+    ).write()
+    assert only(ingest(files, tmp_path / "work")).sequence == sequence
+
+
+@pytest.mark.parametrize("protocol", ["BRAIN DTI", "MRA HEAD AND BRAIN", "Brain fMRI"])
+def test_a_protocol_in_the_name_of_a_converted_file_names_no_series_either(
+    tmp_path: Path, protocol: str
+) -> None:
+    """dcm2niix writes the protocol into the name of the file and both names into the JSON file beside it."""
+    for description, (header, sequence) in ALL_KINDS.items():
+        numbers = {
+            "EchoTime": float(header["EchoTime"]) / 1000,
+            "RepetitionTime": float(header["RepetitionTime"]) / 1000,
+        }
+        if "InversionTime" in header:
+            numbers["InversionTime"] = float(header["InversionTime"]) / 1000
+        kinds = header["ScanningSequence"]
+        beside = {
+            "Modality": "MR",
+            "SeriesDescription": description.replace(" ", "_"),
+            "ProtocolName": protocol.replace(" ", "_"),
+            "ScanningSequence": kinds if isinstance(kinds, str) else "_".join(kinds),
+            **numbers,
+        }
+        if "ContrastBolusAgent" in header:
+            beside["ContrastBolusIngredient"] = "GADOLINIUM"
+        stem = f"study_{protocol.replace(' ', '_')}_20200101_{len(description)}"
+        folder = tmp_path / stem
+        files = written(folder, {f"{stem}.nii": nifti(), f"{stem}.json": json.dumps(beside).encode()})
+        volume = only(ingest(files, tmp_path / f"work_{stem}"))
+        assert volume.sequence == sequence, (description, protocol)
+        assert volume.description == description.replace(" +C", "") or "T1" in volume.description
+
+
+def test_the_protocol_does_not_say_that_a_series_was_taken_with_contrast_agent(tmp_path: Path) -> None:
+    for description, protocol, sequence in (
+        ("Sag T1", "BRAIN WITH CONTRAST", "T1"),
+        ("Sag T1", "BRAIN W WO CONTRAST", "T1"),
+        ("Sag T1 post", "BRAIN WITHOUT CONTRAST", "T1C"),
+        ("", "T1 WITH CONTRAST", "T1C"),
+    ):
+        files = Series(
+            tmp_path / f"{description}{protocol}",
+            scene=ramp,
+            rows=16,
+            columns=16,
+            offsets=np.arange(0, 12, 3.0),
+            header={"SeriesDescription": description, "ProtocolName": protocol, **SPIN_ECHO_T1},
+        ).write()
+        volume = only(ingest(files, tmp_path / f"work{description}{protocol}"))
+        assert volume.sequence == sequence, (description, protocol)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "CTA HEAD W/WO CONTRAST",
+        "CTA_HEAD_W_WO_CONTRAST",
+        "CT HEAD W+WO",
+        "MR BRAIN W AND W/O CONTRAST",
+        "T1 W/O W CONTRAST",
+        "HEAD WITH AND WITHOUT CONTRAST",
+        "HEAD WITHOUT/WITH",
+        "CT HEAD WITH & WITHOUT CONTRAST",
+        "Kopf ohne und mit KM",
+        "Kopf mit/ohne KM",
+    ],
+)
+def test_a_name_with_both_phases_says_nothing_about_contrast_agent(text: str) -> None:
+    assert mentions_contrast(text) is None
+    kept = clean_description(text)
+    assert mentions_contrast(kept) is None, kept  # what is kept of it must not say the opposite
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("CTA_HEAD_W_WO_CONTRAST", "CTA HEAD with WO CONTRAST"),
+        ("head_w_o_bone", "head without bone"),
+        ("T1 W/O CONTRAST", "T1 without CONTRAST"),
+        ("CTAHead", "CTA Head"),
+        ("MRAneck", "MRA neck"),
+        ("CarotidAngio 0.6", "Carotid Angio 0.6"),
+        ("frontal_sinus_right_seg", "frontal sinus right seg"),
+        ("temporal horn right", "temporal horn right"),
+        ("white matter", "white matter"),
+        ("fMRI left hand motor", "fMRI left hand motor"),
+        ("ASSET Calibration", "ASSET Calibration"),
+        # These words are names of people as well
+        ("Anna Horn T1", "T1"),
+        ("Jack White T1", "T1"),
+        ("Gray^Dorian T2", "T2"),
+        ("Hand, Peter T1", "T1"),
+        ("McTemporal", ""),
+        ("Horn", ""),
+    ],
+)
+def test_the_words_of_a_name_that_are_kept(text: str, kept: str) -> None:
+    assert clean_description(text) == kept
 
 
 @pytest.mark.parametrize(
@@ -308,6 +487,7 @@ def test_many_small_archives_are_judged_like_a_large_one(tmp_path: Path) -> None
 # ------------------------------------------------------------- what is said about files left out
 
 LEFT_OUT = "Not medical images or surface models: text files, documents, the index of a disc and the like."
+INDEX = "This is only the index of a disc, without images. Upload the folder with the images."
 JPG = b"\xff\xd8\xff\xe0" + bytes(60)
 
 
@@ -341,13 +521,108 @@ def test_files_that_are_no_images_are_counted_in_one_line(tmp_path: Path, packed
     paths = [archive(tmp_path / "disc.zip", files)] if packed else written(tmp_path / "disc", files)
     result = ingest(paths, tmp_path / "work")
     assert len(result.volumes) == 1
-    assert result.rejected == [("4 other files", LEFT_OUT)]
-    assert places(result.rejected[0]) == (([0], [0]) if packed else ([0, 1, 3, 4], []))
+    index, *others = result.rejected
+    assert index == ("DICOMDIR", INDEX)
+    if packed:  # what comes along in an archive
+        assert others == [("3 other files", LEFT_OUT)]
+        assert places(others[0]) == ([0], [0])
+    else:  # what somebody chose
+        assert {line[0]: places(line) for line in others} == {
+            "readme.txt": ([1], []),
+            "other.json": ([3], []),
+            "notes/style.css": ([4], []),
+        }
+        assert {reason for _, reason in others} == {LEFT_OUT}
 
 
 def test_an_upload_without_any_image_says_what_it_held(tmp_path: Path) -> None:
     [path] = written(tmp_path, {"readme.txt": b"Read this first."})
-    assert ingest([path], tmp_path / "work").rejected == [("1 other file", LEFT_OUT)]
+    assert ingest([path], tmp_path / "work").rejected == [("readme.txt", LEFT_OUT)]
+
+
+def test_the_index_of_a_disc_with_its_images_is_one_of_the_other_files(tmp_path: Path) -> None:
+    [index] = written(
+        tmp_path, {"DICOMDIR": bytes(128) + b"DICM" + bytes(20) + b"1.2.840.10008.1.3.10" + bytes(60)}
+    )
+    images = Series(tmp_path / "in", scene=ramp, rows=16, columns=16, offsets=[0.0, 3.0, 6.0, 9.0]).write()
+    result = ingest([index, *images], tmp_path / "work")
+    assert len(result.volumes) == 1 and result.rejected == [("DICOMDIR", LEFT_OUT)]
+
+
+def office(path: Path, members: list[str]) -> Path:
+    """A file of an office program. Inside, it is a ZIP file with pictures and texts."""
+    return archive(path, dict.fromkeys(members, b"<x/>"))
+
+
+WORD = ["[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/media/image1.png"]
+CHOSEN = {
+    "notes.txt": LEFT_OUT,
+    "read.md": LEFT_OUT,
+    "data.json": LEFT_OUT,
+    "table.csv": LEFT_OUT,
+    "report.pdf": LEFT_OUT,
+    "old.doc": LEFT_OUT,
+    "letter.docx": LEFT_OUT,
+    "table.xlsx": LEFT_OUT,
+    "talk.odp": LEFT_OUT,
+    "viewer.exe": LEFT_OUT,
+    "nothing.zip": "The ZIP file holds no files.",
+    "folders.zip": "The ZIP file holds no files.",
+    "pack.7z": "This archive format is not supported. Use ZIP or upload the files directly.",
+    "DICOMDIR": INDEX,
+}
+
+
+def chosen_file(folder: Path, name: str) -> Path:
+    path, ending = folder / name, Path(name).suffix
+    folder.mkdir(parents=True, exist_ok=True)
+    if ending in (".docx", ".xlsx"):
+        return office(
+            path, WORD if ending == ".docx" else ["[Content_Types].xml", "_rels/.rels", "xl/book.xml"]
+        )
+    if ending == ".odp":
+        return office(path, ["mimetype", "content.xml", "Pictures/a.png"])
+    if ending == ".zip":
+        with zipfile.ZipFile(path, "w") as target:
+            if name.startswith("folders"):
+                target.writestr("a/", "")
+                target.writestr("a/b/", "")
+        return path
+    starts = {
+        ".pdf": b"%PDF-1.4\n" + b"x" * 90,
+        ".doc": b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(600),
+        ".7z": b"7z\xbc\xaf\x27\x1c" + bytes(90),
+        ".exe": b"MZ" + bytes(300),
+        ".json": b'{"a": 1}',
+        "": bytes(128) + b"DICM" + bytes(20) + b"1.2.840.10008.1.3.10" + bytes(60),
+    }
+    path.write_bytes(starts.get(ending, b"some text, 1\n"))
+    return path
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside an image"])
+@pytest.mark.parametrize("name", CHOSEN)
+def test_every_file_that_was_chosen_is_named_with_a_reason(tmp_path: Path, name: str, beside: bool) -> None:
+    files = [chosen_file(tmp_path / "in", name)]
+    if beside:
+        files += written(tmp_path / "in", {"T1.nii": nifti()})
+    result = ingest(files, tmp_path / "work")
+    assert len(result.volumes) == beside
+    assert result.rejected == [(name, CHOSEN[name])]
+    assert places(result.rejected[0]) == ([0], [])
+
+
+def test_a_document_in_an_archive_is_one_file_and_not_its_parts(tmp_path: Path) -> None:
+    letter = chosen_file(tmp_path / "x", "letter.docx").read_bytes()
+    packed = archive(tmp_path / "study.zip", {"T1.nii": nifti(), "letter.docx": letter, "notes.txt": b"text"})
+    result = ingest([packed], tmp_path / "work")
+    assert len(result.volumes) == 1
+    assert result.rejected == [("2 other files", LEFT_OUT)]
+
+
+def test_many_chosen_documents_share_a_line(tmp_path: Path) -> None:
+    files = written(tmp_path, {f"note{number}.txt": b"text" for number in range(9)})
+    assert ingest(files, tmp_path / "work").rejected == [("9 other files", LEFT_OUT)]
 
 
 def test_a_line_for_many_kinds_of_pictures_counts_every_file(tmp_path: Path) -> None:
@@ -510,6 +785,17 @@ def head_ct() -> Any:
         ("CTA_pre_contrast", "CT", False),
         ("CTA_unenhanced", "CT", False),
         ("CT_angio_head_without_contrast", "CT", False),
+        # Written together
+        ("CTAHead_pre", "CTA", None),
+        ("CTAHeadNeck_pre", "CTA", None),
+        ("CTAHead_native", "CTA", None),
+        ("CarotidAngio", "CTA", None),
+        # Both phases
+        ("CTA_with_and_without_contrast", "CTA", None),
+        ("CTA_head_w_wo_contrast", "CTA", None),
+        # After an angiography, not one
+        ("CT_post_angio", "CT", None),
+        ("CT_control_after_angiography", "CT", None),
         ("CT_head", "CT", None),
         ("CT_angioma", "CT", None),
         ("head", "CT", None),
@@ -551,7 +837,19 @@ def test_a_ct_angiography_before_a_treatment_stays_one_with_a_file_of_parameters
     assert "contrast_agent" not in volume.metadata
 
 
-@pytest.mark.parametrize("name", ["CTA_pre_coil", "CTA_without_bone", "CTA_w/o_bone", "CTA_pre_clipping"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "CTA_pre_coil",
+        "CTA_without_bone",
+        "CTA_w/o_bone",
+        "CTA_pre_clipping",
+        "CTA with and without contrast",
+        "Angio 0.75 I26f",
+        "Head Angio",
+        "CarotidAngio 0.6",
+    ],
+)
 def test_a_ct_angiography_of_a_scanner_is_one_whatever_was_done_later(tmp_path: Path, name: str) -> None:
     files = Series(
         tmp_path / "in",
@@ -566,6 +864,40 @@ def test_a_ct_angiography_of_a_scanner_is_one_whatever_was_done_later(tmp_path: 
     volume = only(ingest(files, tmp_path / "work"))
     assert (volume.sequence, volume.sequence_source) == ("CTA", "header")
     assert volume.metadata["contrast_agent"] is True
+
+
+def ct_named(folder: Path, description: str, protocol: str, agent: str | None = None) -> list[Path]:
+    given = {"ContrastBolusAgent": agent} if agent is not None else {}
+    return Series(
+        folder,
+        scene=ramp,
+        rows=16,
+        columns=16,
+        offsets=np.arange(0, 24, 3.0),
+        modality="CT",
+        intercept=-1024.0,
+        header={"SeriesDescription": description, "ProtocolName": protocol, **given},
+    ).write()
+
+
+@pytest.mark.parametrize("agent", [None, "NONE"])
+def test_a_plain_scan_of_an_angiography_protocol_is_a_plain_scan(tmp_path: Path, agent: str | None) -> None:
+    volume = only(ingest(ct_named(tmp_path / "in", "Head 5.0 H31s", "HeadAngio", agent), tmp_path / "work"))
+    assert (volume.sequence, volume.sequence_source) == ("CT", "header")
+    assert volume.metadata.get("contrast_agent") is not True
+
+
+@pytest.mark.parametrize("name", ["Head W/O Bone 2.0", "Head without mask 0.6"])
+def test_an_angiography_without_the_bone_was_taken_with_contrast_agent(tmp_path: Path, name: str) -> None:
+    """Only the protocol says that it is an angiography. The name says what was taken out of it."""
+    volume = only(ingest(ct_named(tmp_path / "in", name, "CTA Head", "Ultravist"), tmp_path / "work"))
+    assert volume.sequence == "CTA" and volume.metadata["contrast_agent"] is True
+
+
+@pytest.mark.parametrize("name", ["CT HEAD W/O BONE", "Head without bone kernel 5.0"])
+def test_a_plain_ct_without_bone_kernel_has_no_contrast_agent(tmp_path: Path, name: str) -> None:
+    volume = only(ingest(ct_named(tmp_path / "in", name, "HEAD ROUTINE"), tmp_path / "work"))
+    assert volume.sequence == "CT" and contrast_said(volume) is False
 
 
 def test_an_angiography_of_an_mr_scanner_stays_one(tmp_path: Path) -> None:

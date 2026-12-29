@@ -9,7 +9,7 @@ export const metadata: Metadata = { title: 'Contact and support' };
 export default function ContactPage() {
   const email = supportEmail();
   const mail = (subject: string) => <a href={`mailto:${email}?subject=${encodeURIComponent(subject)}`}>{email}</a>;
-  const missing = <FillIn>support address of this installation, set as NEXT_PUBLIC_SUPPORT_EMAIL</FillIn>;
+  const missing = <FillIn>support address of this installation, set as SUPPORT_EMAIL</FillIn>;
 
   const sections: ArticleSection[] = [
     {

@@ -1,11 +1,12 @@
 /** Measurements, annotations, trajectories and tracts, drawn over slices and in 3D. */
 import * as THREE from 'three';
-import type { Annotation, Measurement, PlanStage, Trajectory, Vec3 } from '@/lib/api/types';
+import type { Annotation, CameraState, Measurement, PlanStage, Trajectory, Vec3 } from '@/lib/api/types';
 import { formatMeasure } from '@/lib/format';
-import { along, centroid, dot, lerp } from '@/lib/vec';
+import { nearestOnPath } from '@/lib/surgery/corridor';
+import { along, centroid, dist, dot, lerp } from '@/lib/vec';
 import type { ViewProjection } from '../engine/camera';
 import { clipObject, solidMaterial } from '../engine/scene-renderer';
-import { corridorMesh, implantParts, shadedGeometry, smallContour, sphereMesh, sweep } from '../engine/shapes';
+import { corridorMesh, corridorRadius, implantParts, shadedGeometry, smallContour, sphereMesh, sweep } from '../engine/shapes';
 import type { SlicePlane } from '../engine/slice-renderer';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { withCorridor } from '../state/access';
@@ -18,6 +19,7 @@ import { currentStage } from '../state/plan';
 import { markedAcPc } from '../state/stereotaxy';
 import { tractObject, tractPoints, tractView, useTracts } from '../state/tracts';
 import { PLANE_COLORS, view } from '../state/view';
+import { nameLabels } from './names';
 import { drawDot, drawLabels, drawText, type Label, SANS, strokeLine } from './pane';
 import type { ScenePane } from './scene-pane';
 import type { SlicePane } from './slice-pane';
@@ -31,7 +33,15 @@ const NEAR_MM = 1.6;
 
 // --------------------------------------------------------------- 3D objects
 
-interface TrajectoryParts { solids: THREE.Object3D[]; glass: THREE.Object3D[]; corridor: MeshData | null; implant: { mesh: MeshData; color: string }[] }
+interface TrajectoryParts {
+  solids: THREE.Object3D[];
+  glass: THREE.Object3D[];
+  corridor: MeshData | null;
+  implant: { mesh: MeshData; color: string }[];
+  /** Among the solids: the line of the path and the balls at its ends */
+  line: THREE.Object3D | null;
+  ends: { at: Vec3; ball: THREE.Object3D }[];
+}
 const built = new WeakMap<Trajectory, TrajectoryParts>();
 
 /** Trajectories never change in place, so their parts are built once and dropped with them. */
@@ -42,28 +52,47 @@ export function trajectoryParts(trajectory: Trajectory): TrajectoryParts {
   const corridor = corridorMesh(trajectory);
   const implant = trajectory.implant ? implantParts(points, trajectory.implant) : [];
   const solids: THREE.Object3D[] = implant.map((part) => new THREE.Mesh(shadedGeometry(part.mesh), solidMaterial(part.color)));
-  if (!implant.length && points.length > 1) solids.push(new THREE.Mesh(shadedGeometry(sweep(points, points.map(() => 0.55), 12)), solidMaterial(color)));
-  if (points.length) {
-    solids.push(new THREE.Mesh(shadedGeometry(sphereMesh(points[0], 1.5)), solidMaterial(color)));
-    solids.push(new THREE.Mesh(shadedGeometry(sphereMesh(points[points.length - 1], 1.1)), solidMaterial('#ffffff')));
-  }
+  const line = !implant.length && points.length > 1 ? new THREE.Mesh(shadedGeometry(sweep(points, points.map(() => 0.55), 12)), solidMaterial(color)) : null;
+  const ends = points.length ? [
+    { at: points[0], ball: new THREE.Mesh(shadedGeometry(sphereMesh(points[0], 1.5)), solidMaterial(color)) },
+    { at: points[points.length - 1], ball: new THREE.Mesh(shadedGeometry(sphereMesh(points[points.length - 1], 1.1)), solidMaterial('#ffffff')) },
+  ] : [];
+  solids.push(...(line ? [line] : []), ...ends.map((end) => end.ball));
   const glass = corridor ? [new THREE.Mesh(shadedGeometry(corridor), solidMaterial(color, { opacity: 0.32 }))] : [];
-  parts = { solids, glass, corridor, implant };
+  parts = { solids, glass, corridor, implant, line, ends };
   built.set(trajectory, parts);
   return parts;
 }
 
-/** 3D objects of a step besides its anatomy. */
-export function decorations(stage: PlanStage): { solids: THREE.Object3D[]; glass: THREE.Object3D[] } {
+/** Closer to the line of a path, or to a ball at its end, an eye would see little else. In mm */
+const LINE_IN_FACE = 3;
+const BALL_IN_FACE = 8;
+/**
+ * What of a path is drawn for an eye that may stand on it, as the tip of an endoscope does. There the inside of the line
+ * would fill the picture and the wall of the corridor would lie over the anatomy like a veil. They only mark the path;
+ * an implant is drawn in any case, for it would be there.
+ */
+function partsSeenFrom(trajectory: Trajectory, camera: CameraState | null): Pick<TrajectoryParts, 'solids' | 'glass'> {
+  const { solids, glass, line, ends } = trajectoryParts(trajectory);
+  const { points } = trajectory;
+  if (!camera || camera.orthographic || points.length < 2) return { solids, glass };
+  const near = nearestOnPath(points, camera.position);
+  const wall = corridorRadius(trajectory, near.along);
+  const hidden = new Set([...(near.distance < LINE_IN_FACE ? [line] : []), ...ends.filter((end) => dist(end.at, camera.position) < BALL_IN_FACE).map((end) => end.ball)]);
+  return { solids: hidden.size ? solids.filter((part) => !hidden.has(part)) : solids, glass: near.distance < wall ? [] : glass };
+}
+
+/** 3D objects of a step besides its anatomy, for an eye in the place of the camera. */
+export function decorations(stage: PlanStage, camera: CameraState | null, tracts: boolean): { solids: THREE.Object3D[]; glass: THREE.Object3D[] } {
   const solids: THREE.Object3D[] = [];
   const glass: THREE.Object3D[] = [];
   for (const trajectory of stage.trajectories) {
     if (!trajectory.visible) continue;
-    const parts = trajectoryParts(trajectory);
+    const parts = partsSeenFrom(trajectory, camera);
     solids.push(...parts.solids);
     glass.push(...parts.glass);
   }
-  for (const tract of useCase.getState().tractograms) {
+  for (const tract of tracts ? useCase.getState().tractograms : []) {
     if (!tractView(tract.id).visible) continue;
     const object = tractObject(tract);
     if (!object) continue;
@@ -231,6 +260,7 @@ export function drawSceneMarks(ctx: CanvasRenderingContext2D, pane: ScenePane, p
     }
   }
   labels.push(...drawClearances(ctx, projection, pane, pane.width < 700 ? 2 : 4));
+  if (state.labels && pane.names) labels.push(...nameLabels(ctx, pane, projection));
   if (state.crosshair && !pane.source) drawCursor(ctx, projection, state.cursor);
   drawLabels(ctx, labels, pane.width, pane.height);
 }
@@ -257,18 +287,30 @@ function drawClearances(ctx: CanvasRenderingContext2D, projection: ViewProjectio
     const color = TONE_COLORS[marginTone(c)];
     strokeLine(ctx, [a, b], color, { width: 1.4, dash: [3, 4] });
     const middle = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-    if (view().labels) labels.push({ text: clearanceText(c), ...middle, color, at: middle });
+    if (view().labels) labels.push({ text: clearanceText(c, trajectory), ...middle, color, at: middle });
   }
   return labels;
 }
 /** The margin with what the panel of the path says of it. A picture has no panel beside it, so what limits the figure follows as in a margin that is kept. */
-const clearanceText = (c: Clearance): string => keptLabel(marginText(c), { estimated: isEstimated(c.id), open: openSurface(c), fibers: c.crossing });
-/** The figure of the panel, in words where the path meets the structure */
-function marginText(c: Clearance): string {
-  if (meetsLine(c)) return `passes through ${c.name}`;
-  if (c.marginMm >= 0) return `${c.name} ${formatMeasure(c.marginMm, 'mm')}`;
-  return c.marginMm > -0.05 ? `touches ${c.name}` : `cuts ${formatMeasure(-c.marginMm, 'mm')} into ${c.name}`;
+const clearanceText = (c: Clearance, path: Pick<Trajectory, 'implant'>): string => keptLabel(marginText(c, path), { estimated: isEstimated(c.id), open: openSurface(c), fibers: c.crossing });
+/** Where the margin of a screw is not how deep it reaches */
+const CUTS: Record<NonNullable<Clearance['cut']>, string> = { through: 'passes through', tip: 'the tip reaches into', unknown: 'reaches into' };
+/**
+ * The figure of the panel, in words where the path meets the structure. A long name is shortened, never the figure.
+ * A margin below 0 says how far the structure reaches in behind the wall of a corridor or an electrode, which is not how
+ * deep that cuts: a thin vessel in the middle of a corridor lies far behind its wall. Of a screw the depth is known.
+ */
+function marginText(c: Clearance, { implant }: Pick<Trajectory, 'implant'>): string {
+  const name = shortened(c.name);
+  if (meetsLine(c)) return `${CUTS.through} ${name}`;
+  if (c.marginMm >= 0) return `${name} ${formatMeasure(c.marginMm, 'mm')}`;
+  if (c.marginMm > -0.05) return `touches ${name}`;
+  if (c.cut) return `${CUTS[c.cut]} ${name}`;
+  const depth = formatMeasure(-c.marginMm, 'mm');
+  return implant?.kind === 'screw' ? `cuts ${depth} into ${name}` : `${name} ${depth} inside the ${implant?.kind ?? 'corridor'}`;
 }
+/** Room for the text of a label in a picture */
+const shortened = (text: string): string => (text.length > 60 ? `${text.slice(0, 58)}…` : text);
 
 function drawCursor(ctx: CanvasRenderingContext2D, projection: ViewProjection, cursor: Vec3): void {
   const c = projection.project(cursor);
@@ -281,7 +323,7 @@ function drawCursor(ctx: CanvasRenderingContext2D, projection: ViewProjection, c
 
 function noteLabel(ctx: CanvasRenderingContext2D, note: Annotation, at: Spot): Label {
   drawDot(ctx, at.x, at.y, note.color, 3);
-  const text = note.text.length > 60 ? `${note.text.slice(0, 58)}…` : note.text;
+  const text = shortened(note.text);
   ctx.font = `500 11px ${SANS}`;
   return { text, x: at.x + 16 + ctx.measureText(text).width / 2, y: at.y - 26, color: note.color, at, lead: true };
 }

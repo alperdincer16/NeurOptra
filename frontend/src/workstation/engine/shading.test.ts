@@ -5,7 +5,7 @@ import { IDENTITY, transformPoint } from '@/lib/vec';
 import type { Gpu } from './gpu';
 import { prepareMesh } from './mesh-prep';
 import { GpuMesh, SceneRenderer, solidMaterial, type SceneFrame, type SceneItem, type VolumeRendering } from './scene-renderer';
-import { BRIGHTNESS, capFragment, DEFAULT_LIGHT, LIGHT, lightOf, lightUniform, planeFragment, setLight, surfaceFragment, volumeFragment } from './shading';
+import { BRIGHTNESS, capFragment, DEFAULT_LIGHT, LIGHT, lightOf, lightUniform, planeFragment, setLight, surfaceFragment, veilFragment, volumeFragment } from './shading';
 import { sphereMesh } from './shapes';
 import { gridOf, Volume, VolumeTexture } from './volume';
 
@@ -113,7 +113,7 @@ describe('the image in the 3D scene', () => {
   });
 
   it('is tested against that box by every shader that shows it', () => {
-    for (const shader of [planeFragment, capFragment, volumeFragment]) {
+    for (const shader of [planeFragment, capFragment, volumeFragment, veilFragment]) {
       expect(shader.match(/uniform vec3 uImageLow, uImageHigh;/g)).toHaveLength(1);
       // Both ends are used where the picture is drawn, and the box 0 to 1 of the texture nowhere.
       const main = shader.slice(shader.indexOf('void main()'));

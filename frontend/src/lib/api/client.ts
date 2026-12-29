@@ -22,6 +22,9 @@ export class ApiError extends Error {
   }
 }
 
+/** How often this page has stored the picture of a case. The date of the case does not change with it, so its address has to. */
+const pictures = new Map<string, number>();
+
 let csrfToken: string | null = null;
 export function setCsrfToken(token: string | null): void {
   csrfToken = token;
@@ -216,7 +219,7 @@ export const api = {
   },
 
   account: {
-    update: (body: { full_name?: string; title?: string | null; specialty?: string | null }) => patch<T.User>('/account', body),
+    update: (body: { full_name?: string; title?: string | null; specialty?: string | null; affiliation?: string | null }) => patch<T.User>('/account', body),
     changePassword: (current_password: string, new_password: string) =>
       post<{ message: string }>('/account/password', { current_password, new_password }),
     /** The password is needed, except right after signing in where a second factor is required. */
@@ -261,9 +264,11 @@ export const api = {
     remove: (id: string, confirm: string) => del(`/cases/${id}${query({ confirm })}`),
     duplicate: (id: string, body: { name?: string; case_identifier?: string; include_plans: boolean }) =>
       post<T.Case>(`/cases/${id}/duplicate`, body),
-    thumbnailUrl: (c: Pick<T.Case, 'id' | 'updated_at'>) => `/api/cases/${c.id}/thumbnail?v=${encodeURIComponent(c.updated_at)}`,
-    saveThumbnail: (id: string, image: Blob) =>
-      json<void>(`/cases/${id}/thumbnail`, { method: 'PUT', body: image, headers: { 'Content-Type': image.type } }),
+    thumbnailUrl: (c: Pick<T.Case, 'id' | 'updated_at'>) => `/api/cases/${c.id}/thumbnail?v=${encodeURIComponent(c.updated_at)}${pictures.has(c.id) ? `-${pictures.get(c.id)}` : ''}`,
+    saveThumbnail: async (id: string, image: Blob) => {
+      await json<void>(`/cases/${id}/thumbnail`, { method: 'PUT', body: image, headers: { 'Content-Type': image.type } });
+      pictures.set(id, (pictures.get(id) ?? 0) + 1);
+    },
     workspace: (id: string) => json<Record<string, unknown>>(`/cases/${id}/workspace`),
     saveWorkspace: (id: string, body: Record<string, unknown>) =>
       json<unknown>(`/cases/${id}/workspace`, { method: 'PUT', json: body, background: true, keepalive: JSON.stringify(body).length < 30_000 }),
@@ -415,15 +420,18 @@ export const api = {
     ) => download(`/cases/${caseId}/exports/models`, { method: 'POST', json: body }),
     segmentations: (caseId: string, body: { segmentation_ids: string[]; format: 'nifti' | 'nrrd' | 'dicom-seg'; combined: boolean }) =>
       download(`/cases/${caseId}/exports/segmentations`, { method: 'POST', json: body }),
-    /** For the audit trail: what a picture or video made in the browser shows. Only these names are kept, and no free text. */
-    log: (caseId: string, kind: 'screenshot' | 'video', detail?: { content: '3d' | 'panes' | 'turn' | 'plan'; width: number; height: number; plan_id?: string; stage_id?: string; steps?: number }) =>
+    /**
+     * For the audit trail: what a picture or video made in the browser shows. Only these names are kept, and no free text.
+     * `step` counts from 1; `compared_…` is what the pane for comparison shows beside it.
+     */
+    log: (caseId: string, kind: 'screenshot' | 'video', detail?: { content: '3d' | 'panes' | 'turn' | 'plan'; width: number; height: number; plan_id?: string; stage_id?: string; step?: number; steps?: number; compared_plan_id?: string; compared_stage_id?: string; compared_step?: number }) =>
       post<void>(`/cases/${caseId}/exports/log`, { kind, detail }),
   },
 
   collaboration: {
     shares: (caseId: string) => json<T.Share[]>(`/cases/${caseId}/shares`),
     share: (caseId: string, body: { email: string; permission: 'view' | 'edit'; expires_at?: string | null }) =>
-      post<T.Share>(`/cases/${caseId}/shares`, body),
+      post<T.Share & { notified: boolean }>(`/cases/${caseId}/shares`, body),
     updateShare: (id: string, body: { permission?: 'view' | 'edit'; expires_at?: string | null }) => patch<T.Share>(`/shares/${id}`, body),
     revokeShare: (id: string) => del(`/shares/${id}`),
     comments: (caseId: string) => json<T.Comment[]>(`/cases/${caseId}/comments`),

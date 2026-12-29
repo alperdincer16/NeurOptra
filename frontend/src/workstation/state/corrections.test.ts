@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
+import type { Segmentation } from '@/lib/api/types';
 import { stageObject } from './anatomy';
 import { findMesh, putMesh, refreshImagery, useCase } from './case';
 import { baseVersion, canCorrect, commitCorrection } from './operations';
@@ -372,6 +373,27 @@ describe('changes that are discarded', () => {
     await reloadPlan();
     expect([server.current('tumor'), server.current('brain')]).toEqual(['theirs', 'mine too']);
     expect(said).toContain('warn: The case keeps your correction of “Brain” (It was stored before the changes were discarded and could not be taken back now. The earlier surface is still in the list of versions.)');
+  });
+});
+
+describe('what was approved', () => {
+  it.each([['its segmentation', null], ['the surface itself', '2026-01-05T09:00:00Z']])('does not hold for a surface that was corrected since: %s', async (_what, reviewed_at) => {
+    const by = reviewed_at ? { full_name: 'Dr. Reed', id: 'me' } : null;
+    await open({ ...server.anatomy('tumor', 'Tumor'), segmentation_id: 'mask', review_status: 'approved', reviewed_by: by, reviewed_at });
+    useCase.setState({ segmentations: [{ id: 'mask', mesh_id: 'tumor', mesh_outdated: false, review_status: 'approved' } as Segmentation] });
+    await correct('smoothed');
+    // The server stores the correction, but cannot be asked for the exact record any more.
+    server.state.before = (request) => (request === 'GET /meshes/tumor' && server.current('tumor') === 'smoothed' ? networkDown() : undefined);
+    await save();
+    expect([shownShape(), server.current('tumor')]).toEqual(['smoothed', 'smoothed']);
+    expect(findMesh('tumor')).toMatchObject({ current_version: { id: shownVersion('tumor') }, review_status: 'unreviewed', changed_since_review: true, reviewed_by: null, reviewed_at: null });
+  });
+  it('is nothing in a structure that has no review', async () => {
+    await open({ ...server.anatomy('tumor', 'Tumor'), origin: 'imported' });
+    await correct('smoothed');
+    server.state.before = (request) => (request === 'GET /meshes/tumor' && server.current('tumor') === 'smoothed' ? networkDown() : undefined);
+    await save();
+    expect(findMesh('tumor')).toMatchObject({ current_version: { id: shownVersion('tumor') }, review_status: null });
   });
 });
 

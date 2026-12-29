@@ -6,6 +6,7 @@ import { connect, type WorkerLike } from '@/lib/geometry/rpc';
 import { icosphere } from '@/lib/geometry/testing/shapes';
 import { translation } from '@/lib/vec';
 import { watchCalls } from '../calculations';
+import { live } from '../engine/live';
 import { session } from '../session';
 import '../tools/edit';
 import { toolById } from '../tools/types';
@@ -310,4 +311,16 @@ describe('a calculation that the user waits for', () => {
     await running;
     expect(currentStage()).toMatchObject({ name: 'Anatomy', operations: [] });
   });
+});
+
+it('nothing is applied while the steps play: the step that would change is not on the screen', async () => {
+  await openBench({ tumor });
+  const before = planData();
+  live.playback = { stage: currentStage(), objects: [], camera: null, meshes: new Map() };
+  expect(await runOperation(forgiving, { id: 'tumor' }, 'Changing')).toBeNull();
+  expect(planData()).toBe(before);
+  expect(vi.mocked(toast.info).mock.calls).toEqual([['The steps are playing', { description: expect.stringMatching(/^Pause them first\./) }]]);
+  live.playback = null;
+  expect(await runOperation(forgiving, { id: 'tumor' }, 'Changing')).toMatchObject({ label: 'Change' });
+  expect(planData()).not.toBe(before);
 });

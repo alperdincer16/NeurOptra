@@ -26,6 +26,7 @@ export const DEFAULT_TRACT_VIEW: TractView = { visible: true, directional: false
 
 interface TractState { loaded: Record<string, Streamlines>; errors: Record<string, string>; views: Record<string, TractView> }
 export const useTracts = create<TractState>(() => ({ loaded: {}, errors: {}, views: {} }));
+const without = (errors: Record<string, string>, tract: string) => Object.fromEntries(Object.entries(errors).filter(([id]) => id !== tract));
 const pending = new Map<string, Promise<Streamlines>>();
 const objects = new Map<string, { key: string; object: THREE.LineSegments }>();
 
@@ -48,9 +49,11 @@ export function tractLines(tract: Pick<Tractogram, 'id'>): Promise<Streamlines> 
   if (loaded) return Promise.resolve(loaded);
   let loading = pending.get(tract.id);
   if (!loading) {
+    // A new attempt: the list shows that it is being loaded, not the old error.
+    if (useTracts.getState().errors[tract.id]) useTracts.setState((s) => ({ errors: without(s.errors, tract.id) }));
     loading = api.tractograms.geometry(tract.id).then(decodeStreamlines).then(
       (lines) => {
-        useTracts.setState((s) => ({ loaded: { ...s.loaded, [tract.id]: lines }, errors: Object.fromEntries(Object.entries(s.errors).filter(([id]) => id !== tract.id)) }));
+        useTracts.setState((s) => ({ loaded: { ...s.loaded, [tract.id]: lines } }));
         redrawAll();
         return lines;
       },
@@ -84,7 +87,8 @@ const directionColor = (d: Vec3): Vec3 => {
 export function tractObject(tract: Tractogram): THREE.Object3D | null {
   const lines = useTracts.getState().loaded[tract.id];
   if (!lines) {
-    loadTract(tract);
+    // This runs with every picture that is drawn. After an error, the button in the list tries again.
+    if (!useTracts.getState().errors[tract.id]) loadTract(tract);
     return null;
   }
   const { directional, xray } = tractView(tract.id);

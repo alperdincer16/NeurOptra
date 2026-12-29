@@ -1,7 +1,8 @@
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast, type MenuItem } from '@/components/ui';
-import type { Segmentation } from '@/lib/api/types';
+import type { Job, Segmentation } from '@/lib/api/types';
+import { replacedCorrection } from '@/lib/labels';
 import { loadResource, peekResource } from '@/lib/resource';
 import { caseOf, entriesOf, signIn, textOf } from '../page.fixtures';
 import { SegmentationTab } from './segmentation-tab';
@@ -63,5 +64,13 @@ describe('reviewing a segmentation on the page of the case', () => {
     await vi.waitFor(() => expect(list()).toEqual([mask({ version: 3, structure: 'edema' })]));
     expect(sent).toHaveLength(1); // nothing is approved behind the back of the reviewer
     expect(toast.success).not.toHaveBeenCalled();
+  });
+});
+
+describe('a model that was built again', () => {
+  const said = (result: Job['result']) => replacedCorrection({ result });
+  it('is announced with what it took the place of, if a person had corrected that', () => {
+    expect(said({ mesh_id: 'm', mesh_version_id: 'v4', replaced_correction: 3 })).toBe('It replaced version 3, which was corrected by hand. That version is still in the list of versions.');
+    for (const result of [{ mesh_id: 'm', mesh_version_id: 'v4', replaced_correction: null }, { mesh_id: 'm' }, null]) expect(said(result)).toBeUndefined();
   });
 });

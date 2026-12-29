@@ -2,15 +2,17 @@
 /** Everything that leaves the application as a file. Each tab says what the file contains and what it does not. */
 import { Download } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
-import { Button, Checkbox, Dialog, NumberField, Progress, Segmented, SelectField, TabPanel, Tabs, TextArea, toast } from '@/components/ui';
-import type { PlanStage } from '@/lib/api/types';
+import { Banner, Button, Checkbox, Dialog, NumberField, Progress, Segmented, SelectField, TabPanel, Tabs, TextArea, toast } from '@/components/ui';
+import type { Mesh, PlanStage, ReviewStatus } from '@/lib/api/types';
 import { formatMeasure, plural } from '@/lib/format';
-import { useCase } from '../state/case';
+import { fromImages, useCase } from '../state/case';
+import { listed } from '../state/complete';
 import {
-  exportable, exportMasks, exportMeasurements, exportModels, exportPicture, exportReport, exportVideo, listed, REPORT_SECTIONS,
+  exportable, exportMasks, exportMeasurements, exportModels, exportPicture, exportReport, exportVideo, panesSize, REPORT_SECTIONS, stepsOnPanes,
   type ExportItem, type ModelExport, type ModelFormat, type PictureSpec, type ReportSpec,
 } from '../state/exports';
 import { usePlan, useStage } from '../state/plan';
+import { goToReview, unconfirmed, unconfirmedWords } from '../state/review';
 import { useView } from '../state/view';
 import { videoSeconds } from '../timeline/recorder';
 import { SCENE_BACKGROUND } from '../views/scene-pane';
@@ -20,9 +22,11 @@ type Tab = 'report' | 'models' | 'masks' | 'picture' | 'video';
 export function ExportDialog({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<Tab>('report');
   const [busy, setBusy] = useState(false);
+  const phi = useCase((s) => s.case?.contains_phi ?? false);
   const shared = { busy, setBusy, onClose };
   return (
     <Dialog open size="lg" title="Export" preventClose={busy} onOpenChange={(open) => !open && onClose()}>
+      {phi && <Banner tone="warn" className="mb-3" title="This case contains identifying patient data">Check that you are allowed to export it before you continue.</Banner>}
       <Tabs
         value={tab}
         onChange={(next) => !busy && setTab(next)}
@@ -69,6 +73,29 @@ const Finish = ({ note, children }: { note: ReactNode; children: ReactNode }) =>
   </div>
 );
 
+/**
+ * Structures of the patient that go into the file although nobody has compared them with the images, or although
+ * somebody has rejected them. What a plan has made is not in the images; it is as good as the structure it was cut from.
+ */
+const toReview = (meshes: Mesh[]): Mesh[] => [...new Set(meshes.flatMap((mesh) => fromImages(mesh) ?? []))];
+function ReviewFirst({ items, busy, onClose }: { items: { review_status: ReviewStatus | null; segmentation_id: string | null }[]; busy: boolean; onClose: () => void }) {
+  const readOnly = useCase((s) => s.readOnly);
+  const found = unconfirmed(items);
+  const [first] = [...found.rejected, ...found.open];
+  if (!first) return null;
+  const look = () => {
+    onClose();
+    goToReview(first.segmentation_id);
+  };
+  return (
+    <Banner tone="warn" title={unconfirmedWords(found)} action={!readOnly && <Button size="sm" disabled={busy} onClick={look}>Review</Button>}>
+      Compare every structure with the images before others rely on this file.
+    </Banner>
+  );
+}
+/** Whoever exports what nobody has approved, does it knowingly. */
+const knowingly = (action: string, items: { review_status: ReviewStatus | null }[]): string => (unconfirmedWords(unconfirmed(items)) ? `${action} anyway` : action);
+
 interface Item { id: string; name: string; color: string; note?: string }
 function Choose({ items, chosen, onChange, label }: { items: Item[]; chosen: string[]; onChange: (ids: string[]) => void; label: string }) {
   const count = items.filter((item) => chosen.includes(item.id)).length;
@@ -99,7 +126,10 @@ function Choose({ items, chosen, onChange, label }: { items: Item[]; chosen: str
 
 function Report(props: TabProps) {
   const { stages } = usePlan((s) => s.document.data);
+  const meshes = useCase((s) => s.meshes);
   const run = useExport(props);
+  const described = new Set(stages.flatMap((s) => s.objects).map((o) => o.mesh_id));
+  const inside = toReview(meshes.filter((m) => described.has(m.id)));
   const [progress, setProgress] = useState<number | null>(null);
   const [spec, setSpec] = useState<ReportSpec>({ format: 'pdf', stageIds: stages.map((s) => s.id), slices: true, sections: REPORT_SECTIONS.map((s) => s.key), notes: '' });
   const set = (change: Partial<ReportSpec>) => setSpec((s) => ({ ...s, ...change }));
@@ -125,9 +155,10 @@ function Report(props: TabProps) {
       </Row>
       <TextArea label="Notes" rows={2} maxLength={4000} value={spec.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="Shown at the beginning of the report" />
       {progress !== null && <Progress value={progress} label={progress < 0.8 ? 'Drawing the steps' : 'Writing the report'} />}
+      <ReviewFirst items={inside} busy={props.busy} onClose={props.onClose} />
       <Finish note="Always names what nobody has reviewed, estimates, and the known limitations.">
         <Button disabled={props.busy} onClick={() => void run('Measurements', exportMeasurements)}>Measurements (CSV)</Button>
-        <Button variant="primary" icon={<Download size={15} />} loading={props.busy} onClick={() => void make()}>{spec.format === 'pdf' ? 'Create report' : 'Create presentation'}</Button>
+        <Button variant="primary" icon={<Download size={15} />} loading={props.busy} onClick={() => void make()}>{knowingly(spec.format === 'pdf' ? 'Create report' : 'Create presentation', inside)}</Button>
       </Finish>
     </div>
   );
@@ -155,6 +186,7 @@ export function modelNote(format: ModelFormat, images: boolean, models: ExportIt
   return `${size}${!models.length || models.some((model) => model.place === 'known') ? ', in the coordinates of the reference series' : ''}.`
     + say('unaligned', (names, many) => `${names} ${many ? 'are' : 'is'} not aligned with the reference series.`)
     + say('changed', (names, many) => `${names} ${many ? 'were' : 'was'} built before the segmentation or the place of the series changed.`)
+    + say('earlier', (names, many) => `${names} ${many ? 'are earlier versions of their models' : 'is an earlier version of its model'}, and the place of the series can have changed since.`)
     + say('unknown', (names, many) => `Nothing says whether ${names} ${many ? 'fit' : 'fits'} the images.`);
 }
 
@@ -170,7 +202,8 @@ function Models(props: TabProps) {
   const [space, setSpace] = useState<ModelExport['space']>('RAS');
   const [combined, setCombined] = useState(false);
   const ids = chosen.filter((id) => items.some((item) => item.id === id));
-  const face = meshes.some((m) => ids.includes(m.id) && FACE.test(m.structure));
+  const models = meshes.filter((m) => ids.includes(m.id));
+  const face = models.some((m) => FACE.test(m.structure));
   if (!stage.objects.length) return <p className="py-6 text-center text-sm text-dim">This case has no surfaces yet. Create them from a segmentation first.</p>;
   return (
     <div className="flex flex-col gap-4">
@@ -181,14 +214,15 @@ function Models(props: TabProps) {
         ]} />
         {source === 'original' && items.some((i) => i.kind === 'edited') && <p className="mt-1.5 text-[13px] text-dim">Edited structures are exported with their edits. The original reconstruction is available on the case page.</p>}
       </Row>
-      <Choose label="Structures" items={items.map((i) => ({ id: i.id, name: i.name, color: i.color, note: i.kind === 'original' ? undefined : i.kind }))} chosen={chosen} onChange={setChosen} />
+      <Choose label="Structures" items={items.map((i) => ({ id: i.id, name: i.name, color: i.color, note: [i.kind !== 'original' && i.kind, i.estimated && 'estimated'].filter(Boolean).join(', ') || undefined }))} chosen={chosen} onChange={setChosen} />
       <div className="grid grid-cols-2 gap-4 max-sm:grid-cols-1">
         <SelectField label="Format" value={format} onChange={(v) => setFormat(v as ModelFormat)} options={FORMATS} />
         <SelectField label="Coordinates" value={space} disabled={format === 'glb'} onChange={(v) => setSpace(v as ModelExport['space'])} options={[{ value: 'RAS', label: 'RAS (3D Slicer, FreeSurfer)' }, { value: 'LPS', label: 'LPS (DICOM, ITK)' }]} hint={format === 'glb' ? 'Set by the format: meters, with Y up' : undefined} />
       </div>
       <Checkbox checked={combined} onChange={setCombined} label="Join everything in one file" description={format === 'stl' ? 'STL cannot name parts: they can no longer be told apart.' : 'The structures stay separate parts of that file.'} />
+      <ReviewFirst items={toReview(models)} busy={props.busy} onClose={props.onClose} />
       <Finish note={`${modelNote(format, !!current?.reference_series_id, items.filter((item) => ids.includes(item.id)))} ${face ? 'The export includes the skin surface: a person can be recognizable by it.' : ''}`}>
-        <Button variant="primary" icon={<Download size={15} />} loading={props.busy} disabled={!ids.length} onClick={() => void run(plural(ids.length, 'structure'), () => exportModels({ source, meshIds: ids, format, space, combined }))}>Export {plural(ids.length, 'structure')}</Button>
+        <Button variant="primary" icon={<Download size={15} />} loading={props.busy} disabled={!ids.length} onClick={() => void run(plural(ids.length, 'structure'), () => exportModels({ source, meshIds: ids, format, space, combined }))}>{knowingly(`Export ${plural(ids.length, 'structure')}`, toReview(models))}</Button>
       </Finish>
     </div>
   );
@@ -201,14 +235,15 @@ function Masks(props: TabProps) {
   const [chosen, setChosen] = useState<string[]>(() => segmentations.map((s) => s.id));
   const [format, setFormat] = useState<'nifti' | 'nrrd' | 'dicom-seg'>('nifti');
   const [combined, setCombined] = useState(false);
-  const ids = chosen.filter((id) => segmentations.some((s) => s.id === id));
+  const masks = segmentations.filter((s) => chosen.includes(s.id));
+  const ids = masks.map((s) => s.id);
   // DICOM SEG refers to the original DICOM images; other sources have none.
-  const dicom = segmentations.filter((s) => ids.includes(s.id)).every((s) => series.find((x) => x.id === s.series_id)?.source_format === 'dicom');
+  const dicom = masks.every((s) => series.find((x) => x.id === s.series_id)?.source_format === 'dicom');
   const usable = format !== 'dicom-seg' || dicom;
   if (!segmentations.length) return <p className="py-6 text-center text-sm text-dim">This case has no segmentations yet.</p>;
   return (
     <div className="flex flex-col gap-4">
-      <Choose label="Segmentations" items={segmentations.map((s) => ({ id: s.id, name: s.name, color: s.color, note: s.volume_ml ? formatMeasure(s.volume_ml, 'mL') : undefined }))} chosen={chosen} onChange={setChosen} />
+      <Choose label="Segmentations" items={segmentations.map((s) => ({ id: s.id, name: s.name, color: s.color, note: [s.volume_ml && formatMeasure(s.volume_ml, 'mL'), s.method === 'estimated' && 'estimated'].filter(Boolean).join(', ') || undefined }))} chosen={chosen} onChange={setChosen} />
       <SelectField
         label="Format"
         value={format}
@@ -221,8 +256,9 @@ function Masks(props: TabProps) {
         error={usable ? undefined : 'At least one of these masks was drawn on images that did not come as DICOM.'}
       />
       <Checkbox checked={combined} onChange={setCombined} label="One file for each image series" description="Masks of the same series are stored together, each with its own label." />
+      <ReviewFirst items={masks.map((s) => ({ ...s, segmentation_id: s.id }))} busy={props.busy} onClose={props.onClose} />
       <Finish note="Voxel for voxel on the grid of the images they were drawn on. Masks of a registered series come as a ZIP with manifest.json, which holds the transform to the coordinates of the models.">
-        <Button variant="primary" icon={<Download size={15} />} loading={props.busy} disabled={!ids.length || !usable} onClick={() => void run(plural(ids.length, 'mask'), () => exportMasks(ids, format, combined))}>Export {plural(ids.length, 'mask')}</Button>
+        <Button variant="primary" icon={<Download size={15} />} loading={props.busy} disabled={!ids.length || !usable} onClick={() => void run(plural(ids.length, 'mask'), () => exportMasks(ids, format, combined))}>{knowingly(`Export ${plural(ids.length, 'mask')}`, masks)}</Button>
       </Finish>
     </div>
   );
@@ -251,6 +287,9 @@ const useFaceShown = (stages: PlanStage[], asOnScreen: boolean): boolean => {
 };
 const FACE = /^(scalp|subcutaneous_tissue)$/;
 const FACE_NOTE = 'The skin surface is shown: a person can be recognizable by it.';
+/** The panes as they are, and drawn finer for a slide or for print. More than 8K is too much for many graphics cards. */
+export const finerSizes = ({ width, height }: { width: number; height: number }): { value: string; label: string }[] =>
+  [1, 2, 3, 4].filter((n) => n === 1 || Math.max(width, height) * n <= 7680).map((n) => ({ value: String(n), label: `${width * n} × ${height * n}${n === 1 ? ' (screen)' : ''}` }));
 const sizeOf = (size: string) => {
   const [width, height] = size.split('x').map(Number);
   return { width, height };
@@ -260,9 +299,12 @@ function Picture(props: TabProps) {
   const run = useExport(props);
   const [what, setWhat] = useState<PictureSpec['what']>('3d');
   const [size, setSize] = useState('1920x1080');
+  const [finer, setFiner] = useState('1');
   const [background, setBackground] = useState(SCENE_BACKGROUND);
   const [marks, setMarks] = useState(true);
-  const face = useFaceShown([useStage()], true);
+  const stage = useStage();
+  const face = useFaceShown(what === 'panes' ? stepsOnPanes() : [stage], true);
+  const panes = what === 'panes' ? panesSize() : null;
   return (
     <div className="flex flex-col gap-4">
       <Row label="Content">
@@ -275,8 +317,9 @@ function Picture(props: TabProps) {
           <Checkbox checked={marks} onChange={setMarks} label="Measurements, notes and orientation" />
         </>
       )}
+      {panes && <Row label="Size"><SelectField small className="w-48" ariaLabel="Size" value={finer} onChange={setFiner} options={finerSizes(panes)} /></Row>}
       <Finish note={`A line at the bottom says what the picture shows: a reconstruction, imported models or a simulated plan. ${face ? FACE_NOTE : ''}`}>
-        <Button variant="primary" icon={<Download size={15} />} loading={props.busy} onClick={() => void run('Picture', () => exportPicture({ what, ...sizeOf(size), background, marks }))}>Save picture</Button>
+        <Button variant="primary" icon={<Download size={15} />} loading={props.busy} onClick={() => void run('Picture', () => exportPicture({ what, ...sizeOf(size), finer: Number(finer), background, marks }))}>Save picture</Button>
       </Finish>
     </div>
   );

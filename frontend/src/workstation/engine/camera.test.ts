@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CameraState } from '@/lib/api/types';
 import { along, dist, type Vec3 } from '@/lib/vec';
-import { cameraAxes, frameSphere, interpolateCamera, orbit, setProjection, STANDARD_VIEWS, ViewProjection, visibleHeight, zoom } from './camera';
+import { cameraAxes, frameOutline, frameSphere, interpolateCamera, orbit, setProjection, STANDARD_VIEWS, ViewProjection, visibleHeight, withAngle, zoom } from './camera';
 
 const sphere = { center: [10, -20, 30] as Vec3, radius: 90 };
 const anterior = frameSphere(sphere, STANDARD_VIEWS.anterior.from, STANDARD_VIEWS.anterior.up);
@@ -41,10 +41,77 @@ describe('camera', () => {
     expect(visibleHeight(setProjection(anterior, true))).toBeCloseTo(visibleHeight(anterior), 6);
     near(setProjection(setProjection(anterior, true), false).position, anterior.position, 1e-6);
   });
+  it('gets another angle of view without changing the size at the target or the direction', () => {
+    const inFlight = interpolateCamera(anterior, setProjection(anterior, true), 0.8);
+    expect(inFlight.fov).toBeLessThan(6);
+    for (const camera of [inFlight, anterior]) {
+      const wide = withAngle(camera, 28);
+      expect(wide).toMatchObject({ fov: 28, orthographic: false });
+      expect(visibleHeight(wide)).toBeCloseTo(visibleHeight(camera), 6);
+      near(wide.position, anterior.position, 1e-4);
+      near(wide.target, anterior.target);
+    }
+    expect(withAngle(setProjection(anterior, true), 40)).toEqual({ ...setProjection(anterior, true), fov: 40 });
+  });
   it('interpolates between opposite views without passing through the target', () => {
     const posterior = frameSphere(sphere, STANDARD_VIEWS.posterior.from, STANDARD_VIEWS.posterior.up);
     const middle = interpolateCamera(anterior, posterior, 0.5);
     expect(dist(middle.position, middle.target)).toBeCloseTo(dist(anterior.position, anterior.target), 3);
+  });
+});
+
+describe('surfaces fitted into a pane', () => {
+  // The size of a head: 193 mm wide, 229 mm from front to back, 230 mm tall. Its middle is not the origin.
+  const middle: Vec3 = [4, -18, 9];
+  const half: Vec3 = [96.5, 114.5, 115];
+  const corners = Array.from({ length: 8 }, (_, i): Vec3 => [middle[0] + half[0] * (i & 1 ? 1 : -1), middle[1] + half[1] * (i & 2 ? 1 : -1), middle[2] + half[2] * (i & 4 ? 1 : -1)]);
+  /** Outermost points of a head-like ellipsoid of that size */
+  const head = Array.from({ length: 2000 }, (_, i): Vec3 => {
+    const z = 1 - (2 * i + 1) / 2000;
+    const r = Math.sqrt(1 - z * z);
+    return [middle[0] + half[0] * r * Math.cos(i * 2.399963), middle[1] + half[1] * r * Math.sin(i * 2.399963), middle[2] + half[2] * z];
+  });
+  const HEIGHT = 600;
+  /** Free space around the points on each side, in shares of the width and the height of the pane */
+  const edges = (camera: CameraState, points: Vec3[], aspect: number) => {
+    const view = new ViewProjection(camera, HEIGHT * aspect, HEIGHT, { center: middle, radius: 200 });
+    const seen = points.map((p) => view.project(p));
+    expect(seen.every((p) => p.visible && p.depth >= 0 && p.depth <= 1)).toBe(true);
+    const x = seen.map((p) => p.x / (HEIGHT * aspect));
+    const y = seen.map((p) => p.y / HEIGHT);
+    return { left: Math.min(...x), right: 1 - Math.max(...x), above: Math.min(...y), below: 1 - Math.max(...y) };
+  };
+
+  it('fills the height of the pane with a head that is seen from the front', () => {
+    for (const orthographic of [false, true]) {
+      const camera = frameOutline(head, STANDARD_VIEWS.anterior.from, STANDARD_VIEWS.anterior.up, { aspect: 1.4, orthographic });
+      const free = edges(camera, head, 1.4);
+      expect(1 - free.above - free.below).toBeGreaterThan(0.8);
+      expect(1 - free.above - free.below).toBeLessThan(0.95);
+    }
+    const sphere = frameSphere({ center: middle, radius: Math.hypot(...half) }, STANDARD_VIEWS.anterior.from, STANDARD_VIEWS.anterior.up, { aspect: 1.4 });
+    const before = edges(sphere, head, 1.4);
+    expect(1 - before.above - before.below).toBeLessThan(0.65); // what the sphere around it left of the pane
+  });
+  it('cuts nothing off and leaves no side more room than needed, from every direction and in every pane', () => {
+    const oblique: { from: Vec3; up: Vec3 }[] = [{ from: [0.78, 0.58, 0.22], up: [-0.1, -0.2, 1] }, { from: [0.32, 0.1, 0.94], up: [0, 1, -0.1] }];
+    for (const { from, up } of [...Object.values(STANDARD_VIEWS), ...oblique]) for (const aspect of [0.6, 1, 1.4, 2.2]) for (const orthographic of [false, true]) for (const points of [corners, head]) {
+      const camera = frameOutline(points, from, up, { aspect, orthographic });
+      const { left, right, above, below } = edges(camera, points, aspect);
+      expect(Math.min(left, right, above, below)).toBeCloseTo(0.08, 3); // the margin, on the side that limits the size
+      // In the middle of the pane: exactly in the direction that limits the size, and to a few percent in the other one
+      for (const [one, other] of [[left, right], [above, below]]) expect(Math.abs(one - other)).toBeLessThan(Math.min(one, other) < 0.081 ? 0.001 : 0.04);
+      expect(cameraAxes(camera).forward.map((v) => -v)).toEqual(from.map((v) => expect.closeTo(v / Math.hypot(...from), 6)));
+    }
+  });
+  it('keeps the size when the projection changes, and its distance from a single point', () => {
+    const camera = frameOutline(head, STANDARD_VIEWS.left.from, STANDARD_VIEWS.left.up, { aspect: 1.2 });
+    expect(camera.orthoHeight).toBeCloseTo(visibleHeight(camera), 6);
+    for (const orthographic of [false, true]) {
+      const point = frameOutline([middle], STANDARD_VIEWS.left.from, STANDARD_VIEWS.left.up, { orthographic });
+      near(point.target, middle);
+      expect(dist(point.position, point.target)).toBeGreaterThan(5);
+    }
   });
 });
 

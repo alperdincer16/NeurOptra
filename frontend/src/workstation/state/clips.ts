@@ -2,7 +2,7 @@
 import type { ClipPlane, Vec3 } from '@/lib/api/types';
 import { dot, negate, normalize, scale } from '@/lib/vec';
 import { cameraAxes } from '../engine/camera';
-import { mainScene } from '../views/panes';
+import { shownScene } from '../views/panes';
 import { changeStage, currentStage } from './plan';
 import { newId } from './plan-data';
 import { sliceAxes, view, type SliceKind } from './view';
@@ -12,7 +12,7 @@ const NAMES: Record<SliceKind, string> = { axial: 'Axial plane', coronal: 'Coron
 
 /** Through the crosshair, hiding the side the viewer looks at. */
 export function addClip(kind: SliceKind | 'view'): void {
-  const pane = mainScene();
+  const pane = shownScene();
   const forward = pane ? cameraAxes(pane.camera()).forward : ([0, 1, 0] as Vec3);
   let normal = kind === 'view' ? forward : sliceAxes(kind).normal;
   if (dot(normal, forward) < 0) normal = negate(normal);
@@ -28,7 +28,7 @@ export const removeClip = (id: string): void => changeStage('Remove clip plane',
 
 /** Positions along the normal between which a plane cuts anything. */
 export function clipRange(clip: ClipPlane): [number, number] {
-  const sphere = mainScene()?.sphere();
+  const sphere = shownScene()?.sphere();
   if (!sphere) return [-clip.constant - 100, -clip.constant + 100];
   const middle = dot(sphere.center, clip.normal);
   return [middle - sphere.radius, middle + sphere.radius];

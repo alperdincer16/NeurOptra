@@ -2,41 +2,67 @@
 /** How images and the scene are shown: window, fusion, slabs, outlines, clip planes, images in 3D, light and units. */
 import clsx from 'clsx';
 import { ArrowLeftRight, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Button, IconButton, Menu, NumberField, revealSection, Section, SelectField, Segmented, Slider, Switch } from '@/components/ui';
 import type { ClipPlane, Series } from '@/lib/api/types';
 import { formatMm } from '@/lib/format';
+import { seriesName } from '@/lib/series';
 import { LUTS, lutGradient, type LutKey } from '../engine/luts';
 import { BRIGHTNESS, lightOf } from '../engine/shading';
 import type { SlabMode } from '../engine/slice-renderer';
+import { useImages } from '../hooks';
 import '../state/appearance';
 import { findMesh, findSeries, useCase } from '../state/case';
 import { addClip, changeClip, CLIP_LIMIT, clipRange, flipClip, removeClip } from '../state/clips';
+import { describeFrame, windowOfValues } from '../state/frames';
 import { useStage } from '../state/plan';
-import { isOblique, setView, setWindow, straightenSlices, useView, windowOf } from '../state/view';
+import { fittedWindow, frameOf, isOblique, releaseWindow, setFrame, setView, setWindow, straightenSlices, useView, windowOf } from '../state/view';
 import { windowPresets } from '../state/windows';
 import { compareSeries } from '../views/slice-pane';
 import { ImageIn3d } from '../views/viewport';
 import { Note, Pair } from './tool-settings';
 
-const seriesName = (s: Series) => (s.sequence === 'OTHER' ? s.description : s.sequence);
 const LutLabel = ({ lut }: { lut: (typeof LUTS)[number] }) => <span className="flex items-center gap-2"><span className="h-2.5 w-10 rounded-sm border border-line" style={{ background: lutGradient(lut.key) }} />{lut.label}</span>;
 const LUT_OPTIONS = LUTS.map((lut) => ({ value: lut.key, label: <LutLabel lut={lut} /> }));
 
+/** Chooses the volume of a series with several. A volume is fetched where the slider rests, not for every one it passes. */
+function VolumeSlider({ series }: { series: Series }) {
+  const chosen = useView(() => frameOf(series));
+  const [passing, setPassing] = useState<number | null>(null);
+  useEffect(() => {
+    if (passing === null) return;
+    const timer = setTimeout(() => {
+      setFrame(series, passing);
+      setPassing(null);
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [passing, series]);
+  if (series.frames < 2) return null;
+  return <Slider label="Volume" value={(passing ?? chosen) + 1} min={1} max={series.frames} format={(n) => describeFrame(series, n - 1)} onChange={(n) => setPassing(n - 1)} />;
+}
+
 export function ImageSettings() {
-  const v = useView(useShallow((s) => ({ seriesId: s.seriesId, windows: s.windows, luts: s.luts, fusion: s.fusion, slab: s.slab, masks: s.masks, contours: s.contours, axes: s.axes, neurological: s.neurological, smooth: s.smooth, layout: s.layout, compareSeriesId: s.compareSeriesId })));
+  const v = useView(useShallow((s) => ({ seriesId: s.seriesId, frames: s.frames, frameWindows: s.frameWindows, windows: s.windows, luts: s.luts, fusion: s.fusion, slab: s.slab, masks: s.masks, contours: s.contours, axes: s.axes, neurological: s.neurological, smooth: s.smooth, layout: s.layout, compareSeriesId: s.compareSeriesId })));
   const all = useCase((s) => s.series);
   const series = findSeries(v.seriesId);
   const overlay = findSeries(v.fusion.seriesId);
+  const second = compareSeries(v, all);
+  const images = useImages();
   if (!series) return null;
   const window = windowOf(series);
-  const presets = windowPresets(series);
+  // A diffusion-weighted volume opens with its own window. For the volumes of other series somebody has to ask, so that they stay comparable.
+  const opened = fittedWindow(series);
+  const shown = series.frames > 1 ? images.peek(series.id, frameOf(series)) : null;
+  const fitted = opened ?? (shown ? windowOfValues(shown.volume.data) : null);
+  const presets = [...(fitted ? [{ key: 'fitted', label: 'This volume', description: 'Fitted to the brightness of the volume shown', window: fitted }] : []), ...windowPresets(series)];
   const chosen = presets.find((p) => p.window.center === window.center && p.window.width === window.width)?.key ?? null;
   const digits = window.width < 5 ? 2 : 0;
   return (
     <Section title="Images on the slices" id="ws-display">
       <div className="space-y-3">
-        <SelectField small ariaLabel="Window" placeholder="Custom window" value={chosen} onChange={(key) => setWindow(series.id, presets.find((p) => p.key === key)!.window)} options={presets.map((p) => ({ value: p.key, label: p.label, description: p.description }))} />
+        <VolumeSlider series={series} />
+        <SelectField small ariaLabel="Window" placeholder="Custom window" value={chosen} onChange={(key) => (key === 'fitted' && opened ? releaseWindow(series.id) : setWindow(series.id, presets.find((p) => p.key === key)!.window))} options={presets.map((p) => ({ value: p.key, label: p.label, description: p.description }))} />
         <div className="grid grid-cols-2 gap-2">
           <NumberField label={<span className="text-xs font-normal text-dim">Center</span>} value={window.center} step={window.width / 40} decimals={digits} unit={series.unit === 'HU' ? 'HU' : undefined} onChange={(center) => setWindow(series.id, { ...window, center })} />
           <NumberField label={<span className="text-xs font-normal text-dim">Width</span>} value={window.width} min={1e-6} step={window.width / 20} decimals={digits} unit={series.unit === 'HU' ? 'HU' : undefined} onChange={(width) => setWindow(series.id, { ...window, width })} />
@@ -48,6 +74,7 @@ export function ImageSettings() {
             <SelectField small label={<span className="font-normal text-dim">Overlay</span>} value={overlay?.id ?? 'none'} onChange={(id) => setView({ fusion: { ...v.fusion, seriesId: id === 'none' ? null : id } })} options={[{ value: 'none', label: 'None' }, ...all.filter((s) => s.id !== series.id).map((s) => ({ value: s.id, label: seriesName(s), description: s.description }))]} />
             {overlay && (
               <>
+                <VolumeSlider series={overlay} />
                 <Slider label="Overlay opacity" value={v.fusion.opacity} min={0} max={1} step={0.02} format={(x) => `${Math.round(x * 100)}%`} onChange={(opacity) => setView({ fusion: { ...v.fusion, opacity } })} />
                 <SelectField small ariaLabel="Overlay colors" value={v.fusion.lut} onChange={(lut) => setView({ fusion: { ...v.fusion, lut: lut as LutKey } })} options={LUT_OPTIONS} />
                 <Switch label="Hide low values" checked={v.fusion.threshold !== null} onChange={(on) => setView({ fusion: { ...v.fusion, threshold: on ? overlay.intensity.p50 : null } })} />
@@ -55,7 +82,8 @@ export function ImageSettings() {
                 {!overlay.registration_id && !series.registration_id && <Note>These series were not registered to each other here. They are aligned by their own coordinates.</Note>}
               </>
             )}
-            {v.layout === 'images' && <SelectField small label={<span className="font-normal text-dim">Second pane</span>} value={compareSeries(v, all)?.id} onChange={(compareSeriesId) => setView({ compareSeriesId })} options={all.map((s) => ({ value: s.id, label: seriesName(s), description: s.description }))} />}
+            {v.layout === 'images' && <SelectField small label={<span className="font-normal text-dim">Second pane</span>} value={second?.id} onChange={(compareSeriesId) => setView({ compareSeriesId })} options={all.map((s) => ({ value: s.id, label: seriesName(s), description: s.description }))} />}
+            {v.layout === 'images' && second && second.id !== series.id && second.id !== overlay?.id && <VolumeSlider series={second} />}
           </div>
         )}
 
@@ -130,6 +158,19 @@ function LightSettings() {
     </div>
   );
 }
+/** Text over the 3D view */
+function LabelSettings() {
+  const labels = useView((s) => s.labels);
+  const names = useView((s) => s.names);
+  return (
+    <div className="space-y-2.5">
+      <Switch label="Labels in 3D" checked={labels} onChange={(on) => setView({ labels: on })} />
+      <Pair label="Names of structures" tip="Selected: names the selected structure and the one under the pointer. All: names every structure in view, also in exported pictures. Reports and videos show none.">
+        <Segmented size="sm" ariaLabel="Names of structures" value={names} onChange={(next) => setView({ names: next, labels: labels || next !== 'off' })} options={[{ value: 'off', label: 'Off' }, { value: 'selected', label: 'Selected' }, { value: 'all', label: 'All' }]} />
+      </Pair>
+    </div>
+  );
+}
 /** 1 mL is exactly 1 cm³: only the unit that is written changes. */
 function UnitSettings() {
   const unit = useView((s) => (s.volumeUnit === 'cm³' ? 'cm³' : 'mL'));
@@ -140,10 +181,11 @@ function UnitSettings() {
   );
 }
 
-/** The last sections of the panel: the image in 3D, the light on the surfaces, and the unit of volumes. */
+/** The last sections of the panel: the image in 3D, labels and light there, and the unit of volumes. */
 export const Images3dSection = () => (
   <>
     <Section title="Image in 3D" id="ws-image3d" defaultOpen={false}><ImageIn3d /></Section>
+    <Section title="Labels" id="ws-labels" defaultOpen={false}><LabelSettings /></Section>
     <Section title="Light" id="ws-light" defaultOpen={false}><LightSettings /></Section>
     <Section title="Units" id="ws-units" defaultOpen={false}><UnitSettings /></Section>
   </>

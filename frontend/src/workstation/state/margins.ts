@@ -7,7 +7,7 @@ import { formatCount } from '@/lib/format';
 import { dist, lerp } from '@/lib/vec';
 import { cutsInto, meetsLine, openSurface, type Clearance, type PathSummary } from './analysis';
 import { CLOSE_MM } from './distances';
-import { isEstimated, keptLabel, onSameSurfaces } from './kept';
+import { changedSince, isEstimated, keptLabel } from './kept';
 import { changeStage, isSimulated, stageObjectOf } from './plan';
 import { newId, now } from './plan-data';
 
@@ -42,8 +42,6 @@ export function canalBreach(canal: Pick<Clearance, 'name' | 'kind' | 'distanceMm
 
 type Shape = NonNullable<Measurement['trajectory_shape']>;
 const shapeOf = ({ points, corridor, implant }: Trajectory): Shape => ({ points, corridor, implant });
-/** By value, in whatever order the parts were written */
-const shapeText = ({ points, corridor, implant }: Shape): string => JSON.stringify([points, ...[corridor, implant].map((part) => part && Object.entries(part).sort())]);
 
 /** From the wall of the corridor or implant to the structure, as long as the margin; from the center line where there is no room between them. */
 const marginLine = (c: Clearance): [Vec3, Vec3] => [c.marginMm > 0 && c.distanceMm > 0 ? lerp(c.onStructure, c.onPath, c.marginMm / c.distanceMm) : c.onPath, c.onStructure];
@@ -70,15 +68,17 @@ export function marginAsKept(trajectory: Trajectory, c: Clearance): Omit<Measure
 
 type Step = Pick<PlanStage, 'measurements' | 'objects'>;
 const isMarginOf = (m: Measurement, trajectory: Trajectory, c: Clearance): boolean => m.trajectory_id === trajectory.id && m.structure_id === c.id;
-const says = (m: Measurement, now: Pick<Measurement, 'value' | 'points' | 'basis'>): boolean =>
-  Math.abs(m.value - now.value) < 1e-6 && m.basis === now.basis && m.points.length === now.points.length && m.points.every((p, i) => dist(p, now.points[i]) < 1e-6);
+/** Of a label that a person has changed only the figure counts: it names the path and the structure as they want. */
+const says = (m: Measurement, now: Pick<Measurement, 'value' | 'points' | 'basis' | 'label'>): boolean =>
+  Math.abs(m.value - now.value) < 1e-6 && m.basis === now.basis && m.points.length === now.points.length && m.points.every((p, i) => dist(p, now.points[i]) < 1e-6)
+  && (m.label !== m.kept_label || m.label === now.label);
 /**
  * Whether a kept margin is that of the path and the surface as the step has them, and says the
  * same as the row of the path's present analysis; without a row nothing more can be asked. By the
- * first half reports and tables mark a margin as out of date as well.
+ * first half the panel of a measurement, reports and tables mark a margin as out of date as well.
  */
-function holds(m: Measurement, trajectory: Trajectory, row: Clearance | undefined, stage: Step): boolean {
-  if (!m.trajectory_shape || shapeText(m.trajectory_shape) !== shapeText(trajectory) || !onSameSurfaces(m, stage)) return false;
+function holds(m: Measurement, trajectory: Trajectory, row: Clearance | undefined, { objects }: Step): boolean {
+  if (changedSince(m, { objects, trajectories: [trajectory] })) return false;
   return !row || says(m, marginAsKept(trajectory, row));
 }
 
@@ -106,6 +106,13 @@ export function keepMargin(trajectory: Trajectory, c: Clearance): void {
  */
 export const outdatedMargins = (trajectory: Trajectory, rows: Clearance[], stage: Step): Measurement[] =>
   stage.measurements.filter((m) => m.trajectory_id === trajectory.id && !holds(m, trajectory, rows.find((c) => c.id === m.structure_id), stage));
+
+/** Whether all that is out of date in these is a name: the path or the structure was called otherwise when they were kept. */
+export const onlyRenamed = (margins: Measurement[], trajectory: Trajectory, rows: Clearance[], stage: Step): boolean =>
+  margins.every((m) => {
+    const row = rows.find((c) => c.id === m.structure_id);
+    return !!row && holds({ ...m, kept_label: undefined }, trajectory, row, stage);
+  });
 
 /** Gives them their present figures. What the path is not compared with now has none, and stays as it was kept. */
 export function updateMargins(trajectory: Trajectory, rows: Clearance[]): void {
