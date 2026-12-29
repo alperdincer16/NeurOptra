@@ -262,6 +262,7 @@ function store(): Promise<void> {
       forget((stroke) => stroke.stageId === done.stageId && stroke.meshIds.some((meshId) => done.targets.has(meshId)));
     }
   })().finally(() => {
+    // Not at the end of the block above: with nothing to store, that is over before `storing` is set.
     release(done);
     storing = null;
     useCarving.setState({ writing: false });

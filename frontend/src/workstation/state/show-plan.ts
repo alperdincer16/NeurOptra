@@ -7,7 +7,7 @@ import { caseId, putPlan, useCase } from './case';
 import { newer, putMeshes } from './corrections';
 import { resetExposure } from './exposure';
 import { resetMeasures } from './measures';
-import { changePlan, kindKnown, noteKinds, openPlan, usePlan } from './plan';
+import { changePlan, openPlan, usePlan } from './plan';
 import { adoptMeshes } from './plan-data';
 import { resetAcPc } from './stereotaxy';
 import { setView } from './view';
@@ -21,22 +21,7 @@ export async function loadPlan(planId: string | null): Promise<LoadedPlan> {
   if (!planId) return { plan: null, listed: null, here };
   // One after the other: a plan never refers to an object that was made after it was stored.
   const plan = await api.plans.get(planId);
-  const listed = await api.meshes.list(caseId(), planId);
-  await learnKinds(plan.data, listed);
-  return { plan, listed, here };
-}
-
-/**
- * A plan can show a correction that is not the current one of the case any more. It is still a
- * reconstruction and not a simulation, but the list of structures names only the original and the
- * current version. So the versions of such a structure are read; without them the plan opens all the same.
- */
-async function learnKinds(data: PlanData | null, meshes: Mesh[]): Promise<void> {
-  noteKinds(meshes.flatMap((mesh) => [mesh.original_version, mesh.current_version]));
-  const stages = data?.stages ?? [];
-  const simulated = new Set(stages.flatMap((stage) => stage.operations.flatMap((operation) => operation.changes.map((change) => change.after_version_id))));
-  const unknown = new Set(stages.flatMap((stage) => stage.objects).filter((o) => !kindKnown(o.version_id) && !simulated.has(o.version_id)).map((o) => o.mesh_id));
-  await Promise.all(meshes.filter((mesh) => mesh.plan_id === null && unknown.has(mesh.id)).map((mesh) => api.meshes.versions(mesh.id).then(noteKinds, () => undefined)));
+  return { plan, listed: await api.meshes.list(caseId(), planId), here };
 }
 
 /** The structures of the case with those of a plan: what the server lists, unless something newer is known here. */

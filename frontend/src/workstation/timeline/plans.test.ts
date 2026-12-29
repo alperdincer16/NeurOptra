@@ -1,20 +1,51 @@
 import { createElement } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MenuItem } from '@/components/ui';
+import { useToasts } from '@/components/ui/feedback';
 import type { Case, Mesh, Operation, Plan } from '@/lib/api/types';
 import { markupOf, wordsOf } from '../panels/panel.fixtures';
 import { useCase } from '../state/case';
 import { resetMeasures, useMeasures, type Size } from '../state/measures';
-import { openPlan, usePlan } from '../state/plan';
+import { changeData, openPlan, usePlan } from '../state/plan';
 import { initialPlanData, insertStage, updateStage } from '../state/plan-data';
-import { Plans } from './plans';
+import { FIGURES } from '../state/plans';
+import { Plans, Row } from './plans';
+
+/** The menus of the rows: a page that is only text has nothing to click on. */
+const menus = vi.hoisted(() => [] as MenuItem[][]);
+vi.mock('@/components/ui', async (original) => ({
+  ...(await original<typeof import('@/components/ui')>()),
+  Menu: ({ items }: { items: MenuItem[] }) => {
+    menus.push(items);
+    return null;
+  },
+}));
+vi.mock('../state/workspace', async (original) => ({
+  ...(await original<typeof import('../state/workspace')>()),
+  switchPlan: async () => {
+    throw new Error('The server cannot be reached. Check the connection.');
+  },
+}));
 
 /** The tumor of the case, with the surface it has now. The plan was made with `tumor-v1`. */
 const tumor = (version: string): Mesh =>
   ({ id: 'tumor', name: 'Tumor', structure: 'tumor', plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, original_version: { id: 'tumor-v1' }, current_version: { id: version } }) as unknown as Mesh;
 const size = (volumeMm3: number): Size => ({ areaMm2: 0, volumeMm3 });
 
-/** The cells of the open plan by the heading of their column. The second step leaves 1.5 of 19.8 mL. */
-function row(current: string, ...operations: Partial<Operation>[]): Record<string, { text: string; marked: boolean; inexact: boolean }> {
+interface Cell { text: string; marked: boolean; inexact: boolean; sign: string | null }
+const cellOf = (markup: string): Cell => {
+  const sign = /<svg[^>]* aria-label="([^"]*)"/.exec(markup)?.[1] ?? null;
+  return { text: wordsOf(markup), marked: sign === 'Refers to an earlier tumor surface', inexact: sign === 'Not exact', sign };
+};
+/** The cells of the plan that is open now by the heading of their column */
+function cells(): Record<string, Cell> {
+  const markup = markupOf(createElement(Plans));
+  const parts = (tag: string) => [...markup.matchAll(new RegExp(`<${tag}[ >].*?</${tag}>`, 'gs'))].map((m) => m[0]);
+  const found = parts('td');
+  return Object.fromEntries(parts('th').map((heading, i) => [wordsOf(heading), cellOf(found[i])]));
+}
+/** The same for a plan whose second step leaves 1.5 of 19.8 mL */
+function row(current: string, ...operations: Partial<Operation>[]): Record<string, Cell> {
   let data = initialPlanData([tumor('tumor-v1')]);
   data = insertStage(data, data.stages[0].id, 'Resection', 'resection');
   data = updateStage(data, data.stages[1].id, (s) => ({ ...s, objects: s.objects.map((o) => ({ ...o, version_id: 'rest' })), operations: operations.map((o, i) => ({ id: `${i}`, changes: [], metrics: [], params: {}, ...o }) as unknown as Operation) }));
@@ -22,10 +53,7 @@ function row(current: string, ...operations: Partial<Operation>[]): Record<strin
   useCase.setState({ status: 'ready', case: { id: 'case' } as Case, readOnly: false, meshes: [tumor(current)], plans: [{ ...plan, data: null }] });
   openPlan(plan, [tumor(current)]);
   useMeasures.setState({ sizes: { 'tumor-v1': size(19_800), rest: size(1500) } });
-  const markup = markupOf(createElement(Plans));
-  const parts = (tag: string) => [...markup.matchAll(new RegExp(`<${tag}[ >].*?</${tag}>`, 'gs'))].map((m) => m[0]);
-  const cells = parts('td');
-  return Object.fromEntries(parts('th').map((heading, i) => [wordsOf(heading), { text: wordsOf(cells[i]), marked: cells[i].includes('aria-label="Refers to an earlier tumor surface"'), inexact: cells[i].includes('aria-label="Not exact"') }]));
+  return cells();
 }
 
 const RETRACTION: Partial<Operation> = { type: 'corridor', params: { method: 'retraction', targets: ['brain'] }, changes: [{ mesh_id: 'brain', before_version_id: 'brain-v1', after_version_id: 'brain-v2' }], metrics: [{ key: 'retraction', label: '', value: 9, unit: 'mm', basis: 'simulated' }] };
@@ -55,5 +83,44 @@ describe('the plans of a case in one table', () => {
     const corticectomy: Partial<Operation> = { type: 'corridor', metrics: [{ key: 'removed:brain', label: '', value: 5, unit: 'mL', basis: 'simulated' }] };
     expect(row('tumor-v2', corticectomy, RETRACTION)).toMatchObject({ 'Tissue removed': { text: '5.00 mL', inexact: true, marked: false }, 'Extent of resection': { inexact: false, marked: true } });
     expect(row('tumor-v1', corticectomy)).toMatchObject({ 'Tissue removed': { text: '5.00 mL', inexact: false, marked: false } });
+  });
+
+  it('marks the steps of the open plan that are out of date, and the figures that an update can change', () => {
+    expect(row('tumor-v1')).toMatchObject({ Steps: { text: '2', sign: null }, 'Extent of resection': { text: '92%', sign: null } });
+    changeData('Change the first step', (data) => updateStage(data, data.stages[0].id, (s) => ({ ...s, updated_at: '2999-01-01T00:00:00.000Z' })));
+    expect(cells()).toMatchObject({ Steps: { text: '2', sign: 'Steps are out of date: choose Update in the timeline.' }, 'Extent of resection': { text: '92%', inexact: true } });
+  });
+
+  it('marks the steps of a plan that is not open', () => {
+    row('tumor-v1');
+    const plan = { ...useCase.getState().plans[0], id: 'other', stage_count: 4 } as Plan;
+    const signs = (figures: Parameters<typeof Row>[0]['figures']) => {
+      const markup = markupOf(createElement(Row, { plan, current: false, readOnly: false, columns: FIGURES.filter((f) => f.key === 'extent'), figures }));
+      return [...markup.matchAll(/<td[ >].*?<\/td>/gs)].slice(1, 3).map((m) => cellOf(m[0])).map(({ text, sign }) => [text, sign]);
+    };
+    const outdated = 'Steps are out of date: open the plan and choose Update.';
+    expect(signs({ extent: 52, residual: 9, outdated, inexact: { extent: [outdated] } })).toEqual([['4', outdated], ['52%', 'Not exact']]);
+    expect(signs({ extent: 52, residual: 9 })).toEqual([['4', null], ['52%', null]]);
+    for (const nothing of [undefined, 'failed'] as const) expect(signs(nothing)[0]).toEqual(['4', null]);
+  });
+
+  it('marks volumes of the open plan that count space twice', () => {
+    row('tumor-v1');
+    useMeasures.setState({ sizes: { 'tumor-v1': { ...size(19_800), overlapMm3: 0 }, rest: { ...size(1500), overlapMm3: 200 } } });
+    expect(cells()).toMatchObject({ 'Extent of resection': { text: '92%', inexact: true }, 'Residual tumor': { text: '1.50 mL', inexact: true } });
+    useMeasures.setState({ sizes: { 'tumor-v1': { ...size(19_800), overlapMm3: 0 }, rest: { ...size(1500), overlapMm3: 0 } } });
+    expect(cells()).toMatchObject({ 'Extent of resection': { text: '92%', sign: null }, 'Residual tumor': { text: '1.50 mL', sign: null } });
+  });
+
+  it('says why another plan was not opened', async () => {
+    row('tumor-v1');
+    useCase.setState((s) => ({ plans: [...s.plans, { ...s.plans[0], id: 'other', name: 'Right approach' }] }));
+    menus.length = 0;
+    markupOf(createElement(Plans));
+    const open = menus.flat().filter((item) => 'label' in item && item.label === 'Open') as { onSelect: () => void }[];
+    expect(open).toHaveLength(1); // the plan that is open has none
+    useToasts.setState({ items: [] });
+    open[0].onSelect();
+    await vi.waitFor(() => expect(useToasts.getState().items).toMatchObject([{ tone: 'danger', title: 'The plan was not opened', description: 'The server cannot be reached. Check the connection.' }]));
   });
 });

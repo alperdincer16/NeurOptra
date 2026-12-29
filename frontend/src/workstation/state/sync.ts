@@ -152,8 +152,8 @@ function followMark(): void {
 
 /** Saves now. Resolves when everything up to this moment is stored, or saving failed. */
 export async function save(): Promise<void> {
-  // Nothing is stored before the user has decided about a conflict, also one that came up while this waited.
-  const waits = () => useCase.getState().readOnly || usePlan.getState().status === 'conflict';
+  // Nothing is stored before the user has decided about a conflict, also one that came up while this waited, or while the plan is being deleted.
+  const waits = () => useCase.getState().readOnly || ['conflict', 'paused'].includes(usePlan.getState().status);
   if (waits()) return;
   clearTimeout(timer);
   while (running) await running;

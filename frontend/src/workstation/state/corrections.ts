@@ -10,7 +10,7 @@ import { useAuth } from '@/lib/auth';
 import { session } from '../session';
 import { caseId, findMesh, putMesh, useCase } from './case';
 import { finalId, noteFinalIds, remapIds } from './ids';
-import { applyIds, caseVersion, kindKnown, localVersions, noteKinds, onFinalIds, replaced, usePlan, type HistoryEntry, type PlanDocument, type VersionInfo } from './plan';
+import { applyIds, caseVersion, localVersions, onFinalIds, replaced, usePlan, type HistoryEntry, type PlanDocument, type VersionInfo } from './plan';
 import { adoptMeshes, referencedIds } from './plan-data';
 
 // ------------------------------------------------------ what stops storing
@@ -230,14 +230,14 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
     if (info.kind === 'edited' && corrections.has(id)) {
       wanted();
       const version = await change(mesh, (base) => api.meshes.addVersion(mesh.id, { kind: 'edited', label: info.label, plan_id: null, parent_version_id: parent, base_version_id: base }, bytes), () => checksum(bytes), gone);
-      noteKinds([version]);
-      stored(new Map([[id, version.id]]), () => took({ ...(findMesh(mesh.id) ?? mesh), current_version: version, version_count: mesh.version_count + 1, updated_at: later(mesh.updated_at, version.created_at) }, gone));
+      const now = findMesh(mesh.id) ?? mesh;
+      const reconstructions = [...new Set([...now.reconstruction_ids, version.id])];
+      stored(new Map([[id, version.id]]), () => took({ ...now, current_version: version, reconstruction_ids: reconstructions, version_count: mesh.version_count + 1, updated_at: later(mesh.updated_at, version.created_at) }, gone));
       // The server answered with the version only. Without the exact record nothing is wrong, only the count of versions.
       await look(mesh.id).catch(() => undefined);
     } else {
       // A correction that the plan does not ask for any more, but an operation began with, does not become current.
       const version = await about(mesh.id, api.meshes.addVersion(mesh.id, { kind: 'simulated', label: info.label, plan_id: planId, parent_version_id: parent }, bytes));
-      noteKinds([version]);
       uploaded.set(version.id, { ...info, kind: 'simulated', parent });
       stored(new Map([[id, version.id]]));
     }
@@ -354,8 +354,6 @@ function followEverywhere(follow: (document: PlanDocument) => PlanDocument): voi
 export function followCase(listed: Mesh[], before: Mesh[]): void {
   // What saving the plan changed in the case is what the plan asked for. It is not a change to follow.
   if (storing) return;
-  const seen = new Set(listed.map((mesh) => mesh.current_version.id).filter(kindKnown));
-  noteKinds([...before, ...listed].flatMap((mesh) => [mesh.original_version, mesh.current_version]));
   const known = new Map(before.map((mesh) => [mesh.id, mesh]));
   const meshes = listed.map((mesh) => (known.has(mesh.id) ? newer(known.get(mesh.id)!, mesh) : mesh));
   if (meshes.some((mesh, i) => mesh !== listed[i])) putMeshes(() => meshes);
@@ -391,14 +389,14 @@ export function followCase(listed: Mesh[], before: Mesh[]): void {
     for (const memory of [replaced, unsure, withheld, sent, disputed]) memory.delete(id);
     firstOf.set(id, first.id);
   }
-  for (const { was, mesh } of dropped) sayReplaced(was, mesh, seen.has(mesh.current_version.id));
+  for (const { was, mesh } of dropped) sayReplaced(was, mesh);
 }
 
-/** A correction of the open plan that was stored no longer counts, because the structure was changed after it. `isSeen`: this window knows the surface that it has now. */
-function sayReplaced(was: Mesh, mesh: Mesh, isSeen: boolean): void {
-  const { created_by: maker, number } = mesh.current_version;
+/** A correction of the open plan that was stored no longer counts, because the structure was changed after it. */
+function sayReplaced(was: Mesh, mesh: Mesh): void {
+  const { id, created_by: maker, number } = mesh.current_version;
   // An earlier surface can have been chosen again by anybody.
-  const person = isSeen || number <= was.current_version.number ? null : maker;
+  const person = was.reconstruction_ids.includes(id) || number <= was.current_version.number ? null : maker;
   // Somebody who builds the surface again from its mask knows what they have done.
   if (person && person.id === useAuth.getState().auth?.user?.id) return;
   toast.warn(`“${mesh.name}” was changed ${person ? `by ${person.full_name}` : 'elsewhere'}`, { description: 'The plan shows that surface now. Your correction is still in the list of versions of the structure.', durationMs: 15_000 });

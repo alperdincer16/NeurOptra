@@ -190,8 +190,8 @@ counts: {series, segmentations, meshes, plans, comments}, storage_bytes, created
 
 * `view`: see everything, save an own workspace, export, make reports, comment, duplicate the case.
 * `edit`: also change and add things. Otherwise 403 `view_only`.
-* `owner`: also archive, share and delete the case, read its audit trail, and delete a model that comes from
-  the images. Otherwise 403 `owner_only`.
+* `owner`: also archive, share and delete the case, read its audit trail, delete a model that comes from the
+  images, and reserve models (`owner_only`, section 9), which nobody else may change then. Otherwise 403 `owner_only`.
 
 A person with the role `viewer` never has more than `view`, and may neither comment nor duplicate a case nor
 create one (403 `read_only_role`).
@@ -394,7 +394,7 @@ mesh_outdated: bool, created_at, updated_at}`
 | POST | /segmentations/{id}/duplicate | 201 `Segmentation`. The copy of an edited one starts with the unedited version, so that `edited_fraction` stays true |
 | GET | /segmentations/{id}/versions | `[{version, method, voxel_count, volume_ml, note, created_at, created_by}]`, newest first. `volume_ml` as above, in case world |
 | POST | /segmentations/{id}/revert | `{version}` → `Segmentation` (as a new version) |
-| POST | /segmentations/{id}/mesh | `MeshOptions` → 202 `Job`, result `{mesh_id, mesh_version_id, replaced_correction}`. If there is a model already, it gets an `edited` version that becomes current. `replaced_correction` is the number of the version that was current until then if a person had corrected that one, else null; `quality.notes` of the new version names it too. Without a voxel: 422 `empty_mask` |
+| POST | /segmentations/{id}/mesh | `MeshOptions` → 202 `Job`, result `{mesh_id, mesh_version_id, replaced_correction}`. If there is a model already, it gets an `edited` version that becomes current. `replaced_correction` is the number of the version that was current until then if a person had corrected that one, else null; `quality.notes` of the new version names it too. A model with `owner_only` is built again only for the owner of the case: the job of anybody else fails and says why. Without a voxel: 422 `empty_mask` |
 
 `MeshOptions = {smoothing: "none"|"light"|"standard" = "standard", max_deviation_mm?: number}`
 
@@ -410,8 +410,10 @@ A **Mesh** is one anatomical or simulated object. Its geometry lives in immutabl
 
 `Mesh = {id, case_id, plan_id: string|null, parent_mesh_id: string|null, segmentation_id: string|null,
 name, structure, group, color, opacity, origin: "imaging"|"imported"|"simulation",
-source_method: Segmentation.method|null, review_status: "unreviewed"|"approved"|"rejected"|null,
-original_version: MeshVersion, current_version: MeshVersion, version_count, outdated: bool, created_at, updated_at}`
+source_method: Segmentation.method|null, source_edited_fraction: number|null,
+review_status: "unreviewed"|"approved"|"rejected"|null, changed_since_review: bool,
+reviewed_by: {id, full_name}|null, reviewed_at, owner_only: bool, original_version: MeshVersion,
+current_version: MeshVersion, reconstruction_ids: string[], version_count, outdated: bool, created_at, updated_at}`
 
 `MeshVersion = {id, mesh_id, number, kind: "original"|"edited"|"simulated", label, plan_id, parent_version_id, sha256,
 vertex_count, triangle_count, volume_ml: number|null, area_cm2, watertight, manifold, bounds: [[x,y,z],[x,y,z]],
@@ -419,27 +421,64 @@ quality: object, deviation: {max_mm, mean_mm, tolerance_mm}|null, created_at, cr
 
 * `original` versions are written once and can never be replaced. They are deleted only together with their mesh.
 * `edited` is a correction of the reconstruction and becomes `current_version`. `simulated` is a surgical step
-  and never becomes `current_version`, whatever the mesh comes from.
-* `volume_ml` is null when the surface is not closed. All metrics are recomputed by the server.
+  and never becomes `current_version`, whatever the mesh comes from. Only a surface that was built from the mask
+  of a simulated surface can, see below.
+* `reconstruction_ids` are the versions of the kinds `original` and `edited`, oldest first. Every other version
+  shows something simulated.
+* `volume_ml` is null when the surface is not closed. All metrics are recomputed by the server. Space that parts
+  of the surface share counts once. `quality.overlap_mm3` says how much was taken off for that: an estimate, mostly
+  less than 0.1 % off. It is missing when nothing was found, and null when it could not be measured. Then
+  `volume_ml` may count that space more than once, and `quality.notes` says so.
 * `deviation` compares an `original` version with the voxel surface and an `edited` one with the original. It
   is null for `simulated` versions, which are meant to differ, for surfaces that were not built from voxels,
   and for a version that could not be compared within 60 seconds; `quality.notes` says so then.
-* `outdated` has the same meaning as `mesh_outdated` of a segmentation.
+* `outdated`: `current_version` shows other voxels than its segmentation has now, or the place where their series
+  lay before.
 * The geometry must have triangles (422 `empty_mesh`) and may have up to 512 MB (`NEUROPTRA_MAX_GEOMETRY_MB`).
 * A new mesh, a new version and a mask made from a mesh need free storage (413 `quota_exceeded`).
 * A model built from a series that an affine registration has resized says so in `quality.notes`, like the mask,
   and so does every correction of it by hand, also one that is made from a surgical step.
 
+**What a version was built from.** Every version that was built from a segmentation has `quality.built_from`:
+
+`{segmentation_version: int, mask_sha256: string, method: Segmentation.method, series_id: string,
+to_world: number[4][4], simulated?: true}`
+
+It names the voxels that the version shows, how they were found, and where their series lay at that time. When a
+surface is built that is there already, that version becomes current and gets the new entry. Corrections and surgical
+steps have none: they rest on the version that their `parent_version_id` leads to. Versions that were stored before
+this was recorded lack it. Where nothing else tells what such a version was built from, `outdated` is true, and
+`source_method` is null, or `estimated` if another version of the model is an estimate.
+
+* `source_method`, `source_edited_fraction`, `outdated` and the review hold for `current_version`, not for what was
+  built last: an earlier version that was restored is out of date when it shows earlier voxels.
+* `source_edited_fraction` is the `edited_fraction` of the mask that `current_version` was built from: null if nobody
+  has changed that mask, or if it was deleted. An `original` version can have one: it is the first surface, and its
+  mask can have been changed before.
+* A surface that is built from the mask of a simulated surface stays simulated: the mesh has `origin: "simulation"`
+  without a `plan_id`, its versions are of the kind `simulated`, `built_from.simulated` is true, and `quality.notes`
+  repeats the `limitations` of the mask. Its versions belong to the case and not to a plan, so each can become current.
+
+**Review.** `review_status` is that of the segmentation as long as `current_version` is what was built from it, and
+`unreviewed` while the model is `outdated`. A surface that a person has corrected needs a review of its own. Until then
+it is `unreviewed`, with `changed_since_review: true` if the segmentation was reviewed. Once `current_version` was
+approved it is `approved`, with `reviewed_by` and `reviewed_at`, which are null for a review of the segmentation.
+Another `structure` withdraws the approval. A model without a segmentation has `review_status: null`.
+
+**Models that are reserved for the owner.** While `owner_only` is true, only the owner of the case may change, correct,
+restore, build again or delete the model, or switch this off: 403 `owner_only`. Everybody with edit access can still use
+it in plans, make masks from it and review it.
+
 | Method | Path | Notes |
 |---|---|---|
 | GET | /cases/{id}/meshes?plan_id= | case-level meshes, plus those of the plan when given |
 | POST | /cases/{id}/meshes | multipart: `meta` = JSON `{name, structure, group?, color, opacity?, origin: "simulation"\|"imported", plan_id?, parent_mesh_id?, label}`, `geometry` = NPMG (gzip allowed) → 201 `Mesh`. `simulation` needs a `plan_id` (422 `plan_required`) |
-| GET / PATCH / DELETE | /meshes/{id} | PATCH `{name?, structure?, group?, color?, opacity?}`. DELETE of an imaging-derived mesh: owner only. A deleted mesh is no longer listed, but its geometry stays readable for the plans that show it. Its versions and files are removed a day later at the earliest, once no plan refers to one of them in any revision |
+| GET / PATCH / DELETE | /meshes/{id} | PATCH `{name?, structure?, group?, color?, opacity?, owner_only?, review_status?: "approved"\|"unreviewed", reviewed_version_id?}`. `owner_only`: owner only. A review needs `reviewed_version_id`, the version that the reviewer looked at: 409 `version_conflict` with `current_version_id` if another one is current by now. It is for a surface that a person has corrected: 422 for one that is as it was built, whose segmentation is reviewed instead, for a model without a segmentation, and for approving an `outdated` one. DELETE of an imaging-derived mesh: owner only. A deleted mesh is no longer listed, but its geometry stays readable for the plans that show it. Its versions and files are removed a day later at the earliest, once no plan refers to one of them in any revision |
 | GET | /meshes/{id}/versions | `MeshVersion[]`, newest first |
-| POST | /meshes/{id}/versions | multipart: `meta` = JSON `{kind: "edited"\|"simulated", label, plan_id?, parent_version_id, base_version_id?}`, `geometry` → 201 `MeshVersion`. `simulated` needs a `plan_id` (422 `plan_required`); `edited` ignores it, because corrections belong to the case. A geometry that the mesh already has returns the existing version with 200, for `edited` never a simulated one; with `edited` that version becomes current. `base_version_id` is the current version that the client knows: if another one is current by now, an `edited` version is refused with 409 `version_conflict` and `current_version_id`, and nothing is stored |
-| POST | /meshes/{id}/restore | `{version_id, base_version_id?}` → `Mesh`. Makes an `original` or `edited` version current; 409 `simulated_version` for others, and `version_conflict` as above |
+| POST | /meshes/{id}/versions | multipart: `meta` = JSON `{kind: "edited"\|"simulated", label, plan_id?, parent_version_id, base_version_id?}`, `geometry` → 201 `MeshVersion`. `simulated` needs a `plan_id` (422 `plan_required`); `edited` ignores it, because corrections belong to the case. A geometry that the mesh already has returns the existing version with 200, for `edited` never a surgical step; with `edited` that version becomes current. `base_version_id` is the current version that the client knows: if another one is current by now, an `edited` version is refused with 409 `version_conflict` and `current_version_id`, and nothing is stored |
+| POST | /meshes/{id}/restore | `{version_id, base_version_id?}` → `Mesh`. Makes a version current that is no surgical step; 409 `simulated_version` for those, and `version_conflict` as above |
 | GET | /mesh-versions/{id}/geometry?lod=0\|1 | NPMG bytes. `lod=1` is a preview of at most 20 000 triangles for progressive loading; never use it for measurement or editing |
-| POST | /meshes/{id}/voxelize | `{series_id, version_id?, name}` → 201 `Segmentation` (mesh → mask), from the current version by default. The surface must be closed (422 `mesh_not_closed`) and enclose a voxel (422 `empty_mask`). From a `simulated` version, `method` is `manual` and `limitations` says so |
+| POST | /meshes/{id}/voxelize | `{series_id, version_id?, name}` → 201 `Segmentation` (mesh → mask), from the current version by default. The surface must be closed (422 `mesh_not_closed`) and enclose a voxel (422 `empty_mask`). The mask must lie where the surface does: 409 `not_aligned` for a series that is not aligned with the images that the surface was built from, or with the reference series if it was not built from any; 409 `series_moved` if those images were moved since; 409 `registration_unreviewed` for a deformed copy that nobody has accepted. `limitations` says so if it is not known whether they were moved, and repeats those of the segmentation behind the surface. `method` is how that one was made, or `edited` after a correction by hand; an estimate stays `estimated`, with `edited_fraction` for what was changed in it. A mask of a simulated surface is `manual`, or `estimated` if there is an estimate behind it, and `limitations` says that it is simulated |
 
 ## 10. Tractograms
 
@@ -596,7 +635,7 @@ configured, and one that works in the background also not while no worker is run
 | 403 | The case: `owner_only`, `view_only`, `read_only_role`, `case_archived` (nothing in it can be changed until its owner makes it active again), `not_the_author`, `external_sharing_disabled`. The account: `account_disabled`, `invitation_required`, `admin_only`, `mfa_required_by_institution`. The request: `csrf_failed` |
 | 404 | `not_found`, `invalid_invitation`, `no_such_user` |
 | 405 | `method_not_allowed` |
-| 409 | Somebody else was faster: `revision_conflict`, `version_conflict`, `conflict` (what the request refers to was changed or deleted at the same moment). The case: `jobs_running` (it cannot be archived while something is still being imported or calculated in it). Images: `in_use`, `reference_in_use`, `reference_series`, `registration_failed`, `registration_unreviewed`, `registration_cycle`, `result_deleted`, `no_original`. Models: `simulated_version`. Uploads: `incomplete_upload`, `upload_closed`. Accounts: `account_exists`, `already_member`, `other_institution`, `last_admin`, `own_account`, `member_active`, `mfa_already_enabled`, `mfa_not_enabled`, `no_pending_setup`, `no_code_needed` |
+| 409 | Somebody else was faster: `revision_conflict`, `version_conflict`, `conflict` (what the request refers to was changed or deleted at the same moment). The case: `jobs_running` (it cannot be archived while something is still being imported or calculated in it). Images: `in_use`, `reference_in_use`, `reference_series`, `registration_failed`, `registration_unreviewed`, `registration_cycle`, `result_deleted`, `no_original`. Models: `simulated_version`; no mask of a surface where it would lie at the wrong place: `not_aligned`, `series_moved`. Uploads: `incomplete_upload`, `upload_closed`. Accounts: `account_exists`, `already_member`, `other_institution`, `last_admin`, `own_account`, `member_active`, `mfa_already_enabled`, `mfa_not_enabled`, `no_pending_setup`, `no_code_needed` |
 | 410 | `upload_expired` |
 | 413 | `payload_too_large`, `plan_too_large`, `too_many_files`, `file_too_large`, `upload_too_large`, `quota_exceeded` |
 | 415 | `unsupported_encoding` (a request body that is compressed with anything but gzip) |

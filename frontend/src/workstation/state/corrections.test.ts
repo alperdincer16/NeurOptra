@@ -402,6 +402,18 @@ describe('what a structure is called', () => {
     expect([isSimulated(currentStage().objects[0]), canCorrect(currentStage().objects[0])]).toEqual([false, true]);
   });
 
+  it('knows an earlier correction by somebody else from the list of structures alone', async () => {
+    await open(server.anatomy('tumor', 'Tumor'));
+    const other = await otherPlan();
+    const theirs = they.correct('tumor', 'theirs');
+    they.save(other, (data) => ({ ...data, stages: data.stages.map((stage) => ({ ...stage, objects: [stageObject(server.mesh('tumor'))] })) }));
+    they.correct('tumor', 'theirs, once more');
+    // Whatever else is asked gets no answer.
+    server.state.before = (request) => (/^GET \/(plans\/.*|meshes)$/.test(request) ? undefined : networkDown());
+    expect(await switchPlan(other)).toBe(true);
+    expect([shownVersion('tumor'), isSimulated(currentStage().objects[0])]).toEqual([theirs, false]);
+  });
+
   it('still calls a surgical step simulated', async () => {
     await open(server.anatomy('skull', 'Skull'));
     await craniotomy();

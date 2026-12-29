@@ -331,9 +331,21 @@ export interface Mesh {
   opacity: number;
   origin: 'imaging' | 'imported' | 'simulation';
   source_method: SegmentationMethod | null;
+  /** Share of the mask behind the current version that a person has changed (0..1), null if none or if nothing tells. */
+  source_edited_fraction: number | null;
+  /** That of the segmentation, or that of the current version itself once a person has corrected it. */
   review_status: ReviewStatus | null;
+  /** The surface was corrected by hand after its segmentation was reviewed: it needs a review of its own. */
+  changed_since_review: boolean;
+  /** Who approved a corrected surface. Null for a review of the segmentation, like `reviewed_at`. */
+  reviewed_by: PersonRef | null;
+  reviewed_at: string | null;
+  /** Only the owner of the case may change this model. */
+  owner_only: boolean;
   original_version: MeshVersion;
   current_version: MeshVersion;
+  /** The versions of the kinds original and edited, oldest first. Every other one shows something simulated. */
+  reconstruction_ids: string[];
   version_count: number;
   outdated: boolean;
   created_at: string;

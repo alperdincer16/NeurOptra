@@ -10,9 +10,9 @@ import { caseId, putPlan, useCase } from './case';
 import { finalId } from './ids';
 import { REPLACED_NOTICE } from './measures';
 import { baseVersion } from './operations';
-import { planData, usePlan, type PlanDocument } from './plan';
-import { activeStage, initialPlanData } from './plan-data';
-import { ensureStored, hasUnsaved, save } from './sync';
+import { planData, usePlan, type PlanDocument, type PlanMeta } from './plan';
+import { activeStage, adoptMeshes, initialPlanData, isOutdated } from './plan-data';
+import { ensureStored, hasUnsaved, idle, leavePlan, save } from './sync';
 import { useUi } from './ui';
 import { switchPlan } from './workspace';
 
@@ -33,13 +33,21 @@ export type Figures = Partial<Record<FigureKey, number>> & {
    * extent refers to the surface in the first step; REPLACED_NOTICE of state/measures.ts says so.
    */
   replacedTumors?: string[];
-  /** Figures that lack something the plan removes, or count it twice, because the plan does not say how much it is: what to tell the person. */
+  /**
+   * Figures that lack something the plan removes, or count it twice, because the plan does not say how
+   * much it is, and figures that an update of the steps can change: what to tell the person.
+   */
   inexact?: Partial<Record<FigureKey, string[]>>;
+  /** Steps of the plan are out of date: what to tell the person */
+  outdated?: string;
 };
 /** Volumes of stored surfaces differ from those of the calculation by far less than this. */
 const ROUNDING_ML = 0.05;
 const SLIT = 'The slit of a retraction is not counted, because this plan does not say how much tissue it takes.';
 const MIXED_STROKE = 'A stroke through different tissues is not counted, because this plan does not say how much it took of each.';
+const OUTDATED = 'Steps are out of date: open the plan and choose Update.';
+const OUTDATED_HERE = 'Steps are out of date: choose Update in the timeline.';
+const OVERLAP_UNKNOWN = 'Parts of this tumor surface can overlap. How much they share could not be measured, so its volumes may not be exact, and neither may the extent of resection.';
 const FLAP_STROKE = 'A stroke went through a bone flap that was taken away and through other bone. What it took out of the flap counts twice, because its volume is not known.';
 
 /**
@@ -59,24 +67,38 @@ export function formatFigure(key: FigureKey, figures: Figures): string | null {
  */
 export function figureCell(key: FigureKey, figures: Figures): { text: string; notice: string | null } | null {
   const text = formatFigure(key, figures);
-  const inexact = figures.inexact?.[key]?.join(' ');
-  if (text === null) return inexact ? { text: '–', notice: inexact } : null;
-  return { text, notice: inexact ?? (figures.replacedTumors && (key === 'extent' || key === 'residual') ? REPLACED_NOTICE : null) };
+  const replaced = figures.replacedTumors && (key === 'extent' || key === 'residual');
+  const notice = [...(figures.inexact?.[key] ?? []), ...(replaced ? [REPLACED_NOTICE] : [])].join(' ') || null;
+  return text === null && !notice ? null : { text: text ?? '–', notice };
 }
 
+type Placed = Pick<StageObject, 'version_id' | 'transform'>;
 /** Volume in mL of what a step shows of a structure; null while it is unknown. */
-export type VolumeOf = (object: Pick<StageObject, 'version_id' | 'transform'>) => number | null;
+export type VolumeOf = (object: Placed) => number | null;
+interface Reading {
+  /** The version that counts as the reconstruction of a structure now; the current one of the case when not given */
+  reconstruction?: (mesh: Mesh) => string;
+  /** What has to be said about the volume of a tumor as a step shows it; null when it is exact */
+  caveat?: (object: Placed) => string | null;
+  /** What to say when steps are out of date */
+  outdated?: string;
+}
 
 /** What an operation cut: of the structures it was made on, those it changed. Others only moved aside, or were opened along with a tumor that fills the same place. */
 const cutBy = ({ changes, params: { targets } }: Operation): Operation['changes'] => changes.filter((c) => !Array.isArray(targets) || targets.includes(c.mesh_id));
 
-/**
- * Everything that can be read from a plan without loading its surfaces. Missing means not planned, or not known; `inexact` tells the two apart.
- * `reconstruction`: the version that counts as the reconstruction of a structure now; the current one of the case when not given.
- */
-export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, reconstruction: (mesh: Mesh) => string = (mesh) => mesh.current_version.id): Figures {
+/** Everything that can be read from a plan without loading its surfaces. Missing means not planned, or not known; `inexact` tells the two apart. */
+export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, { reconstruction = (mesh) => mesh.current_version.id, caveat = () => null, outdated = OUTDATED }: Reading = {}): Figures {
   const figures: Figures = {};
-  const add = (key: FigureKey, value: number) => (figures[key] = (figures[key] ?? 0) + value);
+  // An update computes the first step that is out of date and all after it again. What they give can change.
+  const from = data.stages.findIndex((stage) => isOutdated(data, stage));
+  const due = new Set(from < 0 ? [] : data.stages.slice(from).flatMap((stage) => stage.operations));
+  if (from >= 0) figures.outdated = outdated;
+  let isDue = false;
+  const add = (key: FigureKey, value: number) => {
+    figures[key] = (figures[key] ?? 0) + value;
+    if (isDue) doubt(key, outdated);
+  };
   const byId = new Map(meshes.map((m) => [m.id, m]));
   const tissue = (id: string) => tissueOf(byId.get(id)?.structure ?? '');
   const value = (operation: Operation, key: string) => operation.metrics.find((m) => m.key === key)?.value;
@@ -97,6 +119,7 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, 
   // Flaps that are taken away. Each counts with the volume it was cut out with; what was drilled out of it later is part of that.
   const gone = new Set<string>();
   for (const operation of data.stages.flatMap((s) => s.operations)) {
+    isDue = due.has(operation);
     switch (operation.type) {
       case 'incision': {
         const line = Array.isArray(operation.params.line) ? JSON.stringify(operation.params.line) : null;
@@ -157,6 +180,7 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, 
   let original: number | null = 0;
   let residual: number | null = 0;
   const replaced: string[] = [];
+  const measured: Placed[] = [];
   for (const first of data.stages[0].objects) {
     const tumor = byId.get(first.mesh_id);
     if (!tumor || tumor.origin === 'simulation' || tissueOf(tumor.structure) !== 'tumor') continue;
@@ -166,18 +190,25 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, 
     // from it, and not from the surface the case has by now, which may have been rebuilt or corrected since.
     const began = volumeOf(first);
     original = original === null || began === null ? null : original + began;
+    measured.push(first);
     if (finalId(first.version_id) !== finalId(reconstruction(tumor))) replaced.push(tumor.name);
     for (const object of last.objects) {
       // Separated parts count until they are taken out.
       if (!family.has(object.mesh_id) || (!object.visible && object.mesh_id !== tumor.id)) continue;
       const volume = volumeOf(object);
       residual = residual === null || volume === null ? null : residual + volume;
+      measured.push(object);
     }
   }
   if (original && residual !== null) {
     figures.residual = residual;
     figures.extent = Math.min(100, Math.max(0, (1 - residual / original) * 100));
     if (replaced.length) figures.replacedTumors = replaced;
+    for (const reason of [figures.outdated, ...measured.map(caveat)]) {
+      if (!reason) continue;
+      doubt('extent', reason);
+      doubt('residual', reason);
+    }
   }
   const path = last.trajectories.find((t) => t.preferred);
   if (path) figures.path = pathLength(path.points);
@@ -199,8 +230,8 @@ export function storedVolumes(versions: { id: string; volume_ml: number | null }
 }
 
 /** Figures of the open plan as it is, saved or not. A correction made in it is the reconstruction already, as in the panel. */
-export const openFigures = (document: PlanDocument, meshes: Mesh[], volumeOf: VolumeOf): Figures =>
-  planFigures(document.data, meshes, volumeOf, (mesh) => baseVersion(mesh.id, document) ?? mesh.current_version.id);
+export const openFigures = (document: PlanDocument, meshes: Mesh[], volumeOf: VolumeOf, caveat?: Reading['caveat']): Figures =>
+  planFigures(document.data, meshes, volumeOf, { reconstruction: (mesh) => baseVersion(mesh.id, document) ?? mesh.current_version.id, caveat, outdated: OUTDATED_HERE });
 
 /** The surfaces that the tumors of the case have now, as one text. */
 export const tumorVersions = (meshes: Mesh[]): string =>
@@ -219,7 +250,11 @@ export function storedFigures(plan: Plan, tumors: string): Promise<Figures> {
       const drilled = new Set(data.stages.flatMap((s) => s.operations).flatMap((o) => (o.type === 'carve' ? cutBy(o).map((c) => c.mesh_id) : [])));
       const needed = meshes.filter((m) => tissueOf(m.structure) === 'tumor' || (m.structure === 'bone_flap' && drilled.has(m.id)));
       const versions = (await Promise.all(needed.map((m) => api.meshes.versions(m.id)))).flat();
-      return planFigures(data, meshes, storedVolumes(versions));
+      // Opening the plan marks steps that began with another surface than the one before them shows (state/show-plan.ts). It is marked here already.
+      const { stages } = adoptMeshes(data, meshes);
+      const marked = { ...data, stages: data.stages.map((stage, i) => ({ ...stage, based_on: stages[i].based_on })) };
+      const unmeasured = new Set(versions.filter((v) => v.quality.overlap_mm3 === null).map((v) => v.id));
+      return planFigures(marked, meshes, storedVolumes(versions), { caveat: (object) => (unmeasured.has(object.version_id) ? OVERLAP_UNKNOWN : null) });
     })();
     loaded.set(key, figures);
     figures.catch(() => loaded.delete(key));
@@ -243,19 +278,40 @@ const attempt = async (failed: string, task: () => Promise<void>): Promise<void>
     toast.error(failed, error);
   }
 };
+/** What was open when it was deleted here. It leaves the screen without a question, also when no other plan can be loaded. */
+let gone: PlanMeta | null = null;
+/** Opens another plan, or says why that is not possible. False: the open plan stays, or another one was chosen meanwhile. */
+export async function goToPlan(planId: string | null, stageId?: string): Promise<boolean> {
+  const { meta: open } = usePlan.getState();
+  const isGone = open === gone;
+  try {
+    return await switchPlan(planId, stageId, { discard: isGone });
+  } catch (error) {
+    if (!isGone) toast.error('The plan was not opened', error);
+    // It would look as if it were stored. A new plan needs nothing from the server.
+    else if (await switchPlan(null, undefined, { discard: true })) {
+      usePlan.setState(({ meta }) => ({ meta: { ...meta, name: freeName('Plan') } }));
+      toast.error('No other plan could be opened', `${error instanceof Error ? error.message : 'Loading failed.'} “${open.name}” no longer exists, and its steps are not stored. A new plan is open instead.`);
+    }
+    return false;
+  }
+}
 /** Starts again from the patient’s anatomy. */
 export const newPlan = (): Promise<void> => attempt('The plan was not created', async () => {
-  await save();
+  // Asked before the server makes a plan: when the person stays with the open one, it would only be left behind.
+  if (!(await leavePlan())) return;
   const plan = await api.plans.create(caseId(), { name: freeName('Plan'), data: initialPlanData(useCase.getState().meshes.filter((m) => m.plan_id === null)) });
   putPlan(plan);
-  await switchPlan(plan.id);
+  await goToPlan(plan.id);
 });
 /** An alternative that shares everything up to a step of the open plan. */
 export const branchFrom = (stageId: string): Promise<void> => attempt('The alternative was not created', async () => {
   const { name } = usePlan.getState().meta;
-  const plan = await api.plans.branch(await ensureStored(), freeName(`${name}, alternative`), stageId);
+  const id = await ensureStored();
+  if (!(await leavePlan())) return;
+  const plan = await api.plans.branch(id, freeName(`${name}, alternative`), stageId);
   putPlan(plan);
-  await switchPlan(plan.id, stageId);
+  if (!(await goToPlan(plan.id, stageId))) return;
   toast.success(`“${plan.name}” started`, { description: `It has the same steps up to “${activeStage(planData()).name}”. Changes here do not affect the first plan.` });
 });
 export const duplicatePlan = (plan: Plan): Promise<void> => attempt('The plan was not copied', async () => {
@@ -266,7 +322,7 @@ export async function deletePlan(plan: Plan): Promise<void> {
   const ok = await confirm({ title: `Delete “${plan.name}”?`, body: 'Its steps, simulated shapes and all earlier versions are deleted for everyone. The images and the reconstructed anatomy stay.', confirmLabel: 'Delete plan', danger: true });
   if (!ok) return;
   const isOpen = () => usePlan.getState().meta.id === plan.id;
-  const goOn = isOpen() ? await holdSaving(plan.id) : null;
+  const endPause = isOpen() ? await pauseSaving(plan.id) : null;
   let removed = false;
   await attempt('The plan was not deleted', async () => {
     // What this window has stored is no news to the person: saving has kept the list up to date.
@@ -275,11 +331,12 @@ export async function deletePlan(plan: Plan): Promise<void> {
   if (removed) useCase.setState((s) => ({ plans: s.plans.filter((p) => p.id !== plan.id) }));
   if (removed && isOpen()) {
     // What was not stored goes with the plan, and so does whatever there was to decide about it.
+    gone = usePlan.getState().meta;
     usePlan.setState({ status: 'saved', conflict: null, saveError: null });
     closeConflict();
-    await attempt('No other plan could be opened', async () => void (await switchPlan(useCase.getState().plans.at(-1)?.id ?? null, undefined, { discard: true })));
+    await goToPlan(useCase.getState().plans.at(-1)?.id ?? null);
   }
-  await goOn?.();
+  await endPause?.(!removed);
 }
 /** Closes the question about a conflict, if it is open. */
 function closeConflict(): boolean {
@@ -289,30 +346,26 @@ function closeConflict(): boolean {
 }
 /**
  * Stores nothing more of the open plan while it is being deleted: that would make a new revision, or
- * find the plan gone. What is not stored waits, as it does while a conflict is not decided. Resolves
- * when a save that was under way has ended, with the function that lets saving go on.
+ * find the plan gone. Resolves when a save that was under way has ended, with the function that ends
+ * the pause. When the plan `stays`, it stores what had to wait.
  */
-async function holdSaving(id: string): Promise<() => Promise<void>> {
-  const { status } = usePlan.getState();
-  const stop = usePlan.subscribe((state) => {
-    if (state.meta.id === id && (state.status === 'dirty' || state.status === 'failed')) usePlan.setState({ status: 'conflict' });
-  });
-  usePlan.setState({ status: 'saved' }); // so that the next line only waits, and stores nothing by itself
-  const before = usePlan.getState();
-  await save();
-  if (usePlan.getState() === before && status !== 'saved') usePlan.setState({ status: 'conflict' });
+async function pauseSaving(id: string): Promise<(stays: boolean) => Promise<void>> {
+  const pause = () => {
+    const { meta, status } = usePlan.getState();
+    if (meta.id === id && (status === 'dirty' || status === 'failed')) usePlan.setState({ status: 'paused', saveError: 'This plan is being deleted.' });
+  };
+  const stop = usePlan.subscribe(pause);
+  pause();
+  await idle();
   // That save may have found that somebody else was faster. While the plan is being deleted that is not the question.
   const wasOpen = closeConflict();
-  return async () => {
+  return async (stays) => {
     stop();
-    const now = usePlan.getState();
-    if (now.meta.id !== id || now.status !== 'conflict') return;
-    if (now.conflict) {
-      if (wasOpen) useUi.setState({ dialog: 'conflict' });
-      return;
-    }
-    closeConflict();
-    usePlan.setState({ status: 'dirty' });
+    const { meta, status } = usePlan.getState();
+    if (!stays || meta.id !== id) return;
+    if (status === 'conflict' && wasOpen) useUi.setState({ dialog: 'conflict' });
+    if (status !== 'paused') return;
+    usePlan.setState({ status: 'dirty', saveError: null });
     await save();
   };
 }
@@ -341,9 +394,10 @@ export async function describePlan(plan: Plan | null, change: { name?: string; a
 /** Takes an earlier state of the open plan as the newest one. Nothing is lost: the current state stays in the list. */
 export const restoreRevision = (revision: number): Promise<void> => attempt('The version was not restored', async () => {
   const id = await ensureStored();
+  if (!(await leavePlan())) return;
   const plan = await api.plans.restore(id, revision);
   putPlan(plan);
-  await switchPlan(id);
+  if (!(await goToPlan(id))) return;
   toast.success(`Version ${revision} restored`, { description: `Saved as version ${plan.revision}. The state before is still in the list.` });
 });
 

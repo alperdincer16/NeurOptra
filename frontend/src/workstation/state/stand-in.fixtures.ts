@@ -57,7 +57,9 @@ const presentVersion = (version: StoredVersion): MeshVersion =>
   ({ ...version, sha256: digestOf(version.shape), volume_ml: 10, created_at: version.at, created_by: personOf(version.by) }) as unknown as MeshVersion;
 const present = (mesh: StoredMesh): Mesh => ({
   id: mesh.id, case_id: 'case', plan_id: mesh.plan_id, parent_mesh_id: mesh.parent_mesh_id, segmentation_id: null, name: mesh.name, structure: mesh.structure, group: mesh.group,
-  color: '#ffffff', opacity: 1, origin: mesh.origin, source_method: null, review_status: null, original_version: presentVersion(versions.get(mesh.original)!), current_version: presentVersion(versions.get(mesh.current)!),
+  color: '#ffffff', opacity: 1, origin: mesh.origin, source_method: null, source_edited_fraction: null, review_status: null, changed_since_review: false, reviewed_by: null, reviewed_at: null, owner_only: false,
+  original_version: presentVersion(versions.get(mesh.original)!), current_version: presentVersion(versions.get(mesh.current)!),
+  reconstruction_ids: [...versions.values()].filter((v) => v.mesh_id === mesh.id && v.kind !== 'simulated').map((v) => v.id),
   version_count: [...versions.values()].filter((v) => v.mesh_id === mesh.id).length, outdated: false, created_at: '', updated_at: mesh.updated,
 }) as unknown as Mesh;
 const presentPlan = (plan: StoredPlan, data: PlanData | null = null): Plan => ({
@@ -74,6 +76,9 @@ const setCurrent = (mesh: StoredMesh, versionId: string): void => {
 };
 const refuseStale = (mesh: StoredMesh, known?: string | null): void => {
   if (known && known !== mesh.current) refuse(409, 'version_conflict', 'Somebody else changed this model in the meantime. Look at its current version before you replace it.', undefined, { current_version_id: mesh.current });
+};
+const refuseOutdated = (plan: StoredPlan, seen: number, advice: string): void => {
+  if (plan.revision !== seen) refuse(409, 'revision_conflict', `Somebody else saved this plan in the meantime. ${advice}`, undefined, { current_revision: plan.revision });
 };
 const check = (data: PlanData): void => {
   const missing = [...referencedIds(data).versions].filter((id) => !versions.has(id));
@@ -132,7 +137,7 @@ const routes = {
   },
   savePlan(id: string, body: { revision: number; name?: string; description?: string; approach?: string; is_preferred?: boolean; data?: PlanData }, by: string): Plan {
     const plan = planOf(id);
-    if (plan.revision !== body.revision) refuse(409, 'revision_conflict', 'Somebody else saved this plan in the meantime. Load their version, or save yours as a branch.', undefined, { current_revision: plan.revision });
+    refuseOutdated(plan, body.revision, 'Load their version, or save yours as a branch.');
     if (body.data) check(body.data);
     // At most one plan is preferred. The others lose the mark without a new revision.
     if (body.is_preferred) for (const other of plans.values()) other.preferred = false;
@@ -143,8 +148,8 @@ const routes = {
     return presentPlan(plan);
   },
   /** Its objects go with it, and the shapes its steps gave the anatomy, unless another plan shows them. */
-  removePlan(id: string): void {
-    planOf(id);
+  removePlan(id: string, seen = planOf(id).revision): void {
+    refuseOutdated(planOf(id), seen, 'Look at their version before you delete it.');
     plans.delete(id);
     const used = inUse();
     for (const mesh of [...meshes.values()]) {
@@ -244,7 +249,7 @@ const fake = {
       state.saves.push({ ...body });
       return edit(`PUT /plans/${id}`, () => routes.savePlan(id, body, ME.id));
     },
-    remove: (id: string) => edit(`DELETE /plans/${id}`, () => routes.removePlan(id)),
+    remove: (id: string, revision: number) => edit(`DELETE /plans/${id}`, () => routes.removePlan(id, revision)),
     versions: (id: string) => ask(`GET /plans/${id}/versions`, () => planOf(id).made.map((by, i) => ({ revision: i + 1, created_at: '', created_by: personOf(by), stage_count: 1 })).reverse()),
   },
 };

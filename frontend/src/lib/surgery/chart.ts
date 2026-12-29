@@ -137,8 +137,10 @@ export interface LayerOptions {
   /** The layer ends where this structure begins, e.g. the scalp at the skull */
   floor?: MeshData;
   stepMm?: number;
-  /** Other places of the layer: the map reaches as far beyond these points as beyond the outline */
+  /** The map reaches as far beyond these points as beyond the outline */
   beside?: Vec3[];
+  /** Where a flap stays attached, which can be far from the outline: the map reaches there as well */
+  base?: Vec3[];
 }
 
 /** How a ray passes the layer: the radius of each surface and its normal there, null where the layer is given another limit; `end` as in the map */
@@ -152,17 +154,19 @@ const AROUND_MM = 6;
  * the wall of such a cut, the values of the neighborhood are used.
  */
 export function measureLayer(mesh: MeshData, chart: Chart, outline: Vec3[], options: LayerOptions): LayerMap {
-  const flat = outline.map((p) => toChart(chart, p));
+  const onChart = (points: Vec3[] = []) => points.map((p) => toChart(chart, p));
+  const flat = onChart(outline);
+  const around = [...flat, ...onChart(options.beside)];
+  const base = onChart(options.base);
+  const onSurface = [...flat, ...base];
   const margin = 6;
   const boxAround = (points: { u: number; v: number }[]) => ({ lo: [Math.min(...points.map((p) => p.u)) - margin, Math.min(...points.map((p) => p.v)) - margin], hi: [Math.max(...points.map((p) => p.u)) + margin, Math.max(...points.map((p) => p.v)) + margin] });
-  const { lo, hi: upTo } = boxAround(flat);
-  const all = [...flat, ...(options.beside ?? []).map((p) => toChart(chart, p))];
-  const { lo: least, hi } = boxAround(all);
+  const { lo } = boxAround(flat);
+  const near = boxAround(around);
+  const { lo: least, hi } = boxAround([...around, ...base]);
   const step = Math.max(options.stepMm ?? 2, Math.sqrt(((hi[0] - least[0]) * (hi[1] - least[1])) / 12_000));
   // By whole cells: what lies beside the outline does not move the places where the layer is measured inside it.
-  const before = [0, 1].map((c) => Math.ceil((lo[c] - least[c]) / step));
-  const own = [0, 1].map((c) => Math.ceil((upTo[c] - lo[c]) / step) + 1);
-  for (const c of [0, 1]) lo[c] -= before[c] * step;
+  for (const c of [0, 1]) lo[c] -= Math.ceil((lo[c] - least[c]) / step) * step;
   const nu = Math.ceil((hi[0] - lo[0]) / step) + 1;
   const nv = Math.ceil((hi[1] - lo[1]) / step) + 1;
   // How far from the height of the outline the layer is looked for. The point below the outline lies deep under a flat surface; the
@@ -173,7 +177,7 @@ export function measureLayer(mesh: MeshData, chart: Chart, outline: Vec3[], opti
     // Radius expected from the points on the surface, weighted by closeness.
     let sum = 0;
     let weight = 0;
-    for (const p of all) {
+    for (const p of onSurface) {
       const w = 1 / ((p.u - u) ** 2 + (p.v - v) ** 2 + 4);
       sum += p.r * w;
       weight += w;
@@ -201,8 +205,8 @@ export function measureLayer(mesh: MeshData, chart: Chart, outline: Vec3[], opti
   };
   const passages = Array.from({ length: nu * nv }, (_, at) => pass(lo[0] + (at % nu) * step, lo[1] + Math.floor(at / nu) * step));
   const count = passages.filter(Boolean).length;
-  // What lies beside the outline does not tell whether the outline lies on the layer.
-  const around = passages.filter((_, at) => [at % nu, Math.floor(at / nu)].every((i, c) => i >= before[c] && i < before[c] + own[c]));
+  // The base of a flap does not tell whether the outline lies on the layer.
+  const nearby = passages.filter((_, at) => [at % nu, Math.floor(at / nu)].every((i, c) => lo[c] + i * step > near.lo[c] - step && lo[c] + i * step < near.hi[c] + step));
 
   const reach = Math.ceil(AROUND_MM / step);
   const facings = { outer: new Map<number, Vec3 | null>(), inner: new Map<number, Vec3 | null>() };
@@ -249,7 +253,7 @@ export function measureLayer(mesh: MeshData, chart: Chart, outline: Vec3[], opti
   return {
     chart, u0: lo[0], v0: lo[1], step, nu, nv, outer: sides.outer.radii('outer'), inner: sides.inner.radii('inner'), end: sides.inner.radii('end'),
     found: { outer: sides.outer.found, inner: sides.inner.found },
-    has: (side, u, v) => sides[side].has(u, v), coverage: around.filter(Boolean).length / around.length,
+    has: (side, u, v) => sides[side].has(u, v), coverage: nearby.filter(Boolean).length / nearby.length,
   };
 }
 

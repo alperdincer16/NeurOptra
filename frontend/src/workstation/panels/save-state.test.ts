@@ -35,6 +35,13 @@ describe('what the save button says', () => {
     expect(saveState(facts({ readOnly: true, plan: { status: 'dirty' } })).mark).toBe('view');
   });
 
+  it('says that the plan is being deleted, and not that somebody changed it', () => {
+    const plan = { status: 'paused', saveError: 'This plan is being deleted.' } as const;
+    expect(saveState(facts({ plan, unsaved: true }))).toEqual({ mark: 'saving', text: 'Saving', description: 'This plan is being deleted. Nothing more of it is stored until that is done.', act: 'save' });
+    // Edits of a segmentation that could not be stored are still said.
+    expect(saveState(facts({ plan, masks: { unsaved: true, error: OFFLINE, failure: OFFLINE } })).text).toBe('Not saved');
+  });
+
   it('keeps the plain states', () => {
     expect(saveState(facts())).toMatchObject({ mark: 'saved', text: 'Saved', description: 'Nothing to store yet.' });
     expect(saveState(facts({ plan: { savedAt: '2026-03-01T10:00:00Z' } })).description).toContain('2026');

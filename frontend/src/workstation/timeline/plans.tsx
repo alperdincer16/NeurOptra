@@ -2,17 +2,16 @@
 /** All plans of the case in one table: what each opens, removes and leaves, and which one is preferred. */
 import clsx from 'clsx';
 import { Columns2, MoreHorizontal, Plus, Star, TriangleAlert } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Button, IconButton, Menu, Tooltip, type MenuItem } from '@/components/ui';
 import type { Plan } from '@/lib/api/types';
 import { formatRelative } from '@/lib/format';
 import { EditableName } from '../panels/anatomy';
 import { useCase } from '../state/case';
-import { measureObject, REPLACED_NOTICE, sizeOf, useMeasures } from '../state/measures';
+import { measureObject, OVERLAP_NOTICE, overlapNote, REPLACED_NOTICE, sizeOf, useMeasures } from '../state/measures';
 import { usePlan, useStage } from '../state/plan';
-import { branchFrom, deletePlan, describePlan, duplicatePlan, figureCell, FIGURES, newPlan, openFigures, storedFigures, tumorVersions, type Figures } from '../state/plans';
+import { branchFrom, deletePlan, describePlan, duplicatePlan, figureCell, FIGURES, goToPlan, newPlan, openFigures, storedFigures, tumorVersions, type Figures } from '../state/plans';
 import { useView } from '../state/view';
-import { switchPlan } from '../state/workspace';
 
 export function Plans() {
   const plans = useCase((s) => s.plans);
@@ -65,14 +64,22 @@ export function Plans() {
   );
 }
 
-function Row({ plan, current, readOnly, figures, columns }: { plan: Plan | null; current: boolean; readOnly: boolean; figures: Figures | 'failed' | undefined; columns: typeof FIGURES }) {
+/** A value with the warning sign. What has to be said about it opens on the sign. */
+const Marked = ({ title, notice, label, children }: { title: string | undefined; notice: string; label: string; children: ReactNode }) => (
+  <Tooltip title={title} description={notice}><span tabIndex={0} className="inline-flex items-center gap-1 text-warn"><TriangleAlert size={12} role="img" aria-label={label} />{children}</span></Tooltip>
+);
+
+export function Row({ plan, current, readOnly, figures, columns }: { plan: Plan | null; current: boolean; readOnly: boolean; figures: Figures | 'failed' | undefined; columns: typeof FIGURES }) {
   const meta = usePlan((s) => s.meta);
   const steps = usePlan((s) => s.document.data.stages.length);
   const [editing, setEditing] = useState(false);
   const name = current ? meta.name : plan!.name;
   const preferred = current ? meta.preferred : plan!.is_preferred;
+  const count = current ? steps : plan!.stage_count;
+  const known = figures && figures !== 'failed' ? figures : null;
+  const open = () => void goToPlan(plan!.id);
   const items: MenuItem[] = [
-    ...(current ? [] : [{ label: 'Open', onSelect: () => void switchPlan(plan!.id) }]),
+    ...(current ? [] : [{ label: 'Open', onSelect: open }]),
     ...(readOnly ? [] : [
       { label: 'Rename', onSelect: () => setTimeout(() => setEditing(true)) },
       ...(plan ? [{ label: 'Duplicate', onSelect: () => void duplicatePlan(plan) }, { kind: 'separator' } as const, { label: 'Delete', danger: true, onSelect: () => void deletePlan(plan) }] : []),
@@ -84,20 +91,19 @@ function Row({ plan, current, readOnly, figures, columns }: { plan: Plan | null;
         <div className="flex items-center gap-1.5">
           <IconButton size="sm" label={preferred ? 'Preferred plan' : 'Mark as preferred'} description="The plan the team intends to follow. Reports say so." active={preferred} disabled={readOnly} onClick={() => void describePlan(plan, { preferred: !preferred })}><Star size={14} className={clsx(preferred && 'fill-current')} /></IconButton>
           {editing ? <EditableName value={name} editing onEditing={setEditing} onChange={(next) => void describePlan(plan, { name: next })} /> : (
-            <button type="button" className={clsx('max-w-64 truncate text-left', current ? 'font-medium' : 'hover:text-accent')} onClick={() => !current && void switchPlan(plan!.id)} onDoubleClick={() => current && !readOnly && setEditing(true)} title={current ? 'Open now. Double-click to rename' : 'Open this plan'}>{name}</button>
+            <button type="button" className={clsx('max-w-64 truncate text-left', current ? 'font-medium' : 'hover:text-accent')} onClick={() => !current && open()} onDoubleClick={() => current && !readOnly && setEditing(true)} title={current ? 'Open now. Double-click to rename' : 'Open this plan'}>{name}</button>
           )}
           {current && <span className="text-xs text-accent">Open</span>}
         </div>
       </td>
-      <td className="num text-right text-xs">{current ? steps : plan!.stage_count}</td>
+      <td className="num text-right text-xs">{known?.outdated ? <Marked title="Out of date" notice={known.outdated} label={known.outdated}>{count}</Marked> : count}</td>
       {columns.map((c) => {
-        const known = figures && figures !== 'failed' ? figures : null;
         const cell = known && figureCell(c.key, known);
         const replaced = cell?.notice === REPLACED_NOTICE;
         return (
           <td key={c.key} className="num text-right text-xs">
             {!cell ? <span className="text-faint">{known ? '–' : figures ? 'not loaded' : '…'}</span> : cell.notice ? (
-              <Tooltip title={replaced ? known.replacedTumors?.join(', ') : 'Not exact'} description={cell.notice}><span tabIndex={0} className="inline-flex items-center gap-1 text-warn"><TriangleAlert size={12} role="img" aria-label={replaced ? 'Refers to an earlier tumor surface' : 'Not exact'} />{cell.text}</span></Tooltip>
+              <Marked title={replaced ? known.replacedTumors?.join(', ') : 'Not exact'} notice={cell.notice} label={replaced ? 'Refers to an earlier tumor surface' : 'Not exact'}>{cell.text}</Marked>
             ) : cell.text}
           </td>
         );
@@ -124,6 +130,10 @@ function useLiveFigures(): Figures {
       const size = sizeOf(object, sizes);
       if (!size) missing.push(object);
       return size?.volumeMm3 != null ? size.volumeMm3 / 1000 : null;
+    }, (object) => {
+      const size = sizeOf(object, sizes);
+      if (size?.volumeMm3 != null && size.overlapMm3 === undefined) missing.push(object);
+      return size && overlapNote(size) ? OVERLAP_NOTICE : null;
     });
     return { figures: result, unknown: missing };
   }, [document, meshes, sizes]);

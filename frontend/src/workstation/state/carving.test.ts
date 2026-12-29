@@ -33,7 +33,7 @@ async function open(parts: Record<string, MeshData>): Promise<sessionModule.Mesh
   (sessionModule as unknown as { bench: { current: unknown } }).bench.current = { geometry: engine, background: engine, meshes, signal };
   const records = Object.keys(parts).map((id) => ({
     id, name: id, structure: id, group: 'anatomy', plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null,
-    current_version: { id: `${id}-v1`, triangle_count: 0 }, original_version: { id: `${id}-v1` }, version_count: 1,
+    current_version: { id: `${id}-v1`, triangle_count: 0 }, original_version: { id: `${id}-v1` }, reconstruction_ids: [`${id}-v1`], version_count: 1,
   })) as unknown as Mesh[];
   useCase.setState({ meshes: records, readOnly: false });
   openPlan(null, records);

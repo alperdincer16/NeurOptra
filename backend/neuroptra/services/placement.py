@@ -271,7 +271,7 @@ class Placement:
         return {
             series_id: job_id
             for job_id, result in self._db.execute(query)
-            for series_id in result.get("series_ids", ())
+            for series_id in (result or {}).get("series_ids", ())
         }
 
     def came_together(self, a: Series, b: Series) -> bool:

@@ -937,6 +937,38 @@ def test_what_was_exported_is_recognized_when_it_is_imported(alice, identifier, 
             assert found == sorted(masks.values()), (kind, [item["name"] for item in listed])
 
 
+@pytest.mark.real_library
+@pytest.mark.parametrize("deidentify", [True, False])
+def test_what_a_plan_has_cut_from_a_model_is_recognized_when_it_is_imported(alice, deidentify):
+    """The workstation names a piece after its model and gives it the same structure."""
+    case = alice.case(case_identifier="L3", contains_phi=True)
+    whole = alice.mesh(case, name="Scalp and skin", structure="scalp")
+    made = {"origin": "simulation", "plan_id": alice.plan(case)["id"], "parent_mesh_id": whole["id"]}
+    pieces = {
+        **{"Scalp and skin flap": "scalp", "Dural flap 2": "dura", "Brain (part)": "brain"},
+        **{"Left frontal lobe, part 2": "frontal_lobe_left", "L4 vertebra, fragments": "vertebra_l4"},
+        "Bone flap": "bone_flap",
+    }
+    items = [
+        {"mesh_version_id": alice.mesh(case, name=name, structure=key, **made)["current_version"]["id"]}
+        for name, key in pieces.items()
+    ]
+    single = {}
+    for item in items:
+        single |= download(
+            alice.post(f"/cases/{case}/exports/models", {"items": [item], "format": "stl"}, 200)
+        )
+    assert "L3 Left_frontal_lobe_part_2_simulated_v1.stl" in single
+    joined = download(alice.post(f"/cases/{case}/exports/models", {"items": items, "format": "glb"}, 200))
+    for files in (single, joined):
+        other = alice.case(case_identifier="C-2", contains_phi=True)
+        alice.upload(other, files, deidentify=deidentify)
+        listed = alice.get(f"/cases/{other}/meshes").json()
+        expected = [*(set(pieces.values()) - {"bone_flap"}), "custom"]  # that one is not in the catalogue
+        assert sorted(item["structure"] for item in listed) == sorted(expected)
+        assert all("simulated" in item["name"] for item in listed)
+
+
 # ------------------------------------------------------------------------------- the storage limit
 
 

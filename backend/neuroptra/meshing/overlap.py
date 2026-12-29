@@ -24,12 +24,10 @@ from neuroptra.meshing import raster, topology
 
 Points = npt.NDArray[np.float64]
 
-# Rays across the longest side of what may be shared: their number is squared for the area. With the first
-# one the result is less than 0.1 % off, unless what is shared is only a few rays wide.
-_RAYS = (256, 128)
-_PAIRS = 8_000_000  # of a ray and a triangle, for the first number that needs no more: a few seconds
+_RAYS = (256, 128)  # across the longest side of an area, so up to the square of that in all
+_PAIRS = 8_000_000  # of a ray and a triangle, for the first number of rays that needs no more: a few seconds
 _PARTS = 1000  # whose boxes are compared one by one. Of more parts, the whole surface is searched
-_ROUNDING_MM = 1e-4  # parts that only touch share a layer of less than this, because corners are rounded
+_ROUNDING_MM = 1e-3  # parts that only touch share a much thinner layer, because their corners are rounded
 # Turned by 0.6 rad about two axes: a wall in line with the rays would pass whole rows of them at once
 _COS, _SIN = math.cos(0.6), math.sin(0.6)
 _TURNED = np.array([[_COS, -_SIN, 0.0], [_COS * _SIN, _COS * _COS, -_SIN], [_SIN * _SIN, _SIN * _COS, _COS]])
@@ -38,27 +36,45 @@ _TURNED = np.array([[_COS, -_SIN, 0.0], [_COS * _SIN, _COS * _COS, -_SIN], [_SIN
 def shared_volume(geometry: MeshGeometry) -> float | None:
     """How much the volume of a closed surface counts more than once, in mm³. None if that cannot be measured.
 
-    What two parts share counts once, what three share twice. In a surface that is inside out as a whole it is
-    the same.
+    What two parts share counts once, what three share twice. In a surface that is inside out as a whole it
+    is the same. The result is mostly less than 0.1 % off, but more where small pieces lie far apart. A piece
+    that is not as large as the distance between two rays can be missed: 1/256 of what is searched.
     """
     points, faces = np.asarray(geometry.vertices, dtype=np.float64), geometry.faces
+    if topology.signed_volume(points, faces) < 0:
+        faces = faces[:, ::-1]
     searched = _where_boxes_meet(points, faces)
     if searched is None:
         return 0.0
     corners = np.array(np.meshgrid(*zip(*searched, strict=True))).reshape(3, -1).T
-    across = (corners @ _TURNED.T)[:, 1:]
     turned = points @ _TURNED.T
-    outwards = 1 if topology.signed_volume(points, faces) > 0 else -1
+    found = _search(turned, faces, (corners @ _TURNED.T)[:, 1:])
+    if found is None:
+        return None
+    shared, where = found
+    if where is not None:  # it can be small in there: once more, with all rays on the area that has it
+        closer = _search(turned, faces, where)
+        shared = closer[0] if closer else shared
+    return shared
+
+
+def _search(turned: Points, faces: npt.NDArray[Any], area: Points) -> tuple[float, Points | None] | None:
+    """What rays through an area find to be shared, and the area of those that find something, if any do."""
+    low, size = area.min(axis=0), np.ptp(area, axis=0)
     for rays in _RAYS:
-        step = float(np.ptp(across, axis=0).max()) / rays
-        ny, nz = (max(1, math.ceil(size / step)) for size in np.ptp(across, axis=0))
-        placed = np.column_stack([turned[:, 0], (turned[:, 1:] - across.min(axis=0)) / step - 0.5])
+        step = float(size.max()) / rays
+        ny, nz = (max(1, math.ceil(side / step)) for side in size)
+        placed = np.column_stack([turned[:, 0], (turned[:, 1:] - low) / step - 0.5])
         try:
-            winding, length = raster.ways_through(placed, faces, ny, nz, _PAIRS)
+            ray, winding, length = raster.ways_through(placed, faces, ny, nz, _PAIRS)
         except raster.TooManyPairs:
             continue
-        shared = float((np.maximum(outwards * winding - 1, 0) * length).sum()) * step * step
-        return shared if shared > _ROUNDING_MM * topology.surface_area(points, faces) else 0.0
+        twice = (winding > 1) & (length > _ROUNDING_MM)
+        if not twice.any():
+            return 0.0, None
+        cells = np.stack(np.divmod(ray[twice], nz), axis=1)
+        around = np.stack([cells.min(axis=0) - 1, cells.max(axis=0) + 2])
+        return float((winding[twice] - 1) @ length[twice]) * step * step, low + around * step
     return None
 
 

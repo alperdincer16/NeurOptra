@@ -1,19 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useToasts } from '@/components/ui/feedback';
 import type { Case, Mesh, Operation, Plan, PlanData, Trajectory } from '@/lib/api/types';
 import { IDENTITY } from '@/lib/vec';
+import { saveState } from '../panels/save-state';
 import { useCase } from './case';
 import { noteFinalIds } from './ids';
-import { REPLACED_NOTICE } from './measures';
+import { OVERLAP_NOTICE, REPLACED_NOTICE } from './measures';
 import { busy, pending, useBusy } from './operations';
-import { changeStage, openPlan, usePlan } from './plan';
-import { initialPlanData, insertStage, updateStage } from './plan-data';
-import { deletePlan, figureCell, formatFigure, openFigures, planFigures, storedFigures, storedVolumes, tumorVersions, type VolumeOf } from './plans';
-import { save, startAutosave } from './sync';
+import { changeStage, currentStage, openPlan, usePlan } from './plan';
+import { adoptMeshes, initialPlanData, insertStage, updateStage } from './plan-data';
+import { branchFrom, deletePlan, figureCell, FIGURES, formatFigure, goToPlan, newPlan, openFigures, planFigures, restoreRevision, storedFigures, storedVolumes, tumorVersions, type Figures, type VolumeOf } from './plans';
+import { hasUnsaved, save, startAutosave } from './sync';
 import { useUi } from './ui';
 import { switchPlan } from './workspace';
 
 /** A stand-in for the server: the plans of a case. It refuses what the real one refuses (docs/API.md, section 11). */
-const server = vi.hoisted(() => ({ plans: new Map<string, Plan>(), meshes: [] as Mesh[], requests: [] as string[], before: null as null | ((request: string) => unknown) }));
+const server = vi.hoisted(() => ({ plans: new Map<string, Plan>(), meshes: [] as Mesh[], requests: [] as string[], before: null as null | ((request: string) => unknown), reading: null as null | ((id: string) => unknown) }));
 vi.mock('@/lib/api/client', async (original) => {
   const actual = await original<typeof import('@/lib/api/client')>();
   const change = async (request: string, id: string, revision: number): Promise<Plan> => {
@@ -24,9 +26,32 @@ vi.mock('@/lib/api/client', async (original) => {
     if (plan.revision !== revision) throw new actual.ApiError(409, 'revision_conflict', 'Somebody else saved this plan in the meantime.');
     return plan;
   };
+  const make = async (request: string, name: string, data: PlanData): Promise<Plan> => {
+    server.requests.push(`${request} ${name}`);
+    await server.before?.(request);
+    const plan = { id: `made-${server.plans.size + 1}`, case_id: 'case', name, revision: 1, stage_count: data.stages.length, data: structuredClone(data), updated_at: new Date().toISOString() } as unknown as Plan;
+    server.plans.set(plan.id, plan);
+    return { ...plan, data: null };
+  };
   const plans = {
     list: async () => [...server.plans.values()].map((plan) => ({ ...plan, data: null })),
-    get: async (id: string) => structuredClone(server.plans.get(id)!),
+    async get(id: string) {
+      await server.reading?.(id);
+      return structuredClone(server.plans.get(id)!);
+    },
+    create: async (_case: string, body: { name: string; data: PlanData }) => make('POST', body.name, body.data),
+    async branch(id: string, name: string, stageId: string) {
+      const { data } = server.plans.get(id)!;
+      return make('BRANCH', name, { ...data!, stages: data!.stages.slice(0, data!.stages.findIndex((stage) => stage.id === stageId) + 1) });
+    },
+    async restore(id: string, revision: number) {
+      server.requests.push(`RESTORE ${id} at ${revision}`);
+      await server.before?.('RESTORE');
+      const plan = server.plans.get(id)!;
+      const { data } = plan;
+      Object.assign(plan, { revision: plan.revision + 1, data: { ...data!, stages: data!.stages.map((stage) => ({ ...stage, notes: `As in version ${revision}` })) } });
+      return { ...plan, data: null };
+    },
     versions: async (id: string) => [{ revision: server.plans.get(id)!.revision, created_at: new Date().toISOString(), created_by: { id: 'bob', full_name: 'Dr. Bob' }, stage_count: 1 }],
     async save(id: string, body: { revision: number; data: PlanData }) {
       const plan = await change('PUT', id, body.revision);
@@ -54,7 +79,7 @@ vi.mock('@/components/ui', async (original) => ({
 }));
 
 const mesh = (id: string, structure: string, volume_ml: number, more: Partial<Mesh> = {}): Mesh =>
-  ({ id, structure, plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: `${id}-v1`, volume_ml }, original_version: { id: `${id}-v1`, volume_ml }, ...more }) as unknown as Mesh;
+  ({ id, structure, plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: `${id}-v1`, volume_ml, quality: {} }, original_version: { id: `${id}-v1`, volume_ml, quality: {} }, ...more }) as unknown as Mesh;
 const MESHES = [mesh('skull', 'skull', 600), mesh('brain', 'brain', 1200), mesh('tumor', 'tumor', 20)];
 const VOLUMES: Record<string, number> = { 'skull-v1': 600, 'brain-v1': 1200, 'tumor-v1': 20, 'tumor-v2': 5, 'piece-v1': 4 };
 const volumeOf: VolumeOf = ({ version_id }) => VOLUMES[version_id] ?? null;
@@ -238,7 +263,7 @@ describe('figures of a plan', () => {
     it('does not mark a plan that shows the surface the case has', () => {
       expect(planFigures(resected(), MESHES, volumes).replacedTumors).toBeUndefined();
       // The open plan has a correction that is not stored yet: that one counts as the reconstruction.
-      expect(planFigures(resected(), rebuilt, volumes, () => 'tumor-v1').replacedTumors).toBeUndefined();
+      expect(planFigures(resected(), rebuilt, volumes, { reconstruction: () => 'tumor-v1' }).replacedTumors).toBeUndefined();
     });
 
     it('marks its extent and its residual in the comparison, with the words of the panel', () => {
@@ -263,6 +288,83 @@ describe('figures of a plan', () => {
     });
   });
 
+  describe('of a plan with steps that are out of date', () => {
+    const OUTDATED = 'Steps are out of date: open the plan and choose Update.';
+    const notices = (figures: Figures) => Object.fromEntries(FIGURES.map(({ key }) => [key, figureCell(key, figures)?.notice]));
+    /** A resection as the plan stores it: what the tumor was before, and what is left of it. */
+    const resection = (before: string, after: string): Operation => ({ ...operation('resect', {}), changes: [{ mesh_id: 'tumor', before_version_id: before, after_version_id: after }] });
+    const showing = (data: PlanData, step: number, version: string): PlanData =>
+      updateStage(data, data.stages[step].id, (s) => ({ ...s, objects: s.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, version_id: version } : o)) }));
+
+    it('says so with every figure that an update can change', () => {
+      const opened = planWith(operation('craniotomy', { opening_inner_area: 18, bone_lost: 1.5 }));
+      let data = insertStage(opened, opened.stages[1].id, 'Resection', 'resection');
+      const path = { id: 'path', preferred: true, points: [[0, 0, 0], [30, 40, 0]] } as unknown as Trajectory;
+      data = updateStage(data, data.stages[2].id, (s) => ({ ...s, operations: [operation('dura', { dural_opening: 12 })], trajectories: [path] }));
+      const before = planFigures(data, MESHES, volumeOf);
+      expect(before.outdated).toBeUndefined();
+      expect(notices(before)).toEqual({ boneOpening: null, boneRemoved: null, dura: null, extent: null, residual: null, path: null });
+      // The opening was changed since. The step after it still shows what the old one led to; the opening itself is as it says.
+      const changed = planFigures(updateStage(data, data.stages[1].id, (s) => ({ ...s, updated_at: '2999-01-01T00:00:00.000Z' })), MESHES, volumeOf);
+      expect(changed.outdated).toBe(OUTDATED);
+      expect(notices(changed)).toEqual({ boneOpening: null, boneRemoved: null, dura: OUTDATED, extent: OUTDATED, residual: OUTDATED, path: null });
+      // A step that is not out of date itself, but is built on one that is, is computed again as well.
+      const closed = insertStage(data, data.stages[2].id, 'Closure', 'custom');
+      const later = updateStage(closed, closed.stages[3].id, (s) => ({ ...s, operations: [operation('incision', { incision_length: 40 })] }));
+      expect(notices(planFigures(updateStage(later, later.stages[1].id, (s) => ({ ...s, updated_at: '2999-01-01T00:00:00.000Z' })), MESHES, volumeOf)).incision).toBe(OUTDATED);
+    });
+
+    it('marks the extent of resection when the tumor was built again under a plan that is open', () => {
+      // 27 % of 20 mL were removed. The surface has 30 mL now, and the step still shows what was left of the old one.
+      const volumes: VolumeOf = ({ version_id }) => ({ 'tumor-v1': 20, 'tumor-rebuilt': 30, 'tumor-resected': 14.6 })[version_id] ?? null;
+      const data = showing(planWith(resection('tumor-v1', 'tumor-resected')), 1, 'tumor-resected');
+      expect(figureCell('extent', planFigures(data, MESHES, volumes))).toEqual({ text: '27%', notice: null });
+      const rebuilt = MESHES.map((m) => (m.id === 'tumor' ? { ...m, current_version: { ...m.current_version, id: 'tumor-rebuilt' } } : m));
+      useCase.setState({ meshes: rebuilt });
+      const figures = openFigures({ data: adoptMeshes(data, rebuilt, MESHES), corrected: {} }, rebuilt, volumes);
+      const here = 'Steps are out of date: choose Update in the timeline.'; // the plan is open already
+      expect([figureCell('extent', figures), figures.outdated]).toEqual([{ text: '51%', notice: here }, here]);
+    });
+
+    it('marks a stored plan as it is marked when it is opened', async () => {
+      // Its step began with another surface than the one before it shows. Such plans were stored before the steps were marked for that.
+      server.plans.set('old', { id: 'old', case_id: 'case', name: 'Old', revision: 1, data: planWith(resection('tumor-v0', 'tumor-v2')) } as unknown as Plan);
+      server.meshes = MESHES;
+      const figures = await storedFigures({ ...server.plans.get('old')!, data: null }, 'tumor-v1');
+      expect([figures.outdated, figureCell('extent', figures)?.notice]).toEqual([OUTDATED, OUTDATED]);
+    });
+
+    it('says both when the case has another surface of the tumor, too', () => {
+      const data = planWith(resection('tumor-v1', 'tumor-v2'));
+      const changed = updateStage(data, data.stages[0].id, (s) => ({ ...s, updated_at: '2999-01-01T00:00:00.000Z' }));
+      const figures = planFigures(changed, MESHES, volumeOf, { reconstruction: () => 'tumor-rebuilt' });
+      expect(figureCell('residual', figures)).toEqual({ text: '20.0 mL', notice: `${OUTDATED} ${REPLACED_NOTICE}` });
+    });
+  });
+
+  describe('of a tumor whose parts share space', () => {
+    it('says that extent and residual are not exact', () => {
+      const data = planWith(operation('dura', { dural_opening: 12 }));
+      const of = (version: string) => planFigures(data, MESHES, volumeOf, { caveat: ({ version_id }) => (version_id === version ? OVERLAP_NOTICE : null) });
+      expect(figureCell('extent', of('tumor-v1'))).toEqual({ text: '0%', notice: OVERLAP_NOTICE });
+      expect(figureCell('residual', of('tumor-v1'))).toEqual({ text: '20.0 mL', notice: OVERLAP_NOTICE });
+      expect(figureCell('dura', of('tumor-v1'))?.notice).toBeNull();
+      // No figure needs the volume of the skull.
+      expect(of('skull-v1').inexact).toBeUndefined();
+    });
+
+    it('says so for a stored plan when the server could not find out how much they share', async () => {
+      server.plans.set('shared', { id: 'shared', case_id: 'case', name: 'Shared', revision: 1, data: planWith() } as unknown as Plan);
+      const plan = { ...server.plans.get('shared')!, data: null };
+      const measured = (overlap_mm3: number | null) => MESHES.map((m) => ({ ...m, current_version: { ...m.current_version, quality: { overlap_mm3 } }, original_version: { ...m.original_version, quality: { overlap_mm3 } } }));
+      server.meshes = measured(null);
+      expect(figureCell('extent', await storedFigures(plan, 'not measured'))?.notice).toContain('could not be measured');
+      // What it has found is not part of the volume any more.
+      server.meshes = measured(125);
+      expect(figureCell('extent', await storedFigures(plan, 'measured'))?.notice).toBeNull();
+    });
+  });
+
   it('reads a stored plan again when the tumor gets another surface', async () => {
     const data = planWith();
     server.plans.set('other', { id: 'other', case_id: 'case', name: 'Other', revision: 3, data } as unknown as Plan);
@@ -279,7 +381,7 @@ describe('figures of a plan', () => {
   });
 
   it('reads the volumes of a bone flap that a stored plan drilled and took away', async () => {
-    const flap = (id: string) => ({ ...mesh(id, 'bone_flap', 12, { origin: 'simulation', parent_mesh_id: 'skull' }), current_version: { id: `${id}-v2`, volume_ml: 11.8 } }) as unknown as Mesh;
+    const flap = (id: string) => ({ ...mesh(id, 'bone_flap', 12, { origin: 'simulation', parent_mesh_id: 'skull' }), current_version: { id: `${id}-v2`, volume_ml: 11.8, quality: {} } }) as unknown as Mesh;
     const made = (id: string) => ({ mesh_id: id, before_version_id: null, after_version_id: `${id}-v1` });
     const drilled = (id: string) => ({ mesh_id: id, before_version_id: `${id}-v1`, after_version_id: `${id}-v2` });
     const data = planWith({ ...operation('craniotomy', { flap_volume: 12, bone_lost: 3 }), changes: [made('flap')] }, { ...operation('craniotomy', {}), changes: [made('other-flap')] }, { ...operation('carve', { removed: 0.5 }), changes: [drilled('skull'), drilled('flap')] });
@@ -332,15 +434,22 @@ describe('figures of a plan', () => {
   });
 });
 
-describe('deleting a plan', () => {
-  const status = () => usePlan.getState().status;
-  const note = (text: string): void => changeStage('Edit notes', (stage) => ({ ...stage, notes: text }));
-  const notes = (id: string) => server.plans.get(id)?.data?.stages[0].notes;
-  const listed = (id: string): Plan => useCase.getState().plans.find((plan) => plan.id === id)!;
-  /** A colleague saves the plan. This window learns nothing of it. */
-  const theySave = (id: string): void => void (server.plans.get(id)!.revision += 1);
-  let stop: () => void = () => undefined;
+const OFFLINE = new Error('The server cannot be reached. Check the connection.');
+const status = () => usePlan.getState().status;
+const openId = () => usePlan.getState().meta.id;
+const note = (text: string): void => changeStage('Edit notes', (stage) => ({ ...stage, notes: text }));
+const notes = (id: string) => server.plans.get(id)?.data?.stages[0].notes;
+const listed = (id: string): Plan => useCase.getState().plans.find((plan) => plan.id === id)!;
+/** A colleague saves the plan. This window learns nothing of it. */
+const theySave = (id: string): void => void (server.plans.get(id)!.revision += 1);
+/** The messages on the screen */
+const said = () => useToasts.getState().items.map(({ title, description }) => `${title}: ${description}`);
+/** What the save button shows */
+const saveMark = () => saveState({ plan: usePlan.getState(), masks: { saving: false, unsaved: false, error: null, failure: null, refused: false }, ended: null, readOnly: false, unsaved: hasUnsaved() });
 
+/** For every test of a group: the workstation is open with the first of two stored plans. */
+function inWorkstation(): void {
+  let stop: () => void = () => undefined;
   beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('window', { location: { href: 'https://neuroptra.test/cases/case/workstation' }, history: { replaceState: () => undefined }, addEventListener: () => undefined, removeEventListener: () => undefined });
@@ -348,8 +457,9 @@ describe('deleting a plan', () => {
     server.plans.clear();
     server.meshes = [];
     for (const id of ['first', 'second']) server.plans.set(id, { id, case_id: 'case', name: `Plan ${id}`, revision: 1, stage_count: 1, data: initialPlanData([]), updated_at: new Date().toISOString() } as unknown as Plan);
-    Object.assign(server, { requests: [], before: null });
+    Object.assign(server, { requests: [], before: null, reading: null });
     Object.assign(asked, { questions: [], answers: [true], behind: [] });
+    useToasts.setState({ items: [] });
     useUi.setState({ dialog: null });
     useBusy.setState({ label: null, stop: null });
     pending.current = null;
@@ -363,6 +473,113 @@ describe('deleting a plan', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
+}
+
+describe('starting, restoring and opening plans', () => {
+  inWorkstation();
+  const names = () => [...server.plans.values()].map((plan) => plan.name);
+  const step = () => currentStage().id;
+  /** While the server is at work, the open plan is changed, and that cannot be stored. */
+  const changeMeanwhile = (work: string) => {
+    server.before = (request) => {
+      if (request === work) note('Changed meanwhile');
+      if (request === 'PUT') throw OFFLINE;
+    };
+  };
+
+  it('asks before the server makes a new plan, and makes none when the person stays with the open one', async () => {
+    server.before = (request) => {
+      if (request === 'PUT') throw OFFLINE;
+    };
+    note('Mine');
+    asked.answers = [false, false];
+    await newPlan();
+    await newPlan();
+    expect(asked.questions.map(({ title }) => title)).toEqual(['“Plan first” is not saved', '“Plan first” is not saved']);
+    expect(names()).toEqual(['Plan first', 'Plan second']);
+    expect([openId(), currentStage().notes]).toEqual(['first', 'Mine']);
+  });
+
+  it('opens the new plan without a second question when the person gives up what could not be stored', async () => {
+    server.before = (request) => {
+      if (request === 'PUT') throw OFFLINE;
+    };
+    note('Mine');
+    asked.answers = [true, false];
+    await newPlan();
+    expect(asked.questions).toHaveLength(1);
+    expect([names(), openId(), currentStage().notes]).toEqual([['Plan first', 'Plan second', 'Plan'], 'made-3', '']);
+    expect(said()).toEqual([]);
+  });
+
+  it('makes no alternative and restores nothing while a calculation is running whose result belongs to the open plan', async () => {
+    let end = (): void => undefined;
+    const running = busy('Subtracting', () => new Promise<void>((resolve) => (end = resolve)));
+    await vi.advanceTimersByTimeAsync(0);
+    await branchFrom(step());
+    await restoreRevision(1);
+    expect(server.requests).toEqual([]);
+    expect(said()).toEqual(Array(2).fill('Please wait: “Subtracting” is still running.'));
+    end();
+    await vi.advanceTimersByTimeAsync(50);
+    await running;
+    expect(openId()).toBe('first');
+  });
+
+  it('stores what a tool still holds back before it restores a version, so that the two do not collide', async () => {
+    pending.current = { finish: async () => (pending.current = null, note('Strokes of a drill')), drop: () => undefined };
+    await restoreRevision(1);
+    expect(server.requests).toEqual(['PUT first at 1', 'RESTORE first at 1']);
+    expect([openId(), currentStage().notes, status(), useUi.getState().dialog]).toEqual(['first', 'As in version 1', 'saved', null]);
+  });
+
+  it('says that an alternative was started when it is open', async () => {
+    const from = currentStage().name;
+    await branchFrom(step());
+    expect(openId()).toBe('made-3');
+    expect(said()).toEqual([`“Plan first, alternative” started: It has the same steps up to “${from}”. Changes here do not affect the first plan.`]);
+  });
+
+  it('does not say so when the person stays with the open plan', async () => {
+    changeMeanwhile('BRANCH');
+    asked.answers = [false];
+    await branchFrom(step());
+    expect(asked.questions).toHaveLength(1);
+    expect([openId(), currentStage().notes, said()]).toEqual(['first', 'Changed meanwhile', []]);
+    // It is there all the same, and can be opened later.
+    expect(useCase.getState().plans.map((plan) => plan.name)).toContain('Plan first, alternative');
+  });
+
+  it('says that a version was restored only when it is on the screen', async () => {
+    changeMeanwhile('RESTORE');
+    asked.answers = [false];
+    await restoreRevision(1);
+    expect([currentStage().notes, said()]).toEqual(['Changed meanwhile', []]);
+    server.before = null;
+    await save(); // the server has another version now, so the person has to choose
+    await switchPlan('second', undefined, { discard: true });
+    useToasts.setState({ items: [] });
+    await restoreRevision(1);
+    expect([currentStage().notes, said()]).toEqual(['As in version 1', ['Version 1 restored: Saved as version 2. The state before is still in the list.']]);
+  });
+
+  it('says why another plan was not opened', async () => {
+    server.reading = () => {
+      throw OFFLINE;
+    };
+    expect(await goToPlan('second')).toBe(false);
+    expect([openId(), said()]).toEqual(['first', ['The plan was not opened: The server cannot be reached. Check the connection.']]);
+    // A new plan is made then, and not opened.
+    await newPlan();
+    expect([openId(), names().length, said()[1]]).toEqual(['first', 3, said()[0]]);
+    server.reading = null;
+    expect(await goToPlan('second')).toBe(true);
+    expect([openId(), said().length]).toEqual(['second', 2]);
+  });
+});
+
+describe('deleting a plan', () => {
+  inWorkstation();
 
   it('opens another one in place of the open plan, and stores nothing of it any more', async () => {
     note('Not saved yet');
@@ -449,6 +666,92 @@ describe('deleting a plan', () => {
     expect([usePlan.getState().meta.id, status(), useUi.getState().dialog]).toEqual(['second', 'saved', null]);
   });
 
+  it('says at the save button that the plan is being deleted, and not that somebody changed it', async () => {
+    let answer = (): void => undefined;
+    server.before = (request) => (request === 'DELETE' ? new Promise<void>((resolve) => (answer = resolve)) : undefined);
+    note('Not saved yet');
+    const deleting = deletePlan(listed('first'));
+    await vi.advanceTimersByTimeAsync(100);
+    const pause = { mark: 'saving', text: 'Saving', description: expect.stringContaining('is being deleted') };
+    expect(saveMark()).toMatchObject(pause);
+    note('Too late');
+    expect([saveMark(), usePlan.getState().conflict, useUi.getState().dialog]).toEqual([expect.objectContaining(pause), null, null]);
+    answer();
+    await deleting;
+    expect([openId(), saveMark().text]).toEqual(['second', 'Saved']);
+  });
+
+  it('asks about what is not stored when another plan is chosen while the server deletes the open one', async () => {
+    let answer = (): void => undefined;
+    server.before = (request) => (request === 'DELETE' ? new Promise<void>((resolve) => (answer = resolve)) : undefined);
+    note('Not saved yet');
+    const deleting = deletePlan(listed('first'));
+    await vi.advanceTimersByTimeAsync(100);
+    asked.answers = [false];
+    expect(await goToPlan('second')).toBe(false);
+    expect(asked.questions[1]).toMatchObject({ title: '“Plan first” is not saved', body: 'This plan is being deleted. If you go on, the changes since it was last saved are lost.' });
+    expect([openId(), useUi.getState().dialog]).toEqual(['first', null]);
+    answer();
+    await deleting;
+    expect([openId(), server.requests]).toEqual(['second', ['DELETE first at 1']]);
+  });
+
+  describe('when no other plan can be loaded', () => {
+    const GONE = 'No other plan could be opened: The server cannot be reached. Check the connection. “Plan first” no longer exists, and its steps are not stored. A new plan is open instead.';
+
+    it('does not leave the deleted one on the screen as if it were stored', async () => {
+      note('Not saved yet');
+      server.reading = () => {
+        throw OFFLINE;
+      };
+      await deletePlan(listed('first'));
+      expect(said()).toEqual([GONE]);
+      expect(usePlan.getState().meta).toMatchObject({ id: null, name: 'Plan', revision: 0 });
+      expect([currentStage().notes, status(), useUi.getState().dialog]).toEqual(['', 'saved', null]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(server.requests).toEqual(['DELETE first at 1']);
+      // The others are still there.
+      server.reading = null;
+      expect(await goToPlan('second')).toBe(true);
+      expect([openId(), said()]).toEqual(['second', [GONE]]);
+    });
+
+    it('does the same when it is the plan chosen meanwhile that cannot be loaded', async () => {
+      server.plans.set('third', { ...structuredClone(server.plans.get('second')!), id: 'third', name: 'Plan third' });
+      useCase.setState({ plans: [...server.plans.values()].map((plan) => ({ ...plan, data: null })) });
+      const fail: (() => void)[] = [];
+      server.reading = () => new Promise((_, reject) => fail.push(() => reject(OFFLINE)));
+      const deleting = deletePlan(listed('first'));
+      await vi.advanceTimersByTimeAsync(100);
+      const choosing = goToPlan('second');
+      note('In a plan that is gone');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(fail).toHaveLength(2);
+      fail.forEach((loading) => loading());
+      expect(await choosing).toBe(false);
+      await deleting;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect([openId(), currentStage().notes, said(), useUi.getState().dialog]).toEqual([null, '', [GONE], null]);
+      expect(server.requests).toEqual(['DELETE first at 1']);
+    });
+  });
+
+  it('asks nothing about a plan that a colleague has deleted while it was being saved here', async () => {
+    let answer = (): void => undefined;
+    server.before = () => new Promise<void>((resolve) => (answer = resolve));
+    note('Being saved');
+    const saving = save();
+    const deleting = deletePlan(listed('first'));
+    await vi.advanceTimersByTimeAsync(100);
+    server.plans.delete('first');
+    server.before = null;
+    answer();
+    await Promise.all([saving, deleting]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(asked.questions.map(({ title }) => title)).toEqual(['Delete “Plan first”?']);
+    expect([openId(), status(), useUi.getState().dialog, said()]).toEqual(['second', 'saved', null, []]);
+  });
+
   it('opens another plan without a question when a tool still holds something back', async () => {
     const drop = vi.fn(() => void (pending.current = null));
     pending.current = { finish: async () => note('Strokes of a drill'), drop };
@@ -515,7 +818,7 @@ describe('deleting a plan', () => {
     // While the question is open, nothing is stored, or a second question would cover the first.
     await vi.advanceTimersByTimeAsync(60_000);
     expect(server.requests).toEqual(['DELETE first at 1']);
-    expect(status()).toBe('conflict'); // not "saved": the browser still warns before the page is closed
+    expect([status(), hasUnsaved()]).toEqual(['paused', true]); // not "saved": the browser still warns before the page is closed
     decide(false);
     await deleting;
     await vi.advanceTimersByTimeAsync(0);

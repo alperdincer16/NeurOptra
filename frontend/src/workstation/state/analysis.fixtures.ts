@@ -76,7 +76,7 @@ export async function openBench(parts: Record<string, MeshData>, { notLoaded = [
   holder.current = { geometry: engine, background: engine, meshes, signal };
   const records = Object.entries(parts).map(([id, mesh]) => ({
     id, name: id[0].toUpperCase() + id.slice(1), structure: id, group: 'anatomy', plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null,
-    current_version: { id: `${id}-v1`, triangle_count: mesh.indices.length / 3 }, original_version: { id: `${id}-v1` }, version_count: 1, ...changes[id],
+    current_version: { id: `${id}-v1`, triangle_count: mesh.indices.length / 3 }, original_version: { id: `${id}-v1` }, reconstruction_ids: [`${id}-v1`], version_count: 1, ...changes[id],
   }) as unknown as Mesh);
   const tractograms = Object.entries(tracts).map(([id, tract]) => ({ id, case_id: 'case', name: id, source_format: 'trk', color: '#ffcc00', streamline_count: tract.inFile ?? tract.lines.offsets.length - 1 }) as unknown as Tractogram);
   useCase.setState({ meshes: records, tractograms, readOnly: false });

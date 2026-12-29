@@ -72,9 +72,9 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     const hollowed = !!cut.wallMm && filled.volume() / filled.surfaceArea() > cut.wallMm * 1.5;
     const target = hollowed ? keep(filled.subtract(scope.solid(inwards(mesh, cut.wallMm!), name))) : filled;
     const chart = chartFor(cut.points, cut.normals);
-    // The base of a flap can lie far from the line, as the forehead from a bicoronal incision.
-    const others = [...cut.burrHoles.flatMap((hole) => rimOf(hole)), ...cut.panels.flatMap((panel) => panel.closing ?? [])];
-    const layer = measureLayer(hollowed ? fromManifold(target) : mesh, chart, cut.points, { ...cut, beside: others });
+    const layer = measureLayer(hollowed ? fromManifold(target) : mesh, chart, cut.points, {
+      ...cut, beside: cut.burrHoles.flatMap((hole) => rimOf(hole)), base: cut.panels.flatMap((panel) => panel.closing ?? []),
+    });
     if (layer.coverage < 0.05) throw new GeometryError('empty_result', `The line does not lie on ${name}.`);
     const before = target.volume();
 

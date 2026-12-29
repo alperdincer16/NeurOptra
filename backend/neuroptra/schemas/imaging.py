@@ -277,7 +277,7 @@ class MeshOut(Model):
     updated_at: datetime
 
 
-Group =Annotated[Line, StringConstraints(max_length=64, strip_whitespace=True)]
+Group = Annotated[Line, StringConstraints(max_length=64, strip_whitespace=True)]
 Label = Annotated[Line, StringConstraints(max_length=200, strip_whitespace=True)]
 
 

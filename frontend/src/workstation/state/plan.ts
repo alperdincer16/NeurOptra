@@ -24,7 +24,8 @@ export interface PlanDocument {
   corrected: Record<string, string>;
 }
 export interface HistoryEntry { id: string; label: string; at: string; before: PlanDocument }
-export type SaveStatus = 'saved' | 'dirty' | 'saving' | 'failed' | 'conflict';
+/** `paused`: the plan is being deleted here, and what is not stored of it waits until that has ended. */
+export type SaveStatus = 'saved' | 'dirty' | 'saving' | 'failed' | 'paused' | 'conflict';
 /**
  * What the user has to decide before anything is saved again: somebody else changed the plan,
  * deleted it, or changed a structure that was corrected here as well.
@@ -53,10 +54,7 @@ const EMPTY: PlanState = {
 const HISTORY_LIMIT = 200;
 
 export const usePlan = create<PlanState>(() => EMPTY);
-export function resetPlan(): void {
-  usePlan.setState(EMPTY, true);
-  kinds.clear();
-}
+export const resetPlan = (): void => usePlan.setState(EMPTY, true);
 
 export const planData = (): PlanData => usePlan.getState().document.data;
 export const currentStage = (): PlanStage => activeStage(planData());
@@ -178,8 +176,9 @@ export async function addMesh(spec: NewMesh, mesh: Parameters<ReturnType<typeof 
   const at = now();
   const record: Mesh = {
     id, case_id: useCase.getState().case?.id ?? '', plan_id: usePlan.getState().meta.id ?? 'local', parent_mesh_id: spec.parentMeshId, segmentation_id: null,
-    name: spec.name, structure: spec.structure, group: spec.group, color: spec.color, opacity: spec.opacity, origin: 'simulation', source_method: null, review_status: null,
-    original_version: version, current_version: version, version_count: 1, outdated: false, created_at: at, updated_at: at,
+    name: spec.name, structure: spec.structure, group: spec.group, color: spec.color, opacity: spec.opacity, origin: 'simulation', source_method: null, source_edited_fraction: null,
+    review_status: null, changed_since_review: false, reviewed_by: null, reviewed_at: null, owner_only: false,
+    original_version: version, current_version: version, reconstruction_ids: [], version_count: 1, outdated: false, created_at: at, updated_at: at,
   };
   useCase.setState((s) => ({ meshes: [...s.meshes, record] }));
   return stageObject(record);
@@ -256,25 +255,14 @@ export function caseVersion(mesh: Mesh, document: PlanDocument = usePlan.getStat
   return entry?.own.has(current) ? entry.before : current;
 }
 
-/** What the server said of versions of the case that are not, or no longer, the current ones */
-const kinds = new Map<string, MeshVersion['kind']>();
-export const noteKinds = (versions: Iterable<Pick<MeshVersion, 'id' | 'kind'>>): void => {
-  for (const { id, kind } of versions) kinds.set(id, kind);
-};
-export const kindKnown = (versionId: string): boolean => kinds.has(versionId);
-
 /**
  * Whether what is shown of a mesh differs from its reconstruction because of a surgical step. An
  * earlier correction is a reconstruction as well: a plan can show one that is no longer current.
  */
 export function isSimulated(object: StageObject): boolean {
-  const moved = object.transform.some((value, i) => Math.abs(value - (i % 5 === 0 ? 1 : 0)) > 1e-6);
+  if (object.transform.some((value, i) => Math.abs(value - (i % 5 === 0 ? 1 : 0)) > 1e-6)) return true;
   const local = localVersions.get(object.version_id);
-  if (local) return moved || local.kind === 'simulated';
+  if (local) return local.kind === 'simulated';
   const mesh = findMesh(object.mesh_id);
-  if (!mesh || mesh.origin === 'simulation') return true;
-  const corrected = usePlan.getState().document.corrected[mesh.id];
-  if (moved) return true;
-  if (object.version_id === caseVersion(mesh) || object.version_id === mesh.original_version.id || object.version_id === corrected) return false;
-  return (kinds.get(object.version_id) ?? 'simulated') === 'simulated';
+  return !mesh || mesh.origin === 'simulation' || !mesh.reconstruction_ids.includes(object.version_id);
 }

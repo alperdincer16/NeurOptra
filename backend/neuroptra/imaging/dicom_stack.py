@@ -643,6 +643,7 @@ def layout(along: npt.NDArray[np.float64], thickness: float | None) -> Layout:
                 weights[k] = [(i, 1.0)]
             return Layout(start, step, len(weights), weights, warnings)
 
+    # As close as the closest slices of the scan. A gap with lost slices counts for each distance it spans
     each = np.where(wide, whole, 1).astype(np.int64)
     step = max(float(np.percentile(np.repeat(gaps / each, each), 10)), 0.2)
     count = max(round(length / step), 1) + 1

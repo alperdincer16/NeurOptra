@@ -359,7 +359,8 @@ export const api = {
     list: (caseId: string, planId?: string) => json<T.Mesh[]>(`/cases/${caseId}/meshes${query({ plan_id: planId })}`),
     create: async (caseId: string, meta: MeshCreateMeta, npmg: Uint8Array) =>
       json<T.Mesh>(`/cases/${caseId}/meshes`, { method: 'POST', body: await meshForm(meta, npmg) }),
-    update: (id: string, body: { name?: string; structure?: string; group?: string; color?: string; opacity?: number }) =>
+    /** A review is for a surface that a person has corrected. It needs `reviewed_version_id`, what the reviewer looked at, and is refused (409) when another version is current by now. */
+    update: (id: string, body: { name?: string; structure?: string; group?: string; color?: string; opacity?: number; owner_only?: boolean; review_status?: 'approved' | 'unreviewed'; reviewed_version_id?: string }) =>
       patch<T.Mesh>(`/meshes/${id}`, body),
     remove: (id: string) => del(`/meshes/${id}`),
     get: (id: string) => json<T.Mesh>(`/meshes/${id}`),

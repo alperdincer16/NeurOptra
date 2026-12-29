@@ -154,9 +154,10 @@ def _winding(
 
 def ways_through(
     points: npt.NDArray[np.float64], faces: npt.NDArray[Any], ny: int, nz: int, most: int
-) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64]]:
-    """The rays through a closed surface, cut where they cross it: winding number and length of each piece.
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64]]:
+    """The rays through a closed surface, cut where they cross it.
 
+    Returns for each piece the ray, which is ``j * nz + k``, the winding number there, and the length.
     Raises :class:`TooManyPairs` when ``most`` pairs of a ray and a triangle are not enough. It takes
     up to about 100 bytes for each crossing.
     """
@@ -165,14 +166,14 @@ def ways_through(
         for x, j, k, sign in _crossings(points, np.asarray(faces, dtype=np.int64), ny, nz, most)
     ]
     if not found:
-        return np.zeros(0, dtype=np.int64), np.zeros(0)
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), np.zeros(0)
     x, ray, sign = (np.concatenate(part) for part in zip(*found, strict=True))
     order = np.lexsort((x, ray))
     x, ray = x[order], ray[order]
     # Seen along the ray the surface is entered through triangles that face backwards. Behind the last
     # crossing of a ray the sum is zero again
     winding = -np.cumsum(sign[order], dtype=np.int64)
-    return winding[:-1], np.where(ray[1:] == ray[:-1], np.diff(x), 0.0)
+    return ray[:-1], winding[:-1], np.where(ray[1:] == ray[:-1], np.diff(x), 0.0)
 
 
 def winding_at_voxels(

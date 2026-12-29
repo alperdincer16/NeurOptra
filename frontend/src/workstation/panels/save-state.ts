@@ -38,6 +38,7 @@ export function saveState({ plan, masks, ended, readOnly, unsaved }: SaveFacts):
   if (plan.status === 'failed') return refused(plan.saveError ?? 'Saving failed.', plan.retrying);
   if (masks.failure) return refused(masks.failure, true);
   if (masks.refused) return { mark: 'failed', text: 'Not saved', description: masks.error ?? 'Edits of a segmentation wait for your decision.', act: 'mask' };
+  if (plan.status === 'paused') return { mark: 'saving', text: 'Saving', description: 'This plan is being deleted. Nothing more of it is stored until that is done.', act: 'save' };
   if (plan.status === 'saving' || masks.saving) return { mark: 'saving', text: 'Saving', description: 'The plan is being stored.', act: 'save' };
   if (plan.status === 'dirty' || masks.unsaved) return { mark: 'dirty', text: 'Unsaved', description: 'Saved automatically in a few seconds. Click to save now.', act: 'save' };
   return { mark: 'saved', text: 'Saved', description: plan.savedAt ? `Last change stored ${formatDateTime(plan.savedAt)}.` : 'Nothing to store yet.', act: 'save' };

@@ -136,6 +136,7 @@ describe('opening a layer', () => {
     const at = Array.from({ length: holes }, (_, i) => Math.round((i / holes) * outline.points.length));
     return { ...outline, slits: [{ points: outline.points, closed: true, widthMm: kerfMm }], panels: [{ line: outline.points, hinged: false }], burrHoles: at.map((k) => ({ center: outline.points[k], normal: outline.normals[k], radiusMm: holeMm / 2 })), ...layer };
   };
+  const drilled = (axis: Vec3, diameterMm: number): LayerCut => ({ points: [scale(axis, 85)], normals: [axis], slits: [], panels: [], burrHoles: [{ center: scale(axis, 85), normal: axis, radiusMm: diameterMm / 2 }], ...layer });
   const right = (ratio: number, what: string) => {
     expect(ratio, what).toBeGreaterThan(0.99);
     expect(ratio, what).toBeLessThan(1.01);
@@ -179,31 +180,27 @@ describe('opening a layer', () => {
     }
     const second = await openLayer(first.rest, sawn(50, 2, next));
     expect((first.innerAreaMm2 + second.innerAreaMm2) / 100).toBeCloseTo(30.7, 0);
-
   });
 
   it('does not take the wall of an earlier cut for the surface of the bone', async () => {
     // The walls of a burr hole are parallel, those of a craniotomy are not: seen from the point below the outline, one of the two stands in the light.
-    const drill = (axis: Vec3, diameterMm: number): LayerCut => ({ points: [scale(axis, 85)], normals: [axis], slits: [], panels: [], burrHoles: [{ center: scale(axis, 85), normal: axis, radiusMm: diameterMm / 2 }], ...layer });
-    const around = await measured((await openLayer(skull, drill(side, 20))).rest, sawn(60, 2, side));
+    const around = await measured((await openLayer(skull, drilled(side, 20))).rest, sawn(60, 2, side));
     right(around.outer, 'craniotomy around a burr hole, outside');
     right(around.inner, 'craniotomy around a burr hole, inside');
 
     // On the edge of a craniotomy, through which other bone can be seen far below.
     const [edge] = onSphere([[29, 0]], 85, side).normals;
     const opened = mergeMeshes([(await openLayer(skull, sawn(50, 2, side))).rest, shell(40, 34, 10)]);
-    const beside = await measured(opened, drill(edge, 14));
+    const beside = await measured(opened, drilled(edge, 14));
     right(beside.outer, 'burr hole on the edge, outside');
     right(beside.inner, 'burr hole on the edge, inside');
     expect(beside.areaMm2 / (Math.PI * 49)).toBeLessThan(0.8);
   });
 
   describe('that is thicker than the cut may be deep', () => {
-    const bit = (axis: Vec3, diameterMm: number): LayerCut => ({ points: [scale(axis, 85)], normals: [axis], slits: [], panels: [], burrHoles: [{ center: scale(axis, 85), normal: axis, radiusMm: diameterMm / 2 }], ...layer });
-
     it('opens nothing on the inner surface when the cut ends in the bone', async () => {
       const thick = shell(85, 75);
-      const cuts: Record<string, LayerCut> = { 'one burr hole': bit(side, 14), 'a circle': sawn(50, 2, side), 'a circle with burr holes': sawn(50, 2, side, 2) };
+      const cuts: Record<string, LayerCut> = { 'one burr hole': drilled(side, 14), 'a circle': sawn(50, 2, side), 'a circle with burr holes': sawn(50, 2, side, 2) };
       for (const [name, cut] of Object.entries(cuts)) {
         const through = await openLayer(thick, cut);
         const blind = await openLayer(thick, { ...cut, maxDepthMm: 5 });
@@ -223,7 +220,7 @@ describe('opening a layer', () => {
       const uneven = mergeMeshes([icosphere(85, 40), { positions: cavity.positions.map((v, i) => v + middle[i % 3]), indices: cavity.indices }]);
       const within = (radius: number) => radius < 75.05;
       const next = (mm: number) => onSphere([[mm, 0]], 85, side).normals[0];
-      const holes: LayerCut = { ...bit(side, 14), points: [-20, 0, 20].map((mm) => scale(next(mm), 85)), normals: [-20, 0, 20].map(next), burrHoles: [-20, 0, 20].map((mm) => ({ center: scale(next(mm), 85), normal: next(mm), radiusMm: 7 })) };
+      const holes: LayerCut = { ...drilled(side, 14), points: [-20, 0, 20].map((mm) => scale(next(mm), 85)), normals: [-20, 0, 20].map(next), burrHoles: [-20, 0, 20].map((mm) => ({ center: scale(next(mm), 85), normal: next(mm), radiusMm: 7 })) };
       for (const [cut, name] of [[sawn(60, 2, side, 2), 'bone flap'], [holes, 'burr holes']] as const) {
         const opening = await openLayer(uneven, { ...cut, maxDepthMm: 9.4 });
         const lost = surface(uneven, within, middle) - surface(opening.rest, within, middle);
@@ -514,6 +511,10 @@ describe('opening a layer', () => {
   it('says when the line misses the structure', async () => {
     const outline = onSphere(openingOutline('circle', 30, 30), 150, side);
     await expect(openLayer(skull, { ...outline, slits: [], panels: [{ line: outline.points, hinged: false }], burrHoles: [], ...layer }, 'Skull')).rejects.toThrow(/Skull/);
+    // Near the edge of an opening, but inside it.
+    const opened = (await openLayer(skull, sawn(50, 2, side))).rest;
+    const [within] = onSphere([[18, 0]], 85, side).normals;
+    await expect(openLayer(opened, drilled(within, 14), 'Skull')).rejects.toThrow('A burr hole does not meet the bone.');
   });
 });
 

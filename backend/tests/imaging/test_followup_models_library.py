@@ -49,6 +49,8 @@ SHARING = {
     # What one cavity takes away is there again in the other shell
     "two shells": (shell(30, 20), shell(30, 20, 6, 3, 4)),
     "a ball in the wall of a shell": (shell(30, 20), ball(8, 0, 0, 25), ball(5, 0, 3, 2)),
+    # Nobody knows where to look for it, and then it is 1/60 as wide as the area that was searched
+    "small in a large one": (shell(100, 95), ball(2, 10, 20, 30), ball(2, 11, 21, 31)),
 }
 
 
@@ -60,8 +62,8 @@ def test_what_parts_of_a_surface_share_counts_once(solids):
     # Whatever way the triangles face, as long as all of them do it
     for faces in (geometry.faces, geometry.faces[:, ::-1]):
         metrics = mesh_metrics(MeshGeometry(geometry.vertices, faces))
-        assert metrics.extra["overlap_mm3"] == pytest.approx(total - inside, rel=2e-3)
-        assert metrics.volume_mm3 == pytest.approx(inside, rel=2e-4)
+        assert metrics.extra["overlap_mm3"] == pytest.approx(total - inside, rel=1e-3)
+        assert metrics.volume_mm3 == pytest.approx(inside, rel=1e-4)
 
 
 APART = {
