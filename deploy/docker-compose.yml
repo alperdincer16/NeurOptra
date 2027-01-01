@@ -135,7 +135,10 @@ services:
   worker:
     <<: *backend
     depends_on: *needs
-    command: [celery, -A, neuroptra.jobs.worker, worker, --concurrency, "${WORKER_PROCESSES:-2}"]
+    # Nothing uses Celery's own signs of life. With them, a worker that is told to stop while Redis is gone, as when
+    # the whole server stops, goes on trying to send one and never ends.
+    command: [celery, -A, neuroptra.jobs.worker, worker, --without-heartbeat, --without-gossip, --without-mingle,
+      --concurrency, "${WORKER_PROCESSES:-2}"]
     environment: *backend-environment
     volumes: [files:/var/lib/neuroptra/storage]
     tmpfs: [/tmp, *work]

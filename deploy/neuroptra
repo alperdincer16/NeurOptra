@@ -118,7 +118,7 @@ may_install() {
 
 # How often Docker had to start each container again because it had ended. One that is just being replaced is left out.
 restarts() {
-    compose ps --all --quiet | xargs --no-run-if-empty docker inspect --format '{{.Id}} {{.RestartCount}}' 2> /dev/null || true
+    { compose ps --all --quiet | xargs --no-run-if-empty docker inspect --format '{{.Id}} {{.RestartCount}}'; } 2> /dev/null || true
 }
 
 # Starts everything and waits until it works. Docker alone would wait ten minutes for a service that
@@ -141,6 +141,16 @@ start() {
     wait "$waiting"
 }
 
+# What the services have written that do not work, or all of them if none stands out
+reasons() {
+    local services
+    services=$(compose ps --all --quiet | xargs --no-run-if-empty docker inspect --format \
+        '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{.State.ExitCode}} {{.RestartCount}} {{with .State.Health}}{{.Status}}{{end}}' \
+        | awk '$2 == "exited" && $3 != 0 || $2 == "restarting" || $4 > 2 || $5 == "unhealthy" { print $1 }') || true
+    # shellcheck disable=SC2086
+    compose logs --tail 25 ${services:-migrate api worker web nginx db redis} || true
+}
+
 # Whether the pages and the API answer. Asked from nginx, so that a missing certificate does not matter.
 answers() {
     compose exec -T nginx wget -q -T 20 -O /dev/null http://api:8000/api/health/ready < /dev/null \
@@ -150,13 +160,23 @@ answers() {
 # VERSION: what it brings that only a new container or a backup can deal with
 changes() { repository diff --name-only "$1" -- "$2" 2> /dev/null || echo unknown; }
 
-# Docker comes from a source of its own, which the automatic updates of the operating system leave out
+# Docker comes from a source of its own, which the automatic updates of the operating system leave out. Everything
+# stops while it is replaced, so this is only done when there is a newer one.
 update_docker() {
+    local log=$state/docker.log get=(apt-get -qq -o DPkg::Lock::Timeout=600)
+    local parts=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
     dpkg --status docker-ce > /dev/null 2>&1 || return 0
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
-    { apt-get -qq update && apt-get -qq -o DPkg::Lock::Timeout=600 install --only-upgrade -y \
-        docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; } > "$state/docker.log" 2>&1 < /dev/null \
-        || say "Docker could not be updated, see $state/docker.log. The next attempt is in a week."
+    if ! "${get[@]}" update > "$log" 2>&1 < /dev/null; then
+        say "Nobody knows whether there is a newer Docker, see $log. The next attempt is in a week."
+        return
+    fi
+    [ -n "$(apt-get --simulate install --only-upgrade "${parts[@]}" 2>> "$log" | grep '^Inst ' || true)" ] || return 0
+    say "Updating Docker. Everything stops for a moment ..."
+    compose stop worker # a job that is running may finish
+    "${get[@]}" install --only-upgrade -y "${parts[@]}" >> "$log" 2>&1 < /dev/null \
+        || say "Docker could not be updated, see $log. The next attempt is in a week."
+    start || fail "NeurOptra does not start since Docker was updated, see $log and: neuroptra logs"
 }
 
 # The database must never run out of space
@@ -298,8 +318,8 @@ If this repository is private now, see \"If the repository is private\" in docs/
     fi
     if ! replace "$old"; then
         if [ "$new" != "$old" ]; then echo "$new start" > "$state/failed"; fi
-        say "The version $(short "$new") does not work here. The last lines of its services:"
-        compose logs --tail 25 migrate api worker web nginx || true
+        say "The version $(short "$new") does not work here. What does not run has written:"
+        reasons
         go_back "$old"
         finished
         fail "The version $(short "$new") was not installed. $(short "$old") is running again."
@@ -545,7 +565,7 @@ main() {
         restart)
             lock
             start || {
-                compose logs --tail 20
+                reasons
                 fail "A part of NeurOptra does not start, see above. To correct the settings: sudo nano $here/.env"
             }
             # nginx reads a new certificate of your own only when it is told to

@@ -151,7 +151,7 @@ NEUROPTRA_REDIS_URL=redis://localhost:6379/0
 and start the worker in a third terminal, in `backend/`, with `pip install -e ".[dev,worker]"`:
 
 ```bash
-python3 -m celery -A neuroptra.jobs.worker worker --concurrency 2
+python3 -m celery -A neuroptra.jobs.worker worker --without-heartbeat --without-gossip --without-mingle --concurrency 2
 ```
 
 ## A server in one command
@@ -218,8 +218,9 @@ built while the earlier one goes on running; then the services change, which peo
 What they have not saved yet stays in the window and is saved afterwards. If the version changes the tables of the
 database, a backup is made first. If it does not start, the earlier one runs again, with the data as they were, and
 the new one is not tried a second time. One that cannot be built is tried again after six hours, because a server
-that did not answer can be the reason. In the night to Sunday Docker is updated, and the images are built again with
-the corrections of the systems below them.
+that did not answer can be the reason. In the night to Sunday the images are built again with the corrections of the
+systems below them. If there is a newer Docker, it is installed then, and NeurOptra does not answer for about a
+minute.
 
 **So whoever can write to that branch decides what runs on your server.** Protect your account on GitHub with a
 second factor, and the branch with a rule, see [docs/SECURITY.md](SECURITY.md#what-a-deployment-must-add). To
@@ -244,11 +245,16 @@ the package `unattended-upgrades`. Some of them need a restart of the server. `s
 starts again by itself after `sudo reboot`.
 
 **Backups** are made every night at about 2:15, go to `/var/backups/neuroptra` and are kept for 14 days. They lie on
-the same server, so copy them to another place as well, on your computer with
-`scp -r root@203.0.113.5:/var/backups/neuroptra/2026-12-28T032257Z .`. Each of these directories is complete by itself.
-`BACKUP_DIRECTORY`, `BACKUP_KEEP_DAYS` and `BACKUP_RECIPIENT`
-in `.env` change this, see [Making backups](#making-backups). `sudo journalctl -u neuroptra-backup` shows what the
-last ones did.
+the same server, so copy them to another place as well. Each of these directories is complete by itself, and this
+command, entered on your computer, copies one of them:
+
+```bash
+scp -r root@203.0.113.5:/var/backups/neuroptra/2026-12-28T032257Z .
+```
+
+`BACKUP_DIRECTORY`, `BACKUP_KEEP_DAYS` and `BACKUP_RECIPIENT` in `.env` change where they go, how long they stay and
+whether they are encrypted, see [Making backups](#making-backups). `sudo journalctl -u neuroptra-backup` shows what
+the last ones did.
 
 **When something does not work**
 
@@ -435,10 +441,10 @@ WantedBy=multi-user.target
 ```
 
 The worker is the same with these lines. `KillMode=mixed` lets a running job finish when the service
-stops:
+stops. Without the three options that begin with `--without`, a worker never ends if Redis was stopped before it:
 
 ```ini
-ExecStart=/opt/neuroptra/venv/bin/celery -A neuroptra.jobs.worker worker --concurrency 2
+ExecStart=/opt/neuroptra/venv/bin/celery -A neuroptra.jobs.worker worker --without-heartbeat --without-gossip --without-mingle --concurrency 2
 TimeoutStopSec=300
 KillMode=mixed
 MemoryMax=16G
@@ -1027,10 +1033,14 @@ all authorities you need and name it in `SSL_CERT_FILE` (mail) and `AWS_CA_BUNDL
 With the files in `deploy/`, on one machine with 4 cores and 16 GB:
 
 - The installation with one command on an empty server with Ubuntu 24.04 (a container with systemd that stands for
-  one): the questions, Docker, the certificate, the administrator, the timers. Then updates: one that works, one that
-  cannot be built, one that does not start, one that changes the tables and does not start, one on a full disk. In
-  each of these cases the earlier version ran again with its data. The certificate came from a test authority that
-  speaks the language of Let's Encrypt, not from Let's Encrypt itself.
+  one): the questions, Docker, the certificate, the administrator, the timers. The certificate came from a test
+  authority that speaks the language of Let's Encrypt, not from Let's Encrypt itself.
+- Updates on that server. One that works, and then those that cannot be built, do not start, change the tables and do
+  not start, are older than the database, have a mistake in the settings of nginx, or find the disk full. In each of
+  these cases the earlier version ran again with its data, also with encrypted backups, and also after everything was
+  killed in the middle of the update or while it was going back.
+- On the same server: the weekly rebuild, also with a newer Docker, a restart of Docker and of the server, a newer
+  certificate of one's own, `neuroptra restore` with an encrypted backup, and the same with a wrong key.
 - Building both images and starting everything from nothing. Accounts with a second factor, uploads of up
   to 315 MB, imports, segmentation, registration, plans, reports and exports, through HTTPS and partly in
   a real browser.

@@ -85,7 +85,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/backend
-      - name: Sample cases, registration and large models
+      - name: Redis, for the test of a worker
+        run: sudo apt-get -qq update && sudo apt-get -qq install -y redis-server
+      - name: Sample cases, registration, large models and a worker
         run: python -m pytest -m slow -n 2
 
   frontend:
