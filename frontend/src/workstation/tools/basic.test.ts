@@ -209,6 +209,17 @@ describe('what a measurement in 3D was taken on', () => {
     expect(last()).toMatchObject({ value: 5, mesh_version_ids: ['brain-v1', 'tumor-v1'] });
   });
 
+  it('says so when an outline encloses nothing of the surface', () => {
+    const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
+    const patch = vi.spyOn(SURFACE_PATHS, 'patch').mockReturnValue(null);
+    for (const point of [[0, 0, 0], [10, 0, 0], [0, 10, 0]] as Vec3[]) tool('area').down!(on3d('brain', point));
+    expect(tool('area').key!({ key: 'Enter' } as KeyboardEvent)).toBe(true);
+    expect(patch).toHaveBeenCalledOnce();
+    expect(currentStage().measurements).toEqual([]);
+    expect(info).toHaveBeenCalledWith('Nothing was measured', { description: 'The outline encloses no part of the surface. Draw it again.' });
+    patch.mockRestore();
+  });
+
   it('follows a new structure to the id it gets when it is stored', () => {
     const follow = vi.spyOn(SURFACE_PATHS, 'follow').mockImplementation((_mesh, points) => points);
     const piece = { ...mesh('local-piece', 'bone_flap'), origin: 'simulation' } as Mesh;

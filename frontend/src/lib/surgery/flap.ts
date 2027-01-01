@@ -1,4 +1,4 @@
-/** Folding a flap about its base, as tissue would fold: lengths along the flap are kept. */
+/** Folding a flap about its base. Lengths are kept in the plane of the hinge; what lies beside it is stretched or pressed together by the bend. */
 import type { FlapPose } from '@/lib/api/types';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { add, cross, dot, lerp, normalize, scale, sub } from '@/lib/vec';

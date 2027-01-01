@@ -6,7 +6,7 @@ The report and the table (services/exports.py) take the resections from here, so
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -34,6 +34,14 @@ def about_sizes(db: Session, case: Case, ids: Collection[str]) -> tuple[dict[str
         if version.quality.get("overlap_mm3", 0.0) is None:
             doubled.add(version.mesh_id)
     return resized, doubled
+
+
+def volume_as_cut(item: Placed, volumes: Mapping[str, float | None]) -> tuple[float | None, str]:
+    """The volume of a surface and, for a folded flap, what it is the volume of. A fold changes it, so the
+    flap has the volume that it was cut with, as in the workstation."""
+    if item.folded and item.unfolded in volumes:
+        return volumes[item.unfolded], "before folding"
+    return volumes.get(item.version_id), "as folded" if item.folded else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,7 +208,9 @@ def _of_surfaces(
     shown = {item.version_id for step in content.steps for item in step.objects}
     of = MeshVersion
     query = select(of.id, of.kind, of.volume_ml, of.area_cm2).where(of.case_id == case.id)
-    versions = {row.id: row for row in db.execute(query) if row.id in shown}
+    rows = list(db.execute(query))
+    versions = {row.id: row for row in rows if row.id in shown}
+    volumes = {row.id: row.volume_ml for row in rows}
     known = trace(db, case, shown)
     before: dict[str, tuple[str, float, bool]] = {}
     for step in content.steps:
@@ -214,9 +224,10 @@ def _of_surfaces(
             kind = VERSION_KIND["simulated" if simulated else version.kind]
             created = mesh.origin == "simulation"
             source = "Simulation" if created else source_of(known[version.id], version.kind)
-            volume = None if version.volume_ml is None else version.volume_ml * item.scale
+            measured, state = volume_as_cut(item, volumes)
+            volume = None if measured is None else measured * item.scale
             area = None if item.area_scale is None else version.area_cm2 * item.area_scale
-            sizes = [resized.get(version.id, ""), TWICE if mesh.id in doubled else ""]
+            sizes = [state, resized.get(version.id, ""), TWICE if mesh.id in doubled else ""]
             about_volume = "open surface" if volume is None else ", ".join(filter(None, sizes))
             about_area = "stretched, not known" if area is None else ""
             for type_, value, unit, remark in (

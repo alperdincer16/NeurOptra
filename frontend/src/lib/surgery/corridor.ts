@@ -101,6 +101,14 @@ export interface Retraction extends Corridor {
   cut: boolean;
 }
 
+/** Radius of the slit that a retraction cuts first: narrower than the corridor everywhere */
+const slitRadius = ({ channelMm, entryRadiusMm, targetRadiusMm }: Retraction): number => Math.min(channelMm / 2, targetRadiusMm * 0.8, entryRadiusMm * 0.8);
+/** That slit, round at its ends */
+export function slitSolids(spec: Retraction): ToolSolid[] {
+  const { path } = corridorShape(spec);
+  return path.slice(1).map((b, i): ToolSolid => ({ kind: 'capsule', a: path[i], b, radius: slitRadius(spec) }));
+}
+
 /**
  * Pushes tissue radially away from the path until the corridor is free. The movement fades out
  * with distance and never folds the tissue over itself. Geometry only: no forces, no stiffness.
@@ -109,8 +117,7 @@ export async function retractTissue(mesh: MeshData, spec: Retraction): Promise<{
   const { path, entryRadiusMm, targetRadiusMm, influence, cut } = spec;
   const total = pathLength(path);
   if (path.length < 2 || total < SHORTEST_MM) throw new GeometryError('invalid_input', 'The path is too short.');
-  // Narrower than the corridor everywhere
-  const channel = Math.min(spec.channelMm / 2, targetRadiusMm * 0.8, entryRadiusMm * 0.8);
+  const channel = slitRadius(spec);
   const { path: extended, leadMm: lead } = corridorShape(spec);
   let channelMm3 = 0;
   let source = mesh;
@@ -126,7 +133,7 @@ export async function retractTissue(mesh: MeshData, spec: Retraction): Promise<{
       // The slit ends round, the corridor flat. What only those round ends would reach lies outside of the corridor and stays whole.
       const flat = united([...steps.map((step): ToolSolid => ({ kind: 'frustum', ...step, radiusA: channel, radiusB: channel })), ...bends]);
       if (keep(target.intersect(flat)).volume() < 1e-3) throw new GeometryError('empty_result', 'The corridor does not pass through this structure.');
-      const blade = keep(united(steps.map((step): ToolSolid => ({ kind: 'capsule', ...step, radius: channel }))).refineToLength(1.5));
+      const blade = keep(united(slitSolids(spec)).refineToLength(1.5));
       const rest = keep(target.subtract(blade));
       channelMm3 = target.volume() - rest.volume();
       return fromManifold(rest);

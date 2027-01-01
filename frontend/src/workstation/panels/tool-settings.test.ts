@@ -9,7 +9,7 @@ import { useCut } from '../state/cut';
 import { useOutline } from '../state/outline';
 import { changeData, changeStage } from '../state/plan';
 import { insertStage } from '../state/plan-data';
-import { DEFAULTS, setOptions } from '../state/tool-options';
+import { DEFAULTS, setOptions, technique } from '../state/tool-options';
 import { resetView, setView } from '../state/view';
 import { usePlayer } from '../timeline/player';
 import { markupOf, wordsOf } from './panel.fixtures';
@@ -82,6 +82,62 @@ describe('the buttons that apply something', () => {
   });
 });
 
+describe('the settings of an incision', () => {
+  const said = (change: Partial<typeof DEFAULTS.incision>): string => {
+    setOptions('incision', { ...DEFAULTS.incision, ...change });
+    return wordsOf(markupOf(createElement(ToolSettings)));
+  };
+
+  it('say how far a cut is held open, and how a flap is turned back', () => {
+    useCase.setState({ readOnly: false });
+    setView({ tool: 'incision' });
+    // A shape that is meant to be opened is held open from the start, a short one less far.
+    expect(said({ preset: 'retrosigmoid', sizeMm: 80 })).toMatch(/Held open by ?30 mm/);
+    expect(said({ preset: 'linear', sizeMm: 40 })).toMatch(/Held open by ?16 mm/);
+    expect(said({ preset: 'linear', spreadMm: 45 })).toMatch(/Held open by ?45 mm/);
+    expect(said({ preset: 'c-shape', action: 'incise' })).toMatch(/Held open by ?0 mm/);
+    for (const preset of ['c-shape', 'free'] as const) {
+      expect(said({ preset })).toContain('Turned back by');
+      expect(said({ preset })).not.toContain('Held open by');
+    }
+  });
+});
+
+describe('the settings of the muscle', () => {
+  const said = (key: 'submuscular' | 'interfascial' | 'subfascial'): string => {
+    setOptions('muscle', technique(key));
+    return wordsOf(markupOf(createElement(ToolSettings)));
+  };
+  beforeEach(() => {
+    useCase.setState({ readOnly: false });
+    setOptions('muscle', DEFAULTS.muscle);
+    setView({ tool: 'muscle' });
+  });
+
+  it('start with a thinner layer for the interfascial plane than for the subfascial one, and call it a value to start with', () => {
+    expect(technique('interfascial').layerMm).toBeLessThan(technique('subfascial').layerMm!);
+    expect(technique('submuscular')).toEqual({ technique: 'submuscular' });
+    for (const key of ['interfascial', 'subfascial'] as const) expect(said(key)).toMatch(/Superficial layer.*a value to start with, not a measured one/);
+    expect(said('submuscular')).not.toContain('Superficial layer');
+  });
+
+  it('say what a line does that is cut: no flap, and what becomes of a cuff', () => {
+    expect(said('submuscular')).toMatch(/Detach and reflect.*Cut along a line.*Turned back by/);
+    expect(said('submuscular')).not.toContain('Held open by');
+    setOptions('muscle', { action: 'cut' });
+    expect(said('submuscular')).toMatch(/Width of the cut.*Held open by ?0 mm.*stays on the bone when the muscle is detached/);
+    expect(said('submuscular')).not.toContain('Turned back by');
+  });
+
+  it('offer no angle for a layer that turns with the scalp flap of the step', () => {
+    expect(said('interfascial')).toContain('Turned back by');
+    changeStage('Flap', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === 'skin' ? { ...o, flap: { rest_version_id: 'skin-v1', hinge: [[-10, 0, 70], [10, 0, 70]], normal: [0, 0, 1], direction: [0, 1, 0], angle_deg: 110, bend_radius_mm: 14 } } : o)) }));
+    expect(said('interfascial')).toContain('The layer turns with the scalp flap that lay over it, by the same angle.');
+    expect(said('interfascial')).not.toContain('Turned back by');
+    expect(said('submuscular')).toContain('Turned back by');
+  });
+});
+
 describe('the settings of the drill', () => {
   it('say what is cut: bone alone, or the selected structure and the tissue around it', () => {
     useCase.setState({ readOnly: false });
@@ -94,6 +150,21 @@ describe('the settings of the drill', () => {
     expect(said('bone')).not.toMatch(/brain|selected structure/);
     expect(said('selected')).toContain('Only the selected structure is cut, so watch the slices for what lies behind. If it is not bone, what is removed is also cut out of brain and edema that are shown and not locked.');
     expect(said('selected')).not.toMatch(/Only bone|Other tissue is never cut/);
+  });
+
+  it('warn when the structure it is set to is not bone, and say what the operation will be called', async () => {
+    await openBench({ skull: icosphere(70, 2), brain: icosphere(60, 2) });
+    useCase.setState({ readOnly: false });
+    setView({ tool: 'drill', selectedMesh: 'brain' });
+    const said = (targets: 'bone' | 'selected'): string => {
+      setOptions('drill', { targets });
+      return wordsOf(markupOf(createElement(ToolSettings)));
+    };
+    expect(said('selected')).toContain('The selected structure is not bone');
+    expect(said('selected')).toContain('The step and the report then name Brain, not the bone that is set above.');
+    expect(said('bone')).not.toContain('is not bone');
+    setView({ selectedMesh: 'skull' });
+    expect(said('selected')).not.toContain('The selected structure is not bone');
   });
 });
 

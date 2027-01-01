@@ -4,7 +4,7 @@
  */
 import { stopCalls } from '@/lib/geometry/rpc';
 
-interface Calls { client: object; open: number; listeners: Set<() => void> }
+interface Calls { client: object; open: number; stops: number; listeners: Set<() => void> }
 const watched = new WeakMap<object, Calls>();
 
 /** A drill has its strokes calculated beside a task. They are not what the user waits for. */
@@ -14,7 +14,7 @@ const GAP_MS = 300;
 
 /** The same client. From now on it is known how many of its calls are open. */
 export function watchCalls<Client extends object>(client: Client): Client {
-  const calls: Calls = { client, open: 0, listeners: new Set() };
+  const calls: Calls = { client, open: 0, stops: 0, listeners: new Set() };
   const count = (by: number): void => {
     calls.open += by;
     calls.listeners.forEach((listener) => listener());
@@ -39,6 +39,12 @@ export function watchCalls<Client extends object>(client: Client): Client {
   watched.set(same, calls);
   return same;
 }
+
+/** The same engine for work that no task waits for: its calls are not counted. */
+export const uncounted = <Client extends object>(client: Client): Client => (watched.get(client)?.client ?? client) as Client;
+
+/** How often the calculations of a client were stopped. What its engine had open until then is gone. */
+export const timesStopped = (client: object): number => watched.get(client)?.stops ?? 0;
 
 /**
  * Tells when a client starts to calculate, at once when it already does, and when it has nothing
@@ -74,5 +80,8 @@ export function onCalculating(client: object, tell: (calculating: boolean) => vo
 /** Stops what a client is calculating, see `stopCalls`. False when there is nothing to stop. */
 export function stopCalculation(client: object): boolean {
   const calls = watched.get(client);
-  return calls ? calls.open > 0 && stopCalls(calls.client) : stopCalls(client);
+  if (!calls) return stopCalls(client);
+  if (!calls.open || !stopCalls(calls.client)) return false;
+  calls.stops += 1;
+  return true;
 }

@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import type { FlapPose, HandState, Matrix4Elements, OperationMetric, PlanStage, StageKind, StageObject } from '@/lib/api/types';
 import { toast } from '@/components/ui';
+import { ApiError } from '@/lib/api/client';
 import { GeometryError } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { CallStopped } from '@/lib/geometry/rpc';
@@ -498,7 +499,11 @@ export async function updateFollowing(fromStageId: string): Promise<{ updated: s
       };
       for (const operation of stage.operations) {
         next = await applyHand(next, operation.hand, stage.objects);
-        const result = await operationType(operation.type)!.run(contextFor(next.objects, undefined, going), operation.params);
+        const result = await operationType(operation.type)!.run(contextFor(next.objects, undefined, going), operation.params).catch((error: unknown) => {
+          // What the operation itself refuses ends the update. It is said where that was, and what can be done.
+          if (!(error instanceof Error) || error instanceof CallStopped || error instanceof ApiError) throw error;
+          throw new Error(`“${operation.label}” in step ${i + 1}, “${stage.name}”: ${error.message} No step was updated. Move this step, or delete it and make it again, then update.`, { cause: error });
+        });
         going();
         const reuse = operation.changes.filter((c) => c.before_version_id === null).map((c) => c.mesh_id);
         next = withResult(next, operation.type, { ...result, params: { ...operation.params, ...result.params } }, await store(next, result, reuse));

@@ -12,9 +12,9 @@ import { useMeshes } from '../hooks';
 import { materialOf } from '../state/anatomy';
 import { isReserved, OWNER_ONLY, putMesh, useCase } from '../state/case';
 import { useEdit } from '../state/edit';
-import { commitFold, previewFold } from '../state/flaps';
+import { commitFold, previewFold, whyNotTurn } from '../state/flaps';
 import { methodBehind } from '../state/kept';
-import { compareWith, fromVersion, heatScale, showHeat, TOLERANCE_MM, useMeasures, useSize, type Size } from '../state/measures';
+import { beforeFolding, compareWith, fromVersion, heatScale, showHeat, TOLERANCE_MM, useMeasures, useSize, type Size } from '../state/measures';
 import {
   checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, flipNormals, mergeMeshes, remeshMesh, repairMesh, resetToReconstruction, restoreVersion, separateParts, separateRegion, simplifyMesh,
   smoothMesh, subdivideMesh, surfaceToMask, thickenMesh, VOLUME_TOLERANCE, type BooleanKind,
@@ -42,7 +42,7 @@ export function MeshProperties({ mesh, object }: { mesh: Mesh; object: StageObje
   return (
     <>
       <Overview mesh={mesh} object={object} readOnly={readOnly} stored={stored} />
-      {object.flap && !readOnly && <FlapSection object={object} why={whyNotChange(mesh)} />}
+      {object.flap && !readOnly && <FlapSection object={object} why={whyNotChange(mesh) ?? whyNotTurn(object)} />}
       {mode === 'edit' && !readOnly && !object.locked && <RegionTools why={why} />}
       {mode === 'edit' && !readOnly && !object.locked && <RepairTools object={object} why={why} />}
       {mode === 'edit' && !readOnly && !object.locked && <CombineTools mesh={mesh} why={why} />}
@@ -61,14 +61,16 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
   const meshes = useMeshes();
   const isolated = useView((s) => s.isolated?.includes(mesh.id) ?? false);
   const critical = usePlan((s) => s.document.data.critical_mesh_ids.includes(mesh.id));
-  const size = useSize(object);
+  const data = usePlan((s) => s.document.data);
+  const flat = useMemo(() => beforeFolding(object, data), [object, data]);
+  const size = useSize(flat ?? object);
   // Until it is stored, a version made here is known only to this session.
   const simulated = usePlan(() => isSimulated(object));
   const kind: MeshVersion['kind'] = simulated ? 'simulated' : object.version_id === mesh.original_version.id ? 'original' : 'edited';
   const error = meshes.error(object.version_id);
   const material = object.material ?? materialOf(mesh.structure);
   const original = mesh.origin === 'simulation' ? null : fromVersion(mesh.original_version);
-  const version = [mesh.current_version, mesh.original_version, ...(stored ?? [])].find((v) => v.id === object.version_id);
+  const version = [mesh.current_version, mesh.original_version, ...(stored ?? [])].find((v) => v.id === (flat ?? object).version_id);
   const base = usePlan(() => baseVersion(mesh.id));
   const another = !simulated && object.version_id !== base;
   const mask = useCase((s) => s.segmentations.find((m) => m.id === mesh.segmentation_id));
@@ -94,7 +96,7 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
       {typeof edited === 'number' && <p className="mb-2 text-xs text-dim">Built from a segmentation that was edited by hand ({edited < 0.01 ? 'less than 1%' : formatPercent(edited)} of the voxels)</p>}
       {mesh.outdated && <div className="mb-2"><Banner tone="warn" title="Out of date" action={<Button size="sm" onClick={() => { chooseMode('segment'); setView({ selectedSegmentation: mesh.segmentation_id }); }}>Open mask</Button>}>The mask was changed, or its series was moved, after this surface was made. Create the surface again to bring both together.</Banner></div>}
       {error && <div className="mb-2"><Banner tone="danger" title="Surface not loaded">{error}</Banner></div>}
-      <SizeTable now={size} original={original} simulated={simulated} />
+      <SizeTable now={size} original={original} simulated={simulated} state={object.flap ? (flat ? ' before folding' : ' as folded') : ''} />
       {sizeNotes(size, version).map(({ text, warn }) => <p key={text} className={clsx('mt-1 text-xs', warn ? 'text-warn' : 'text-dim')}>{text}</p>)}
       {replaced && <p className="mt-1.5 text-xs text-warn">The first step of this plan shows another surface of this structure than the case has now.</p>}
       {replaced && !readOnly && <Button size="sm" className="mt-1.5" onClick={() => void takeCurrentSurface(mesh.id)}>Use the current surface</Button>}
@@ -154,7 +156,7 @@ function OwnerOnly({ mesh, readOnly }: { mesh: Mesh; readOnly: boolean }) {
   return <Switch label="Only the owner may change this surface" description="Others can still use it in their plans, and simulated steps can change it there; its name, color, versions and the surface itself stay as they are" checked={!!mesh.owner_only} disabled={readOnly || sending} onChange={(on) => void set(on)} />;
 }
 /** Original and current values stay in separate columns. */
-function SizeTable({ now, original, simulated }: { now: Size | null; original: Size | null; simulated: boolean }) {
+function SizeTable({ now, original, simulated, state }: { now: Size | null; original: Size | null; simulated: boolean; state: string }) {
   const row = (label: string, a: number | null | undefined, b: number | null | undefined, format: (v: number | null) => string, unit: number, digits: number) => (
     <tr className="border-t border-line">
       <th scope="row" className="py-1 text-left font-normal text-dim">{label}</th>
@@ -169,8 +171,8 @@ function SizeTable({ now, original, simulated }: { now: Size | null; original: S
         <tr><td />{original && <th className="pb-1 text-right font-normal">Original</th>}<th className={clsx('pb-1 text-right font-normal', simulated && 'text-sim')}>{simulated ? 'Simulated' : 'Now'}</th>{original && <th className="pb-1 text-right font-normal">Change</th>}</tr>
       </thead>
       <tbody>
-        {row('Volume', original?.volumeMm3, now?.volumeMm3, formatVolume, 1000, 2)}
-        {row('Surface', original?.areaMm2, now?.areaMm2, (v) => (v === null ? '–' : formatArea(v)), 100, 1)}
+        {row(`Volume${state}`, original?.volumeMm3, now?.volumeMm3, formatVolume, 1000, 2)}
+        {row(`Surface${state}`, original?.areaMm2, now?.areaMm2, (v) => (v === null ? '–' : formatArea(v)), 100, 1)}
       </tbody>
     </table>
   );
@@ -195,7 +197,7 @@ function FlapSection({ object, why }: { object: StageObject; why: string | null 
         {why && <WhyOff>{why}</WhyOff>}
         <Slider label="Turned back by" disabled={!!why} value={shown.angle_deg} min={0} max={180} step={1} format={(v) => `${Math.round(v)}°`} onChange={(angle_deg) => slide({ angle_deg })} onCommit={keep} />
         <Slider label="Bend radius at the base" disabled={!!why} value={shown.bend_radius_mm} min={1} max={40} step={0.5} format={formatMm} onChange={(bend_radius_mm) => slide({ bend_radius_mm })} onCommit={keep} />
-        <Note>Rolled about its base without stretching. Tissue elasticity is not simulated.</Note>
+        <Note>Rolled about its base. The fold stretches its outer side and changes its volume. Tissue elasticity is not simulated.</Note>
       </div>
     </Section>
   );

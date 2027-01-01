@@ -26,8 +26,9 @@ REGISTRATION = (
     "scans the brain shifts, tumors grow and the spine bends."
 )
 SIMULATION = (
-    "The simulation changes geometry. Tissue does not deform when it is touched or relieved. Retraction "
-    "moves tissue aside by a geometric rule. It knows nothing of stiffness, swelling or brain shift. "
+    "The simulation changes geometry. Tissue does not deform when it is touched or relieved. Flaps are "
+    "folded, wounds are held open and retraction moves tissue aside by geometric rules. They know nothing "
+    "of stiffness, swelling or brain shift. "
     "Bleeding, perfusion and function are not simulated. A path that is free in the model is not known to "
     "be safe in the patient: structures that were not segmented are not taken into account."
 )

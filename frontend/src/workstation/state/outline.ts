@@ -3,20 +3,23 @@ import * as THREE from 'three';
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
 import type { Operation, StageObject, Vec3 } from '@/lib/api/types';
-import type { Point2 } from '@/lib/surgery/chart';
+import { chartFor, type Point2 } from '@/lib/surgery/chart';
+import { flatten } from '@/lib/surgery/cutter';
 import { cruciateArms, incisionPreset, openingOutline, place2 } from '@/lib/surgery/presets';
 import { add, along, centroid, cross, dist, dot, invertAffine, normalize, norm, pathLength, resample, scale, spline, sub, transformDirection, transformPoint } from '@/lib/vec';
 import { bvhOf } from '../engine/mesh-prep';
 import { session } from '../session';
+import { surfaceOf } from '../tools/surface-path';
 import { raycast } from '../engine/scene-renderer';
 import { mainScene, redrawOverlays } from '../views/panes';
 import { tissueOf, type Tissue } from './anatomy';
 import { findMesh } from './case';
 import { sayLocked } from './edit';
+import { finalId } from './ids';
 import { runOperation } from './operations';
 import { onFinalIds, currentStage, isSimulated, planData, stageObjectOf } from './plan';
-import { craniotomy, detachMuscle, incise, objectsOf, openDura, reflection, type IncisionParams } from './surgery';
-import { options } from './tool-options';
+import { craniotomy, cutMuscle, detachMuscle, incise, objectsOf, openDura, reflection, type IncisionParams, type MuscleParams } from './surgery';
+import { options, type ToolOptions } from './tool-options';
 import { setView } from './view';
 
 export type OutlineTool = 'incision' | 'muscle' | 'craniotomy' | 'dura';
@@ -167,6 +170,8 @@ function shapeFor(tool: OutlineTool): { points: Point2[]; closing?: Point2[]; cl
   return null;
 }
 export const usesPreset = (tool: OutlineTool): boolean => tool !== 'muscle' && shapeFor(tool) !== null;
+/** Whether the line is only the base of a flap, which its two ends give. */
+export const isBase = (tool: OutlineTool): boolean => tool === 'muscle' && options().muscle.action === 'detach';
 export const isStraight = (draft: Pick<OutlineDraft, 'tool'>): boolean => draft.tool === 'dura' && options().dura.shape === 'straight';
 export const isCruciate = (draft: Pick<OutlineDraft, 'tool' | 'placed'>): boolean => draft.tool === 'dura' && !!draft.placed && options().dura.shape === 'cruciate';
 
@@ -223,6 +228,33 @@ const smoothed = (normals: Vec3[], closed: boolean, reach: number): Vec3[] =>
     return normalize(sum);
   });
 
+/** As near as this to the edge of the muscle a line is meant to cut through it. The pointer finds no muscle beyond the edge. */
+const EDGE_MM = 6;
+/** A muscle is a sheet beside the middle of its shape: its surface tells which way is out, and not the way from there. */
+function onMuscle(meshId: string, points: Vec3[], closed: boolean): Pick<OutlineDraft, 'line' | 'normals'> {
+  const surface = surfaceOf(meshId)!;
+  const hits = points.map(surface.closest);
+  const line = hits.map((h) => h.point);
+  const normals = smoothed(hits.map((h) => h.normal), closed, 4);
+  const bvh = bvhOf(surface.data);
+  const isMuscle = (at: Vec3, normal: Vec3): boolean => {
+    ray.origin.set(...transformPoint(surface.toLocal, along(at, normal, 10)));
+    ray.direction.set(...normalize(transformDirection(surface.toLocal, scale(normal, -1))));
+    return bvh.raycast(ray, THREE.DoubleSide).some((hit) => dist(transformPoint(surface.toWorld, hit.point.toArray() as Vec3), at) < 30);
+  };
+  const beyond = (end: number, before: number): Vec3[] => {
+    const normal = normals[end];
+    const back = sub(line[end], line[before]);
+    const ahead = normalize(sub(back, scale(normal, dot(back, normal))));
+    for (let mm = 0.5; mm <= EDGE_MM; mm += 0.5) if (!isMuscle(along(line[end], ahead, mm), normal)) return [along(line[end], ahead, mm + 1)];
+    return [];
+  };
+  if (closed || line.length < 2) return { line, normals };
+  const last = line.length - 1;
+  const [first, after] = [beyond(0, Math.min(3, last)), beyond(last, Math.max(0, last - 3))];
+  return { line: [...first, ...line, ...after], normals: [...first.map(() => normals[0]), ...normals, ...after.map(() => normals[last])] };
+}
+
 function derive(draft: OutlineDraft): OutlineDraft {
   const { controls, closed, tool, meshId } = draft;
   const single = tool === 'craniotomy' && options().craniotomy.shape === 'burr';
@@ -237,8 +269,10 @@ function derive(draft: OutlineDraft): OutlineDraft {
     const parts = onSurface([middle, ...arms.flatMap((arm) => resample([middle, arm], 3).slice(1))]);
     return { ...draft, line: parts.map((p) => p.point), normals: parts.map((p) => p.normal) };
   }
-  const curve = tool === 'muscle' ? controls : spline(controls, closed, 8);
-  const hits = onSurface(resample(curve, Math.max(1.5, pathLength(curve) / 240), closed));
+  const curve = isBase(tool) ? controls : spline(controls, closed, 8);
+  const points = resample(curve, Math.max(1.5, pathLength(curve) / 240), closed);
+  if (tool === 'muscle' && !isBase(tool)) return { ...draft, ...onMuscle(meshId, points, closed), burrHoles: [] };
+  const hits = onSurface(points);
   const line = hits.map((h) => h.point);
   // The surface is bumpy at the scale of a voxel; the cut follows its larger shape.
   const normals = smoothed(hits.map((h) => normalize(add(h.normal, normalize(sub(h.point, surface.apex))))), closed, 4);
@@ -256,6 +290,27 @@ function derive(draft: OutlineDraft): OutlineDraft {
 
 // ------------------------------------------------------------------- apply
 
+/** Whether an incision is only cut: a shape that is meant to be opened, also after its points were dragged, or any other one by choice. */
+export const isOnlyCut = ({ preset, action }: ToolOptions['incision']): boolean => action === 'incise' || !!incisionPreset(preset)?.slit;
+/** How far an incision that is only cut is held open. One that is meant to be opened is from the start, until something else is chosen. */
+export const heldOpenBy = ({ preset, sizeMm, spreadMm }: ToolOptions['incision']): number => spreadMm ?? (incisionPreset(preset)?.slit ? Math.min(30, Math.round(sizeMm * 0.4)) : 0);
+
+const structures = (): string[] => planData().stages.flatMap((stage) => stage.objects.map((o) => o.mesh_id));
+/** Selects the piece of a layer that is new since then, so that its angle can be adjusted right away. */
+function selectPiece(meshId: string, before: string[]): void {
+  const known = new Set(before.map(finalId));
+  const piece = currentStage().objects.findLast((x) => x.visible && !known.has(x.mesh_id) && findMesh(x.mesh_id)?.parent_mesh_id === finalId(meshId) && (x.flap || findMesh(x.mesh_id)?.structure === 'bone_flap'));
+  if (piece) setView({ selectedMesh: piece.mesh_id });
+}
+
+const doneSoFar = (): Operation[] => planData().stages.slice(0, planData().stages.indexOf(currentStage()) + 1).flatMap((stage) => stage.operations);
+/** Lines along which a muscle was cut up to this step */
+const muscleCuts = (meshId: string): MuscleParams['cuts'] =>
+  doneSoFar().filter((op) => op.type === cutMuscle.type && op.changes.some((c) => finalId(c.mesh_id) === finalId(meshId))).map(({ params }) => {
+    const { line, widthMm } = params as unknown as IncisionParams;
+    return { line, widthMm };
+  });
+
 export async function applyOutline(): Promise<boolean> {
   const draft = outlineDraft();
   if (!draft) return false;
@@ -263,16 +318,20 @@ export async function applyOutline(): Promise<boolean> {
   const target = stageObjectOf(meshId);
   if (target?.locked) return sayLocked(target), false;
   const o = options();
+  const before = structures();
   let done = null;
   if (tool === 'incision') {
-    const { widthMm, action, angleDeg, bendRadiusMm, withMuscle } = o.incision;
+    const { widthMm, angleDeg, bendRadiusMm, withMuscle } = o.incision;
     const layers = [meshId, ...layerObjects('incision').map((x) => x.mesh_id).filter((id) => id !== meshId), ...(withMuscle ? layerObjects('muscle').map((x) => x.mesh_id) : [])];
-    const flap = action === 'flap' && !(draft.placed && incisionPreset(o.incision.preset)?.slit);
-    done = await runOperation(incise, { line, normals, layers, closed, closing, widthMm, flap, angleDeg, bendMm: bendRadiusMm }, flap ? 'Cutting the flap' : 'Cutting');
+    const flap = !isOnlyCut(o.incision);
+    done = await runOperation(incise, { line, normals, layers, closed, closing, widthMm, flap, angleDeg, bendMm: bendRadiusMm, spreadMm: flap ? 0 : heldOpenBy(o.incision) }, flap ? 'Cutting the flap' : 'Cutting');
+  } else if (tool === 'muscle' && !isBase(tool)) {
+    const { widthMm, spreadMm, angleDeg, bendRadiusMm } = o.muscle;
+    done = await runOperation(cutMuscle, { line, normals, layers: [meshId], closed, closing: null, widthMm, spreadMm, flap: false, angleDeg, bendMm: bendRadiusMm }, 'Cutting the muscle');
   } else if (tool === 'muscle') {
     const { technique, layerMm, angleDeg, bendRadiusMm } = o.muscle;
     const outward = normalize(normals.reduce(add));
-    done = await runOperation(detachMuscle, { meshId, hinge: [line[0], line[line.length - 1]], outward, free: draft.free, technique, layerMm, angleDeg, bendMm: bendRadiusMm }, 'Detaching the muscle');
+    done = await runOperation(detachMuscle, { meshId, hinge: [line[0], line[line.length - 1]], outward, free: draft.free, technique, layerMm, angleDeg, bendMm: bendRadiusMm, cuts: muscleCuts(meshId) }, 'Detaching the muscle');
   } else if (tool === 'craniotomy') {
     const { kerfMm, burrDiameterMm, maxDepthMm, flap, liftMm } = o.craniotomy;
     done = await runOperation(craniotomy, { meshId, line, normals, kerfMm, burrHoles: draft.burrHoles, burrDiameterMm, maxDepthMm, flap, liftMm }, draft.line.length ? 'Cutting the bone flap' : 'Drilling');
@@ -285,18 +344,29 @@ export async function applyOutline(): Promise<boolean> {
   // An outline that changed nothing stays, to be moved to another place.
   if (!done?.changes?.length) return false;
   setDraft(null);
-  // The new piece is selected, so that its angle can be adjusted right away.
-  const piece = currentStage().objects.findLast((x) => x.visible && findMesh(x.mesh_id)?.parent_mesh_id === meshId && (x.flap || findMesh(x.mesh_id)?.structure === 'bone_flap'));
-  if (piece) setView({ selectedMesh: piece.mesh_id });
+  selectPiece(meshId, before);
   return true;
 }
 
-/** The latest incision up to this step that was only cut open, to turn it into a flap. One that found its line open has cut nothing. */
+/** The smallest flap, in mm² */
+const LEAST_FLAP = 100;
+const turnsLeft = (a: Point2, b: Point2, c: Point2): boolean => (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0]);
+/** Whether a line and its base go around one area that is large enough for a flap. A straight line does not, and an S has two. */
+function enclosesFlap({ line, normals, closing }: IncisionParams): boolean {
+  const loop = flatten(chartFor(line, normals), [...line, ...(closing ?? [])]);
+  const area = loop.reduce((sum, [u, v], i) => { const [x, y] = loop[(i + 1) % loop.length]; return sum + u * y - x * v; }, 0) / 2;
+  const sides = loop.map((a, i) => [a, loop[(i + 1) % loop.length]] as const);
+  const crosses = sides.some(([a, b], i) => sides.slice(i + 2, i ? undefined : -1).some(([c, d]) => turnsLeft(a, b, c) !== turnsLeft(a, b, d) && turnsLeft(c, d, a) !== turnsLeft(c, d, b)));
+  return Math.abs(area) >= LEAST_FLAP && !crosses;
+}
+/**
+ * The latest incision up to this step that was only cut open, to turn it into a flap. One that found its line open has cut nothing,
+ * and beside one that is held open the skin is no longer where the flap would be cut.
+ */
 function openIncision(): Operation | null {
-  const { stages } = planData();
-  const at = stages.indexOf(currentStage());
-  const found = stages.slice(0, at + 1).flatMap((stage) => stage.operations).findLast((op) => op.type === 'incision' && op.changes.length > 0);
-  return found && !(found.params as unknown as IncisionParams).flap ? found : null;
+  const found = doneSoFar().findLast((op) => op.type === 'incision' && op.changes.length > 0);
+  const made = found?.params as unknown as IncisionParams | undefined;
+  return found && made && !made.flap && !made.spreadMm && enclosesFlap(made) ? found : null;
 }
 export const lastIncision = (): IncisionParams | null => (openIncision()?.params as unknown as IncisionParams | undefined) ?? null;
 export async function reflectLastIncision(): Promise<void> {
@@ -307,6 +377,8 @@ export async function reflectLastIncision(): Promise<void> {
   // The flap is that of the outermost layer. Without it there is none, and a deeper one that is locked stays behind.
   const [outermost, ...deeper] = made.layers.map(stageObjectOf);
   if (outermost?.locked) return sayLocked(outermost);
-  await runOperation(incise, { ...made, layers: made.layers.filter((_, i) => i === 0 || !deeper[i - 1]?.locked) }, 'Reflecting the flap', 'scalp_reflection');
+  const flap = { ...made, layers: made.layers.filter((_, i) => i === 0 || !deeper[i - 1]?.locked) };
+  const before = structures();
+  if (await runOperation(incise, flap, 'Reflecting the flap', 'scalp_reflection')) selectPiece(flap.layers[0], before);
 }
 export const tissueNames: Record<OutlineTool, string> = { incision: 'skin', muscle: 'muscle', craniotomy: 'bone', dura: 'dura' };

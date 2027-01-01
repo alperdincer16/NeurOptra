@@ -16,7 +16,7 @@ import { fromImages, isReserved, OWNER_ONLY, useCase } from '../state/case';
 import { isEstimated } from '../state/kept';
 import { changeData, changeStage, isSimulated, usePlan, useStage } from '../state/plan';
 import {
-  deleteFromCase, duplicateObject, focusOn, regroupMesh, removeObject, removeTrajectory, renameMesh, selectMesh, setObject, setVisible, toggleIsolate, updateTrajectory,
+  deleteFromCase, duplicateObject, focusOn, preferTrajectory, regroupMesh, removeObject, removeTrajectory, renameMesh, selectMesh, setObject, setVisible, toggleIsolate, updateTrajectory,
 } from '../state/objects';
 import { loadTract, setTractView, useTracts, DEFAULT_TRACT_VIEW } from '../state/tracts';
 import { goToReview, unconfirmed, unconfirmedWords } from '../state/review';
@@ -372,7 +372,7 @@ function TrajectoryRow({ trajectory: t }: { trajectory: Trajectory }) {
       <EditableName value={t.name} editing={editing} onEditing={setEditing} onChange={(name) => updateTrajectory(t.id, { name }, 'Rename trajectory', false)} pressed={selected} onPress={choose} />
       <RowMenu label={`Actions for ${t.name}`} items={[
         { label: 'Look along the path', onSelect: () => lookAlong(t) },
-        { label: 'Preferred approach', checked: t.preferred, onSelect: () => changeStage('Preferred approach', (s) => ({ ...s, trajectories: s.trajectories.map((x) => ({ ...x, preferred: x.id === t.id ? !t.preferred : false })) })) },
+        { label: 'Preferred approach', checked: t.preferred, onSelect: () => preferTrajectory(t.id) },
         { label: 'Rename', onSelect: () => setTimeout(() => setEditing(true), 30) },
         { label: 'Duplicate', onSelect: () => changeStage('Duplicate trajectory', (s) => ({ ...s, trajectories: [...s.trajectories, { ...t, id: crypto.randomUUID().replaceAll('-', ''), name: `${t.name} (copy)`, preferred: false }] })) },
         { kind: 'separator' },

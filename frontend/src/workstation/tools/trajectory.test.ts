@@ -49,11 +49,11 @@ describe('the name of a new path', () => {
     expect([first.name, second.name, place('electrode').name]).toEqual(['Trajectory 1', 'Trajectory 2', 'Electrode 1']);
     removeTrajectory(first.id);
     expect(place('trajectory').name).toBe('Trajectory 3');
-    // The last one goes as well, but what was measured along it stays.
+    // The last one goes as well, and its margins with it. A plan from before they did that still has one.
     const last = currentStage().trajectories.at(-1)!;
     const margin = { id: 'm1', type: 'clearance', label: 'Margin of Trajectory 3 to Arteries', trajectory_id: last.id, points: [], value: 2, unit: 'mm' } as unknown as Measurement;
-    changeStage('Keep', (stage) => ({ ...stage, measurements: [margin] }));
     removeTrajectory(last.id);
+    changeStage('Keep', (stage) => ({ ...stage, measurements: [margin] }));
     expect(place('trajectory').name).toBe('Trajectory 4');
   });
 });

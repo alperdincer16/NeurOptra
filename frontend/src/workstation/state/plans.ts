@@ -168,8 +168,8 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, 
           if (bone) doubt('boneRemoved', MIXED_STROKE);
           if (kinds.size > Number(bone) + Number(tumor)) doubt('tissue', MIXED_STROKE);
         } else if (bone) {
-          // What the stroke took out of a flap that is taken away is part of that flap.
-          const twice = cut.filter((c) => gone.has(c.mesh_id)).reduce((sum, c) => sum + lost(c), 0);
+          // What the stroke took out of a flap that is taken away is part of that flap. A plan from before strokes said how much that is has only its volumes.
+          const twice = cut.filter((c) => gone.has(c.mesh_id)).reduce((sum, c) => sum + (value(operation, `removed:${c.mesh_id}`) ?? lost(c)), 0);
           const clear = twice >= 0 && twice < removed + ROUNDING_ML;
           add('boneRemoved', clear ? Math.max(0, removed - twice) : removed);
           if (!clear) doubt('boneRemoved', FLAP_STROKE);

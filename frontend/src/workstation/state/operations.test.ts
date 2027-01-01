@@ -39,6 +39,15 @@ const forgiving = defineOperation<{ id: string }>({
   },
 });
 
+/** Works until it is told to refuse */
+const reaching = Object.assign(defineOperation<{ id: string }>({
+  type: 'test-reaching', replayable: true,
+  async run(context, { id }) {
+    if (reaching.refusal) throw new Error(reaching.refusal);
+    return { label: 'Reach', changes: [{ meshId: id, mesh: { ...(await context.mesh(id)) } }] };
+  },
+}), { refusal: null as string | null });
+
 let asked: string[] = [];
 /**
  * From here on the engine of the tools does not answer `method` any more, or nothing at all, as when
@@ -135,6 +144,24 @@ describe('a calculation that the user waits for', () => {
     expect(await running).toBeNull();
     expect(toast.info).toHaveBeenLastCalledWith('Updating the following steps was stopped', { description: 'Nothing was changed.' });
     expect(planData()).toBe(before);
+  });
+
+  it('says which step an update ends at, and what can be done there', async () => {
+    await openBench({ tumor });
+    const anatomy = currentStage();
+    for (const name of ['First', 'Second']) {
+      addStep(name);
+      await runOperation(reaching, { id: 'tumor' }, 'Changing');
+    }
+    place(anatomy.id, 'tumor', { transform: translation([5, 0, 0]) });
+    const before = planData();
+    reaching.refusal = 'The cut does not reach Tumor.';
+    expect(await updateFollowing(anatomy.id)).toBeNull();
+    const why = '“Reach” in step 2, “First”: The cut does not reach Tumor. No step was updated. Move this step, or delete it and make it again, then update.';
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('Updating the following steps did not work', expect.objectContaining({ message: why }));
+    expect(planData()).toBe(before);
+    reaching.refusal = null;
+    expect(await updateFollowing(anatomy.id)).toMatchObject({ updated: ['First', 'Second'] });
   });
 
   describe('ends at once, also when a removed part is being joined with the resection cavity', () => {

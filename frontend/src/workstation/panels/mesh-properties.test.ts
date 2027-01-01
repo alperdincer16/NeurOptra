@@ -2,12 +2,13 @@ import { createElement, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { revealSection, toast, Tooltip } from '@/components/ui';
 import type { Case, FlapPose, Mesh, MeshVersion, Segmentation } from '@/lib/api/types';
-import { icosphere } from '@/lib/geometry/testing/shapes';
+import { box, icosphere } from '@/lib/geometry/testing/shapes';
+import { foldFlap, type FlapFold } from '@/lib/surgery/flap';
 import { session } from '../session';
 import { findMesh, useCase } from '../state/case';
 import { setSelection } from '../state/edit';
 import { addStep, openBench, place, shownIn, structure } from '../state/edit.fixtures';
-import { resetMeasures } from '../state/measures';
+import { beforeFolding, measureObject, resetMeasures } from '../state/measures';
 import { checkSurface } from '../state/mesh-tools';
 import { commitCorrection } from '../state/operations';
 import { changeStage, currentStage, planData, undo } from '../state/plan';
@@ -346,4 +347,31 @@ describe('the words beside the tools', () => {
     await open();
     expect(read()).toContain('Tools that are meant to keep the shape say how far the surface moved. They warn above 1 mm, and when the volume changes by more than 5%. Where an edited surface is more than 1 mm from the original, that stands under its size.');
   });
+});
+
+it('gives the size of a flap as it was before folding, which changes it', async () => {
+  const flat = box([60, 40, 4], 10);
+  const cut: MeshVersion = { ...VERSION, id: 'flap-v1', kind: 'simulated', label: 'Flap', sha256: '' };
+  await openBench({ flap: flat }, [structure('flap', { origin: 'simulation', structure: 'scalp', original_version: cut, current_version: cut })]);
+  const fold: FlapFold = { hinge: [[-30, -20, 2], [30, -20, 2]], normal: [0, 0, 1], direction: [0, 1, 0], angle_deg: 110, bend_radius_mm: 14 };
+  await session().meshes.put('flap-folded', foldFlap(flat, fold));
+  changeStage('Fold', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, version_id: 'flap-folded', flap: { ...fold, rest_version_id: 'flap-v1' } })) }));
+  const object = shownIn(currentStage().id, 'flap')!;
+  expect((await measureObject(object))!.volumeMm3).toBeGreaterThan(9700);
+  await measureObject(beforeFolding(object)!);
+  const said = (): string => wordsOf(markupOf(createElement(MeshProperties, { mesh: findMesh('flap')!, object: shownIn(currentStage().id, 'flap')! })));
+  expect(said()).toMatch(/Volume before folding ?9\.60 mL ?Surface before folding ?56\.0 cm²/);
+  expect(said()).toContain('The fold stretches its outer side and changes its volume.');
+
+  // Of a flap that was cut again after it was folded, only the volume with the fold is known.
+  await session().meshes.put('flap-cut', box([30, 40, 4], 4));
+  changeStage('Cut', (stage) => ({
+    ...stage, objects: stage.objects.map((o) => ({ ...o, version_id: 'flap-cut' })),
+    operations: [{ id: 'cut', type: 'divide', label: 'Divide Flap', at: '', params: {}, metrics: [], changes: [{ mesh_id: 'flap', before_version_id: 'flap-folded', after_version_id: 'flap-cut' }] }],
+  }));
+  expect(beforeFolding(shownIn(currentStage().id, 'flap')!)).toBeNull();
+  await measureObject(shownIn(currentStage().id, 'flap')!);
+  expect(said()).toMatch(/Volume as folded ?4\.80 mL/);
+  // Folding starts from the shape it was cut with, so it would undo the second cut.
+  expect(said()).toContain('Another tool has changed this flap since it was folded, so it keeps its angle.');
 });

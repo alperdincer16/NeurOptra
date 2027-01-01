@@ -156,6 +156,8 @@ class Placed:
     scale: float  # of its volume, when it was not only moved but also resized
     moved: bool = False  # by the plan, away from where it was reconstructed
     transform: Any = None  # how, as it is stored
+    folded: bool = False  # a flap that is turned back
+    unfolded: str | None = None  # the version that it was cut as, unless an operation has changed it since
 
     @property
     def area_scale(self) -> float | None:
@@ -219,6 +221,13 @@ def read(data: Data) -> PlanContent:
     steps: list[Step] = []
     seen: dict[str, set[str]] = {}
     paths: list[tuple[Step, Data, tuple[Vec3, ...]]] = []
+    reshaped = {
+        change.get("after_version_id")
+        for stage in stages
+        for operation in _objects(stage.get("operations"))
+        for change in _objects(operation.get("changes"))
+        if change.get("before_version_id")
+    }
     for number, stage in enumerate(stages, 1):
         kind = _text(stage.get("kind"))
         label = STAGE.get(kind, STAGE["custom"])
@@ -252,7 +261,11 @@ def read(data: Data) -> PlanContent:
             if isinstance(mesh_id, str) and isinstance(version_id, str):
                 visible, placed = item.get("visible") is True, item.get("transform")
                 scale, moved = _volume_scale(placed), _is_moved(placed)
-                step.objects.append(Placed(mesh_id, version_id, visible, scale, moved, placed))
+                flap = item.get("flap") if isinstance(item.get("flap"), dict) else {}
+                unfolded = None if version_id in reshaped else _text(flap.get("rest_version_id"))
+                step.objects.append(
+                    Placed(mesh_id, version_id, visible, scale, moved, placed, bool(flap), unfolded)
+                )
         step.follows = next((earlier.number for earlier in steps if earlier.outdated), 0)
         steps.append(step)
     for step, item, points in paths:
@@ -596,6 +609,7 @@ _IDENTIFIER = re.compile(r"[0-9a-f]{32}|local-.*")
 _LABELS = {
     "kind": "Type",
     "width_mm": "Width of the cut",
+    "spread_mm": "Held open by",
     "angle_deg": "Turned back by",
     "bend_mm": "Bend radius at the base",
     "layer_mm": "Superficial layer",
@@ -619,7 +633,7 @@ _TECHNICAL = {
 # Settings that had no effect because of the choice made for another one
 _WITHOUT_EFFECT: dict[tuple[str, Any], set[str]] = {
     ("flap", False): {"flap", "angle_deg", "bend_mm"},
-    ("flap", True): {"flap"},  # the name of the operation says so
+    ("flap", True): {"flap", "spread_mm"},  # the name of the operation says so; the flap leaves the opening
     ("technique", "submuscular"): {"layer_mm"},
     ("method", "corticectomy"): {"channel_mm", "influence"},
     ("method", "complete"): {"rim_mm"},
@@ -643,6 +657,8 @@ def _parameters(value: Any, operation: str, depth: int = 0) -> list[tuple[str, s
             ignored |= _WITHOUT_EFFECT.get((key, item), set())
     if settings.get("burr_holes") == []:
         ignored |= {"burr_holes", "burr_diameter_mm"}
+    if not settings.get("spread_mm"):  # only as wide as the blade has cut
+        ignored.add("spread_mm")
     found = _diameters(settings)
     for key, item in settings.items():
         if key in ignored or key in ("entry_radius_mm", "target_radius_mm"):

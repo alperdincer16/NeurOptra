@@ -57,7 +57,7 @@ export const limitations: HelpTopic = {
         <>
           <p>The simulation changes geometry. It does not know physics or physiology:</p>
           <ul>
-            <li>Flaps are folded and retracted brain is pushed aside by a geometric rule. Elasticity, tension, pressure and injury are not calculated. Nothing else moves: brain shift, swelling and loss of cerebrospinal fluid are not simulated.</li>
+            <li>Flaps are folded, wounds are held open and retracted brain is pushed aside by geometric rules. Elasticity, tension, pressure and injury are not calculated. Nothing else moves: brain shift, swelling and loss of cerebrospinal fluid are not simulated.</li>
             <li>There is no bleeding, no perfusion and no function. The software does not know which tissue can be removed without harm.</li>
             <li>A path that is free in the model is not known to be safe in the patient. Structures that were not segmented are not taken into account.</li>
             <li>Implants are simplified shapes. The check of a pedicle screw compares it with the model of the bone. Bone quality and screw hold are not assessed.</li>

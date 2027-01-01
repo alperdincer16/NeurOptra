@@ -58,8 +58,8 @@ workflow that `docs/VALIDATION.md` describes.
 
 | Item | State |
 |---|---|
-| Skin incisions (straight, curved, freehand) with flaps that fold back | Done |
-| Temporalis and other muscle: cut and reflect | Done as geometry; fascial planes are not modeled |
+| Skin incisions (straight, curved, freehand) that are held open, or with flaps that fold back | Done |
+| Temporalis and other muscle: cut along a line, detach and reflect | Done as geometry; fascial planes are not modeled |
 | Craniotomy with burr holes, kerf, bone flap that can be lifted, removed and put back | Done |
 | Drilling with real removal of bone; removed volume | Done |
 | Sphenoid wing, clinoid and skull base work | With the drill and cutting tools; no dedicated assistants |

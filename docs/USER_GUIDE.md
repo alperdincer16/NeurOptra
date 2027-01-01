@@ -828,7 +828,8 @@ you scaled.
   previewed it. If the structure changed in the meantime, the tool says so and changes nothing. Start
   it again.
 * Every calculation can be stopped, also those of the surgical tools: choose **Stop** in the note at the
-  top of the views. The button is there while something is being calculated. Stopping changes nothing.
+  top of the views. The button is there while something is being calculated. Stopping changes nothing, and
+  strokes of the drill or the aspirator that you made meanwhile are kept.
   Loading, saving and work of the server, such as making a mask, cannot be stopped. After 10 minutes
   without an answer the geometry engine is started again, and the tool says so.
 * **Merge** puts two structures into one without joining their surfaces. Solids that overlap are not
@@ -934,8 +935,8 @@ when it hangs over the outline. This is a hint and not a barrier: you can cut al
 
 | Tool | What you can choose |
 |---|---|
-| **Skin incision** | A common incision, its size, whether a flap is reflected and how far, and whether the muscle goes with it |
-| **Muscle** | Where the flap stays attached: draw a line across the lower part of the muscle. The technique can be submuscular, interfascial or subfascial. |
+| **Skin incision** | A common incision, its size, whether a flap is reflected and how far, and whether the muscle goes with it. An incision without a flap is held open: **Held open by** says how far its edges are apart. |
+| **Muscle** | **Detach and reflect**: draw a line across the lower part of the muscle, where the flap stays attached. The technique can be submuscular, interfascial or subfascial. **Cut along a line** only divides the muscle, along its fibers or from edge to edge. |
 | **Craniotomy** | Shape and size of the bone flap, burr holes, the width of the saw cut, and whether the flap is lifted, taken away or left in place |
 | **Dura** | A C-shaped flap, a straight cut with two flaps, a cruciate cut, or a round excision |
 
@@ -951,7 +952,19 @@ Each skin incision has its own point of reference:
 | **Midline** | The middle of the incision, in the midline of the back |
 
 The shapes are starting points to adjust, not recommendations. To turn a flap farther back or to
-close it again, select it and change **Turned back by** on the right.
+close it again, select it and change **Turned back by** on the right. The fold changes the volume of a flap, so
+the panel and the report give the volume before folding, or **as folded** when another tool has changed the
+folded flap. Such a flap keeps its angle. **Reflect a flap along the last incision** is offered only when that line goes around an area and is
+not held open.
+
+Holding a wound open is geometry only: the tissue beside it is pushed together, and its volume falls. To leave a
+cuff of muscle on the bone, cut from one edge of the muscle to the other first, and detach it then: what the
+cut has separated from the base stays on the bone. Where the line ends short of an edge, a bridge remains, and the
+whole muscle is reflected.
+
+The interfascial and the subfascial technique turn a superficial layer of the muscle back together with the
+scalp flap over it. Fascia and fat pad are too thin for routine images, so the thickness of this layer is a value
+that you set, and not measured.
 
 Routine images do not show the dura, so it has to be created first: automatically from a CT as an
 estimated layer, if its slices are 2 mm or thinner, or by hand.
@@ -967,12 +980,14 @@ The depth limit counts in the 3D view, along your line of sight, from the surfac
 drilled; 0 means no limit. It does not apply on a slice, where the drill cuts wherever you hold it.
 
 With **All bone** the drill cuts nothing else, and it does not warn you about what lies behind the
-bone: watch the slices. With **Selected** it cuts the structure that you have selected, whatever that is.
+bone: watch the slices. With **Selected** it cuts the structure that you have selected, whatever that is; the
+panel warns when it is not bone, and the step and the report name that structure. The same holds for the aspirator.
 
 ### Corridor and resection
 
 A **Corridor** follows a trajectory, so place that first. **Corticectomy** removes the brain inside
-the corridor. **Retraction** opens a narrow slit and pushes the tissue around it aside. Vessels and
+the corridor. **Retraction** opens a narrow slit and pushes the tissue around it aside. What the slit
+takes is counted in the step, in the report and in the comparison of plans. Vessels and
 nerves inside the corridor are never cut.
 
 **Resect** (`R`) removes tumor in one of four ways:
@@ -1064,7 +1079,8 @@ and of the registration are not part of the distances.
 
 If a step has several trajectories, **Compare trajectories** lists the length, the smallest margin
 and the conflicts of each, and **open surface** where a critical structure is not closed. Mark the
-best one with the star, **Mark as preferred**. Its length then appears in the comparison of plans.
+best one with the star, **Mark as preferred**; a step has one at most. Its length then appears in the comparison
+of plans. If you delete a trajectory, the margins that were kept for it are deleted with it. Undo brings both back.
 
 ### Depth electrodes
 
@@ -1154,7 +1170,9 @@ button **Details** beside the steps opens the notes and what is out of date.
 You can go back to any step and work there. The later steps are then marked as out of date. So are steps that
 were made from a surface that has been corrected or built again since.
 **Update** repeats their operations on the changed anatomy, so there is no need to do them again. A
-flap that you turned by hand keeps its angle, and a structure that you moved stays where you put it.
+flap that you turned by hand keeps its angle, and a structure that you moved stays where you put it. If an operation
+cannot be repeated, no step is updated, and the message names the operation and its step: move that step, or delete
+it and make it again, then update.
 
 Work that cannot be repeated, such as sculpting or cutting a structure apart, is left as it is, and
 NeurOptra names these steps. Look at all later steps again afterwards. If you delete the step of an incision,
@@ -1174,9 +1192,9 @@ date. You can undo this.
    incision, area of the bone opening, removed bone and tissue, extent of resection. The bone opening counts
    burr holes without an outline, too, and only bone that was not open before. A warning sign beside
    the extent of resection or the residual tumor means that the plan began with another surface of the tumor
-   than the case has now. A warning sign beside removed bone or tissue means that the figure is not exact:
-   the slit of a retraction, or a stroke that went through several tissues, is not counted, or a stroke
-   through a bone flap that had been taken away counts twice. An empty cell means that the figure is not
+   than the case has now. A warning sign beside removed bone or tissue means that the figure is not exact,
+   because a step was made with an earlier version of NeurOptra that did not store all of it; **Update**
+   calculates it again. An empty cell means that the figure is not
    known, not that it is zero. If a dash carries the sign, the plan removes something, but it is not known how much.
 4. Choose **Compare steps** in the menu **Layout** to see two of them side by side.
 5. Mark the plan you settled on with the star, **Mark as preferred**. It is shown first in the case
@@ -1203,7 +1221,7 @@ not listed.
 | **Distance** | `D` | A straight line between two points, on slices or on the model |
 | **Angle** | `A` | Three points; the second one is the corner |
 | **Path length** | | Click along a curve, and double-click to finish. On the model it follows the surface. |
-| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model |
+| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. An outline that encloses nothing of the surface is not measured. |
 | **Probe** | `I` | The value of the image and the position under the pointer |
 | **Note** | `N` | A text that is attached to a point |
 

@@ -2,16 +2,18 @@
  * Surgical steps as operations on the surfaces of a step. Every one cuts real geometry; its
  * parameters are kept, so that it can be repeated on changed anatomy.
  */
-import type { MeasurementUnit, Operation, OperationMetric, StageObject, Vec3 } from '@/lib/api/types';
+import type { FlapPose, MeasurementUnit, Operation, OperationMetric, StageKind, StageObject, Vec3 } from '@/lib/api/types';
 import { checkSolidity } from '@/lib/geometry/audit';
+import type { GeometryClient } from '@/lib/geometry/client';
 import { GeometryError, type ToolSolid } from '@/lib/geometry/contract';
 import { boundsOf, type MeshData } from '@/lib/geometry/mesh';
-import { corridorSolids, reachSolids, type Corridor } from '@/lib/surgery/corridor';
-import { foldOf, type Hinge, type LayerCut, type LayerOpening } from '@/lib/surgery/open';
-import { add, along, frameMatrix, IDENTITY, isIdentity, multiply, normalize, pathLength, perpendicular, rotationAbout, scale, sub, translation } from '@/lib/vec';
+import { CallStopped } from '@/lib/geometry/rpc';
+import { corridorSolids, reachSolids, slitSolids, type Corridor } from '@/lib/surgery/corridor';
+import { foldOf, type AcrossCut, type Hinge, type LayerCut, type LayerOpening } from '@/lib/surgery/open';
+import { add, along, frameMatrix, IDENTITY, isIdentity, lerp, multiply, normalize, pathLength, perpendicular, rotationAbout, scale, sub, translation } from '@/lib/vec';
 import { session } from '../session';
 import { tissueOf, type Tissue } from './anatomy';
-import { findMesh } from './case';
+import { findMesh, useCase } from './case';
 import { surfaceRemoved } from './drill-reference';
 import { finalId } from './ids';
 import { currentStage } from './plan';
@@ -57,6 +59,8 @@ export interface IncisionParams extends Outline {
   flap: boolean;
   angleDeg: number;
   bendMm: number;
+  /** An incision that is only cut: how far its edges are held apart in the middle. 0 or left out: no further than the blade has cut */
+  spreadMm?: number;
   /**
    * An incision before this operation has cut the line open: the flap is freed along it and nothing is cut again. Where the line is
    * closed, because the plan does not hold that incision any more, this operation cuts it, and is stored as one that does.
@@ -84,12 +88,14 @@ export const incise = defineOperation<IncisionParams>({
     const metrics: OperationMetric[] = [];
     let cutHere = false;
     let hinge: Hinge | null = null;
+    const heldOpenMm = !p.flap && p.spreadMm && p.spreadMm > p.widthMm ? p.spreadMm : 0;
     for (const meshId of p.layers) {
       const name = context.name(meshId);
       // Steps can change places: a line that an operation before this one has opened all along is not cut again.
       const cut: LayerCut = {
         points: p.line, normals: p.normals, slits: [{ points: p.line, closed: p.closed, widthMm: p.widthMm, unlessOpen: p.cutBefore ? 'mostly' : 'throughout' }],
         panels: p.flap ? [{ line: p.line, closing: p.closing ?? undefined, hinged: !p.closed }] : [], burrHoles: [], gapMm: 2, maxDepthMm: 30, floor: await floorFor(context, meshId),
+        heldOpenMm,
       };
       let opening;
       try {
@@ -121,11 +127,31 @@ export const incise = defineOperation<IncisionParams>({
         if (p.flap) metrics.push(metric('flap_area', 'Flap area', cm2(opening.panelAreaMm2), 'cm²'));
       }
     }
+    if (heldOpenMm && changes.length) notes.push('Held open as geometry only: the tissue beside the wound is pushed together, and its volume falls.');
     return { label: p.flap ? 'Reflect flap' : 'Incision', params: p.cutBefore && cutHere ? { cutBefore: undefined } : {}, changes, created, metrics, notes, uncovers: ['muscle', 'bone'] };
   },
 });
 
-export interface MuscleParams { meshId: string; hinge: [Vec3, Vec3]; outward: Vec3; free: Vec3; technique: 'submuscular' | 'subfascial' | 'interfascial'; layerMm: number; angleDeg: number; bendMm: number }
+/** A line cut into the muscle alone: along its fibers, or above a cuff that is to stay on the bone. */
+export const cutMuscle = defineOperation<IncisionParams>({
+  type: 'muscle_incision',
+  step: 'muscle_dissection',
+  replayable: true,
+  run: async (context, p) => ({ ...(await incise.run(context, p)), label: 'Muscle incision', uncovers: ['bone'] }),
+});
+
+/** Scalp flaps of a step that are turned back where they were cut. One that was moved by hand lies somewhere else. */
+export const scalpFlaps = (objects: StageObject[]): StageObject[] => objects.filter((o) => o.flap && isIdentity(o.transform) && tissueOf(findMesh(o.mesh_id)?.structure ?? '') === 'skin');
+/** How the scalp flap is turned back that lay over a place before. */
+async function foldOfScalpOver(context: OperationContext, place: Vec3): Promise<FlapPose | null> {
+  for (const flap of scalpFlaps(context.objects)) {
+    const { min, max } = boundsOf(await contextFor([{ ...flap, version_id: flap.flap!.rest_version_id }]).mesh(flap.mesh_id));
+    if (place.every((v, c) => v > min[c] - 5 && v < max[c] + 5)) return flap.flap;
+  }
+  return null;
+}
+
+export interface MuscleParams { meshId: string; hinge: [Vec3, Vec3]; outward: Vec3; free: Vec3; technique: 'submuscular' | 'subfascial' | 'interfascial'; layerMm: number; angleDeg: number; bendMm: number; /** Lines that were cut into the muscle before */ cuts?: AcrossCut['cuts'] }
 export const detachMuscle = defineOperation<MuscleParams>({
   type: 'muscle',
   step: 'muscle_dissection',
@@ -133,13 +159,16 @@ export const detachMuscle = defineOperation<MuscleParams>({
   async run(context, p) {
     const name = context.name(p.meshId);
     const superficial = p.technique !== 'submuscular';
-    const { rest, flap, volumeMm3, fold } = await session().geometry.detachAbove(await context.mesh(p.meshId), { hinge: p.hinge, outward: p.outward, free: p.free, layerMm: superficial ? p.layerMm : undefined }, name);
+    const { rest, flap, volumeMm3, fold } = await session().geometry.detachAbove(await context.mesh(p.meshId), { hinge: p.hinge, outward: p.outward, free: p.free, layerMm: superficial ? p.layerMm : undefined, cuts: p.cuts }, name);
+    // What is turned back with the scalp lies against its inner side.
+    const scalp = superficial ? await foldOfScalpOver(context, lerp(p.hinge[0], p.hinge[1], 0.5)) : null;
     return {
       label: { submuscular: 'Submuscular dissection', subfascial: 'Subfascial dissection', interfascial: 'Interfascial dissection' }[p.technique],
+      params: scalp ? { angleDeg: scalp.angle_deg, bendMm: scalp.bend_radius_mm } : {},
       changes: [{ meshId: p.meshId, mesh: rest, solid: true }],
-      created: [{ name: superficial ? `${name}, superficial layer` : `${name} flap`, structure: context.structure(p.meshId), group: 'Flaps', parentMeshId: p.meshId, label: 'Reflected', mesh: flap, ...look(context, p.meshId), fold: foldOf(fold, p.angleDeg, p.bendMm) }],
+      created: [{ name: superficial ? `${name}, superficial layer` : `${name} flap`, structure: context.structure(p.meshId), group: 'Flaps', parentMeshId: p.meshId, label: 'Reflected', mesh: flap, ...look(context, p.meshId), fold: scalp ?? foldOf(fold, p.angleDeg, p.bendMm) }],
       uncovers: superficial ? [] : ['bone'],
-      metrics: [metric('reflected_volume', 'Reflected volume', ml(volumeMm3), 'mL'), metric('muscle_base', 'Width of the base', pathLength(p.hinge), 'mm')],
+      metrics: [metric('reflected_volume', 'Reflected volume', ml(volumeMm3), 'mL'), ...(scalp ? [] : [metric('muscle_base', 'Width of the base', pathLength(p.hinge), 'mm')])],
       notes: superficial ? [`Fascia is not visible in the images. The layer has a constant thickness of ${p.layerMm} mm and only approximates the ${p.technique} plane.`] : [],
     };
   },
@@ -268,31 +297,43 @@ export const makeCorridor = defineOperation<CorridorParams>({
     const changes: MeshChange[] = [];
     const metrics = [metric('corridor_length', 'Corridor length', pathLength(p.path), 'mm')];
     const notes: string[] = [];
+    const lost: number[] = [];
+    const lose = (meshId: string, mm3: number): void => {
+      metrics.push(metric(`removed:${meshId}`, `${context.name(meshId)} removed`, ml(mm3), 'mL'));
+      lost.push(mm3);
+    };
+    // Structures overlap, an automatic brain contains the edema: the total is the tissue that is gone, not the sum of what each structure lost.
+    const inTotal = (mm3: number): void => {
+      metrics.push(metric('removed', lost.reduce((a, b) => a + b, 0) - mm3 > 1 ? 'Tissue removed in total, overlapping structures counted once' : 'Tissue removed in total', ml(mm3), 'mL'));
+    };
     if (p.method === 'corticectomy') {
       const { parts, totalMm3 } = await geometry.removeTools(await Promise.all(p.targets.map((meshId) => context.mesh(meshId))), corridorSolids(p));
-      let sum = 0;
       parts.forEach((part, i) => {
         if (typeof part === 'string') return;
         const meshId = p.targets[i];
         changes.push({ meshId, mesh: part.mesh, solid: true });
-        metrics.push(metric(`removed:${meshId}`, `${context.name(meshId)} removed`, ml(part.removedMm3), 'mL'));
-        sum += part.removedMm3;
+        lose(meshId, part.removedMm3);
       });
-      // Structures overlap, an automatic brain contains the edema: the total is the tissue that is gone, not the sum of what each structure lost.
-      if (changes.length > 1) metrics.push(metric('removed', sum - totalMm3 > 1 ? 'Tissue removed in total, overlapping structures counted once' : 'Tissue removed in total', ml(totalMm3), 'mL'));
+      if (lost.length > 1) inTotal(totalMm3);
     } else {
       let shift = 0;
+      const slit: MeshData[] = [];
       for (const [ids, cut] of [[p.targets, true], [p.follow, false]] as const) {
         for (const meshId of ids) {
           try {
-            const result = await geometry.retractTissue(await context.mesh(meshId), { ...p, cut });
+            const mesh = await context.mesh(meshId);
+            const result = await geometry.retractTissue(mesh, { ...p, cut });
             changes.push({ meshId, mesh: result.mesh, solid: cut });
             shift = Math.max(shift, result.maxShiftMm);
+            if (!cut) continue;
+            lose(meshId, result.channelMm3);
+            slit.push(mesh);
           } catch (error) {
             if (!isNothing(error)) throw error;
           }
         }
       }
+      if (slit.length > 1) inTotal((await geometry.removeTools(slit, slitSolids({ ...p, cut: true }))).totalMm3);
       metrics.push(metric('retraction', 'Largest displacement', shift, 'mm'));
       notes.push('The displacement is geometric. It does not predict how real tissue moves, or the pressure on it.');
     }
@@ -303,9 +344,16 @@ export const makeCorridor = defineOperation<CorridorParams>({
 
 // --------------------------------------------------------------- resection
 
+const REMOVAL_STEPS: Partial<Record<Tissue, StageKind>> = { tumor: 'resection', brain: 'corridor', edema: 'corridor', dura: 'dural_opening', canal: 'dural_opening', muscle: 'muscle_dissection', skin: 'scalp_incision' };
+/** The kind of step to which it belongs that something is taken out of a structure. */
+export function removalStep(meshId: string): StageKind {
+  const tissue = tissueOf(findMesh(meshId)?.structure ?? '');
+  if (tissue === 'bone') return useCase.getState().case?.region?.startsWith('spine') ? 'bone_removal' : 'skull_base_drilling';
+  return REMOVAL_STEPS[tissue] ?? 'custom';
+}
+
 /** Several parts as one solid. Structures can overlap: what they share is gone once. */
-async function united(parts: MeshData[]): Promise<{ mesh: MeshData; volumeMm3: number }> {
-  const { geometry } = session();
+async function united(parts: MeshData[], geometry = session().geometry): Promise<{ mesh: MeshData; volumeMm3: number }> {
   let mesh: MeshData = parts[0] ?? { positions: new Float32Array(0), indices: new Uint32Array(0) };
   for (const part of parts.slice(1)) mesh = await geometry.boolean(mesh, part, 'union');
   return { mesh, volumeMm3: (await geometry.measure(mesh)).volumeMm3 ?? 0 };
@@ -336,12 +384,13 @@ const whereMade = (context: OperationContext, object: StageObject): Promise<Mesh
  * tumor leaves the cavity, and strokes after a pause do not each make a structure of their own.
  * A cavity that is locked or was moved by hand stays as it is.
  */
-async function intoCavity(context: OperationContext, tumorId: string, removed: MeshData): Promise<{ changes: MeshChange[]; created: MeshCreation[] }> {
+async function intoCavity(context: OperationContext, tumorId: string, removed: MeshData, geometry: GeometryClient): Promise<{ changes: MeshChange[]; created: MeshCreation[] }> {
   const cavity = cavitiesOf(context, tumorId).findLast((o) => !o.locked && isIdentity(o.transform));
   if (cavity) {
     try {
-      return { changes: [{ meshId: cavity.mesh_id, mesh: await session().geometry.boolean(await context.mesh(cavity.mesh_id), removed, 'union') }], created: [] };
-    } catch {
+      return { changes: [{ meshId: cavity.mesh_id, mesh: await geometry.boolean(await context.mesh(cavity.mesh_id), removed, 'union') }], created: [] };
+    } catch (error) {
+      if (error instanceof CallStopped) throw error;
       // A cavity that cannot take the part in, edited into an open surface or not loadable, stays as it is: the part becomes a cavity of its own.
     }
   }
@@ -354,7 +403,7 @@ type Opened = Required<Pick<OperationResult, 'changes' | 'created' | 'removed' |
  * join the resection cavity, and the tissue around is opened as far. Otherwise the tissue that is
  * gone would still be there, inside the cavity.
  */
-async function takeOut(context: OperationContext, parts: { meshId: string; part: MeshData; /** Whether it is kept as the resection cavity */ cavity: boolean }[], around: string[]): Promise<Opened> {
+async function takeOut(context: OperationContext, parts: { meshId: string; part: MeshData; /** Whether it is kept as the resection cavity */ cavity: boolean }[], around: string[], geometry = session().geometry): Promise<Opened> {
   const opened: Opened = { changes: [], created: [], removed: [], notes: [] };
   const gone: ToolSolid[] = [];
   for (const { meshId, part, cavity } of parts) {
@@ -362,7 +411,7 @@ async function takeOut(context: OperationContext, parts: { meshId: string; part:
       gone.push({ kind: 'mesh', mesh: part });
       continue;
     }
-    const { changes, created } = await intoCavity(context, meshId, part);
+    const { changes, created } = await intoCavity(context, meshId, part, geometry);
     opened.changes.push(...changes);
     opened.created.push(...created);
     // All that was taken out so far, not only the part: what was hidden or locked before has kept what was removed then.
@@ -379,7 +428,7 @@ async function takeOut(context: OperationContext, parts: { meshId: string; part:
     if (!context.objects.some((o) => o.mesh_id === meshId)) continue;
     const mesh = await context.mesh(meshId);
     try {
-      const [rest] = (await session().geometry.removeTools([mesh], gone)).parts;
+      const [rest] = (await geometry.removeTools([mesh], gone)).parts;
       if (rest === 'nothing-left') opened.removed.push(meshId);
       else if (rest !== 'untouched') opened.changes.push({ meshId, mesh: rest.mesh });
     } catch (error) {
@@ -466,18 +515,19 @@ export interface Stroked {
   surface?: MeshData | null;
 }
 /** The result of strokes of the drill or the aspirator: the same while they are made by hand and when they are repeated. */
-export async function strokeResult(context: OperationContext, label: string, stroked: Stroked[], around: string[]): Promise<OperationResult> {
-  const lost = await united(stroked.map((s) => s.part));
+export async function strokeResult(context: OperationContext, label: string, stroked: Stroked[], around: string[], geometry = session().geometry): Promise<OperationResult> {
+  const lost = await united(stroked.map((s) => s.part), geometry);
   const metrics = [metric('removed', 'Volume removed', ml(lost.volumeMm3), 'mL')];
+  if (stroked.length > 1) for (const { meshId, part } of stroked) metrics.push(metric(`removed:${meshId}`, `Of it from ${context.name(meshId)}`, ml((await united([part], geometry)).volumeMm3), 'mL'));
   const bone = stroked.filter((s) => s.surface !== undefined);
   const surfaces = bone.flatMap((s) => s.surface ?? []);
   if (bone.length && surfaces.length === bone.length) {
-    const { mesh } = bone.length === stroked.length ? lost : await united(bone.map((s) => s.part));
+    const { mesh } = bone.length === stroked.length ? lost : await united(bone.map((s) => s.part), geometry);
     // Of the surface the bone had before drilling began in the step. The walls of the pits that the drill made itself are not surface that was removed.
     metrics.push(metric('removed_area', 'Bone surface removed, as it was before drilling', cm2(surfaceRemoved(mesh, ...surfaces)), 'cm²'));
   }
   const soft = stroked.filter((s) => s.surface === undefined);
-  const opened = await takeOut(context, soft.map(({ meshId, part }) => ({ meshId, part, cavity: tissueOf(context.structure(meshId)) === 'tumor' })), around);
+  const opened = await takeOut(context, soft.map(({ meshId, part }) => ({ meshId, part, cavity: tissueOf(context.structure(meshId)) === 'tumor' })), around, geometry);
   return {
     label, metrics, created: opened.created, notes: opened.notes,
     changes: [...stroked.flatMap(({ meshId, rest }) => (rest ? [{ meshId, mesh: rest }] : [])), ...opened.changes],

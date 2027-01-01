@@ -37,27 +37,27 @@ export const surgery: HelpTopic = {
             nameWidth="8rem"
             head={['Tool', 'What you can choose']}
             rows={[
-              ['Skin incision', 'Common incisions such as Pterional, Question mark or Bicoronal; whether a flap is reflected, how far, and whether the muscle goes with it'],
-              ['Muscle', 'Where the flap stays attached: draw a line across the lower part of the muscle. The technique can be submuscular, interfascial or subfascial.'],
+              ['Skin incision', 'Common incisions such as Pterional, Question mark or Bicoronal; whether a flap is reflected, how far, and whether the muscle goes with it. An incision without a flap is held open by the distance you set; this is geometry only.'],
+              ['Muscle', 'Detach and reflect: draw a line across the lower part of the muscle, where the flap stays attached. The technique can be submuscular, interfascial or subfascial. Cut along a line only divides the muscle; cut from edge to edge before you detach it, and a cuff stays on the bone.'],
               ['Craniotomy', 'Shape and size of the bone flap, burr holes, the width of the saw cut, and whether the flap is lifted, taken away or left in place'],
               ['Dura', 'A C-shaped flap, a straight cut with two flaps, a cruciate cut, or a round excision'],
             ]}
           />
-          <p>The shapes are starting points to adjust, not recommendations. Select a flap to turn it farther back or to close it again. Routine images do not show the dura, so it has to be created first, automatically as an estimated layer from a CT with slices of 2 mm or thinner, or by hand.</p>
+          <p>The shapes are starting points to adjust, not recommendations. Select a flap to turn it farther back or to close it again. The fold changes its volume, so the panel and the report give the volume before folding. Routine images do not show the dura, so it has to be created first, automatically as an estimated layer from a CT with slices of 2 mm or thinner, or by hand.</p>
         </>
       ),
     },
     {
       id: 'drill',
       title: 'Drill bone',
-      body: <p>Hold the <strong>Drill</strong> on the bone; if you keep still, it goes deeper. Burr, diameter and a depth limit are on the right. Choose there what you are drilling, for example the sphenoid wing: the name goes into the step and the report together with the removed volume. The depth limit counts in 3D, along your line of sight; it does not apply on slices. With <strong>All bone</strong> the drill cuts nothing else, so watch the slices for what lies behind the bone. With <strong>Selected</strong> it cuts the structure that you have selected, whatever that is.</p>,
+      body: <p>Hold the <strong>Drill</strong> on the bone; if you keep still, it goes deeper. Burr, diameter and a depth limit are on the right. Choose there what you are drilling, for example the sphenoid wing: the name goes into the step and the report together with the removed volume. The depth limit counts in 3D, along your line of sight; it does not apply on slices. With <strong>All bone</strong> the drill cuts nothing else, so watch the slices for what lies behind the bone. With <strong>Selected</strong> it cuts the structure that you have selected, whatever that is, and the step and the report name that structure.</p>,
     },
     {
       id: 'resection',
       title: 'Corridor and resection',
       body: (
         <>
-          <p>A <strong>Corridor</strong> follows a trajectory, so place that first. <strong>Corticectomy</strong> removes the brain inside the corridor. <strong>Retraction</strong> opens a narrow slit and pushes the tissue around it aside. Vessels and nerves inside the corridor are never cut.</p>
+          <p>A <strong>Corridor</strong> follows a trajectory, so place that first. <strong>Corticectomy</strong> removes the brain inside the corridor. <strong>Retraction</strong> opens a narrow slit and pushes the tissue around it aside; what the slit takes is counted. Vessels and nerves inside the corridor are never cut.</p>
           <p><strong>Resect</strong> removes tumor in one of four ways: with an <strong>Aspirator</strong> that you hold, by <strong>Debulk from inside</strong> with a rim that remains, by taking <strong>What the corridor reaches</strong>, or with <strong>Remove completely</strong>. The border is the one that was segmented. What is removed is also cut out of brain and edema that are shown and not locked. The settings of the tool name what is locked and stays as it is.</p>
           <p><strong>Extent of resection</strong> compares the residual volume with the original one. It refers to the segmented tumor in this simulation, and reads “&gt; 99%” as long as something is left.</p>
           <p><strong>Distance to critical structures</strong> lists how far the tumor, what is left of it and the cavity are from each critical structure and each fiber tract, shown or hidden. If a surface is open, the row says <strong>open surface</strong> beside the number, because nobody can tell what lies inside it. Structures that were not segmented but fitted carry the mark <strong>Estimated</strong>. <strong>Keep in this step</strong> adds a distance to the measurements, and so to the report.</p>
@@ -75,7 +75,7 @@ export const surgery: HelpTopic = {
             <li>Under <strong>Corridor</strong>, give the path the width of a tube or of a cone for a microscope.</li>
           </ol>
           <p><strong>Nearby structures</strong> lists the smallest distance between the wall of the corridor and each surface, and which structures it crosses. A corridor starts in front of the entry, as <strong>Open corridor</strong> opens it, and what it meets there counts. It warns when the path cuts into a structure that is marked as critical. Vessels, ventricles, fiber tracts, the brainstem, nerves, functional areas, and the spinal cord and canal are marked from the start; you can change this in the menu of each structure. Critical structures and fiber tracts are compared also while they are hidden. What could not be compared is named under <strong>Not checked</strong>. <strong>Keep in this step</strong> adds a margin to the measurements, and so to the report, which names every path without one. The panel, the report and the table of measurements tell when a kept margin is out of date, also because a structure was moved. <strong>Update</strong> then gives it the present figure and keeps its name; a hidden structure has to be shown for that.</p>
-          <p>If a step has several trajectories, <strong>Compare trajectories</strong> shows their lengths, smallest margins and conflicts side by side.</p>
+          <p>If a step has several trajectories, <strong>Compare trajectories</strong> shows their lengths, smallest margins and conflicts side by side. One of them can be marked as preferred. If you delete a trajectory, the margins that were kept for it are deleted with it.</p>
           <p><strong>Views along the path</strong> shows what a probe, a microscope or an endoscope would see from there.</p>
           <Caution><p>Only structures that exist as a model can be checked. Brain shift and the inaccuracy of images and registration are not included in the distances.</p></Caution>
         </>
@@ -148,7 +148,7 @@ export const surgery: HelpTopic = {
       body: (
         <>
           <p>The first step keeps the anatomy as it was reconstructed. Surgery begins in a second one, and each further kind of work, such as the craniotomy after the skin incision, starts another. Anything else that is simulated in the first step opens a step of its own as well, such as moving or dividing a structure. <strong>Add step</strong> adds one yourself. The menu of a step can rename, duplicate, move and delete it, and set the view it is shown from. Each step has room for notes.</p>
-          <p>When you change an earlier step, the later ones are marked as out of date. So are steps that were made from a surface that has been corrected or built again since. <strong>Update</strong> repeats their operations on the changed anatomy. A flap that you turned by hand keeps its angle, and a structure that you moved stays where you put it. Steps with work that cannot be repeated, such as sculpting or cutting a structure apart, are left as they are, and NeurOptra names them. Look at all of these steps again afterwards.</p>
+          <p>When you change an earlier step, the later ones are marked as out of date. So are steps that were made from a surface that has been corrected or built again since. <strong>Update</strong> repeats their operations on the changed anatomy. A flap that you turned by hand keeps its angle, and a structure that you moved stays where you put it. If an operation cannot be repeated, no step is updated, and the message says what to do. Steps with work that cannot be repeated, such as sculpting or cutting a structure apart, are left as they are, and NeurOptra names them. Look at all of these steps again afterwards.</p>
           <p>A plan keeps the surface that it began with. If the tumor of the case has a newer one, <strong>Use the current surface</strong> under <strong>Extent of resection</strong> puts it into the plan.</p>
           <p>Play the steps with <Kbd>Space</Kbd>, or go through them with <Kbd>←</Kbd> and <Kbd>→</Kbd>. On a narrow screen, the button <strong>Details</strong> beside the steps opens the notes and what is out of date.</p>
         </>

@@ -223,13 +223,6 @@ class _Basis:
     doubled: bool  # whether the volume of what the plan shows of it can count parts of it twice
 
     @property
-    def volume(self) -> str:
-        if self.version.volume_ml is None:
-            return "Open surface"
-        remarks = [self.resized, figures.TWICE if self.doubled else ""]
-        return ", ".join([amount(self.version.volume_ml, "mL"), *filter(None, remarks)])
-
-    @property
     def created(self) -> bool:
         return self.mesh.origin == "simulation"
 
@@ -257,8 +250,21 @@ def _review(mesh: Mesh, version_id: str, known: Provenance, masks: dict[str, str
     return REVIEW[status]
 
 
+def _volume(basis: _Basis, content: PlanContent, volumes: dict[str, float | None]) -> str:
+    flaps = [item for step in content.steps for item in step.objects if item.folded]
+    flap = next((item for item in flaps if item.version_id == basis.version.id), None)
+    volume, state = figures.volume_as_cut(flap, volumes) if flap else (basis.version.volume_ml, "")
+    if volume is None:
+        return "Open surface"
+    remarks = [basis.resized, figures.TWICE if basis.doubled else ""]
+    return ", ".join([f"{amount(volume, 'mL')} {state}".strip(), *filter(None, remarks)])
+
+
 def _structures(
-    bases: Sequence[_Basis], content: PlanContent, placed: dict[str, dict[int, str]]
+    bases: Sequence[_Basis],
+    content: PlanContent,
+    placed: dict[str, dict[int, str]],
+    volumes: dict[str, float | None],
 ) -> list[Structure]:
     return [
         Structure(
@@ -267,7 +273,7 @@ def _structures(
             color=item.mesh.color,
             source=item.source,
             review=item.review,
-            volume=item.volume,
+            volume=_volume(item, content, volumes),
             state=_state(item.mesh, content, placed[item.mesh.id]),
             critical=item.mesh.id in content.critical,
             created=item.created,
@@ -602,7 +608,7 @@ def gather(
         trajectories=trajectories,
         original=[value for value in content.measurements if not value.simulated],
         simulated=[value for value in content.measurements if value.simulated],
-        structures=_structures(bases, content, placements),
+        structures=_structures(bases, content, placements, volumes),
         series=series,
         checks=_checks(content, bases, series, case, _not_in_model(db, case, bases)),
         limitations=limitations.listed(

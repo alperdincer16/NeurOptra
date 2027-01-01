@@ -8,14 +8,14 @@ import { along, dist, dot, frameMatrix, multiply, normalize, scale, sub, transfo
 import { aimAt, live } from '../engine/live';
 import type { Capsule } from '../engine/scene-renderer';
 import { applyBox, applyCorridor, clearAccess, placeBox, setBox, showCorridor, useSpineBox } from '../state/access';
-import type { Tissue } from '../state/anatomy';
-import { useCase } from '../state/case';
+import { tissueOf, type Tissue } from '../state/anatomy';
+import { findMesh, useCase } from '../state/case';
 import { carve, drop, finish, isCarving, rest } from '../state/carving';
 import { drillReference, referenceSurface } from '../state/drill-reference';
 import { sayLocked } from '../state/edit';
 import { currentStage, stageObjectOf } from '../state/plan';
 import { layersAbove } from '../state/outline';
-import { boxMatrix, objectsOf } from '../state/surgery';
+import { boxMatrix, objectsOf, removalStep } from '../state/surgery';
 import { options, setOptions } from '../state/tool-options';
 import { setView, useView, view } from '../state/view';
 import { drawDot } from '../views/pane';
@@ -78,7 +78,7 @@ interface Held {
   last: Vec3 | null;
   timer: ReturnType<typeof setInterval>;
 }
-interface Handpiece { id: 'drill' | 'resect'; meant(): StageObject[]; radius(): number; label(): string; shape(center: Vec3, last: Vec3 | null, axis: Vec3): ToolSolid; depth(): number; missing: string }
+interface Handpiece { id: 'drill' | 'resect'; meant(): StageObject[]; radius(): number; label(meshId: string): string; shape(center: Vec3, last: Vec3 | null, axis: Vec3): ToolSolid; depth(): number; missing: string }
 let held: Held | null = null;
 let hovered: ToolPointer | null = null;
 const unlocked = (objects: StageObject[]): string[] => objects.filter((o) => !o.locked).map((o) => o.mesh_id);
@@ -92,6 +92,11 @@ function hasNone({ meant, missing }: Handpiece): boolean {
   else toast.info(missing);
   return true;
 }
+/** What an operation is called: after what the tool is made for, or after the other structure that was chosen for it. */
+const named = (meshId: string, verb: string, tissue: Tissue, usual: string): string => {
+  const mesh = findMesh(meshId);
+  return !mesh || tissueOf(mesh.structure) === tissue ? usual : `${verb} ${mesh.name}`;
+};
 
 const DRILL_HINT = 'Hold on the bone to drill; keep still to go deeper. Drag beside it to turn the view. Shift+wheel changes the size.';
 /** While a depth limit is set: why the drill does not cut where it is held, or that it cuts there without a limit */
@@ -162,7 +167,7 @@ function bite(tool: Handpiece): void {
     }
   }
   say(p.on === 'slice' && tool.depth() > 0 ? 'slice' : null);
-  carve(targets, tool.shape(made.center, made.from, axis), tool.label(), tool.id === 'resect' ? 'resection' : useCase.getState().case?.region?.startsWith('spine') ? 'bone_removal' : 'skull_base_drilling');
+  carve(targets, tool.shape(made.center, made.from, axis), tool.label(targets[0]), removalStep(targets[0]));
   held.last = made.center;
 }
 
@@ -171,7 +176,7 @@ const HANDPIECES: Handpiece[] = [
     id: 'drill',
     meant: () => meantBy(options().drill.targets, 'bone'),
     radius: () => options().drill.diameterMm / 2,
-    label: () => options().drill.step || 'Drill',
+    label: (meshId) => named(meshId, 'Drill', 'bone', options().drill.step || 'Drill'),
     depth: () => options().drill.depthMm,
     shape(center, last, axis) {
       const { burr, diameterMm } = options().drill;
@@ -186,7 +191,7 @@ const HANDPIECES: Handpiece[] = [
     id: 'resect',
     meant: () => meantBy(options().resect.targets, 'tumor'),
     radius: () => options().resect.diameterMm / 2,
-    label: () => 'Aspirate tumor',
+    label: (meshId) => named(meshId, 'Aspirate', 'tumor', 'Aspirate tumor'),
     depth: () => 0,
     shape: (center, last) => ({ kind: 'capsule', a: last ?? center, b: center, radius: options().resect.diameterMm / 2 }),
     missing: 'No tumor in this step',

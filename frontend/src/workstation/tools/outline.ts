@@ -6,7 +6,7 @@ import { add, cross, dist, dot, lerp, normalize, pathLength, perpendicular, resa
 import { aimAt } from '../engine/live';
 import { useCase } from '../state/case';
 import { sayLocked } from '../state/edit';
-import { applyOutline, drawOutline, isCruciate, layerObjects, layersAbove, LAYER_OF, lockedLayers, moveControl, outlineDraft, placeShape, setDraft, tissueNames, usesPreset, type OutlineTool } from '../state/outline';
+import { applyOutline, drawOutline, isBase, isCruciate, isOnlyCut, layerObjects, layersAbove, LAYER_OF, lockedLayers, moveControl, outlineDraft, placeShape, setDraft, tissueNames, usesPreset, type OutlineTool } from '../state/outline';
 import { options, setOptions, type ToolOptions } from '../state/tool-options';
 import { setView } from '../state/view';
 import { drawDot, drawPlate, strokeLine } from '../views/pane';
@@ -26,14 +26,14 @@ const PLACE: Record<Exclude<OutlineTool, 'incision'>, string> = {
 };
 const DRAW: Record<OutlineTool, string> = {
   incision: 'Draw the incision on the skin, or click its points one by one. Enter cuts.',
-  muscle: PLACE.muscle,
+  muscle: 'Draw the line on the muscle, or click its points one by one. Enter cuts.',
   craniotomy: 'Draw around the bone flap, or click its corners one by one. Enter cuts.',
   dura: 'Draw the incision on the dura. Enter cuts.',
 };
 export function showHint(tool: OutlineTool): void {
   const burr = tool === 'craniotomy' && options().craniotomy.shape === 'burr';
   const place = tool === 'incision' ? `${incisionPreset(options().incision.preset)?.place} Then drag its points. Enter cuts.` : PLACE[tool];
-  setView({ hint: burr ? 'Click on the bone for every burr hole. Enter drills them.' : usesPreset(tool) ? place : DRAW[tool] });
+  setView({ hint: burr ? 'Click on the bone for every burr hole. Enter drills them.' : usesPreset(tool) || isBase(tool) ? place : DRAW[tool] });
 }
 /** Corners that can be dragged: of a drawn line, or of a placed shape. */
 function controlAt(p: ToolPointer): number | null {
@@ -50,7 +50,7 @@ function controlAt(p: ToolPointer): number | null {
   return best;
 }
 const isClosed = (tool: OutlineTool, points: Vec3[]): boolean =>
-  tool === 'craniotomy' || (tool !== 'muscle' && points.length > 3 && dist(points[0], points[points.length - 1]) < Math.min(12, pathLength(points) * 0.12));
+  tool === 'craniotomy' || (!isBase(tool) && points.length > 3 && dist(points[0], points[points.length - 1]) < Math.min(12, pathLength(points) * 0.12));
 
 for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
   const burrOnly = () => id === 'craniotomy' && options().craniotomy.shape === 'burr';
@@ -85,7 +85,7 @@ for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
         return;
       }
       // With a preset or an existing line, dragging turns the view and a click places or adds.
-      if (!p.hit || usesPreset(id) || burrOnly() || (outlineDraft() && id !== 'muscle')) return false;
+      if (!p.hit || usesPreset(id) || burrOnly() || (outlineDraft() && !isBase(id))) return false;
       stroke = { meshId: p.hit.id, points: [p.hit.point] };
     },
     move(p) {
@@ -95,7 +95,7 @@ for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
         return;
       }
       if (!stroke || !p.hit || p.hit.id !== stroke.meshId) return;
-      if (id === 'muscle') stroke.points = [stroke.points[0], p.hit.point];
+      if (isBase(id)) stroke.points = [stroke.points[0], p.hit.point];
       else if (dist(p.hit.point, stroke.points[stroke.points.length - 1]) > 1) stroke.points.push(p.hit.point);
       redrawOverlays();
     },
@@ -105,7 +105,7 @@ for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
       stroke = null;
       if (!done) return;
       const length = pathLength(done.points);
-      if (id === 'muscle') return length > 5 ? drawOutline(id, done.meshId, done.points, false) : redrawOverlays();
+      if (isBase(id)) return length > 5 ? drawOutline(id, done.meshId, done.points, false) : redrawOverlays();
       if (length < 6) return drawOutline(id, done.meshId, [done.points[0]], isClosed(id, done.points));
       const closed = isClosed(id, done.points);
       drawOutline(id, done.meshId, resample(done.points, Math.min(14, Math.max(4, length / 14)), closed), closed);
@@ -116,7 +116,7 @@ for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
       const draft = outlineDraft();
       if (burrOnly()) return drawOutline(id, p.hit.id, draft?.meshId === p.hit.id ? [...draft.controls, p.hit.point] : [p.hit.point], false);
       if (usesPreset(id)) return placeShape(id, p.hit.id, p.hit.point, p.hit.normal);
-      if (draft && draft.meshId === p.hit.id && id !== 'muscle') drawOutline(id, draft.meshId, [...draft.controls, p.hit.point], draft.closed);
+      if (draft && draft.meshId === p.hit.id && !isBase(id)) drawOutline(id, draft.meshId, [...draft.controls, p.hit.point], draft.closed);
     },
     hover(p) {
       const now = controlAt(p);
@@ -189,9 +189,9 @@ function drawDraft(ctx: CanvasRenderingContext2D, pane: ScenePane): void {
     for (const cut of [[a, projection.project(line[0]), b], [c, projection.project(line[line.length - 1]), d]]) strokeLine(ctx, cut, COLOR, { width: 2.5 });
     for (const base of [[a, c], [b, d]]) strokeLine(ctx, base, COLOR, { width: 1.2, dash: [4, 4] });
   }
-  const hinged = !closed && !cruciate && !draft.arms && draft.tool !== 'muscle' && line.length > 2 && (draft.tool !== 'incision' || options().incision.action === 'flap');
+  const hinged = !closed && !cruciate && !draft.arms && draft.tool !== 'muscle' && line.length > 2 && (draft.tool !== 'incision' || !isOnlyCut(options().incision));
   if (hinged) strokeLine(ctx, [line[line.length - 1], ...(draft.closing ?? []), line[0]].map((q) => projection.project(q)), COLOR, { width: 1.2, dash: [4, 4] });
-  if (draft.tool === 'muscle' && line.length > 1) {
+  if (isBase(draft.tool) && line.length > 1) {
     const middle = lerp(line[0], line[line.length - 1], 0.5);
     const along = normalize(sub(line[line.length - 1], line[0]));
     let up = cross(along, normals[0] ?? [1, 0, 0]);
@@ -214,7 +214,7 @@ function drawDraft(ctx: CanvasRenderingContext2D, pane: ScenePane): void {
     drawDot(ctx, s.x, s.y, i === hovered || i === dragging ? '#ffffff' : COLOR, i === hovered || i === dragging ? 6 : 4);
   });
   ctx.globalAlpha = 1;
-  if (line.length > 1 && draft.tool !== 'muscle') {
+  if (line.length > 1 && !isBase(draft.tool)) {
     const s = projection.project(line[0]);
     drawPlate(ctx, `${(pathLength(closed ? [...line, line[0]] : line) / 10).toFixed(1)} cm`, s.x + 34, s.y - 14, COLOR, true);
   }

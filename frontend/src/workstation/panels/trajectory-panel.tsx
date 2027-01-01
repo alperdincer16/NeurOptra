@@ -17,7 +17,7 @@ import { openMeaning } from '../state/distances';
 import { isEstimated } from '../state/kept';
 import { canalBreach, isMarginKept, keepMargin, marginTone, onlyRenamed, outdatedMargins, passingText, summaryTone, updateMargins } from '../state/margins';
 import { currentStage, usePlan, useStage } from '../state/plan';
-import { removeTrajectory, updateTrajectory } from '../state/objects';
+import { preferTrajectory, removeTrajectory, updateTrajectory } from '../state/objects';
 import { acpcCoordinates, formatAcPc, type AcPc } from '../state/stereotaxy';
 import { options, setOptions, useOptions } from '../state/tool-options';
 import { setView, useView, view } from '../state/view';
@@ -88,7 +88,7 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
     <>
       <Section title={t.name} id="ws-trajectory" actions={
         <>
-          <IconButton size="sm" label={t.preferred ? 'Preferred approach' : 'Mark as preferred'} active={t.preferred} onClick={() => updateTrajectory(t.id, { preferred: !t.preferred }, 'Preferred approach', false)}><Star size={14} className={clsx(t.preferred && 'fill-current')} /></IconButton>
+          <IconButton size="sm" label={t.preferred ? 'Preferred approach' : 'Mark as preferred'} active={t.preferred} onClick={() => preferTrajectory(t.id)}><Star size={14} className={clsx(t.preferred && 'fill-current')} /></IconButton>
           <IconButton size="sm" label="Delete trajectory" onClick={() => removeTrajectory(t.id)}><Trash2 size={14} /></IconButton>
         </>
       }>

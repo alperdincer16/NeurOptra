@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GeometryClient } from '@/lib/geometry/client';
 import { CallStopped, connect, type WorkerLike } from '@/lib/geometry/rpc';
 import { icosphere } from '@/lib/geometry/testing/shapes';
-import { onCalculating, stopCalculation, watchCalls } from './calculations';
+import { onCalculating, stopCalculation, timesStopped, uncounted, watchCalls } from './calculations';
 import { Session } from './session';
 
 // Without a graphics card
@@ -84,6 +84,18 @@ describe('an engine whose calls are counted', () => {
     expect(stopCalculation(client)).toBe(false);
     answer({ ok: true, result: 'the stroke' });
     expect(await stroke).toBe('the stroke');
+  });
+
+  it('is not calculating for a task while it stores the strokes, and a task that is stopped takes that along', async () => {
+    const client = watchCalls(engine());
+    const tell = vi.fn();
+    onCalculating(client, tell);
+    const stored = expect(uncounted(client).measure(ball)).rejects.toThrow(CallStopped);
+    expect(tell).not.toHaveBeenCalled();
+    expect([stopCalculation(client), timesStopped(client)]).toEqual([false, 0]);
+    const stopped = expect(client.quality(ball)).rejects.toThrow(CallStopped);
+    expect([stopCalculation(client), timesStopped(client)]).toEqual([true, 1]);
+    await Promise.all([stored, stopped]);
   });
 
   it('can be stopped, and works on afterwards', async () => {

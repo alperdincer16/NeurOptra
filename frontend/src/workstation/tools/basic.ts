@@ -208,6 +208,7 @@ function finish(): void {
     if (on === '3d' && mesh) {
       const patch = SURFACE_PATHS.patch(mesh, points);
       if (patch) addMeasurement('surface_area', patch.areaMm2 / 100, 'cm²', patch.outline, p);
+      else toast.info('Nothing was measured', { description: 'The outline encloses no part of the surface. Draw it again.' });
     } else addMeasurement('image_area', outlineArea(points) / 100, 'cm²', points, p);
   } else return;
   draft = null;

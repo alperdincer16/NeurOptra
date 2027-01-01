@@ -45,6 +45,30 @@ export function follow(meshId: string, points: Vec3[], closed: boolean, spacing 
   return out;
 }
 
+/** Triangles with a longer edge are divided where an outline crosses them, into parts of this size. Surfaces made from images have few of them, imported ones can have nothing else. */
+const LARGE_MM = 3;
+const PART_MM = 1.5;
+
+type Flat = [number, number];
+const twiceArea = (p: Flat[]): number => p.reduce((sum, [x, y], i) => { const [u, v] = p[(i + 1) % p.length]; return sum + x * v - u * y; }, 0);
+/** Share of a flat triangle that lies inside of an outline: what is left of the outline between the three sides. */
+function enclosed(triangle: Flat[], outline: Flat[]): number {
+  const whole = twiceArea(triangle);
+  if (!whole) return 0;
+  let rest = outline;
+  triangle.forEach((from, i) => {
+    const to = triangle[(i + 1) % 3];
+    const side = (p: Flat) => ((to[0] - from[0]) * (p[1] - from[1]) - (to[1] - from[1]) * (p[0] - from[0])) * Math.sign(whole);
+    rest = rest.flatMap((p, k) => {
+      const q = rest[(k + 1) % rest.length];
+      const [at, next] = [side(p), side(q)];
+      const t = at / (at - next);
+      return [...(at >= 0 ? [p] : []), ...(at >= 0 !== next >= 0 ? [[p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t] as Flat] : [])];
+    });
+  });
+  return Math.min(1, Math.abs(twiceArea(rest) / whole));
+}
+
 /**
  * Surface enclosed by an outline: triangles reached from its middle without crossing the
  * "fence" that stands on the outline along the surface normals. Triangles on the fence count by
@@ -67,7 +91,7 @@ export function patch(meshId: string, points: Vec3[]): { areaMm2: number; outlin
   const y = cross(axis, x);
   const reach = Math.max(...local.map((p) => dist(p, middle)));
   const pole = add(middle, scale(axis, -Math.max(30, reach * 1.4)));
-  const flat = (p: Vec3): [number, number] => {
+  const flat = (p: Vec3): Flat => {
     const d = sub(p, pole);
     const h = Math.max(1e-3, dot(d, axis));
     const lateral = sub(d, scale(axis, dot(d, axis)));
@@ -77,6 +101,8 @@ export function patch(meshId: string, points: Vec3[]): { areaMm2: number; outlin
   };
   const polygon = local.map(flat);
   const inside = (p: Vec3): boolean => {
+    // Never wrap around to the far side of the head.
+    if (dist(p, middle) > reach * 2.5) return false;
     const [u, v] = flat(p);
     let hit = false;
     for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
@@ -84,32 +110,51 @@ export function patch(meshId: string, points: Vec3[]): { areaMm2: number; outlin
     }
     return hit;
   };
+  /** Share of a triangle inside. A large one is halved along the outline, until its parts are small enough to be cut by it. */
+  const shareOf = (corners: [Vec3, Vec3, Vec3], whole = true): number => {
+    const share = corners.filter(inside).length / 3;
+    const [a, b, c] = corners;
+    const lengths = [dist(b, c), dist(c, a), dist(a, b)];
+    const longest = Math.max(...lengths);
+    if (whole && !(longest > LARGE_MM)) return share;
+    const mid = scale(add(add(a, b), c), 1 / 3);
+    // The points of the outline are 1.5 mm apart.
+    const around = Math.max(...corners.map((p) => dist(p, mid))) + 1;
+    if (share % 1 === 0 && inside(mid) === (share === 1) && local.every((p) => dist(p, mid) > around)) return share;
+    if (!(longest > PART_MM)) return enclosed(corners.map(flat), polygon);
+    const k = lengths.indexOf(longest);
+    const [tip, from, to] = [corners[k], corners[(k + 1) % 3], corners[(k + 2) % 3]];
+    const half = lerp(from, to, 0.5);
+    return (shareOf([tip, from, half], false) + shareOf([tip, half, to], false)) / 2;
+  };
   const { positions, indices } = surface.data;
   const { triangleNeighbors } = topologyOf(surface.data);
   const vertex = (i: number): Vec3 => [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
-  const seed = surface.closest(center).face;
-  const seen = new Set<number>([seed]);
-  const stack = [seed];
+  const seen = new Set<number>();
   const faces: number[] = [];
   let area = 0;
-  while (stack.length) {
-    const f = stack.pop()!;
-    const [a, b, c] = [0, 1, 2].map((k) => vertex(indices[f * 3 + k]));
-    const share = (Number(inside(a)) + Number(inside(b)) + Number(inside(c))) / 3;
-    if (!share) continue;
-    // Never wrap around to the far side of the head.
-    if (dist(a, middle) > reach * 2.5) continue;
-    const m = (p: Vec3) => transformPoint(surface.toWorld, p);
-    area += (norm(cross(sub(m(b), m(a)), sub(m(c), m(a)))) / 2) * share;
-    if (share > 0.5) faces.push(f);
-    for (let k = 0; k < 3; k++) {
-      const n = triangleNeighbors[f * 3 + k];
-      if (n !== 0xffffffff && !seen.has(n)) {
-        seen.add(n);
-        stack.push(n);
+  // The middle of a crescent lies outside of it. Its own points lead to what it encloses.
+  for (const start of [center, ...points]) {
+    if (area) break;
+    const stack = [surface.closest(start).face].filter((f) => !seen.has(f));
+    stack.forEach((f) => seen.add(f));
+    while (stack.length) {
+      const f = stack.pop()!;
+      const corners = [0, 1, 2].map((k) => vertex(indices[f * 3 + k])) as [Vec3, Vec3, Vec3];
+      const share = shareOf(corners);
+      if (!share) continue;
+      const [a, b, c] = corners.map((p) => transformPoint(surface.toWorld, p));
+      area += (norm(cross(sub(b, a), sub(c, a))) / 2) * share;
+      if (share > 0.5) faces.push(f);
+      for (let k = 0; k < 3; k++) {
+        const n = triangleNeighbors[f * 3 + k];
+        if (n !== 0xffffffff && !seen.has(n)) {
+          seen.add(n);
+          stack.push(n);
+        }
       }
     }
   }
-  return faces.length ? { areaMm2: area, outline, faces: new Uint32Array(faces).sort() } : null;
+  return area ? { areaMm2: area, outline, faces: new Uint32Array(faces).sort() } : null;
 }
 export const SURFACE_PATHS = { follow, patch };

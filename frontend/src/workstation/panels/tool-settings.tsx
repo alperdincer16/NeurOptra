@@ -15,11 +15,11 @@ import { useCarving } from '../state/carving';
 import { findMesh, useCase } from '../state/case';
 import { applyCut, cancelCut, showCut, useCut } from '../state/cut';
 import { changeSelection, editable, sayLocked, setSelection, useEdit } from '../state/edit';
-import { applyOutline, coveredBy, lastIncision, lockedLayers, reflectLastIncision, refreshOutline, setDraft, useOutline, usesPreset, type OutlineTool } from '../state/outline';
+import { applyOutline, coveredBy, heldOpenBy, isOnlyCut, lastIncision, lockedLayers, reflectLastIncision, refreshOutline, setDraft, useOutline, usesPreset, type OutlineTool } from '../state/outline';
 import { PLAYING, runOperation, useBusy } from '../state/operations';
 import { usePlan, useStage } from '../state/plan';
-import { lockedAround, objectsOf, resect, SPINE_LABELS, tissueAround } from '../state/surgery';
-import { setOptions, useOptions, type ToolOptions } from '../state/tool-options';
+import { lockedAround, objectsOf, removalStep, resect, scalpFlaps, SPINE_LABELS, tissueAround } from '../state/surgery';
+import { setOptions, technique, useOptions, type ToolOptions } from '../state/tool-options';
 import { setView, useView } from '../state/view';
 import { usePlayer } from '../timeline/player';
 import { toolInfo } from '../tools/catalog';
@@ -310,7 +310,7 @@ function IncisionSettings() {
   const slit = !!preset?.slit;
   return (
     <>
-      <SelectField small ariaLabel="Shape of the incision" value={o.preset} onChange={(key) => set({ preset: key as typeof o.preset, sizeMm: incisionPreset(key)?.sizeMm ?? o.sizeMm }, true)} options={[
+      <SelectField small ariaLabel="Shape of the incision" value={o.preset} onChange={(key) => set({ preset: key as typeof o.preset, sizeMm: incisionPreset(key)?.sizeMm ?? o.sizeMm, spreadMm: null }, true)} options={[
         { value: 'free', label: 'Draw freehand', description: 'Any line on the skin' }, ...INCISIONS.filter((p) => p.region === 'any' || !spinal).map((p) => ({ value: p.key, label: p.label, description: p.description })),
       ]} />
       {preset && (
@@ -322,9 +322,9 @@ function IncisionSettings() {
       )}
       <Num label="Width of the cut" tip="Tissue the blade and coagulation take away." value={o.widthMm} min={0.2} max={6} step={0.1} onChange={(widthMm) => set({ widthMm })} />
       {!slit && <Segmented size="sm" ariaLabel="After the incision" className="flex w-full" value={o.action} onChange={(action) => set({ action })} options={[{ value: 'flap', label: 'Cut and reflect flap' }, { value: 'incise', label: 'Only cut' }]} />}
-      {!slit && o.action === 'flap' && <FlapShape angleDeg={o.angleDeg} bendRadiusMm={o.bendRadiusMm} onChange={(change) => set(change)} />}
+      {isOnlyCut(o) ? <Slider label="Held open by" value={heldOpenBy(o)} min={0} max={60} step={1} format={mm} onChange={(spreadMm) => set({ spreadMm })} /> : <FlapShape angleDeg={o.angleDeg} bendRadiusMm={o.bendRadiusMm} onChange={(change) => set(change)} />}
       {!spinal && <Switch label="Include the muscle" description="One layer, for a myocutaneous flap" checked={o.withMuscle} onChange={(withMuscle) => set({ withMuscle })} />}
-      <OutlineActions tool="incision" label={slit || o.action === 'incise' ? 'Cut' : 'Cut and reflect'} idle={preset?.place ?? 'Draw on the skin, or click point by point.'} />
+      <OutlineActions tool="incision" label={isOnlyCut(o) ? 'Cut' : 'Cut and reflect'} idle={preset?.place ?? 'Draw on the skin, or click point by point.'} />
       {open && <div><Apply onClick={() => void reflectLastIncision()}>Reflect a flap along the last incision</Apply></div>}
     </>
   );
@@ -332,17 +332,34 @@ function IncisionSettings() {
 
 function MuscleSettings() {
   const [o, set] = useOutlineOptions('muscle');
+  const turned = scalpFlaps(useStage().objects).length > 0;
+  const superficial = o.technique !== 'submuscular';
+  const action = <Segmented size="sm" ariaLabel="What the line does" className="flex w-full" value={o.action} onChange={(next) => set({ action: next }, true)} options={[{ value: 'detach', label: 'Detach and reflect' }, { value: 'cut', label: 'Cut along a line' }]} />;
+  if (o.action === 'cut') {
+    return (
+      <>
+        {action}
+        <Num label="Width of the cut" tip="Tissue the blade and coagulation take away." value={o.widthMm} min={0.2} max={6} step={0.1} onChange={(widthMm) => set({ widthMm })} />
+        <Slider label="Held open by" value={o.spreadMm} min={0} max={60} step={1} format={mm} onChange={(spreadMm) => set({ spreadMm })} />
+        <OutlineActions tool="muscle" label="Cut" idle="Draw on the muscle, or click point by point." />
+        <Note>Cut from edge to edge to leave a cuff. What the line separates from the base stays on the bone when the muscle is detached.</Note>
+      </>
+    );
+  }
   return (
     <>
-      <SelectField small ariaLabel="Technique" value={o.technique} onChange={(v) => set({ technique: v as typeof o.technique })} options={[
+      {action}
+      <SelectField small ariaLabel="Technique" value={o.technique} onChange={(v) => set(technique(v as typeof o.technique))} options={[
         { value: 'submuscular', label: 'Submuscular', description: 'The whole muscle is taken off the bone' },
-        { value: 'interfascial', label: 'Interfascial', description: 'A superficial layer of set thickness goes with the scalp' },
-        { value: 'subfascial', label: 'Subfascial', description: 'The outer layer is lifted, then the muscle' },
+        { value: 'interfascial', label: 'Interfascial', description: 'The thin superficial layer is turned back with the scalp.' },
+        { value: 'subfascial', label: 'Subfascial', description: 'Everything above the muscle fibers is turned back with the scalp. Detach the muscle afterwards with Submuscular.' },
       ]} />
-      {o.technique !== 'submuscular' && <Num label="Superficial layer" value={o.layerMm} min={0.5} max={10} step={0.5} onChange={(layerMm) => set({ layerMm })} />}
-      <FlapShape angleDeg={o.angleDeg} bendRadiusMm={o.bendRadiusMm} onChange={(change) => set(change)} />
+      {superficial && <Num label="Superficial layer" value={o.layerMm} min={0.5} max={10} step={0.5} onChange={(layerMm) => set({ layerMm })} />}
+      {superficial && turned
+        ? <Note>The layer turns with the scalp flap that lay over it, by the same angle.</Note>
+        : <FlapShape angleDeg={o.angleDeg} bendRadiusMm={o.bendRadiusMm} onChange={(change) => set(change)} />}
       <OutlineActions tool="muscle" label="Detach and reflect" idle="Draw a line across the lower part of the muscle. That is where the flap stays attached." />
-      {o.technique !== 'submuscular' && <Note>Fascia and fat pad are too thin to be segmented on routine images. The layer is a fixed distance below the muscle’s surface, not a detected plane.</Note>}
+      {superficial && <Note>Fascia and fat pad are too thin to be segmented on routine images. The layer is a fixed distance below the muscle’s surface, not a detected plane. Its thickness is a value to start with, not a measured one.</Note>}
     </>
   );
 }
@@ -446,8 +463,10 @@ function DrillSettings() {
   const { active, writing, lastRemovedMl } = useCarving();
   const spinal = useCase((s) => s.case?.region?.startsWith('spine') ?? false);
   const { objects } = useStage();
-  useView((s) => s.selectedMesh); // what is drilled can follow the selection
+  const selected = useView((s) => s.selectedMesh); // what is drilled can follow the selection
+  const mesh = useCase((s) => s.meshes.find((m) => m.id === selected));
   const meant = meantBy(o.targets, 'bone');
+  const other = o.targets === 'selected' && mesh && tissueOf(mesh.structure) !== 'bone' && !meant.some((x) => x.locked) ? mesh.name : null;
   const soft = meant.some((x) => tissueOf(findMesh(x.mesh_id)?.structure ?? '') !== 'bone');
   const set = (change: Partial<typeof o>) => setOptions('drill', change);
   const known = STEPS.filter((s) => (s.group === 'spinal') === spinal);
@@ -460,6 +479,7 @@ function DrillSettings() {
       <Slider label="Diameter" value={o.diameterMm} min={0.5} max={16} step={0.5} format={mm} onChange={(diameterMm) => set({ diameterMm })} />
       <Num label="Depth limit" tip="Farthest below the surface as it was before drilling, along the line of sight. Does not apply on slices. 0 means no limit." value={o.depthMm} min={0} max={60} step={1} onChange={(depthMm) => set({ depthMm })} />
       <Pair label="Drills"><Segmented size="sm" ariaLabel="What the drill cuts" value={o.targets} onChange={(targets) => set({ targets })} options={[{ value: 'bone', label: 'All bone' }, { value: 'selected', label: 'Selected' }]} /></Pair>
+      {other && <Banner tone="warn" title="The selected structure is not bone">The drill cuts {other} all the same. The step and the report then name {other}, not the bone that is set above.</Banner>}
       <Removed ml={lastRemovedMl} busy={active || writing} />
       <LeftLocked objects={[...meant.filter((x) => x.locked), ...(soft ? lockedAround(objects, meant.map((x) => x.mesh_id)) : [])]} />
       <Note>The name goes with the removed volume into the step and the report. {o.targets === 'bone' ? 'Only bone is cut, so watch the slices for what lies behind.' : 'Only the selected structure is cut, so watch the slices for what lies behind. If it is not bone, what is removed is also cut out of brain and edema that are shown and not locked.'}</Note>
@@ -517,7 +537,7 @@ function ResectSettings() {
   const run = () => {
     if (!target || o.method === 'aspirate') return;
     if (target.locked) return sayLocked(target);
-    void runOperation(resect, { meshId: target.mesh_id, method: o.method, rimMm: o.rimMm, corridor: o.method === 'exposed' ? currentCorridor() : null, around: tissueAround(stage.objects, [target.mesh_id]) }, 'Resecting');
+    void runOperation(resect, { meshId: target.mesh_id, method: o.method, rimMm: o.rimMm, corridor: o.method === 'exposed' ? currentCorridor() : null, around: tissueAround(stage.objects, [target.mesh_id]) }, 'Resecting', removalStep(target.mesh_id));
   };
   const path = corridorPath();
   return (

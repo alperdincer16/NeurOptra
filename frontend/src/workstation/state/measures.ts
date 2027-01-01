@@ -14,7 +14,7 @@ import { tissueOf } from './anatomy';
 import { useCase } from './case';
 import { finalId } from './ids';
 import { baseVersion } from './operations';
-import { onFinalIds, stageObjectOf, usePlan } from './plan';
+import { onFinalIds, planData, stageObjectOf, usePlan } from './plan';
 import { referencedIds } from './plan-data';
 import { useView, view } from './view';
 
@@ -73,6 +73,14 @@ export function volumeScale(m: number[]): number {
 export const resizedBefore = (first: Placed, shown: Placed): number =>
   shown.version_id === first.version_id && volumeScale(shown.transform) === 1 ? 1 : volumeScale(first.transform);
 type Placed = Pick<StageObject, 'version_id' | 'transform'>;
+/**
+ * A flap as it was cut, whose size is given: the fold stretches one side of it and changes its volume.
+ * Null for what is no flap, and for a flap whose folded shape an operation has changed since.
+ */
+export function beforeFolding(object: StageObject, { stages }: PlanData = planData()): Placed | null {
+  const reshaped = (stage: PlanStage) => stage.operations.some(({ changes }) => changes.some((c) => c.after_version_id === object.version_id && c.before_version_id !== null));
+  return object.flap && !stages.some(reshaped) ? { version_id: object.flap.rest_version_id, transform: object.transform } : null;
+}
 const sizeKey = (o: Placed): string => (scaled(o.transform) ? `${o.version_id}|${o.transform.map((v) => v.toFixed(5)).join(',')}` : o.version_id);
 
 /** Known size of a surface, without starting to compute it. The server measured what it stores. */

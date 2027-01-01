@@ -550,6 +550,23 @@ describe('flaps with a drawn base', () => {
     expect(boundsOf(flap).min[0]).toBeGreaterThan(-6);
     expect(enclosedVolume(rest)!).toBeCloseTo(10 * 60 * 70 * 2 - volumeMm3, 0);
   });
+  it('leaves what earlier cuts have separated from the base, and takes both halves that hang on it', async () => {
+    // A T: cut across at z = 20 and from there down to the lower edge. The cuff above it has a cavity.
+    const halves = [-1, 1].map((side) => box([10, 29.25, 54.25], 12, [0, side * 15.375, -7.875]));
+    const hole = box([4, 4, 4], 2, [0, 10, 28]);
+    const cuff = [box([10, 60, 14.25], 12, [0, 0, 27.875]), { positions: hole.positions, indices: hole.indices.map((_, i, all) => all[i - (i % 3) + [0, 2, 1][i % 3]]) }];
+    const along = (n: number, at: (t: number) => Vec3) => ({ line: Array.from({ length: n }, (_, i) => at(i / (n - 1))), widthMm: 1.5 });
+    const cuts = [along(31, (t) => [5, -30 + 60 * t, 20]), along(28, (t) => [5, 0, 20 - 55 * t])];
+    const across = { hinge: [[5, -30, -10], [5, 30, -10]] as [Vec3, Vec3], outward: [1, 0, 0] as Vec3, free: [0, 0, 1] as Vec3 };
+    const { rest, flap, volumeMm3 } = await detachAbove(mergeMeshes([...halves, ...cuff]), { ...across, cuts });
+    closed(rest);
+    closed(flap);
+    expect(volumeMm3).toBeCloseTo(10 * 58.5 * 29.25, 0);
+    expect(boundsOf(flap).max[2]).toBeCloseTo(19.25, 3);
+    expect(enclosedVolume(rest)!).toBeCloseTo(10 * 58.5 * 25 + 10 * 60 * 14.25 - 64, 0);
+    // Pieces that no cut has separated belong together.
+    expect((await detachAbove(mergeMeshes([...halves, ...cuff]), across)).volumeMm3).toBeCloseTo(10 * 58.5 * 29.25 + 10 * 60 * 14.25 - 64, 0);
+  });
   it('separates a superficial layer', async () => {
     const { rest, flap, volumeMm3 } = await detachAbove(muscle, { hinge: [[5, -30, -10], [5, 30, -10]], outward: [1, 0, 0], free: [0, 0, 1], layerMm: 3 });
     closed(flap);

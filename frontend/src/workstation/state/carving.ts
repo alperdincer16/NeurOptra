@@ -7,6 +7,8 @@ import { toast } from '@/components/ui';
 import type { Matrix4Elements, PlanStage, StageKind, Vec3 } from '@/lib/api/types';
 import type { ToolSolid } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
+import { CallStopped } from '@/lib/geometry/rpc';
+import { timesStopped, uncounted } from '../calculations';
 import { live, setLive } from '../engine/live';
 import { GpuMesh, type Capsule } from '../engine/scene-renderer';
 import { session } from '../session';
@@ -31,6 +33,8 @@ interface Target {
   versionId: string;
   transform: Matrix4Elements;
   id: Promise<number>;
+  /** How often the engine had been stopped when it was given the structure, see `connected` */
+  stops: number;
   /** The structure in the world as these strokes found it */
   before: Promise<MeshData>;
   /** Where drilling began on it in the step; the removed bone surface is measured on that surface */
@@ -41,6 +45,8 @@ interface Target {
   waiting: ToolSolid[];
   /** Since the last exact result */
   all: ToolSolid[];
+  /** Since the structure was opened */
+  made: ToolSolid[];
   busy: boolean;
   focus: { min: Vec3; max: Vec3 } | null;
   shown: GpuMesh | null;
@@ -75,19 +81,38 @@ function open(stage: PlanStage, meshId: string): Target | null {
   if (!object || object.locked) return null;
   const data = session().meshes.exact(object.version_id);
   if (!data) return null;
-  const before = worldMesh(object);
-  const target: Target = {
-    meshId, versionId: object.version_id, transform: object.transform, volumeMm3: 0, large: data.indices.length / 3 > BLOCK_FROM, waiting: [], all: [], busy: false, focus: null, shown: null,
-    before, reference: drillReference(stage, object.mesh_id),
-    id: before.then(async (mesh) => {
-      const { id, volumeMm3 } = await session().geometry.carverOpen(mesh, findMesh(meshId)?.name);
+  return connect({
+    meshId, versionId: object.version_id, transform: object.transform, volumeMm3: 0, large: data.indices.length / 3 > BLOCK_FROM, waiting: [], all: [], made: [], busy: false, focus: null, shown: null,
+    before: worldMesh(object), reference: drillReference(stage, object.mesh_id),
+  });
+}
+/** The engine for the strokes. They are no part of the task that the user can stop meanwhile. */
+const engine = () => uncounted(session().geometry);
+/** Gives the structure to the engine, without what the strokes that are part of the shown surface have taken out of it. */
+function connect(unopened: Omit<Target, 'id' | 'stops'>): Target {
+  const geometry = engine();
+  const { waiting, made } = unopened;
+  const done = made.slice(0, made.length - waiting.length);
+  const target: Target = Object.assign(unopened, {
+    all: [...waiting], focus: null, stops: timesStopped(session().geometry),
+    id: unopened.before.then(async (mesh) => {
+      const { id, volumeMm3 } = await geometry.carverOpen(mesh, findMesh(target.meshId)?.name);
       target.volumeMm3 = volumeMm3;
+      if (done.length) await geometry.carverCommit(id, done);
       return id;
     }),
-  };
+  });
   target.id.catch(() => undefined);
   return target;
 }
+/** The structure in the engine. An engine that was stopped for another task is given it again. */
+const connected = (target: Target): Promise<number> => (target.stops === timesStopped(session().geometry) ? target : connect(target)).id;
+/** Repeats work for the strokes that ended only because another task was stopped. */
+const again = <R>(work: () => Promise<R>): Promise<R> =>
+  work().catch((error) => {
+    if (error instanceof CallStopped) return again(work);
+    throw error;
+  });
 
 /** Adds one movement of the tool to the structures it touches. */
 export const carve = (meshIds: string[], tool: ToolSolid, label: string, step: StageKind): void => add({ stageId: currentStage().id, meshIds, tool, label, step });
@@ -113,6 +138,7 @@ function add(stroke: Stroke): void {
     }
     target.waiting.push(tool);
     target.all.push(tool);
+    target.made.push(tool);
     // In a step that is not shown any more there is nothing to see: the structure is cut when the strokes are stored.
     if (stageId !== currentStage().id) continue;
     preview(meshId);
@@ -151,7 +177,7 @@ const inside = (box: { min: Vec3; max: Vec3 }, tool: ToolSolid): boolean =>
 async function work(owner: Job, target: Target): Promise<void> {
   if (target.busy) return;
   target.busy = true;
-  const { geometry } = session();
+  const geometry = engine();
   const show = (mesh: MeshData, prepared: ConstructorParameters<typeof GpuMesh>[1]) => {
     if (job !== owner) return;
     const gpu = new GpuMesh(mesh, prepared);
@@ -160,27 +186,28 @@ async function work(owner: Job, target: Target): Promise<void> {
     target.shown = gpu;
   };
   try {
-    const id = await target.id;
-    while (job === owner && target.waiting.length) {
-      const tools = [...target.waiting];
-      if (target.large && (!target.focus || !inside(target.focus, tools[tools.length - 1]))) {
-        // Bring the whole structure up to date, then cut out a new block around the tool.
-        const [{ a, b }] = capsuleOf(tools[tools.length - 1]);
-        const center = [0, 1, 2].map((c) => (a[c] + b[c]) / 2) as Vec3;
-        await geometry.carverCommit(id, target.all.splice(0));
-        const focus = { min: center.map((v) => v - BLOCK_MM) as Vec3, max: center.map((v) => v + BLOCK_MM) as Vec3 };
-        const { mesh, prepared } = await geometry.carverFocus(id, focus.min, focus.max);
-        target.focus = focus;
-        target.waiting.splice(0, tools.length);
-        show(mesh, prepared);
-      } else {
-        const { mesh, prepared } = await geometry.carverStep(id, tools);
-        target.waiting.splice(0, tools.length);
-        if (!target.large) target.all.splice(0, tools.length);
-        show(mesh, prepared);
+    await again(async () => {
+      for (let id = await connected(target); job === owner && target.waiting.length; id = await connected(target)) {
+        const tools = [...target.waiting];
+        if (target.large && (!target.focus || !inside(target.focus, tools[tools.length - 1]))) {
+          // Bring the whole structure up to date, then cut out a new block around the tool.
+          const [{ a, b }] = capsuleOf(tools[tools.length - 1]);
+          const center = [0, 1, 2].map((c) => (a[c] + b[c]) / 2) as Vec3;
+          await geometry.carverCommit(id, target.all.splice(0));
+          const focus = { min: center.map((v) => v - BLOCK_MM) as Vec3, max: center.map((v) => v + BLOCK_MM) as Vec3 };
+          const { mesh, prepared } = await geometry.carverFocus(id, focus.min, focus.max);
+          target.focus = focus;
+          target.waiting.splice(0, tools.length);
+          show(mesh, prepared);
+        } else {
+          const { mesh, prepared } = await geometry.carverStep(id, tools);
+          target.waiting.splice(0, tools.length);
+          if (!target.large) target.all.splice(0, tools.length);
+          show(mesh, prepared);
+        }
+        if (job === owner) preview(target.meshId);
       }
-      if (job === owner) preview(target.meshId);
-    }
+    });
   } catch (error) {
     if (job === owner) {
       toast.error('The tool stopped', error);
@@ -220,16 +247,15 @@ function store(): Promise<void> {
   useCarving.setState({ writing: true });
   storing = (async () => {
     try {
-      const { geometry } = session();
+      const geometry = engine();
       const stroked: Stroked[] = [];
       const resumed: string[] = [];
       // What the strokes were made on. When the step shows something else by now, they do not belong there.
       const opened: Shown[] = [];
       for (const target of done.targets.values()) {
-        const id = await target.id;
         while (target.busy) await new Promise((resolve) => setTimeout(resolve, 15));
-        const { mesh, volumeMm3, removed: part } = await geometry.carverCommit(id, target.large ? target.all.splice(0) : target.waiting.splice(0), true);
-        await geometry.carverClose(id);
+        const { mesh, volumeMm3, removed: part } = await again(async () => geometry.carverCommit(await connected(target), target.large ? target.all.splice(0) : target.waiting.splice(0), true));
+        void target.id.then((id) => geometry.carverClose(id)).catch(() => undefined);
         // A stroke through empty space changes nothing.
         if (!part || target.volumeMm3 - volumeMm3 <= 1e-3) continue;
         const bone = tissueOf(findMesh(target.meshId)?.structure ?? '') === 'bone';
@@ -243,11 +269,11 @@ function store(): Promise<void> {
       const read = new Set<string>();
       const context = contextFor(stage.objects, read);
       const around = stroked.some((s) => s.surface === undefined) ? tissueAround(stage.objects, targets) : null;
-      const result = await strokeResult(context, done.label, stroked, around ?? []).catch((error) => {
+      const result = await again(() => strokeResult(context, done.label, stroked, around ?? [], geometry)).catch((error) => {
         if (!around?.length) throw error;
         // The strokes count, also when the tissue around cannot be loaded.
         toast.error('What was removed is not cut out of brain and edema', error);
-        return strokeResult(context, done.label, stroked, []);
+        return again(() => strokeResult(context, done.label, stroked, [], geometry));
       });
       const params: CarveParams = { targets, label: done.label, strokes: packTools(done.strokes), resumed, ...(around && { around }) };
       const written = await commit('carve', { ...result, step: done.step, params: { ...params } }, done.stageId, [...opened, ...stage.objects.filter((o) => read.has(o.mesh_id))]);
@@ -277,7 +303,7 @@ export function drop(): void {
   if (!done || storing) return;
   clearTimeout(timer);
   release(done);
-  for (const target of done.targets.values()) void target.id.then((id) => session().geometry.carverClose(id)).catch(() => undefined);
+  for (const target of done.targets.values()) void target.id.then((id) => engine().carverClose(id)).catch(() => undefined);
 }
 function release(done: Job): void {
   if (job === done) job = null;

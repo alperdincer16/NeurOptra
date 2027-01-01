@@ -11,7 +11,7 @@ import { changeObject, changeStage, currentStage, planData, stageObjectOf } from
 import { isOutdated, newId, now, startingVersion, updateObject } from './plan-data';
 import { baseVersion, commit, contextFor, busy, replaceReconstruction } from './operations';
 import { whyNotEverywhere } from './protected';
-import { CHANGED } from './target';
+import { CHANGED, stepHere } from './target';
 import { setView, view } from './view';
 
 export const setVisible = (meshIds: string[], visible: boolean): void =>
@@ -70,13 +70,16 @@ export async function duplicateObject(meshId: string): Promise<void> {
   const mesh = findMesh(meshId);
   const object = stageObjectOf(meshId);
   if (!mesh || !object) return;
+  const here = stepHere();
   await busy('Copying', async () => {
-    const copy = await contextFor(currentStage().objects).mesh(meshId);
+    const stage = here();
+    const read = stage.objects.filter((o) => o.mesh_id === finalId(meshId));
+    const copy = await contextFor(read).mesh(finalId(meshId));
     await commit('duplicate', {
       label: `Duplicate ${mesh.name}`,
       params: { mesh_id: meshId },
       created: [{ name: `${mesh.name} (copy)`, structure: mesh.structure, group: mesh.group, color: object.color, opacity: object.opacity, parentMeshId: mesh.id, label: 'Copy', mesh: { positions: copy.positions.slice(), indices: copy.indices.slice() } }],
-    });
+    }, stage.id, read);
   });
 }
 
@@ -171,8 +174,15 @@ export function addTrajectory(trajectory: Partial<Trajectory> & Pick<Trajectory,
 }
 export const updateTrajectory = (id: string, change: Partial<Trajectory>, label = 'Change trajectory', merge = true): void =>
   changeStage(label, (stage) => ({ ...stage, trajectories: stage.trajectories.map((t) => (t.id === id ? { ...t, ...change } : t)) }), merge ? { merge: `${label}:${id}` } : {});
+/** Marks a path as the preferred one of the step, or takes the mark away. No other path of the step has it then. */
+export const preferTrajectory = (id: string): void =>
+  changeStage('Preferred approach', (stage) => ({ ...stage, trajectories: stage.trajectories.map((t) => ({ ...t, preferred: t.id === id && !t.preferred })) }));
+/** The margins that were kept from the path go with it: without the path they say nothing. */
 export function removeTrajectory(id: string): void {
-  changeStage('Delete trajectory', (stage) => ({ ...stage, trajectories: stage.trajectories.filter((t) => t.id !== id) }));
+  const kept = currentStage().measurements.filter((m) => m.trajectory_id === id);
+  changeStage('Delete trajectory', (stage) => ({ ...stage, trajectories: stage.trajectories.filter((t) => t.id !== id), measurements: stage.measurements.filter((m) => m.trajectory_id !== id) }));
   if (view().selectedTrajectory === id) setView({ selectedTrajectory: null });
+  if (kept.some((m) => m.id === view().selectedMeasurement)) setView({ selectedMeasurement: null });
+  if (kept.length) toast.info(kept.length === 1 ? 'The margin that was kept from this path was deleted with it' : `The ${kept.length} margins that were kept from this path were deleted with it`);
 }
 export const findTrajectory = (id: string | null): Trajectory | undefined => currentStage().trajectories.find((t) => t.id === id);

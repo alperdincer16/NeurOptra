@@ -166,3 +166,22 @@ describe('bone that is locked in the step', () => {
     expect(said()).toEqual([['“Skull”, “Vertebra_c1” are locked', { description: 'Unlock them in the list on the left to change them.' }]]);
   });
 });
+
+describe('what is taken away by hand', () => {
+  it('is called after the structure that was cut, in a step that fits it', async () => {
+    const work = async (tool: 'drill' | 'resect', selectedMesh: string): Promise<string[]> => {
+      await openBench({ skull: icosphere(30, 12), brain: icosphere(30, 12), edema: icosphere(30, 12), tumor: icosphere(30, 12) });
+      setOptions('drill', { burr: 'round', diameterMm: 6, depthMm: 0, targets: 'selected', step: 'Anterior clinoidectomy' });
+      setOptions('resect', { method: 'aspirate', diameterMm: 6, targets: 'selected' });
+      setView({ tool, selectedMesh });
+      drill = toolById(tool)!;
+      await click(scenePane([0, 0, 300], [0, 0, 0]).at([0, 0, 30]));
+      const stage = currentStage();
+      return [...stage.operations.map((o) => o.label), stage.kind];
+    };
+    expect(await work('drill', 'skull')).toEqual(['Anterior clinoidectomy', 'skull_base_drilling']);
+    expect(await work('drill', 'brain')).toEqual(['Drill Brain', 'corridor']);
+    expect(await work('resect', 'tumor')).toEqual(['Aspirate tumor', 'resection']);
+    expect(await work('resect', 'edema')).toEqual(['Aspirate Edema', 'corridor']);
+  });
+});

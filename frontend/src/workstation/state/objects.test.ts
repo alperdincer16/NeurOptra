@@ -1,17 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
-import type { Mesh } from '@/lib/api/types';
+import type { Measurement, Mesh, Vec3 } from '@/lib/api/types';
 import { enclosedVolume } from '@/lib/geometry/measure';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
+import { translation } from '@/lib/vec';
 import { session } from '../session';
 import { openBench, resetBench } from './analysis.fixtures';
 import { useCase } from './case';
-import { currentSurfaceFor, takeCurrentSurface } from './objects';
+import { addStep, showStep } from './edit.fixtures';
+import { addTrajectory, currentSurfaceFor, duplicateObject, preferTrajectory, removeTrajectory, takeCurrentSurface } from './objects';
 import { commitCorrection, runOperation, updateFollowing } from './operations';
 import { changeStage, currentStage, planData, redo, undo, usePlan } from './plan';
 import { isOutdated } from './plan-data';
 import { carveAgain, packTools, resect, type ResectParams } from './surgery';
+import { CHANGED } from './target';
+import { setView, view } from './view';
 import { followMeshes } from './workspace';
 
 // A workstation without a browser: see state/analysis.fixtures.ts
@@ -120,5 +124,71 @@ describe('a plan that started from an older surface', () => {
     // Nor where the first step itself cut the structure.
     changeStage('Go on in the first step', (stage) => ({ ...stage, operations: [{ id: 'op', type: 'separate', label: '', at: '', params: {}, metrics: [], changes: [{ mesh_id: 'tumor', before_version_id: 'tumor-v1', after_version_id: 'part' }] }] }), { stageId: planData().stages[0].id });
     expect(currentSurfaceFor('tumor')).toBeNull();
+  });
+});
+
+it('a copy goes into the step it was asked for in, also when another one is shown by then', async () => {
+  await openBench({ tumor: icosphere(10, 8) }, { notLoaded: ['tumor'] });
+  const anatomy = currentStage();
+  const surgery = addStep('Surgery');
+  const copying = duplicateObject('tumor');
+  showStep(anatomy.id);
+  await copying;
+  expect(planData().stages.map((stage) => stage.operations.map((o) => o.label))).toEqual([[], ['Duplicate Tumor']]);
+  expect(planData().stages[0].objects).toEqual(anatomy.objects);
+  expect(currentStage().id).toBe(anatomy.id);
+  expect(toast.info).toHaveBeenCalledWith('The change was made in “Surgery”', expect.anything());
+  expect(planData().stages[1].id).toBe(surgery.id);
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it('a copy is not made of a structure that was changed while it was loaded', async () => {
+  const meshes = await openBench({ tumor: icosphere(10, 8) }, { notLoaded: ['tumor'] });
+  const load = meshes.load.bind(meshes);
+  let moved = planData();
+  vi.spyOn(meshes, 'load').mockImplementationOnce((...version) => {
+    changeStage('Move', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, transform: translation([5, 0, 0]) })) }));
+    moved = planData();
+    return load(...version);
+  });
+  await duplicateObject('tumor');
+  expect(moved.stages[0].objects[0].transform).toEqual(translation([5, 0, 0]));
+  expect(planData()).toEqual(moved);
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith('Copying did not work', expect.objectContaining({ message: CHANGED }));
+});
+
+describe('the trajectories of a step', () => {
+  const points: [Vec3, Vec3] = [[0, 0, 30], [0, 0, 0]];
+  const margin = (id: string, trajectory_id?: string) => ({ id, type: 'clearance', label: id, points: [], value: 2, unit: 'mm', basis: 'simulated', mesh_version_ids: [], trajectory_id }) as unknown as Measurement;
+
+  it('have one that is preferred at most', async () => {
+    await openBench({ skull: icosphere(10, 2) });
+    const [first, second] = [addTrajectory({ points }), addTrajectory({ points })];
+    const preferred = () => currentStage().trajectories.filter((t) => t.preferred).map((t) => t.id);
+    preferTrajectory(first.id);
+    expect(preferred()).toEqual([first.id]);
+    preferTrajectory(second.id);
+    expect(preferred()).toEqual([second.id]);
+    preferTrajectory(second.id);
+    expect(preferred()).toEqual([]);
+  });
+
+  it('take the margins that were kept from them along when they are deleted, and bring them back', async () => {
+    await openBench({ skull: icosphere(10, 2) });
+    const [first, second] = [addTrajectory({ points }), addTrajectory({ points })];
+    changeStage('Keep', (stage) => ({ ...stage, measurements: [margin('of the first', first.id), margin('of the second', second.id), margin('of none'), margin('of the first, too', first.id)] }));
+    setView({ selectedMeasurement: 'of the first' });
+    removeTrajectory(first.id);
+    expect(currentStage().trajectories.map((t) => t.id)).toEqual([second.id]);
+    expect(currentStage().measurements.map((m) => m.id)).toEqual(['of the second', 'of none']);
+    expect(view().selectedMeasurement).toBeNull();
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith('The 2 margins that were kept from this path were deleted with it');
+    undo();
+    expect(currentStage().trajectories).toHaveLength(2);
+    expect(currentStage().measurements).toHaveLength(4);
+    // Nothing is said of a path from which nothing was kept.
+    changeStage('Delete measurement', (stage) => ({ ...stage, measurements: [] }));
+    removeTrajectory(second.id);
+    expect(toast.info).toHaveBeenCalledOnce();
   });
 });

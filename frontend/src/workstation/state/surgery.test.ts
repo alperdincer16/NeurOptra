@@ -6,6 +6,7 @@ import { transformMesh, type MeshData, type Vec3 } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { solidProblems } from '@/lib/geometry/testing/inspect';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
+import { solidIntervals } from '@/lib/surgery/chart';
 import { openingOutline } from '@/lib/surgery/presets';
 import { surgeryOps } from '@/lib/surgery/worker-ops';
 import { frameMatrix, IDENTITY, scale } from '@/lib/vec';
@@ -146,6 +147,23 @@ describe('corridor through structures that overlap', () => {
     const apart = { brain: { structure: 'brain', mesh: icosphere(12, 12, [0, 0, 15]) }, cerebellum: { structure: 'cerebellum', mesh: icosphere(12, 12, [0, 0, 42]) } };
     const two = await makeCorridor.run(step(apart), { ...corridor, targets: ['brain', 'cerebellum'] });
     expect(value(two, 'removed')).toBeCloseTo(value(two, 'removed:brain')! + value(two, 'removed:cerebellum')!, 6);
+  });
+
+  it('says what the slit of a retraction takes from each structure, and nothing for one that is only pushed aside', async () => {
+    const parts = { brain: { structure: 'brain', mesh: icosphere(40, 24) }, edema: { structure: 'edema', mesh: icosphere(15, 16, [0, 0, 20]) }, arteries: { structure: 'arteries', mesh: icosphere(3, 6, [7, 0, 20]) } };
+    const retraction = { ...corridor, method: 'retraction' as const, channelMm: 4, influence: 2.5, follow: ['arteries'] };
+    const result = await makeCorridor.run(step(parts), { ...retraction, targets: ['brain', 'edema'] });
+    const [brain, edema, total] = [value(result, 'removed:brain')!, value(result, 'removed:edema')!, value(result, 'removed')!];
+    // A slit of 4 mm from the surface to the target, which is less than the tissue that is pushed aside.
+    expect(brain * 1000 / (Math.PI * 4 * 40)).toBeGreaterThan(0.95);
+    expect(brain * 1000 / (Math.PI * 4 * 40)).toBeLessThan(1.05);
+    expect(edema * 1000 / (Math.PI * 4 * 30)).toBeGreaterThan(0.95);
+    expect(total).toBeCloseTo(brain, 3);
+    expect(result.changes!.map((c) => c.meshId)).toContain('arteries');
+    expect(value(result, 'removed:arteries')).toBeUndefined();
+    const one = await makeCorridor.run(step({ brain: parts.brain }), { ...retraction, targets: ['brain'], follow: [] });
+    expect(value(one, 'removed:brain')).toBeCloseTo(brain, 6);
+    expect(value(one, 'removed')).toBeUndefined();
   });
 });
 
@@ -344,6 +362,19 @@ describe('surface of drilled bone', () => {
     expect(area(through)! / ((2 * Math.PI * 9) / 100)).toBeCloseTo(1, 1);
   });
 
+  it('says how much of a stroke each structure lost when it went through two', async () => {
+    // The flap lies beside the skull, 1 mm apart. A third of the ball is on its side.
+    const parts = { skull: { structure: 'skull', mesh: bone }, flap: { structure: 'bone_flap', mesh: box([40, 40, 20], 4, [41, 0, 0]) } };
+    const result = await carveAgain.run(step(parts), { ...drill([], ball([19, 0, 0], 5)), targets: ['skull', 'flap'] });
+    const cap = (h: number) => (Math.PI * h * h * (15 - h)) / 3;
+    expect(value(result, 'removed:flap')! * 1000 / cap(3)).toBeCloseTo(1, 1);
+    expect(value(result, 'removed:skull')! * 1000 / (cap(10) - cap(4))).toBeCloseTo(1, 1);
+    expect(value(result, 'removed')).toBeCloseTo(value(result, 'removed:flap')! + value(result, 'removed:skull')!, 5);
+    // One structure has the one figure.
+    const one = await carveAgain.run(step({ skull: parts.skull }), drill([], ball([19, 0, 0], 5)));
+    expect(one.metrics!.map((m) => m.key)).toEqual(['removed', 'removed_area']);
+  });
+
   it('does not count the surface the drill made when drilling goes on after a pause', async () => {
     let parts: Record<string, Part> = { skull: { structure: 'skull', mesh: bone } };
     const first = await carveAgain.run(step(parts), drill([], ball([0, 0, 10], 4)));
@@ -453,6 +484,37 @@ describe('burr holes', () => {
     expect(value(blind, 'opening_area')).toBeCloseTo(1.54, 1);
     expect(value(blind, 'opening_inner_area')).toBe(0);
     expect(blind.notes).toEqual(['Skull is thicker than the deepest cut of 5 mm. Its inner surface stays closed.']);
+  });
+});
+
+describe('an incision that is held open', () => {
+  const line = onSphere(Array.from({ length: 41 }, (_, i): [number, number] => [-40 + 2 * i, 0]), 92);
+  const incision: IncisionParams = { ...line, layers: ['scalp', 'muscle'], closed: false, closing: null, widthMm: 1.5, flap: false, angleDeg: 120, bendMm: 14 };
+  const parts = { scalp: { structure: 'scalp', mesh: shell(92, 86) }, muscle: { structure: 'temporal_muscle', mesh: shell(85, 82) } };
+  const openAt = (mesh: MeshData, mm: number) => !solidIntervals(mesh, [0, 0, 0], [0, Math.sin(mm / 92), Math.cos(mm / 92)]).length;
+
+  it('opens every layer that it cuts, and says what that is', async () => {
+    const held = await incise.run(step(parts), { ...incision, spreadMm: 30 });
+    expect(held.changes!.map((c) => c.meshId)).toEqual(['scalp', 'muscle']);
+    for (const { mesh } of held.changes!) {
+      expect(solidProblems(mesh)).toEqual([]);
+      for (const mm of [-14, -7, 0, 7, 14]) expect(openAt(mesh, mm)).toBe(true);
+      for (const mm of [-17, 17]) expect(openAt(mesh, mm)).toBe(false);
+    }
+    const note = 'Held open as geometry only: the tissue beside the wound is pushed together, and its volume falls.';
+    expect(held.notes).toEqual([note]);
+    expect(volume(held.changes![0].mesh)).toBeLessThan(volume(parts.scalp.mesh) - 4000);
+
+    // No further than the blade has cut, as in plans from before there was this setting.
+    for (const spreadMm of [undefined, 0, 1]) {
+      const plain = await incise.run(step(parts), { ...incision, spreadMm });
+      expect(plain.notes).toEqual([]);
+      expect(openAt(plain.changes![0].mesh, 2)).toBe(false);
+    }
+    // A flap leaves its own opening.
+    const flap = await incise.run(step(parts), { ...incision, ...onSphere(Array.from({ length: 31 }, (_, i): [number, number] => [Math.cos((i / 30) * Math.PI) * 30, Math.sin((i / 30) * Math.PI) * 30]), 92), layers: ['scalp'], flap: true, spreadMm: 30 });
+    expect(flap.notes).toEqual([]);
+    expect(openAt(flap.changes![0].mesh, 34)).toBe(false);
   });
 });
 

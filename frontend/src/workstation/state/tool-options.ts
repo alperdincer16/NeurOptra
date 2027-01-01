@@ -34,12 +34,23 @@ export interface ToolOptions {
     mirrored: boolean;
     widthMm: number;
     action: 'incise' | 'flap';
+    /** An incision that is only cut: how far it is held open. Null: as far as suits the shape */
+    spreadMm: number | null;
     /** One layer with the temporalis */
     withMuscle: boolean;
     angleDeg: number;
     bendRadiusMm: number;
   };
-  muscle: { technique: 'submuscular' | 'subfascial' | 'interfascial'; layerMm: number; angleDeg: number; bendRadiusMm: number };
+  muscle: {
+    /** The line is the base of a flap, or a cut of its own */
+    action: 'detach' | 'cut';
+    technique: 'submuscular' | 'subfascial' | 'interfascial';
+    layerMm: number;
+    angleDeg: number;
+    bendRadiusMm: number;
+    widthMm: number;
+    spreadMm: number;
+  };
   craniotomy: {
     shape: 'free' | 'circle' | 'ellipse' | 'rounded' | 'burr';
     widthMm: number;
@@ -69,8 +80,8 @@ export const DEFAULTS: ToolOptions = {
   cut: { method: 'plane', result: 'remove', keep: 'a', sizeMm: [30, 30, 30] },
   erase: { radiusMm: 4 },
   transform: { target: 'object', pivot: 'center', space: 'anatomical', falloffMm: 0 },
-  incision: { preset: 'c-shape', sizeMm: 100, rotationDeg: 0, mirrored: false, widthMm: 1.5, action: 'flap', withMuscle: false, angleDeg: 110, bendRadiusMm: 14 },
-  muscle: { technique: 'submuscular', layerMm: 3, angleDeg: 80, bendRadiusMm: 12 },
+  incision: { preset: 'c-shape', sizeMm: 100, rotationDeg: 0, mirrored: false, widthMm: 1.5, action: 'flap', spreadMm: null, withMuscle: false, angleDeg: 110, bendRadiusMm: 14 },
+  muscle: { action: 'detach', technique: 'submuscular', layerMm: 3, angleDeg: 80, bendRadiusMm: 12, widthMm: 1.5, spreadMm: 0 },
   craniotomy: { shape: 'rounded', widthMm: 60, heightMm: 50, rotationDeg: 0, kerfMm: 2, burrHoles: 2, burrDiameterMm: 12, maxDepthMm: 25, flap: 'lift', liftMm: 45 },
   dura: { shape: 'c-shape', sizeMm: 40, widthMm: 24, rotationDeg: 0, angleDeg: 130, bendRadiusMm: 4 },
   laminectomy: { kind: 'laminectomy', side: 'left', widthMm: 22, heightMm: 26, depthMm: 45, openDeg: 45, neighbors: false },
@@ -81,6 +92,9 @@ export const DEFAULTS: ToolOptions = {
   screw: { diameterMm: 6.5, lengthMm: 45 },
   electrode: { contacts: 4, contactMm: 1.5, spacingMm: 0.5, diameterMm: 1.27 },
 };
+
+/** A way to dissect the muscle, with a thickness of the layer to begin with. Routine images do not show how thick it is. */
+export const technique = (key: ToolOptions['muscle']['technique']): Partial<ToolOptions['muscle']> => ({ technique: key, ...(key !== 'submuscular' && { layerMm: key === 'interfascial' ? 2 : 3 }) });
 
 /** What suits a spinal case better. */
 export const SPINAL_DEFAULTS = {

@@ -101,7 +101,8 @@ through `engine.py`. The platform tests replace that door with a small stand-in
   (`workstation/calculations.ts`): work on `session().background`, loading, storing and requests to the
   server cannot be stopped. A task that catches errors of the engine calls `going()`, which `busy()`
   hands to it, before it writes anything; one that is given `going` through `contextFor()` ends at its next
-  `context.mesh()`.
+  `context.mesh()`. Calls through `uncounted()` neither offer **Stop** nor belong to the task that is stopped: the
+  strokes of the drill and the aspirator use it, and `state/carving.ts` repeats them after the engine was started again.
 - **No patient data in browser storage.** Nothing goes to `localStorage` or IndexedDB except
   preferences of the interface.
 - **Words.** American English, plain words, the same term for the same thing (`services/wording.py`

@@ -2,22 +2,24 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
 import type { Mesh, Operation, PlanStage, StageObject, Vec3 } from '@/lib/api/types';
 import type { GeometryClient } from '@/lib/geometry/client';
-import type { ToolSolid } from '@/lib/geometry/contract';
+import { GeometryError, type ToolSolid } from '@/lib/geometry/contract';
 import { createGeometryEngine } from '@/lib/geometry/engine';
 import { enclosedVolume } from '@/lib/geometry/measure';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
+import { CallStopped, connect, serve, type WorkerLike } from '@/lib/geometry/rpc';
 import { solidProblems } from '@/lib/geometry/testing/inspect';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
 import { burrDepth } from '@/lib/surgery/depth';
 import { surgeryOps } from '@/lib/surgery/worker-ops';
 import { translation } from '@/lib/vec';
+import { watchCalls } from '../calculations';
 import { live } from '../engine/live';
 import * as sessionModule from '../session';
 import { carve, drop, finish, isCarving, rest, useCarving } from './carving';
 import { findMesh, useCase } from './case';
 import { drillReference, referenceSurface } from './drill-reference';
-import { pending, runOperation, updateFollowing } from './operations';
+import { busy, pending, runOperation, updateFollowing, useBusy } from './operations';
 import { changeData, changeStage, currentStage, openPlan, planData, setByHand } from './plan';
 import { resect } from './surgery';
 
@@ -221,6 +223,16 @@ describe('aspirating a tumor', () => {
     stage = planData().stages.find((s) => s.id === stage.id)!;
     expect(cavitiesOf(stage).map((o) => o.mesh_id)).toEqual([cavity.mesh_id]);
     expect(volume(shown(stage, cavity.mesh_id))).toBeCloseTo(size, 0);
+  });
+
+  it('is left as it was by a resection that is stopped while its part joins the cavity', async () => {
+    await open({ tumor });
+    await strokes(['tumor'], 'Aspirate tumor', 'resection', ball([0, 0, 15], 6));
+    const before = planData();
+    vi.spyOn(sessionModule.session().geometry, 'boolean').mockRejectedValueOnce(new CallStopped());
+    expect(await runOperation(resect, { meshId: 'tumor', method: 'complete', rimMm: 0, corridor: null, around: [] }, 'Resecting')).toBeNull();
+    expect(planData()).toBe(before);
+    expect(toast.info).toHaveBeenCalledWith('Resecting was stopped', { description: 'Nothing was changed.' });
   });
 
   it('opens the brain around it, which fills the same place, with every stroke', async () => {
@@ -504,4 +516,134 @@ describe('strokes made while the last ones are being stored', () => {
     expect(live.objects.size).toBe(0);
     expect(toast.error).not.toHaveBeenCalled();
   });
+});
+
+describe('strokes while another task is stopped', () => {
+  const tumor = icosphere(15, 16);
+  const bone = box([40, 40, 20], 4, [60, 0, 0]);
+  const calls: string[] = [];
+  /** Calls that wait here until they are let go */
+  const held = new Map<string, Promise<void>>();
+  function hold(method: string): () => void {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    held.set(method, promise);
+    return () => {
+      held.delete(method);
+      resolve();
+    };
+  }
+  /** As in the browser: one call after the other, and a new worker knows nothing of what the last one had open. */
+  class OwnWorker implements WorkerLike {
+    private ask = (_event: { data: unknown }): void => undefined;
+    private hear = (_event: { data: unknown }): void => undefined;
+    constructor() {
+      const opened: number[] = [];
+      const engine: Record<string, (...args: never[]) => unknown> = { ...createGeometryEngine(), ...surgeryOps };
+      const served = Object.entries(engine).map(([name, run]) => [name, async (...args: unknown[]) => {
+        await held.get(name);
+        if (name.startsWith('carver') && name !== 'carverOpen') {
+          const id = opened[(args[0] as number) - 1];
+          if (id === undefined) throw new GeometryError('internal', 'The tool lost its connection to the structure. Start the stroke again.');
+          args[0] = id;
+        }
+        const answer = await run(...(args as never[]));
+        return name === 'carverOpen' ? { ...(answer as object), id: opened.push((answer as { id: number }).id) } : answer;
+      }] as const);
+      serve({ postMessage: (data) => this.hear({ data }), addEventListener: (_type, listener) => void (this.ask = listener) }, Object.fromEntries(served));
+    }
+    postMessage(data: unknown): void {
+      calls.push((data as { method: string }).method);
+      void Promise.resolve().then(() => this.ask({ data }));
+    }
+    terminate(): void { this.hear = () => undefined; }
+    addEventListener(type: string, listener: OwnWorker['hear']): void { if (type === 'message') this.hear = listener; }
+  }
+  async function openWatched(parts: Record<string, MeshData>): Promise<void> {
+    await open(parts);
+    Object.assign(sessionModule.session(), { geometry: watchCalls(connect<GeometryClient>(() => new OwnWorker())) });
+  }
+  /** A task that waits for the server first, and calculates with what it gets */
+  function start(): { calculate: () => void; over: Promise<unknown> } {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    return { calculate: resolve, over: busy('Smoothing', () => promise.then(() => sessionModule.session().geometry.quality(tumor))) };
+  }
+  const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 20_000 });
+  /** Stops the task that is running, and sees that it was. */
+  async function stop(task: ReturnType<typeof start>): Promise<void> {
+    await waitFor(() => expect(useBusy.getState().stop).not.toBeNull());
+    useBusy.getState().stop!();
+    await task.over;
+    expect(vi.mocked(toast.info).mock.calls).toEqual([['Smoothing was stopped', { description: 'Nothing was changed.' }]]);
+    vi.mocked(toast.info).mockClear();
+  }
+  const drill = (tool: ToolSolid): void => carve(['skull'], tool, 'Drill', 'skull_base_drilling');
+  const removed = () => currentStage().operations.map((o) => value(o, 'removed')! * 1000);
+  const half = (2 / 3) * Math.PI * 64;
+
+  beforeEach(() => {
+    calls.length = 0;
+    held.clear();
+    useBusy.setState({ label: null, stop: null });
+  });
+
+  it('are cut all the same', async () => {
+    await openWatched({ tumor, skull: bone });
+    const letGo = hold('quality');
+    const task = start();
+    task.calculate();
+    await waitFor(() => expect(calls).toEqual(['quality']));
+    // The engine would get to them after the task.
+    drill(ball([60, 0, 10], 4));
+    await waitFor(() => expect(calls).toEqual(['quality', 'carverOpen']));
+    await stop(task);
+    letGo();
+    await finish();
+    expect(removed()).toEqual([expect.closeTo(half, -2)]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each([['small', 4], ['large', 90]])('go on where they were in a %s structure that the engine has forgotten', async (_size, n) => {
+    await openWatched({ tumor, skull: box([40, 40, 20], n, [60, 0, 0]) });
+    const task = start();
+    await Promise.resolve();
+    drill(ball([52, 0, 10], 4));
+    await waitFor(() => expect(live.objects.get('skull')).toMatchObject({ carve: [], ...(n > 80 ? { block: {} } : { mesh: {} }) }));
+    // The hand rests while the task is stopped.
+    const letGo = hold('quality');
+    task.calculate();
+    await stop(task);
+    letGo();
+    drill(ball([68, 0, 10], 4));
+    await finish();
+    expect(removed()).toEqual([expect.closeTo(2 * half, -2)]);
+    expect(toast.error).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it('are stored all the same, and nobody is asked to stop that', async () => {
+    const brain = icosphere(30, 20);
+    await openWatched({ tumor, brain });
+    const volume = (meshId: string) => enclosedVolume(shown(currentStage(), meshId))!;
+    for (const [i, method] of ['carverOpen', 'carverCommit', 'measure', 'removeTools', 'boolean'].entries()) {
+      const task = start();
+      await Promise.resolve();
+      calls.length = 0;
+      const letGo = hold(method);
+      carve(['tumor'], ball([0, i * 2, 15], 6), 'Aspirate tumor', 'resection');
+      const stored = finish();
+      await waitFor(() => expect(calls, method).toContain(method));
+      expect(useBusy.getState(), method).toMatchObject({ label: 'Smoothing', stop: null });
+      task.calculate();
+      await stop(task);
+      letGo();
+      await stored;
+      expect(currentStage().operations, method).toHaveLength(i + 1);
+    }
+    const stage = currentStage();
+    expect(cavitiesOf(stage)).toHaveLength(1);
+    const gone = removed().reduce((a, b) => a + b);
+    expect(volume(cavitiesOf(stage)[0].mesh_id)).toBeCloseTo(gone, 0);
+    expect(enclosedVolume(tumor)! - volume('tumor')).toBeCloseTo(gone, 0);
+    expect(enclosedVolume(brain)! - volume('brain')).toBeCloseTo(gone, 0);
+    expect(toast.error).not.toHaveBeenCalled();
+  }, 60_000);
 });

@@ -100,9 +100,11 @@ measured.
 ## Surgical simulation
 
 Every surgical step is geometry: surfaces are cut, moved and removed. **Nothing is biomechanics.**
-A flap is folded along its base by a rule of geometry, not by the mechanics of skin; a retracted brain is displaced, not deformed by forces;
-brain shift after opening the dura is not modeled. The interface and the reports say so wherever such
-a result appears.
+A flap is folded along its base by a rule of geometry, not by the mechanics of skin. The fold stretches its outer
+side and changes its volume, so volume and surface are given as they were before folding. A wound that is held
+open is spread by a rule of geometry, too: the tissue beside it is pushed together. A retracted brain is displaced,
+not deformed by forces; brain shift after opening the dura is not modeled. The interface and the reports say so
+wherever such a result appears.
 
 What the figures mean:
 
@@ -133,7 +135,10 @@ Tests compare these figures with shapes for which they can be calculated by hand
   with it the brain and edema in the same place, if these are shown and not locked. Other tissue behind a tool
   is not touched and not warned about.
 * The depth limit of the drill counts along the line of sight in the 3D view. On slices there is none.
-* Muscle and scalp flaps are single layers. Fascial planes are not modeled.
+* Muscle and scalp flaps are single layers. Fascial planes are not modeled: the superficial layer of the
+  interfascial technique has a constant thickness that the user sets, and is not a plane found in the images.
+* Where a surface curves much more across an incision than along it, as on the neck, the skin beside a wound that
+  is held open can stand off or sink in by a few millimeters. This is an estimate and was not measured.
 * Implants are simple shapes with the given dimensions, not the products of a manufacturer.
 
 ## Platform

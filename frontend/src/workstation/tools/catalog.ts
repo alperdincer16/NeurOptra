@@ -53,7 +53,7 @@ export const TOOLS: ToolInfo[] = [
   { id: 'transform', label: 'Transform', description: 'Moves, turns or scales a structure or the selected region along anatomical axes.', icon: Move3d, shortcut: 'M', modes: ['edit', 'surgery'], group: 'shape', edits: true },
 
   { id: 'incision', label: 'Skin incision', description: 'Draw or choose an incision, cut it through the scalp and reflect the flap.', icon: Scissors, shortcut: 'S', modes: ['surgery'], group: 'access', edits: true, region: 'cranial', layer: 'skin' },
-  { id: 'muscle', label: 'Muscle', description: 'Draw the base of the flap across the muscle; the part above it is detached and reflected.', icon: FlipHorizontal2, shortcut: 'K', modes: ['surgery'], group: 'access', edits: true, region: 'cranial', layer: 'muscle' },
+  { id: 'muscle', label: 'Muscle', description: 'Draw the base of the flap across the muscle; the part above it is detached and reflected. Or cut the muscle along a line.', icon: FlipHorizontal2, shortcut: 'K', modes: ['surgery'], group: 'access', edits: true, region: 'cranial', layer: 'muscle' },
   { id: 'craniotomy', label: 'Craniotomy', description: 'Outline a bone flap, place burr holes and lift the flap.', icon: Bone, shortcut: 'C', modes: ['surgery'], group: 'access', edits: true, region: 'cranial' },
   { id: 'laminectomy', label: 'Laminectomy', description: 'Places a bone removal at a level: laminectomy, laminotomy, laminoplasty or facetectomy.', icon: Bone, modes: ['surgery'], group: 'access', edits: true, region: 'spinal' },
   { id: 'dura', label: 'Dura', description: 'Opens the dura as a flap, with a straight cut or a cruciate one.', icon: BoxSelect, shortcut: 'X', modes: ['surgery'], group: 'access', edits: true },

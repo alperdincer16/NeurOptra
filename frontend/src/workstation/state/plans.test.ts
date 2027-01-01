@@ -215,6 +215,10 @@ describe('figures of a plan', () => {
     // Drilled away completely by that stroke
     const all = { ...drill('skull', 'flap'), metrics: operation('carve', { removed: 12.4 }).metrics };
     expect(figures(false, known, { ...all, changes: all.changes.map((c) => (c.mesh_id === 'flap' ? { ...c, after_version_id: null } : c)) }).boneRemoved).toBeCloseTo(15.4, 9);
+    // A stroke that says how much it took of the flap needs no volumes.
+    const told = { ...drill('skull', 'flap'), metrics: operation('carve', { removed: 0.5, 'removed:skull': 0.3, 'removed:flap': 0.2 }).metrics };
+    expect(figures(false, volumeOf, told).boneRemoved).toBeCloseTo(15.3, 9);
+    expect(figureCell('boneRemoved', figures(false, volumeOf, told))?.notice).toBeNull();
     // Volumes that are not known, or that cannot belong to this stroke: it counts as a whole, and the figure says so.
     const heavier: VolumeOf = ({ version_id }) => ({ 'flap-v1': 12, 'flap-v2': 11 })[version_id] ?? null;
     for (const volumes of [volumeOf, heavier]) expect(figureCell('boneRemoved', figures(false, volumes, drill('skull', 'flap')))).toEqual({ text: '15.5 mL', notice: expect.stringContaining('counts twice') });
