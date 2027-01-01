@@ -1,7 +1,7 @@
 import { createElement, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { revealSection, toast, Tooltip } from '@/components/ui';
-import type { Case, Mesh, MeshVersion, Segmentation } from '@/lib/api/types';
+import type { Case, FlapPose, Mesh, MeshVersion, Segmentation } from '@/lib/api/types';
 import { icosphere } from '@/lib/geometry/testing/shapes';
 import { session } from '../session';
 import { findMesh, useCase } from '../state/case';
@@ -308,6 +308,25 @@ describe('a surface that only the owner may change', () => {
     expect(isOff('Repair')).toEqual([]);
     setView({ mode: 'review' });
     expect(read()).not.toContain('This structure is locked');
+  });
+
+  it('has it also beside what would put another shape into the step, in every mode', async () => {
+    await open();
+    await session().meshes.put('tumor-cut', icosphere(8, 8));
+    const { id } = addStep('Resection');
+    place(id, 'tumor', { version_id: 'tumor-cut' });
+    const flap: FlapPose = { rest_version_id: 'tumor-cut', hinge: [[-5, 0, 0], [5, 0, 0]], normal: [0, 0, 1], direction: [0, 1, 0], angle_deg: 30, bend_radius_mm: 5 };
+    const lock = (locked: boolean) => changeStage('Lock', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, locked, flap })) }));
+    const sliders = () => (read(), stand.made as Made[]).filter(({ props }) => ['Turned back by', 'Bend radius at the base'].includes(String(props.label)) && props.onCommit).map(({ props }) => props.disabled);
+    for (const mode of ['edit', 'review'] as const) {
+      setView({ mode });
+      for (const locked of [true, false]) {
+        lock(locked);
+        expect([isOff('Back to the patient’s anatomy'), isOff('Use here')]).toEqual([[locked], [locked]]);
+        expect(sliders()).toEqual([locked, locked]);
+        expect(read().includes('This structure is locked in this step. Unlock it to change it.')).toBe(locked);
+      }
+    }
   });
 });
 

@@ -11,8 +11,8 @@ import { currentStage, planData, stageObjectOf } from './plan';
 let current: { meshId: string; restId: string; surface: LiveSurface; positions: Float32Array; shading: Int16Array } | null = null;
 
 export function previewFold(meshId: string, change: Partial<FlapFold>): void {
-  const flap = stageObjectOf(meshId)?.flap;
-  if (!flap) return;
+  const { flap, locked } = stageObjectOf(meshId) ?? {};
+  if (!flap || locked) return;
   const rest = session().meshes.peek(flap.rest_version_id);
   if (!rest) return void session().meshes.load({ id: flap.rest_version_id, triangle_count: 0 }, 0).catch(() => undefined);
   const fold = { ...flap, ...change };

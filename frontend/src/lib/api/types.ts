@@ -513,6 +513,8 @@ export interface PlanStage {
    * operation that changed them. When the stage is computed again, this is kept.
    */
   adjusted?: HandMark[];
+  /** Opened by a change of the first stage that is no surgery. Surgery that follows gets a stage of its own. */
+  before_surgery?: true;
 }
 export interface PlanData {
   schema: 1;

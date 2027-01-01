@@ -3,11 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Trajectory } from '@/lib/api/types';
 import { icosphere } from '@/lib/geometry/testing/shapes';
 import { useSpineBox } from '../state/access';
-import { openBench, resetBench } from '../state/analysis.fixtures';
+import { openBench, resetBench, showAs } from '../state/analysis.fixtures';
 import { useCase } from '../state/case';
 import { useCut } from '../state/cut';
 import { useOutline } from '../state/outline';
-import { changeStage } from '../state/plan';
+import { changeData, changeStage } from '../state/plan';
+import { insertStage } from '../state/plan-data';
 import { DEFAULTS, setOptions } from '../state/tool-options';
 import { resetView, setView } from '../state/view';
 import { usePlayer } from '../timeline/player';
@@ -93,5 +94,50 @@ describe('the settings of the drill', () => {
     expect(said('bone')).not.toMatch(/brain|selected structure/);
     expect(said('selected')).toContain('Only the selected structure is cut, so watch the slices for what lies behind. If it is not bone, what is removed is also cut out of brain and edema that are shown and not locked.');
     expect(said('selected')).not.toMatch(/Only bone|Other tissue is never cut/);
+  });
+});
+
+it('the settings of Transform say where the simulation begins', () => {
+  const read = () => wordsOf(markupOf(createElement(ToolSettings)));
+  setView({ tool: 'transform', selectedMesh: 'tumor' });
+  expect(read()).toContain('The first step keeps the anatomy as it was reconstructed, so a new step opens for it. The structure is marked as simulated there and in reports.');
+  changeData('Add step', (data) => insertStage(data, data.stages[0].id, 'Resection', 'resection'));
+  expect(read()).toContain('Moving anatomy is a simulation. The structure is marked as simulated in this step and in reports.');
+});
+
+describe('structures that are locked in the step', () => {
+  const said = (): string => wordsOf(markupOf(createElement(ToolSettings)));
+  const off = (label: string): boolean => markupOf(createElement(ToolSettings)).match(new RegExp(`<button[^>]*>${label}</button>`))![0].includes(' disabled=""');
+  beforeEach(async () => {
+    await openBench({ skin: icosphere(70, 2), skull: icosphere(60, 2), brain: icosphere(40, 2), edema: icosphere(15, 2), tumor: icosphere(10, 2), rest: icosphere(5, 2, [20, 0, 0]) }, { meshes: { rest: { structure: 'tumor', name: 'Second tumor' } } });
+    changeStage('Plan', (stage) => ({ ...stage, trajectories: [path] }));
+  });
+
+  it('are named by every tool that would change them, and by no other', () => {
+    setOptions('resect', { ...DEFAULTS.resect, method: 'complete' });
+    setOptions('corridor', DEFAULTS.corridor);
+    const left = (tool: string): string | undefined => {
+      setView({ tool });
+      return /Locked and left as .*/.exec(said())?.[0];
+    };
+    const tools = ['incision', 'craniotomy', 'drill', 'corridor', 'resect'];
+    expect(tools.map(left)).toEqual(tools.map(() => undefined));
+    for (const id of ['skin', 'skull', 'brain', 'edema']) showAs(id, { locked: true });
+    const named = ['it is: Skin ', 'it is: Skull ', 'it is: Skull ', 'they are: Brain, Edema ', 'they are: Brain, Edema '];
+    expect(tools.map(left)).toEqual(named.map((text) => expect.stringContaining(`Locked and left as ${text}`)));
+  });
+
+  it('are not what a tool is for, as long as there is another one', () => {
+    setView({ tool: 'resect' });
+    setOptions('resect', { ...DEFAULTS.resect, method: 'complete' });
+    expect(off('Remove from Tumor')).toBe(false);
+    showAs('tumor', { locked: true });
+    expect(off('Remove from Second tumor')).toBe(false);
+    // The one that is selected is meant, and then nothing is removed.
+    setView({ selectedMesh: 'tumor' });
+    expect(said()).toContain('Locked and left as it is: Tumor');
+    expect(off('Remove from Tumor')).toBe(true);
+    showAs('tumor', { locked: false });
+    expect(off('Remove from Tumor')).toBe(false);
   });
 });

@@ -30,7 +30,7 @@ from neuroptra.schemas.imaging import MeshOut, MeshVersionOut
 from neuroptra.services import plan_content, plans, surfaces
 from neuroptra.services.exports import mesh_names
 from neuroptra.services.placement import Placement
-from neuroptra.services.plan_content import Path, PlanContent, Step, Value
+from neuroptra.services.plan_content import Path, Placed, PlanContent, Step, Value
 from neuroptra.services.provenance import Provenance, Version, trace, versions_of
 from neuroptra.services.wording import METHOD, REGION, REVIEW, SEQUENCE, amount, plural, structure
 
@@ -180,10 +180,19 @@ def _families(meshes: Sequence[Mesh]) -> dict[str, set[str]]:
     return families
 
 
+def _resized_before(first: Placed, shown: Placed) -> float:
+    """By how much a volume that a step shows is another one because of the first step, and not of surgery."""
+    return 1.0 if shown.version_id == first.version_id and shown.scale == 1.0 else first.scale
+
+
 def _resections(
     content: PlanContent, meshes: Sequence[Mesh], volumes: dict[str, float | None]
 ) -> list[list[Resection]]:
-    """What is left of each tumor after each step. A part counts until it is taken out."""
+    """What is left of each tumor after each step. A part counts until it is taken out.
+
+    All volumes are in the size that was reconstructed: the first step keeps the anatomy, but an older
+    plan can have a tumor resized there, which everything that surgery made of it has as well.
+    """
     if not content.steps:
         return []
     names = {mesh.id: mesh.name for mesh in meshes}
@@ -196,14 +205,14 @@ def _resections(
         family = families[first.mesh_id]
         for index, step in enumerate(content.steps):
             parts = [
-                (volumes.get(item.version_id), item.scale)
+                (volumes.get(item.version_id), item.scale / _resized_before(first, item))
                 for item in step.objects
                 if item.mesh_id in family and (item.visible or item.mesh_id == first.mesh_id)
             ]
             if any(volume is None for volume, _ in parts):
                 continue  # an open surface has no volume
             residual = sum((volume or 0.0) * scale for volume, scale in parts)
-            result[index].append(Resection(names[first.mesh_id], original * first.scale, residual))
+            result[index].append(Resection(names[first.mesh_id], original, residual))
     return result
 
 

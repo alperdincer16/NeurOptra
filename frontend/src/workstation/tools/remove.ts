@@ -1,6 +1,6 @@
 /** Tools that take tissue away where they are held: drill and aspirator; and placing corridors and spinal openings. */
 import { toast } from '@/components/ui';
-import type { Vec3 } from '@/lib/api/types';
+import type { StageObject, Vec3 } from '@/lib/api/types';
 import type { ToolSolid } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { limitedBite, type Bite } from '@/lib/surgery/depth';
@@ -8,10 +8,12 @@ import { along, dist, dot, frameMatrix, multiply, normalize, scale, sub, transfo
 import { aimAt, live } from '../engine/live';
 import type { Capsule } from '../engine/scene-renderer';
 import { applyBox, applyCorridor, clearAccess, placeBox, setBox, showCorridor, useSpineBox } from '../state/access';
+import type { Tissue } from '../state/anatomy';
 import { useCase } from '../state/case';
 import { carve, drop, finish, isCarving, rest } from '../state/carving';
 import { drillReference, referenceSurface } from '../state/drill-reference';
-import { currentStage } from '../state/plan';
+import { sayLocked } from '../state/edit';
+import { currentStage, stageObjectOf } from '../state/plan';
 import { layersAbove } from '../state/outline';
 import { boxMatrix, objectsOf } from '../state/surgery';
 import { options, setOptions } from '../state/tool-options';
@@ -76,9 +78,20 @@ interface Held {
   last: Vec3 | null;
   timer: ReturnType<typeof setInterval>;
 }
-interface Handpiece { id: 'drill' | 'resect'; targets(): string[]; radius(): number; label(): string; shape(center: Vec3, last: Vec3 | null, axis: Vec3): ToolSolid; depth(): number; missing: string }
+interface Handpiece { id: 'drill' | 'resect'; meant(): StageObject[]; radius(): number; label(): string; shape(center: Vec3, last: Vec3 | null, axis: Vec3): ToolSolid; depth(): number; missing: string }
 let held: Held | null = null;
 let hovered: ToolPointer | null = null;
+const unlocked = (objects: StageObject[]): string[] => objects.filter((o) => !o.locked).map((o) => o.mesh_id);
+/** What a tool held in hand is for in this step, locked structures included: the selected structure, or all of a kind. */
+export const meantBy = (targets: string, tissue: Tissue): StageObject[] => (targets === 'selected' ? [stageObjectOf(view().selectedMesh ?? '')].flatMap((o) => o ?? []) : objectsOf([tissue]));
+/** Says why there is nothing to work on, when that is so. */
+function hasNone({ meant, missing }: Handpiece): boolean {
+  const objects = meant();
+  if (unlocked(objects).length) return false;
+  if (objects.length) sayLocked(...objects);
+  else toast.info(missing);
+  return true;
+}
 
 const DRILL_HINT = 'Hold on the bone to drill; keep still to go deeper. Drag beside it to turn the view. Shift+wheel changes the size.';
 /** While a depth limit is set: why the drill does not cut where it is held, or that it cuts there without a limit */
@@ -119,7 +132,7 @@ function bite(tool: Handpiece): void {
   if (!held) return;
   const { p } = held;
   const radius = tool.radius();
-  const targets = tool.targets();
+  const targets = unlocked(tool.meant());
   let center: Vec3;
   let axis: Vec3;
   /** How far the bite goes below what the tool touches */
@@ -156,7 +169,7 @@ function bite(tool: Handpiece): void {
 const HANDPIECES: Handpiece[] = [
   {
     id: 'drill',
-    targets: () => (options().drill.targets === 'selected' ? (view().selectedMesh ? [view().selectedMesh!] : []) : objectsOf(['bone']).filter((o) => !o.locked).map((o) => o.mesh_id)),
+    meant: () => meantBy(options().drill.targets, 'bone'),
     radius: () => options().drill.diameterMm / 2,
     label: () => options().drill.step || 'Drill',
     depth: () => options().drill.depthMm,
@@ -171,7 +184,7 @@ const HANDPIECES: Handpiece[] = [
   },
   {
     id: 'resect',
-    targets: () => (options().resect.targets === 'selected' ? (view().selectedMesh ? [view().selectedMesh!] : []) : objectsOf(['tumor']).filter((o) => !o.locked).map((o) => o.mesh_id)),
+    meant: () => meantBy(options().resect.targets, 'tumor'),
     radius: () => options().resect.diameterMm / 2,
     label: () => 'Aspirate tumor',
     depth: () => 0,
@@ -182,17 +195,18 @@ const HANDPIECES: Handpiece[] = [
 
 for (const piece of HANDPIECES) {
   const { id } = piece;
+  const targets = () => unlocked(piece.meant());
   const works = () => id === 'drill' || options().resect.method === 'aspirate';
   registerTool({
     id,
     works: 'both',
-    targets: () => (piece.targets().length ? piece.targets() : null),
+    targets: () => (targets().length ? targets() : null),
     cursor: (p) => (works() && (p.on === 'slice' || p.hit) ? 'none' : 'grab'),
     activate() {
       said = null;
       setView({ hint: id === 'drill' ? DRILL_HINT : 'Hold on the tumor to remove it, or choose a method on the right.' });
-      if (!piece.targets().length) toast.info(piece.missing);
-      aimAt(() => ({ targets: piece.targets(), above: layersAbove(id === 'drill' ? 'bone' : 'tumor') }));
+      hasNone(piece);
+      aimAt(() => ({ targets: targets(), above: layersAbove(id === 'drill' ? 'bone' : 'tumor') }));
     },
     deactivate() {
       if (held) clearInterval(held.timer);
@@ -205,7 +219,7 @@ for (const piece of HANDPIECES) {
     down(p) {
       if (!works() || useCase.getState().readOnly) return false;
       if (p.on === '3d' && !p.hit) return false;
-      if (!piece.targets().length) return void toast.info(piece.missing);
+      if (hasNone(piece)) return;
       held = { p, last: null, timer: setInterval(() => bite(piece), 110) };
       bite(piece);
     },
@@ -290,11 +304,13 @@ const frameOf = (): GizmoFrame | null => {
 registerTool({
   id: 'laminectomy',
   works: 'both',
-  targets: () => objectsOf(['bone']).map((o) => o.mesh_id),
+  targets: () => unlocked(objectsOf(['bone'])),
   cursor: (p) => (p.on === '3d' && p.hit ? 'crosshair' : 'grab'),
   activate() {
     setView({ hint: 'Click a lamina or spinous process to place the opening, then adjust it with the handles. Enter removes the bone.' });
-    aimAt(() => ({ targets: objectsOf(['bone']).map((o) => o.mesh_id), above: layersAbove('bone') }));
+    const bones = objectsOf(['bone']);
+    if (bones.length && !unlocked(bones).length) sayLocked(...bones);
+    aimAt(() => ({ targets: unlocked(objectsOf(['bone'])), above: layersAbove('bone') }));
   },
   deactivate() {
     drag = null;

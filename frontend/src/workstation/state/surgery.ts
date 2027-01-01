@@ -317,6 +317,9 @@ async function united(parts: MeshData[]): Promise<{ mesh: MeshData; volumeMm3: n
  */
 export const tissueAround = (objects: StageObject[], targets: readonly string[]): string[] =>
   objectsOf(['brain', 'edema'], { objects }).flatMap((o) => (o.locked || targets.includes(o.mesh_id) ? [] : [o.mesh_id]));
+/** What of it stays closed, because the step has it locked */
+export const lockedAround = (objects: StageObject[], targets: readonly string[]): StageObject[] =>
+  objectsOf(['brain', 'edema'], { objects }).filter((o) => o.locked && !targets.includes(o.mesh_id));
 
 /** The resection cavities that a tumor has in the step. */
 const cavitiesOf = (context: OperationContext, tumorId: string): StageObject[] =>

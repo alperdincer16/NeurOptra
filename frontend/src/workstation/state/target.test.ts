@@ -673,7 +673,7 @@ describe('a mask from a surface', () => {
   /** It is asked for with the tumor selected in the first step. In the second one the tumor lies 25 mm away. The plan has to be saved first. */
   const press = async () => {
     await open({ tumor: icosphere(10, 8), skull: icosphere(30, 8) });
-    useCase.setState({ series: [{ id: 'series', description: 'T1' } as Series] });
+    useCase.setState({ series: [{ id: 'series', sequence: 'T1', description: 'T1', spacing: [1, 1, 1] } as unknown as Series] });
     const anatomy = currentStage();
     const surgery = addStep('Surgery');
     move('tumor', [25, 0, 0]);

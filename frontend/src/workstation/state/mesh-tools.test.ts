@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
-import type { Matrix4Elements, MeshVersion, Segmentation, Series } from '@/lib/api/types';
+import type { Case, Matrix4Elements, MeshVersion, Segmentation, Series, Vec3 } from '@/lib/api/types';
 import { decodeMesh, encodeMesh } from '@/lib/geometry/codec';
 import { GeometryError } from '@/lib/geometry/contract';
 import { enclosedVolume } from '@/lib/geometry/measure';
@@ -9,7 +9,7 @@ import { boundsOf, transformMesh, type MeshData } from '@/lib/geometry/mesh';
 import { CallStopped } from '@/lib/geometry/rpc';
 import { mergeMeshes as joined } from '@/lib/geometry/parts';
 import { sampledDistance } from '@/lib/geometry/testing/inspect';
-import { box, flipped, icosphere, sheet, soup, torus, tube, withoutFaces } from '@/lib/geometry/testing/shapes';
+import { box, flipped, icosphere, sheet, soup, torus, tube, warped, withoutFaces } from '@/lib/geometry/testing/shapes';
 import { weldExact } from '@/lib/geometry/weld';
 import { formatMm } from '@/lib/format';
 import { IDENTITY, translation } from '@/lib/vec';
@@ -19,7 +19,7 @@ import { cancelCut, previewCut, useCut } from './cut';
 import { editable, setSelection, useEdit } from './edit';
 import { addStep, openBench, place, shownIn, showStep } from './edit.fixtures';
 import { useMeasures } from './measures';
-import { checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, mergeMeshes, repairMesh, smoothMesh, surfaceToMask, thickenMesh } from './mesh-tools';
+import { checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, mergeMeshes, remeshMesh, repairMesh, restoreVersion, smoothMesh, surfaceToMask, thickenMesh } from './mesh-tools';
 import { changeObject, changeStage, currentStage, undo, usePlan } from './plan';
 import { setView } from './view';
 
@@ -55,7 +55,7 @@ beforeEach(() => {
 describe('panel tools on a structure that was scaled by hand', () => {
   it('thicken by the millimeters that were asked for', async () => {
     await openBench({ flap: sheet(20, 20, 8, 8) });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     place(stage.id, 'flap', { transform: sized(1.5) });
     await thickenMesh(2);
 
@@ -69,7 +69,7 @@ describe('panel tools on a structure that was scaled by hand', () => {
   it('extrude by the millimeters that were asked for', async () => {
     const cube = box([10, 10, 10], 2);
     await openBench({ bone: cube });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     place(stage.id, 'bone', { transform: sized(1.5) });
     const top = Array.from({ length: cube.indices.length / 3 }, (_, t) => t).filter((t) => [0, 1, 2].every((k) => cube.positions[cube.indices[t * 3 + k] * 3 + 2] > 4.99));
     expect(top.length).toBeGreaterThan(0);
@@ -84,7 +84,7 @@ describe('panel tools on a structure that was scaled by hand', () => {
   it('report how far the surface moved in the world', async () => {
     const cube = box([10, 10, 10], 4);
     await openBench({ tumor: cube });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     place(stage.id, 'tumor', { transform: sized(2) });
     await smoothMesh('laplacian', 1, 0.5);
 
@@ -149,6 +149,21 @@ describe('a cut through a structure that was scaled by hand', () => {
     expect(removed).toBeCloseTo(volume(parts.b) * 1.5 ** 3, 1);
     cancelCut();
   });
+});
+
+it('the volumes of the two parts of a cut count once what parts of the surface share', async () => {
+  const ball = icosphere(10, 12);
+  const two = joined([ball, icosphere(10, 12, [8, 0, 0])]);
+  await openBench({ tumor: two });
+  const parts = { a: two, b: sheet(4, 4, 2, 2) };
+  await previewCut('tumor', parts, editable()!.start);
+  const [stays, removed] = useCut.getState().pending!.volumes;
+  const real = volume(await session().geometry.boolean(ball, icosphere(10, 12, [8, 0, 0]), 'union'));
+  expect(real).toBeLessThan(volume(ball) * 2 * 0.8);
+  expect(stays! / real).toBeCloseTo(1, 2);
+  // An open part still has none.
+  expect(removed).toBeNull();
+  cancelCut();
 });
 
 describe('what a tool says about the shape it made', () => {
@@ -277,6 +292,59 @@ describe('what a tool says about the shape it made', () => {
     expect(texts[0]).not.toContain('volume');
   }, 60_000);
 
+  /** With a second copy of some triangles that faces the other way, as in files for both sides of a surface. Its corners are the same ones, or lie at the same points. */
+  const twoSided = (mesh: MeshData, also: (triangle: number) => boolean = () => true, own = false): MeshData => {
+    const { positions, indices } = flipped(mesh);
+    const back = indices.filter((_, c) => also(Math.floor(c / 3)));
+    return own ? joined([mesh, { positions, indices: back }]) : { positions, indices: Uint32Array.from([...mesh.indices, ...back]) };
+  };
+  const half = (mesh: MeshData) => (t: number) => mesh.positions[mesh.indices[3 * t] * 3] > 0;
+  const ball = icosphere(10, 12);
+  const ring = torus(10, 1, 96, 12);
+
+  it.each<[string, MeshData]>([
+    ['a ball has every triangle twice', twoSided(ball)],
+    ['a ball has every triangle twice, with corners of their own', twoSided(ball, () => true, true)],
+    ['half of a ball is there twice', twoSided(ball, half(ball))],
+    ['half of a ball is there twice, with corners of their own', twoSided(ball, half(ball), true)],
+    ['half of a ring is there twice', twoSided(ring, half(ring))],
+    ['a third of a vessel is there twice', twoSided(vessel, (t) => t < vessel.indices.length / 9)],
+    ['a ball with an opening has every triangle twice', twoSided(openBall(10, 12, 8))],
+  ])('does not say that the volume changed with a repair when %s', async (_, tumor) => {
+    await openBench({ tumor });
+    await repairMesh({ holesMm: 0, fragmentsMm3: 0 });
+    for (const text of [said('success'), said('warn')]) expect(text ?? '').not.toContain('volume');
+  }, 60_000);
+
+  it('has nothing to say about the volume of a surface whose two sides lie at the same place', async () => {
+    // A tilted disc, thinner than a thousandth of a millimeter
+    await openBench({ flap: warped(icosphere(10, 8), (x, y, z) => [x, 0.8 * y - 6e-6 * z, 0.6 * y + 8e-6 * z]) });
+    await smoothMesh('laplacian', 10, 0.5);
+    expect(toast.warn).not.toHaveBeenCalled();
+    expect(said('success')).toMatch(/^The surface moved by up to 0\.\d mm\.$/);
+  });
+
+  it.each<[string, MeshData, () => Promise<void>, number]>([
+    ['every triangle twice, with corners of their own', twoSided(ring, () => true, true), () => smoothMesh('laplacian', 10, 0.5), 44],
+    // Triangles that meet others on both sides of an edge hold still, so less is lost.
+    ['one half twice', twoSided(ring, half(ring)), () => smoothMesh('laplacian', 10, 0.5), 21],
+    ['one half twice and gets larger triangles', twoSided(ring, half(ring)), () => remeshMesh(1), 9],
+  ])('names a real loss of a ring that has %s', async (_, artery, change, loss) => {
+    await openBench({ artery });
+    await change();
+    const [, percent] = /The volume shrank by (\d+)%\./.exec(said('warn') ?? '') ?? [];
+    expect(Math.abs(Number(percent) - loss)).toBeLessThanOrEqual(1);
+  }, 60_000);
+
+  it('names the new surface over the opening of a ball that has every triangle twice', async () => {
+    await openBench({ skull: twoSided(openBall(40, 30, 30)) });
+    await closeMesh(0.8);
+    const [, largest] = /Openings were closed with new surface up to ([\d.]+) mm from the old one\. It is interpolated, not anatomy\./.exec(said('warn') ?? '')!;
+    expect(Number(largest)).toBeGreaterThan(14);
+    expect(Number(largest)).toBeLessThan(15);
+    expect(said('warn')).not.toContain('volume');
+  }, 60_000);
+
   it('ends well when a thin structure keeps its volume', async () => {
     await openBench({ artery: tube(1, 20, 12, 40, true) });
     await smoothMesh('taubin', 60, 1);
@@ -380,7 +448,7 @@ describe('combining with a structure that is hidden and was never loaded', () =>
 
   it('subtracts it where the step shows the two', async () => {
     await openBench({ brain, lobe: null });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     place(stage.id, 'brain', { transform: sized(1.5) });
     place(stage.id, 'lobe', { transform: translation([4, 0, 0]) });
     vi.spyOn(api.meshes, 'geometry').mockImplementation(() => Promise.resolve(encodeMesh(lobe).buffer as ArrayBuffer));
@@ -395,7 +463,7 @@ describe('combining with a structure that is hidden and was never loaded', () =>
   it('merges it', async () => {
     const nodule = icosphere(3, 8, [20, 0, 0]);
     await openBench({ brain, nodule: null });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     vi.spyOn(api.meshes, 'geometry').mockImplementation(() => Promise.resolve(encodeMesh(nodule).buffer as ArrayBuffer));
     await mergeMeshes('nodule');
 
@@ -412,7 +480,7 @@ describe('merging two structures into one', () => {
   it('is refused for solids that overlap, because each would keep its surface inside the other', async () => {
     const core = icosphere(5, 12, [2, 0, 0]);
     await openBench({ tumor, core });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     await mergeMeshes('core');
 
     expect(toast.warn).toHaveBeenCalledWith('Core and Tumor overlap', expect.objectContaining({
@@ -436,6 +504,7 @@ describe('merging two structures into one', () => {
     const beta = icosphere(10, 12, [15, 0, 0]);
     const refused = async () => {
       await openBench({ alpha: tumor, beta, gamma: icosphere(12, 12) });
+      addStep('Surgery');
       await mergeMeshes('beta');
       const [[title, options]] = vi.mocked(toast.warn).mock.calls;
       expect(title).toBe('Beta and Alpha overlap');
@@ -505,7 +574,7 @@ describe('merging two structures into one', () => {
   it('keeps both volumes when the solids lie apart', async () => {
     const nodule = icosphere(3, 8, [20, 0, 0]);
     await openBench({ tumor, nodule });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     await mergeMeshes('nodule');
     expect(toast.warn).not.toHaveBeenCalled();
     expect(shownIn(stage.id, 'nodule')).toBeUndefined();
@@ -515,10 +584,50 @@ describe('merging two structures into one', () => {
   it('takes a cavity out of the volume: a closed surface that faces inwards', async () => {
     const cavity = flipped(icosphere(4, 8));
     await openBench({ tumor, cavity });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     await mergeMeshes('cavity');
     expect(toast.warn).not.toHaveBeenCalled();
     expect(volume(stored(stage.id, 'tumor'))).toBeCloseTo(volume(tumor) - volume(cavity), 2);
+  });
+
+  it.each<[string, MeshData, MeshData, string]>([
+    ['the other one is inside out', box([20, 20, 20]), flipped(box([10, 10, 10], 1, [40, 0, 0])), 'Nodule'],
+    ['a part of the first one is', joined([box([20, 20, 20]), flipped(box([10, 10, 10], 1, [40, 0, 0]))]), box([10, 10, 10], 1, [0, 40, 0]), 'Tumor'],
+    // That they overlap could not be told from such a surface either.
+    ['a part of the first one is and they overlap', joined([box([20, 20, 20]), flipped(box([10, 10, 10], 1, [40, 0, 0]))]), box([10, 10, 10], 1, [12, 0, 0]), 'Tumor'],
+    ['a part of both is', flipped(box([20, 20, 20])), flipped(box([10, 10, 10], 1, [40, 0, 0])), 'Nodule or Tumor'],
+  ])('is refused when %s, because that part would be taken away from the volume', async (_, tumor, nodule, name) => {
+    await openBench({ tumor, nodule });
+    const first = currentStage();
+    await mergeMeshes('nodule');
+    expect(vi.mocked(toast.warn).mock.calls).toEqual([[`Part of ${name} is inside out`, expect.objectContaining({ description: 'Merged, it would be taken away from the volume instead of being added. Use Repair on that structure first.' })]]);
+    expect(usePlan.getState().document.data.stages).toEqual([first]);
+  });
+
+  it('merges after the repair that is advised', async () => {
+    await openBench({ tumor: box([20, 20, 20]), nodule: flipped(box([10, 10, 10], 1, [40, 0, 0])) });
+    setView({ selectedMesh: 'nodule' });
+    await repairMesh({ holesMm: 0, fragmentsMm3: 0 });
+    setView({ selectedMesh: 'tumor' });
+    await mergeMeshes('nodule');
+    expect(toast.warn).not.toHaveBeenCalled();
+    expect(volume(stored(currentStage().id, 'tumor'))).toBeCloseTo(9000, 2);
+  });
+
+  it.each<[string, MeshData, MeshData, number | null]>([
+    ['two solids that share a wall', box([10, 10, 10]), box([10, 10, 10], 1, [10, 0, 0]), 2000],
+    ['two halves of a cube', box([5, 10, 10], 1, [-2.5, 0, 0]), box([5, 10, 10], 1, [2.5, 0, 0]), 1000],
+    ['an open surface and a cavity', withoutFaces(box([20, 20, 20]), (t) => t === 0), flipped(box([4, 4, 4])), null],
+    ['two open surfaces that face inwards', flipped(sheet(8, 8, 2, 2)), flipped(withoutFaces(box([4, 4, 4], 1, [20, 0, 0]), (t) => t === 0)), null],
+  ])('asks nothing for %s', async (_, tumor, nodule, expected) => {
+    await openBench({ tumor, nodule });
+    await mergeMeshes('nodule');
+    expect(toast.warn).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(shownIn(currentStage().id, 'nodule')).toBeUndefined();
+    const merged = enclosedVolume(stored(currentStage().id, 'tumor'));
+    if (expected === null) expect(merged).toBeNull();
+    else expect(merged).toBeCloseTo(expected, 2);
   });
 
   it('merges where the step shows the two, and looks for the overlap there', async () => {
@@ -534,7 +643,7 @@ describe('merging two structures into one', () => {
   it('merges with a warning when it cannot be told whether the solids overlap', async () => {
     const nodule = icosphere(3, 8, [20, 0, 0]);
     await openBench({ tumor, nodule });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     vi.spyOn(session().geometry, 'boolean').mockRejectedValue(new GeometryError('not_solid', 'The surface is not a closed solid.'));
     await mergeMeshes('nodule');
     expect(shownIn(stage.id, 'nodule')).toBeUndefined();
@@ -676,11 +785,39 @@ describe('a panel tool that is still computing', () => {
   });
 });
 
+describe('choosing another version as the reconstruction', () => {
+  const edited = { id: 'tumor-edited', kind: 'edited', number: 2 } as const;
+  const open = async () => {
+    const { meshes } = await openBench({ tumor: icosphere(10, 8) });
+    await meshes.put('tumor-edited', icosphere(9, 8));
+    await meshes.put('tumor-cut', icosphere(6, 8));
+    return addStep('Resection');
+  };
+
+  it('says so when the step shows a simulated shape, which stays', async () => {
+    const surgery = await open();
+    place(surgery.id, 'tumor', { version_id: 'tumor-cut' });
+    await restoreVersion(edited, 'tumor');
+    expect(usePlan.getState().document.data.stages.map((stage) => stage.objects[0].version_id)).toEqual(['tumor-edited', 'tumor-cut']);
+    expect(vi.mocked(toast.info).mock.calls).toEqual([['Version 2 is now the reconstruction of Tumor', expect.objectContaining({
+      description: 'This step shows a simulated shape and goes on showing it. “Use here” puts the version into this step.',
+    })]]);
+  });
+
+  it('needs no words when the step shows the version then', async () => {
+    const surgery = await open();
+    await restoreVersion(edited, 'tumor');
+    expect(shownIn(surgery.id, 'tumor')!.version_id).toBe('tumor-edited');
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+});
+
 describe('a mask from a surface', () => {
   const tumor = icosphere(10, 8);
+  const series = (id: string, sequence: Series['sequence'], spacing: Vec3) => ({ id, sequence, description: '', metadata: {}, spacing }) as unknown as Series;
   const open = async () => {
     await openBench({ tumor });
-    useCase.setState({ series: [{ id: 'series-1', description: 'T1' } as Series] });
+    useCase.setState({ case: { reference_series_id: 'series-1' } as Case, series: [series('series-1', 'T1', [1, 1, 1]), series('thick', 'T2', [0.5, 0.5, 2]), series('maps', 'FMRI', [3, 3, 3])] });
     setView({ seriesId: 'series-1' });
     usePlan.setState({ meta: { ...usePlan.getState().meta, id: 'plan-1' } });
     return {
@@ -701,7 +838,7 @@ describe('a mask from a surface', () => {
     expect((min[0] + max[0]) / 2).toBeCloseTo(8, 3);
     expect(max[0] - min[0]).toBeCloseTo(20, 1);
     expect(voxelize).toHaveBeenCalledWith('tumor', { series_id: 'series-1', version_id: 'tumor-v2', name: 'Tumor (from surface)' });
-    expect(toast.success).toHaveBeenCalledWith('Mask created', { description: '“Tumor (from surface)” on T1, where the structure was moved to. You find it in Segment mode.' });
+    expect(toast.success).toHaveBeenCalledWith('Mask created', { description: '“Tumor (from surface)” on T1 (voxels of 1.0 mm), where the structure was moved to. You find it in Segment mode.' });
     // The step keeps the structure and its position as they were.
     expect(shownIn(stage.id, 'tumor')).toMatchObject({ version_id: 'tumor-v1', transform: translation([8, 0, 0]) });
   });
@@ -711,7 +848,22 @@ describe('a mask from a surface', () => {
     await surfaceToMask();
     expect(addVersion).not.toHaveBeenCalled();
     expect(voxelize).toHaveBeenCalledWith('tumor', { series_id: 'series-1', version_id: 'tumor-v1', name: 'Tumor (from surface)' });
-    expect(toast.success).toHaveBeenCalledWith('Mask created', { description: '“Tumor (from surface)” on T1. You find it in Segment mode.' });
+    expect(toast.success).toHaveBeenCalledWith('Mask created', { description: '“Tumor (from surface)” on T1 (voxels of 1.0 mm). You find it in Segment mode.' });
+  });
+
+  it('says how coarse the image is it was made on, and how to get a finer one', async () => {
+    await open();
+    setView({ seriesId: 'maps' });
+    await surfaceToMask();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.warn).toHaveBeenCalledWith('Mask created', expect.objectContaining({
+      description: '“Tumor (from surface)” on Functional MRI (voxels of 3.0 mm). You find it in Segment mode. Those of the reference series measure 1.0 mm. Show the reference series first for a finer mask.',
+    }));
+    // Twice as coarse is no reason to warn.
+    setView({ seriesId: 'thick' });
+    await surfaceToMask();
+    expect(toast.success).toHaveBeenCalledWith('Mask created', { description: '“Tumor (from surface)” on T2 (voxels of 0.5 × 0.5 × 2.0 mm). You find it in Segment mode.' });
+    expect(toast.warn).toHaveBeenCalledTimes(1);
   });
 
   it('is refused for a moved structure as long as the plan is not stored', async () => {

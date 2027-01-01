@@ -111,7 +111,7 @@ export const workstation: HelpTopic = {
       title: 'Structures in 3D',
       body: (
         <>
-          <p>Every row under <strong>Structures</strong> has an eye to hide the structure, its color, its name, a slider for opacity, and a lock that keeps tools from changing it. The menu of a row can isolate, rename, duplicate and remove the structure, move it to another group of the list, and mark it as <strong>Critical structure</strong>, so that trajectories warn about it.</p>
+          <p>Every row under <strong>Structures</strong> has an eye to hide the structure, its color, its name, a slider for opacity, and a lock. A lock belongs to the step: no tool changes the structure there. The menu of a row can isolate, rename, duplicate and remove the structure, move it to another group of the list, and mark it as <strong>Critical structure</strong>, so that trajectories warn about it.</p>
           <p>A dot marks what a surgical step changed or created, and <strong>est.</strong> an estimate. A warning sign means that the structure was drawn on a series that is not aligned with the reference series, or that its mask was changed or its series moved after the surface was made. A line above the list counts the structures that nobody has compared with the images; <strong>Review</strong> leads to them.</p>
           <p>To look inside:</p>
           <ul>
@@ -171,8 +171,8 @@ export const workstation: HelpTopic = {
               ['Versions', 'Compare the shown version with another in colors, or use an earlier one'],
             ]}
           />
-          <p>An edit of a reconstruction applies to every step that shows the structure as reconstructed. The original stays in the list of versions. The tools say how far the surface has moved where that can be measured, and warn when it is more than 1 mm or when the volume changes by more than 5%; an open structure is measured as if its openings were closed. While something is being calculated, you can end it with <strong>Stop</strong> in the note at the top of the views; stopping changes nothing. Loading, saving and work of the server cannot be stopped.</p>
-          <p>Moving a structure, dividing it, and merging it with another are different: they belong to the step in which you do them and count as simulated, because the anatomy of the patient does not look like that.</p>
+          <p>An edit of a reconstruction applies to every step that shows the structure as reconstructed, so it is refused while one of them has the structure locked. The original stays in the list of versions. The tools say how far the surface has moved where that can be measured, and warn when it is more than 1 mm or when the volume changes by more than 5%; an open structure is measured as if its openings were closed. While something is being calculated, you can end it with <strong>Stop</strong> in the note at the top of the views; stopping changes nothing. Loading, saving and work of the server cannot be stopped.</p>
+          <p>Moving a structure, dividing it, and merging it with another are different: they belong to the step in which you do them and count as simulated, because the anatomy of the patient does not look like that. In the first step they open a new one.</p>
         </>
       ),
     },

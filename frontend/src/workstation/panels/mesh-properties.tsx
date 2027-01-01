@@ -22,7 +22,7 @@ import { baseVersion, canCorrect, meshOptions, useBusy } from '../state/operatio
 import { currentSurfaceFor, focusOn, reserveMesh, setObject, takeCurrentSurface, toggleIsolate } from '../state/objects';
 import { changeData, isSimulated, localVersions, usePlan, useStage } from '../state/plan';
 import { referencedIds } from '../state/plan-data';
-import { whyNotCorrect } from '../state/protected';
+import { whyNotChange, whyNotCorrect } from '../state/protected';
 import { goToReview } from '../state/review';
 import { sizeNotes } from '../state/size-notes';
 import { reviewOf, reviewSurface, type SurfaceReview } from '../state/surface-review';
@@ -41,7 +41,7 @@ export function MeshProperties({ mesh, object }: { mesh: Mesh; object: StageObje
   return (
     <>
       <Overview mesh={mesh} object={object} readOnly={readOnly} stored={stored} />
-      {object.flap && !readOnly && <FlapSection object={object} />}
+      {object.flap && !readOnly && <FlapSection object={object} why={whyNotChange(mesh)} />}
       {mode === 'edit' && !readOnly && !object.locked && <RegionTools why={why} />}
       {mode === 'edit' && !readOnly && !object.locked && <RepairTools object={object} why={why} />}
       {mode === 'edit' && !readOnly && !object.locked && <CombineTools mesh={mesh} why={why} />}
@@ -74,6 +74,7 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
   const review = reviewOf(mesh, mask, { base, simulated, another, loaded: !!meshes.exact(object.version_id) });
   const replaced = usePlan(() => currentSurfaceFor(mesh.id) !== null);
   const edited = another ? null : mesh.source_edited_fraction;
+  const editing = useView((s) => s.mode === 'edit'); // the reason for a lock stands in place of the tools then
   const set = (change: Partial<StageObject>, label: string) => setObject(mesh.id, change, label);
   return (
     <Section title={mesh.name} id="ws-structure" actions={
@@ -97,9 +98,10 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
       {replaced && !readOnly && <Button size="sm" className="mt-1.5" onClick={() => void takeCurrentSurface(mesh.id)}>Use the current surface</Button>}
       {!isIdentity(object.transform) && <Datum label="Position"><span className="text-sim">moved</span></Datum>}
       {(simulated || !isIdentity(object.transform)) && mesh.origin !== 'simulation' && !readOnly && (
-        <Button size="sm" className="mt-1.5" icon={<Undo2 size={13} />} onClick={() => resetToReconstruction(mesh.id)}>Back to the patient’s anatomy</Button>
+        <Button size="sm" className="mt-1.5" disabled={object.locked} icon={<Undo2 size={13} />} onClick={() => resetToReconstruction(mesh.id)}>Back to the patient’s anatomy</Button>
       )}
-      {mesh.origin === 'simulation' && !isIdentity(object.transform) && !readOnly && <Button size="sm" className="mt-1.5" icon={<Undo2 size={13} />} onClick={() => resetTransform(mesh.id)}>Put back in place</Button>}
+      {mesh.origin === 'simulation' && !isIdentity(object.transform) && !readOnly && <Button size="sm" className="mt-1.5" disabled={object.locked} icon={<Undo2 size={13} />} onClick={() => resetTransform(mesh.id)}>Put back in place</Button>}
+      {object.locked && !readOnly && !editing && (simulated || !isIdentity(object.transform)) && <div className="mt-1.5"><WhyOff>{whyNotChange(mesh)!}</WhyOff></div>}
       {review && <Review mesh={mesh} object={object} review={review} label={simulated || another ? 'Review of the surface in the case' : 'Review'} readOnly={readOnly} />}
 
       <div className="mt-3 space-y-2.5 border-t border-line pt-3">
@@ -172,7 +174,7 @@ function SizeTable({ now, original, simulated }: { now: Size | null; original: S
   );
 }
 
-function FlapSection({ object }: { object: StageObject }) {
+function FlapSection({ object, why }: { object: StageObject; why: string | null }) {
   const flap = object.flap!;
   const [draft, setDraft] = useState<{ angle_deg: number; bend_radius_mm: number } | null>(null);
   const shown = draft ?? flap;
@@ -188,8 +190,9 @@ function FlapSection({ object }: { object: StageObject }) {
   return (
     <Section title="Flap" id="ws-flap">
       <div className="space-y-3">
-        <Slider label="Turned back by" value={shown.angle_deg} min={0} max={180} step={1} format={(v) => `${Math.round(v)}°`} onChange={(angle_deg) => slide({ angle_deg })} onCommit={keep} />
-        <Slider label="Bend radius at the base" value={shown.bend_radius_mm} min={1} max={40} step={0.5} format={formatMm} onChange={(bend_radius_mm) => slide({ bend_radius_mm })} onCommit={keep} />
+        {why && <WhyOff>{why}</WhyOff>}
+        <Slider label="Turned back by" disabled={!!why} value={shown.angle_deg} min={0} max={180} step={1} format={(v) => `${Math.round(v)}°`} onChange={(angle_deg) => slide({ angle_deg })} onCommit={keep} />
+        <Slider label="Bend radius at the base" disabled={!!why} value={shown.bend_radius_mm} min={1} max={40} step={0.5} format={formatMm} onChange={(bend_radius_mm) => slide({ bend_radius_mm })} onCommit={keep} />
         <Note>Rolled about its base without stretching. Tissue elasticity is not simulated.</Note>
       </div>
     </Section>
@@ -312,7 +315,7 @@ function CombineTools({ mesh, why }: { mesh: Mesh; why: string | null }) {
   return (
     <Section title="Separate and combine" id="ws-combine" defaultOpen={false}>
       <div className="space-y-2">
-        <Tooltip title="Split into loose parts" description="Makes every part that is not connected to the rest a structure of its own in this step, for example to take out loose fragments; the largest part keeps the name."><Button size="sm" disabled={working} onClick={() => void separateParts()}>Split into loose parts</Button></Tooltip>
+        <Tooltip title="Split into loose parts" description="Makes every part that is not connected to the rest a structure of its own, for example to take out loose fragments; the largest part keeps the name."><Button size="sm" disabled={working} onClick={() => void separateParts()}>Split into loose parts</Button></Tooltip>
         <SelectField small ariaLabel="Second structure" placeholder="Combine with…" value={chosen} onChange={setOther} options={others.map((o) => ({ value: o.id, label: o.name }))} />
         <div className="flex flex-wrap gap-1.5">
           {combine('union', 'Unite', 'One solid from both. The second structure stays as well.')}
@@ -373,7 +376,7 @@ function Versions({ mesh, object, readOnly, stored, onStored, why }: { mesh: Mes
   return (
     <Section title="Versions" id="ws-versions" actions={!stored && !failed && !mesh.id.startsWith('local-') ? <Spinner size={13} label="Loading" /> : undefined}>
       {failed && <p className="mb-2 text-[13px] text-danger">The versions could not be loaded.</p>}
-      {why && !readOnly && rows.some((v) => v.kind !== 'simulated' && v.id !== base && v.id !== object.version_id) && <div className="mb-2"><WhyOff>{why}</WhyOff></div>}
+      {why && !readOnly && rows.some((v) => v.id !== object.version_id && (object.locked || (v.kind !== 'simulated' && v.id !== base))) && <div className="mb-2"><WhyOff>{why}</WhyOff></div>}
       <ul className="space-y-1">
         {rows.map((v) => {
           const shown = v.id === object.version_id;
@@ -389,8 +392,8 @@ function Versions({ mesh, object, readOnly, stored, onStored, why }: { mesh: Mes
                 {shown ? <span className="text-accent">Shown</span> : (
                   <>
                     <button type="button" disabled={comparing !== null} className="hover:text-text disabled:opacity-50" onClick={() => void compare(v.id)}>{comparing === v.id ? 'Comparing' : 'Compare'}</button>
-                    {!readOnly && v.id !== base && <button type="button" disabled={!!why && v.kind !== 'simulated'} className="hover:not-disabled:text-text disabled:opacity-50" onClick={() => void restoreVersion({ id: v.id, kind: v.kind, number: v.number ?? 0 }, mesh.id)}>Use</button>}
-                    {!readOnly && v.id === base && <button type="button" className="hover:text-text" onClick={() => resetToReconstruction(mesh.id)}>Use here</button>}
+                    {!readOnly && v.id !== base && <button type="button" disabled={v.kind === 'simulated' ? object.locked : !!why} className="hover:not-disabled:text-text disabled:opacity-50" onClick={() => void restoreVersion({ id: v.id, kind: v.kind, number: v.number ?? 0 }, mesh.id)}>Use</button>}
+                    {!readOnly && v.id === base && <button type="button" disabled={object.locked} className="hover:not-disabled:text-text disabled:opacity-50" onClick={() => resetToReconstruction(mesh.id)}>Use here</button>}
                   </>
                 )}
               </div>

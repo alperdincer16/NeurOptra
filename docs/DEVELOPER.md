@@ -204,6 +204,11 @@ it when something the tool had read was changed. Everything else that waits betw
 plan uses the same module. A tool works on the surface as it lies in the case, so that every length is in
 millimeters also for a structure that was scaled.
 
+A tool that corrects the reconstruction uses `correctable()` instead. It also asks `whyNotCorrect()`
+(`state/protected.ts`), which knows the locks of the other steps and the surfaces that only the owner may
+change. `commit()` refuses what is locked in its step, and puts a simulated change of the first step into a new
+one. A position or a version that is set by hand goes through `placeInStep()`.
+
 ### A geometry operation
 
 Add it to `lib/geometry` with tests, expose it through the worker (`geometry.worker.ts`, `client.ts`), and

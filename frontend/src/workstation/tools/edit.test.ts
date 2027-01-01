@@ -11,7 +11,7 @@ import { useCut } from '../state/cut';
 import { setSelection, useEdit } from '../state/edit';
 import { addStep, openBench, place, scenePane, shownIn, showStep, structure } from '../state/edit.fixtures';
 import { useBusy } from '../state/operations';
-import { applyIds, changeStage, currentStage } from '../state/plan';
+import { applyIds, changeStage, currentStage, planData, redo, undo } from '../state/plan';
 import { setOptions } from '../state/tool-options';
 import { setView } from '../state/view';
 import { depthRange, transformBy, worldCopy } from './edit';
@@ -49,7 +49,7 @@ describe('sculpting a structure that was moved or scaled by hand', () => {
   it('leaves it where it was moved to when the second stroke begins before the first one is stored', async () => {
     const sphere = icosphere(10, 12);
     const { meshes } = await openBench({ tumor: sphere });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     place(stage.id, 'tumor', { transform: translation([20, 0, 0]) });
     const sculpt = choose('sculpt');
     const view = scenePane([20, 0, 300], [20, 0, 0]);
@@ -79,7 +79,7 @@ describe('sculpting a structure that was moved or scaled by hand', () => {
     // A structure that was made in this plan and is not stored yet, as a part that was cut off.
     const sphere = icosphere(10, 12);
     const { meshes } = await openBench({ 'local-part': sphere }, [structure('local-part', { origin: 'simulation' })]);
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     const sculpt = choose('sculpt');
     const view = scenePane([0, 0, 300], [0, 0, 0]);
     setOptions('sculpt', { tool: 'draw', radiusMm: 4, strength: 1 });
@@ -122,7 +122,7 @@ describe('sculpting a structure that was moved or scaled by hand', () => {
   it('gives the brush its radius in the world when the structure was scaled along one axis', async () => {
     const sphere = icosphere(10, 12);
     const { meshes } = await openBench({ tumor: sphere });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     place(stage.id, 'tumor', { transform: STRETCHED });
     const shown = transformMesh(sphere, STRETCHED);
     const sculpt = choose('sculpt');
@@ -256,7 +256,7 @@ describe('the brushes on a structure that was scaled along one axis', () => {
   it('let a moved region fade out over the distance that was asked for', async () => {
     const sphere = icosphere(10, 12);
     const { meshes } = await openBench({ tumor: sphere });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     place(stage.id, 'tumor', { transform: STRETCHED });
     const shown = transformMesh(sphere, STRETCHED);
     const top = nearestVertex(shown, [0, 0, 10]);
@@ -322,15 +322,16 @@ describe('cutting out what was drawn around', () => {
   const cubeCorners = (center: Vec3, half: number): Vec3[] => Array.from({ length: 8 }, (_, i): Vec3 => [center[0] + (i & 1 ? half : -half), center[1] + (i & 2 ? half : -half), center[2] + (i & 4 ? half : -half)]);
   /** 450 mm from the eye, this many degrees beside the line of sight */
   const beside = (degrees: number): Vec3 => [450 * Math.sin((degrees * Math.PI) / 180), 0, -450 * Math.cos((degrees * Math.PI) / 180)];
-  /** Draws around everything left of a point of the world, `reach` pixels wide and twice as high. */
-  const cutLeftOf = async (view: ReturnType<typeof scenePane>, center: Vec3, reach: number) => {
+  /** Draws around everything left of a point of the world, `reach` pixels wide and twice as high. `closed` ends where it began. */
+  const cutLeftOf = async (view: ReturnType<typeof scenePane>, center: Vec3, reach: number, closed = false) => {
     const cut = choose('cut');
     setOptions('cut', { method: 'freehand', result: 'remove' });
     const c = view.project(center);
     const outline = [[c.x - reach, c.y - reach], [c.x, c.y - reach], [c.x, c.y + reach], [c.x - reach, c.y + reach]];
+    if (closed) outline.push(outline[0]);
     cut.down!(view.pixel(outline[0][0], outline[0][1]));
     for (const [x, y] of outline.slice(1)) cut.move!(view.pixel(x, y), 0, 0);
-    cut.up!(view.pixel(outline[3][0], outline[3][1]));
+    cut.up!(view.pixel(outline.at(-1)![0], outline.at(-1)![1]));
     await idle();
     const { pending } = useCut.getState();
     cut.deactivate!();
@@ -364,6 +365,39 @@ describe('cutting out what was drawn around', () => {
     expect(enclosedVolume(pending!.b)! / 12 ** 3).toBeCloseTo(0.5, 2);
   });
 
+  it('takes an outline that ends where it began, and says so when it is too small', async () => {
+    const center: Vec3 = [0, 0, -450];
+    await openBench({ tumor: box([12, 12, 12], 1, center) });
+    const view = scenePane([0, 0, 0], [0, 0, -100]);
+    const pending = await cutLeftOf(view, center, 60, true);
+    expect(pending).not.toBeNull();
+    for (const part of [pending!.a, pending!.b]) expect(enclosedVolume(part)! / 12 ** 3).toBeCloseTo(0.5, 2);
+
+    expect(await cutLeftOf(view, center, 0.5, true)).toBeNull();
+    expect(toast.error).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: 'The outline is too small or crosses itself. Draw it again.' }));
+  });
+
+  it('begins nothing with a click, nor with a line that has no length', async () => {
+    const center: Vec3 = [0, 0, -450];
+    await openBench({ tumor: box([12, 12, 12], 1, center) });
+    const split = vi.spyOn(session().geometry, 'splitByPlane');
+    const view = scenePane([0, 0, 0], [0, 0, -100]);
+    const c = view.project(center);
+    for (const method of ['freehand', 'plane'] as const) {
+      const cut = choose('cut');
+      setOptions('cut', { method });
+      cut.down!(view.pixel(c.x, c.y));
+      cut.move!(view.pixel(c.x + 4, c.y), 0, 0);
+      if (method === 'plane') for (const x of [c.x + 30, c.x + 4]) cut.move!(view.pixel(x, c.y), 0, 0);
+      cut.up!(view.pixel(c.x + 4, c.y));
+      await idle();
+      expect(useCut.getState().pending).toBeNull();
+      cut.deactivate!();
+    }
+    expect(split).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it('also when the structure was scaled up by hand', async () => {
     // A cube of 12 mm shown four times as large, straight ahead.
     const center: Vec3 = [0, 0, -450];
@@ -381,7 +415,7 @@ describe('cutting out what was drawn around', () => {
 describe('moving a structure with the handles', () => {
   it('moves it in the step in which the handle was grabbed', async () => {
     await openBench({ tumor: icosphere(10, 8) });
-    const first = currentStage();
+    const first = addStep('First');
     const other = addStep('Other');
     showStep(first.id);
     setOptions('transform', { target: 'object', pivot: 'center', space: 'anatomical', falloffMm: 0 });
@@ -396,5 +430,97 @@ describe('moving a structure with the handles', () => {
     expect(shownIn(other.id, 'tumor')!.transform).toEqual(IDENTITY);
     // 40 pixels to the right are some 10 mm at this distance.
     expect(shownIn(first.id, 'tumor')!.transform[12]).toBeGreaterThan(5);
+  });
+});
+
+describe('the first step, which keeps the anatomy as it was reconstructed', () => {
+  const MOVED = { description: 'The first step keeps the anatomy as it was reconstructed. Undo takes the new step back.' };
+  const along = () => planData().stages.map((stage) => stage.objects[0].transform[12]);
+
+  it('is left as it is by the handles and the buttons of Transform, which go on in a step of their own', async () => {
+    await openBench({ tumor: icosphere(10, 8) });
+    const first = currentStage();
+    setOptions('transform', { target: 'object', pivot: 'center', space: 'anatomical', falloffMm: 0 });
+    const transform = choose('transform');
+    const view = scenePane([0, 0, 300], [0, 0, 0]);
+    const c = view.project([0, 0, 0]);
+    transform.down!(view.pixel(c.x, c.y));
+    transform.move!(view.pixel(c.x + 40, c.y), 40, 0);
+    // The picture follows while it is dragged. The plan waits until it is let go.
+    expect(planData().stages).toEqual([first]);
+    transform.up!(view.pixel(c.x + 40, c.y));
+    await idle();
+    expect(planData().stages[0]).toBe(first);
+    expect(planData().stages.map(({ name, kind }) => [name, kind])).toEqual([[first.name, 'initial'], ['Move Tumor', 'custom']]);
+    expect(currentStage()).toBe(planData().stages[1]);
+    expect(along()).toEqual([0, expect.closeTo(10, -1)]);
+    expect(vi.mocked(toast.info).mock.calls).toEqual([['New step “Move Tumor”', MOVED]]);
+    // One step is enough for what follows.
+    const [, by] = along();
+    await transformBy(translation([3, 0, 0]), 'Move');
+    expect(along()).toEqual([0, expect.closeTo(by + 3, 6)]);
+    expect(toast.info).toHaveBeenCalledTimes(1);
+
+    undo();
+    undo();
+    expect(planData().stages).toEqual([first]);
+    expect(currentStage()).toBe(planData().stages[0]);
+    redo();
+    expect(along()).toEqual([0, by]);
+  });
+
+  it('is left as it is when a region is moved', async () => {
+    await openBench({ tumor: icosphere(10, 8) });
+    const first = currentStage();
+    setOptions('transform', { target: 'selection', falloffMm: 0 });
+    setSelection(first.objects[0], { mode: 'vertex', elements: Uint32Array.of(0) });
+    await transformBy(translation([0, 0, 2]), 'Move');
+    setOptions('transform', { target: 'object' });
+    expect(planData().stages.map((stage) => stage.objects[0].version_id === 'tumor-v1')).toEqual([true, false]);
+    expect(planData().stages[1].name).toBe('Move region of Tumor');
+    undo();
+    expect(planData().stages).toEqual([first]);
+  });
+
+  it('keeps what an older plan has moved there, and strokes on it that follow each other quickly go on together in the next step', async () => {
+    const sphere = icosphere(10, 12);
+    const { meshes } = await openBench({ tumor: sphere });
+    const first = currentStage();
+    place(first.id, 'tumor', { transform: translation([20, 0, 0]) });
+    const sculpt = choose('sculpt');
+    const view = scenePane([20, 0, 300], [20, 0, 0]);
+    setOptions('sculpt', { tool: 'draw', radiusMm: 4, strength: 1 });
+    const stroke = (from: Vec3, to: Vec3, end = true) => {
+      expect(sculpt.down!(view.at(from))).toBeUndefined();
+      sculpt.move!(view.at(to), 0, 0);
+      if (end) sculpt.up!(view.at(to));
+    };
+    stroke([18, 3, 9.3], [20, 3, 9.5]);
+    // The second stroke is still being drawn when the first one has opened the step.
+    stroke([20, -4, 9.1], [22, -4, 9], false);
+    await vi.waitFor(() => expect(planData().stages).toHaveLength(2));
+    sculpt.up!(view.at([22, -4, 9]));
+    stroke([24, 1, 9.1], [26, 1, 8]);
+    await vi.waitFor(() => expect(currentStage().operations).toHaveLength(3));
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(planData().stages.map((stage) => stage.operations.length)).toEqual([0, 3]);
+    expect(shownIn(first.id, 'tumor')).toMatchObject({ version_id: 'tumor-v1', transform: translation([20, 0, 0]) });
+    const stored = meshes.exact(currentStage().objects[0].version_id)!;
+    const changed = movedVertices(transformMesh(sphere, translation([20, 0, 0])), stored).map((v) => vertex(stored, v));
+    expect(Math.max(...changed.map((p) => p[1]))).toBeGreaterThan(4);
+    expect(Math.min(...changed.map((p) => p[1]))).toBeLessThan(-5);
+    expect(Math.max(...changed.map((p) => p[0]))).toBeGreaterThan(26);
+  });
+
+  it('takes corrections, which are about the anatomy itself', async () => {
+    await openBench({ tumor: icosphere(10, 12) });
+    const sculpt = choose('sculpt');
+    const view = scenePane([0, 0, 300], [0, 0, 0]);
+    setOptions('sculpt', { tool: 'draw', radiusMm: 4, strength: 1 });
+    sculpt.down!(view.at([0, 3, 9.5]));
+    sculpt.up!(view.at([0, 3, 9.5]));
+    await vi.waitFor(() => expect(currentStage().objects[0].version_id).not.toBe('tumor-v1'));
+    expect(planData().stages).toHaveLength(1);
+    expect(toast.info).not.toHaveBeenCalled();
   });
 });

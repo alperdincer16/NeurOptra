@@ -6,6 +6,7 @@ import type { MeshVersion, PlanData, PlanStage, StageObject } from '@/lib/api/ty
 import { formatVolume } from '@/lib/format';
 import type { MeshQuality } from '@/lib/geometry/contract';
 import { transformMesh, type MeshData } from '@/lib/geometry/mesh';
+import { IDENTITY } from '@/lib/vec';
 import { live, type HeatMap } from '../engine/live';
 import { hasSession, session } from '../session';
 import { redrawScenes } from '../views/panes';
@@ -60,6 +61,17 @@ const scaled = (m: number[]): boolean => {
   const det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]);
   return Math.abs(det - 1) > 1e-6 || [0, 4, 8].some((c) => Math.abs(Math.hypot(m[c], m[c + 1], m[c + 2]) - 1) > 1e-6);
 };
+/** By how much a transform changes volumes: nothing for a movement, as the report counts it. */
+export function volumeScale(m: number[]): number {
+  const det = Math.abs(m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]));
+  return Math.abs(det - 1) < 1e-6 ? 1 : det;
+}
+/**
+ * The first step keeps the anatomy as reconstructed, but an older plan can have a tumor resized there. By how
+ * much the volume of what a step shows of it is another one for that reason, and not because of surgery.
+ */
+export const resizedBefore = (first: Placed, shown: Placed): number =>
+  shown.version_id === first.version_id && volumeScale(shown.transform) === 1 ? 1 : volumeScale(first.transform);
 type Placed = Pick<StageObject, 'version_id' | 'transform'>;
 const sizeKey = (o: Placed): string => (scaled(o.transform) ? `${o.version_id}|${o.transform.map((v) => v.toFixed(5)).join(',')}` : o.version_id);
 
@@ -161,7 +173,7 @@ export const OVERLAP_NOTICE = 'Parts of this tumor surface overlap or are inside
  * Reconstructed tumors, with what is left of them in a step. Separated parts count until they are
  * taken out. The original is what the plan started from, the surface in its first step; the report
  * and the comparison of plans use the same one, so the three agree for a plan whose tumor was
- * rebuilt or corrected elsewhere since.
+ * rebuilt or corrected elsewhere since. All figures are in the size that was reconstructed.
  */
 export function resections(data: PlanData, stage: PlanStage, sizes: Record<string, Size>): { rows: Resection[]; needed: Placed[] } {
   const meshes = useCase.getState().meshes;
@@ -178,10 +190,10 @@ export function resections(data: PlanData, stage: PlanStage, sizes: Record<strin
     for (const m of meshes) if (m.origin === 'simulation' && m.parent_mesh_id && family.has(m.parent_mesh_id) && tissueOf(m.structure) === 'tumor') family.add(m.id);
     const parts = stage.objects.filter((o) => family.has(o.mesh_id) && (o.visible || o.mesh_id === mesh.id));
     // The residual was made from the surface in the first step, not from whatever the case shows by now.
-    const original = sized(first);
+    const original = sized({ ...first, transform: IDENTITY });
     const left = parts.map(sized);
     const originalMm3 = original?.volumeMm3 ?? null;
-    const residualMm3 = left.reduce<number | null>((sum, size) => (sum === null || size?.volumeMm3 == null ? null : sum + size.volumeMm3), 0);
+    const residualMm3 = left.reduce<number | null>((sum, size, i) => (sum === null || size?.volumeMm3 == null ? null : sum + size.volumeMm3 / resizedBefore(first, parts[i])), 0);
     const extent = originalMm3 && residualMm3 !== null ? Math.min(1, Math.max(0, 1 - residualMm3 / originalMm3)) : null;
     const current = baseVersion(mesh.id);
     return [{

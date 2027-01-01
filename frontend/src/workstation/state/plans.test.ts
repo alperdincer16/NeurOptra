@@ -408,6 +408,17 @@ describe('figures of a plan', () => {
     expect(planFigures(data, MESHES, stored)).toMatchObject({ residual: 2.5, extent: 87.5 });
   });
 
+  it('measures the extent in the size that was reconstructed when a stored plan has the tumor resized in its first step', () => {
+    const stored = storedVolumes([{ id: 'tumor-v1', volume_ml: 20 }, { id: 'rest-v1', volume_ml: 8 }]);
+    const twice = [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1];
+    const shownAs = (data: PlanData, step: number, change: { version_id?: string; transform?: number[] }) =>
+      updateStage(data, data.stages[step].id, (s) => ({ ...s, objects: s.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, ...change } : o)) }));
+    const data = shownAs(planWith(), 0, { transform: twice });
+    // 8 of 40 mL are left in the size of the first step, which is 4 of 20.
+    expect(planFigures(shownAs(data, 1, { version_id: 'rest-v1' }), MESHES, stored)).toMatchObject({ residual: 4, extent: 80 });
+    for (const transform of [IDENTITY, twice]) expect(planFigures(shownAs(data, 1, { transform }), MESHES, stored)).toMatchObject({ residual: 20, extent: 0 });
+  });
+
   it('writes the extent of resection as the report does', () => {
     expect(formatFigure('extent', { extent: 99.6, residual: 0.16 })).toBe('> 99%');
     expect(formatFigure('extent', { extent: 100, residual: 0 })).toBe('100%');

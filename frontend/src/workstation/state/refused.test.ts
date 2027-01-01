@@ -1,7 +1,7 @@
 /** Saves that the server refuses for good: nobody may lose their work over them, and nothing may be promised that cannot happen. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
-import { checkAccess, findMesh, refreshImagery, refreshPlans, useCase } from './case';
+import { checkAccess, findMesh, OWNER_ONLY, refreshImagery, refreshPlans, useCase } from './case';
 import { commitCorrection } from './operations';
 import { addMesh, addVersion, changeData, changeStage, currentStage, undo, usePlan } from './plan';
 import { adoptMeshes, insertStage } from './plan-data';
@@ -224,6 +224,32 @@ describe('a case that can no longer be changed', () => {
     server.state.before = null;
     await vi.advanceTimersByTimeAsync(60_000);
     expect([status(), storedData(id).stages[0].notes]).toEqual(['saved', 'Shorter']);
+  });
+});
+
+describe('a correction of a surface that the owner has kept to themselves meanwhile', () => {
+  it('is refused in the words of the server, and stays in the plan until the user takes it back', async () => {
+    const id = await open(server.anatomy('skull', 'Skull'));
+    const { ApiError } = await import('@/lib/api/client');
+    server.state.before = (request) => (request === 'POST /meshes/skull/versions' ? new ApiError(403, 'owner_only', OWNER_ONLY) : undefined);
+    await commitCorrection('skull', shape('smoothed'), 'Smooth');
+    note('Mine');
+    await autosave();
+    expect(usePlan.getState()).toMatchObject({ status: 'failed', saveError: OWNER_ONLY, retrying: false });
+    // Nobody lost access to the case, and nothing that was drawn.
+    expect(useCase.getState()).toMatchObject({ readOnly: false, ended: null });
+    expect([usePlan.getState().document.corrected.skull, currentStage().notes, hasUnsaved()]).toEqual([shownVersion('skull'), 'Mine', true]);
+    expect(shownVersion('skull')).toMatch(/^local-/);
+    // The same again brings the same answer: it is not asked over and over.
+    const before = writes().length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(writes()).toHaveLength(before);
+
+    undo();
+    undo();
+    note('Without it');
+    await autosave();
+    expect([status(), storedData(id).stages[0].notes]).toEqual(['saved', 'Without it']);
   });
 });
 

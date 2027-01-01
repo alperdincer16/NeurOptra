@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
-import type { Matrix4Elements, StageObject } from '@/lib/api/types';
+import type { Matrix4Elements, Mesh, StageObject } from '@/lib/api/types';
 import type { Selection, SelectionMode } from '@/lib/geometry/contract';
 import { transformMesh, type MeshData } from '@/lib/geometry/mesh';
 import { selection as select } from '@/lib/geometry/selection';
@@ -16,6 +16,7 @@ import { findMesh, useCase } from './case';
 import { canCorrect, commit, commitCorrection } from './operations';
 import { currentStage, onFinalIds, stageObjectOf, usePlan } from './plan';
 import { finalId, remapIds } from './ids';
+import { whyNotCorrect } from './protected';
 import { objectIn, sayWhere, startedOn, stillShown, type EditStart, type Shown } from './target';
 import { options } from './tool-options';
 import { useView, view } from './view';
@@ -24,7 +25,18 @@ interface EditState { meshId: string | null; versionId: string | null; selection
 export const useEdit = create<EditState>(() => ({ meshId: null, versionId: null, selection: null }));
 onFinalIds((map) => useEdit.setState((s) => ({ meshId: remapIds(s.meshId, map), versionId: remapIds(s.versionId, map) })));
 
-export const sayLocked = (object: StageObject): void => toast.info(`“${findMesh(object.mesh_id)?.name}” is locked`, { description: 'Unlock it in the list on the left to change it.' });
+export function sayLocked(...objects: StageObject[]): void {
+  const names = objects.map((object) => `“${findMesh(object.mesh_id)?.name}”`).join(', ');
+  toast.info(`${names} ${objects.length > 1 ? 'are' : 'is'} locked`, { description: objects.length > 1 ? 'Unlock them in the list on the left to change them.' : 'Unlock it in the list on the left to change it.' });
+}
+/** Whether the reconstruction of a structure must not be corrected. Says why. */
+export function mustNotCorrect(mesh: Mesh): boolean {
+  const object = stageObjectOf(mesh.id);
+  const why = whyNotCorrect(mesh);
+  if (why && object?.locked) sayLocked(object);
+  else if (why) toast.info(`“${mesh.name}” cannot be corrected`, { description: why });
+  return why !== null;
+}
 /** The selected structure if it may be edited; otherwise says why not. */
 export function editable(quiet = false): { object: StageObject; data: MeshData; start: EditStart } | null {
   const { selectedMesh } = view();
@@ -46,6 +58,15 @@ export function editable(quiet = false): { object: StageObject; data: MeshData; 
     return failed ? say('The surface could not be loaded', `${failed} Try again.`) : say('The surface is still loading.', 'Try again in a moment.');
   }
   return { object, data, start: { stageId: currentStage().id, versionId: object.version_id, transform: object.transform } };
+}
+/**
+ * The same for a tool that edits the surface. As long as no step has changed the structure that corrects its
+ * reconstruction, which more than this step has a say in.
+ */
+export function correctable(quiet = false): ReturnType<typeof editable> {
+  const target = editable(quiet);
+  const mesh = target && canCorrect(target.object) ? findMesh(target.object.mesh_id) : undefined;
+  return mesh && (quiet ? whyNotCorrect(mesh) !== null : mustNotCorrect(mesh)) ? null : target;
 }
 
 export function setSelection(object: Pick<StageObject, 'mesh_id' | 'version_id'> | null, selection: Selection | null): void {

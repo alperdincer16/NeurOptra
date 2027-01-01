@@ -17,10 +17,10 @@ import { shadedGeometry } from '../engine/shapes';
 import { session } from '../session';
 import { findMesh } from '../state/case';
 import { applyCut, cancelCut, previewCut, useCut } from '../state/cut';
-import { commitEdit, currentSelection, editable, elementsObject, inWorld, refreshSelection, selectedVertices, setSelection } from '../state/edit';
+import { commitEdit, correctable, currentSelection, editable, elementsObject, inWorld, refreshSelection, sayLocked, selectedVertices, setSelection } from '../state/edit';
 import { finalId } from '../state/ids';
-import { busy, useBusy } from '../state/operations';
-import { currentStage, setByHand } from '../state/plan';
+import { busy, placeInStep, useBusy } from '../state/operations';
+import { currentStage, setByHand, stageObjectOf } from '../state/plan';
 import { startedOn, type EditStart } from '../state/target';
 import { options, setOptions } from '../state/tool-options';
 import { setView, view } from '../state/view';
@@ -34,9 +34,9 @@ import { registerTool, type ScenePointer, type ToolPointer } from './types';
 /** Tools act on the selected structure; without one, the first click selects what was hit. */
 const onlySelected = (): string[] | null => (view().selectedMesh ? [view().selectedMesh!] : null);
 type Target = NonNullable<ReturnType<typeof editable>>;
-function claim(p: ScenePointer): Target | null {
+function claim(p: ScenePointer, allowed: () => Target | null = editable): Target | null {
   if (!view().selectedMesh && p.hit) setView({ selectedMesh: p.hit.id });
-  return p.hit ? editable() : null;
+  return p.hit ? allowed() : null;
 }
 const localPoint = (object: StageObject, world: Vec3): Vec3 => transformPoint(invertAffine(object.transform), world);
 
@@ -282,7 +282,7 @@ registerTool({
   deactivate() { sculpting = null; chain = null; },
   down(p) {
     if (p.on !== '3d' || !brushAt(p)) return false;
-    const target = shownStroke() ? editable() : claim(p);
+    const target = shownStroke() ? correctable() : claim(p, correctable);
     if (!target) return;
     const { object } = target;
     const { selectedOnly, ...brush } = options().sculpt;
@@ -367,7 +367,10 @@ registerTool({
         // A stroke that went on from the one before it belongs to what that one left in the step.
         const start = s.start ?? before;
         if (!start) throw new Error('It went on from a stroke that was not kept.');
-        return await commitEdit(s.meshId, mesh, label, { type: 'sculpt', keepSelection: true, start, placed: IDENTITY });
+        const after = await commitEdit(s.meshId, mesh, label, { type: 'sculpt', keepSelection: true, start, placed: IDENTITY });
+        // A stroke in the first step can have opened another one. Those that went on from it meanwhile belong there.
+        for (const later of [chain, sculpting]) if (later && finalId(later.meshId) === finalId(s.meshId) && finalId(later.stageId) === finalId(s.stageId)) later.stageId = after.stageId;
+        return after;
       } catch (error) {
         toast.error('The stroke was not kept', error);
         return null;
@@ -423,7 +426,7 @@ registerTool({
     // While the stroke before this one is being stored, the step does not show yet what it left.
     const running = useBusy.getState().label;
     if (running) return void toast.info('Please wait', { description: `“${running}” is still running.` });
-    const target = claim(p);
+    const target = claim(p, correctable);
     if (!target) return;
     erasing = { ...target, faces: null };
     eraseAt(p);
@@ -461,9 +464,11 @@ let line: { on: ToolPointer; points: { x: number; y: number }[] } | null = null;
 let shapeDrag: GizmoDrag | null = null;
 let shapeStart: Matrix4Elements | null = null;
 
+/** Taking a part away can be a correction. Keeping both parts never is: then the step has two structures. */
+const divisible = (quiet = false): Target | null => (options().cut.result === 'remove' ? correctable(quiet) : editable(quiet));
 /** A cut needs a closed solid; the message says how to get one. */
 async function divide(run: (data: MeshData) => Promise<{ a: MeshData; b: MeshData }>): Promise<void> {
-  const target = editable();
+  const target = divisible();
   if (!target) return;
   const { object, start } = target;
   await busy('Preparing the cut', async () => {
@@ -500,7 +505,8 @@ function cutByLine(): void {
   const [first] = done.points;
   const last = done.points[done.points.length - 1];
   const camera = viewOf(done.on);
-  if (!camera || Math.hypot(last.x - first.x, last.y - first.y) < 12) return;
+  // A line needs a length, or it was a click. An outline may end where it began.
+  if (!camera || (options().cut.method === 'plane' ? Math.hypot(last.x - first.x, last.y - first.y) < 12 : done.points.length < 3)) return;
   const toLocal = invertAffine(target.object.transform);
   const a = camera.rayAt(first.x, first.y);
   const b = camera.rayAt(last.x, last.y);
@@ -589,7 +595,7 @@ registerTool({
   activate: () => setView({ hint: { plane: 'Draw a line across the structure, on a slice or in 3D.', freehand: 'Draw around the part to cut out.', box: 'Click where the shape goes, then adjust it with its handles.', sphere: 'Click where the shape goes, then adjust it with its handles.', cylinder: 'Click where the shape goes, then adjust it with its handles.' }[options().cut.method] }),
   deactivate() { line = null; shapeDrag = null; cancelCut(); },
   down(p) {
-    const target = p.on === '3d' && !view().selectedMesh ? claim(p) : editable();
+    const target = p.on === '3d' && !view().selectedMesh ? claim(p, divisible) : divisible();
     if (!target) return;
     const { method, sizeMm } = options().cut;
     if (method === 'plane' || method === 'freehand') {
@@ -693,7 +699,7 @@ async function applyTransform(matrix: Matrix4Elements, label: string, { object, 
   }
   try {
     const { stage, object: now } = startedOn(object.mesh_id, start);
-    setByHand(`${label} ${name}`, { mesh_id: now.mesh_id, transform: multiply(matrix, now.transform) }, null, { stageId: stage.id });
+    placeInStep(`${label} ${name}`, { mesh_id: now.mesh_id, transform: multiply(matrix, now.transform) }, stage.id);
   } catch (error) {
     toast.error(`${label} did not work`, error);
   }
@@ -703,7 +709,11 @@ export async function transformBy(matrix: Matrix4Elements, label: string): Promi
   const target = editable();
   if (target) await applyTransform(matrix, label, target, options().transform.target === 'selection' ? selectedVertices() : undefined);
 }
-export const resetTransform = (meshId: string): void => setByHand('Reset position', { mesh_id: meshId, transform: IDENTITY });
+export function resetTransform(meshId: string): void {
+  const object = stageObjectOf(meshId);
+  if (object?.locked) sayLocked(object);
+  else setByHand('Reset position', { mesh_id: meshId, transform: IDENTITY });
+}
 
 registerTool({
   id: 'transform',

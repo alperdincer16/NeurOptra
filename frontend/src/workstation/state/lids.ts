@@ -6,7 +6,8 @@ import { joinSeams } from '@/lib/geometry/seams';
 /**
  * Connects every rim with a point in its middle. A triangle that faces the wrong way, is there
  * twice or sticks out of the surface has a rim as well: its lid makes up for what it would do to
- * the volume. So the result can always be measured, whatever is wrong with the surface.
+ * the volume. That holds for single triangles. Where a larger part is there twice or turned, the
+ * result can be measured, but the figure is wrong: remove that first (`sound` in mesh-tools.ts).
  */
 export function withLids(source: MeshData): { mesh: MeshData; /** Whether there are openings, and not only triangles that are wrong */ open: boolean } {
   const { positions: p, indices } = joinSeams(source);

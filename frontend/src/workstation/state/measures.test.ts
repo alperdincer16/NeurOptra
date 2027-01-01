@@ -5,6 +5,7 @@ import type { MeshData } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, flipped, icosphere, translated, warped } from '@/lib/geometry/testing/shapes';
 import { formatVolume } from '@/lib/format';
+import { IDENTITY } from '@/lib/vec';
 import { openBench, resetBench, serveSurface } from './analysis.fixtures';
 import { useCase } from './case';
 import { clearLive, live } from '../engine/live';
@@ -58,6 +59,22 @@ describe('extent of resection in a step', () => {
     useCase.setState({ meshes: [mesh('brain', 'brain', 'brain-v1'), mesh('tumor', 'tumor', 'tumor-v2')] });
     usePlan.setState((s) => ({ document: { ...s.document, corrected: { tumor: 'tumor-v1' } } }));
     expect(rows(plan(), 1)[0]).toMatchObject({ originalMm3: 20000, extent: 0.8, replaced: false });
+  });
+
+  it('is the same when an older plan has the tumor resized in its first step', () => {
+    useCase.setState({ meshes: [mesh('brain', 'brain', 'brain-v1'), mesh('tumor', 'tumor', 'tumor-v1')] });
+    const TWICE = [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1];
+    const sizes = { ...SIZES, [`tumor-v1|${TWICE.map((v) => v.toFixed(5)).join(',')}`]: size(40), 'tumor-resected': size(8) };
+    const shownAs = (data: PlanData, step: number, change: { version_id?: string; transform?: number[] }) =>
+      updateStage(data, data.stages[step].id, (s) => ({ ...s, objects: s.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, ...change } : o)) }));
+    const data = shownAs(plan(), 0, { transform: TWICE });
+    const row = (d: PlanData, step: number) => resections(d, d.stages[step], sizes).rows[0];
+    // The original is what was segmented, and the first step has removed nothing.
+    expect(row(data, 0)).toMatchObject({ originalMm3: 20000, residualMm3: 20000, extent: 0, replaced: false });
+    // What surgery left of it was made in the size of the first step.
+    expect(row(data, 1)).toMatchObject({ originalMm3: 20000, residualMm3: 4000, extent: 0.8 });
+    // A later step can have it back in its own size, or in the other one still.
+    for (const transform of [IDENTITY, TWICE]) expect(row(shownAs(data, 1, { version_id: 'tumor-v1', transform }), 1)).toMatchObject({ originalMm3: 20000, residualMm3: 20000, extent: 0 });
   });
 
   it('asks for the size of the first step\u2019s surface when it is not known', () => {

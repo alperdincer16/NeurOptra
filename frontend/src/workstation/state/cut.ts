@@ -38,7 +38,9 @@ const ghost = (mesh: MeshData, matrix: number[], color: string, opacity: number)
 export async function previewCut(meshId: string, parts: { a: MeshData; b: MeshData }, start: EditStart): Promise<void> {
   if (!parts.a.indices.length || !parts.b.indices.length) return void toast.info('The cut does not divide the structure.');
   const { background } = session();
-  const [ma, mb] = await Promise.all([parts.a, parts.b].map((part) => background.measure(inWorld(part, start.transform))));
+  // What overlapping parts of the surface share counts once in the volume.
+  const [ma, mb] = (await Promise.all([parts.a, parts.b].map((part) => background.measure(inWorld(part, start.transform)))))
+    .map(({ volumeMm3, overlapMm3, areaMm2 }) => ({ volumeMm3: volumeMm3 === null ? null : volumeMm3 - overlapMm3, areaMm2 }));
   // The parts are shown in place of the structure, and applied to it: that has to be what was cut.
   startedOn(meshId, start);
   if (currentStage().id !== start.stageId) throw new Error('Another step was chosen while the cut was prepared. Try again.');

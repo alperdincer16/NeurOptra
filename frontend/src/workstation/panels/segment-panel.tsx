@@ -21,6 +21,8 @@ import {
   alignSlices, describeSegmentation, discardMaskEdits, dropSegmentation, editsNotStored, imageValues, interpolateMask, keepMaskAsNew, liveVolumeMl, maskReady, putAnswer, replaceMask, restoreMaskVersion, runMaskOperation, saveMasks, sayNotReady,
   sliceDrift, useMaskEdit,
 } from '../state/masks';
+import { usePlan } from '../state/plan';
+import { whyNotCorrect } from '../state/protected';
 import { setOptions, useOptions, valueRange } from '../state/tool-options';
 import { setView, useView, view } from '../state/view';
 import { EditableName } from './anatomy';
@@ -193,6 +195,8 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
   const [versions, setVersions] = useState<SegmentationVersion[] | null>(null);
   const [smoothing, setSmoothing] = useState<'none' | 'light' | 'standard'>('light');
   const busy = useCase((c) => c.jobs.some((j) => j.kind === 'mesh' && (j.status === 'running' || j.status === 'queued')));
+  const surface = useCase((c) => c.meshes.find((m) => m.id === s.mesh_id));
+  const kept = usePlan(() => (surface ? whyNotCorrect(surface) : null)); // building again replaces the reconstruction
   const info = structureInfo(s.structure);
   const series = findSeries(s.series_id);
   const review = async (review_status: Segmentation['review_status']) => {
@@ -273,8 +277,9 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
           <>
             <div className="flex items-end gap-2">
               <SelectField small label="Smoothing" value={smoothing} onChange={(v) => setSmoothing(v as typeof smoothing)} options={[{ value: 'none', label: 'None', description: 'Voxel steps stay visible' }, { value: 'light', label: 'Light', description: 'Steps rounded off' }, { value: 'standard', label: 'Standard', description: 'Smoothest' }]} />
-              <Button size="sm" loading={busy} disabled={s.voxel_count === 0 && !unsaved} onClick={() => void build()}>{s.mesh_id ? 'Update surface' : 'Build surface'}</Button>
+              <Button size="sm" loading={busy} disabled={!!kept || (s.voxel_count === 0 && !unsaved)} onClick={() => void build()}>{s.mesh_id ? 'Update surface' : 'Build surface'}</Button>
             </div>
+            {kept && <p className="mt-1.5 text-xs text-dim">{kept}</p>}
             {series && <p className="mt-1.5 text-xs text-faint">At every setting the surface stays within {formatMm(surfaceToleranceMm(series.affine, series.to_world))} of the voxels. If that is not possible, the model says so on the page of the case.</p>}
           </>
         )}

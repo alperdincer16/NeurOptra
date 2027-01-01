@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast, useToasts } from '@/components/ui/feedback';
+import type { StageKind } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { mergeMeshes as joined } from '@/lib/geometry/parts';
 import { connect, type WorkerLike } from '@/lib/geometry/rpc';
@@ -13,8 +14,9 @@ import { toolById } from '../tools/types';
 import { editable, setSelection } from './edit';
 import { addStep, openBench, place, scenePane, showStep, structure } from './edit.fixtures';
 import { checkSurface, combineMeshes, mergeMeshes, restoreVersion, separateParts, separateRegion, smoothMesh } from './mesh-tools';
-import { busy, commit, defineOperation, pending, runOperation, updateFollowing, useBusy } from './operations';
-import { changeStage, currentStage, planData } from './plan';
+import { duplicateObject, removeObject } from './objects';
+import { busy, commit, defineOperation, pending, placeInStep, runOperation, updateFollowing, useBusy } from './operations';
+import { changeStage, currentStage, planData, undo } from './plan';
 import { applyCut, previewCut } from './cut';
 import { resect } from './surgery';
 import { setOptions } from './tool-options';
@@ -323,4 +325,65 @@ it('nothing is applied while the steps play: the step that would change is not o
   live.playback = null;
   expect(await runOperation(forgiving, { id: 'tumor' }, 'Changing')).toMatchObject({ label: 'Change' });
   expect(planData()).not.toBe(before);
+});
+
+describe('the first step, which keeps the anatomy as it was reconstructed', () => {
+  const steps = () => planData().stages.map((stage) => stage.name);
+
+  it.each<[string, string, () => Promise<unknown>]>([
+    ['another structure is made', 'Duplicate Tumor', () => duplicateObject('tumor')],
+    ['two become one', 'Merge Nodule into Tumor', () => mergeMeshes('nodule')],
+    ['one is divided', 'Separate part of Tumor', () => {
+      setSelection(currentStage().objects[0], { mode: 'face', elements: Uint32Array.of(0, 1, 2) });
+      return separateRegion();
+    }],
+  ])('is left as it is when %s', async (_what, name, change) => {
+    await openBench({ tumor, nodule });
+    const first = currentStage();
+    await change();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(planData().stages[0]).toBe(first);
+    expect(steps()).toEqual([first.name, name]);
+    expect(currentStage().operations).toHaveLength(1);
+    expect(toast.info).toHaveBeenCalledWith(`New step “${name}”`, expect.anything());
+    undo();
+    expect(planData().stages).toEqual([first]);
+  });
+
+  it('is left as it is when an earlier simulated shape is chosen', async () => {
+    const { meshes } = await openBench({ tumor });
+    await meshes.put('tumor-cut', icosphere(8, 8));
+    const first = currentStage();
+    await restoreVersion({ id: 'tumor-cut', kind: 'simulated', number: 3 }, 'tumor');
+    expect(planData().stages.map((stage) => stage.objects[0].version_id)).toEqual(['tumor-v1', 'tumor-cut']);
+    expect(steps()).toEqual([first.name, 'Show version 3 of Tumor']);
+    undo();
+    expect(planData().stages).toEqual([first]);
+  });
+
+  it('can do without a structure, which changes none', async () => {
+    await openBench({ tumor, nodule });
+    await removeObject('nodule');
+    expect(planData().stages.map((stage) => stage.objects.map((o) => o.mesh_id))).toEqual([['tumor']]);
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it('is followed by surgery in a step of its own, also after something was moved', async () => {
+    const drill = (step: StageKind) => commit('carve', { label: 'Drill', step, changes: [{ meshId: 'nodule', mesh: icosphere(3, 8, [30, 0, 0]) }] });
+    await openBench({ tumor, nodule });
+    await duplicateObject('tumor');
+    await drill('craniotomy');
+    expect(planData().stages.map((stage) => stage.kind)).toEqual(['initial', 'custom', 'craniotomy']);
+    // What was only placed by hand counts as well.
+    await openBench({ tumor, nodule });
+    placeInStep('Move Tumor', { mesh_id: 'tumor', transform: translation([5, 0, 0]) });
+    await drill('craniotomy');
+    expect(steps()).toEqual([planData().stages[0].name, 'Move Tumor', 'Craniotomy']);
+    expect(currentStage().objects[0].transform).toEqual(translation([5, 0, 0]));
+    // A step that a person has added takes everything, as before.
+    addStep('Custom step');
+    await drill('craniotomy');
+    await drill('resection');
+    expect(steps()).toHaveLength(4);
+  });
 });

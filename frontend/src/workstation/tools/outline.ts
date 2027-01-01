@@ -5,7 +5,8 @@ import { incisionPreset } from '@/lib/surgery/presets';
 import { add, cross, dist, dot, lerp, normalize, pathLength, perpendicular, resample, scale, sub } from '@/lib/vec';
 import { aimAt } from '../engine/live';
 import { useCase } from '../state/case';
-import { applyOutline, drawOutline, isCruciate, layerObjects, layersAbove, LAYER_OF, moveControl, outlineDraft, placeShape, setDraft, tissueNames, usesPreset, type OutlineTool } from '../state/outline';
+import { sayLocked } from '../state/edit';
+import { applyOutline, drawOutline, isCruciate, layerObjects, layersAbove, LAYER_OF, lockedLayers, moveControl, outlineDraft, placeShape, setDraft, tissueNames, usesPreset, type OutlineTool } from '../state/outline';
 import { options, setOptions, type ToolOptions } from '../state/tool-options';
 import { setView, view } from '../state/view';
 import { drawDot, drawPlate, strokeLine } from '../views/pane';
@@ -53,6 +54,12 @@ const isClosed = (tool: OutlineTool, points: Vec3[]): boolean =>
 
 for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
   const burrOnly = () => id === 'craniotomy' && options().craniotomy.shape === 'burr';
+  /** Every structure of the layer is locked in this step: there is nothing to draw on. */
+  const allLocked = (): boolean => {
+    const locked = layerObjects(id).length ? [] : lockedLayers(id);
+    if (locked.length) sayLocked(...locked);
+    return locked.length > 0;
+  };
   registerTool({
     id,
     works: '3d',
@@ -61,7 +68,7 @@ for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
     activate() {
       showHint(id);
       if (outlineDraft()?.tool !== id) setDraft(null);
-      if (!layerObjects(id).length) toast.info(`No ${tissueNames[id]} surface in this step`, { description: `Build a surface from a segmentation of the ${tissueNames[id]} first, or show it if it is hidden.` });
+      if (!layerObjects(id).length && !allLocked()) toast.info(`No ${tissueNames[id]} surface in this step`, { description: `Build a surface from a segmentation of the ${tissueNames[id]} first, or show it if it is hidden.` });
       aimAt(() => ({ targets: layerObjects(id).map((o) => o.mesh_id), above: layersAbove(LAYER_OF[id]) }));
     },
     deactivate() {
@@ -104,7 +111,8 @@ for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
       drawOutline(id, done.meshId, resample(done.points, Math.min(14, Math.max(4, length / 14)), closed), closed);
     },
     click(p) {
-      if (p.on !== '3d' || !p.hit || useCase.getState().readOnly) return;
+      if (p.on !== '3d' || useCase.getState().readOnly) return;
+      if (!p.hit) return void allLocked();
       const draft = outlineDraft();
       if (burrOnly()) return drawOutline(id, p.hit.id, draft?.meshId === p.hit.id ? [...draft.controls, p.hit.point] : [p.hit.point], false);
       if (usesPreset(id)) return placeShape(id, p.hit.id, p.hit.point, p.hit.normal);

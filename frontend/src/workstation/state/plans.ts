@@ -8,7 +8,7 @@ import { IDENTITY, pathLength } from '@/lib/vec';
 import { tissueOf } from './anatomy';
 import { caseId, putPlan, useCase } from './case';
 import { finalId } from './ids';
-import { REPLACED_NOTICE } from './measures';
+import { REPLACED_NOTICE, resizedBefore, volumeScale } from './measures';
 import { baseVersion } from './operations';
 import { planData, usePlan, type PlanDocument, type PlanMeta } from './plan';
 import { activeStage, adoptMeshes, initialPlanData, isOutdated } from './plan-data';
@@ -188,15 +188,16 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, 
     for (const m of meshes) if (m.origin === 'simulation' && m.parent_mesh_id && family.has(m.parent_mesh_id) && tissueOf(m.structure) === 'tumor') family.add(m.id);
     // What the plan started from: the surface in its first step, as in the report. The residual was made
     // from it, and not from the surface the case has by now, which may have been rebuilt or corrected since.
-    const began = volumeOf(first);
+    const reconstructed = { ...first, transform: IDENTITY };
+    const began = volumeOf(reconstructed);
     original = original === null || began === null ? null : original + began;
-    measured.push(first);
+    measured.push(reconstructed);
     if (finalId(first.version_id) !== finalId(reconstruction(tumor))) replaced.push(tumor.name);
     for (const object of last.objects) {
       // Separated parts count until they are taken out.
       if (!family.has(object.mesh_id) || (!object.visible && object.mesh_id !== tumor.id)) continue;
       const volume = volumeOf(object);
-      residual = residual === null || volume === null ? null : residual + volume;
+      residual = residual === null || volume === null ? null : residual + volume / resizedBefore(first, object);
       measured.push(object);
     }
   }
@@ -215,11 +216,6 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, 
   return figures;
 }
 
-/** By how much a transform changes volumes: nothing for a movement, as the report counts it. */
-function volumeScale(m: number[]): number {
-  const det = Math.abs(m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]));
-  return Math.abs(det - 1) < 1e-6 ? 1 : det;
-}
 /** Volumes as the server measured them, of objects as a step shows them: a resized object has its volume as shown. */
 export function storedVolumes(versions: { id: string; volume_ml: number | null }[]): VolumeOf {
   const volumes = new Map(versions.map((v) => [v.id, v.volume_ml]));

@@ -13,6 +13,7 @@ import { solidMaterial } from '../engine/scene-renderer';
 import { joinMeshes, shadedGeometry } from '../engine/shapes';
 import { session } from '../session';
 import { findMesh } from './case';
+import { sayLocked } from './edit';
 import { findTrajectory, updateTrajectory } from './objects';
 import { baseVersion, runOperation } from './operations';
 import { currentStage, stageObjectOf } from './plan';
@@ -64,16 +65,20 @@ export function showCorridor(): void {
   if (view().tool !== 'corridor' || !corridor || !trajectory || (hasOwn(trajectory) && trajectory.visible)) return setGhost('glass', 'corridor', null);
   setGhost('glass', 'corridor', glass(joinMeshes(corridorSolids(corridor).map((solid) => buildToolMesh(solid))), '#f2c14e', 0.35));
 }
-/** What a corridor goes through: brain and lesion margins, but never vessels or nerves by itself. */
-export function corridorTargets(): { cut: StageObject[]; follow: StageObject[] } {
-  return { cut: objectsOf(['brain', 'edema']), follow: objectsOf(['vessel', 'nerve', 'fluid']).filter((o) => findMesh(o.mesh_id)?.structure !== 'cavity') };
+/** What a corridor goes through: brain and lesion margins, but never vessels or nerves by itself. `locked`: what would be among them if the step had not locked it. */
+export function corridorTargets(): { cut: StageObject[]; follow: StageObject[]; locked: StageObject[] } {
+  const cut = objectsOf(['brain', 'edema']);
+  const follow = options().corridor.method === 'retraction' ? objectsOf(['vessel', 'nerve', 'fluid']).filter((o) => findMesh(o.mesh_id)?.structure !== 'cavity') : [];
+  const free = (o: StageObject): boolean => !o.locked;
+  return { cut: cut.filter(free), follow: follow.filter(free), locked: [...cut, ...follow].filter((o) => o.locked) };
 }
 export async function applyCorridor(): Promise<void> {
   const corridor = currentCorridor();
   if (!corridor) return void toast.info('Place a trajectory first', { description: 'The corridor runs along the selected trajectory.' });
   const { method, channelMm, influence } = options().corridor;
-  const { cut, follow } = corridorTargets();
-  await runOperation(makeCorridor, { ...corridor, method, channelMm, influence, targets: cut.map((o) => o.mesh_id), follow: method === 'retraction' ? follow.map((o) => o.mesh_id) : [] }, method === 'retraction' ? 'Retracting' : 'Opening the corridor');
+  const { cut, follow, locked } = corridorTargets();
+  if (!cut.length && locked.length) return sayLocked(...locked);
+  await runOperation(makeCorridor, { ...corridor, method, channelMm, influence, targets: cut.map((o) => o.mesh_id), follow: follow.map((o) => o.mesh_id) }, method === 'retraction' ? 'Retracting' : 'Opening the corridor');
   setGhost('glass', 'corridor', null); // the opening itself is what matters now
 }
 
@@ -176,12 +181,20 @@ export function showBox(): void {
   if (!box) return setGhost('glass', 'spine', null);
   setGhost('glass', 'spine', glass(buildToolMesh({ kind: 'box', matrix: boxMatrix({ center: [0, 0, 0], axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], size: [1, 1, 1] }) }), '#f2c14e', 0.35, boxMatrix(box)));
 }
+/** The bone that an opening is cut out of, and what of it this step has locked */
+export function spineTargets(): { cut: StageObject[]; locked: StageObject[] } {
+  const { level } = useSpineBox.getState();
+  const { kind, neighbors } = options().laminectomy;
+  const bones = level && isLevelwise(kind) && !neighbors ? [stageObjectOf(level)].flatMap((o) => o ?? []) : objectsOf(['bone']).filter((o) => findMesh(o.mesh_id)?.structure !== 'bone_piece');
+  return { cut: bones.filter((o) => !o.locked), locked: bones.filter((o) => o.locked) };
+}
 export async function applyBox(): Promise<void> {
-  const { box, level } = useSpineBox.getState();
+  const { box } = useSpineBox.getState();
   if (!box) return;
-  const { kind, side, openDeg, neighbors } = options().laminectomy;
-  const targets = level && isLevelwise(kind) && !neighbors ? [level] : objectsOf(['bone']).filter((o) => findMesh(o.mesh_id)?.structure !== 'bone_piece').map((o) => o.mesh_id);
-  const params: LaminectomyParams = { targets, kind, side, openDeg, box };
+  const { kind, side, openDeg } = options().laminectomy;
+  const { cut, locked } = spineTargets();
+  if (!cut.length && locked.length) return sayLocked(...locked);
+  const params: LaminectomyParams = { targets: cut.map((o) => o.mesh_id), kind, side, openDeg, box };
   if (await runOperation(laminectomy, params, 'Removing bone')) {
     useSpineBox.setState({ box: null, level: null });
     showBox();

@@ -1,12 +1,13 @@
 import { createElement, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { confirm, toast } from '@/components/ui';
-import type { Segmentation, Series, Vec3 } from '@/lib/api/types';
+import type { Case, Mesh, Segmentation, Series, Vec3 } from '@/lib/api/types';
 import { setVolumeUnit } from '@/lib/format';
 import { box, filled as fill, MaskServer, network, same } from '../masks/server.fixtures';
-import { putSegmentation, resetCase, useCase } from '../state/case';
+import { OWNER_ONLY, putSegmentation, resetCase, useCase } from '../state/case';
 import { beginStroke, endStroke, paint, resetMaskEdits, saveMasks, useMaskEdit } from '../state/masks';
 import { fakeSession, makeSegmentation, makeSeries } from '../state/masks.fixtures';
+import { changeStage, openPlan, resetPlan } from '../state/plan';
 import { DEFAULTS, setOptions, valueRange } from '../state/tool-options';
 import { resetView, setView, useView } from '../state/view';
 import { markupOf, wordsOf } from './panel.fixtures';
@@ -95,6 +96,7 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => {
   resetMaskEdits();
   resetCase();
+  resetPlan();
   resetView();
   setVolumeUnit('mL');
   setOptions('brush', DEFAULTS.brush);
@@ -322,5 +324,26 @@ describe('building a surface', () => {
     // 0.6 of the longest edge of voxels of 1 x 1 x 2 mm
     expect(read()).toContain('At every setting the surface stays within 1.2 mm of the voxels.');
     expect(read()).not.toMatch(/a voxel|one voxel/);
+  });
+
+  it('again is left to the owner who keeps the surface, and waits for a step that has it locked', async () => {
+    const mesh = { id: 'skull', name: 'Skull', structure: 'skull', group: '', origin: 'segmentation', color: '#ffffff', opacity: 1, current_version: { id: 'skull-v1' }, reconstruction_ids: ['skull-v1'] } as unknown as Mesh;
+    await open({ skull: filled(FIRST) });
+    putSegmentation({ ...row('skull')!, mesh_id: mesh.id });
+    const shows = (change: Partial<Mesh>, permission: Case['permission'], locked = false): void => {
+      useCase.setState({ meshes: [{ ...mesh, ...change }], case: { id: 'case', region: 'cranial', permission } as Case });
+      openPlan(null, useCase.getState().meshes);
+      changeStage('Lock', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, locked })) }));
+    };
+    const off = (): unknown => buttons('Update surface')[0].props.disabled;
+    shows({ owner_only: true }, 'edit');
+    expect(read()).toContain(OWNER_ONLY);
+    expect(off()).toBe(true);
+    shows({ owner_only: true }, 'owner', true);
+    expect(read()).toContain('This structure is locked in this step. Unlock it to change it.');
+    expect(off()).toBe(true);
+    shows({ owner_only: true }, 'owner');
+    expect(read()).not.toMatch(/Only the owner|is locked/);
+    expect(off()).toBe(false);
   });
 });

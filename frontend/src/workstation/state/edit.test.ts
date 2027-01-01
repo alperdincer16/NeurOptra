@@ -52,13 +52,13 @@ describe('an edit belongs to the step and the surface it was started on', () => 
 
   it('says where a simulated change went when that step is not shown', async () => {
     await openBench({ tumor });
-    const anatomy = currentStage();
+    const opening = addStep('Opening');
     const { start } = editable()!;
     const surgery = addStep('Resection');
     await commitEdit('tumor', smaller, 'Move region of Tumor', { start, simulated: true });
     expect(shownIn(surgery.id, 'tumor')!.version_id).toBe('tumor-v1');
-    expect(shownIn(anatomy.id, 'tumor')!.version_id).not.toBe('tumor-v1');
-    expect(toast.info).toHaveBeenCalledWith(expect.stringContaining(anatomy.name), expect.anything());
+    expect(shownIn(opening.id, 'tumor')!.version_id).not.toBe('tumor-v1');
+    expect(toast.info).toHaveBeenCalledWith(expect.stringContaining(opening.name), expect.anything());
   });
 
   it('refuses a result that was computed from a surface the step no longer shows', async () => {
@@ -91,7 +91,7 @@ describe('an edit belongs to the step and the surface it was started on', () => 
 
   it('stores a surface where the step shows it, also when the position was baked into it by an earlier edit', async () => {
     const { meshes } = await openBench({ tumor });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     const moved = translation([20, 0, 0]);
     place(stage.id, 'tumor', { transform: moved });
     const { start } = editable()!;
@@ -110,7 +110,7 @@ describe('an edit belongs to the step and the surface it was started on', () => 
 
   it('is written when saving gave the surface its final id while the tool was running', async () => {
     const { meshes } = await openBench({ tumor });
-    const stage = currentStage();
+    const stage = addStep('Surgery');
     // The step shows a surface that was made here and is not stored yet.
     await meshes.put('local-moved', smaller);
     place(stage.id, 'tumor', { version_id: 'local-moved', transform: translation([20, 0, 0]) });
@@ -128,7 +128,7 @@ describe('an edit belongs to the step and the surface it was started on', () => 
 
   it('keeps the selection on the new surface only where that surface is shown', async () => {
     await openBench({ tumor });
-    const anatomy = currentStage();
+    const opening = addStep('Opening');
     const target = editable()!;
     const selection = { mode: 'face' as const, elements: Uint32Array.of(0, 1, 2) };
     setSelection(target.object, selection);
@@ -137,7 +137,7 @@ describe('an edit belongs to the step and the surface it was started on', () => 
 
     addStep('Resection');
     await commitEdit('tumor', icosphere(7, 8), 'Move region of Tumor', { start: after, simulated: true });
-    expect(shownIn(anatomy.id, 'tumor')!.version_id).not.toBe(after.versionId);
+    expect(shownIn(opening.id, 'tumor')!.version_id).not.toBe(after.versionId);
     // The step that is shown still has the surface the selection was made on.
     expect(useEdit.getState()).toMatchObject({ versionId: after.versionId, selection });
   });

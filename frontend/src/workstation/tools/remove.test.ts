@@ -9,7 +9,7 @@ import { normalize, scale } from '@/lib/vec';
 import { session } from '../session';
 import { finish, useCarving } from '../state/carving';
 import { openBench, scenePane } from '../state/edit.fixtures';
-import { currentStage } from '../state/plan';
+import { changeStage, currentStage, planData } from '../state/plan';
 import { setOptions } from '../state/tool-options';
 import { setView, view } from '../state/view';
 import './remove';
@@ -125,5 +125,44 @@ describe('a tool that is held still', () => {
     const depth = solidIntervals(shown(), [0, 0, 200], [0, 0, -1])[0][0] - (200 - 85);
     expect(depth / ((31 * BURR_MM) / 4)).toBeCloseTo(1, 1);
     expect(currentStage().operations).toHaveLength(2);
+  });
+});
+
+describe('bone that is locked in the step', () => {
+  const lock = (ids: string[]): void => changeStage('Lock', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, locked: ids.includes(o.mesh_id) })) }));
+  const said = () => vi.mocked(toast.info).mock.calls;
+
+  it('is not drilled, and the tool says why, whether it was selected or is all there is', async () => {
+    await open(0);
+    lock(['skull']);
+    const before = planData();
+    for (const targets of ['bone', 'selected'] as const) {
+      setOptions('drill', { targets });
+      vi.mocked(toast.info).mockClear();
+      drill.activate!();
+      expect(drill.targets!()).toBeNull();
+      expect(await click(onSlice([84, 0, 0], [0, 0, 1]))).toBe(0);
+      expect(said()).toEqual(Array.from({ length: 2 }, () => ['“Skull” is locked', { description: 'Unlock it in the list on the left to change it.' }]));
+    }
+    expect(planData()).toBe(before);
+    lock([]);
+    expect(await click(onSlice([84, 0, 0], [0, 0, 1]))).toBeGreaterThan(0.008);
+  });
+
+  it('is passed over by the tools that work on all bone', async () => {
+    await open(0);
+    await openBench({ skull: SKULL, vertebra_c1: icosphere(10, 8, [0, 0, -110]) });
+    lock(['vertebra_c1']);
+    vi.mocked(toast.info).mockClear();
+    const laminectomy = toolById('laminectomy')!;
+    for (const tool of [drill, laminectomy]) {
+      tool.activate!();
+      expect(tool.targets!()).toEqual(['skull']);
+    }
+    expect(said()).toEqual([]);
+    lock(['skull', 'vertebra_c1']);
+    laminectomy.activate!();
+    expect(laminectomy.targets!()).toEqual([]);
+    expect(said()).toEqual([['“Skull”, “Vertebra_c1” are locked', { description: 'Unlock them in the list on the left to change them.' }]]);
   });
 });

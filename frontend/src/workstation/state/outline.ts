@@ -12,6 +12,7 @@ import { raycast } from '../engine/scene-renderer';
 import { mainScene, redrawOverlays } from '../views/panes';
 import { tissueOf, type Tissue } from './anatomy';
 import { findMesh } from './case';
+import { sayLocked } from './edit';
 import { runOperation } from './operations';
 import { onFinalIds, currentStage, isSimulated, planData, stageObjectOf } from './plan';
 import { craniotomy, detachMuscle, incise, objectsOf, openDura, reflection, type IncisionParams } from './surgery';
@@ -46,11 +47,15 @@ export const setDraft = (draft: OutlineDraft | null): void => {
 
 export const LAYER_OF: Record<OutlineTool, Tissue> = { incision: 'skin', muscle: 'muscle', craniotomy: 'bone', dura: 'dura' };
 const OUTSIDE: Tissue[] = ['skin', 'muscle', 'bone', 'dura', 'brain', 'edema'];
-/** Structures the tool can act on. In the spine the dural sac stands for the dura. */
-export function layerObjects(tool: OutlineTool): StageObject[] {
+/** The layer a tool is for, locked structures included. In the spine the dural sac stands for the dura. */
+function layerOf(tool: OutlineTool): StageObject[] {
   const found = objectsOf([LAYER_OF[tool]]).filter((o) => !o.flap && findMesh(o.mesh_id)?.structure !== 'bone_flap');
   return tool === 'dura' && !found.length ? objectsOf(['canal']) : found;
 }
+/** Structures the tool can act on */
+export const layerObjects = (tool: OutlineTool): StageObject[] => layerOf(tool).filter((o) => !o.locked);
+/** Structures the tool leaves as they are, because this step has them locked */
+export const lockedLayers = (tool: OutlineTool): StageObject[] => layerOf(tool).filter((o) => o.locked);
 /** Layers above the one the tool acts on that no step has opened yet. */
 export function layersAbove(tissue: Tissue): string[] {
   const at = OUTSIDE.indexOf(tissue);
@@ -255,6 +260,8 @@ export async function applyOutline(): Promise<boolean> {
   const draft = outlineDraft();
   if (!draft) return false;
   const { tool, meshId, line, normals, closed, closing } = draft;
+  const target = stageObjectOf(meshId);
+  if (target?.locked) return sayLocked(target), false;
   const o = options();
   let done = null;
   if (tool === 'incision') {
@@ -296,7 +303,11 @@ export async function reflectLastIncision(): Promise<void> {
   const incision = openIncision();
   if (!incision) return;
   const { angleDeg, bendRadiusMm } = options().incision;
-  await runOperation(incise, reflection(incision, angleDeg, bendRadiusMm), 'Reflecting the flap', 'scalp_reflection');
+  const made = reflection(incision, angleDeg, bendRadiusMm);
+  // The flap is that of the outermost layer. Without it there is none, and a deeper one that is locked stays behind.
+  const [outermost, ...deeper] = made.layers.map(stageObjectOf);
+  if (outermost?.locked) return sayLocked(outermost);
+  await runOperation(incise, { ...made, layers: made.layers.filter((_, i) => i === 0 || !deeper[i - 1]?.locked) }, 'Reflecting the flap', 'scalp_reflection');
 }
 export const tissueNames: Record<OutlineTool, string> = { incision: 'skin', muscle: 'muscle', craniotomy: 'bone', dura: 'dura' };
 export const isLayer = (tool: OutlineTool, structure: string): boolean => tissueOf(structure) === LAYER_OF[tool];

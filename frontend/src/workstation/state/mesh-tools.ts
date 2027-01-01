@@ -1,20 +1,21 @@
 /** Repair, optimization and combination of surfaces. Every tool reports how far it moved the surface. */
 import { toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
-import type { MeshVersion, StageObject, Vec3 } from '@/lib/api/types';
+import type { MeshVersion, Series, StageObject, Vec3 } from '@/lib/api/types';
 import { GeometryError, type MeshQuality, type RepairReport } from '@/lib/geometry/contract';
 import { transformMesh, type MeshData } from '@/lib/geometry/mesh';
 import { CallStopped } from '@/lib/geometry/rpc';
 import { formatArea, formatCount, formatExtent, formatMm, formatPercent, formatVolume, plural } from '@/lib/format';
+import { describeSeries } from '@/lib/series';
 import { cross, dot, IDENTITY, isIdentity } from '@/lib/vec';
 import { session } from '../session';
-import { findMesh, findSeries, putSegmentation } from './case';
-import { commitEdit, editable, followSelection, inWorld, sayLocked, selectedFaces } from './edit';
+import { findMesh, findSeries, putSegmentation, useCase } from './case';
+import { commitEdit, correctable, editable, followSelection, inWorld, mustNotCorrect, sayLocked, selectedFaces } from './edit';
 import { finalId } from './ids';
 import { withLids } from './lids';
 import { TOLERANCE_MM, useMeasures } from './measures';
-import { baseVersion, busy, commit, replaceReconstruction } from './operations';
-import { setByHand, stageObjectOf, undo, usePlan } from './plan';
+import { baseVersion, busy, commit, placeInStep, replaceReconstruction } from './operations';
+import { isSimulated, setByHand, stageObjectOf, undo, usePlan } from './plan';
 import { hasUnsaved, save } from './sync';
 import { CHANGED, objectIn, startedOn, stepHere, type Shown } from './target';
 import { view } from './view';
@@ -46,22 +47,34 @@ export const VOLUME_TOLERANCE = 0.05;
 const SHEET = 0.75;
 /** No tool closes an opening with a flat lid. Where lids make up more than this share, that alone could pass for a change. */
 const WIDELY_OPEN = 0.25;
+/** A surface around less than this many mm³ for each mm² of its area has nothing inside but what rounding leaves. */
+const EMPTY = 0.001;
+/**
+ * The same surface for measuring only: every triangle once, and all facing the way their neighbors
+ * do. Files for both sides of a surface have each triangle a second time, turned around.
+ */
+async function sound(mesh: MeshData): Promise<MeshData> {
+  const { geometry } = session();
+  const { misorientedEdges, nonManifoldEdges, duplicateVertices } = await geometry.quality(mesh);
+  return misorientedEdges || nonManifoldEdges || duplicateVertices ? (await geometry.repair(mesh, {})).mesh : mesh;
+}
 /**
  * What a surface encloses, where parts overlap only once, also after a tool united them. An open
  * one is measured with flat lids over its openings; `lids` is their share of its own area.
  */
-async function enclosed(mesh: MeshData): Promise<{ volumeMm3: number; lids: number; open: boolean }> {
+async function enclosed(mesh: MeshData): Promise<{ volumeMm3: number; areaMm2: number; lids: number; open: boolean }> {
   const { geometry } = session();
-  const { areaMm2, volumeMm3, overlapMm3 } = await geometry.measure(mesh);
-  if (volumeMm3 !== null) return { volumeMm3: volumeMm3 - overlapMm3, lids: 0, open: false };
-  const { mesh: closed, open } = withLids(mesh);
+  const surface = await sound(mesh);
+  const { areaMm2, volumeMm3, overlapMm3 } = await geometry.measure(surface);
+  if (volumeMm3 !== null) return { volumeMm3: volumeMm3 - overlapMm3, areaMm2, lids: 0, open: false };
+  const { mesh: closed, open } = withLids(surface);
   const measured = await geometry.measure(closed);
-  return { volumeMm3: (measured.volumeMm3 ?? 0) - measured.overlapMm3, lids: measured.areaMm2 / areaMm2 - 1, open };
+  return { volumeMm3: (measured.volumeMm3 ?? 0) - measured.overlapMm3, areaMm2, lids: measured.areaMm2 / areaMm2 - 1, open };
 }
 /** By how much a tool made what a surface encloses larger (above 0) or smaller; 0 when that cannot be told. */
 async function growth(before: MeshData, after: MeshData): Promise<{ by: number; open: boolean }> {
   const from = await enclosed(before);
-  if (!(from.volumeMm3 > 0) || from.lids > SHEET) return { by: 0, open: from.open };
+  if (!(from.volumeMm3 > EMPTY * from.areaMm2) || from.lids > SHEET) return { by: 0, open: from.open };
   const to = await enclosed(after);
   const closedIt = from.open && !to.open;
   return { by: closedIt && from.lids > WIDELY_OPEN ? 0 : to.volumeMm3 / from.volumeMm3 - 1, open: from.open };
@@ -77,7 +90,7 @@ function undoOnly(entryId: string | undefined): void {
 
 /** Runs a tool on the selected structure, stores the result and says what it did to the shape. */
 async function change(label: string, busyLabel: string, run: (data: MeshData, faces: Uint32Array | undefined) => Promise<Outcome>, options: Options = {}): Promise<void> {
-  const target = editable();
+  const target = correctable();
   if (!target) return;
   const { object, start } = target;
   const { mesh_id: id } = object;
@@ -157,7 +170,7 @@ const BESIDE_SURFACE = 0.021;
 /** Upper bound for the distance from the old surface of the new surface over its openings; 0 when it had none. */
 async function closedOver(mesh: MeshData, old: MeshData, voxelMm: number): Promise<number> {
   const { geometry } = session();
-  if ((await geometry.measure(old)).volumeMm3 !== null) return 0;
+  if ((await geometry.measure(await sound(old))).volumeMm3 !== null) return 0;
   const { perVertex } = await geometry.deviation(mesh, old);
   const over: number[] = [];
   for (let c = 0; c < mesh.indices.length; c += 3) {
@@ -274,7 +287,7 @@ const formatShared = (mm3: number): string => (mm3 < 10 ? `${mm3.toFixed(1)} mm�
 async function sharedVolume(a: MeshData, b: MeshData): Promise<number | null> {
   const { geometry } = session();
   try {
-    // An open surface has no volume, and one that is inside out is a cavity: there is nothing to share.
+    // An open surface has no volume, and one that is inside out is a cavity here: there is nothing to share.
     for (const mesh of [a, b]) if (!(await geometry.checkSolid(mesh)).solid) return 0;
     return (await geometry.measure(await geometry.boolean(a, b, 'intersect'))).volumeMm3;
   } catch (error) {
@@ -300,7 +313,18 @@ export async function mergeMeshes(otherId: string): Promise<void> {
     await commit('merge', { label, params: { mesh_id: a.id, other_id: b.id }, changes: [{ meshId: a.id, mesh }], removed: [b.id] }, start.stageId, [object, other]);
   };
   await busy('Merging', async () => {
+    const { geometry } = session();
     const parts = [inWorld(data, object.transform), await secondSurface(other)];
+    const merged = await geometry.merge(parts);
+    // Only the place of a part that faces inwards tells a cavity from one that is inside out.
+    const { volumeMm3, insideOutParts } = await geometry.quality(merged);
+    if (volumeMm3 !== null && insideOutParts > 0) {
+      const alone = await Promise.all(parts.map((part) => geometry.quality(part)));
+      const turned = [a, b].filter((_, i) => alone[i].insideOutParts > 0);
+      return void toast.warn(`Part of ${(turned.length === 1 ? turned : [b, a]).map((mesh) => mesh.name).join(' or ')} is inside out`, {
+        description: 'Merged, it would be taken away from the volume instead of being added. Use Repair on that structure first.', durationMs: 12_000,
+      });
+    }
     const shared = await sharedVolume(parts[0], parts[1]);
     if (shared !== null && shared > SHARED_MM3) {
       // These two, whatever is selected by then.
@@ -315,7 +339,7 @@ export async function mergeMeshes(otherId: string): Promise<void> {
         action: { label: 'Unite', run: () => void unite() }, durationMs: 12_000,
       });
     }
-    await join(`Merge ${b.name} into ${a.name}`, await session().geometry.merge(parts));
+    await join(`Merge ${b.name} into ${a.name}`, merged);
     if (shared === null) toast.warn('Check the surface', { description: `It could not be told whether ${b.name} and ${a.name} overlap. If they do, each keeps its surface inside the other. Undo and unite them instead.`, durationMs: 12_000 });
   });
 }
@@ -323,22 +347,40 @@ export async function mergeMeshes(otherId: string): Promise<void> {
 // ---------------------------------------------------------------- versions
 
 export async function restoreVersion(version: Pick<MeshVersion, 'id' | 'kind' | 'number'>, meshId: string): Promise<void> {
-  const name = findMesh(meshId)?.name;
-  if (version.kind === 'simulated') return setByHand(`Show version ${version.number} of ${name}`, { mesh_id: meshId, version_id: version.id });
+  const mesh = findMesh(meshId);
+  const object = stageObjectOf(meshId);
+  if (!mesh || !object) return;
+  const { name } = mesh;
+  if (version.kind === 'simulated' && object.locked) return sayLocked(object);
+  if (version.kind === 'simulated') return placeInStep(`Show version ${version.number} of ${name}`, { mesh_id: meshId, version_id: version.id });
+  if (mustNotCorrect(mesh)) return;
   const replaced = baseVersion(meshId);
   await busy('Restoring the version', async () => {
     await session().meshes.load({ id: version.id, triangle_count: 0 }, 0);
     // A stroke or an undo that came while the version was loaded is not wiped out.
     if (replaced && baseVersion(meshId) !== finalId(replaced)) throw new Error(CHANGED);
+    if (mustNotCorrect(findMesh(meshId) ?? mesh)) return;
     replaceReconstruction(meshId, finalId(version.id), `Restore version ${version.number} of ${name}`);
+    const shown = stageObjectOf(meshId);
+    if (!shown || shown.version_id === baseVersion(meshId)) return;
+    toast.info(`Version ${version.number} is now the reconstruction of ${name}`, {
+      description: `This step shows ${isSimulated(shown) ? 'a simulated shape' : 'another version'} and goes on showing it. “Use here” puts the version into this step.`, durationMs: 12_000,
+    });
   });
 }
 /** Takes back everything surgery did to a structure in this step. */
 export function resetToReconstruction(meshId: string): void {
+  const object = stageObjectOf(meshId);
+  if (object?.locked) return sayLocked(object);
   const version = baseVersion(meshId);
   if (version) setByHand(`Reset ${findMesh(meshId)?.name}`, { mesh_id: meshId, reconstruction: true }, version);
 }
 
+/** Edges of the voxels of a series: one figure when they are equal */
+const voxels = ({ spacing }: Series): string => {
+  const edges = spacing.map((mm) => mm.toFixed(1));
+  return `${edges.every((edge) => edge === edges[0]) ? edges[0] : edges.join(' × ')} mm`;
+};
 /** Turns the selected surface, as shown, into a mask on the active image, to check or refine it there. */
 export async function surfaceToMask(): Promise<void> {
   const series = findSeries(view().seriesId);
@@ -368,7 +410,10 @@ export async function surfaceToMask(): Promise<void> {
     }
     const made = await api.meshes.voxelize(mesh.id, { series_id: series.id, version_id: versionId, name: `${mesh.name} (from surface)` });
     putSegmentation(made);
-    toast.success('Mask created', { description: `“${made.name}” on ${series.description}${moved ? ', where the structure was moved to' : ''}. You find it in Segment mode.` });
+    const text = `“${made.name}” on ${describeSeries(series)} (voxels of ${voxels(series)})${moved ? ', where the structure was moved to' : ''}. You find it in Segment mode.`;
+    const reference = findSeries(useCase.getState().case?.reference_series_id ?? null);
+    if (!reference || Math.max(...series.spacing) <= 2 * Math.max(...reference.spacing)) toast.success('Mask created', { description: text });
+    else toast.warn('Mask created', { description: `${text} Those of the reference series measure ${voxels(reference)}. Show the reference series first for a finer mask.`, durationMs: 12_000 });
   });
 }
 

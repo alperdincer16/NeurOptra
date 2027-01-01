@@ -4,11 +4,13 @@ import { api } from '@/lib/api/client';
 import type { Mesh, StageObject, Trajectory } from '@/lib/api/types';
 import { session } from '../session';
 import { shownScene } from '../views/panes';
-import { findMesh, putMesh, useCase } from './case';
+import { findMesh, isReserved, OWNER_ONLY, putMesh, useCase } from './case';
+import { sayLocked } from './edit';
 import { finalId } from './ids';
 import { changeObject, changeStage, currentStage, planData, stageObjectOf } from './plan';
 import { isOutdated, newId, now, startingVersion, updateObject } from './plan-data';
 import { baseVersion, commit, contextFor, busy, replaceReconstruction } from './operations';
+import { whyNotEverywhere } from './protected';
 import { CHANGED } from './target';
 import { setView, view } from './view';
 
@@ -33,6 +35,7 @@ export const focusOn = (meshId: string): void => shownScene()?.frame(meshId);
 export async function renameMesh(mesh: Mesh, name: string): Promise<void> {
   const text = name.trim();
   if (!text || text === mesh.name) return;
+  if (isReserved(mesh)) return void toast.info('The name was not saved', { description: OWNER_ONLY });
   putMesh({ ...mesh, name: text });
   // Objects made here and not stored yet are created on the server with the new name.
   if (mesh.id.startsWith('local-')) return;
@@ -44,6 +47,7 @@ export async function renameMesh(mesh: Mesh, name: string): Promise<void> {
   }
 }
 export async function regroupMesh(mesh: Mesh, group: string): Promise<void> {
+  if (isReserved(mesh)) return void toast.info('The group was not saved', { description: OWNER_ONLY });
   putMesh({ ...mesh, group });
   if (mesh.id.startsWith('local-')) return;
   try {
@@ -79,12 +83,16 @@ export async function duplicateObject(meshId: string): Promise<void> {
 /** Takes an object out of this step. Anatomy from the images stays in the case. */
 export async function removeObject(meshId: string): Promise<void> {
   const mesh = findMesh(meshId);
-  if (!mesh || !stageObjectOf(meshId)) return;
+  const object = stageObjectOf(meshId);
+  if (!mesh || !object) return;
+  if (object.locked) return sayLocked(object);
   await commit('remove', { label: `Remove ${mesh.name}`, params: { mesh_id: meshId }, removed: [meshId] });
   if (view().selectedMesh === meshId) setView({ selectedMesh: null });
 }
 /** Deletes a surface with all its versions from the case. */
 export async function deleteFromCase(mesh: Mesh): Promise<void> {
+  const why = whyNotEverywhere(mesh) ?? (isReserved(mesh) ? OWNER_ONLY : null);
+  if (why) return void toast.info(`“${mesh.name}” cannot be deleted`, { description: why });
   const ok = await confirm({
     title: `Delete “${mesh.name}” from the case?`,
     body: `The surface is deleted for everyone, with all its versions. Plans that show it lose it the next time they are opened. Its files are removed after a day at the earliest, once no plan and no earlier version of a plan refers to them.${mesh.segmentation_id ? ' The segmentation it was made from is kept.' : ''}`,
@@ -116,12 +124,20 @@ export function currentSurfaceFor(meshId: string): { from: string; to: string } 
  * the older one stays until the steps are updated; until then they are out of date.
  */
 export async function takeCurrentSurface(meshId: string): Promise<void> {
+  /** A step that shows the older one and has it locked keeps it, and so do all the others. */
+  const locked = ({ from }: { from: string }): boolean => {
+    const mesh = findMesh(meshId);
+    const why = mesh ? whyNotEverywhere(mesh, from) : null;
+    if (why) toast.info(`“${mesh!.name}” stays as it is`, { description: why });
+    return why !== null;
+  };
   await busy('Loading the current surface', async () => {
     const wanted = currentSurfaceFor(meshId);
-    if (!wanted) return;
+    if (!wanted || locked(wanted)) return;
     await session().meshes.load({ id: wanted.to, triangle_count: 0 }, 0);
     const found = currentSurfaceFor(meshId);
     if (!found || finalId(found.to) !== finalId(wanted.to)) throw new Error(CHANGED);
+    if (locked(found)) return;
     const name = findMesh(meshId)?.name;
     const outdated = () => planData().stages.filter((stage) => isOutdated(planData(), stage)).length;
     const before = outdated();

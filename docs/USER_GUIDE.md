@@ -552,7 +552,8 @@ To keep a view, open the tab **Views** below and choose **Save this view**.
 ### Structures
 
 Every row under **Structures** has an eye to hide the structure, its color, its name, a slider for
-the opacity, and a lock that keeps tools from changing it. Double-click a name to rename the
+the opacity, and a lock. A lock belongs to the step: no tool changes the structure there, and the settings of a
+tool name what it leaves as it is for that reason. Double-click a name to rename the
 structure. The menu of a row can also duplicate and remove it, and mark it as **Critical structure**, so
 that trajectories warn about it. **Isolate** hides everything else, fiber tracts too, and brings the
 structure into view; **Show the others again** leads back. **Reset the appearance** gives back the color and the
@@ -821,26 +822,29 @@ you scaled.
   0.05 mm or more. That surface is interpolated; it is not anatomy. Separate parts that enclose no volume, that
   are smaller than the grid or that lie inside another part are left out. The message counts them, and the
   distance does not include them.
-* A mask made from a structure that you moved lies where the step shows the structure. It is marked as
-  made from a simulated surface.
+* A mask made from a surface belongs to one of the images, and the message names it with the size of its
+  voxels. It warns when they are more than twice as large as those of the reference series. A mask made from a
+  structure that you moved lies where the step shows the structure. It is marked as made from a simulated surface.
 
 ### Original, edited and simulated surfaces
 
 The first surface built from a mask is the original. It is never overwritten. A correction in the
 mode **Edit model** makes a new version with the label **Edited**. It applies to every step that
-shows the structure as reconstructed.
+shows the structure as reconstructed. As long as one of these steps has the structure locked, it cannot be
+corrected, and NeurOptra names that step.
 
 Moving a structure, dividing it, and merging it with another one are different. They belong to the
 step in which you do them and count as **Simulated**, because the anatomy of the patient does not
-look like that.
+look like that. In the first step they open a new one.
 
 Under **Versions**, **Compare** shows in colors where two versions differ, and **Use** makes an
-earlier one the current one.
+earlier one the current one. A step that shows a simulated shape goes on showing it; **Use here** puts the
+reconstruction into that step.
 
 The owner of a case can keep a surface as it is: **Only the owner may change this surface** on the right. Others
 who may edit the case can still use it in their plans, and simulated steps can change it there. Its name, its
 color, its versions and the surface itself stay as they are. The lock in the list of structures is something
-else: it keeps the tools from changing a structure in the plan, for everybody.
+else: it belongs to a step of the plan, and holds for everybody.
 
 Volume is only defined for a closed surface. If a surface has holes, NeurOptra shows no volume
 instead of a wrong one. **Fill holes** closes them. The outline of a flat sheet is no hole: **Thicken** gives a
@@ -966,7 +970,7 @@ What is removed is also cut out of brain and edema that are shown and not locked
 nothing is left goes out of the step. Where structures overlap, the shared tissue counts once.
 
 The border of the tumor is the one that was segmented. **Extent of resection** compares the residual
-volume with the original one. It reads “> 99%” as long as something is left, and “< 1%” when less than
+volume with the original one, which is that of the first step, in the size that was reconstructed. It reads “> 99%” as long as something is left, and “< 1%” when less than
 that was removed. It describes this simulation, not what can be achieved in a patient.
 
 **Distance to critical structures** on the right lists how far the tumor, what is left of it and the
@@ -1115,9 +1119,11 @@ is suitable. Without a closed surface of the bone, no breach can be found.
 
 ### Steps
 
-The first step shows the anatomy as reconstructed. Surgery begins in a second one, and each further
-kind of work, such as the craniotomy after the skin incision, starts another. **Add step** adds one
-yourself. The menu of a step can rename, duplicate, move and delete it. **Use current view** sets
+The first step keeps the anatomy as it was reconstructed. Surgery begins in a second one, and each further
+kind of work, such as the craniotomy after the skin incision, starts another. Anything else that is simulated
+opens a step of its own as well when you do it in the first one, such as moving, dividing or merging a
+structure. That step is named after the change, for example **Move Tumor**. Corrections of a surface stay in
+the first step. **Add step** adds a step yourself. The menu of a step can rename, duplicate, move and delete it. **Use current view** sets
 the direction from which the step is shown. Each step has room for notes, which appear in the
 report.
 
@@ -1579,7 +1585,7 @@ adult measures. Muscles and organs appear in the images only.
   the **Region** in the details of the case.
 * *A tool does nothing.* It may need a structure that the case does not have: the panel on the right
   says so, for example **No dura in this case**. Tools also leave hidden and locked structures
-  alone.
+  alone. For a locked one they say so; unlock it in the list on the left to change it.
 * *It shows “Not saved”.* Leave the window open until the connection is back. If the connection is
   there, look for a segmentation with a warning sign: it was changed elsewhere, and you have to decide
   about your edits. See [Saving and resuming](#saving-and-resuming).

@@ -252,6 +252,28 @@ def test_the_extent_of_resection_comes_from_the_models(planned, kind):
     assert "Not a prediction of the surgical result" in text
 
 
+def test_the_extent_of_resection_is_that_of_the_tumor_as_it_was_reconstructed(planned):
+    """An older plan can have it resized in its first step. What surgery left of it was made in that size."""
+    twice = [2.0, *IDENTITY[1:]]
+    rest = planned.browser.mesh_version(
+        planned.tumor, cuboid((0, 0, 0), (40, 20, 5)), kind="simulated", plan_id=planned.plan["id"]
+    )["id"]
+    first, second, third = planned.data["stages"]
+    for stage in (first, second):
+        stage["objects"][0]["transform"] = twice
+    third["objects"][0]["version_id"] = rest
+    planned.save()
+    text = " ".join(planned.pages("pdf"))
+    assert "75%" in text and "8.00 mL originally, 2.00 mL left" in text
+    assert "16.00 mL" not in text
+
+    # Put back to its own size in a later step: nothing was removed, and nothing is said to be.
+    second["objects"][0]["transform"] = third["objects"][0]["transform"] = IDENTITY
+    third["objects"][0]["version_id"] = planned.tumor["original_version"]["id"]
+    planned.save()
+    assert "left" not in " ".join(planned.pages("pdf", sections=["stages"])).split("Tumor removal", 1)[1]
+
+
 def test_the_extent_of_resection_is_never_rounded_to_all_or_nothing():
     assert content.Resection("T", 10.0, 0.0).extent == "100%"
     assert content.Resection("T", 10.0, 0.004).extent == "> 99%"

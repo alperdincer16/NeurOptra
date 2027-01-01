@@ -4,19 +4,21 @@ import clsx from 'clsx';
 import { useMemo, useState, type ComponentType, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Banner, Button, NumberField, Section, SelectField, Segmented, Slider, Switch, Tooltip, type ButtonProps } from '@/components/ui';
+import type { StageObject } from '@/lib/api/types';
 import type { SculptBrush, SelectionMode } from '@/lib/geometry/contract';
 import { formatCount, formatMeasure, formatPercent, formatVolume } from '@/lib/format';
 import { incisionPreset, INCISIONS } from '@/lib/surgery/presets';
 import { isIdentity, pathLength, rotationAbout, scale, translation } from '@/lib/vec';
-import { applyBox, applyCorridor, clearAccess, corridorPath, corridorSize, currentCorridor, isLevelwise, placeBox, resizeCorridor, setBox, showCorridor, useSpineBox } from '../state/access';
+import { applyBox, applyCorridor, clearAccess, corridorPath, corridorSize, corridorTargets, currentCorridor, isLevelwise, placeBox, resizeCorridor, setBox, showCorridor, spineTargets, useSpineBox } from '../state/access';
+import { tissueOf } from '../state/anatomy';
 import { useCarving } from '../state/carving';
 import { findMesh, useCase } from '../state/case';
 import { applyCut, cancelCut, showCut, useCut } from '../state/cut';
-import { changeSelection, setSelection, useEdit } from '../state/edit';
-import { applyOutline, coveredBy, lastIncision, reflectLastIncision, refreshOutline, setDraft, useOutline, usesPreset, type OutlineTool } from '../state/outline';
+import { changeSelection, editable, sayLocked, setSelection, useEdit } from '../state/edit';
+import { applyOutline, coveredBy, lastIncision, lockedLayers, reflectLastIncision, refreshOutline, setDraft, useOutline, usesPreset, type OutlineTool } from '../state/outline';
 import { PLAYING, runOperation, useBusy } from '../state/operations';
 import { usePlan, useStage } from '../state/plan';
-import { objectsOf, resect, SPINE_LABELS, tissueAround } from '../state/surgery';
+import { lockedAround, objectsOf, resect, SPINE_LABELS, tissueAround } from '../state/surgery';
 import { setOptions, useOptions, type ToolOptions } from '../state/tool-options';
 import { setView, useView } from '../state/view';
 import { usePlayer } from '../timeline/player';
@@ -25,6 +27,7 @@ import { chooseTool, refreshTool } from '../tools/choose';
 import { cutByShape, moveShape, resetTransform, transformBy, transformFrame } from '../tools/edit';
 import { scaling } from '../tools/gizmo';
 import { showHint } from '../tools/outline';
+import { meantBy } from '../tools/remove';
 
 export const Pair = ({ label, children, tip }: { label: ReactNode; children: ReactNode; tip?: string }) => (
   <div className="flex min-h-7 items-center justify-between gap-3 text-[13px]">
@@ -36,6 +39,9 @@ const Num = ({ label, tip, unit = 'mm', width = 'w-24', decimals = 1, ...field }
   <Pair label={label} tip={tip}><NumberField ariaLabel={label} unit={unit} decimals={decimals} className={width} {...field} /></Pair>
 );
 export const Note = ({ children }: { children: ReactNode }) => <p className="text-xs leading-relaxed text-faint">{children}</p>;
+/** What the tool would change as well if this step had not locked it */
+const LeftLocked = ({ objects }: { objects: StageObject[] }) =>
+  objects.length > 0 && <p className="text-xs text-dim">Locked and left as {objects.length > 1 ? 'they are' : 'it is'}: {objects.map((o) => findMesh(o.mesh_id)?.name).join(', ')}</p>;
 const mm = (v: number) => `${v % 1 ? v.toFixed(1) : v} mm`;
 const degrees = (v: number) => `${Math.round(v)}°`;
 
@@ -207,6 +213,7 @@ function TransformSettings() {
   const o = useOptions((s) => s.transform);
   const selected = useView((s) => s.selectedMesh);
   const object = useStage().objects.find((x) => x.mesh_id === selected);
+  const first = usePlan(({ document: { data } }) => data.active_stage_id === data.stages[0].id);
   const hasSelection = useEdit((s) => !!s.selection);
   const [move, setMove] = useState([0, 0, 0]);
   const [turn, setTurn] = useState({ axis: 2, angle: 0 });
@@ -215,7 +222,7 @@ function TransformSettings() {
   const names = AXES[o.space === 'anatomical' ? 0 : 1];
   if (!object) return <Note>Click a structure to move it.</Note>;
   const act = (label: string, matrix: (frame: NonNullable<ReturnType<typeof transformFrame>>) => number[]) => {
-    const frame = transformFrame();
+    const frame = editable() && transformFrame();
     if (frame) void transformBy(matrix(frame), label);
   };
   return (
@@ -239,7 +246,7 @@ function TransformSettings() {
         <Apply disabled={size === 100} onClick={() => { act('Scale', (f) => scaling(f, null, size / 100)); setSize(100); }}>Scale</Apply>
       </div>
       {!isIdentity(object.transform) && <Apply onClick={() => resetTransform(object.mesh_id)}>Back to original position</Apply>}
-      <Note>Moving anatomy is a simulation. The structure is marked as simulated in this step and in reports.</Note>
+      <Note>Moving anatomy is a simulation. {first ? 'The first step keeps the anatomy as it was reconstructed, so a new step opens for it. The structure is marked as simulated there' : 'The structure is marked as simulated in this step'} and in reports.</Note>
     </>
   );
 }
@@ -253,8 +260,10 @@ function OutlineActions({ tool, label, idle, closed }: { tool: OutlineTool; labe
   const ready = !!mine && (mine.line.length > 1 || mine.burrHoles.length > 0);
   const stage = useStage();
   const covers = useMemo(() => (mine && stage ? coveredBy(mine) : []), [mine, stage]);
+  const withMuscle = useOptions((s) => tool === 'incision' && s.incision.withMuscle);
   return (
     <div className="border-t border-line pt-3">
+      <LeftLocked objects={[...lockedLayers(tool), ...(withMuscle ? lockedLayers('muscle') : [])]} />
       {covers.length > 0 && (
         <Banner tone={covers.every((c) => c.closed) ? 'info' : 'warn'} title="Not exposed yet" className="mb-3">
           {covers.map((c) => <p key={c.meshId}>{formatPercent(c.share)} of the outline lies under {c.name}{c.closed ? ', still closed' : ''}.</p>)}
@@ -395,6 +404,7 @@ function LaminectomySettings() {
     if (box && replace) placeBox(box.center, level);
   };
   const size = box?.size ?? [o.widthMm, o.depthMm, o.heightMm];
+  useStage(); // what is locked follows the step
   const resize = (axis: number, key: 'widthMm' | 'depthMm' | 'heightMm', value: number) => {
     set({ [key]: value });
     if (box) setBox({ size: box.size.with(axis, value) as [number, number, number] });
@@ -414,6 +424,7 @@ function LaminectomySettings() {
       <Num label="Depth" value={size[1]} min={5} max={100} step={1} onChange={(v) => resize(1, 'depthMm', v)} />
       {o.kind === 'laminoplasty' && <Slider label="Opened by" value={o.openDeg} min={10} max={90} step={5} format={degrees} onChange={(openDeg) => set({ openDeg })} />}
       <div className="border-t border-line pt-3">
+        <LeftLocked objects={spineTargets().locked} />
         <div className="flex gap-1.5">
           <Apply variant="primary" className="flex-1" disabled={!box || working} onClick={() => void applyBox()}>{o.kind === 'laminoplasty' ? 'Open laminae' : 'Remove bone'}</Apply>
           <Button size="sm" disabled={!box} onClick={clearAccess}>Clear</Button>
@@ -434,6 +445,10 @@ function DrillSettings() {
   const o = useOptions((s) => s.drill);
   const { active, writing, lastRemovedMl } = useCarving();
   const spinal = useCase((s) => s.case?.region?.startsWith('spine') ?? false);
+  const { objects } = useStage();
+  useView((s) => s.selectedMesh); // what is drilled can follow the selection
+  const meant = meantBy(o.targets, 'bone');
+  const soft = meant.some((x) => tissueOf(findMesh(x.mesh_id)?.structure ?? '') !== 'bone');
   const set = (change: Partial<typeof o>) => setOptions('drill', change);
   const known = STEPS.filter((s) => (s.group === 'spinal') === spinal);
   return (
@@ -446,6 +461,7 @@ function DrillSettings() {
       <Num label="Depth limit" tip="Farthest below the surface as it was before drilling, along the line of sight. Does not apply on slices. 0 means no limit." value={o.depthMm} min={0} max={60} step={1} onChange={(depthMm) => set({ depthMm })} />
       <Pair label="Drills"><Segmented size="sm" ariaLabel="What the drill cuts" value={o.targets} onChange={(targets) => set({ targets })} options={[{ value: 'bone', label: 'All bone' }, { value: 'selected', label: 'Selected' }]} /></Pair>
       <Removed ml={lastRemovedMl} busy={active || writing} />
+      <LeftLocked objects={[...meant.filter((x) => x.locked), ...(soft ? lockedAround(objects, meant.map((x) => x.mesh_id)) : [])]} />
       <Note>The name goes with the removed volume into the step and the report. {o.targets === 'bone' ? 'Only bone is cut, so watch the slices for what lies behind.' : 'Only the selected structure is cut, so watch the slices for what lies behind. If it is not bone, what is removed is also cut out of brain and edema that are shown and not locked.'}</Note>
     </>
   );
@@ -458,6 +474,7 @@ function CorridorSettings() {
   const selected = useView((s) => s.selectedTrajectory);
   const working = useBusy((s) => !!s.label);
   const path = trajectories.find((t) => t.id === selected) ?? corridorPath();
+  const { cut, locked } = corridorTargets();
   const set = (change: Partial<typeof o>) => {
     setOptions('corridor', change);
     showCorridor();
@@ -479,7 +496,8 @@ function CorridorSettings() {
           <Num label="Reach of the displacement" tip="How far around the corridor tissue moves, in corridor radii." unit="×" value={o.influence} min={1.2} max={8} step={0.2} onChange={(influence) => set({ influence })} />
         </>
       )}
-      <Apply variant="primary" disabled={working} onClick={() => void applyCorridor()}>{o.method === 'retraction' ? 'Retract' : 'Open corridor'}</Apply>
+      <LeftLocked objects={locked} />
+      <Apply variant="primary" disabled={working || (!cut.length && locked.length > 0)} onClick={() => void applyCorridor()}>{o.method === 'retraction' ? 'Retract' : 'Open corridor'}</Apply>
       <Note>{o.method === 'retraction' ? 'Tissue is displaced by geometry alone. Stiffness, pressure and injury are not calculated.' : 'Vessels and nerves inside the corridor are not cut. The list of nearby structures counts from its walls: a negative margin means that something lies inside.'}</Note>
     </>
   );
@@ -492,11 +510,13 @@ function ResectSettings() {
   const selected = useView((s) => s.selectedMesh);
   const stage = useStage();
   const tumors = objectsOf(['tumor'], { objects: stage.objects });
-  const target = o.targets === 'selected' ? stage.objects.find((x) => x.mesh_id === selected) : (tumors.find((x) => x.mesh_id === selected) ?? tumors[0]);
+  const target = o.targets === 'selected' ? stage.objects.find((x) => x.mesh_id === selected) : (tumors.find((x) => x.mesh_id === selected) ?? tumors.find((x) => !x.locked) ?? tumors[0]);
+  const meant = o.method === 'aspirate' ? meantBy(o.targets, 'tumor') : target ? [target] : [];
   const name = useCase((s) => s.meshes.find((m) => m.id === target?.mesh_id)?.name);
   const set = (change: Partial<typeof o>) => setOptions('resect', change);
   const run = () => {
     if (!target || o.method === 'aspirate') return;
+    if (target.locked) return sayLocked(target);
     void runOperation(resect, { meshId: target.mesh_id, method: o.method, rimMm: o.rimMm, corridor: o.method === 'exposed' ? currentCorridor() : null, around: tissueAround(stage.objects, [target.mesh_id]) }, 'Resecting');
   };
   const path = corridorPath();
@@ -511,7 +531,8 @@ function ResectSettings() {
       {o.method === 'aspirate' && <Removed ml={lastRemovedMl} busy={active || writing} />}
       {o.method === 'debulk' && <Slider label="Remaining rim" value={o.rimMm} min={0.5} max={20} step={0.5} format={mm} onChange={(rimMm) => set({ rimMm })} />}
       {o.method === 'exposed' && <Note>{path ? `Uses the corridor along “${path.name}”, with the size of its corridor.` : 'Place a trajectory first; the corridor follows it.'}</Note>}
-      {o.method !== 'aspirate' && <Apply variant="primary" disabled={!target || working || (o.method === 'exposed' && !path)} onClick={run}>Remove{name ? ` from ${name.length > 22 ? 'tumor' : name}` : ''}</Apply>}
+      <LeftLocked objects={[...meant.filter((x) => x.locked), ...lockedAround(stage.objects, meant.map((x) => x.mesh_id))]} />
+      {o.method !== 'aspirate' && <Apply variant="primary" disabled={!target || target.locked || working || (o.method === 'exposed' && !path)} onClick={run}>Remove{name ? ` from ${name.length > 22 ? 'tumor' : name}` : ''}</Apply>}
       {!target && <Note>{o.targets === 'selected' ? 'Select the structure to remove.' : 'There is no visible tumor in this step.'}</Note>}
       <Note>What is removed is also cut out of brain and edema that are shown and not locked. The border is the segmented one. Whether tissue can be removed safely is not something this simulation can tell.</Note>
     </>

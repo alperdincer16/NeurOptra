@@ -18,8 +18,9 @@ import { worldMesh } from './analysis';
 import { tissueOf, type Tissue } from './anatomy';
 import { findMesh, useCase } from './case';
 import { finalId, withFinalIds } from './ids';
-import { addMesh, addVersion, caseVersion, changePlan, currentStage, planData, usePlan, type NewMesh, type PlanDocument } from './plan';
+import { addMesh, addVersion, caseVersion, changePlan, currentStage, planData, setByHand, usePlan, type NewMesh, type PlanDocument } from './plan';
 import { clearAdjusted, createStage, exchangeVersion, handOf, markAdjusted, mergeUpdated, newId, now, placeByHand, STAGE_KINDS, stageIndex, updateObject, updateStage } from './plan-data';
+import { whyNotChange, whyNotCorrect } from './protected';
 import { CHANGED, objectIn, sayWhere, stageNow, stepHere, stillShown, type Shown } from './target';
 import { useUi } from './ui';
 import { view } from './view';
@@ -302,8 +303,34 @@ function blankObject(meshId: string): StageObject {
  */
 function startsStep(stage: PlanStage, step: StageKind | undefined): step is StageKind {
   if (!step) return false;
-  if (stageIndex(planData(), stage.id) === 0) return true;
-  return useUi.getState().autoSteps && stage.operations.length > 0 && stage.kind !== step && stage.kind !== 'custom';
+  if (isFirst(stage)) return true;
+  return useUi.getState().autoSteps && (stage.before_surgery || (stage.operations.length > 0 && stage.kind !== 'custom')) && stage.kind !== step;
+}
+const isFirst = (stage: PlanStage): boolean => stageIndex(planData(), stage.id) === 0;
+const stepAfter = (stage: PlanStage, name: string, kind: StageKind): PlanStage => ({ ...createStage(name, kind, stage), camera: mainScene()?.camera() ?? view().camera });
+/** For what else is simulated in the first step: moving a structure, dividing it or making another one. */
+const stepBeforeSurgery = (first: PlanStage, name: string): PlanStage => ({ ...stepAfter(first, name, 'custom'), before_surgery: true });
+/** Writes the step back that a change was started in, or puts the one that the change has opened after it. */
+function putStep(label: string, next: PlanStage, stageId: string): void {
+  changePlan(label, (document) => {
+    const { data } = document;
+    if (next.id === stageId) return { ...document, data: updateStage(data, stageId, () => next) };
+    return { ...document, data: { ...data, stages: data.stages.toSpliced(stageIndex(data, stageId) + 1, 0, next), active_stage_id: data.active_stage_id === stageId ? next.id : data.active_stage_id } };
+  });
+  if (next.before_surgery && next.id !== stageId && next.id === currentStage().id) toast.info(`New step “${next.name}”`, { description: 'The first step keeps the anatomy as it was reconstructed. Undo takes the new step back.' });
+  else sayWhere(next, stageId);
+}
+/** Sets a simulated version or a position by hand, as one change: in the step, or in a new one after the first. */
+export function placeInStep(label: string, state: HandState, stageId: string = currentStage().id): void {
+  const stage = stageNow(stageId);
+  if (isFirst(stage)) putStep(label, placeByHand(stepBeforeSurgery(stage, label), [withFinalIds(state)], () => null), stageId);
+  else setByHand(label, state, null, { stageId });
+}
+
+/** No result reaches a structure that is locked in its step, whatever tool made it, also when the lock came while it was computed. */
+function notLocked(stage: PlanStage, meshIds: readonly string[]): void {
+  const mesh = meshIds.map(findMesh).find((m) => m && whyNotChange(m, stage));
+  if (mesh) throw new Error(`“${mesh.name}” is locked${stage.id === currentStage().id ? '. Unlock it in the list on the left' : ` in the step “${stage.name}”. Unlock it there`} to change it.`);
 }
 
 /**
@@ -322,23 +349,20 @@ export async function commit(type: string, outcome: OperationResult, stageId = c
   const basis: Shown[] = [...known, ...before.objects.filter((o) => touched.includes(o.mesh_id) && !known.some((k) => k.mesh_id === o.mesh_id))];
   if (made.changes?.some(({ meshId }) => !basis.some((o) => o.mesh_id === meshId))) throw new Error(CHANGED);
   stillShown(before, basis);
+  notLocked(before, touched);
   const stored = withFinalIds(await store(before, made));
 
   // From here on nothing waits: the result goes into the step as it is at this moment.
   const stage = stageNow(stageId);
   stillShown(stage, basis);
   const result = withFinalIds(made);
+  notLocked(stage, touchedBy(result));
   const { step } = result;
-  const next = startsStep(stage, step)
-    ? withResult({ ...createStage(STAGE_KINDS[step].label, step, stage), camera: mainScene()?.camera() ?? view().camera }, type, result, stored)
-    : withResult(stage, type, result, stored);
+  // What is only left out of the first step changes no shape in it.
+  const into = startsStep(stage, step) ? stepAfter(stage, STAGE_KINDS[step].label, step) : isFirst(stage) && (result.changes?.length || result.created?.length) ? stepBeforeSurgery(stage, result.label) : stage;
+  const next = withResult(into, type, result, stored);
   if (currentStage().id === stageId) clearLive();
-  changePlan(result.label, (document) => {
-    const { data } = document;
-    if (next.id === stageId) return { ...document, data: updateStage(data, stageId, () => next) };
-    return { ...document, data: { ...data, stages: data.stages.toSpliced(stageIndex(data, stageId) + 1, 0, next), active_stage_id: data.active_stage_id === stageId ? next.id : data.active_stage_id } };
-  });
-  sayWhere(next, stageId);
+  putStep(result.label, next, stageId);
   return next;
 }
 
@@ -350,6 +374,7 @@ export async function refold(meshId: string, change: Partial<FlapFold>, stageId:
   const stage = planData().stages.find((s) => s.id === stageId);
   const object = stage && objectIn(stage, meshId);
   if (!object?.flap) return;
+  notLocked(stage!, [object.mesh_id]);
   const { rest_version_id, ...before } = object.flap;
   const fold = { ...before, ...change };
   const rest = await session().meshes.load({ id: rest_version_id, triangle_count: 0 }, 0);
@@ -357,6 +382,7 @@ export async function refold(meshId: string, change: Partial<FlapFold>, stageId:
   // The cut, or the fold before this one, may have been undone meanwhile. A flap that was only moved is folded where it is.
   const shown = objectIn(stageNow(stageId), meshId);
   if (shown?.version_id !== finalId(object.version_id) || shown.flap?.rest_version_id !== finalId(rest_version_id)) throw new Error(CHANGED);
+  notLocked(stageNow(stageId), [shown.mesh_id]);
   if (currentStage().id === stageId) clearLive();
   const id = finalId(meshId);
   changePlan(`Reflect ${findMesh(id)?.name ?? 'flap'}`, (document) => ({
@@ -403,14 +429,22 @@ export function canCorrect(object: StageObject): boolean {
 /**
  * Replaces a reconstruction by a corrected one, in every step that shows it unchanged. The
  * original stays available as version 1; steps built on the old shape are flagged. Refused when
+ * one of these steps has the structure locked, when only the owner of the case may change it, and when
  * the reconstruction is another one by the time the new one is stored. `check` is asked then as
  * well and throws when what the correction was made from is gone. Returns the new version.
  */
 export async function commitCorrection(meshId: string, mesh: MeshData, label: string, check?: () => void): Promise<string | null> {
   const before = baseVersion(meshId);
   if (!before) return null;
+  const allowed = (): void => {
+    const structure = findMesh(finalId(meshId));
+    const why = structure && whyNotCorrect(structure);
+    if (why) throw new Error(why);
+  };
+  allowed();
   const versionId = await addVersion(meshId, mesh, { kind: 'edited', label, parent: before });
   check?.();
+  allowed();
   if (baseVersion(meshId) !== finalId(before)) throw new Error(CHANGED);
   replaceReconstruction(meshId, versionId, label);
   return versionId;
