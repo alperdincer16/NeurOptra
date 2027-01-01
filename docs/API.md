@@ -249,7 +249,11 @@ reference_series_id?: string, mesh_space: "auto"|"RAS"|"LPS" = "auto", mesh_unit
   the owner of the case. Only empty files: 422 `empty_upload`.
 * `deidentify` is always true if the institution of the owner demands it.
 * `reference_series_id` gives surfaces, fiber tracts and activation maps the place of that series. A map moves along
-  with the series from then on, unless the frames of reference of the two contradict each other.
+  with the series from then on, unless the frames of reference of the two contradict each other. A deformed copy
+  that nobody has accepted cannot be chosen (409 `registration_unreviewed`). The import fails with the reason if
+  the series was deleted in the meantime, or moved, when there are surfaces or tracts.
+* A full disk or a lack of memory during the import is not the fault of a file: the job fails, and the uploaded
+  files are kept for another try.
 
 Accepted, detected **by content**: DICOM (any extension, single, multi-frame, compressed), ZIP (nested
 folders), NIfTI-1/2, NRRD/NHDR, STL, OBJ, PLY, GLTF/GLB, TRK, TCK, FSL `bval`/`bvec`.
@@ -628,7 +632,8 @@ Each file says how its masks were made and whether they were reviewed: NIfTI in 
 `NeurOptra.Method`, `NeurOptra.Review` and `NeurOptra.Algorithm` of each segment, `segmentation_labels.json` in
 `method`, `edited`, `simulated`, `algorithm` and `review_status`, and DICOM SEG in SegmentDescription,
 SegmentAlgorithmType (`MANUAL` drawn, `AUTOMATIC` automated or estimated, `SEMIAUTOMATIC` edited, imported or
-simulated) and SegmentAlgorithmName. File names end with `_estimated` or `_simulated` where that is so, and each
+simulated) and SegmentAlgorithmName. An import reads this again: the mask has the method `imported`, and its name
+or its `limitations` keep that it was estimated, simulated or made automatically. File names end with `_estimated` or `_simulated` where that is so, and each
 name occurs once in an archive.
 
 ## 13. Collaboration

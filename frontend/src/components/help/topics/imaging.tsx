@@ -102,7 +102,7 @@ export const imaging: HelpTopic = {
             head={['Note', 'What it means']}
             rows={[
               ['The sequence is a guess', 'The header does not name the sequence clearly, and NeurOptra inferred it. Correct it if it is wrong.'],
-              ['It is not known whether contrast agent was given', 'The images were calculated from a series that was not part of the upload. Find out before you compare them with others.'],
+              ['It is not known whether contrast agent was given', 'The images were calculated from another series, and the header does not say for certain from which one. Find out before you compare them with others.'],
               ['Not aligned with the reference series', 'The series was not acquired together with the reference series, so an overlay would be wrong. Register it.'],
               ['Check whether it is aligned', 'The files do not say whether the series fits the reference series. This is usual for NIfTI and NRRD. Compare the two in the workstation, and register the series if it does not match.'],
               ['The registration that deformed these images has not been accepted yet', 'Compare the images with the series they were fitted to, then accept or reject the registration. Until then, you can look at the copy, but it is not used for segmentation or as the reference series.'],
@@ -110,7 +110,9 @@ export const imaging: HelpTopic = {
               ['Missing slices, uneven spacing', 'Every slice is at its true position, but the gaps are empty or were filled in from the neighboring slices. Do not rely on surfaces and measurements there. Export the study again, completely. A head CT with thicker slices above the base of the skull is complete; only the values between its slices are interpolated.'],
               ['The series may be incomplete at its beginning or end', 'The header speaks of more images than arrived. Compare the number of images with the source, and upload the complete series. If only a part was exported on purpose, the note does not matter.'],
               ['The first image does not have the number 1', 'Images before it may be missing. Check that the series begins where it should.'],
+              ['The series has a gap in which images are missing', 'Its parts were imported one by one, as “part 1 of 2” and so on. Upload the complete series.'],
               ['Slices that lie apart were left out', 'Fewer than four slices do not form a volume.'],
+              ['The slices were taken in several acquisitions and lie between each other', 'If the patient moved in the meantime, neighboring slices do not fit together.'],
               ['Volumes or images were left out', 'Images of a diffusion or dynamic series were missing or there twice, or a place was scanned twice. NeurOptra shows only images that belong together. Upload the whole series if you have it.'],
               ['The file with the diffusion weightings or directions was not used', 'It lists another number of values than the series has volumes. Upload the file that belongs to the series.'],
               ['The file does not say where the image lies', 'It was placed at 0, 0, 0. Check that masks, models and other series fit it.'],

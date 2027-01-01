@@ -25,14 +25,22 @@ from neuroptra.imaging.dicom_pixels import decoded
 from neuroptra.imaging.dicom_stack import distances, lateral
 from neuroptra.imaging.dicom_tags import number_of, text_of, value_of
 from neuroptra.imaging.geometry import LPS_TO_RAS, canonicalize, is_usable
-from neuroptra.imaging.masks import Grid, LabelMap, Piece, check_size, displaced_slices, display_name
+from neuroptra.imaging.masks import (
+    Grid,
+    LabelMap,
+    Piece,
+    check_size,
+    displaced_slices,
+    display_name,
+    without_voxels,
+)
 from neuroptra.imaging.nifti import RawImage
 from neuroptra.imaging.types import Affine, DataWarning, ImagingError, IngestOptions
 from neuroptra.segmentation.catalogue import BY_KEY, structure_from_name
 
 
-def _names(dataset: Dataset, options: IngestOptions) -> dict[int, tuple[str, str]]:
-    """Name and structure of every segment number."""
+def _names(dataset: Dataset, options: IngestOptions) -> dict[int, tuple[str, str, str]]:
+    """Name and structure of every segment number, and how the file says that it was made."""
     own = text_of(dataset, "Manufacturer") == "NeurOptra"
     found = {}
     for segment in value_of(dataset, "SegmentSequence") or []:
@@ -44,7 +52,11 @@ def _names(dataset: Dataset, options: IngestOptions) -> dict[int, tuple[str, str
         # Our own files say it in the identifier of the segment, for example "tumor-1"
         noted = text_of(segment, "TrackingID").rpartition("-")[0] if own else ""
         structure = noted if noted in BY_KEY else structure_from_name(label)
-        found[number] = display_name(label, structure, options.deidentify, f"Segment {number}"), structure
+        made = text_of(segment, "SegmentDescription") if own else ""
+        if not made and text_of(segment, "SegmentAlgorithmType").upper() == "AUTOMATIC":
+            made = "automated"
+        name = display_name(label, structure, options.deidentify, f"Segment {number}")
+        found[number] = name, structure, made
     return found
 
 
@@ -318,14 +330,18 @@ def read_segmentation(file: DicomFile, options: IngestOptions) -> LabelMap:
         raise ImagingError("truncated_file", "The segmentation object is damaged or incomplete.") from problem
 
     pieces, warnings, canonical = [], [], layout.affine
+    empty = [names[number][0] for number in sorted(names) if number not in masks]
     for number in sorted(masks):
         data, canonical = canonicalize(masks.pop(number), layout.affine)
-        name, structure = names.get(number, (f"Segment {number}", "custom"))
+        name, structure, made = names.get(number, (f"Segment {number}", "custom", ""))
         if data.any():
-            pieces.append(Piece(name, structure, np.ascontiguousarray(data)))
+            pieces.append(Piece(name, structure, np.ascontiguousarray(data)).made(made, file.item.name))
         elif number in drawn:
             text = f"'{name}' never reaches 50 % and was left out."
             warnings.append(DataWarning("empty_mask", "warning", text))
+        else:
+            empty.append(name)
+    warnings += without_voxels(empty)
     if not pieces:
         text = (
             "The segmentation holds probabilities, and none of them reaches 50 %. Export it as a binary "

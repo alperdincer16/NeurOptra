@@ -428,4 +428,6 @@ def _title(name: str) -> str | None:
 def structure_from_name(name: str) -> str:
     """Best guess of the structure behind a file or segment name; ``custom`` when unsure."""
     name = name[:1000]  # one in a file can have any length, and the time may grow with the square of it
+    if re.match(r"[\W_]*(?:(?:no(?![\W_]*\d)|not|without)(?![a-z])|non[\W_]*tumou?r)", name, re.IGNORECASE):
+        return "custom"  # "No tumor", but not "No. 3 tumor"
     return _structure(_words(_title(name) or name))

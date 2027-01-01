@@ -18,6 +18,7 @@ from neuroptra.jobs.control import cancel
 from neuroptra.models import Blob, Job, Series, Upload, UploadChunk, UploadFile
 from neuroptra.schemas.cases import JobOut, OpenUploadOut, UploadIn, UploadOut
 from neuroptra.services import cases, uploads
+from neuroptra.services.placement import Placement
 from neuroptra.services.quota import require_room
 
 router = APIRouter()
@@ -42,6 +43,7 @@ def create_upload(ctx: CaseEdit, raw: Annotated[bytes, Depends(_file_list)]) -> 
         series = db.get(Series, series_id)
         if series is None or series.case_id != ctx.case.id:
             raise invalid("This case has no such series.", field="reference_series_id")
+        Placement(db, ctx.case).require_reviewed(series)
     total = uploads.check_limits(wanted.files, settings, cases.used_bytes(db, ctx.case.owner_id))
     upload = uploads.create(
         db,

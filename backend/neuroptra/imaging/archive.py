@@ -26,7 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from neuroptra.imaging.sniff import sniff
-from neuroptra.imaging.types import Progress
+from neuroptra.imaging.types import Progress, of_the_server
 
 _BLOCK = 1 << 20
 # Signs that end a line, change the direction of writing or ring a bell: they belong to no name. These
@@ -233,8 +233,17 @@ def _extract(zipped: InputFile, label: str, target: Path, budget: _Budget, depth
                     while block := source.read(_BLOCK):
                         budget.add(len(block))
                         sink.write(block)
-            except (zipfile.BadZipFile, zlib.error, EOFError, OSError, NotImplementedError, RuntimeError):
+            except (
+                zipfile.BadZipFile,
+                zlib.error,
+                EOFError,
+                OSError,
+                NotImplementedError,
+                RuntimeError,
+            ) as problem:
                 destination.unlink(missing_ok=True)
+                if of_the_server(problem):
+                    raise
                 refuse(name, "It could not be unpacked; the archive is damaged.")
                 continue
             place = zipped.place / _place("/".join(parts))

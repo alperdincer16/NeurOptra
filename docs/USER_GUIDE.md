@@ -270,13 +270,15 @@ with its bval and bvec files. Upload them together, as one folder, and do not re
 exported all masks as one NIfTI file, upload the file `segmentation_labels.json` with it: the masks then keep
 their names and structures.
 
-A DICOM segmentation belongs to the examination that it was drawn on. If no series of that examination is
-in the case, the mask is kept on a grid of its own, which is listed as a series. It stays there when you upload
+A DICOM segmentation belongs to the examination that it was drawn on. If no series of that examination is in
+the case, the mask is kept on a grid of its own, which is listed as a series. It stays there when you upload
 that series later: upload the mask again then, as a segmentation mask, and choose the series. If you choose a
-series of another examination yourself, the mask is placed by its coordinates and
-may be displaced. A mask that fits the images of several examinations is refused: upload it again as a
-segmentation mask and choose the series. If the file of an image does not say how the patient lies in it, a mask
-from another program is not laid onto it.
+series of another examination yourself, the mask is placed by its coordinates and may be displaced. An image
+of the same upload goes before the ones that were there already. A mask that fits the images of several
+examinations is refused: upload it again as a segmentation mask and choose the series. If several images fit
+it that name no examination, it is put onto one of them, and a note says so. If the file of an image does not
+say how the patient lies in it, a mask from another program is not laid onto it. A mask whose file gives no
+position is only laid onto an image with exactly its voxel grid.
 
 If such a file has no outline on some slices between others, for example because somebody drew on every second
 one, those slices stay empty. The report of the import says so, and a note on the mask says how many there are.
@@ -330,8 +332,9 @@ surface](#build-a-surface) says how to add these.
 ### De-identification
 
 Unless you turn it off, NeurOptra removes names, dates, numbers, institutions and free text from the
-headers of the files during the import. The stored original is the cleaned file. Two things cannot
-be removed:
+headers of the files during the import. Of the names of series and structures it keeps the technical words
+that it knows; beside one of them, a side written as L, R, lt, rt, lh or rh stays as well. The stored original
+is the cleaned file. Two things cannot be removed:
 
 * Text that is burned into the pixels, for example on screenshots and secondary captures.
 * The face. A person can be recognized from a thin-slice scan of the head.
@@ -387,7 +390,7 @@ Errors come first, then warnings. Notes without a warning sign are for informati
 | Note | What it means for you |
 |---|---|
 | The sequence is a guess | The header does not name the sequence clearly, and NeurOptra inferred it. Correct it if it is wrong. |
-| It is not known whether contrast agent was given | The images were calculated from a series that was not part of the upload. Find out before you compare them with others. |
+| It is not known whether contrast agent was given | The images were calculated from another series, and the header does not say for certain from which one. Find out before you compare them with others. |
 | Not aligned with the reference series | The series was not acquired together with the reference series, so an overlay would be wrong. Register it. |
 | Check whether it is aligned with the reference series | The files do not say whether the series fits the reference series. This is usual for NIfTI and NRRD. Compare the two in the workstation, and register the series if it does not match. |
 | The registration that deformed these images has not been accepted yet | Compare the images with the series they were fitted to, then choose **Accept** or **Reject** under **Registrations**. Until then, you can look at the copy, but it is not used for segmentation or as the reference series. |
@@ -395,7 +398,9 @@ Errors come first, then warnings. Notes without a warning sign are for informati
 | Missing slices, uneven spacing | Every slice is at its true position, but the gaps are empty or were filled in from the neighboring slices. Do not rely on surfaces and measurements there. Export the study again, completely. A head CT with thicker slices above the base of the skull is complete; only the values between its slices are interpolated. |
 | The series may be incomplete at its beginning or end | The header speaks of more images than arrived. Compare the number of images with the source, and upload the complete series. If only a part was exported on purpose, the note does not matter. |
 | The first image does not have the number 1 | Images before it may be missing. Check that the series begins where it should. |
+| The series has a gap in which images are missing | Its parts were imported one by one, as “part 1 of 2” and so on. Upload the complete series. |
 | Slices that lie apart were left out | Fewer than four slices do not form a volume. |
+| The slices were taken in several acquisitions and lie between each other | If the patient moved in the meantime, neighboring slices do not fit together. |
 | Volumes or images were left out | Images of a diffusion or dynamic series were missing or there twice, or a place was scanned twice. NeurOptra shows only images that belong together. Upload the whole series if you have it. |
 | The file with the diffusion weightings or directions was not used | It lists another number of values than the series has volumes. Upload the file that belongs to the series. |
 | The file does not say where the image lies | It was placed at 0, 0, 0. Check that masks, models and other series fit it. |
@@ -1374,10 +1379,10 @@ exported on the tab **Models** as well.
 | NRRD | Research tools that read names and colors from the file, such as 3D Slicer |
 | DICOM SEG | Systems that expect masks as DICOM objects. It needs a series that was uploaded as DICOM. |
 
-The file of a mask says how the mask was made and whether somebody reviewed it. Its name ends with `_estimated`
-or `_simulated` where that is so. With all masks in one NIfTI file, the list `segmentation_labels.json` says it for
-each of them. When you import such a file again, the mask counts as imported: what the file says about its origin
-is not taken over.
+The file of a mask says how the mask was made and whether somebody reviewed it. Its name ends with
+`_estimated` or `_simulated` where that is so. With all masks in one NIfTI file, the list
+`segmentation_labels.json` says it for each of them. When you import such a file again, the mask counts as
+imported. Its name or its notes keep that it was estimated, simulated or made automatically.
 
 For surfaces, choose the coordinates **RAS** for research software and **LPS** for software that
 follows DICOM. The file states the choice, and 3D Slicer reads it. The header also says that the surface is for

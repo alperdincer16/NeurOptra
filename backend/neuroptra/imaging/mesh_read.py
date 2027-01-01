@@ -267,7 +267,9 @@ def read_meshes(
                     "may be wrong.",
                 )
             )
-        text = part.name if len(parts) > 1 and part.name else stem
+        # A file with one surface is mostly called like it, and the name in it often says nothing: "mesh_0"
+        named = len(parts) > 1 or structure_from_name(stem) == "custom" != structure_from_name(part.name)
+        text = part.name if named and part.name else stem
         sources = [word.strip() for word in part.marks.get("SOURCE", "").split("+")]
         several = "+" in part.marks.get("KIND", "") or len(sources) > 1
         if "unknown" in sources or (several and sources == [""] and "partly" not in text.lower()):

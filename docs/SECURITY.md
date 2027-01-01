@@ -145,8 +145,9 @@ archived while a job is still working in it, so that nothing is added to it afte
   `storage/names.py`
 - What a file announces is checked before memory is reserved for it. A DICOM series is measured by its headers
   before an image is decoded and refused above `NEUROPTRA_MAX_VOLUME_MB`, NIfTI and NRRD files before they are
-  unpacked, with at most four bytes for a voxel. A compressed image, also of a segmentation, must have the size
-  that its header announces. The masks of one file may number 1,000 and take 3 GiB together. The list of data
+  unpacked, with at most four bytes for a voxel. The number of images that a DICOM file announces is compared
+  with its length first. A compressed image, also of a segmentation, must have the size that its header
+  announces, and a file may not hold more images than it says. The masks of one file may number 1,000 and take 3 GiB together. The list of data
   files in an NRRD header is followed file by file and may not name a file twice.
   `imaging/dicom_headers.py`, `imaging/dicom_pixels.py`, `imaging/masks.py`, `imaging/nifti.py`,
   `imaging/nrrdfile.py`

@@ -648,7 +648,7 @@ def _judge_result(
             f"The size is changed by up to {100 * off:.1f}%. The same head should keep its size within "
             "a few percent; more points to a wrong match or a wrong voxel size.",
         )
-    if fixed.frame_of_reference_uid and fixed.frame_of_reference_uid == moving.frame_of_reference_uid:
+    if not fixed.known_frames.isdisjoint(moving.known_frames):
         shift = float(np.linalg.norm(apply_affine(matrix, center) - center))
         verdict.checks.append(
             (
@@ -912,15 +912,21 @@ def _apply(fixed: Volume, moving: Volume, warp: _Warp, progress: Progress) -> Vo
         frame_of_reference_uid=fixed.frame_of_reference_uid,
         study_uid=moving.study_uid,
         acquisition_plane=fixed.acquisition_plane,
+        # It lies where the fixed series does, and nobody knows more about that place than its file says
         metadata={"derived_by": ALGORITHM, "interpolation": "linear"}
-        | {key: value for key, value in fixed.metadata.items() if key == ORIGINAL_FRAME},
+        | {
+            key: value
+            for key, value in fixed.metadata.items()
+            if key in (ORIGINAL_FRAME, "orientation_source")
+        },
         warnings=[
             DataWarning(
                 "deformed",
                 "warning",
                 "This image was bent to fit another scan. Distances, volumes and gray values measured in it "
                 "are not those of the original.",
-            )
+            ),
+            *(item for item in fixed.warnings if item.code in ("no_orientation", "no_position")),
         ],
         deidentified=moving.deidentified,
     )

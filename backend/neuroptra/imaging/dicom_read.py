@@ -9,6 +9,8 @@ import traceback
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -58,7 +60,7 @@ from neuroptra.imaging.dicom_stack import (
     separate,
     to_stack,
 )
-from neuroptra.imaging.dicom_tags import number_of, text_of, value_of
+from neuroptra.imaging.dicom_tags import number_of, text_of, value_of, vector_of
 from neuroptra.imaging.geometry import LPS_TO_RAS, canonicalize, plane_of
 from neuroptra.imaging.naming import body_part, clean_description
 from neuroptra.imaging.types import (
@@ -71,15 +73,18 @@ from neuroptra.imaging.types import (
     Progress,
     ScaledProgress,
     Volume,
+    of_the_server,
 )
 from neuroptra.imaging.values import INT16, without_invalid
 
 log = logging.getLogger(__name__)
 
 _AIR = -1024.0
+_LEAST_DENSE, _MOST_DENSE = -200.0, 3100.0  # what tissue, bone and teeth can have in HU, with a margin
 _LISTED = 4  # series with the same fault that are listed one by one
 _LONGEST = 5000.0  # mm between two slices of a volume: no patient and no scanner is that long
 _PACKED = 10  # how many times larger than its files an image can be: more than lossless compression gains
+_SLICE_FIELDS = (0x00182005, 0x00540080)  # lists with the place or the number of the slice of every image
 _LOCALIZER = re.compile(
     r"localizer|localiser|\bscout\b|\bsurvey\b|topogram|surview|scanogram|\b(?:3|three)?\s*-?pl(?:ane)?[\s_-]*loc|\bloc\b",
     re.IGNORECASE,
@@ -125,7 +130,12 @@ class _Reader:
             )
 
     def decode(self, file: DicomFile, indices: list[int]) -> dict[int, Pixels]:
-        """The requested frames as [column, row] arrays of stored values."""
+        """The requested frames as [column, row] arrays of stored values, from the first sound copy."""
+        while not (found := self._decode(file, indices)) and file.copies:
+            file.item = file.copies.pop(0)
+        return found
+
+    def _decode(self, file: DicomFile, indices: list[int]) -> dict[int, Pixels]:
         path = file.item.path
         try:
             dataset = with_pixels(path)
@@ -134,12 +144,12 @@ class _Reader:
             images: list[CodedImage] = []
             found = dict(zip(indices, decoded(dataset, indices, images), strict=True))
             self.lossy[path] = compressed_with_loss(dataset, images)
-        except MemoryError:  # says nothing about the file
-            raise
         except ImagingError as problem:
             self.broken[path] = problem.message
             return {}
         except Exception as problem:  # every codec fails in its own way
+            if of_the_server(problem):
+                raise
             log.info("Pixel data could not be decoded: %s", type(problem).__name__)
             self.broken[path] = _decode_reason(path, problem)
             return {}
@@ -154,7 +164,7 @@ class _Reader:
         try:
             without_conversion_note(dataset)  # the cleaning would leave the word "enhanced" of it
             write_deidentified(dataset, target, self.salt)
-        except OSError:  # the disk, not the file
+        except (OSError, MemoryError):  # the disk or the memory, not the file
             raise
         except Exception as problem:
             log.info("A cleaned copy could not be written: %s", type(problem).__name__)
@@ -215,6 +225,10 @@ def read_dicom(
         series.setdefault(file.series, []).append(file)
     refused = Counter(name for _, name, _ in rejected)
     counts = {name: _count(files, refused[name]) for name, files in series.items()}
+    unused: dict[str, list[DicomFile]] = {}
+    for file in headers.unused:
+        unused.setdefault(file.series, []).append(file)
+    every = [*counts.values(), *(_count(files, 0) for name, files in unused.items() if name not in series)]
     for name, files in series.items():
         before = len(stacks)
         try:
@@ -223,7 +237,7 @@ def read_dicom(
             reason = _reason(problem)
             rejected += [(file.item, file.series, reason) for file in files]
         for stack in stacks[before:]:
-            stack.warnings += _missing_ends(counts[name], counts.values())
+            stack.warnings += _missing_ends(counts[name], every)
     result.warnings += _upload_warnings(headers)
 
     # All volumes stay in memory until the upload is read. A large study needs what its files hold; a small
@@ -238,7 +252,7 @@ def read_dicom(
         try:
             volume = _build(stack, reader, part.report)
             origin = _origin(volume, len(result.volumes), stack)
-        except (Cancelled, OSError):
+        except (Cancelled, OSError, MemoryError):
             raise
         except Exception as problem:
             reason = _reason(problem)
@@ -331,12 +345,26 @@ def _source_images(dataset: pydicom.Dataset) -> list[pydicom.Dataset]:
     return found
 
 
-def _moment(dataset: pydicom.Dataset) -> tuple[str, float] | None:
-    """Date and time of day (in seconds) of the acquisition, None if missing or erased."""
+def _written(dataset: pydicom.Dataset) -> tuple[str, float | None]:
+    """Date and time of day (in seconds) of the acquisition as the header states them."""
     both = text_of(dataset, "AcquisitionDateTime")
     day = both[:8] or text_of(dataset, "AcquisitionDate") or text_of(dataset, "StudyDate")
-    seconds = _clock(both[8:] or text_of(dataset, "AcquisitionTime"))
+    return day, _clock(both[8:] or text_of(dataset, "AcquisitionTime"))
+
+
+def _moment(dataset: pydicom.Dataset) -> tuple[str, float] | None:
+    """Date and time of day (in seconds) of the acquisition, None if missing or erased."""
+    day, seconds = _written(dataset)
     return (day, seconds) if seconds else None  # erased times are often written as zero
+
+
+def _since(day: str, seconds: float | None, first: str) -> float | None:
+    """Seconds from the beginning of the first day, as a scan can go on after midnight."""
+    try:
+        days = (datetime.strptime(day, "%Y%m%d") - datetime.strptime(first, "%Y%m%d")).days
+    except ValueError:
+        days = 0
+    return None if seconds is None else round(86_400 * days + seconds, 3)
 
 
 def _clock(text: str) -> float | None:
@@ -417,7 +445,9 @@ def _missing_ends(own: _Count, every: Iterable[_Count]) -> list[DataWarning]:
     stated = next(iter(own.stated)) if len(own.stated) == 1 else None
     if stated and len(scans := {number for number, _ in own.acquisitions}) == 1 and "" not in scans:
         arrived = own.images + sum(other.images for other in others if _share_acquisition(own, other))
-        if arrived + between >= stated:
+        numbered = [other.images for other in others if scans & {number for number, _ in other.acquisitions}]
+        # Two reconstructions of one acquisition can have times of their own
+        if arrived + between >= stated or own.images + sum(numbered) == stated:
             return []
         text = (
             f"The header speaks of {stated:,.0f} images, {arrived:,} arrived. The series may be incomplete "
@@ -444,10 +474,54 @@ def _examinations(headers: Headers) -> dict[str, int]:
     return {study: days.index(date) + 1 for study, date in headers.study_dates.items() if date}
 
 
+def _hold_one_slice_each(files: list[DicomFile]) -> bool:
+    """Whether files that do not describe their images can each hold images of one slice, like some over time.
+
+    The next file then holds the next slice. Files that lie further apart than that hold several slices each,
+    and nothing says where these are.
+    """
+    first = files[0].dataset
+    pointer = value_of(first, "FrameIncrementPointer")  # the field that tells one image from the next
+    fields = [] if pointer is None else [pointer] if isinstance(pointer, int) else list(pointer)
+    cosines = vector_of(first, "ImageOrientationPatient", 6)
+    places = [vector_of(file.dataset, "ImagePositionPatient", 3) for file in files]
+    if cosines is None or any(field in _SLICE_FIELDS for field in fields):
+        return False
+    normal = np.cross(cosines[:3], cosines[3:])
+    along = np.unique(np.round([float(place @ normal) for place in places if place is not None], 2))
+    keywords = ("SpacingBetweenSlices", "SliceThickness")  # the first one is the gap in some files
+    nominal = max(number_of(first, keyword) or 0.0 for keyword in keywords)
+    return len(along) >= FEWEST_SLICES and float(np.median(np.diff(along))) < 1.5 * nominal
+
+
+def _lost_between(
+    parts: list[slice], along: npt.NDArray[np.float64], numbers: set[float], volumes: int
+) -> DataWarning | None:
+    """Whether images are missing between the parts of a series.
+
+    Its images tell it if about as many numbers are left out as there is room for. Where the numbers run on,
+    the parts were scanned one by one.
+    """
+    gaps = [float(along[above.start] - along[below.stop - 1]) for below, above in pairwise(parts)]
+    step = float(np.median(np.concatenate([np.diff(along[part]) for part in parts])))
+    room = volumes * sum(gap / step - 1 for gap in gaps)
+    lost = int(max(numbers) - min(numbers)) + 1 - len(numbers)
+    if not 0.5 * room <= lost <= 1.5 * room:
+        return None
+    where = (
+        f"a gap of {gaps[0]:.0f} mm" if len(gaps) == 1 else f"{len(gaps)} gaps of up to {max(gaps):.0f} mm"
+    )
+    text = (
+        f"The series has {where} in which {lost:,} images are missing, so its parts were imported one by "
+        "one. Upload the complete series."
+    )
+    return DataWarning("series_in_parts", "warning", text)
+
+
 def _collect(files: list[DicomFile], stacks: list[Stack], rejected: list[tuple[InputFile, str, str]]) -> None:
     """Finds the volumes in one series."""
     frames: list[Frame] = []
-    one_slice = len({str(value_of(file.dataset, "ImagePositionPatient")) for file in files}) >= FEWEST_SLICES
+    one_slice = _hold_one_slice_each(files)
     for file in files:
         try:
             frames += frames_of(file, one_slice)
@@ -474,8 +548,16 @@ def _collect(files: list[DicomFile], stacks: list[Stack], rejected: list[tuple[I
                     text = "1 slice of the same series lies apart from this block and was"
                 text += f" left out, because fewer than {FEWEST_SLICES} do not form a volume."
                 stack.warnings.append(DataWarning("slices_left_out", "info", text))
+            whole = [block for block in cut if block.stop - block.start >= FEWEST_SLICES]
+            lost = None
+            if len(whole) > 1:
+                lost = _lost_between(whole, along, {frame.instance for frame in frames}, len(stack.frames))
             for block in cut:
                 piece = Stack([frames[block] for frames in stack.frames], list(stack.warnings), name)
+                if lost is not None and block in whole:
+                    words = (name, f"part {whole.index(block) + 1} of {len(whole)}")
+                    piece.part = ", ".join(word for word in words if word)
+                    piece.warnings.append(lost)
                 if len(piece.frames[0]) < FEWEST_SLICES:
                     small += [frame for frames in piece.frames for frame in frames]
                 else:
@@ -612,7 +694,7 @@ def _physical(frame: Frame, stored: Pixels, is_ct: bool, masked: bool) -> tuple[
     Those are infinite. ``masked`` stands for calculated images in which a stored zero means that there is
     no value.
     """
-    outside = _padded(frame.file.dataset, stored) if is_ct else None
+    outside = _padded(frame, stored) if is_ct else None
     if outside is not None:
         # The number that fills them has no meaning, and is often the largest that there is
         stored = np.where(outside, stored.dtype.type(0), stored)
@@ -637,14 +719,25 @@ def _physical(frame: Frame, stored: Pixels, is_ct: bool, masked: bool) -> tuple[
     return values, whole, lost
 
 
-def _padded(dataset: pydicom.Dataset, stored: Pixels) -> npt.NDArray[np.bool_] | None:
-    """Where an image is filled up because nothing was measured there. None if that is nowhere."""
+def _padded(frame: Frame, stored: Pixels) -> npt.NDArray[np.bool_] | None:
+    """Where an image is filled up because nothing was measured there. None if that is nowhere.
+
+    A number that fills an image can also be that of water in the head, so what has the density of tissue is
+    only followed from the edge of the image inward. A range with such numbers in it is not believed.
+    """
+    dataset = frame.file.dataset
     padding = number_of(dataset, "PixelPaddingValue")
     if padding is None:
         return None
     limit = number_of(dataset, "PixelPaddingRangeLimit")
     low, high = sorted((padding, padding if limit is None else limit))
-    outside = (stored >= low) & (stored <= high)
+    dark, bright = sorted(value * frame.slope + frame.intercept for value in (low, high))
+    tissue = bright > _LEAST_DENSE and dark < _MOST_DENSE
+    outside = stored == padding if tissue else (stored >= low) & (stored <= high)
+    if tissue and outside.any():
+        edge = np.ones_like(outside)
+        edge[1:-1, 1:-1] = False
+        outside = ndimage.binary_propagation(edge & outside, mask=outside)
     return outside if outside.any() else None
 
 
@@ -892,16 +985,16 @@ def _time_between(sets: list[list[Frame]], tr: float | None) -> tuple[float | No
         content = Groups(image.file.dataset, image.index or 0).item("FrameContentSequence")
         both = text_of(content, "FrameAcquisitionDateTime")
         trigger = number_of(image.file.dataset, "TriggerTime")
-        moment = _moment(image.file.dataset) if image.index is None else None
         clocks.append(
             (
-                _clock(both[8:]),
-                moment[1] if moment is not None else None,
-                trigger / 1000.0 if trigger is not None else None,
+                (both[:8], _clock(both[8:])),
+                _written(image.file.dataset) if image.index is None else ("", None),
+                ("", trigger / 1000.0 if trigger is not None else None),
             )
         )
     for column in zip(*clocks, strict=True):
-        times = np.array([value for value in column if value is not None])
+        since = [_since(day, seconds, column[0][0]) for day, seconds in column]
+        times = np.array([value for value in since if value is not None])
         if len(times) == len(sets) and (np.diff(times) > 0).all():
             return round(float(np.median(np.diff(times))), 4), True
     numbered = len({image.temporal for image in images}) == len(sets)

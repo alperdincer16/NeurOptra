@@ -23,6 +23,7 @@ from pydicom.dataset import Dataset
 from pydicom.filereader import read_dataset, read_partial, read_sequence
 from pydicom.sequence import Sequence
 from pydicom.tag import BaseTag
+from pydicom.uid import UID
 
 from neuroptra.imaging.archive import InputFile
 from neuroptra.imaging.classify import as_strings
@@ -67,6 +68,8 @@ _CT_CLASSES = ("1.2.840.10008.5.1.4.1.1.2",)
 # Images in one file. Scanners stay far below; each image costs time and memory before a pixel is read.
 MOST_FRAMES = 200_000
 _MOST_IN_PLANE = 1000  # images of one slice in a file that describes none of them
+_LEAST_CODED = 32  # bytes of a compressed image with the mark before it. None can be shorter
+_MOST_DEFLATED = 1032  # what a byte of a deflated file can become
 # A deflated data set may unpack to this much before its pixels (objects of many frames describe each
 # of them) and behind them (padding, signatures)
 _MOST_BEFORE_PIXELS = 256 << 20
@@ -98,6 +101,7 @@ _SEQUENCES = frozenset(
         "ContrastBolusAgentSequence",
         "DerivationImageSequence",
         "DiffusionGradientDirectionSequence",
+        "DimensionIndexSequence",
         "FrameContentSequence",
         "FrameVOILUTSequence",
         "MRDiffusionSequence",
@@ -136,6 +140,7 @@ class DicomFile:
     rows: int
     columns: int
     memory: int = 0  # bytes that the data set takes, about
+    copies: list[InputFile] = field(default_factory=list)  # the same image again, in case this one is damaged
 
 
 @dataclass(slots=True, eq=False)
@@ -173,6 +178,7 @@ class Headers:
     files: list[DicomFile] = field(default_factory=list)
     segmentations: list[DicomFile] = field(default_factory=list)
     rejected: list[tuple[InputFile, str, str]] = field(default_factory=list)  # file, series, reason
+    unused: list[DicomFile] = field(default_factory=list)  # those of them that could be read, to count images
     duplicates: int = 0
     patients: set[tuple[str, str]] = field(default_factory=set)  # compared, never shown
     study_dates: dict[str, str] = field(default_factory=dict)  # study -> date, for ordering only
@@ -184,13 +190,21 @@ def _amount(size: int, rounded: Callable[[float], int]) -> str:
     return f"{rounded(10 * size / (1 << 30)) / 10:,.1f} GB"
 
 
-def require_memory(size: int, most: int | None) -> None:
-    """Refuses an image that needs more bytes than allowed. Called before memory is taken for it."""
+def require_memory(size: int, most: int | None, least: int | None = None) -> None:
+    """Refuses an image that needs more bytes than allowed. Called before memory is taken for it.
+
+    ``least`` is what it would need if its file held its values with 16 bits, where that can be chosen.
+    """
     if most is not None and size > most:
+        advice = "Crop or downsample it."
+        if least is not None and least <= most:
+            advice = (
+                "If it holds only whole numbers, save it with 8 or 16 bits for each voxel. Otherwise crop it."
+            )
         raise ImagingError(
             "too_large",
             f"The image needs {_amount(size, math.ceil)} of memory; this server accepts up to "
-            f"{_amount(most, math.floor)}. Crop or downsample it.",
+            f"{_amount(most, math.floor)}. {advice}",
         )
 
 
@@ -569,7 +583,10 @@ def _frame(file: DicomFile, index: int | None) -> Frame | None:
     first, second = cosines[:3], cosines[3:]
     lengths = np.linalg.norm(first), np.linalg.norm(second)
     if abs(lengths[0] - 1) > 0.02 or abs(lengths[1] - 1) > 0.02 or abs(first @ second) > 0.02:
-        return None
+        raise ImagingError(
+            "no_position",
+            "The orientation of the images in the header contradicts itself, so they cannot be placed.",
+        )
     values = groups.item("PixelValueTransformationSequence")
     content = groups.item("FrameContentSequence")
     echo = groups.item("MREchoSequence")
@@ -603,6 +620,18 @@ def _frame(file: DicomFile, index: int | None) -> Frame | None:
     )
 
 
+def _can_hold(file: DicomFile, count: int) -> bool:
+    """Whether a file is long enough for so many images. Each costs time and memory before one is decoded."""
+    syntax = UID(text_of(file.dataset.file_meta, "TransferSyntaxUID"))
+    image = file.rows * file.columns * int(number_of(file.dataset, "BitsAllocated") or 8) // 8
+    if syntax.is_private or not syntax.is_transfer_syntax:
+        return True
+    if syntax.is_encapsulated:
+        image = min(image, _LEAST_CODED)
+    size = file.item.path.stat().st_size
+    return count * image <= size * (_MOST_DEFLATED if syntax.is_deflated else 1)
+
+
 def _announced(file: DicomFile, one_slice: bool) -> int:
     """How many images a file says it holds, checked against what it tells about each of them.
 
@@ -619,6 +648,8 @@ def _announced(file: DicomFile, one_slice: bool) -> int:
     described = value_of(file.dataset, "PerFrameFunctionalGroupsSequence")
     if described is None or not len(described):
         if one_slice and count <= _MOST_IN_PLANE:
+            if not _can_hold(file, count):
+                raise ImagingError("truncated_file", "The file is incomplete: it ends before the last pixel.")
             return count
         raise ImagingError(
             "no_position", "The file holds several images but does not say where each of them lies."
@@ -646,10 +677,17 @@ def frames_of(file: DicomFile, one_slice: bool = False) -> list[Frame]:
     return frames
 
 
+# What tells how the images of an examination are counted
+_COUNTING = (
+    *("InstanceNumber", "AcquisitionNumber", "AcquisitionDate", "AcquisitionTime", "AcquisitionDateTime"),
+    "StudyDate",
+)
+
+
 def read_headers(items: list[InputFile], report: Any, allowed: int | None = None) -> Headers:
     """Sorts files into images, segmentation objects and things that cannot be used."""
     headers = Headers()
-    seen: set[str] = set()
+    seen: dict[tuple[str, ...], DicomFile] = {}
     room = _MOST_HEADERS + _PER_FILE * len(items)
     for number, item in enumerate(items):
         if number % 25 == 0:
@@ -660,16 +698,24 @@ def read_headers(items: list[InputFile], report: Any, allowed: int | None = None
                 reason = reason_against(file)
                 person = text_of(file.dataset, "PatientID"), text_of(file.dataset, "PatientName").upper()
                 date = text_of(file.dataset, "StudyDate")
+                if reason is not None:
+                    kept = [file.dataset[name] for name in _COUNTING if name in file.dataset]
+                    file.dataset = Dataset({element.tag: element for element in kept})
         except ImagingError as problem:
             headers.rejected.append((item, "", problem.message))
             continue
         if reason is not None:
             headers.rejected.append((item, file.series, reason))
+            headers.unused.append(file)
             continue
-        if file.sop_uid and file.sop_uid in seen:
+        # Some programs give the same UID to all images of a series, or to those of several series
+        place, count = (text_of(file.dataset, key) for key in ("ImagePositionPatient", "InstanceNumber"))
+        image = file.sop_uid, file.series, place, count
+        if file.sop_uid and image in seen:
             headers.duplicates += 1
+            seen[image].copies.append(item)
             continue
-        seen.add(file.sop_uid)
+        seen[image] = file
         room -= file.memory
         if any(person):
             headers.patients.add(person)

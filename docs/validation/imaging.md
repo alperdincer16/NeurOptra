@@ -124,29 +124,45 @@ swapped axis, a mirrored image or a shift by one voxel makes them fail.
 | Slices numbered in a wrong order | Sorted by position; the numbers are ignored |
 | Missing slices, damaged files | The gap stays empty at its place, with an error message that counts the slices |
 | A series without its first or last images | A warning with the number of images that the header speaks of, unless other series of the upload explain the difference |
+| A series without its middle, if the gap is too wide to be left empty | Imported in numbered parts, each with a warning that counts the missing images |
 | Fewer than four slices apart from the rest | Left out, with a note at the volume that stays |
-| Several images of one slice in each file | Frames of that slice if the files lie at four or more positions, otherwise refused |
+| Several images of one slice in each file | Frames of that slice if the files lie at four or more positions about one slice apart, otherwise refused |
+| The same image twice | Imported once; if one copy is damaged, the other one is used |
+| Images with one identifier in different series, at different positions or with different numbers | All are imported |
+| Slices of several acquisitions between each other | One volume, with a note |
 | Many slices missing (more than a fifth), or uneven distances between slices | Resampled to even distances, with a warning |
 | Thin slices through the base of the skull and thicker ones above, up to 10 mm | One volume over the whole length, resampled to the thin distance, with a warning. A slice that is missing besides is named, and its place stays empty |
 | A diffusion or dynamic series that lacks an image | The volume it belongs to is left out, with a warning. If the header does not tell the volumes apart, one volume is kept and the warning says so |
+| A part of a series with several volumes | Only whole volumes are kept; images of different volumes are not joined |
 | An image of a diffusion or dynamic series that is there twice | The second copy is left out, with a warning |
 | A table position of a CT that was scanned twice | One volume; the second images are left out, with a warning |
 | A CT that comes back to a region, or scans it again with contrast agent, in one series | A series of its own for each scan |
 | Tilted gantry (−20°, 8°, 15°) | Resampled to an upright grid, with a warning. A DICOM segmentation that was drawn on the tilted slices moves with them, at the nearest voxel |
 | A segmentation whose examination is not in the case | Kept on its own grid, with a warning; it is not laid onto a scan of another examination |
 | A segmentation whose series is missing, and nothing in the files tells whether it was drawn on another one | Placed by its coordinates, with a warning |
-| A mask whose grid fits DICOM series of several examinations | Refused until the series is chosen |
+| A mask whose grid fits DICOM series of several examinations, or several images without an orientation or a position | Refused until the series is chosen |
+| A mask whose grid fits several images that name no examination | Put onto one of them, with a note |
+| A mask without a position | Only laid onto an image with exactly its grid |
+| An empty mask in a file with several | Left out, with a note that names it |
+| A label map with numbers from the table of FreeSurfer | Named by it only if every number exists in it |
 | Outlines on some slices only | The slices between them stay empty, with a warning that counts them |
 | A mask that reaches beyond the chosen series | Cut at the border, with a warning that gives the share of its volume |
 | NRRD files with colors, vectors or tensors | Refused with the reason |
 | An NRRD file without a position | Placed at 0, 0, 0, with a warning |
+| An NRRD file with lengths in cm, m, micrometers or inches | Converted to mm; another unit is refused |
+| An NRRD file without a voxel size | Refused |
 | A NIfTI file that leaves open where its voxels begin | Read if its length tells it, otherwise refused |
 | Tables of b-values or directions with another number of values than volumes | Not used, with a warning |
 | Several blocks, orientations, echoes, b-values, points in time, magnitude and phase, or acquisitions and kernels of a CT in one series | Separate series, or frames in order. The names tell echoes, magnitude and phase, acquisitions and kernels apart, but not blocks and orientations |
 | Multi-frame ("enhanced") files | Same result as single frames |
 | Rescaling per slice, unsigned values | Same physical values, 16-bit whole numbers where nothing is lost |
+| A number for filled-up pixels that tissue can have as well | Only followed from the edge of the image inward |
 | MR images in which low values are meant to be bright (MONOCHROME1) | The scale is turned around, so that bright tissue has high values |
 | Compression without loss (RLE, JPEG, JPEG-LS, JPEG 2000) and other transfer syntaxes | Identical voxels |
+| A compressed image that ends early | Left out like a damaged file |
+| A file that holds more images than it announces, or is too short for them | Refused, before memory is used for them |
+| An orientation that contradicts itself | Left out with that reason |
+| A surface file (binary STL) that was cut | Refused as incomplete |
 | Scouts, screenshots, dose reports, mosaics, fewer than four slices, other objects | Rejected, each with the reason |
 | Entries of ZIP files with paths out of the folder, links or passwords | Refused with the reason, the rest of the archive is imported |
 | ZIP files with extreme compression | Refused, nothing is left behind |
@@ -187,13 +203,15 @@ stored files, the pixels are identical, and the files can be imported again.
 
 **What stays:** text drawn into the pixels (NeurOptra warns only if the header mentions it) and the face in
 thin-slice head scans (a note says so). Descriptions keep only technical words from a list, so an unusual
-sequence name may get lost.
+sequence name may get lost. “No”, “not” and “without” are kept with the word they belong to, and a short side
+(L, R, lt, rt, lh, rh) beside a known word.
 
 ### Known limits of the import
 
 * Whether contrast agent was given is often missing in the header. NeurOptra then relies on words such as
   "post" or "Gd" in the description, but not where a treatment follows, as in "post resection". Without them,
-  an enhanced T1 is labeled T1.
+  an enhanced T1 is labeled T1. "T1 C-" means that none was given; "T1-C" says nothing, because the sign can be
+  a hyphen.
 * NIfTI and NRRD files rarely say which sequence they hold. Without a JSON file next to them, the file name
   is the only hint, and the label says so.
 * An image without orientation is imported with an error message. Its left and right are unknown. A mask
@@ -435,7 +453,7 @@ strict limit.
 
 | Files | Tested with | Result |
 |---|---|---|
-| Masks: NIfTI, NRRD, DICOM SEG | Axial, oblique, tilted and multi-frame sources; overlapping masks | Identical voxels for files that NeurOptra wrote, and in NRRD and DICOM SEG also names (in any script) and structures. A NIfTI file with several masks holds only one number for each voxel: where masks overlap, the later one is kept. Names and structures stand in the JSON file beside it |
+| Masks: NIfTI, NRRD, DICOM SEG | Axial, oblique, tilted and multi-frame sources; overlapping masks | Identical voxels for files that NeurOptra wrote, and in NRRD and DICOM SEG also names (in any script) and structures. A NIfTI file with several masks holds only one number for each voxel: where masks overlap, the later one is kept. Names and structures stand in the JSON file beside it, and are read from there when both are uploaded together |
 | Surfaces: STL, OBJ, PLY, GLB | Both coordinate conventions (RAS and LPS), several models | Identical coordinates; STL and GLB also checked with another reader |
 | Streamlines: TRK, TCK | Generated lines and the cranial case | Positions within 0.0001 mm |
 | Both demonstration cases: NIfTI, and the CT as DICOM | Complete cases | Identical voxels |

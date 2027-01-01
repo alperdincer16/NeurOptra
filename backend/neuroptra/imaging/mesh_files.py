@@ -218,9 +218,11 @@ def _read_obj(path: Path) -> tuple[list[Part], bytes]:
                     parts[-1][1].update(said)
                     said = {}
             elif word in (b"o", b"g"):
-                if parts[-1][2] == len(corners):  # no triangle belongs to the name before
-                    parts.pop()
                 name = b" ".join(line.split()[1:]).decode("utf-8", "replace")[:_LONGEST_NAME]
+                if parts[-1][2] == len(corners):  # no triangle belongs to the name before
+                    above = parts.pop()[0]
+                    if name.lower() in ("", "default"):  # the group of an object that has a name
+                        name = above or name
                 parts.append((name, {}, len(corners)))
                 _check_surfaces(len(parts))
             if b"=" in comment:

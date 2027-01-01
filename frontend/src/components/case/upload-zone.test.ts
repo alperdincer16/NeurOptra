@@ -42,6 +42,11 @@ describe('what is asked before an upload starts', () => {
     expect(vi.mocked(startUpload).mock.calls[0][2]).toMatchObject({ kind: 'auto', reference_series_id: 't1' });
   });
 
+  it.each(['tract.trk', 'tumor.stl'])('says that %s stays where it is when its series is aligned later', async (name) => {
+    const { 'Belongs to series': choice } = await review([name]);
+    expect(choice.hint).toMatch(/aligned later, the file stays where it is\. Upload it again then\./);
+  });
+
   it('is nothing about a series when there is none, or when the files are images', async () => {
     expect(await review(['tract.trk'], [])).not.toHaveProperty('Belongs to series');
     shown.buttons.get('Start upload')!();

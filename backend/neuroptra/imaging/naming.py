@@ -19,18 +19,19 @@ def _any(*patterns: str) -> re.Pattern[str]:
 # What else a series can be taken before or after than the injection of contrast agent
 _EVENT = (
     r"(?:op|sur|proc|stent|coil|embol|clip|bypass|treat|therap|interv|resect|craniot|craniec|biops|shunt"
-    r"|evd|trauma|angio)"
+    r"|evd|trauma|angio|radi(?:at|o)|rt\b|xrt|chemo|gamma)"
 )
 _CONTRAST = _any(
     rf"\bpost(?!\s*(?:er|ict|{_EVENT}))\w*",
     r"\+\s?c\b|\bc\s?\+",
     r"\bgad\w*|\bgd\b|\bce\b|\bkm\b|\benhanced\b|\bcontrast\b",
-    r"\bt1\s?(?:c|ce|gd|km)\b",
+    r"\bt1\s?(?:c(?!\s?sp)|ce|gd|km)\b",
     r"\b(?:multihance|dotarem|gadavist|clariscan|prohance)\b",
 )
 _NO_CONTRAST = _any(
     rf"\bpre(?!\s*{_EVENT})\b(?:\s*(?:contrast|gad\w*|gd|km))?",
-    r"\b(?:w\s?o|without|non|no|sans|ohne)\s*(?:(?:contrast|gad\w*|gd|km)(?: enhanced)?|enhanced)\b",
+    r"\b(?:w\s?o|without|non|not|no|sans|ohne)\s*(?:(?:contrast|gad\w*|gd|km)(?: enhanced)?|enhanced)\b",
+    r"\b(?:before|vor)\s(?:contrast|gad\w*|gd|km)\b",
     r"\b(?:w\s?o|without)\b|\bunenhanced\b|\bnativ?e?\b|\bnoncontrast\b",
 )
 # "w/wo", "with and without", "w+wo": images of both phases, or an examination that has them
@@ -42,6 +43,13 @@ _BOTH_PHASES = _any(
 # name of a plain scan that was not calculated for the bone
 _VESSELS = re.compile(r"\b(?:cta|mra|mrv)\b|(?<!chol)angio(?!ma)")
 _TAKEN_OUT = re.compile(r"\b(?:w\s?o|without)\s(?:bones?|skull|mask|table)\b")
+# "T1 C-" and "T1 -C". A "C-SPINE" is none of them, and in "T1-C" the sign may stand for a minus or a blank
+_MINUS = re.compile(r"(?<![a-z0-9+])c-(?![a-z0-9-])(?!\s*sp)|(?:^|(?<=[\s(_]))-c(?![a-z0-9+])", re.IGNORECASE)
+_UNCLEAR_SIGN = re.compile(r"(?<=t1)\s?-\s?c(?![a-z0-9+])", re.IGNORECASE)
+# What an image was taken without, apart from contrast agent
+_TECHNIQUE = re.compile(
+    r"\b(?:w\s?o|without|non|not|no|ohne)\s(?:fs|fat(?:\s?sat\w*)?|sat\w*|spai?r|stir|dixon|mt|flow\s?comp\w*)\b"
+)
 _PHASE = re.compile(r"\b(?:pre|post)\b(?!\s(?:contrast|gad\w*|gd|km)\b)|\bnativ?e?\b")
 # "Enhanced" is also a kind of DICOM object. Its name, and the note that programs add to a series when
 # they convert it into one, say nothing about a contrast agent
@@ -108,7 +116,8 @@ _OTHER_ANGIOGRAPHY = re.compile(
 
 def _normalize(text: str) -> str:
     """The words of a text in lower case. A capital letter within a word begins another one."""
-    known = re.sub("([fd])MRI", r" \1mri ", text[:_LONGEST])  # but these are one word
+    signed = _UNCLEAR_SIGN.sub(" ", _MINUS.sub(" noncontrast ", text[:_LONGEST]))
+    known = re.sub("([fd])MRI", r" \1mri ", signed)  # but these are one word
     spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", _JOINED.sub(r"\1 ", known))
     return re.sub(r"[^a-z0-9+*]+", " ", spaced.lower()).strip()
 
@@ -118,7 +127,7 @@ def mentions_contrast(text: str, *, vessels: bool = False) -> bool | None:
 
     ``vessels`` says that the images are those of an angiography, also where the text does not name one.
     """
-    lowered = _normalize(text)
+    lowered = _TECHNIQUE.sub(" ", _normalize(text))
     if _BOTH_PHASES.search(lowered):
         return None
     if vessels or _VESSELS.search(lowered):
@@ -189,7 +198,8 @@ _VOCABULARY = (
     "transverse sag sagittal cor coronal obl oblique 2d 3d 4d iso isotropic se tse fse gre gr ge epi ep2d ir",
     "spgr fspgr bravo mprage mp2rage vibe space cube vista ciss fiesta haste stir tirm blade propeller",
     "resolve fs fatsat fat sat spir dixon water pre post postcontrast precontrast preop postop gad gado",
-    "gadolinium gd contrast noncontrast non no with without wo enhanced unenhanced native +c c+ arterial",
+    "gadolinium gd contrast noncontrast non no not with without wo enhanced unenhanced native +c c+ arterial",
+    "before after surgery radiation radiotherapy chemotherapy",
     "venous delayed phase mag magnitude head brain skull neck spine cervical thoracic lumbar sacral sacrum",
     "orbit orbits iac pituitary sella bone soft tissue standard std sharp smooth thin thick helical volume",
     "vol recon reformat mpr mip subtraction derived map high low res resolution hr dose and mask seg",
@@ -227,6 +237,7 @@ _SEPARATORS = re.compile(
     re.IGNORECASE,
 )
 _SPELLINGS = (
+    (_MINUS, " noncontrast "),
     # "W_WO", both phases: without the single letter, which is dropped, it would say the opposite
     (
         re.compile(r"(?<![a-z0-9])w[\s/_+&-]{0,4}(?:and[\s_-])?(?=w[\s/_]?o(?![a-z0-9]))", re.IGNORECASE),
@@ -238,7 +249,7 @@ _SPELLINGS = (
     ),
     (re.compile(r"(?<![a-z0-9])w(?:\s*/\s*|[\s_])o(?![a-z0-9])", re.IGNORECASE), "without"),
     (re.compile(r"\bw\s*/(?=\s*\w)", re.IGNORECASE), "with "),
-    (re.compile(r"\b(pre|post)[\s_-]*op(?:erative)?(?=\b|_)", re.IGNORECASE), r"\1op"),
+    (re.compile(r"\b(pre|post)[\s_-]*(op)(?:erative)?(?=\b|_)", re.IGNORECASE), r"\1\2"),
 )
 
 
@@ -271,6 +282,18 @@ def is_vocabulary(word: str) -> bool:
     return word.lower() in _SAFE_WORDS
 
 
+def short_side(name: str) -> str:
+    """The side at one end of the name of a structure, as it is written there: "Optic nerve L", "lt ICA".
+
+    Beside a word that is not known it can be the initial of a person.
+    """
+    words = [word for part in _SEPARATORS.split(name[:_LONGEST]) if (word := part.strip("-."))]
+    for side, beside in (words[:2], words[:-3:-1]) if len(words) > 1 else ():
+        if side.lower() in ("l", "r", "lt", "rt", "lh", "rh") and is_vocabulary(beside):
+            return side
+    return ""
+
+
 def clean_description(text: str) -> str:
     """Keeps only technical vocabulary, so that no name, number or remark slips through."""
     text = _JOINED.sub(r"\1 ", _FORMAT.sub(" ", text[:_LONGEST]))
@@ -283,6 +306,10 @@ def clean_description(text: str) -> str:
     for index, pair in enumerate(pairwise(plain)):
         if _SAFE_PAIRS.fullmatch(" ".join(pair)):
             told[index] = told[index + 1] = True
+    for index, word in enumerate(plain):
+        if word in ("not", "before", "after"):
+            then = next((i for i in range(index + 1, len(plain)) if plain[i] not in _JOINING), None)
+            told[index] = then is not None and told[then]  # they belong to a word that may not be shown
     if not any(known and word not in _JOINING for word, known in zip(plain, told, strict=True)):
         return ""
     kept = [

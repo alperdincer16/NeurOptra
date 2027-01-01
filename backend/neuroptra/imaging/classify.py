@@ -39,7 +39,8 @@ _NO_SEQUENCE = frozenset(
     ]
 )
 _NO_AGENT = re.compile(
-    r"(?:no|none|non|without|w/?o|n/?a|0|-|null|unenhanced|nein|kein.*|no .*)?", re.IGNORECASE
+    r"(?:no|none|non|not|without|w/?o|n/?a|0|-|null|unenhanced|nein|kein.*|(?:no|none|not|without) .*)?",
+    re.IGNORECASE,
 )
 # A CT with contrast agent that is no angiography, an echo planar series that is not functional
 _PERFUSION = re.compile(r"(?<!su)perf|(?<![a-z])(?:ctp|vpct|dsc|dce|asl|pwi)(?![a-z])", re.IGNORECASE)

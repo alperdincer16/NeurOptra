@@ -307,8 +307,8 @@ def connect(origins: list[Origin]) -> None:
             if volume.sequence_source != "user":
                 volume.sequence_source = "inferred"
             text = (
-                "These images were calculated from a series that was not found in this upload, and their "
-                "header does not say whether contrast agent was given. Check it before you compare them."
+                "The header does not say for certain from which series these images were calculated, nor "
+                "whether contrast agent was given. Check it before you compare them."
             )
             volume.warnings.append(DataWarning("contrast_unknown", "warning", text))
         _explain(image)

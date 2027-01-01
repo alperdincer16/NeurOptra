@@ -222,6 +222,12 @@ class Placement:
         """Whether a registration made these images by deforming others."""
         return series.id in self._copies
 
+    def grid_from(self, series: Series) -> Series:
+        """The series whose grid these images lie on, if a registration made them by deforming others."""
+        while (made := self._copies.get(series.id)) is not None:
+            series = self.series[made.fixed_series_id]
+        return series
+
     def _obstacle(self, series: Series) -> tuple[str, str] | None:
         """Why nothing may be built on these images, in the two forms above."""
         if (registration := self._copies.get(series.id)) is not None:
@@ -402,8 +408,10 @@ class Placement:
     def _relative(self, series: Series, among: Iterable[Series], related: Relation) -> Series | None:
         """A series that shows where the examination of this one lies.
 
-        The reference comes first, and last a series that was corrected within the examination.
+        The one that a person named comes first, then the reference, and last a series that was corrected
+        within the examination.
         """
+        named = series.details.get(_SPACE)
         corrected = {
             item.moving_series_id
             for item in self._accepted
@@ -411,7 +419,11 @@ class Placement:
             and related(self.series[item.fixed_series_id], self.series[item.moving_series_id])
         }
         found = [item for item in among if related(item, series) and not self.is_unreviewed_copy(item)]
-        return min(found, key=lambda item: (item is not self.reference, item.id in corrected), default=None)
+        return min(
+            found,
+            key=lambda item: (item.id != named, item is not self.reference, item.id in corrected),
+            default=None,
+        )
 
     # -------------------------------------------------------------------------- changes
 

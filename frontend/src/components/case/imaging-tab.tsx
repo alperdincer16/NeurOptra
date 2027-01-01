@@ -71,7 +71,7 @@ export function ImagingTab(props: CaseTabProps) {
       {list.length > 1 && (
         <Block
           title="Registrations"
-          description="Series from different examinations have different coordinate systems. A registration aligns them. It takes effect when you accept it. Then compare both series in the workstation; you can still reject it."
+          description="Series from different examinations have different coordinate systems. A registration aligns them. It takes effect when you accept it. Then compare both series in the workstation; you can still reject it. Imported surfaces and fiber tracts stay where they are."
           actions={mayEdit && <Button size="sm" onClick={() => setMoving(toRegister(list, item.reference_series_id))}>Register two series</Button>}
         >
           <Loaded resource={registrations} what="registrations">

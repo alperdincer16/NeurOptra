@@ -21,7 +21,7 @@ from neuroptra.imaging.archive import InputFile, inflated
 from neuroptra.imaging.dicom_headers import require_memory
 from neuroptra.imaging.geometry import is_usable, spacing_of
 from neuroptra.imaging.naming import clean_description
-from neuroptra.imaging.nifti import MAX_IMAGE_BYTES, RawImage, check_grid, foreign_voxels
+from neuroptra.imaging.nifti import MAX_IMAGE_BYTES, Label, RawImage, check_grid, foreign_voxels
 from neuroptra.imaging.partners import Partners
 from neuroptra.imaging.types import DataWarning, ImagingError
 from neuroptra.imaging.values import WIDEST, to_supported
@@ -46,6 +46,18 @@ _SPACES = {
     "las": (-1, 1, 1),
     "left-posterior-superior": (-1, -1, 1),
     "lps": (-1, -1, 1),
+}
+# Millimeters in a unit of length, its name in a note, and its names in a header
+_LENGTHS = {
+    name: (size, shown)
+    for size, shown, *names in (
+        (1.0, "millimeters", "mm", "millimeter", "millimeters"),
+        (10.0, "centimeters", "cm", "centimeter", "centimeters"),
+        (1000.0, "meters", "m", "meter", "meters"),
+        (0.001, "micrometers", "um", "µm", "micron", "microns", "micrometer", "micrometers"),
+        (25.4, "inches", "in", "inch", "inches"),
+    )
+    for name in names
 }
 _VECTOR = re.compile(r"\(([^()]*)\)|none", re.IGNORECASE)
 # Data files that are counted through, as in "slice%03d.raw 1 40 1". The name comes from the file, so there
@@ -165,11 +177,8 @@ def _unusable_list() -> ImagingError:
     return ImagingError("bad_header", "The NRRD header lists its data files in an unusable way.")
 
 
-def _segments(custom: dict[str, str]) -> list[tuple[str, str | None, int, int]]:
-    """(name, structure, label, layer) of each segment in a 3D Slicer segmentation.
-
-    The structure is what NeurOptra noted when it wrote the file, or None.
-    """
+def _segments(custom: dict[str, str]) -> list[tuple[Label, int, int]]:
+    """Each segment in a 3D Slicer segmentation, with its value in the voxels and its layer."""
     found = []
     for key in custom:
         if match := re.fullmatch(r"Segment(\d+)_ID", key):
@@ -177,8 +186,9 @@ def _segments(custom: dict[str, str]) -> list[tuple[str, str | None, int, int]]:
             label = int(custom.get(prefix + "LabelValue", "1") or 1)
             layer = int(custom.get(prefix + "Layer", match.group(1)) or 0)
             name = custom.get(prefix + "Name") or custom[key]
-            noted = re.search(r"(?:^|\|)NeurOptra\.Structure:(\w+)", custom.get(prefix + "Tags", ""))
-            found.append((name, noted[1] if noted else None, label, layer))
+            tags = dict(re.findall(r"(?:^|\|)NeurOptra\.(\w+):([^|]*)", custom.get(prefix + "Tags", "")))
+            made = f"{tags.get('Method', '')}, {tags.get('Review', '')}"
+            found.append((Label(name, tags.get("Structure"), made), label, layer))
     return found
 
 
@@ -216,7 +226,7 @@ def _stored(fields: dict[str, str], rest: bytes, parts: list[Path], most: int | 
     """
     sizes, dtype, encoding = _layout(fields)
     expected = math.prod(sizes) * dtype.itemsize
-    require_memory(min(expected, WIDEST * math.prod(sizes)), most)
+    require_memory(min(expected, WIDEST * math.prod(sizes)), most, 2 * math.prod(sizes))
     skip = int(fields.get("byte skip", fields.get("byteskip", "0")))
     skip_lines = int(fields.get("line skip", fields.get("lineskip", "0")))
     if parts:
@@ -258,6 +268,23 @@ def _check_kind(kind: str, components: int, diffusion: bool) -> None:
     raise ImagingError("vector_image", "Vector and tensor images are not supported.")
 
 
+def _millimeters(text: str, axes: Iterable[int]) -> tuple[npt.NDArray[np.float64], list[DataWarning]]:
+    """How many millimeters the unit of each axis has, one where the header states none."""
+    stated = [unit.strip().lower() for unit in re.findall(r'"([^"]*)"', text) or text.split()]
+    units = [stated[axis] if axis < len(stated) else "" for axis in axes]
+    units = ["mm" if unit in ("", "???") else unit for unit in units]
+    if not all(unit in _LENGTHS for unit in units):
+        raise ImagingError(
+            "bad_header",
+            "The NRRD header gives its lengths in a unit that is not known here. Export the file in "
+            "millimeters.",
+        )
+    others = dict.fromkeys(_LENGTHS[unit][1] for unit in units if _LENGTHS[unit][0] != 1)
+    note = f"Coordinates were converted from {' and '.join(others)} to mm."
+    warnings = [DataWarning("unit_converted", "info", note)] if others else []
+    return np.array([_LENGTHS[unit][0] for unit in units]), warnings
+
+
 def _assemble(
     item: InputFile,
     data: npt.NDArray[Any],
@@ -269,12 +296,19 @@ def _assemble(
     directions = _vectors(fields.get("space directions", ""))
     kinds = fields.get("kinds", "").lower().split()
     if len(directions) != data.ndim:
-        spacings = [float(part) for part in fields.get("spacings", "").split()] or [1.0] * data.ndim
+        spacings = [float(part) for part in fields.get("spacings", "").split()]
         spatial = [n for n in range(data.ndim) if not kinds or kinds[n] in ("domain", "space")][:3]
         directions = [None] * data.ndim
+        scale, warnings = _millimeters(fields.get("units", ""), spatial)
         for position, axis in enumerate(spatial):
-            step = spacings[axis] if axis < len(spacings) and np.isfinite(spacings[axis]) else 1.0
-            directions[axis] = np.eye(3)[position] * abs(step or 1.0)
+            step = abs(spacings[axis]) if axis < len(spacings) else 0.0
+            if not 0 < step < np.inf:  # said this way around because it may not be a number
+                raise ImagingError(
+                    "bad_header",
+                    "The file does not say how large its voxels are, so nothing can be measured in it. "
+                    "Export it again with the voxel size.",
+                )
+            directions[axis] = np.eye(3)[position] * step * scale[position]
         known = False
     else:
         known = True
@@ -295,6 +329,9 @@ def _assemble(
     origin = next(iter(_vectors(fields.get("space origin", ""))), None)
     if origin is not None:
         affine[:3, 3] = origin
+    if known:
+        scale, warnings = _millimeters(fields.get("space units", ""), range(3))
+        affine[:3] *= scale[:, None]
     if not is_usable(affine):
         raise ImagingError("bad_header", "The NRRD header describes an impossible voxel geometry.")
     if signs is None or not known:
@@ -322,13 +359,13 @@ def _assemble(
         result.intent = "label"
         if others:
             result.layers = [
-                (ordered[..., layer], label, name, structure)
-                for name, structure, label, layer in segments
+                (ordered[..., layer], value, label)
+                for label, value, layer in segments
                 if 0 <= layer < ordered.shape[3]
             ]
             result.data = ordered[..., 0]
         else:
-            result.segments = {label: (name, structure) for name, structure, label, _ in segments}
+            result.segments = {value: label for label, value, _ in segments}
     elif others and ordered.shape[3] == 1:
         result.data = ordered[..., 0]
     result.data, value_warnings = to_supported(np.asarray(result.data))
@@ -363,7 +400,7 @@ _KINDS = (
     r"domain|space|time|list|point|vector|covariant-vector|normal|stub|scalar|complex|quaternion|none|\?\?\?"
     r"|[234]-vector|3-gradient|3-normal|(?:3|rgb|hsv|xyz|4|rgba)-color|[23]d-(?:masked-)?(?:symmetric-)?matrix"
 )
-_UNITS = r'(?:"(?:mm|cm|m|um|sec|msec|usec|s|ms|us)?"\s*)+'
+_UNITS = rf'(?:"(?:{"|".join(_LENGTHS)}|sec|msec|usec|s|ms|us)?"\s*)+'
 _REPRESENTATIONS = r"(?:(?:Binary labelmap|Closed surface|Fractional labelmap|Planar contour)\|?)+"
 
 _Check = Callable[[str], str | None]  # the value to write, or None if the line is left out

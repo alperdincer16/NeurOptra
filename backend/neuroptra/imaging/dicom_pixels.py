@@ -11,12 +11,13 @@ from __future__ import annotations
 import struct
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from io import BytesIO
 from itertools import pairwise
 from typing import Any
 
 import numpy.typing as npt
 from pydicom.dataset import Dataset
-from pydicom.encaps import encapsulate, get_frame
+from pydicom.encaps import encapsulate, get_frame, parse_basic_offsets, parse_fragments
 from pydicom.pixels import get_decoder, iter_pixels
 from pydicom.pixels.utils import as_pixel_options
 from pydicom.uid import (
@@ -214,9 +215,36 @@ def _divided(style: _CodingStyle, columns: int, rows: int, tiles: int) -> tuple[
     return blocks, precincts * style.layers
 
 
+def _begins_an_image(data: bytes) -> bool:
+    """Whether a part of the pixel data is the first one of an image, and not one that goes on with it."""
+    segments, first = struct.unpack("<2L", data.ljust(8, b"\0"))
+    run_lengths = 0 < segments < 16 and first == 64  # their header, whose size is fixed
+    return run_lengths or data.startswith((b"\xff\xd8\xff", _START_OF_IMAGE, _WHOLE_FILE[:8]))
+
+
+def _count_images(dataset: Dataset) -> int:
+    """How many compressed images a file holds, whatever its header says."""
+    content: bytes = dataset.PixelData
+    buffer = BytesIO(content)
+    parse_basic_offsets(buffer)
+    _, places = parse_fragments(buffer)  # each begins with a tag and a length
+    return sum(_begins_an_image(content[place + 8 : place + 16]) for place in places)
+
+
+def _is_cut(data: bytes) -> bool:
+    """Whether a JPEG or JPEG-LS image ends before its end. Its decoder would make up the rest."""
+    return data.startswith(b"\xff\xd8") and data.rfind(b"\xff\xd9") < data.rfind(b"\xff\xda")
+
+
 def _coded(dataset: Dataset, indices: Sequence[int]) -> Iterator[bytes]:
     """The compressed images of a file."""
     options = as_pixel_options(dataset)
+    if _count_images(dataset) > options["number_of_frames"]:
+        raise ImagingError(
+            "damaged_file",
+            "The file holds more images than its header announces, so nobody can tell which slice each of "
+            "them shows. Export it again.",
+        )
     table = options.get("extended_offsets")
     if table is not None and len(table[0]) != len(table[1]):
         table = None  # pydicom does not use such a table either
@@ -251,6 +279,8 @@ def decoded(
             image = coded_image(data)
             if image is None:
                 raise ImagingError("damaged_file", UNDECODABLE)
+            if _is_cut(data):
+                raise ImagingError("truncated_file", "The file is incomplete: it ends before the last pixel.")
             if (image.columns, image.rows, image.samples) != announced:
                 raise ImagingError(
                     "damaged_file",

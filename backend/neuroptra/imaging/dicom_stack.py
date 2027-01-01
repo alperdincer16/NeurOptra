@@ -7,6 +7,7 @@ regular grid without inventing anatomy is left empty and reported.
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
@@ -19,7 +20,7 @@ import numpy.typing as npt
 from neuroptra.imaging.classify import agent_given
 from neuroptra.imaging.derived import content_of, unit_key
 from neuroptra.imaging.dicom_headers import Frame, Groups, Vector
-from neuroptra.imaging.dicom_tags import number_of, text_of
+from neuroptra.imaging.dicom_tags import number_of, text_of, value_of
 from neuroptra.imaging.types import DataWarning
 
 FEWEST_SLICES = 4
@@ -191,8 +192,47 @@ _KEYS = (
 )
 
 
+def _volume_like(frames: Sequence[Frame]) -> bool:
+    """Whether the temporal position counts volumes, and not slices or nothing."""
+    values = {frame.temporal for frame in frames}
+    return None not in values and len(frames) >= 2 * len(values)
+
+
+def _unmixed(frames: list[Frame], name: str) -> list[tuple[list[Frame], str]]:
+    """Splits images that take no position twice, if the header says that they show different things.
+
+    They do when only a part of two volumes was uploaded, or when the slices of one lie between those of the
+    other. The number of the acquisition is no such thing: the packages of one scan have some of their own.
+    """
+    echoes = sorted({frame.echo for frame in frames if frame.echo})
+    longer = [later for before, later in pairwise(echoes) if later > 1.1 * before]
+    timed = _volume_like(frames)
+    keys = (
+        _Key(_diffusion_key, _TYPE.name),
+        _Key(lambda frame: bisect_right(longer, frame.echo or 0.0), _KEYS[0].name),
+        _Key(_has_agent, lambda frame: "with contrast agent" if _has_agent(frame) else ""),
+        _Key(
+            lambda frame: frame.temporal if timed else None, lambda frame: f"time point {frame.temporal:.0f}"
+        ),
+    )
+    found = [(frames, name)]
+    for key in keys:
+        found = [piece for part, words in found for piece in _by(key, part, words)]
+    return found
+
+
+def _by(key: _Key, frames: list[Frame], name: str) -> list[tuple[list[Frame], str]]:
+    """The images by what a key says of them, with their names."""
+    parts: dict[Hashable, list[Frame]] = {}
+    for frame in frames:
+        parts.setdefault(key.of(frame), []).append(frame)
+    if len(parts) == 1:
+        return [(frames, name)]
+    return [(part, ", ".join(word for word in (name, key.name(part[0])) if word)) for part in parts.values()]
+
+
 def separate(frames: list[Frame]) -> list[tuple[list[Frame], str]]:
-    """Splits a group by image type, echo and so on, but only where positions are taken twice.
+    """Splits a group by image type, echo and so on, mostly where positions are taken twice.
 
     Returns the images of every part and what tells it from the others, if that has a name.
     """
@@ -202,7 +242,9 @@ def separate(frames: list[Frame]) -> list[tuple[list[Frame], str]]:
 
 
 def _separate(frames: list[Frame], keys: Sequence[_Key], name: str) -> list[tuple[list[Frame], str]]:
-    if not keys or not _repeats(frames):
+    if not _repeats(frames):
+        return _unmixed(frames, name)
+    if not keys:
         return [(frames, name)]
     parts: dict[Hashable, list[Frame]] = {}
     for frame in frames:
@@ -274,6 +316,24 @@ def _moment(frame: Frame) -> tuple[str, str] | None:
     return (text_of(dataset, "AcquisitionDate"), clock) if clock else None
 
 
+# What an "enhanced" object can count its slices by: position, location, stack and place in the stack
+_PLACE_FIELDS = (0x00200032, 0x00201041, 0x00209056, 0x00209057)
+
+
+def _index(frame: Frame) -> tuple[int, ...] | None:
+    """How an "enhanced" object counts an image, apart from its slice."""
+    dataset = frame.file.dataset
+    content = Groups(dataset, frame.index or 0).item("FrameContentSequence")
+    values = value_of(content, "DimensionIndexValues")
+    numbers = [values] if isinstance(values, int) else list(values or [])
+    fields = [
+        number_of(item, "DimensionIndexPointer") for item in value_of(dataset, "DimensionIndexSequence") or []
+    ]
+    if len(fields) != len(numbers):
+        return None
+    return tuple(n for field, n in zip(fields, numbers, strict=True) if field not in _PLACE_FIELDS) or None
+
+
 # What tells the volumes of one series apart, in the order in which it is trusted
 _MARKS: tuple[_Mark, ...] = (
     lambda frame: frame.temporal,
@@ -281,7 +341,12 @@ _MARKS: tuple[_Mark, ...] = (
     lambda frame: frame.acquisition,
     _trigger,
     _moment,
+    _index,
 )
+
+
+def _nothing(_: Frame) -> Hashable:
+    return 0
 
 
 _UNCLEAR = "images are missing, and the header does not say from which of them"
@@ -306,7 +371,22 @@ def to_stack(frames: list[Frame]) -> Stack:
     images = list(zip(levels.tolist(), frames, strict=True))
     count = int(levels.max()) + 1
     found = _sort_out(images, count, _MARKS)
-    return Stack(found.whole, _left_out(found)) if found.whole else _incomplete(images, count)
+    stack = Stack(found.whole, _left_out(found)) if found.whole else _incomplete(images, count)
+    stack.warnings += _about_packages(stack.frames[0])
+    return stack
+
+
+def _about_packages(volume: list[Frame]) -> list[DataWarning]:
+    """What there is to say about slices of several acquisitions that lie between each other."""
+    numbers = [frame.acquisition for frame in volume]
+    changes = sum(one != other for one, other in pairwise(numbers))
+    if None in numbers or changes < len(set(numbers)):  # one after the other, as the parts of a long scan
+        return []
+    text = (
+        f"Its slices were taken in {len(set(numbers))} acquisitions and lie between each other. If the "
+        "patient moved in the meantime, neighboring slices do not fit together."
+    )
+    return [DataWarning("interleaved_acquisitions", "info", text)]
 
 
 def _sort_out(images: list[_Image], count: int, marks: Sequence[_Mark]) -> _Volumes:
@@ -336,8 +416,9 @@ def _sort_out(images: list[_Image], count: int, marks: Sequence[_Mark]) -> _Volu
         told |= len(parts) == most and 2 * min(map(len, parts)) > count
         found = [_sort_out(part, count, marks[number:]) for part in parts]
         if whole := [volume for part in found for volume in part.whole]:
+            told_by = mark if mark in (_moment, _index) else _nothing
             return _Volumes(
-                sorted(whole, key=lambda volume: _order(volume[0])),
+                sorted(whole, key=lambda volume: (told_by(volume[0]), _order(volume[0]))),
                 sum(part.lost for part in found),
                 next((part.why for part in found if part.why), ""),
                 sum(part.extra for part in found),
@@ -374,7 +455,38 @@ def _counted_off(images: list[_Image], count: int) -> list[list[Frame]]:
     sets = volumes(_order)
     if any(map(_is_mixture, sets)):
         sets = volumes(lambda frame: (frame.b_value or 0.0, frame.b_vector or (), *_order(frame)[1:]))
-    return [] if any(map(_is_mixture, sets)) else sets
+    return [] if any(map(_is_mixture, sets)) or _are_shifted(sets) else sets
+
+
+def _are_shifted(sets: list[list[Frame]]) -> bool:
+    """Whether volumes that were counted off hold images of different ones, as the header tells them apart.
+
+    Of a part of a series, every position can hold as many images as the others, but not the same ones. A
+    value that comes back at a position belongs to a slice or to a part of the scan and not to a volume.
+    """
+    if len(sets) == 1:
+        return False
+    images = [frame for volume in sets for frame in volume]
+    if _volume_like(images) and any(len({frame.temporal for frame in volume}) > 1 for volume in sets):
+        return True
+    marks = [_MARKS[2], _index]
+    # Times are often rounded to seconds, so that the end of a volume shares one with the start of the next
+    numbered = {frame.instance for frame in images if frame.index is None}
+    if numbered != set(range(1, len(images) + 1)):  # otherwise no image is missing
+        marks.append(_moment)
+    for mark in marks:
+        found: dict[Hashable, list[tuple[int, int]]] = {}
+        for number, volume in enumerate(sets):
+            for level, frame in enumerate(volume):
+                found.setdefault(mark(frame), []).append((number, level))
+        if None in found:
+            continue
+        for places in found.values():
+            volumes, levels = {number for number, _ in places}, {level for _, level in places}
+            whole = len(sets[0]) if mark is _moment else 2
+            if len(volumes) > 1 and whole <= len(levels) == len(places):
+                return True
+    return False
 
 
 def _is_mixture(volume: list[Frame]) -> bool:

@@ -10,7 +10,7 @@ import struct
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import nibabel as nib
 import numpy as np
@@ -29,6 +29,15 @@ MAX_IMAGE_BYTES = 6 << 30  # the voxels of one image as they are stored
 _MAX_BEFORE_VOXELS = 256 << 20  # header and extensions: what a file holds before its voxels
 
 
+class Label(NamedTuple):
+    """What a file says of one of its masks."""
+
+    name: str
+    structure: str | None = None  # the key that NeurOptra noted
+    made: str = ""  # how NeurOptra says that it was made
+    taken: int = 0  # voxels that masks after this one took over, because a voxel holds only one
+
+
 @dataclass(slots=True)
 class RawImage:
     """An image as stored, before its axes are re-ordered."""
@@ -42,10 +51,10 @@ class RawImage:
     warnings: list[DataWarning] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
     source_files: list[Path] = field(default_factory=list)
-    # What the file says of its labels: label value -> name, and the structure if NeurOptra wrote it
-    segments: dict[int, tuple[str, str | None]] = field(default_factory=dict)
-    # Overlapping segments of a seg.nrrd: the layer, the label value in it, name and structure
-    layers: list[tuple[npt.NDArray[Any], int, str, str | None]] | None = None
+    segments: dict[int, Label] = field(default_factory=dict)  # by the value in the voxels
+    # Overlapping segments of a seg.nrrd: the layer, the label value in it, and what the file says of it
+    layers: list[tuple[npt.NDArray[Any], int, Label]] | None = None
+    made: str = ""  # how NeurOptra says that all of its masks were made
 
 
 def check_grid(affine: Affine, dims: tuple[int, ...]) -> list[DataWarning]:
@@ -83,8 +92,11 @@ def check_grid(affine: Affine, dims: tuple[int, ...]) -> list[DataWarning]:
     return warnings
 
 
-def _orientation(header: Any, dims: tuple[int, ...]) -> tuple[Affine, list[DataWarning], str]:
-    """Chooses the affine the way other viewers do and reports every doubt."""
+def _orientation(
+    header: Any, dims: tuple[int, ...], unit: float = 1.0
+) -> tuple[Affine, list[DataWarning], str]:
+    """Chooses the affine the way other viewers do and reports every doubt. ``unit`` of the file in mm."""
+    to_mm = np.diag([unit, unit, unit, 1.0])
     warnings: list[DataWarning] = []
     candidates: dict[str, Affine] = {}
     if isinstance(header, nib.Nifti1Header):
@@ -95,7 +107,7 @@ def _orientation(header: Any, dims: tuple[int, ...]) -> tuple[Affine, list[DataW
             if code <= 0:
                 continue
             try:
-                affine = np.asarray(getter(), dtype=np.float64)
+                affine = to_mm @ np.asarray(getter(), dtype=np.float64)
             except (ValueError, nib.spatialimages.HeaderDataError):
                 affine = np.zeros((4, 4))
             if is_usable(affine):
@@ -107,7 +119,7 @@ def _orientation(header: Any, dims: tuple[int, ...]) -> tuple[Affine, list[DataW
                     )
                 )
     if not candidates:
-        zooms = np.abs(np.asarray(header.get_zooms()[:3], dtype=np.float64))
+        zooms = unit * np.abs(np.asarray(header.get_zooms()[:3], dtype=np.float64))
         zooms = np.where(np.isfinite(zooms) & (zooms > 0), zooms, 1.0)
         if zooms.min() < 1e-6 or zooms.max() > 1e6:
             raise ImagingError("damaged_file", "The NIfTI header is damaged and could not be read.")
@@ -163,7 +175,7 @@ def _announced(head: bytes, single: bool, most: int | None = None) -> tuple[int,
         raise ImagingError("damaged_file", "The NIfTI header is damaged and could not be read.") from problem
     if size > MAX_IMAGE_BYTES or offset > _MAX_BEFORE_VOXELS:
         raise ImagingError("too_large", "The image is too large to be opened here.")
-    require_memory(min(size, WIDEST * voxels), most)
+    require_memory(min(size, WIDEST * voxels), most, 2 * voxels)
     return offset, size
 
 
@@ -302,11 +314,10 @@ def read_nifti(
     code = int(header["intent_code"]) if isinstance(header, nib.Nifti1Header) else 0
     background = 0.0 if statistic or code in _STATISTICS else None
     data, warnings = to_supported(raw, float(slope), float(intercept), fill=background)
-    affine, geometry_warnings, source = _orientation(header, dims)
     unit = str(header.get_xyzt_units()[0]) if isinstance(header, nib.Nifti1Header) else "unknown"
     scale = {"meter": 1000.0, "micron": 0.001}.get(unit, 1.0)
+    affine, geometry_warnings, source = _orientation(header, dims, scale)
     if scale != 1.0:
-        affine = np.diag([scale, scale, scale, 1.0]) @ affine
         warnings.append(
             DataWarning("unit_converted", "info", f"Coordinates were converted from {unit}s to mm.")
         )
@@ -315,6 +326,8 @@ def read_nifti(
     if voxels is not None:
         result.source_files.append(voxels.path)
     result.metadata["orientation_source"] = source
+    described = bytes(header["descrip"]).decode("latin-1") if isinstance(header, nib.Nifti1Header) else ""
+    result.made = described if described.startswith("NeurOptra") else ""
     if code == _LABEL_INTENT:
         result.intent = "label"
     elif code in _STATISTICS:

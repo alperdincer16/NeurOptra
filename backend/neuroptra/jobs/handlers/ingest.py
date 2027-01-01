@@ -31,16 +31,20 @@ from neuroptra.jobs.handlers import room
 from neuroptra.models import Case, Job, Series, Upload
 from neuroptra.runtime import Runtime
 from neuroptra.schemas.cases import UploadOptions
-from neuroptra.services import images, masks, surfaces, tracts, uploads
+from neuroptra.services import builds, images, masks, surfaces, tracts, uploads
 from neuroptra.services.images import NewSeries
 from neuroptra.services.masks import NewSegmentation
 from neuroptra.services.placement import Placement
 from neuroptra.services.surfaces import NewMesh
 from neuroptra.services.tracts import NewTractogram
-from neuroptra.services.values import matrix, plain_json
+from neuroptra.services.values import matrix, plain_json, same_matrix
 from neuroptra.storage.vault import read_uid_salt
 
 GIB = 1024**3
+CHOSEN_GONE = (
+    "The series that these files belong to was deleted in the meantime. Choose another one and upload them "
+    "again."
+)
 T = TypeVar("T")
 
 # --------------------------------------------------------- the report on files that were not imported
@@ -158,6 +162,8 @@ class _Import:
         self.context = context
         self.known = known
         self.options = options
+        # The series that the person named. It is among them, see run()
+        self.chosen = next((item for item in known if item.id == options.reference_series_id), None)
         self.sources: dict[Path, Any] = {}  # the uploaded file behind a file the library names
         self.rejected: list[dict[str, Any]] = []
         self.refused: set[tuple[str, tuple[Path, ...]]] = set()
@@ -279,6 +285,8 @@ class _Import:
                 return
             series = home.row
         mask = item.mask
+        if item.simulated:  # it is recognized by this text, like one that was made here
+            mask.limitations.insert(0, builds.SIMULATED)
 
         def store() -> NewSegmentation:
             return masks.create(
@@ -315,9 +323,7 @@ class _Import:
 
     def _mesh_placement(self) -> npt.NDArray[np.float64] | None:
         """Surfaces and tracts follow the series they were made from, if the person named one."""
-        wanted = self.options.reference_series_id
-        series = next((item for item in self.known if item.id == wanted), None)
-        return matrix(series.to_world) if series else None
+        return matrix(self.chosen.to_world) if self.chosen else None
 
     # ---------------------------------------------------------------------------------- end
 
@@ -351,16 +357,27 @@ class _Import:
                 "The series these masks belong to was deleted while they were imported. Upload the masks "
                 "together with their images."
             )
+        asked = self.options.kind == "activation"
+        maps = [item.row for item in self.images if asked or item.row.details.get("role") == "activation"]
+        chosen = placement.series.get(self.chosen.id) if self.chosen is not None else None
+        if self.chosen is not None and (maps or self.meshes or self.tractograms):
+            if chosen is None:
+                raise JobFailed(CHOSEN_GONE)
+            fixed = self.meshes or self.tractograms
+            if fixed and not same_matrix(chosen.to_world, self.chosen.to_world):
+                raise JobFailed(
+                    "The series that these files belong to was moved while they were imported, because a "
+                    "registration was accepted or rejected. Upload them again."
+                )
         rows = [item.insert(db) for item in (*self.images, *self.grids)]
         for series, origin in self.origins:
             series.derived_from = origin.id
         if placement.reference is None and rows:
             candidates = rows[: len(self.images)] or rows
             case.reference_series_id = images.choose_reference(candidates).id
-        if (named := placement.series.get(self.options.reference_series_id or "")) is not None:
-            for series in rows:
-                if self.options.kind == "activation" or series.details.get("role") == "activation":
-                    placement.follow(series, named)
+        if chosen is not None:
+            for series in maps:
+                placement.follow(series, chosen)
         placement.place_new(rows)
         for item in (*self.masks, *self.meshes, *self.tractograms):
             item.insert(db)
@@ -410,6 +427,23 @@ def _moved(points: npt.NDArray[np.float32], world: npt.NDArray[np.float64] | Non
     return np.asarray(points @ world[:3, :3].T + world[:3, 3], dtype=np.float32)
 
 
+def _reference(series: Series, placement: Placement) -> GridReference:
+    """What the library has to know of a series to find out which masks belong to it."""
+    volume = images.header(series)
+    # Deformed images from before they noted it know no more about their place than the series they lie on
+    unstated = volume.unstated or images.header(placement.grid_from(series)).unstated
+    return GridReference(
+        volume.dims,
+        volume.affine,
+        series.frame_of_reference_uid,
+        series.series_uid,
+        oriented=unstated != "how",
+        positioned=unstated != "where",
+        other_frames=tuple(volume.known_frames - {series.frame_of_reference_uid}),
+        copied=placement.is_copy(series),
+    )
+
+
 def run(context: JobContext) -> Finish:
     rt, vault, progress = context.rt, context.vault, context.progress
     with rt.db.read() as db:
@@ -423,6 +457,10 @@ def run(context: JobContext) -> Finish:
         placement = Placement(db, case)
         # Nothing is built on images that a registration deformed and nobody has looked at
         known = [item for item in placement.series.values() if not placement.is_unreviewed_copy(item)]
+        if (wanted := options.reference_series_id) is not None and all(item.id != wanted for item in known):
+            chosen = placement.series.get(wanted)  # it was there when the upload began
+            raise JobFailed((chosen and placement.refusal(chosen)) or CHOSEN_GONE)
+        references = [_reference(item, placement) for item in known]
         salt = read_uid_salt(db, rt.master_keys, context.claim.case_id)
     logs.private_names.set(logs.names_in(names))
 
@@ -438,16 +476,7 @@ def run(context: JobContext) -> Finish:
     found = engine.ingest_files(
         files,
         _library_options(options, known, salt, rt.settings.max_volume_mb),
-        [
-            GridReference(
-                item.dims,
-                matrix(item.affine),
-                item.frame_of_reference_uid,
-                item.series_uid,
-                item.details.get("orientation_source") != "none",
-            )
-            for item in known
-        ],
+        references,
         context.workdir / "work",
         ScaledProgress(progress, 0.15, 0.75),
     )

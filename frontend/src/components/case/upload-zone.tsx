@@ -108,7 +108,8 @@ export function UploadZone({ item, series, busy }: { item: Case; series: Series[
 function BelongsTo({ kind, series, value, onChange }: { kind: UploadOptions['kind']; series: Series[]; value: string; onChange: (id: string) => void }) {
   const options = series.map((entry) => ({ value: entry.id, label: describeSeries(entry) }));
   if (kind === 'mask') return <SelectField label="Drawn on series" value={value} onChange={onChange} options={options} />;
-  return <SelectField label="Belongs to series" hint="The series in whose space it was made. If that series was aligned with the reference series, this file is moved with it." value={value} onChange={onChange} options={options} />;
+  const later = kind === 'activation' ? 'That is also so if the series is aligned later.' : 'If the series is aligned later, the file stays where it is. Upload it again then.';
+  return <SelectField label="Belongs to series" hint={`The series in whose space it was made. If that series was aligned with the reference series, this file is moved with it. ${later}`} value={value} onChange={onChange} options={options} />;
 }
 
 export function Review({ item, series, selection, onAdd, onDone, over }: { item: Case; series: Series[]; selection: Selection; onAdd: (selection: Selection) => void; onDone: () => void; over: boolean }) {

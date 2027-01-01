@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import gzip
 import json
+import shutil
 import struct
 import tracemalloc
+import zipfile
 from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +20,7 @@ import numpy as np
 import pydicom
 import pytest
 import SimpleITK as sitk
+import trimesh
 from dicom_factory import Series, enhanced, ramp
 from imaging_helpers import ball, codes, errors, ingest, only
 from pydicom.dataset import Dataset
@@ -24,7 +28,10 @@ from pydicom.encaps import encapsulate, get_frame
 from pydicom.sr.codedict import codes as dicom_codes
 from pydicom.uid import JPEG2000Lossless, JPEGLSLossless, RLELossless
 
-from neuroptra.imaging import registration
+from neuroptra.imaging import archive, dicom_headers, dicom_read, naming, nrrdfile, registration
+from neuroptra.imaging import ingest as ingest_module
+from neuroptra.imaging.classify import agent_given
+from neuroptra.imaging.masks import display_name
 from neuroptra.imaging.types import (
     ORIGINAL_FRAME,
     GridReference,
@@ -35,9 +42,11 @@ from neuroptra.imaging.types import (
     Volume,
 )
 from neuroptra.meshing.exporters import export_mesh
+from neuroptra.segmentation.catalogue import structure_from_name
 from neuroptra.segmentation.exporters import export_masks
 
 UNDECODABLE = "The image compression could not be decoded; the file is damaged or uses a rare variant."
+INCOMPLETE = "The file is incomplete: it ends before the last pixel."
 OTHER_SIZE = (
     "The compressed image has another size than its header announces. Export it again without compression."
 )
@@ -835,6 +844,27 @@ def test_a_cut_series_beside_a_complete_one_is_the_one_that_says_so(tmp_path: Pa
     assert told == {33: [], 23: _fewer(33, 23)}
 
 
+@pytest.mark.parametrize("case", ["a scout", "the rest was left out", "reconstructions at other times"])
+def test_what_else_the_upload_holds_explains_the_numbers_of_a_series(tmp_path: Path, case: str) -> None:
+    common = {"AcquisitionNumber": 1, "AcquisitionTime": "120000"}
+    one = Series(tmp_path / "in", header=dict(common))
+    if case == "a scout":
+        one.number_from = 34
+        two = _more(one, ImageType=["ORIGINAL", "PRIMARY", "LOCALIZER"], AcquisitionTime="115500")
+        files = [*one.write(), *two.write()]
+    elif case == "the rest was left out":
+        one.header["ImagesInAcquisition"] = 66
+        two = _more(one, ImageType=["ORIGINAL", "PRIMARY", "LOCALIZER"])
+        files = [*one.write(), *two.write()]
+    else:
+        one.header["ImagesInAcquisition"] = 33
+        two = _more(one, AcquisitionTime="120500")
+        files = [*one.write(_cut(0, 20)), *two.write(_cut(13))]
+    found = ingest(files, tmp_path / "work")
+    assert len(found.volumes) == (2 if case == "reconstructions at other times" else 1)
+    assert len(found.rejected) == 2 - len(found.volumes) and not any(_ends(found))
+
+
 # ----------------------------------------------------------------------- images larger than the server takes
 
 LARGE = (256, 256, 400)  # 52,428,800 bytes with two for each voxel
@@ -964,6 +994,70 @@ def test_several_images_with_one_position_are_not_taken_for_a_volume(
     assert found.volumes == [] and {why for _, why in found.rejected} == {reason}
 
 
+NOT_PLACED = "The file holds several images but does not say where each of them lies."
+
+
+@pytest.mark.parametrize(
+    ("images", "apart", "header"),
+    [
+        (5, 15.0, {"SpacingBetweenSlices": "3"}),
+        (2, 6.0, {}),
+        (
+            10,
+            30.0,
+            {"FrameIncrementPointer": 0x00182005, "SliceLocationVector": [3.0 * n for n in range(10)]},
+        ),
+        (3, 3.0, {"FrameIncrementPointer": 0x00182005}),
+        (3, 3.0, {"SliceThickness": None}),
+    ],
+    ids=["five slices each", "two slices each", "ten slices each", "the header says slices", "no thickness"],
+)
+def test_neighboring_slices_in_one_file_are_not_taken_for_images_of_one_slice(
+    tmp_path: Path, images: int, apart: float, header: dict[str, Any]
+) -> None:
+    def more(_: int, dataset: Dataset) -> Dataset:
+        dataset.PixelData *= images
+        dataset.NumberOfFrames = images
+        return dataset
+
+    scan = Series(tmp_path / "in", offsets=[apart * n for n in range(6)], header=header)
+    found = ingest(scan.write(more), tmp_path / "work")
+    assert found.volumes == [] and {why for _, why in found.rejected} == {NOT_PLACED}
+
+
+def test_slices_with_gaps_between_them_can_hold_several_images_each(tmp_path: Path) -> None:
+    def more(_: int, dataset: Dataset) -> Dataset:
+        first = np.frombuffer(dataset.PixelData, dtype="<i2")
+        dataset.PixelData = b"".join((first + 100 * n).astype("<i2").tobytes() for n in range(4))
+        dataset.NumberOfFrames = 4
+        return dataset
+
+    scan = Series(tmp_path / "in", offsets=[4.0 * n for n in range(6)])  # slices of 3 mm
+    assert only(ingest(scan.write(more), tmp_path / "work")).data.shape == (48, 64, 6, 4)
+
+
+@pytest.mark.parametrize("syntax", [None, RLELossless], ids=["plain", "compressed"])
+def test_images_that_a_file_cannot_hold_cost_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, syntax: str | None
+) -> None:
+    """Otherwise every one of a thousand announced images was described before the first was looked for."""
+    described: list[int] = []
+    real = dicom_headers._frame
+    monkeypatch.setattr(dicom_headers, "_frame", lambda file, index: described.append(1) or real(file, index))
+
+    def announce(_: int, dataset: Dataset) -> Dataset:
+        if syntax:
+            dataset.compress(syntax)
+        dataset.NumberOfFrames = 1000
+        return dataset
+
+    found = ingest(
+        Series(tmp_path / "in", lambda points: points[..., 0] * 0).write(announce), tmp_path / "work"
+    )
+    assert found.volumes == [] and {why for _, why in found.rejected} == {INCOMPLETE}
+    assert described == []
+
+
 @pytest.mark.parametrize(
     ("far", "words"),
     [
@@ -983,3 +1077,1086 @@ def test_slices_that_were_left_out_are_named_at_the_volume_that_stays(
     assert note.message.startswith(words) and note.severity == "info"
     whole = only(ingest(Series(tmp_path / "whole", offsets=near).write(), tmp_path / "again"))
     assert "slices_left_out" not in codes(whole.warnings)
+
+
+# ----------------------------------------------------- which of several images a mask was drawn on
+
+
+def _stored(volume: Volume, **more: Any) -> GridReference:
+    """A series of the case as the platform hands it over."""
+    frame, unstated = volume.frame_of_reference_uid, volume.unstated
+    return GridReference(
+        volume.dims,
+        volume.affine,
+        frame,
+        volume.series_uid,
+        oriented=unstated != "how",
+        positioned=unstated != "where",
+        other_frames=tuple(volume.known_frames - {frame}),
+        **more,
+    )
+
+
+def _cut_out(
+    path: Path, center: Sequence[float], radius: float = 9, size: float = 1.5, pixels: int = 28
+) -> Path:
+    """A ball on a small grid of its own, as a program writes it that works with other voxels."""
+    grid = np.diag([size, size, size, 1.0])
+    grid[:3, 3] = np.array(center) - size * (pixels - 1) / 2
+    nib.save(nib.Nifti1Image(ball((pixels,) * 3, grid, center, radius), grid), path)
+    return path
+
+
+def test_the_image_that_came_with_a_mask_goes_before_one_with_more_similar_voxels(tmp_path: Path) -> None:
+    """The head lies elsewhere on the second day, and the mask was drawn there on a grid of its own."""
+    days = [
+        Series(tmp_path / f"day {number}", spacing=(size, size), center=np.array(center, float))
+        for number, size, center in ((1, 2.0, (0, 0, 0)), (2, 2.1, (9, -7, 6)))
+    ]
+    mask = _cut_out(tmp_path / "Tumor.nii.gz", (-5, 10, 12))
+    first, second = (only(ingest(day.write(), tmp_path / f"work {n}")) for n, day in enumerate(days))
+    found = ingest([*days[1].write(), mask], tmp_path / "with its image", [_stored(first)])
+    [item] = found.masks
+    assert item.reference_index is None and item.upload_volume_index == 0
+    [note] = [warning for warning in found.warnings if warning.code == "several_series_fit"]
+    assert note.severity == "info" and "one that came with it" in note.message
+    for files, known in (
+        ([mask], [_stored(first), _stored(second)]),
+        ([*days[0].write(), *days[1].write(), mask], []),
+    ):
+        found = ingest(files, tmp_path / f"{len(files)} files", known)
+        assert found.masks == []
+        [(name, reason)] = found.rejected
+        assert name == "Tumor.nii.gz" and "several examinations show the place" in reason
+        assert "choose the series" in reason
+    [item] = ingest(
+        [mask], tmp_path / "named", [_stored(first), _stored(second)], preferred_reference=1
+    ).masks
+    assert item.reference_index == 1
+
+
+def _without_position(path: Path, data: np.ndarray, space: str = "left-posterior-superior") -> Path:
+    """An NRRD file with the directions of its axes, but without the line that says where it lies."""
+    header = {"space": space, "space directions": np.diag([-2.0, -2, 2]), "encoding": "gzip"}
+    nrrd.write(str(path), data, header)
+    assert b"space origin" not in path.read_bytes()[:500]
+    return path
+
+
+@pytest.mark.parametrize("form", ["nii.gz", "nrrd"], ids=["no orientation", "no position"])
+def test_two_scans_with_the_same_made_up_coordinates_do_not_share_a_mask(tmp_path: Path, form: str) -> None:
+    """A lesion drawn on the second one and exported here fits the first one just as well."""
+    scans = []
+    for number in range(2):
+        path = tmp_path / f"scan {number}.{form}"
+        if form == "nrrd":
+            _without_position(path, np.random.default_rng(number).integers(0, 900, SHAPE, dtype=np.int16))
+        else:
+            _without_orientation(path)
+        scans.append(path)
+    known = [only(ingest([path], tmp_path / f"work {path.name}")) for path in scans]
+    item = ("Tumor", "tumor", "#33cc77", LESION)
+    [(name, content)] = export_masks([item], known[1].affine, known[1], [], "nifti", False)
+    (tmp_path / name).write_bytes(content)
+    found = ingest([tmp_path / name], tmp_path / "later", [_stored(scan) for scan in known])
+    assert found.masks == []
+    [(_, reason)] = found.rejected
+    assert "nothing tells on which of them it was drawn" in reason and "choose the series" in reason
+    references = [_stored(scan) for scan in known]
+    [item] = ingest([tmp_path / name], tmp_path / "named", references, preferred_reference=1).masks
+    assert item.reference_index == 1 and np.array_equal(item.mask.data, LESION)
+    # Another image that a registration put onto the same grid is no other place
+    copied = [_stored(known[1], copied=True), _stored(known[1])]
+    [item] = ingest([tmp_path / name], tmp_path / "copy", copied).masks
+    assert item.reference_index == 1
+    # The image that came with it is taken
+    [item] = ingest([scans[1], tmp_path / name], tmp_path / "together", references[:1]).masks
+    assert item.upload_volume_index == 0
+
+
+def test_a_mask_says_that_several_images_without_a_frame_fit_it(tmp_path: Path) -> None:
+    """NIfTI files do not say whether two scans are of one examination."""
+    grid = np.array([[2.0, 0, 0, -24], [0, 2, 0, -28], [0, 0, 2, -20], [0, 0, 0, 1]])
+    scans = []
+    for number in range(2):
+        picture = np.random.default_rng(number).integers(0, 900, SHAPE, dtype=np.int16)
+        nib.save(nib.Nifti1Image(picture, grid), tmp_path / f"scan {number}.nii.gz")
+        scans.append(only(ingest([tmp_path / f"scan {number}.nii.gz"], tmp_path / f"work {number}")))
+    nib.save(nib.Nifti1Image(LESION, grid), tmp_path / "tumor_mask.nii.gz")
+    for known, told in ((scans, "the first of them"), (scans[:1], None)):
+        found = ingest([tmp_path / "tumor_mask.nii.gz"], tmp_path / "work", [_stored(scan) for scan in known])
+        assert found.masks[0].reference_index == 0
+        notes = [warning.message for warning in found.warnings if warning.code == "several_series_fit"]
+        assert [told in note for note in notes] == ([True] if told else [])
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["whole", "cut out"])
+def test_a_mask_without_a_position_is_not_placed_by_one_that_was_made_up(tmp_path: Path, whole: bool) -> None:
+    grid = np.array([[2.0, 0, 0, -95], [0, 2, 0, -125], [0, 0, 2, -70], [0, 0, 0, 1]])
+    scan = GridReference((96, 112, 80), grid)
+    lesion = ball(scan.dims, grid, (30, 20, 10), 10)[::-1, ::-1]  # LPS counts from the other side
+    data = lesion if whole else lesion[20:50, 30:60, 20:60]
+    mask = _without_position(tmp_path / "Tumor.nrrd", data)
+    named = ingest([mask], tmp_path / "named", [scan], preferred_reference=0, kind="mask")
+    assert named.masks == []
+    assert "does not say where the mask lies" in named.rejected[0][1] and "guess" in named.rejected[0][1]
+    [item] = ingest([mask], tmp_path / "work", [scan], kind="mask").masks
+    assert item.reference_index is None and item.volume is not None
+    assert any("does not say where the mask lies" in note for note in item.mask.limitations)
+    # Only an image with exactly this grid can have the same voxels
+    picture = np.random.default_rng(0).integers(0, 900, data.shape, dtype=np.int16)
+    image = _without_position(tmp_path / "scan.nrrd", picture)
+    [item] = ingest([image, mask], tmp_path / "with its image").masks
+    assert item.upload_volume_index == 0 and np.count_nonzero(item.mask.data) == np.count_nonzero(data)
+    assert any("voxel by voxel" in note for note in item.mask.limitations)
+
+
+def test_a_deformed_copy_knows_no_more_about_its_place_than_the_series_it_lies_on(tmp_path: Path) -> None:
+    fixed = only(ingest([_without_orientation(tmp_path / "t1.nii.gz")], tmp_path / "fixed"))
+    moving = only(ingest([_without_orientation(tmp_path / "t2.nii.gz", (26, 26, 26))], tmp_path / "moving"))
+    progress = ScaledProgress(type("Nobody", (), {"report": lambda *_: None})(), 0, 1)
+    copy = registration._apply(fixed, moving, lambda points: points, progress)  # type: ignore[arg-type]
+    assert copy.metadata["orientation_source"] == "none"
+    assert [(item.code, item.severity) for item in copy.warnings] == [
+        ("deformed", "warning"),
+        ("no_orientation", "error"),
+    ]
+
+
+def test_an_examination_is_recognized_by_any_form_of_its_frame(tmp_path: Path) -> None:
+    """One series was stored with its identity before the frame was always replaced, the other one later."""
+    scan = Series(tmp_path / "in")
+    volume = only(ingest(scan.write(), tmp_path / "work", deidentify=False))
+    known = [GridReference(volume.dims, volume.affine, scan.frame_uid), _stored(volume)]
+    nib.save(
+        nib.Nifti1Image(ball(volume.dims, volume.affine, (10, 5, 30), 9), volume.affine),
+        tmp_path / "tumor_mask.nii.gz",
+    )
+    found = ingest([tmp_path / "tumor_mask.nii.gz"], tmp_path / "later", known)
+    assert found.rejected == [] and [item.reference_index for item in found.masks] == [0]
+    old = only(ingest(scan.write(), tmp_path / "again", deidentify=False))
+    old.frame_of_reference_uid = old.metadata.pop(ORIGINAL_FRAME)
+    evidence = registration._Evidence(1, 1, 1, 1, 1, 1, None)
+    verdict = registration._judge_result(evidence, np.eye(4), old, volume, np.zeros(3), "rigid")
+    assert "Same examination" in {name for name, _, _ in verdict.checks}
+
+
+# ------------------------------------------------------------------ what a label map means, and what is cut
+
+
+@pytest.mark.parametrize("numbers", [range(1, 49), range(1, 46)], ids=["1 to 48", "1 to 45"])
+def test_an_atlas_with_consecutive_numbers_is_not_named_by_another_table(
+    tmp_path: Path, numbers: range
+) -> None:
+    labels = np.zeros((48, 24, 20), dtype=np.uint8)
+    for number in numbers:
+        labels[number % 48, 4:12, 4:12] = number
+    nib.save(nib.Nifti1Image(labels, np.diag([2.0, 2, 2, 1])), tmp_path / "labels.nii.gz")
+    found = ingest([tmp_path / "labels.nii.gz"], tmp_path / "work", kind="mask")
+    assert {item.mask.name for item in found.masks} == {f"Label {number}" for number in numbers}
+    assert "unnamed_labels" in codes(found.warnings)
+
+
+def test_the_label_map_of_a_brain_keeps_its_names_without_a_hint_in_the_file_name(tmp_path: Path) -> None:
+    labels = np.zeros((48, 24, 20), dtype=np.uint8)
+    for place, number in enumerate((2, 3, 4, 10, 16, 28, 41, 42, 43, 60)):
+        labels[4 * place + 1 : 4 * place + 4, 4:12, 4:12] = number
+    nib.save(nib.Nifti1Image(labels, np.diag([2.0, 2, 2, 1])), tmp_path / "labels.nii.gz")
+    found = ingest([tmp_path / "labels.nii.gz"], tmp_path / "work", kind="mask")
+    names = [item.mask.name for item in found.masks]
+    assert "Brainstem" in names and "Left lateral ventricle" in names and "Label 28" in names
+
+
+def test_what_a_mask_loses_beyond_the_series_is_not_called_a_change_of_its_grid(tmp_path: Path) -> None:
+    """The series shows the upper half of a ball that was drawn on a finer grid."""
+    grid = np.diag([2.0, 2, 2, 1])
+    grid[:3, 3] = (-59, -59, 1)
+    scan = GridReference((60, 60, 20), grid)
+    mask = _cut_out(tmp_path / "Tumor.nii.gz", (0, 0, 0), radius=18, size=1, pixels=48)
+    found = ingest([mask], tmp_path / "work", [scan], preferred_reference=0)
+    [item] = found.masks
+    beyond, moved = item.mask.limitations
+    assert beyond.startswith("It reaches beyond this series, and about 50") and "cut off" in beyond
+    assert "the volume of the rest changed by" in moved
+    assert abs(float(moved.split("changed by ")[1].split(" ")[0])) < 6  # and not the half of it
+    assert {"mask_cut_off", "mask_resampled"} <= codes(found.warnings)
+    inside = _cut_out(tmp_path / "Small.nii.gz", (0, 0, 20), radius=9, size=1)
+    [item] = ingest([inside], tmp_path / "inside", [scan], preferred_reference=0).masks
+    assert ["its volume changed by" in note for note in item.mask.limitations] == [True]
+
+
+# ------------------------------------------------------- compressed images: too many of them, and cut ones
+
+
+def _parts(dataset: Dataset) -> list[bytes]:
+    return [
+        get_frame(dataset.PixelData, n, number_of_frames=dataset.NumberOfFrames)
+        for n in range(dataset.NumberOfFrames)
+    ]
+
+
+@pytest.mark.parametrize("at", [0, 3, 5], ids=["first", "in between", "last"])
+@pytest.mark.parametrize("table", [True, False], ids=["with a table", "without one"])
+@pytest.mark.parametrize("syntax", [RLELossless, JPEG2000Lossless, JPEGLSLossless])
+def test_a_file_that_holds_more_images_than_it_says_is_refused(
+    tmp_path: Path, syntax: str, table: bool, at: int
+) -> None:
+    """All images behind the one too many would be taken for those of their neighbors."""
+    scan = Series(tmp_path / "in", scene=ramp, rows=32, columns=32, offsets=np.arange(0, 18, 3.0))
+    files = scan.write()
+    _label_map(files, tmp_path / "seg.dcm", syntax)
+    volume = pydicom.dcmread(enhanced(scan, tmp_path / "volume.dcm"))
+    volume.compress(syntax)
+    volume.save_as(tmp_path / "volume.dcm")
+    for name in ("seg.dcm", "volume.dcm"):
+        dataset = pydicom.dcmread(tmp_path / name)
+        parts = _parts(dataset)
+        whole = ingest(
+            [*files, tmp_path / name] if name == "seg.dcm" else [tmp_path / name], tmp_path / f"{name} whole"
+        )
+        assert whole.rejected == []
+        parts.insert(min(at, len(parts)), parts[0])
+        dataset.PixelData = encapsulate(parts, has_bot=table)
+        dataset.save_as(tmp_path / name)
+        found = ingest(
+            [*files, tmp_path / name] if name == "seg.dcm" else [tmp_path / name], tmp_path / f"{name} more"
+        )
+        assert found.masks == [] and len(found.volumes) == (name == "seg.dcm")
+        assert "more images than its header announces" in found.rejected[0][1]
+
+
+def test_an_image_in_several_parts_counts_once(tmp_path: Path) -> None:
+    scan = Series(tmp_path / "in", scene=ramp, rows=32, columns=32, offsets=np.arange(0, 18, 3.0))
+
+    def divided(_: int, image: Dataset) -> Dataset:
+        image.compress(JPEG2000Lossless)
+        image.PixelData = encapsulate(
+            [get_frame(image.PixelData, 0, number_of_frames=1)], fragments_per_frame=3
+        )
+        return image
+
+    assert errors(only(ingest(scan.write(divided), tmp_path / "work")), ramp).max() <= 1
+
+
+@pytest.mark.parametrize("share", [0.6, 0.95])
+def test_a_jpeg_image_that_ends_early_is_not_completed(tmp_path: Path, share: float) -> None:
+    """Its decoder fills up what is missing, in a label map even with segments that nobody drew."""
+    scan = Series(tmp_path / "in", scene=ramp, rows=32, columns=32, offsets=np.arange(0, 30, 3.0))
+
+    def cut(index: int, image: Dataset) -> Dataset:
+        image.compress(JPEGLSLossless)
+        if index == 9:
+            data = get_frame(image.PixelData, 0, number_of_frames=1)
+            image.PixelData = encapsulate([data[: int(share * len(data)) // 2 * 2]])
+        return image
+
+    found = ingest(scan.write(cut), tmp_path / "scan")
+    assert [volume.dims for volume in found.volumes] == [(32, 32, 9)]
+    assert [reason for _, reason in found.rejected] == [INCOMPLETE]
+    files = Series(tmp_path / "other", rows=32, columns=32, offsets=np.arange(0, 18, 3.0)).write()
+    _label_map(files, tmp_path / "seg.dcm", JPEGLSLossless)
+    dataset = pydicom.dcmread(tmp_path / "seg.dcm")
+    parts = _parts(dataset)
+    parts[2] = parts[2][: int(share * len(parts[2])) // 2 * 2]
+    dataset.PixelData = encapsulate(parts)
+    dataset.save_as(tmp_path / "seg.dcm")
+    found = ingest([*files, tmp_path / "seg.dcm"], tmp_path / "mask")
+    assert found.masks == [] and found.rejected == [("seg.dcm", INCOMPLETE)]
+
+
+# ------------------------------------------------------------------------ parts of several volumes
+
+
+Tags = Callable[[int], dict[str, Any]]  # what the header says of a volume, counted from 0
+
+
+def _part_of_volumes(
+    folder: Path,
+    kept: Callable[[int], bool],
+    tags: Tags,
+    *,
+    volumes: int = 2,
+    slices: int = 20,
+    apart: float = 3.0,
+    shift: float = 0.0,
+    **common: Any,
+) -> list[Path]:
+    """The images of several volumes in one series, without those that were not uploaded.
+
+    Volume n is 100 * (n + 1) bright and lies ``shift`` mm above the one before. Images are numbered from one
+    in the order of the volumes.
+    """
+    one, files = Series(folder), []
+    for n in range(volumes):
+        series = Series(
+            folder,
+            lambda points, n=n: np.where(points[..., 0] > 10, 0.0, 100.0 * (n + 1)),  # type: ignore[misc]
+            rows=16,
+            columns=12,
+            offsets=[apart * k + shift * n for k in range(slices)],
+            series_uid=one.series_uid,
+            study_uid=one.study_uid,
+            frame_uid=one.frame_uid,
+            header=common | tags(n),
+            prefix=f"v{n}_",
+            number_from=n * slices + 1,
+        )
+        files += series.write(lambda _, image: image if kept(image.InstanceNumber) else None)
+    return files
+
+
+def _sources(volume: Volume) -> list[set[int]]:
+    """From which volume of the series the slices of every frame come."""
+    data = volume.data if volume.data.ndim == 4 else volume.data[..., None]
+    return [set((data[..., t].max(axis=(0, 1)) // 100 - 1).tolist()) for t in range(data.shape[3])]
+
+
+def _clock(n: int) -> dict[str, Any]:
+    return {"AcquisitionDate": "20200101", "AcquisitionTime": f"1012{10 * n:02d}.000000"}
+
+
+OF_A_VOLUME: dict[str, Tags] = {
+    "temporal position": lambda n: {"TemporalPositionIdentifier": n + 1},
+    "time": _clock,
+    "acquisition": lambda n: {"AcquisitionNumber": n + 1},
+}
+
+
+@pytest.mark.parametrize("told", OF_A_VOLUME)
+def test_a_part_of_a_dynamic_series_does_not_mix_points_in_time(tmp_path: Path, told: str) -> None:
+    """Of images 11 to 90, every position holds four: some lack the first time and some the last one."""
+    files = _part_of_volumes(tmp_path / "in", lambda n: 11 <= n <= 90, OF_A_VOLUME[told], volumes=5)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{1}, {2}, {3}] and volume.data.shape[2] == 20
+    [text] = [warning.message for warning in volume.warnings if warning.code == "incomplete_frames"]
+    assert text == "2 of 5 volumes of this series are incomplete and were left out."
+
+
+def test_every_second_image_of_a_dynamic_series_does_not_mix_points_in_time(tmp_path: Path) -> None:
+    told = OF_A_VOLUME["temporal position"]
+    files = _part_of_volumes(tmp_path / "in", lambda n: n % 2 == 1, told, volumes=4, slices=19)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{0}] and volume.data.shape[2] == 10
+    assert "incomplete_frames" in codes(volume.warnings)
+
+
+@pytest.mark.parametrize(
+    "told", ["TemporalPositionIndex", "FrameAcquisitionDateTime", "DimensionIndexValues"]
+)
+def test_a_part_of_an_enhanced_series_does_not_mix_points_in_time(tmp_path: Path, told: str) -> None:
+    places = [3.0 * k for _ in range(5) for k in range(20)][10:90]
+    series = Series(tmp_path / "in", lambda points: points[..., 0] * 0, rows=16, columns=12, offsets=places)
+    path = enhanced(series, tmp_path / "in" / "e.dcm")
+    image = pydicom.dcmread(path)
+    order = np.random.default_rng(3).permutation(80)  # as the factory puts them
+    for frame, number in zip(image.PerFrameFunctionalGroupsSequence, order + 10, strict=True):
+        content, time = Dataset(), int(number) // 20
+        if told == "TemporalPositionIndex":
+            content.TemporalPositionIndex = time + 1
+        elif told == "FrameAcquisitionDateTime":
+            content.FrameAcquisitionDateTime = f"202001011012{10 * time:02d}"
+        else:
+            content.DimensionIndexValues = [time + 1, int(number) % 20 + 1]
+        frame.FrameContentSequence = [content]
+    dimensions = [Dataset(), Dataset()]
+    dimensions[0].DimensionIndexPointer, dimensions[1].DimensionIndexPointer = 0x00209128, 0x00209057
+    image.DimensionIndexSequence = dimensions
+    image.PixelData = np.repeat(100 * ((order + 10) // 20 + 1), 16 * 12).astype("<i2").tobytes()
+    image.save_as(path)
+    volume = only(ingest([path], tmp_path / "work"))
+    assert _sources(volume) == [{1}, {2}, {3}] and "incomplete_frames" in codes(volume.warnings)
+
+
+def test_times_in_whole_seconds_do_not_take_a_complete_series_apart(tmp_path: Path) -> None:
+    """The second half of a volume has the time of the first half of the next one."""
+    series = [
+        {"AcquisitionDate": "20200101", "AcquisitionTime": f"1012{n + half:02d}"}
+        for n in range(4)
+        for half in range(2)
+    ]
+    files = _part_of_volumes(tmp_path / "in", lambda _: True, lambda _: {}, volumes=4)
+    for path in files:
+        image = pydicom.dcmread(path)
+        image.update(Dataset())
+        for field, value in series[(image.InstanceNumber - 1) // 10].items():
+            setattr(image, field, value)
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{0}, {1}, {2}, {3}]
+
+
+@pytest.mark.parametrize("alternating", [False, True])
+def test_parts_of_the_head_with_acquisitions_of_their_own_stay_together(
+    tmp_path: Path, alternating: bool
+) -> None:
+    """A volume of a CT perfusion can have two positions of the table, or an MR series two packages."""
+    files = _part_of_volumes(tmp_path / "in", lambda _: True, lambda _: {}, volumes=3)
+    for path in files:
+        image = pydicom.dcmread(path)
+        volume, slice_ = divmod(image.InstanceNumber - 1, 20)
+        image.AcquisitionNumber = 2 * volume + 1 + (slice_ % 2 if alternating else slice_ // 10)
+        image.save_as(path)
+    assert _sources(only(ingest(files, tmp_path / "work"))) == [{0}, {1}, {2}]
+
+
+DIFFERENT: dict[str, tuple[Tags, list[str]]] = {
+    "two echoes": (lambda n: {"EchoTime": [15, 100][n]}, ["echo time 15 ms", "echo time 100 ms"]),
+    "magnitude and phase": (
+        lambda n: {"ImageType": ["ORIGINAL", "PRIMARY", "MP"[n]]},
+        ["magnitude", "phase"],
+    ),
+    "two points in time": (
+        lambda n: {"TemporalPositionIdentifier": n + 1},
+        ["time point 1", "time point 2"],
+    ),
+    "a contrast agent": (
+        lambda n: {"AcquisitionNumber": n + 1, "ContrastBolusAgent": ["NONE", "GADAVIST"][n]},
+        ["", "with contrast agent"],
+    ),
+}
+
+
+@pytest.mark.parametrize("what", DIFFERENT)
+def test_halves_of_two_volumes_are_not_joined(tmp_path: Path, what: str) -> None:
+    """Of images 11 to 30, no position has two. One half comes from the first volume, one from the second."""
+    tags, names = DIFFERENT[what]
+    files = _part_of_volumes(tmp_path / "in", lambda n: 11 <= n <= 30, tags, SeriesDescription="AX SCAN")
+    volumes = ingest(files, tmp_path / "work").volumes
+    found = sorted((_sources(volume)[0], volume.description) for volume in volumes)
+    assert [sources for sources, _ in found] == [{0}, {1}]
+    assert all(name.casefold() in text.casefold() for (_, text), name in zip(found, names, strict=True))
+
+
+@pytest.mark.parametrize("modality", ["CT", "MR"])
+@pytest.mark.parametrize("shift", [1.0, 1.5])
+def test_slices_with_contrast_agent_are_not_put_between_those_without(
+    tmp_path: Path, modality: str, shift: float
+) -> None:
+    def tags(n: int) -> dict[str, Any]:
+        return {"AcquisitionNumber": n + 1} | ({"ContrastBolusAgent": "OMNIPAQUE"} if n else {})
+
+    files = _part_of_volumes(tmp_path / "in", lambda _: True, tags, shift=shift, Modality=modality)
+    volumes = ingest(files, tmp_path / "work").volumes
+    assert sorted(_sources(volume)[0] for volume in volumes) == [{0}, {1}]
+    assert all(volume.data.shape[2] == 20 for volume in volumes)
+
+
+def test_slices_of_two_acquisitions_between_each_other_are_named(tmp_path: Path) -> None:
+    files = _part_of_volumes(tmp_path / "in", lambda _: True, OF_A_VOLUME["acquisition"], shift=1.5)
+    volume = only(ingest(files, tmp_path / "work"))
+    [note] = [warning for warning in volume.warnings if warning.code == "interleaved_acquisitions"]
+    assert volume.data.shape[2] == 40 and note.severity == "info"
+    assert note.message.startswith("Its slices were taken in 2 acquisitions and lie between each other.")
+
+
+# ------------------------------------------------------------------------------- units of length
+
+
+def _nrrd(path: Path, *fields: str) -> Path:
+    """An image of 8 x 10 x 12 voxels whose header says of its place only what ``fields`` say."""
+    head = ["NRRD0005", "type: short", "dimension: 3", "sizes: 8 10 12", "encoding: raw", "endian: little"]
+    voxels = np.arange(960, dtype="<i2").tobytes()
+    path.write_bytes("\n".join([*head, *fields, "", ""]).encode() + voxels)
+    return path
+
+
+def _placed_in(unit: str, size: float) -> tuple[str, ...]:
+    """Voxels of 2, 2 and 3 mm from 10, 20 and 30 mm on, in another unit."""
+    a, c, (x, y, z) = 2 / size, 3 / size, (value / size for value in (10, 20, 30))
+    return (
+        "space: right-anterior-superior",
+        f"space directions: ({a},0,0) (0,{a},0) (0,0,{c})",
+        f"space origin: ({x},{y},{z})",
+        f'space units: "{unit}" "{unit}" "{unit}"',
+    )
+
+
+@pytest.mark.parametrize(
+    ("unit", "size", "named"),
+    [
+        ("cm", 10.0, "centimeters"),
+        ("m", 1000.0, "meters"),
+        ("um", 0.001, "micrometers"),
+        ("in", 25.4, "inches"),
+        ("mm", 1.0, None),
+    ],
+)
+def test_the_unit_of_an_nrrd_file_counts(tmp_path: Path, unit: str, size: float, named: str | None) -> None:
+    path = _nrrd(tmp_path / "scan.nrrd", *_placed_in(unit, size))
+    cleaned = tmp_path / "cleaned.nrrd"
+    nrrdfile.scrub_nrrd(path, [], cleaned)
+    for file in (path, cleaned):  # a copy without free text lies at the same place
+        volume = only(ingest([file], tmp_path / "work"))
+        assert np.allclose(volume.affine, [[2, 0, 0, 10], [0, 2, 0, 20], [0, 0, 3, 30], [0, 0, 0, 1]])
+        notes = [warning.message for warning in volume.warnings if warning.code == "unit_converted"]
+        assert notes == ([f"Coordinates were converted from {named} to mm."] if named else [])
+
+
+def test_the_unit_of_spacings_counts(tmp_path: Path) -> None:
+    path = _nrrd(tmp_path / "scan.nrrd", "spacings: 0.2 0.2 3", 'units: "cm" "cm" "mm"')
+    volume = only(ingest([path], tmp_path / "work"))
+    assert np.allclose(np.abs(np.diag(volume.affine)[:3]), [2, 2, 3])
+    assert {"unit_converted", "no_orientation"} <= codes(volume.warnings)
+
+
+def test_a_unit_that_is_not_known_is_not_taken_for_millimeters(tmp_path: Path) -> None:
+    found = ingest([_nrrd(tmp_path / "scan.nrrd", *_placed_in("furlong", 1.0))], tmp_path / "work")
+    assert found.volumes == [] and [why for _, why in found.rejected] == [
+        "The NRRD header gives its lengths in a unit that is not known here. Export the file in millimeters."
+    ]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        (),
+        ("spacings: nan nan nan",),
+        ("spacings: 2 2 nan",),
+        ("spacings: 2 2 0",),
+        ("spacings: 2 2",),
+        ("thicknesses: 2 2 5",),
+        ("space: left-posterior-superior",),
+    ],
+)
+def test_a_voxel_size_that_an_nrrd_file_does_not_state_is_not_made_up(
+    tmp_path: Path, fields: tuple[str, ...]
+) -> None:
+    found = ingest([_nrrd(tmp_path / "scan.nrrd", *fields)], tmp_path / "work")
+    assert found.volumes == [] and [why for _, why in found.rejected] == [
+        "The file does not say how large its voxels are, so nothing can be measured in it. "
+        "Export it again with the voxel size."
+    ]
+
+
+@pytest.mark.parametrize("mm", [0.9, 2.0])
+def test_a_matrix_in_meters_is_not_called_unusable(tmp_path: Path, mm: float) -> None:
+    affine = np.diag([mm / 1000, mm / 1000, mm / 1000, 1.0])
+    image = nib.Nifti1Image(np.arange(960, dtype=np.int16).reshape(8, 10, 12), affine)
+    image.header.set_xyzt_units("meter", "sec")
+    image.set_sform(affine, 1)
+    image.set_qform(affine, 1)
+    nib.save(image, tmp_path / "scan.nii.gz")
+    volume = only(ingest([tmp_path / "scan.nii.gz"], tmp_path / "work"))
+    assert np.allclose(np.diag(volume.affine)[:3], mm) and volume.metadata["orientation_source"] == "sform"
+    assert codes(volume.warnings) & {"bad_affine", "no_orientation"} == set()
+
+
+# --------------------------------------------------------------- exported masks that are uploaded again
+
+
+UNSEEN = ", and that nobody has reviewed it."
+BY_ESTIMATE = "Its file says that it was estimated, not found in the images"
+BY_PROGRAM = "Its file says that it was made automatically"
+
+
+def _exported(folder: Path, masks: Sequence[tuple[Any, ...]], fmt: Any, combined: bool) -> list[Path]:
+    """The files of an export of masks that lie on the images of a DICOM series."""
+    source = only(ingest(Series(folder / "in").write(), folder / "images"))
+    found = []
+    for name, content in export_masks(masks, source.affine, source, source.source_files, fmt, combined):
+        (folder / name).write_bytes(content)
+        found.append(folder / name)
+    return found
+
+
+def _told(result: IngestResult) -> list[tuple[str, list[str], bool]]:
+    return [
+        (item.mask.name, [note for note in item.mask.limitations if "file" in note], item.simulated)
+        for item in result.masks
+    ]
+
+
+@pytest.mark.parametrize("combined", [True, False], ids=["one file", "a file each"])
+@pytest.mark.parametrize("fmt", ["nifti", "nrrd", "dicom-seg"])
+def test_an_exported_mask_says_after_its_return_how_it_was_made(
+    tmp_path: Path, fmt: str, combined: bool
+) -> None:
+    ways = {
+        "Drawn": (MaskOrigin("manual", review_status="approved"), "Drawn", [], False),
+        "Found": (MaskOrigin("automated"), "Found", [BY_PROGRAM + UNSEEN], False),
+        "Checked": (MaskOrigin("automated", review_status="approved"), "Checked", [BY_PROGRAM + "."], False),
+        "Skull": (MaskOrigin("estimated"), "Skull, estimated", [BY_ESTIMATE + UNSEEN], False),
+        "Opened": (MaskOrigin("manual", simulated=True), "Opened, simulated", [], True),
+    }
+    masks = []
+    for number, (name, (origin, *_)) in enumerate(ways.items()):
+        mask = np.zeros((48, 64, 33), dtype=np.uint8)
+        mask[5 * number + 1 : 5 * number + 5, 20:30, 10:20] = 1
+        masks.append((name, "tumor" if name != "Skull" else "skull", "#33cc77", mask, origin))
+    files = _exported(tmp_path, masks, fmt, combined)
+    found = _told(ingest(files, tmp_path / "work", deidentify=False))
+    if not combined and fmt == "nifti":  # named by the file, which says it already
+        ways["Skull"] = (ways["Skull"][0], "Skull estimated", *ways["Skull"][2:])
+        ways["Opened"] = (ways["Opened"][0], "Opened simulated", *ways["Opened"][2:])
+    assert sorted(found) == sorted((name, notes, simulated) for _, name, notes, simulated in ways.values())
+
+
+def test_a_mask_whose_file_name_says_that_it_was_estimated_keeps_it(tmp_path: Path) -> None:
+    """Without identifying texts nothing of the name of a file is kept but what it shows."""
+    mask = np.zeros((20, 20, 20), dtype=np.uint8)
+    mask[5:10, 5:10, 5:10] = 1
+    nib.save(nib.Nifti1Image(mask, np.diag([2, 2, 2, 1.0])), tmp_path / "SAMPLE Skull_estimated_2.nii.gz")
+    found = _told(ingest([tmp_path / "SAMPLE Skull_estimated_2.nii.gz"], tmp_path / "work"))
+    assert found == [("Skull, estimated", [BY_ESTIMATE + "."], False)]
+
+
+def test_a_dicom_segmentation_of_another_program_says_that_it_was_made_automatically(tmp_path: Path) -> None:
+    mask = np.zeros((48, 64, 33), dtype=np.uint8)
+    mask[10:20, 20:30, 10:20] = 1
+    [path] = _exported(tmp_path, [("Skull", "skull", "#33cc77", mask)], "dicom-seg", True)
+    image = pydicom.dcmread(path)
+    image.Manufacturer, image.SegmentSequence[0].SegmentAlgorithmType = "Maker", "AUTOMATIC"
+    image.save_as(path)
+    assert _told(ingest([path], tmp_path / "work")) == [("Skull", [BY_PROGRAM + "."], False)]
+
+
+def test_masks_in_one_file_without_its_list_say_that_some_were_estimated(tmp_path: Path) -> None:
+    masks = []
+    for number, method in enumerate(("manual", "estimated")):
+        mask = np.zeros((48, 64, 33), dtype=np.uint8)
+        mask[10 * number + 1 : 10 * number + 6, 20:30, 10:20] = 1
+        masks.append((f"Part {number}", "custom", "#33cc77", mask, MaskOrigin(method)))  # type: ignore[arg-type]
+    image, _ = _exported(tmp_path, masks, "nifti", True)
+    note = "Its file says that some of its masks were estimated, but not which."
+    assert _told(ingest([image], tmp_path / "work")) == [
+        ("Label 1", [note], False),
+        ("Label 2", [note], False),
+    ]
+
+
+def test_a_mask_that_lost_voxels_to_a_later_one_in_its_file_says_so(tmp_path: Path) -> None:
+    brain, tumor = np.zeros((2, 48, 64, 33), dtype=np.uint8)
+    brain[5:40, 10:50, 5:25], tumor[10:20, 20:30, 10:20] = 1, 1
+    masks = [("Brain", "brain", "#33cc77", brain), ("Tumor", "tumor", "#cc3377", tumor)]
+    found = ingest(_exported(tmp_path, masks, "nifti", True), tmp_path / "work").masks
+    assert [item.mask.data.sum() for item in found] == [35 * 40 * 20 - 1000, 1000]
+    note = (
+        "Its file holds only one mask at every voxel. Masks that come after this one took over 1,000 voxels "
+        "of earlier ones, so this one can be smaller than it was."
+    )
+    assert [note in item.mask.limitations for item in found] == [True, False]
+
+
+@pytest.mark.parametrize("fmt", ["nifti", "nrrd", "layers", "dicom-seg"])
+def test_an_empty_mask_of_a_file_is_named(tmp_path: Path, fmt: str) -> None:
+    empty, full = np.zeros((2, 48, 64, 33), dtype=np.uint8)
+    full[10:20, 20:30, 10:20] = 1
+    masks = [("Tumor", "tumor", "#33cc77", full), ("Edema", "edema", "#cc3377", empty)]
+    if fmt == "layers":  # a third one that overlaps with the first
+        masks.append(("Brain", "brain", "#3377cc", full))
+    files = _exported(tmp_path, masks, "nrrd" if fmt == "layers" else fmt, True)
+    found = ingest(files, tmp_path / "work")
+    assert [item.mask.name for item in found.masks] == (["Tumor", "Brain"] if fmt == "layers" else ["Tumor"])
+    [text] = [warning.message for warning in found.warnings if warning.code == "empty_mask"]
+    assert text == "'Peritumoral edema' holds no voxel and was left out."
+
+
+# ------------------------------------------------------------------ what is no fault of the files
+
+
+NO_SPACE = OSError(28, "No space left on device")
+
+
+@pytest.mark.parametrize("problem", [MemoryError(), NO_SPACE, OSError(5, "Input/output error")])
+@pytest.mark.parametrize(
+    "where",
+    ["an archive", "reading an image", "its pixels", "the cleaned copy", "building a volume", "a NIfTI file"],
+)
+def test_a_lack_of_memory_or_space_is_not_called_a_damaged_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, problem: Exception
+) -> None:
+    """The job then says what it was and keeps the files, so that somebody can try again."""
+    module, name = {
+        "an archive": (archive._Budget, "add"),
+        "reading an image": (dicom_read, "with_pixels"),
+        "its pixels": (dicom_read, "decoded"),
+        "the cleaned copy": (dicom_read, "write_deidentified"),
+        "building a volume": (dicom_read, "_assemble"),
+        "a NIfTI file": (ingest_module, "read_nifti"),
+    }[where]
+
+    def fails(*_: object, **__: object) -> None:
+        raise problem
+
+    monkeypatch.setattr(module, name, fails)
+    if where == "a NIfTI file":
+        files = [tmp_path / "scan.nii.gz"]
+        nib.save(nib.Nifti1Image(np.ones((8, 8, 8), dtype=np.int16), np.eye(4)), files[0])
+    else:
+        files = Series(tmp_path / "in", offsets=np.arange(0, 21, 3.0)).write()
+    if where == "an archive":
+        with zipfile.ZipFile(tmp_path / "images.zip", "w") as packed:
+            packed.write(files[0], "image")
+        files = [tmp_path / "images.zip"]
+    with pytest.raises(type(problem)):
+        ingest(files, tmp_path / "work")
+
+
+def test_an_error_of_a_decoder_without_a_number_is_one_of_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fails(*_: object, **__: object) -> None:
+        raise OSError("broken data stream when reading image file")
+
+    monkeypatch.setattr(dicom_read, "decoded", fails)
+    found = ingest(Series(tmp_path / "in", offsets=np.arange(0, 21, 3.0)).write(), tmp_path / "work")
+    assert found.volumes == [] and len(found.rejected) == 1
+
+
+# --------------------------------------------------------------- images that are there more than once
+
+
+def _numbered(uid: Callable[[int], str]) -> Callable[[int, Dataset], Dataset]:
+    def change(number: int, image: Dataset) -> Dataset:
+        image.SOPInstanceUID = image.file_meta.MediaStorageSOPInstanceUID = uid(number)
+        return image
+
+    return change
+
+
+def test_two_series_with_the_same_identifiers_of_their_images_are_both_read(tmp_path: Path) -> None:
+    """Some programs that remove names derive the identifier of an image from its number."""
+    change = _numbered(lambda number: f"1.2.3.4.{number + 1}")
+    files = Series(tmp_path / "a", header={"SeriesDescription": "AX T1"}).write(change)
+    files += Series(tmp_path / "b", ramp, header={"SeriesDescription": "AX T2"}).write(change)
+    found = ingest(files, tmp_path / "work")
+    assert [volume.data.shape for volume in found.volumes] == [(48, 64, 33)] * 2
+    assert "duplicate_files" not in codes(found.warnings)
+
+
+def test_a_series_whose_images_share_one_identifier_is_read(tmp_path: Path) -> None:
+    files = Series(tmp_path / "in").write(_numbered(lambda _: "1.2.3.4"))
+    found = ingest(files, tmp_path / "work")
+    assert only(found).data.shape == (48, 64, 33) and "duplicate_files" not in codes(found.warnings)
+
+
+@pytest.mark.parametrize("first", ["damaged", "sound"])
+@pytest.mark.parametrize("deidentify", [True, False])
+def test_the_sound_copy_of_a_damaged_image_is_used(tmp_path: Path, first: str, deidentify: bool) -> None:
+    files = Series(tmp_path / "a").write()
+    (tmp_path / "b").mkdir()
+    copies = [Path(shutil.copy(path, tmp_path / "b" / path.name)) for path in files]
+    files[10].write_bytes(files[10].read_bytes()[:-3000])
+    found = ingest(
+        files + copies if first == "damaged" else copies + files, tmp_path / "work", deidentify=deidentify
+    )
+    volume = only(found)
+    assert volume.data.max(axis=(0, 1)).all() and not codes(volume.warnings) & {
+        "missing_slices",
+        "lost_images",
+    }
+    assert found.rejected == [] and len(volume.source_files) == 33
+    assert all(not path.exists() or path.stat().st_size > 6000 for path in volume.source_files)
+    [note] = [warning.message for warning in found.warnings if warning.code == "duplicate_files"]
+    assert note == "33 images were contained twice in the upload and were imported once."
+
+
+@pytest.mark.parametrize("order", ["upward", "downward", "every second first"])
+def test_a_series_that_lost_its_middle_says_so_on_both_parts(tmp_path: Path, order: str) -> None:
+    """A gap this wide is not left empty. Without a word, nobody would know that two series are one."""
+    offsets = [3.0 * n for n in range(100)][:: -1 if order == "downward" else 1]
+
+    def cut(number: int, image: Dataset) -> Dataset | None:
+        if order == "every second first":
+            image.InstanceNumber = number // 2 + 1 + 50 * (number % 2)
+        return None if 40 <= number < 60 else image
+
+    series = Series(tmp_path / "in", ramp, rows=16, columns=12, offsets=offsets)
+    series.header["SeriesDescription"] = "AX T1"
+    volumes = ingest(series.write(cut), tmp_path / "work").volumes
+    assert [volume.data.shape[2] for volume in volumes] == [40, 40]
+    assert [volume.description for volume in volumes] == ["AX T1 (part 1 of 2)", "AX T1 (part 2 of 2)"]
+    for volume in volumes:
+        [note] = [warning for warning in volume.warnings if warning.code == "series_in_parts"]
+        assert note.severity == "warning" and note.message == (
+            "The series has a gap of 63 mm in which 20 images are missing, so its parts were imported one by "
+            "one. Upload the complete series."
+        )
+
+
+def test_a_series_with_two_wide_gaps_names_both(tmp_path: Path) -> None:
+    series = Series(tmp_path / "in", ramp, rows=16, columns=12, offsets=[3.0 * n for n in range(120)])
+    files = series.write(lambda number, image: None if 20 <= number < 45 or 70 <= number < 95 else image)
+    notes = [note.message for volume in ingest(files, tmp_path / "work").volumes for note in volume.warnings]
+    told = "The series has 2 gaps of up to 78 mm in which 50 images are missing"
+    assert sum(note.startswith(told) for note in notes) == 3
+
+
+def test_a_dynamic_series_that_lost_its_middle_counts_the_images_of_all_points_in_time(
+    tmp_path: Path,
+) -> None:
+    told = OF_A_VOLUME["temporal position"]
+    files = _part_of_volumes(tmp_path / "in", lambda n: (n - 1) % 60 // 20 != 1, told, volumes=3, slices=60)
+    volumes = ingest(files, tmp_path / "work").volumes
+    assert [volume.data.shape[2:] for volume in volumes] == [(20, 3), (20, 3)]
+    notes = [warning.message for volume in volumes for warning in volume.warnings]
+    assert sum("in which 60 images are missing" in note for note in notes) == 2
+
+
+@pytest.mark.parametrize("numbers", ["run on", "start at another thousand"])
+def test_parts_that_were_scanned_one_by_one_are_not_called_incomplete(tmp_path: Path, numbers: str) -> None:
+    offsets = [3.0 * n for n in range(20)] + [200 + 3.0 * n for n in range(20)]
+
+    def renumber(number: int, image: Dataset) -> Dataset:
+        if number >= 20 and numbers != "run on":
+            image.InstanceNumber += 1000
+        return image
+
+    series = Series(tmp_path / "in", ramp, rows=16, columns=12, offsets=offsets)
+    volumes = ingest(series.write(renumber), tmp_path / "work").volumes
+    assert len(volumes) == 2 and not any("series_in_parts" in codes(volume.warnings) for volume in volumes)
+
+
+# --------------------------------------------------------------------- words that turn a name around
+
+
+@pytest.mark.parametrize(
+    ("name", "enhanced", "shown"),
+    [
+        ("T1 C-", False, "T1 noncontrast"),
+        ("T1 -C", False, "T1 noncontrast"),
+        ("T1 (C-)", False, "T1 noncontrast"),
+        ("T1-C", None, "T1"),  # a minus or a hyphen: nobody can tell
+        ("T1 - C", None, "T1"),
+        ("T1 C+", True, "T1 C+"),
+        ("T1 C-/C+", None, "T1 noncontrast C+"),
+        ("T1 NOT ENHANCED", False, "T1 NOT ENHANCED"),
+        ("ax t1 before gad", False, "ax t1 before gad"),
+        ("T1 POST RADIATION", None, "T1 POST RADIATION"),
+        ("AX T1 POST RADIAL VIBE", True, "AX T1 POST VIBE"),
+        ("AX T1 POST SURGERY", None, "AX T1 POST SURGERY"),
+        ("AX T1 POST OP", None, "AX T1 POSTOP"),
+        ("T1 W/O FS +C", True, "T1 without FS +C"),
+        ("T1 +C W/O FS", True, "T1 +C without FS"),
+        ("T1 W/O FAT SAT POST GAD", True, "T1 without FAT SAT POST GAD"),
+        ("T1 POST GAD W/O FAT SAT", True, "T1 POST GAD without FAT SAT"),
+        ("T1 W/O", False, "T1 without"),
+        ("AX T2 NOT FAT SAT", None, "AX T2 NOT FAT SAT"),
+        ("AX T1 after Miller, not good", None, "AX T1"),
+        ("SAG T1 C-SPINE", None, "SAG T1 SPINE"),
+    ],
+)
+def test_a_name_says_whether_contrast_agent_was_given(name: str, enhanced: bool | None, shown: str) -> None:
+    assert naming.mentions_contrast(name) is enhanced
+    assert naming.sequence_from_text(name) == ("T2" if "T2" in name else "T1C" if enhanced else "T1")
+    assert naming.clean_description(name) == shown
+
+
+@pytest.mark.parametrize(
+    ("text", "given"),
+    [("none given", False), ("not given", False), ("GADAVIST", True), ("Non-ionic iodine", True)],
+)
+def test_the_field_for_the_contrast_agent_can_say_that_there_was_none(text: str, given: bool) -> None:
+    assert agent_given(text) is given
+
+
+@pytest.mark.parametrize(
+    ("name", "shown", "structure"),
+    [
+        ("Not tumor", "Not tumor", "custom"),
+        ("No tumor", "No tumor", "custom"),
+        ("Tumor", "Tumor", "tumor"),
+        ("No. 3 tumor", "Tumor", "tumor"),
+    ],
+)
+def test_what_is_no_tumor_is_not_shown_as_one(tmp_path: Path, name: str, shown: str, structure: str) -> None:
+    mask = np.zeros((48, 64, 33), dtype=np.uint8)
+    mask[10:20, 20:30, 10:20] = 1
+    [path] = _exported(tmp_path, [(name, "custom", "#33cc77", mask)], "nrrd", True)
+    [found] = ingest([path], tmp_path / "work").masks
+    assert (found.mask.name, found.mask.structure) == (shown, structure)
+    assert structure_from_name(name.lower().replace(" ", "_")) == structure
+
+
+def test_a_tumor_without_contrast_enhancement_is_still_one() -> None:
+    assert structure_from_name("Non-enhancing tumor") == structure_from_name("nonenhancing_tumor") != "custom"
+
+
+# ------------------------------------------------------------------- pixels that were filled up
+
+
+def _padding(value: int, limit: int | None, outside: int) -> Callable[[int, Dataset], Dataset]:
+    """A head of 35 HU with a ventricle of 0 HU in it, in air, and a number outside of the scan circle."""
+
+    def change(number: int, image: Dataset) -> Dataset:
+        columns, rows = image.Columns, image.Rows
+        y, x = np.mgrid[:rows, :columns]
+        distance = np.hypot((y - rows / 2) / (rows / 2), (x - columns / 2) / (columns / 2))
+        pixels = np.select([distance < 0.2, distance < 0.6, distance < 1], [0, 35, -1000], outside)
+        image.PixelData = pixels.astype("<i2").tobytes()
+        image.add_new(0x00280120, "SS", value)
+        if limit is not None:
+            image.add_new(0x00280121, "SS", limit)
+        return image
+
+    return change
+
+
+@pytest.mark.parametrize(
+    ("value", "limit", "outside", "corner"),
+    [
+        (0, None, 0, -1024),
+        (0, -2000, 0, -1024),  # a range with all soft tissue in it
+        (0, None, -2000, -2000),
+        (-2000, None, -2000, -1024),
+        (-3000, -1500, -2000, -1024),
+    ],
+)
+def test_only_what_lies_around_the_scan_is_taken_for_filled_up(
+    tmp_path: Path, value: int, limit: int | None, outside: int, corner: int
+) -> None:
+    """Also water has 0 HU. Inside the head it must not become air."""
+    series = Series(tmp_path / "in", modality="CT", intercept=0.0)
+    data = only(ingest(series.write(_padding(value, limit, outside)), tmp_path / "work")).data
+    assert np.all(data[24, 32] == 0) and np.all(data[24, 32 + 15] == 35)
+    assert np.all(data[24, 32 + 25] == -1000) and np.all(data[0, 0] == corner)
+    assert set(np.unique(data)) == {0, 35, -1000, corner}
+
+
+# ------------------------------------------------------------- reasons that are true of the file they name
+
+
+@pytest.mark.parametrize("short", ["bval", "bvec"])
+def test_a_sound_table_beside_a_short_one_gets_the_true_reason(tmp_path: Path, short: str) -> None:
+    image = tmp_path / "in" / "dwi.nii.gz"
+    image.parent.mkdir()
+    data = np.random.default_rng(1).integers(0, 900, (12, 14, 10, 4), dtype=np.int16)
+    nib.save(nib.Nifti1Image(data, np.diag([2.0, 2.0, 3.0, 1.0])), image)
+    count = {"bval": 4, "bvec": 4} | {short: 3}
+    tables = {kind: tmp_path / "in" / f"dwi.{kind}" for kind in count}
+    tables["bval"].write_text(" ".join(["0", "1000", "1000", "1000"][: count["bval"]]))
+    rows = np.eye(4)[:3, : count["bvec"]]
+    tables["bvec"].write_text("\n".join(" ".join(f"{value:g}" for value in row) for row in rows))
+    found = ingest([image, *tables.values()], tmp_path / "work")
+    [volume] = found.volumes
+    assert "diffusion_table_mismatch" in codes(volume.warnings)
+    reasons = dict(found.rejected)
+    what = {"bval": "weightings", "bvec": "directions"}[short]
+    told = f"The file with the diffusion {what} lists 3 values for 4 volumes, so "
+    sound = {"bval": "bvec", "bvec": "bval"}[short]
+    assert reasons == {
+        f"dwi.{short}": told + "it was not used.",
+        f"dwi.{sound}": told + "this file was not used either.",
+    }
+
+
+@pytest.mark.parametrize("fields", ["date and time", "one field"])
+def test_a_dynamic_series_can_go_on_after_midnight(tmp_path: Path, fields: str) -> None:
+    def at(number: int, image: Dataset) -> Dataset:
+        moment = datetime(2026, 3, 1, 23, 59, 50) + timedelta(seconds=5 * (number // 33))
+        if fields == "one field":
+            image.AcquisitionDateTime = f"{moment:%Y%m%d%H%M%S}"
+        else:
+            image.AcquisitionDate, image.AcquisitionTime = f"{moment:%Y%m%d}", f"{moment:%H%M%S}"
+        image.InstanceNumber = number + 1
+        return image
+
+    offsets = list(Series(tmp_path / "x").offsets) * 5
+    volume = only(ingest(Series(tmp_path / "in", offsets=offsets).write(at), tmp_path / "work"))
+    assert volume.data.shape[2:] == (33, 5) and volume.metadata.get("frame_spacing_s") == 5.0
+    assert "unexplained_images" not in codes(volume.warnings)
+
+
+@pytest.mark.parametrize("cosines", [[1, 0, 0, 0.5, 1, 0], [1.5, 0, 0, 0, 1, 0], [0, 0, 0, 0, 1, 0]])
+def test_an_orientation_that_contradicts_itself_is_named_as_the_reason(
+    tmp_path: Path, cosines: list[float]
+) -> None:
+    def change(_: int, image: Dataset) -> Dataset:
+        image.ImageOrientationPatient = cosines
+        return image
+
+    found = ingest(Series(tmp_path / "in").write(change), tmp_path / "work")
+    reason = "The orientation of the images in the header contradicts itself, so they cannot be placed."
+    assert not found.volumes and [told for _, told in found.rejected] == [reason]
+
+
+@pytest.mark.parametrize("name", ["scan.nii.gz", "scan.nrrd"])
+def test_an_image_that_is_too_large_only_for_its_kind_of_numbers_says_so(tmp_path: Path, name: str) -> None:
+    """A mask with 32 bits for each voxel takes twice the room of the image on which it was drawn."""
+    picture = np.random.default_rng(0).integers(0, 900, (80, 80, 80), dtype=np.int32)
+    if name.endswith("nrrd"):
+        nrrd.write(str(tmp_path / name), picture, {"space": "RAS", "space directions": np.eye(3)})
+    else:
+        nib.save(nib.Nifti1Image(picture, np.eye(4)), tmp_path / name)
+    found = ingest([tmp_path / name], tmp_path / "work", max_volume_mb=1)
+    assert found.volumes == [] and found.rejected[0][1] == (
+        "The image needs 2 MB of memory; this server accepts up to 1 MB. If it holds only whole numbers, "
+        "save it with 8 or 16 bits for each voxel. Otherwise crop it."
+    )
+
+
+@pytest.mark.parametrize("part", [0.5, 0.99])
+def test_a_surface_file_that_was_cut_is_called_incomplete(tmp_path: Path, part: float) -> None:
+    whole = trimesh.creation.icosphere(subdivisions=3, radius=10).export(file_type="stl")
+    path = tmp_path / "tumor.stl"
+    path.write_bytes(whole[: int(part * len(whole))])
+    found = ingest([path], tmp_path / "work")
+    reason = "The STL file is incomplete or damaged: its length does not fit the number of its triangles."
+    assert found.meshes == [] and [told for _, told in found.rejected] == [reason]
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("Optic nerve L", "Cranial nerves, L"),
+        ("Motor cortex L", "Motor cortex, L"),
+        ("R hippocampus", "hippocampus, R"),
+        ("Tumor_L", "Tumor, L"),
+        ("lh-tumor", "Tumor, lh"),
+        ("ICA (R)", "ICA, R"),
+        ("Left ICA", "Left ICA"),
+        ("Tumor left L", "Tumor, left"),
+        ("Tumor L. Miller", "Tumor"),
+        ("Miller L", "Imported mask"),
+        ("R. Miller tumor", "Tumor"),
+        ("L", "Imported mask"),
+    ],
+)
+def test_the_side_of_a_structure_outlives_the_removal_of_names(name: str, shown: str) -> None:
+    structure = structure_from_name(name)
+    assert display_name(name, structure, True, "Imported mask") == shown
+
+
+@pytest.mark.parametrize("sources", [0, 2])
+def test_images_of_an_uncertain_source_do_not_say_that_it_was_missing(tmp_path: Path, sources: int) -> None:
+    """Several series of an upload can be the source. Then it was found, but nobody can tell which it is."""
+    first = Series(tmp_path / "in", header={"AcquisitionNumber": 1, "SeriesDescription": "AX T1"})
+    series = [first, _more(first, SeriesDescription="AX T1 POST")][:sources]
+    series.append(_more(first, 2, SeriesDescription="COR T1 MPR", ImageType=["DERIVED", "SECONDARY", "MPR"]))
+    found = ingest([path for one in series for path in one.write()], tmp_path / "work")
+    notes = [n.message for volume in found.volumes for n in volume.warnings if n.code == "contrast_unknown"]
+    assert notes == [
+        "The header does not say for certain from which series these images were calculated, nor whether "
+        "contrast agent was given. Check it before you compare them."
+    ]
+
+
+def test_the_names_of_objects_in_a_surface_file_outlive_their_groups(tmp_path: Path) -> None:
+    lines, count = [], 0
+    for name, place in (("Tumor", 0), ("Artery", 40)):
+        part = trimesh.creation.icosphere(subdivisions=2, radius=10)
+        lines += [f"o {name}"] + [f"v {x + place:.4f} {y:.4f} {z:.4f}" for x, y, z in part.vertices]
+        lines += ["g default"] + ["f " + " ".join(str(n + 1 + count) for n in face) for face in part.faces]
+        count += len(part.vertices)
+    path = tmp_path / "model.obj"
+    path.write_text("\n".join(lines))
+    found = ingest([path], tmp_path / "work", mesh_space="RAS").meshes
+    assert [(mesh.name, mesh.structure) for mesh in found] == [("Tumor", "tumor"), ("Arteries", "arteries")]
+
+
+@pytest.mark.parametrize(
+    ("file", "inside", "shown"),
+    [
+        ("model.glb", "Tumor", "Tumor"),
+        ("model.glb", "mesh_0", "Imported model"),
+        ("edema.glb", "Tumor", "Peritumoral edema"),
+    ],
+)
+def test_the_only_surface_in_a_file_is_named_by_what_says_more(
+    tmp_path: Path, file: str, inside: str, shown: str
+) -> None:
+    ball = trimesh.creation.icosphere(subdivisions=2, radius=10)
+    path = tmp_path / file
+    path.write_bytes(trimesh.Scene({inside: ball}).export(file_type="glb"))
+    [mesh] = ingest([path], tmp_path / "work", mesh_space="RAS").meshes
+    assert mesh.name == shown

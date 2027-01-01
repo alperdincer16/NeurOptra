@@ -67,6 +67,7 @@ from neuroptra.imaging.types import (
     ScaledProgress,
     Sequence_,
     Volume,
+    of_the_server,
 )
 from neuroptra.imaging.values import looks_like_hounsfield
 
@@ -80,6 +81,7 @@ _REASONS: dict[Kind, str] = {
     "unknown": "The file is not in a format NeurOptra reads.",
 }
 _INDEX = "This is only the index of a disc, without images. Upload the folder with the images."
+_CUT_STL = "The STL file is incomplete or damaged: its length does not fit the number of its triangles."
 # Nobody knows of these files or misses them. The page does not send them either (frontend/src/lib/files.ts)
 _SYSTEM = re.compile(
     r"(?:^|/)(?:\.DS_Store|\._[^/]*|Thumbs\.db|desktop\.ini|\.Spotlight-V100|\.Trashes|__MACOSX)(?:/|$)",
@@ -127,6 +129,7 @@ class _Job:
     result: Ingested = field(default_factory=Ingested)
     label_maps: list[tuple[InputFile, Callable[[], LabelMap]]] = field(default_factory=list)  # read last
     used: set[Path] = field(default_factory=set)
+    unfit: dict[Path, str] = field(default_factory=dict)  # gradient tables that were read, and why not used
     copies: int = 0
 
     def reject(self, item: InputFile, reason: str) -> None:
@@ -241,10 +244,14 @@ def _name_leftovers(job: _Job) -> None:
                 pictures.setdefault(extension if len(extension) > 1 else "picture", []).append(item)
             elif kind in ("unknown", "empty") and not _is_awaited(item.name):
                 others.append(item)
+            elif kind == "unknown" and item.name.lower().endswith(".stl"):
+                lines.append(Refused(item.name, _CUT_STL, [item]))
             elif kind in _REASONS:
                 lines.append(Refused(item.name, _REASONS[kind], [item]))
             elif kind == "dicomdir" and "dicom" not in job.files:
                 lines.append(Refused(item.name, _INDEX, [item]))
+            elif item.path in job.unfit:
+                lines.append(Refused(item.name, job.unfit[item.path], [item]))
             elif kind in ("bval", "bvec"):
                 reason = (
                     "No diffusion series with as many images was found that certainly belongs to it. Both "
@@ -302,9 +309,9 @@ def _guard(job: _Job, item: InputFile, action: Any) -> None:
         raise
     except ImagingError as problem:
         job.reject(item, problem.message)
-    except MemoryError:
-        job.reject(item, "The image is too large to be opened here.")
     except Exception as problem:  # damaged files fail in countless ways inside the format libraries
+        if of_the_server(problem):
+            raise
         log.warning("A file could not be read: %s", type(problem).__name__)
         job.reject(item, "The file is damaged or uses an unusual variant of its format.")
 
@@ -321,6 +328,8 @@ def _read_dicom(job: _Job, progress: Progress) -> None:
     except (Cancelled, ImagingError):
         raise
     except Exception as problem:
+        if of_the_server(problem):
+            raise
         # The reader answers for each series by itself. What it did not foresee must still not cost the
         # files of other formats, so the DICOM files are given up together and the import goes on
         where = traceback.extract_tb(problem.__traceback__)[-1]
@@ -332,10 +341,8 @@ def _read_dicom(job: _Job, progress: Progress) -> None:
         )
         more = f" and {len(items) - 1:,} more" if len(items) > 1 else ""
         reason = (
-            "The DICOM files are too large to be opened here."
-            if isinstance(problem, MemoryError)
-            else "The DICOM files could not be read: one of them is damaged or uses an unusual variant of "
-            "the format."
+            "The DICOM files could not be read: one of them is damaged or uses an unusual variant of the "
+            "format."
         )
         job.result.rejected.append(Refused(f"{items[0].name}{more}", reason, items))
         return
@@ -421,6 +428,13 @@ def _gradients(
             if what == "directions" and values:
                 text += " Neither were the weightings."
             warnings.append(DataWarning("diffusion_table_mismatch", "warning", text))
+            for kind, table in found.items():
+                sound = (kind == "bval") != (what == "weightings")
+                reason = (
+                    f"The file with the diffusion {what} lists {count:,} values for {frames:,} volumes, so "
+                )
+                reason += "this file was not used either." if sound else "it was not used."
+                job.unfit[table.path] = reason
         return [], []
     job.used.update(table.path for table in found.values())
     return values, directions

@@ -15,6 +15,7 @@ Conventions, identical to docs/API.md section 1:
 
 from __future__ import annotations
 
+import errno
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,6 +63,13 @@ class ScaledProgress:
     def report(self, fraction: float, stage: str) -> None:
         clipped = min(max(fraction, 0.0), 1.0)
         self._parent.report(self._start + (self._end - self._start) * clipped, stage)
+
+
+def of_the_server(problem: BaseException) -> bool:
+    """Whether the memory or the disk of the server gave out. That says nothing about a file, and another
+    attempt can help, so it ends the whole job (jobs/execution.py)."""
+    disk = (errno.ENOSPC, errno.EDQUOT, errno.EIO)
+    return isinstance(problem, MemoryError) or (isinstance(problem, OSError) and problem.errno in disk)
 
 
 class ImagingError(Exception):
@@ -127,6 +135,18 @@ class Volume:
     @property
     def voxel_volume_mm3(self) -> float:
         return float(abs(np.linalg.det(self.affine[:3, :3])))
+
+    @property
+    def known_frames(self) -> set[str]:
+        """The UID of its frame of reference in every form that is known."""
+        return {uid for uid in (self.frame_of_reference_uid, self.metadata.get(ORIGINAL_FRAME)) if uid}
+
+    @property
+    def unstated(self) -> Literal["how", "where"] | None:
+        """What the file leaves open: how the patient lies in it or only where. The affine is then made up."""
+        if self.metadata.get("orientation_source") == "none":
+            return "how"
+        return "where" if any(warning.code == "no_position" for warning in self.warnings) else None
 
 
 @dataclass(slots=True)
@@ -219,6 +239,7 @@ class ImportedMask:
     # Index into IngestResult.volumes when the mask fits an image of the same upload. ``volume``
     # is then that very object (compare with ``is``), so that no second series is created for it.
     upload_volume_index: int | None = None
+    simulated: bool = False  # whether its file says that it shows the result of a surgical step
 
 
 @dataclass(slots=True)
@@ -232,6 +253,9 @@ class GridReference:
     frame_of_reference_uid: str | None = None
     series_uid: str | None = None  # a replaced one if the files were de-identified
     oriented: bool = True  # whether its file says how the patient lies in it; if not, the affine is made up
+    positioned: bool = True  # the same for where the patient lies in it
+    other_frames: tuple[str, ...] = ()  # the same frame of reference in other forms, as far as they are known
+    copied: bool = False  # whether these are other images that were deformed onto the grid of a series
 
 
 @dataclass(slots=True)
