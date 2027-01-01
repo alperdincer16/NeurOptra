@@ -49,10 +49,10 @@ workflow that `docs/VALIDATION.md` describes.
 | Independent structures with visibility, color, opacity, material, lock, transform, versions | Done |
 | Selection: object, vertex, edge, face, brush, lasso, polygon, box, connected, grow, shrink, invert | Done |
 | Sculpting: push and pull, inflate, flatten, smooth, grab, pinch, with size, strength and falloff | Done |
-| Cutting: freehand, plane, sphere, cylinder, custom shape; erase, extrude, separate, merge, duplicate | Done |
+| Cutting: freehand, plane, box, sphere, cylinder; erase, extrude, separate, merge, duplicate | Done |
 | Boolean union, subtraction, intersection (Manifold) | Done |
 | Remesh, simplify, subdivide, smooth, normals, weld, repair, hole filling, watertight result | Done, with the limits listed in `docs/VALIDATION.md` |
-| Detection of non-manifold edges and self-intersections | Done; self-intersections are found, not repaired |
+| Detection of non-manifold edges and self-intersections | Done; **Repair** only finds self-intersections, **Rebuild closed** removes them |
 | Deviation of an edited surface from its original, with a warning above a tolerance | Done |
 
 ## Phase 4: Neurosurgical planning
@@ -91,8 +91,8 @@ None of this is done. In an order that seems sensible:
 1. **Validation.** A reader study of the automatic segmentations and of the measurements against a
    reference workstation, on data of more than one scanner vendor. Nothing else on this list matters
    for patients before that. Smaller steps that need no readers: scalp and skull from MR against a CT
-   of the same head on thin slices, which was never measured; the public brain and ventricle outlines
-   that `docs/validation/segmentation.md` names as not yet used; CT masks against a reference.
+   of the same head on thin slices, which was never measured; brain and ventricles against the
+   outlines of more than the nine persons in `docs/validation/segmentation.md`; CT masks against a reference.
 2. **More automatic methods**: tumor and edema from multi-sequence MR, vessels from MR venograms,
    arteries and veins apart in CT, vessels in the skull base, large aneurysms in which the blood flows
    slowly, scalp and skull from MR with thick slices, vertebrae and levels from CT. Where a public

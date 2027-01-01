@@ -9,8 +9,7 @@ from scipy import ndimage
 
 from neuroptra.imaging.geometry import bounding_box
 from neuroptra.imaging.types import MaskArray
-
-_EVERYWHERE = np.ones((3, 3, 3), dtype=bool)
+from neuroptra.segmentation import fields
 
 
 def mask_quality(mask: MaskArray) -> dict[str, Any]:
@@ -29,12 +28,12 @@ def mask_quality(mask: MaskArray) -> dict[str, Any]:
             "notes": ["The segmentation is empty."],
         }
     inside = mask[box] > 0
-    labels, components = ndimage.label(inside, _EVERYWHERE)
-    sizes = np.bincount(labels.reshape(-1))[1:]
+    sizes = fields.label(inside, corners=True)[1][1:]
+    components = len(sizes)
     largest = float(sizes.max() / sizes.sum())
     outside, regions = ndimage.label(np.pad(~inside, 1, constant_values=True))
     holes = regions - 1  # the padding makes the surroundings one region
-    hole_voxels = int(np.count_nonzero(outside > 0) - np.count_nonzero(outside == outside[0, 0, 0]))
+    hole_voxels = int(np.count_nonzero(outside) - np.count_nonzero(outside == outside[0, 0, 0]))
     touches = any(part.start == 0 or part.stop == size for part, size in zip(box, mask.shape, strict=True))
     notes = []
     if components > 1:

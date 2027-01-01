@@ -83,7 +83,7 @@ Time for a surface of 200,000 triangles on one core of a shared computer, in mil
 | Smoothing | Taubin smoothing loses 2 to 6 % of the volume of vessels that are one voxel thick; Laplacian smoothing shrinks thin vessels visibly. The tool warns above 1 mm of movement or 5 % of the volume; a thin branch on a thick structure can still shrink without a warning. The volume of an open structure is measured with flat lids over its openings. A sheet has none, and where a tool closes openings whose lids would be more than a quarter of the surface, the volumes are not compared. |
 | Remesh | Costs thin vessels 4 to 11 % of their volume. |
 | Make watertight | Rounds edges and can lose walls thinner than one voxel of its grid. Openings are closed with interpolated surface; the tool names its distance from the old one from 0.05 mm on and warns above 1 mm. |
-| Fill holes | Closes an opening with a flat patch. On a sphere of 40 mm the patch is 0.04 mm off for an opening of 20°, 0.7 mm for 40° and 5.5 mm for 60°. |
+| Fill holes | Closes an opening with a patch that continues the slope of the surface around it. At the cut end of a vessel it is flat. On a sphere of 40 mm the patch is 0.04 mm off for an opening of 20°, 0.7 mm for 40° and 5.5 mm for 60°. |
 | Repair | Finds self-intersections but does not remove them. A closed surface stays closed: where a repair would open it, nothing is changed. Of 1,232 random solids none was opened. It turns parts that are inside out. A part that faces inwards is taken for a cavity, and left as it is, while at least two thirds of it lie in the solid around it; what lies in another cavity is left out of this count. |
 | Simplify | May keep more triangles than asked when fewer would change the shape. |
 | Extrude | Can cross itself in hollows. |
@@ -92,10 +92,10 @@ Time for a surface of 200,000 triangles on one core of a shared computer, in mil
 | Merge | Does not join surfaces. Solids that share more than 1 mm³ are refused, because each would keep its surface inside the other, and so is a structure with a part that is inside out. Unite is offered instead. If the overlap cannot be calculated, the structures are merged with a warning to check the surface. |
 | Volume | The space inside a closed surface, in the browser and on the server. What several parts share counts once, and what cavities share or have outside of the solid is taken off once. How much that is, is an estimate on a grid: in a structure as large as a head, an overlap of a few cubic millimeters can be missed. Parts that are inside out subtract from the volume until **Repair** turns them; a surface that is inside out as a whole has the right volume. The panel says beside the volume when one of this is the case. Cuts, Boolean operations and the drill take such a surface for the space inside it as well, so what two parts share is removed and counted once. A single part that runs into itself is not looked for, and counts that space twice. |
 
-Smoothing, remeshing, making watertight, repairing, simplifying and subdividing say how far the surface moved;
-filling holes, extruding, thickening and merging do not. All of them name the change of the volume when it is
-more than 5 %. The list of versions of a structure keeps the deviation from the original, unless it could not be
-measured.
+Smoothing, remeshing, making watertight, repairing, simplifying and subdividing say how far the surface moved.
+Where that is no more than 1 mm, they also name the change of the volume when it is more than 5 %. Filling
+holes, extruding, thickening and merging say neither. The list of versions of a structure keeps the deviation
+from the original, unless it could not be measured.
 
 ## Surgical simulation
 
@@ -112,13 +112,13 @@ What the figures mean:
 |---|---|
 | Extent of resection | Removed share of the segmented tumor volume in this simulation. It depends on the segmentation and predicts nothing. |
 | Residual volume | Volume of what is left of the tumor surface after the removal. |
-| Bone removed | Volume of the intersection of the bone with the tool, kerf and burr holes included. Bone that two overlapping structures share counts once. |
+| Bone removed | Volume of the intersection of the bone with the tool, kerf and burr holes included. Bone that two overlapping structures share counts once. In the comparison of plans, a bone flap that is taken away counts as well, one that is put back does not. |
 | Opening area | Area of bone that the cut opens on the outer and on the inner surface, kerf and burr holes included, also for burr holes alone. Bone that was open before does not count. |
 | Trajectory length, angles | Between entry and target, against the anatomical planes. |
 | Margin to a structure | Smallest gap between the corridor (or the line) and the surface of the structure. It is measured at a right angle to the wall of the corridor, whose width changes evenly from the entry to the target. A negative margin says how far the structure reaches in behind that wall. The corridor has the shape that **Open corridor** removes: it starts in front of the entry, at 1.5 times its radius there but at least 6 mm. A corridor ends flat, as it is opened, and so does the tip of a screw; the tip of an electrode is round. Where an end cuts into a structure, the figure counts that end as rounded, so it can be too deep, never too small. A retraction cuts nothing of a structure that lies wholly in front of the corridor or beyond its target. An open surface is named beside the number, because the path may run inside it. For a fiber tract it is the gap to the nearest analyzed fiber. |
 | Distance to critical structures | Shortest distance between the surface of the tumor, of what is left of it or of the cavity, and that of the structure, as the step places them. 0 means that they touch or cross. If one lies inside the other, there is no distance, and the panel says "inside"; this is only decided for closed surfaces. An open one is named beside the number, which is then never shown as all right. |
 | Fibers of a tract | How many of the analyzed fibers pass through the corridor, the tumor or the cavity. Hidden tracts count as well. Of a tract with more than 20,000 fibers, 20,000 spread evenly over the file are analyzed, and the panel says so. |
-| Pedicle screw breach | Largest distance by which the screw leaves the bone of the pedicle, graded A to E after Gertzbein and Robbins. |
+| Pedicle screw breach | Largest distance from the shaft of the screw back to the bone, along the whole shaft and not only in the pedicle, graded A to E after Gertzbein and Robbins. |
 | Spinal canal | Diameters and area of the canal on the segmented surfaces, square to the canal. |
 
 Tests compare these figures with shapes for which they can be calculated by hand.
@@ -149,8 +149,8 @@ uploads, exports, reports and retention. Among them:
 
 * Every route with an identifier is called by a stranger and must answer as if the resource did not
   exist; the application refuses to start if a route has no access rule.
-* Archives are unpacked without using the names inside them as paths; links, nested or overlapping
-  archives and implausible compression ratios are refused.
+* Archives are unpacked without using the names inside them as paths; links, overlapping entries,
+  archives nested more than once and implausible compression ratios are refused.
 * The suite runs on SQLite and on PostgreSQL 16, with jobs in threads and with Celery and Redis.
 
 The containers of `deploy/` with their HTTPS proxy were tried once by hand, see

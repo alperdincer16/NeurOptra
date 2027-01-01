@@ -132,7 +132,7 @@ services:
     environment: *backend-environment
     volumes: [files:/var/lib/neuroptra/storage]
     tmpfs: [/tmp, *work]
-    # No way to the internet: nothing a worker does needs one
+    # No way to the internet: a worker only needs one for files in a bucket, see docs/DEPLOYMENT.md
     networks: [data]
     # A job that uses more is stopped, instead of the database or another program on this server
     mem_limit: ${WORKER_MEMORY:-16g}
@@ -169,7 +169,7 @@ services:
     user: postgres
     environment:
       # Only for the first start: postgres/10-roles.sh takes the password away again, so that the
-      # administrator of the database can only sign in from within the container.
+      # administrator of the database can only sign in from within the container or through its socket.
       POSTGRES_PASSWORD: not-used
       POSTGRES_INITDB_ARGS: --data-checksums
       DATABASE_PASSWORD: ${DATABASE_PASSWORD}

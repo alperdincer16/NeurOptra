@@ -6,7 +6,7 @@ export const administration: HelpTopic = {
   slug: 'administration',
   title: 'Administration',
   summary: 'Members, roles, policy, the audit log and the state of the server.',
-  intro: <p>Administrators manage who can use NeurOptra in their institution and under which rules. The role gives no access to cases: an administrator sees a case only if its owner shares it.</p>,
+  intro: <p>Administrators manage who can use NeurOptra in their institution and under which rules. The role gives no access to cases: an administrator sees a case only if its owner shares it, or if it was transferred to them after the account of its owner was disabled.</p>,
   sections: [
     {
       id: 'members',

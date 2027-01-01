@@ -4,7 +4,7 @@ export const sharing: HelpTopic = {
   slug: 'sharing',
   title: 'Sharing and comments',
   summary: 'Give colleagues access, discuss a case, and see who did what.',
-  intro: <p>Nobody sees your cases unless you share them. This includes the administrators of your institution.</p>,
+  intro: <p>Nobody sees your cases unless you share them. This includes the administrators of your institution. Only when your account was disabled can they transfer your cases to another member, also to themselves.</p>,
   sections: [
     {
       id: 'share',
@@ -17,11 +17,11 @@ export const sharing: HelpTopic = {
             rows={[
               ['Open, measure, export, comment', 'Yes', 'Yes', 'Yes'],
               ['Change images, segmentations, models and plans', 'No', 'Yes', 'Yes'],
-              ['Share, archive, delete, see the activity', 'No', 'No', 'Yes'],
+              ['Share, archive or delete the case, delete models that were built from a segmentation, see the activity', 'No', 'No', 'Yes'],
             ]}
           />
-          <p>Set an end date when the access is only needed for a while. You can change or remove access at any time, and it takes effect immediately. After 20 addresses within an hour that a case cannot be shared with, you have to wait before you try the next. Files that somebody already exported are out of your control.</p>
-          <p>Your institution may forbid sharing with people outside, or limit how long a share lasts. Accounts with the role Viewer can never change a case, whatever permission you give them.</p>
+          <p>Access ends after 30 days unless you choose another time, or <strong>Never</strong>, under <strong>Access ends</strong>. You can change or remove access at any time, and it takes effect immediately. After 20 addresses within an hour that a case cannot be shared with, you have to wait before you try the next. Files that somebody already exported are out of your control. So is a copy of the case: everybody you share it with can make one with <strong>Duplicate</strong>, even if they can only view the case, and it belongs to them. Only accounts with the role Viewer cannot.</p>
+          <p>Your institution may forbid sharing with people outside, or limit how long a share lasts. Accounts with the role Viewer can neither change a case nor comment on it, whatever permission you give them.</p>
         </>
       ),
     },

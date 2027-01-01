@@ -16,14 +16,15 @@ single `uvicorn` process is a complete backend.
 | Path | Content |
 |---|---|
 | `backend/neuroptra/api` | HTTP routers, one per resource |
+| `backend/neuroptra/services` | what the routers do: cases, images, masks, meshes, plans, exports |
 | `backend/neuroptra/{models,db,config,audit,mailer}.py` | persistence and platform services |
 | `backend/neuroptra/{security,storage,jobs,reports}` | sessions, encryption, blob stores, job runner, PDF and PPTX |
 | `backend/neuroptra/{imaging,segmentation,meshing,samples}` | pure imaging library; may not import any of the above |
 | `frontend/src/app` | routes |
-| `frontend/src/components` | shared UI kit (`ui/`) and page components (`shell/`) |
+| `frontend/src/components` | shared UI kit (`ui/`) and page components (the other folders) |
 | `frontend/src/lib/api` | typed API client |
 | `frontend/src/lib/geometry` | mesh algorithms, run in a Web Worker |
-| `frontend/src/lib/surgery` | surgical geometry: flaps, bone flaps, trajectories, implants |
+| `frontend/src/lib/surgery` | surgical geometry: flaps, bone flaps, corridors, drilling, resection, screw check |
 | `frontend/src/workstation` | the clinical workspace |
 | `deploy/` | Dockerfiles, compose, nginx |
 
@@ -35,11 +36,11 @@ Alembic migrations that create and change it. The tables, by what they are for:
 | Group | Tables | Notes |
 |---|---|---|
 | People | `institutions`, `users`, `invitations`, `sessions`, `recovery_codes`, `email_tokens`, `login_attempts`, `outbox` | Sessions live on the server; passwords are Argon2id hashes; codes and tokens are stored as hashes. |
-| Cases | `cases`, `case_keys`, `case_user_state`, `shares`, `comments` | A case belongs to one user and, optionally, one institution. `case_keys` holds its data key, wrapped by the master key; destroying it makes the case's files unreadable. |
+| Cases | `cases`, `case_keys`, `case_user_state`, `shares`, `comments` | A case belongs to one user and, through that user, to an institution if there is one. `case_keys` holds its data key, wrapped by the master key; destroying it makes the case's files unreadable. |
 | Files | `blobs`, `uploads`, `upload_files`, `upload_chunks` | Every stored file is a blob of one case, encrypted with that case's key. Uploads are resumable by chunk. |
 | Imaging | `series`, `series_frames`, `registrations`, `tractograms` | A series has a voxel-to-patient matrix and a `to_world` matrix that an accepted registration sets. |
 | Reconstruction | `segmentations`, `segmentation_versions`, `meshes`, `mesh_versions` | Versions are immutable. A mesh version is `original`, `edited` or `simulated` and records what it was made from. |
-| Planning | `plans`, `plan_versions`, `plan_geometry` | The plan is one JSON document with revisions; `plan_geometry` links the simulated mesh versions a plan uses. |
+| Planning | `plans`, `plan_versions`, `plan_geometry` | The plan is one JSON document with revisions; `plan_geometry` links all mesh versions that any of its revisions refers to. |
 | Work | `jobs` | Background work with progress, result and error. |
 | Audit | `audit_entries`, `audit_chains` | Entries are chained by hashes: one chain per institution, one per individual account and one for the installation. Database triggers refuse changes and deletions. |
 

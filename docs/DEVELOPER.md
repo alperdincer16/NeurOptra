@@ -5,7 +5,7 @@ it. `docs/ARCHITECTURE.md` gives the overview and the rules that hold everywhere
 
 ## Setup
 
-Requirements: Python 3.11 or newer (developed with 3.13), Node.js 20.9 or newer. PostgreSQL and Redis
+Requirements: Python 3.11 or newer (developed with 3.13), Node.js 22.12 or newer. PostgreSQL and Redis
 are only needed for a production-like run and for running the platform tests against PostgreSQL.
 
 ```bash
@@ -48,7 +48,7 @@ places; its own documentation is in `frontend/node_modules/next/dist/docs/`, and
 | `models.py`, `migrations/` | Database schema (SQLAlchemy 2) and Alembic migrations. |
 | `security/`, `access.py`, `audit.py` | Passwords, sessions, second factor, roles, the hash-chained audit trail. |
 | `storage/` | Blob stores (directory or S3) and the vault that encrypts every case with its own key. |
-| `jobs/` | Job runner (inline, threads or Celery) and the handlers: ingest, register, segment, mesh, export. |
+| `jobs/` | Job runner (inline, threads or Celery) and the handlers: ingest, register, segment, mesh, sample. |
 | `reports/` | PDF and PowerPoint. |
 | `engine.py` | The only door between the platform and the imaging library. |
 | `imaging/` | Reading DICOM, NIfTI, NRRD, masks and surfaces; orientation; de-identification; registration; resampling. |
@@ -56,9 +56,9 @@ places; its own documentation is in `frontend/node_modules/next/dist/docs/`, and
 | `meshing/` | Masks to surfaces and back, surface checks, the binary mesh format. |
 | `samples/` | The two demonstration cases. |
 
-`imaging/`, `segmentation/`, `meshing/` and `samples/` form a library that knows nothing about users,
-cases or the database. It may not import from the rest of the package; the platform reaches it only
-through `engine.py`. The platform tests replace that door with a small stand-in
+`imaging/`, `segmentation/`, `meshing/` and `samples/` form a library that knows nothing about users, cases or
+the database. It may not import from the rest of the package; the platform calls it only through `engine.py`
+and shares the types in `imaging/types.py` with it. The platform tests replace that door with a small stand-in
 (`tests/platform/fake_imaging.py`), which is why they are fast.
 
 ### Frontend (`frontend/src`)
@@ -66,17 +66,17 @@ through `engine.py`. The platform tests replace that door with a small stand-in
 | Path | Content |
 |---|---|
 | `app/` | Routes: public pages, sign-in, dashboard, case pages, administration, help, the workstation. |
-| `components/ui/` | The UI kit. Every control in the application comes from here. |
-| `components/` (others) | Page components: shell, cases, case, auth, admin, help, landing. |
+| `components/ui/` | The UI kit. Most controls in the application come from here. |
+| `components/` (others) | Page components: shell, cases, case, auth, settings, admin, help, landing. |
 | `lib/api/` | Typed API client and the types of `docs/API.md`. |
 | `lib/geometry/` | Mesh algorithms. They run in a Web Worker and are tested without a browser. |
-| `lib/surgery/` | Surgical geometry: flaps, bone flaps, corridors, trajectories, implants, the screw check. |
+| `lib/surgery/` | Surgical geometry: flaps, bone flaps, corridors, drilling, resection, exposure, the screw check. |
 | `lib/masks/` | Voxel operations for manual segmentation. |
 | `workstation/engine/` | WebGL2 renderer: slices, volume, meshes, overlays, one context for all panes. |
 | `workstation/state/` | Stores: the plan document, view, selection, analysis, saving. |
 | `workstation/masks/` | Sending the edits of masks, the server's answers to that, the copy that takes edits which the server refuses, and the list of segmentations after a refresh. The state of what is edited is in `state/masks.ts`, the loaded voxels and their version in `MaskStore` (`workstation/session.ts`). |
 | `workstation/tools/` | Pointer tools; `catalog.ts` lists them with their modes and shortcuts. |
-| `workstation/panels/`, `timeline/`, `views/` | The panels around the viewport. |
+| `workstation/panels/`, `timeline/`, `views/` | The panels around the viewport, and the panes of the viewport itself (`views/`). |
 
 ## Rules of the code
 
@@ -94,17 +94,18 @@ through `engine.py`. The platform tests replace that door with a small stand-in
 - **Nothing leaves the workstation unsaved.** The link back and the Back button go through the same question
   (`state/workspace.ts`). `lib/history-steps.ts` has to hear of a step in the history before the router does, so
   the root layout loads it.
-- **Heavy geometry never runs on the main thread.** Use the worker client in `lib/geometry`; results
-  are transferred, so do not keep a reference to arrays you sent. A call ends after 10 minutes at the
-  latest (`rpc.ts`). Run it in `busy()` (`workstation/state/operations.ts`), which shows what is going
-  on and lets the user stop it. **Stop** is offered only while `session().geometry` has open calls
-  (`workstation/calculations.ts`): work on `session().background`, loading, storing and requests to the
-  server cannot be stopped. A task that catches errors of the engine calls `going()`, which `busy()`
-  hands to it, before it writes anything; one that is given `going` through `contextFor()` ends at its next
-  `context.mesh()`. Calls through `uncounted()` neither offer **Stop** nor belong to the task that is stopped: the
-  strokes of the drill and the aspirator use it, and `state/carving.ts` repeats them after the engine was started again.
+- **Heavy geometry never runs on the main thread.** Use the worker client in `lib/geometry`. Arguments are
+  copied and results are moved, so a function in the worker must not keep arrays that it has returned. A call
+  ends after 10 minutes at the latest (`rpc.ts`). Run it in `busy()` (`workstation/state/operations.ts`),
+  which shows what is going on and lets the user stop it. **Stop** is offered only while `session().geometry`
+  has open calls (`workstation/calculations.ts`): work on `session().background`, loading, storing and
+  requests to the server cannot be stopped. A task that catches errors of the engine calls `going()`, which
+  `busy()` hands to it, before it writes anything; one that is given `going` through `contextFor()` ends at
+  its next `context.mesh()`. Calls through `uncounted()` neither offer **Stop** nor belong to the task that is
+  stopped: the strokes of the drill and the aspirator use it, and `state/carving.ts` repeats them after the
+  engine was started again.
 - **No patient data in browser storage.** Nothing goes to `localStorage` or IndexedDB except
-  preferences of the interface.
+  preferences of the interface and, for unfinished uploads, the random ids of upload, case and user.
 - **Words.** American English, plain words, the same term for the same thing (`services/wording.py`
   and `lib/labels.ts` hold the labels shared by reports and screens).
 - Python: `ruff` with a line length of 110, type hints everywhere. TypeScript: strict, ESLint 9 with
@@ -124,18 +125,18 @@ python3 -m pytest -n 3
 |---|---|---|
 | (none) | Default suite | `python3 -m pytest -n 3` |
 | `slow` | More than about ten seconds, for example whole sample cases and registrations of computed scans | `python3 -m pytest -m slow` |
-| `network` | Downloads public de-identified data first | `python3 scripts/fetch_public_data.py`, then `python3 -m pytest -m network` |
-| `real_library` | Runs the platform with the real imaging library instead of the stand-in | `python3 -m pytest -m real_library` |
+| `network` | Asks the public archive for its studies and downloads one small de-identified series | `python3 -m pytest -m network` |
+| `real_library` | Runs the platform with the real imaging library instead of the stand-in. Part of the default suite | Only these: `python3 -m pytest -m real_library` |
 
 The platform tests use SQLite. To run them on PostgreSQL, set `NEUROPTRA_TEST_DATABASE_URL` to a
 database that the tests may empty.
 
 `tests/platform` covers the HTTP interface, access rules, sessions, encryption, the audit trail, jobs,
-exports and retention, including the security tests named in `docs/SECURITY.md`. `tests/imaging`
+exports and retention, including most of the security tests named in `docs/SECURITY.md`. `tests/imaging`
 covers the library with synthetic images whose true answer is known.
 
-`scripts/validate_imaging.py` measures the library on public data and writes the figures quoted in
-`docs/validation/`.
+`scripts/validate_imaging.py` measures import, registration and surfaces on public data and prints the
+tables of `docs/validation/imaging.md`.
 
 ### Frontend
 
@@ -146,7 +147,8 @@ npm run typecheck && npm run lint && npm test
 
 `npm test` runs Vitest: the geometry engine, surgical geometry, mask operations, stores, helpers and
 pages. Pages are rendered to text without a browser; `src/components/page.fixtures.ts` has the helpers and
-explains how to use them. Vitest swallows `console.log`; write to a file when you need output from a test.
+explains how to use them. Vitest shows `console.log` in a terminal. When a coding
+agent runs it, it hides the output of tests that pass; `npm test -- --silent=false` shows it.
 
 ### Browser tests
 
@@ -176,10 +178,12 @@ happened when this was written.
 
 ### A structure
 
-Add it to `segmentation/catalogue.py` (key, label, group, color, default opacity). The key becomes
-available in the API, the interface and the exports. If a method can find it, register the method in
-`segmentation/offers.py` with the images it needs and with what it yields: `automated` or `estimated`.
-A structure without a method can still be drawn, imported or produced by a trained model.
+Add it to `segmentation/catalogue.py` (key, label, group, region, color, default opacity, whether it is
+critical). The key becomes available in the API, the interface and the exports. In `workstation/state`,
+`anatomy.ts` tells by the key which tissue it is for the tools, and `plan-data.ts` whether a new plan marks it
+as critical. If a method can find it, register the method in `segmentation/offers.py` with the images it needs
+and with what it yields: `automated` or `estimated`. A structure without a method can still be drawn, imported
+or produced by a trained model.
 
 ### An automatic method
 
@@ -190,8 +194,9 @@ every result), test it with synthetic images in `tests/imaging`, and add its fig
 
 ### A trained model
 
-No code is needed. A model is a folder with a `neuroptra-model.json` in `NEUROPTRA_MODELS_DIR`; it runs
-in its own process and its own Python environment. `docs/AI_MODELS.md` has the format.
+No code is needed. A model is a folder with a `neuroptra-model.json` in `NEUROPTRA_MODELS_DIR`; it runs in its
+own process, and in its own Python environment if `NEUROPTRA_MODELS_PYTHON` names one. `docs/AI_MODELS.md` has
+the format.
 
 ### A tool in the workstation
 
@@ -201,13 +206,13 @@ A tool that changes anatomy records an operation in the active step of the plan
 (`state/surgery.ts`, `state/operations.ts`); the geometry itself belongs in `lib/surgery` or
 `lib/geometry`, with tests.
 
-A tool that changes a surface gets it from `editable()` (`state/edit.ts`) together with the start of the
-work: the step, the version and the position. It hands that start to `commitEdit()`, or what it read to
-`commit()`. Both compare it with the plan as it is by then (`state/target.ts`), also when saving has
-replaced an id in the meantime. They put the result into the step in which the tool was started, or refuse
-it when something the tool had read was changed. Everything else that waits between reading and writing the
-plan uses the same module. A tool works on the surface as it lies in the case, so that every length is in
-millimeters also for a structure that was scaled.
+A tool that changes a surface gets it from `editable()` (`state/edit.ts`) together with the start of the work:
+the step, the version and the position. It hands that start to `commitEdit()`, or what it read to `commit()`.
+Both compare it with the plan as it is by then (`state/target.ts`), also when saving has replaced an id in the
+meantime. They put the result into the step in which the tool was started, or into a new one after it
+(`startsStep()`), or refuse it when something the tool had read was changed. Everything else that waits
+between reading and writing the plan uses the same module. A tool works on the surface as it lies in the case,
+so that every length is in millimeters also for a structure that was scaled.
 
 A tool that corrects the reconstruction uses `correctable()` instead. It also asks `whyNotCorrect()`
 (`state/protected.ts`), which knows the locks of the other steps and the surfaces that only the owner may

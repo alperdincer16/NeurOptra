@@ -143,12 +143,22 @@ def fill_holes(mask: Bits) -> Bits:
 # ----------------------------------------------------------------------------------- components
 
 _TOUCHING = np.ones((3, 3, 3), dtype=bool)
+_PORTION = 1 << 24  # voxels that are counted at once: numpy copies them, with eight bytes for each
+
+
+def voxels_of(labels: npt.NDArray[np.int32], count: int) -> npt.NDArray[np.int64]:
+    """How many voxels have each of the labels 0 to ``count``."""
+    flat = labels.reshape(-1)
+    sizes = np.zeros(count + 1, dtype=np.int64)
+    for start in range(0, flat.size, _PORTION):
+        sizes += np.bincount(flat[start : start + _PORTION], minlength=count + 1)
+    return sizes
 
 
 def label(mask: Bits, *, corners: bool = False) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int64]]:
     """Numbers the separate pieces of a mask. Also returns their sizes; entry 0 is set to zero."""
-    labels, _ = ndimage.label(mask, _TOUCHING if corners else None)
-    sizes = np.bincount(labels.reshape(-1))
+    labels, count = ndimage.label(mask, _TOUCHING if corners else None)
+    sizes = voxels_of(labels, count)
     sizes[0] = 0
     return labels, sizes
 

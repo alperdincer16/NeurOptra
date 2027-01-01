@@ -70,7 +70,7 @@ export const segmentation: HelpTopic = {
           <p>Hemispheres, lobes, cerebellum and brainstem are placed with the help of an average head that is matched with your MRI. If it fits only weakly, these parts are refused, and brain, ventricles, scalp and skull ask you, as the first of their limits, to check that front, back, top and bottom of the image are where its markers say. Wrong directions in the headers of an image are the usual cause. If the directions are right, outline the parts by hand. If the average head does not fit at all, nothing is made from that series.</p>
           <p>Tumor, edema, veins, cranial nerves and all structures of the spine have to be drawn or imported, and fiber tracts imported. The operator of your server can add trained models that find more; see <Link href="/help/administration#system">System and AI models</Link>.</p>
           <p>A <strong>Functional area</strong>, for speech or movement, comes from an activation map: show the map in the workstation, make a new segmentation with this structure, choose <strong>Threshold</strong>, and build the surface. It is critical from the start, so paths are compared with it.</p>
-          <p>Nothing can be found automatically on a series with fewer than 10 slices, with slices more than 7 mm apart, or with several images over time. A CT needs Hounsfield units.</p>
+          <p>Nothing can be found automatically on a series with fewer than 10 slices, with slices more than 7 mm apart, with several images over time or in several directions, or with less than 6 cm of the body in one direction. For an MR angiogram, 3 cm are enough. A CT needs Hounsfield units.</p>
         </>
       ),
     },

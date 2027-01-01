@@ -34,12 +34,13 @@ limit_req_zone $neuroptra_sender zone=neuroptra_sign_in:10m rate=60r/m;
 limit_req_zone $neuroptra_sender zone=neuroptra_email:10m rate=10r/m;
 limit_req_status 429;
 
-server_tokens off;
-
 # ---- Unencrypted requests are sent to the encrypted address
+# The line on server_tokens is in every server. The nginx.conf of a distribution often has one for all of
+# them, and nginx does not accept a second one there.
 server {
     listen 80 default_server;
     server_name _;
+    server_tokens off;
     access_log /dev/stdout neuroptra;
 
     location / {
@@ -51,6 +52,7 @@ server {
 server {
     listen 443 ssl default_server;
     server_name _;
+    server_tokens off;
     access_log /dev/stdout neuroptra;
     ssl_reject_handshake on;
     return 421;
@@ -61,6 +63,7 @@ server {
     listen 443 ssl;
     http2 on;
     server_name ${SERVER_NAME};
+    server_tokens off;
     access_log /dev/stdout neuroptra;
 
     # The certificate with all intermediate certificates, and the key that belongs to it

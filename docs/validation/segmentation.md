@@ -34,9 +34,9 @@ What a person has to check, because the software cannot:
   follow this patient's furrows and say nothing about function.
 
 "Automated" means that the border was found in the patient's own voxels. "Estimated" means that an average
-head or a rule supplied part of it. Every mask in the program names its kind, method, version, confidence
-and limits. The confidence is a measured share that its text explains, not a probability that the mask is
-right.
+head or a rule supplied part of it. Every mask in the program names its kind, method, version and limits, and
+a confidence where the method can measure one. Vessels from an angiogram, for example, have none. The
+confidence is a measured share that its text explains, not a probability that the mask is right.
 
 ## Data
 
@@ -325,7 +325,7 @@ On a computer with four cores that other programs used as well. Memory is the ma
 | CT, all structures (7 series, commit 927ef2d) | 9 to 34 s | 9 to 27 s | 2.1 GB |
 | MR angiogram, arteries (8 series) | 4 to 20 s | not measured | 1.8 GB |
 | CT with 683 slices of 0.3 mm, arteries and veins | 61 s | not measured | 1.8 GB |
-| T1 with contrast agent, venous sinuses (4 series) | 32 to 103 s | not measured | 2.0 GB |
+| T1 with contrast agent, venous sinuses (4 series) | 32 to 63 s | not measured | 2.0 GB |
 
 An MR angiogram of 1024 x 1024 x 280 voxels needed 24 s and 2.7 GB, and 3.5 GB when its values were stored as
 floating-point numbers.
@@ -353,11 +353,11 @@ floating-point numbers.
 
 * **Scalp and skull from MR were never compared with a CT on thin slices**, the only ones they are offered
   for.
-* **An average head that lies wrongly on an MR can go unnoticed**, for example when the headers name a
-  wrong direction. The program measures how well the average head fits, from 0 to 1. Below 0.48 it refuses
-  hemispheres, lobes, cerebellum and brainstem, because wrong borders and sides are hard to see on the
-  slices. It still makes brain, ventricles, scalp and skull, with a warning as the first of their limits.
-  Below 0.36 it refuses everything.
+* **An average head that lies wrongly on an MR can go unnoticed**, for example when the headers name a wrong
+  direction. The program measures how well the average head fits, from 0 to 1. Below 0.48 it refuses
+  hemispheres, lobes, cerebellum, brainstem and the large venous sinuses, because wrong borders and sides are
+  hard to see on the slices. It still makes brain, ventricles, scalp and skull, with a warning as the first of
+  their limits. Below 0.36 it refuses everything.
 * **These two values rest on few images.** With right headers, 30 public series and four of the clinical
   examination reached 0.49 to 0.73. The lowest was a T1 with contrast agent of a person with a brain
   tumor. For a test, the headers of three public heads were given six wrong directions each. Three times
@@ -370,8 +370,10 @@ floating-point numbers.
   through the whole program. The parts were refused, but brain, ventricles, scalp and skull were made with
   the warning. The checks that scalp and skull have of their own did not notice that the head was upside
   down.
-* **For CT, the match with the average head is not checked at all.** If it fails, the skull base begins at
-  the wrong place, and the ventricles are looked for in the wrong place.
+* **For CT, nothing tells a wrong match with the average head from a right one.** The program also tries the
+  other directions of the head, and the masks say so when the head lies turned by more than 45 degrees. If the
+  match still fails, the skull base begins at the wrong place, and the ventricles are looked for in the wrong
+  place.
 * **The lower edge of the vault comes from the average head**, in MR and in CT. It does not follow the
   frontal sinus and the orbits of this patient.
 * **On a CT with contrast agent, some vessels get into the mask of the skull**, because they can be as dense

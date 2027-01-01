@@ -1,9 +1,9 @@
 /** The keys, as the window hears them while the workstation is open. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Series } from '@/lib/api/types';
+import type { Measurement, Series, Trajectory } from '@/lib/api/types';
 import { useShortcuts } from './shortcuts';
 import { useCase } from './state/case';
-import { currentStage, openPlan } from './state/plan';
+import { changeStage, currentStage, openPlan, undo } from './state/plan';
 import { useUi } from './state/ui';
 import { frameOf, resetView, setView, view } from './state/view';
 import { player, showPosition, usePlayer } from './timeline/player';
@@ -130,4 +130,25 @@ it('the keys for the panels bring the controls back with that panel open', () =>
     press(name);
     expect(useUi.getState().panels[panel]).toBe(false);
   }
+});
+
+it('Delete takes the margins that were kept from a path along, as its menu does', () => {
+  const path = (id: string) => ({ id, name: id, entry: [0, 0, 0], target: [0, 0, 9] }) as unknown as Trajectory;
+  const value = (id: string, trajectory_id: string | null) => ({ id, kind: 'margin', label: id, trajectory_id }) as unknown as Measurement;
+  const left = () => [currentStage().trajectories.map((t) => t.id), currentStage().measurements.map((m) => m.id)];
+  changeStage('Plan', (stage) => ({ ...stage, trajectories: [path('a'), path('b')], measurements: [value('of a', 'a'), value('of b', 'b'), value('distance', null)] }));
+  setView({ selectedTrajectory: 'a' });
+  press('Delete');
+  expect(left()).toEqual([['b'], ['of b', 'distance']]);
+  expect(view().selectedTrajectory).toBeNull();
+  undo();
+  expect(left()).toEqual([['a', 'b'], ['of a', 'of b', 'distance']]);
+
+  setView({ selectedTrajectory: null, selectedMeasurement: 'distance' });
+  press('Delete');
+  expect(left()).toEqual([['a', 'b'], ['of a', 'of b']]);
+  useCase.setState({ readOnly: true });
+  setView({ selectedTrajectory: 'b' });
+  press('Delete');
+  expect(left()[0]).toEqual(['a', 'b']);
 });

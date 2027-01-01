@@ -57,8 +57,9 @@ NeurOptra, but most models are too slow without one.
 
    Every model is listed there with the reason if it cannot be used.
 
-With Celery, both settings and the folder are needed on the API server **and** on the workers. The
-API server only reads the descriptions; it does not need the AI libraries or a graphics processor.
+With Celery, `NEUROPTRA_MODELS_DIR` and the folder are needed on the API server **and** on the workers,
+`NEUROPTRA_MODELS_PYTHON` only on the workers. The API server only reads the descriptions; it does not
+need the AI libraries or a graphics processor, and the list does not say whether the workers have them.
 
 ## The description
 
@@ -94,20 +95,22 @@ API server only reads the descriptions; it does not need the AI libraries or a g
 | `id` | Short, unique: lower-case letters, digits, `.`, `_`, `-` |
 | `name`, `version` | Shown to users and stored with every mask |
 | `format` | `monai-bundle`, `nnunet` or `command` |
-| `license`, `intended_use`, `source` | Shown to administrators. Many published models forbid clinical or commercial use |
+| `license`, `intended_use` | Shown to administrators. Many published models forbid clinical or commercial use |
+| `source` | Where the model comes from. Optional. Only `GET /api/system/capabilities` returns it; no page shows it |
 | `inputs` | One entry per channel, in the order the model expects. The first is the series the user segments. `sequences` lists what is accepted, best first: `T1`, `T1C`, `T2`, `FLAIR`, `DWI`, `ADC`, `SWI`, `CT`, `CTA`, `MRA`, `MRV`, `PD` |
 | `outputs` | What the result means. `structure` is a key of the structure catalogue (`GET /api/system/structures`). Either `labels` of a label map, or `channel` of a result with several channels (counted from 0), optionally without the voxels of `without_channels` |
 | `limitations` | Stored with every mask and shown wherever its origin is shown |
-| `files` | SHA-256 checksums. The model is refused if one of these files was changed. Name at least the weights. For MONAI bundles and commands, the checksum that is stored with each result covers every file of the folder, named here or not |
+| `files` | SHA-256 checksums. The model is refused if one of these files was changed. Name at least the weights. For MONAI bundles and commands, the checksum that is stored with each result covers every file of the folder, named here or not, except hidden ones and `__pycache__` |
 | `max_spacing_mm` | Coarsest slices it is offered for. Default 6 |
 | `min_extent_mm` | Smallest field of view along every axis. Default 100 |
 | `orientation` | Direction of the voxel axes the model was trained with, such as `RAS` (default) or `LPS`. MONAI bundles usually turn the images themselves |
-| `gpu` | `required`, `recommended` (default) or `no`. With `required` it is not offered on a machine without one |
-| `timeout_minutes` | It is stopped after this time. Default 60 |
+| `gpu` | `required`, `recommended` (default) or `no`. With `required` it is not offered on a machine without one. With Celery it is offered all the same, and the job says that the processor is missing |
+| `timeout_minutes` | It is stopped after this time. Default 60. The whole job may not take longer than `NEUROPTRA_JOB_MAX_MINUTES` (180) |
 | `priority` | The highest wins when several models offer the same structure. Default 0 |
 
 If a model needs several sequences, NeurOptra uses the series of the case that are aligned with the
-segmented one, and brings them onto its grid. Series that were not registered are not used.
+segmented one, and brings them onto its grid. Images of one examination usually count as aligned. Others
+have to be registered first, and the registration has to be accepted.
 
 **MONAI bundles** may also have `config_file` (default `configs/inference.json`), `meta_file`
 (`configs/metadata.json`), `image_key` (`image`) and `overrides`, which replaces entries of the
@@ -128,8 +131,10 @@ use `command` and prepare them in your script.
 
 `{input}` is the first image, `{input_0}`, `{input_1}` and so on are all of them, `{output}` is the
 NIfTI file to write, `{model}` the folder of the model, `{python}` the interpreter from
-`NEUROPTRA_MODELS_PYTHON`, and `{device}` either `cuda` or `cpu`. If the result contains values between
-0 and 1, NeurOptra takes them as probabilities, marks voxels above 0.5 and shows their mean as confidence.
+`NEUROPTRA_MODELS_PYTHON`, and `{device}` either `cuda` or `cpu`. If an output is described with
+`channel` and the result contains values between 0 and 1, NeurOptra takes them as probabilities, marks voxels
+above 0.5 and shows their mean as confidence. With `labels`, values are only rounded to whole numbers, and
+there is no confidence.
 
 ## Security
 

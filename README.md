@@ -41,7 +41,7 @@ NeurOptra says in the interface when a function is not available. In short:
 | Structures that the images cannot show (for example bone in MR) | Other images. Where a method can only estimate, the result is labeled *Estimated*. Nothing is invented. |
 | Fiber tracts and activation maps | Import of a tractography or an fMRI result computed elsewhere; NeurOptra does not compute them from raw DTI or fMRI. It measures how far fibers are from a planned path, the tumor and the cavity. An activation map is shown on the images; a threshold turns it into a mask and a surface, which is measured like any other structure. |
 | Tissue behavior (brain shift, retraction forces, bleeding) | Not simulated. Retraction and flaps are geometric. A biomechanical model would be new work. |
-| Production operation | PostgreSQL, Redis and Celery workers, object storage, a reverse proxy with TLS, mail, backups: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). |
+| Production operation | PostgreSQL, Redis and Celery workers, a directory or an S3-compatible bucket for the files, a reverse proxy with TLS, mail, backups: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). |
 | Use with patients | Clinical validation, a quality system and regulatory work that have not been done. |
 
 [docs/VALIDATION.md](docs/VALIDATION.md) lists what was measured, on which data, and the known limits
@@ -49,7 +49,7 @@ of each algorithm.
 
 ## Try it on your machine
 
-Requirements: Python 3.11 or newer (tested with 3.13) and Node.js 20 or newer.
+Requirements: Python 3.11 or newer (tested with 3.13) and Node.js 22.12 or newer (tested with 22 and 24).
 
 ```bash
 cd backend

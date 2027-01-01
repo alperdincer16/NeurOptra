@@ -26,8 +26,8 @@ export const workstation: HelpTopic = {
               ['At the bottom edge', 'What the active tool expects next, and work that is still running'],
             ]}
           />
-          <p>Choose <strong>Layout</strong> to arrange the views, or to hide a panel. <strong>Compare images</strong> shows two series in the same plane; choose the second one on the right, under <strong>Second pane</strong>. <strong>Compare steps</strong> shows two steps or plans in 3D. Drag the lines between the areas to resize them. <Kbd>Z</Kbd> enlarges the view you clicked last, and brings the others back. <strong>Only the views</strong>, or <Kbd>Shift</Kbd> <Kbd>Z</Kbd>, puts away all bars and panels until you choose <strong>Show all controls</strong> at the bottom edge.</p>
-          <p>In a small window, such as on a tablet, the workstation opens with the views alone. The three buttons at the top open a panel; those at the sides then lie over the views, one at a time.</p>
+          <p>Choose <strong>Layout</strong> to arrange the views, or to hide a panel. <strong>Compare images</strong> shows two series in the same plane; choose the second one on the right, under <strong>Second pane</strong>. <strong>Compare steps</strong> shows two steps or plans in 3D. Drag the lines between the areas to resize them. <Kbd>Z</Kbd> enlarges the view that the pointer was in last, and brings the others back. <strong>Only the views</strong>, or <Kbd>Shift</Kbd> <Kbd>Z</Kbd>, puts away all bars and panels until you choose <strong>Show all controls</strong> at the bottom edge.</p>
+          <p>In a small window, such as on a tablet, the workstation opens with the views alone. The three buttons at the top open a panel; in a window narrower than 700 pixels, the menu <strong>Layout</strong> does. The panels at the sides then lie over the views, one at a time.</p>
         </>
       ),
     },
@@ -59,7 +59,8 @@ export const workstation: HelpTopic = {
               ['Click with Navigate', 'Place the crosshair and select the structure', 'Place the crosshair'],
               ['Double-click with Navigate', 'Turn the model around this point from now on', ''],
               ['Right button, drag', 'Turn the model while a tool is active', 'Change contrast and brightness'],
-              ['Middle button, or Shift and right button, drag', 'Move the view', 'Move the image'],
+              ['Middle button, drag', 'Move the view', 'Move the image'],
+              ['Shift and right button, drag', 'Move the view', 'Change contrast and brightness'],
               ['Wheel', 'Zoom', 'Scroll through the slices, one for each notch. With Ctrl: zoom'],
               ['Alt and wheel', 'Change the size of the brush, burr or outline', 'Change the size of the brush or burr'],
               ['Two fingers', 'Move, zoom and turn', 'Move and zoom'],
@@ -78,7 +79,7 @@ export const workstation: HelpTopic = {
         <>
           <ToolTable groups={['view']} />
           <p>The menu <strong>Views</strong> in the corner of the 3D view shows the whole model from each of its six sides, and in the surgeon’s line of sight in common approaches. It can also <strong>Show everything</strong> and switch to a <strong>Parallel projection</strong>, in which sizes do not depend on the distance. On the tab <strong>Views</strong> below, <strong>Save this view</strong> keeps a view under a name.</p>
-          <p>The selected structure and the one under the pointer are named. <strong>Names of structures</strong> on the right, or <Kbd>Shift</Kbd> and <Kbd>L</Kbd>, names all structures in view. Exported pictures have the names that you see; reports and videos have none.</p>
+          <p>The selected structure and the one under the pointer are named. <strong>Names of structures</strong> on the right, or <Kbd>Shift</Kbd> and <Kbd>L</Kbd>, names all structures in view. When all names are shown, exported pictures have them, too; reports and videos have none.</p>
         </>
       ),
     },
@@ -111,7 +112,7 @@ export const workstation: HelpTopic = {
       title: 'Structures in 3D',
       body: (
         <>
-          <p>Every row under <strong>Structures</strong> has an eye to hide the structure, its color, its name, a slider for opacity, and a lock. A lock belongs to the step: no tool changes the structure there. The menu of a row can isolate, rename, duplicate and remove the structure, move it to another group of the list, and mark it as <strong>Critical structure</strong>, so that trajectories warn about it.</p>
+          <p>Every row under <strong>Structures</strong> has an eye to hide the structure, its color, its name, a slider for opacity, and a lock. A lock belongs to the step: no tool changes the structure there. The menu of a row can isolate, rename and duplicate the structure, move it to another group of the list, and mark it as <strong>Critical structure</strong>, so that trajectories warn about it. <strong>Remove from this step</strong> takes it out of the step that you see; <strong>Delete from the case</strong> deletes the surface with all its versions, for everybody. Only the owner of the case can delete a surface that was built from its images.</p>
           <p>A dot marks what a surgical step changed or created, and <strong>est.</strong> an estimate. A warning sign means that the structure was drawn on a series that is not aligned with the reference series, or that its mask was changed or its series moved after the surface was made. A line above the list counts the structures that nobody has compared with the images; <strong>Review</strong> leads to them.</p>
           <p>To look inside:</p>
           <ul>
@@ -120,6 +121,7 @@ export const workstation: HelpTopic = {
             <li><strong>Image in 3D</strong> on the right adds the slices to the 3D view, or shows the image itself as <strong>Volume rendering</strong>. A click on it sets the crosshair on what you see there.</li>
             <li><strong>Light</strong> on the right sets how bright the surfaces are lit, and whether the light comes from the camera or stays above the patient’s head.</li>
           </ul>
+          <p>In the mode <strong>Segment</strong>, the right side shows the masks instead of these settings.</p>
         </>
       ),
     },
@@ -171,8 +173,8 @@ export const workstation: HelpTopic = {
               ['Versions', 'Compare the shown version with another in colors, or use an earlier one'],
             ]}
           />
-          <p>An edit of a reconstruction applies to every step that shows the structure as reconstructed, so it is refused while one of them has the structure locked. The original stays in the list of versions. The tools say how far the surface has moved where that can be measured, and warn when it is more than 1 mm or when the volume changes by more than 5%; an open structure is measured as if its openings were closed. While something is being calculated, you can end it with <strong>Stop</strong> in the note at the top of the views; stopping changes nothing, and strokes of the drill or the aspirator that you made meanwhile are kept. Loading, saving and work of the server cannot be stopped.</p>
-          <p>Moving a structure, dividing it, and merging it with another are different: they belong to the step in which you do them and count as simulated, because the anatomy of the patient does not look like that. In the first step they open a new one.</p>
+          <p>An edit of a reconstruction applies to every step that shows the structure as reconstructed, so it is refused while one of them has the structure locked. The original stays in the list of versions. Tools that are meant to keep the shape say how far the surface has moved, and warn when it is more than 1 mm or when the volume changes by more than 5%; an open structure is measured as if its openings were closed. While something is being calculated, you can end it with <strong>Stop</strong> in the note at the top of the views; stopping changes nothing, and strokes of the drill or the aspirator that you made meanwhile are kept. Loading, saving and work of the server cannot be stopped.</p>
+          <p>Moving a structure, dividing it, and merging it with another are different: they belong to the step in which you do them and count as simulated, because the anatomy of the patient does not look like that. In the first step they open a new one. Where a step shows a structure changed or moved, the tools above change it in that step only, and this counts as simulated as well.</p>
         </>
       ),
     },
@@ -181,7 +183,7 @@ export const workstation: HelpTopic = {
       title: 'Saving and resuming',
       body: (
         <>
-          <p>Your work is saved a few seconds after each change. The top bar shows <strong>Saved</strong>, or <strong>Not saved</strong> when the server cannot be reached. In that case your work stays in the window and is saved as soon as possible: leave the window open. A segmentation that was changed or deleted elsewhere is not saved by itself; it waits for your decision.</p>
+          <p>Your work is saved a few seconds after each change. The top bar shows <strong>Saved</strong>, or <strong>Not saved</strong> when the server cannot be reached. In that case your work stays in the window and is saved as soon as possible: leave the window open. If the server refuses to store something, for example because the storage is full, point at the words to see the reason, and click them to try again once that is settled. A segmentation that was changed or deleted elsewhere is not saved by itself; it waits for your decision.</p>
           <p>When you leave the workstation, also with the Back button of the browser, your changes are saved first, and you are asked if something cannot be saved. When you open the case again, it shows the plan, the step and the views where you stopped. Undo covers the last 200 changes since you opened the plan. For anything older, the tab <strong>History</strong> lists the saved versions.</p>
           <p>If somebody else has changed the same plan, NeurOptra asks what to do: keep your version as a new plan, or discard it and open theirs.</p>
           <p>In a case that was shared with you for viewing you can look around and measure, but nothing is stored.</p>

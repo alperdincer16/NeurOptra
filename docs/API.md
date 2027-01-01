@@ -26,8 +26,9 @@ A running backend serves the generated OpenAPI document at `/api/openapi.json`
 | series RAS | right-handed patient space, millimetres, +x Right, +y Anterior, +z Superior |
 | **case world** | the series RAS of the case's *reference series*. **Every mesh vertex, point, trajectory, measurement and streamline in the system is in case world.** |
 
-* Volumes are stored and served re-ordered to closest-canonical RAS+ axes. No resampling happens;
-  an oblique acquisition keeps its obliquity in `affine`.
+* Volumes are stored and served re-ordered to closest-canonical RAS+ axes, without resampling; an oblique
+  acquisition keeps its obliquity in `affine`. Only DICOM slices of a tilted gantry or at uneven distances are
+  interpolated to a regular grid at the import, with the warning `gantry_tilt` or `uneven_spacing`.
 * `Series.affine`: 4×4 row-major, voxel → series RAS.
 * `Series.to_world`: 4×4 row-major, series RAS → case world. Identity for the reference series and for the
   rest of its examination: series with the same DICOM FrameOfReferenceUID or, where a file names none, with
@@ -124,9 +125,9 @@ Without a mail server, register (except by invitation), resend-verification and 
 by default), so that their duration does not show whether an account exists.
 
 Lockout: 5 failures per account in 15 min, and 30 per client address, where all addresses of an IPv6 /64
-network count as one. Codes of the second factor have a limit of their own, also 5. Password policy: at
-least 12 characters, not containing the email's local part, not in the bundled common-password list.
-Argon2id.
+network count as one. Codes of the second factor have a limit of their own, also 5. Password policy: 12 to 256
+characters, not containing the email's local part, not in the bundled common-password list, and neither a
+short unit repeated nor a straight run such as `abcdefghijkl`. Argon2id.
 
 ### Account
 
@@ -149,7 +150,7 @@ Somebody who lost both the phone and the recovery codes needs an administrator o
 
 ### Institution administration (role `admin`)
 
-Everybody else gets 403 `admin_only`.
+Everybody else gets 403 `admin_only`, and 404 on the routes that name a member or an invitation.
 
 | Method | Path | Body → Response |
 |---|---|---|
@@ -221,7 +222,7 @@ Resumable and chunked. Chunks are encrypted at rest the moment they arrive. All 
 
 | Method | Path | Body → Response |
 |---|---|---|
-| POST | /cases/{id}/uploads | `{files: [{name, size}], options: UploadOptions}` → 201 `Upload` |
+| POST | /cases/{id}/uploads | `{files: [{name, size}], options: UploadOptions}`, up to 16 MB → 201 `Upload` |
 | GET | /cases/{id}/uploads | Uploads of this case that were not finished, newest first: `[{id, status: "receiving"\|"failed", created_by, created_at, expires_at, file_count, total_bytes, received_bytes}]` |
 | GET | /uploads/{id} | `Upload` |
 | PUT | /uploads/{id}/files/{file_id}/chunks/{index} | raw bytes; optional `X-Chunk-SHA256` (mismatch 422 `checksum_mismatch`). Idempotent. 204. 413 `quota_exceeded` when the storage of the owner has filled up since the upload was announced |
@@ -234,14 +235,16 @@ files: [{id, name, size, chunks, received: int[]}], options, expires_at}`
 `UploadOptions = {deidentify: bool = true, kind: "auto"|"mask"|"activation" = "auto", sequence?: Sequence,
 reference_series_id?: string, mesh_space: "auto"|"RAS"|"LPS" = "auto", mesh_unit: "mm"|"cm"|"m" = "mm"}`
 
-* A chunk has `chunk_size` bytes, the last one of a file the rest. Any other length is 422.
-* Every chunk moves `expires_at` (24 h by default). After that time 410 `upload_expired`, and after the end of
-  an upload 409 `upload_closed`.
+* A chunk has `chunk_size` bytes, the last one of a file the rest. A shorter one is 422, a longer one 413
+  `payload_too_large`.
+* Every chunk moves `expires_at` (24 h by default). After that time 410 `upload_expired`, and 404 once the hourly
+  cleanup has removed the upload. After the end of an upload 409 `upload_closed`.
 * `status: "failed"`: after a problem of the server the files are kept until `expires_at`, and `complete` starts
   the import again. If the files themselves could not be read, they are deleted, and `complete` answers 409
   `upload_closed`.
 * `files[].name` is the relative path without anything that could lead out of a folder. Files of different
-  folders stay apart, and names that would be the same get a number, as in `a/IM1 (2)`.
+  folders stay apart, and names that would be the same get a number, as in `a/IM1 (2)`. With `deidentify` they are
+  replaced (`file_0001.dcm`) as soon as the import has used the files or the upload is given up.
 * Limits: 413 `too_many_files`, `file_too_large`, `upload_too_large`, and `quota_exceeded` for the storage of
   the owner of the case. Only empty files: 422 `empty_upload`.
 * `deidentify` is always true if the institution of the owner demands it.
@@ -261,13 +264,15 @@ were made, or if the mark `SOURCE` of a surface, also of a single one, names `un
 `sources_unknown`. The note `facing_unknown` says that a surface has too many
 closed parts that face inward to find out which of them are cavities, so its volume may be wrong.
 
-Files that belong together (`.hdr` and `.img`, `.nhdr` and its data file, `.gltf` and `.bin`, an image
-and its `bval`/`bvec` or JSON description, a label map and its `<name>_labels.json` with the names and structures)
-must lie in the same folder of the same upload or archive.
-If it is not certain which files belong together, the image is rejected with the reason; it is never
-joined with data from another folder. A JSON description that cannot be read is listed under `rejected`, and the
-image is imported without it; one above 2 MB is not opened. `bval` and `bvec` files of the same name with another
-number of values than volumes are not used, and the series has the warning `diffusion_table_mismatch`.
+Files that belong together (`.hdr` and `.img`, `.nhdr` and its data file, `.gltf` and `.bin`, an image and its
+`bval`/`bvec` or JSON description, a label map and its `<name>_labels.json` with the names and structures)
+must lie in the same folder of the same upload or archive, unless an `.nhdr` or `.gltf` file names its data
+file with another folder. If it is not certain which data file belongs to an image, the image is rejected with
+the reason; it is never joined with data from a folder that it does not name. If it is not certain which table
+or JSON file belongs to an image, or if a JSON description cannot be read, that file is listed under
+`rejected`, and the image is imported without it; a description above 2 MB is not opened. `bval` and `bvec`
+files of the same name with another number of values than volumes are not used, and the series has the warning
+`diffusion_table_mismatch`.
 
 Ingest `Job.result = {series_ids, segmentation_ids, mesh_ids, tractogram_ids, rejected: [{file, reason}], warnings: Warning[]}`
 where `Warning = {code, severity: "info"|"warning"|"error", message}`. Many files that were refused for the same
@@ -343,8 +348,9 @@ images are kept from a result whose checks failed.
 
 * Accepting `rigid` or `affine` sets `to_world` of the moving series. The rest of its examination moves along,
   unless the fixed series belongs to it: series of the same frame of reference or, where a file names none, on
-  the same voxel grid. Once series on one grid lie in different places, only those of the same upload do. Series
-  that were registered to it move along, too. Another registration that placed this series before goes back to
+  the same voxel grid and of the same upload. Where that is not certain, a series stays where it is and has the
+  warning `unregistered`. Series that were registered to it move along, too, and so do those that were added on
+  its grid later and took over its place. Another registration that placed this series before goes back to
   `unreviewed`. Rejecting takes the placement back.
 * Accepting `deformable` keeps the resampled series, which lies on the grid of the fixed one. Rejecting deletes
   it (409 `in_use` if segmentations were drawn on it); afterwards it cannot be accepted (409 `result_deleted`).
@@ -379,8 +385,8 @@ mesh_outdated: bool, created_at, updated_at}`
   voxel of the estimate is left in it, and becomes `edited` after that. With an `edited_fraction` of 1, `algorithm` and
   `confidence` are null, and `limitations` say what it began as and that nothing of that is left.
 * `volume_ml` is measured in case world, like the volume of a model. It equals the volume in the scan unless
-  an accepted affine registration has changed the size of the series; then `limitations` ends with a sentence
-  that names the difference in percent and the volume in the scan.
+  an accepted affine registration has changed the size of the series. If that is more than 0.5 %, `limitations`
+  ends with a sentence that names the difference in percent and the volume in the scan.
 * `edited_fraction`: the voxels in which an edited mask differs from the last version that no person had
   edited, divided by all voxels in either of the two.
 * `review_status`: `unreviewed` | `approved` | `rejected`. Any voxel change and another `structure` reset it to
@@ -429,8 +435,8 @@ quality: object, deviation: {max_mm, mean_mm, tolerance_mm}|null, created_at, cr
 
 * `original` versions are written once and can never be replaced. They are deleted only together with their mesh.
 * `edited` is a correction of the reconstruction and becomes `current_version`. `simulated` is a surgical step
-  and never becomes `current_version`, whatever the mesh comes from. Only a surface that was built from the mask
-  of a simulated surface can, see below.
+  and never becomes `current_version`, whatever the mesh comes from. Only the first version of an object that a
+  simulation has made is one, and a surface that was built from the mask of a simulated surface can be, see below.
 * `reconstruction_ids` are the versions of the kinds `original` and `edited`, oldest first. Every other version
   shows something simulated.
 * `volume_ml` is null when the surface is not closed. All metrics are recomputed by the server. Space that parts
@@ -439,7 +445,7 @@ quality: object, deviation: {max_mm, mean_mm, tolerance_mm}|null, created_at, cr
   estimate, mostly less than 0.1 % off. Parts that are inside out are not corrected. It is missing when nothing was found, and null when it could not be measured. Then
   `volume_ml` may count that space more than once, and `quality.notes` says so.
 * `deviation` compares an `original` version with the voxel surface and an `edited` one with the original. It
-  is null for `simulated` versions, which are meant to differ, for surfaces that were not built from voxels,
+  is null for what a plan has made, which is meant to differ, for the `original` version of an imported surface,
   and for a version that could not be compared within 60 seconds; `quality.notes` says so then.
 * `outdated`: `current_version` shows other voxels than its segmentation has now, or the place where their series
   lay before.
@@ -487,7 +493,7 @@ it in plans, make masks from it and review it.
 | POST | /meshes/{id}/versions | multipart: `meta` = JSON `{kind: "edited"\|"simulated", label, plan_id?, parent_version_id, base_version_id?}`, `geometry` → 201 `MeshVersion`. `simulated` needs a `plan_id` (422 `plan_required`); `edited` ignores it, because corrections belong to the case. A geometry that the mesh already has returns the existing version with 200, for `edited` never a surgical step; with `edited` that version becomes current. `base_version_id` is the current version that the client knows: if another one is current by now, an `edited` version is refused with 409 `version_conflict` and `current_version_id`, and nothing is stored |
 | POST | /meshes/{id}/restore | `{version_id, base_version_id?}` → `Mesh`. Makes a version current that is no surgical step; 409 `simulated_version` for those, and `version_conflict` as above |
 | GET | /mesh-versions/{id}/geometry?lod=0\|1 | NPMG bytes. `lod=1` is a preview of at most 20 000 triangles for progressive loading; never use it for measurement or editing |
-| POST | /meshes/{id}/voxelize | `{series_id, version_id?, name}` → 201 `Segmentation` (mesh → mask), from the current version by default. The surface must be closed (422 `mesh_not_closed`) and enclose a voxel (422 `empty_mask`). The mask must lie where the surface does: 409 `not_aligned` for a series that is not aligned with the images that the surface was built from, or with the reference series if it was not built from any; 409 `series_moved` if those images were moved since; 409 `registration_unreviewed` for a deformed copy that nobody has accepted. `limitations` says so if it is not known whether they were moved, and repeats those of the segmentation behind the surface. `method` is how that one was made, or `edited` after a correction by hand; an estimate stays `estimated`, with `edited_fraction` for what was changed in it. A mask of a simulated surface is `manual`, or `estimated` if there is an estimate behind it, and `limitations` says that it is simulated |
+| POST | /meshes/{id}/voxelize | `{series_id, version_id?, name}` → 201 `Segmentation` (mesh → mask), from the current version by default. The surface must be closed (422 `mesh_not_closed`) and enclose a voxel (422 `empty_mask`). The mask must lie where the surface does: 409 `not_aligned` for a series that is not aligned with the images that the surface was built from, or with the reference series if it was not built from any; 409 `series_moved` if those images were moved since; 409 `registration_unreviewed` for a deformed copy that nobody has accepted. `limitations` says so if it is not known whether they were moved, and repeats those of the segmentation behind the surface. `method` is how that one was made (`imported` for an imported surface), or `edited` after a correction by hand; an estimate stays `estimated`, with `edited_fraction` for what was changed in it. A mask of a simulated surface is `manual`, or `estimated` if there is an estimate behind it, and `limitations` says that it is simulated |
 
 ## 10. Tractograms
 
@@ -541,28 +547,30 @@ All revisions of the plans in the cases of one account together may be as large 
 | POST | /plans/{id}/report | `ReportRequest` → `application/pdf` |
 | POST | /plans/{id}/presentation | `ReportRequest` → PPTX |
 
-`ReportRequest = {images: [{stage_id: string|null, caption, png: base64}], sections: string[], notes?: string}` — at most
-40 images, 40 MB in total (413 `payload_too_large`); PNG, JPEG or WebP, with or without a `data:` prefix
-(422 `bad_picture`). `sections` chooses from `summary`, `stages`, `trajectories`, `measurements`, `structures`,
-`imaging`, `notes` and `limitations`. An empty list means all. The limitations are always included, and so is
-the list “Before you rely on this plan” right after the opening. A picture with a `stage_id` gets the words
-“Simulated surgical plan.”, “Imported models.” or “Reconstruction from medical images.” before its caption;
-the last one can say in addition “partly estimated” and “with imported models”. A step that shows no surface gets
-the last one, too, and one from which something was taken out the first, also after that structure was deleted. Measurements,
-structures and operations are read from the stored plan, not from the request. Source, review and volume of a structure
-are those of the version that the plan shows, and `Not known` where nothing tells.
+`ReportRequest = {images: [{stage_id: string|null, caption, png: base64}], sections: string[], notes?:
+string}` — at most 40 images, 40 MB in total (413 `payload_too_large`); PNG, JPEG or WebP of at most 50
+megapixels each, with or without a `data:` prefix (422 `bad_picture`). `sections` chooses from `summary`,
+`stages`, `trajectories`, `measurements`, `structures`, `imaging`, `notes` and `limitations`. An empty list
+means all. The limitations are always included, and so is the list “Before you rely on this plan” right after
+the opening, unless there is nothing to name in it. A picture with a `stage_id` gets the words “Simulated
+surgical plan.”, “Imported models.” or “Reconstruction from medical images.” before its caption; the last one
+can say in addition “partly estimated” and “with imported models”. A step that shows no surface gets the last
+one, too, and one from which something was taken out the first, also after that structure was deleted.
+Measurements, structures and operations are read from the stored plan, not from the request. Source, review
+and volume of a structure are those of the version that the plan shows, and `Not known` where nothing tells.
 
-“Before you rely on this plan” names among others every step from the first one that is out of date, steps that were
-made from a surface that has been replaced since, structures of which the plan shows another reconstruction than
-the case has now, those of which nothing says how they were made or whether they were reviewed, and those whose images
-have been deleted. It also names measurements that no longer fit, critical structures that are not part of the model,
-surfaces whose series was moved, and surfaces whose overlap could not be measured. Of the margins of a path, a report
-has only those that somebody kept in a step. They stand below their path in the table of trajectories, which says
-for a path without any that no margin to a critical structure was kept, and for one whose margins are all out of date
-that there is no up-to-date one. A value measured on the model whose path or structure has changed or was moved since
-says so behind its label, for example “(out of date: the
-path has changed since)”. In a plan that was saved before the places of structures were stored with measurements, it is
-“(may be out of date: the structure has been moved)”. The same holds for `measurements.csv`.
+“Before you rely on this plan” names among others every step from the first one that is out of date, steps
+that were made from a surface that has been replaced since, structures of which the plan shows another
+reconstruction than the case has now, those of which nothing says how they were made or whether they were
+reviewed, and, in a case that has no images any more, those whose images have been deleted. It also names
+measurements that no longer fit, critical structures that are not part of the model, surfaces whose series was
+moved, and surfaces whose overlap could not be measured. Of the margins of a path, a report has only those
+that somebody kept in a step. They stand below their path in the table of trajectories, which says for a path
+without any that no margin to a critical structure was kept, and for one whose margins are all out of date
+that there is no up-to-date one. A value measured on the model whose path or structure has changed or was
+moved since says so behind its label, for example “(out of date: the path has changed since)”. In a plan that
+was saved before the places of structures were stored with measurements, it is “(may be out of date: the
+structure has been moved)”. The same holds for `measurements.csv`.
 
 **Revisions.** Every PUT is one, and the workstation saves by itself. Kept are the first and the current
 revision, all of the last 24 hours, the last of each hour for 30 days, and then the last of each day.
@@ -579,7 +587,7 @@ prescribes otherwise.
 |---|---|---|
 | POST | /cases/{id}/exports/models | `{items: [{mesh_version_id, name?, color?, opacity?: 0 to 1, transform?: number[16] column-major}], format: "stl"\|"obj"\|"ply"\|"glb", space: "RAS"\|"LPS", combined: bool}` → one file, or a ZIP with `manifest.json`. Too many triangles for one export: 422 `export_too_large` |
 | POST | /cases/{id}/exports/segmentations | `{segmentation_ids, format: "nifti"\|"nrrd"\|"dicom-seg", combined: bool}` → file or ZIP. `dicom-seg` needs a series that was imported from DICOM (422 `no_dicom_source`) |
-| GET | /plans/{id}/measurements.csv | CSV. The first column has the identifier of the case, and another one tells original from simulated anatomy. Besides measurements and results it has rows of the kinds `Path` (length, angles), `Resection` (volume at the start, volume left, extent) and `Surface` (volume, area). `Still fits` is `Yes`, `No` or `Not known`, and empty for values on images and for results |
+| GET | /plans/{id}/measurements.csv | CSV. The first column has the identifier of the case, and another one tells original from simulated anatomy. Besides measurements and results it has rows of the kinds `Path` (length, angles), `Resection` (volume at the start, volume left, extent) and `Surface` (volume, area). `Still fits` is `Yes`, `No` or `Not known`, and empty for values on images, for results and for the rows of these three kinds |
 | POST | /cases/{id}/exports/log | `{kind: "screenshot"\|"video", detail?}` → 204, audits exports produced in the browser. Of `detail` it keeps `format`, `view`, `content` (`3d`, `panes`, `turn` or `plan`), the numbers `width`, `height`, `seconds`, `frames`, `count`, `steps` and `step` (the position of the step, from 1), and `plan_id` and `stage_id`. For a picture with a second step beside the first, `compared_plan_id`, `compared_stage_id` and `compared_step` name that one. Everything else is dropped, free text above all |
 
 **Models** lie in case world, the coordinates of the reference series. Those of a series that is not aligned lie
@@ -600,13 +608,14 @@ The name of a model that is not a plain reconstruction says so at its end, in th
 `, estimated`, `, source unknown`, `, edited` (the mask behind it), `, edited v2` (the surface), `, simulated v3`, `, moved 483920`, `, not aligned`, `, outdated`, or `, partly …`
 for a joined file, which ends with the number of its state. A long case identifier is shortened in the middle, never this end.
 
-In `manifest.json`, `kind` is what the file shows and `stored_kind` that of the stored version: a reconstruction
-that the plan has only moved is `simulated` with `stored_kind: "original"` and `transform_rows`. `aligned` and `outdated`
-are true, false, or null where nothing tells, as for surfaces from before each version kept what it was built from. A sentence
-`coordinates` is there if a model does not lie in case world, or if nothing says whether it does. `source_method` is that of
-the exported version, `unknown` where nothing tells, and null for imported and simulated surfaces.
-`source_edited_fraction` is the share of the voxels behind it that a person has changed, null if nobody has or nothing
-tells.
+In `manifest.json`, `kind` is what the file shows and `stored_kind` that of the stored version: a
+reconstruction that the plan has only moved is `simulated` with `stored_kind: "original"` and
+`transform_rows`. `aligned` and `outdated` are true, false, or null where nothing tells, as for surfaces from
+before each version kept what it was built from. A sentence `coordinates` is there if a model does not lie in
+case world, or if nothing says whether it does. `source_method` is that of the exported version, `unknown`
+where nothing tells, and null for imported surfaces and for those that a simulation has created. A surgical
+step on a reconstruction has the one of the reconstruction. `source_edited_fraction` is the share of the
+voxels behind it that a person has changed, null if nobody has or nothing tells.
 
 **Masks** stay voxel for voxel on the grid of their series and in its coordinates. `manifest.json` names for each
 series `aligned`, `coordinates` (a sentence) and `to_world_rows`: the matrix from the series to case world, 4 × 4, row

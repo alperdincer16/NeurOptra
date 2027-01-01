@@ -30,7 +30,7 @@ export const plans: HelpTopic = {
       body: (
         <>
           <p>To try another approach, create a <strong>branch</strong>: a new plan that starts with the steps of the first one. In the workstation, <strong>New alternative from here</strong> does the same from an earlier step. The Plans tab shows branches below the plan they came from. A <strong>duplicate</strong> copies the whole plan instead.</p>
-          <p>Mark the plan you settled on as <strong>preferred</strong>. It is shown first.</p>
+          <p>Mark the plan you settled on as <strong>preferred</strong>. The lists of plans show this mark, and the report of the plan says so.</p>
         </>
       ),
     },

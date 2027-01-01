@@ -1,5 +1,8 @@
 import type { NextConfig } from 'next';
 
+// Without this, Next.js reports how `dev` and `build` are used to its maker. NeurOptra sends nothing anywhere.
+process.env.NEXT_TELEMETRY_DISABLED = '1';
+
 /** Where the FastAPI backend listens, as seen from the Next.js server. */
 const API = process.env.NEUROPTRA_API_URL ?? 'http://127.0.0.1:8000';
 

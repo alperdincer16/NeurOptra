@@ -81,9 +81,12 @@ images, DICOM series before they are decoded, NIfTI and NRRD files before they a
 its default of 2048 is more than the default `WORKER_MEMORY` of 16 GB can process. Set it to the memory of
 the workers, divided by twelve times the number of worker processes: 680 for 16 GB and two processes. A
 job that needs more than there is gets stopped, is tried once more, and then fails with an explanation.
-One calculation runs in the API and not in a worker: a mask from a surface takes about two bytes for every
-voxel of the image, and about four if the surface came from an estimated mask. For the CT above, that is 0.3
-to 0.6 GB.
+Some work runs in the API and not in a worker. A mask from a surface takes about two bytes for every voxel of
+the image, about four if the surface came from an estimated mask, and about 8 more for every voxel of the box
+around the structure while it is checked. A mask that is saved after editing is checked the same way. For the
+CT above, that is 0.3 to 0.6 GB for a small structure and about 1 GB for one whose box fills half of the image.
+A download of this CT as NIfTI or NRRD takes about 1 GB, and an export of masks at least one byte for every
+voxel and mask.
 
 **Disk.** NeurOptra keeps the uploaded files and the converted images, both compressed. Together they
 needed 330 MB for the CT above, about as much as the uncompressed image. The demonstration case with 13
@@ -235,6 +238,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE neuroptra_owner IN SCHEMA public
 
 ```bash
 useradd --system --home-dir /var/lib/neuroptra --create-home neuroptra
+install -d -m 0700 -o neuroptra -g neuroptra /var/lib/neuroptra/storage
 python3.13 -m venv /opt/neuroptra/venv
 cd backend
 /opt/neuroptra/venv/bin/pip install --require-hashes -r requirements.lock
@@ -324,11 +328,13 @@ cp -r public /opt/neuroptra/web/
 Its service runs `/usr/bin/node server.js` in `/opt/neuroptra/web` with `Environment=NODE_ENV=production
 HOSTNAME=127.0.0.1 PORT=3000 KEEP_ALIVE_TIMEOUT=75000`.
 
-**6. nginx.** The configuration for the containers works here, too:
+**6. nginx.** The configuration for the containers works here, too, with its logs in files. A service of
+systemd cannot open `/dev/stdout`:
 
 ```bash
-export SERVER_NAME=plan.example.org PUBLIC_URL=https://plan.example.org
-envsubst '$SERVER_NAME $PUBLIC_URL' < deploy/nginx/neuroptra.conf.template > /etc/nginx/conf.d/neuroptra.conf
+sed -e 's|${SERVER_NAME}|plan.example.org|g' -e 's|${PUBLIC_URL}|https://plan.example.org|g' \
+    -e 's|/dev/stdout|/var/log/nginx/access.log|' -e 's|/dev/stderr|/var/log/nginx/error.log|' \
+    deploy/nginx/neuroptra.conf.template > /etc/nginx/conf.d/neuroptra.conf
 ```
 
 Add `/etc/nginx/conf.d/neuroptra-upstreams.conf`:
@@ -448,7 +454,7 @@ longer explanation.
 | `NEUROPTRA_RETENTION_AUTOMATIC` | `true` | Whether the API deletes archived cases when the period set by their institution is over |
 | `NEUROPTRA_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 | `NEUROPTRA_LOG_FORMAT` | `auto` | `json`, `text` or `auto` (JSON in production) |
-| `NEUROPTRA_DB_POOL_SIZE` | `10` | Database connections per process |
+| `NEUROPTRA_DB_POOL_SIZE` | `10` | Database connections that a process keeps open. It opens up to twice as many when it needs them |
 
 ### Web application
 
@@ -539,7 +545,7 @@ institution, retention and the automatic sign-out.
   first administrator of every institution. Keep the server in a network where only your people are in
   any case, or have the reverse proxy ask for something first (VPN, client certificates).
 - An institution is joined by invitation only. A registration with the name of an institution creates a
-  new one. An address gets at most three invitations per hour, and an institution sends at most 50.
+  new one. An institution sends at most three invitations per hour to one address, and at most 50 in all.
 - Lost phone and lost recovery codes: `docker compose exec api neuroptra reset-mfa person@example.org`.
   Make sure first that the person who asks is the owner of the account. An administrator can do the same
   for the members of the institution on the page **Administration**, in the menu of the member (**Remove
@@ -594,7 +600,8 @@ With `celery`, jobs are handed to the workers through Redis. The state of every 
   this.
 - If a worker dies, the job is started once more after `NEUROPTRA_JOB_STALE_SECONDS`, then given up with
   an explanation.
-- If Redis loses its data or was away, the API hands the waiting jobs over again after ten minutes.
+- If Redis loses its data, the API hands the waiting jobs over again after ten minutes. Jobs that were started
+  while Redis was away follow about a minute after its return.
 
 Run workers wherever there is capacity. They need the same version, settings, database, storage and Redis
 as the API, and a directory for decrypted files that nobody else can read.
@@ -623,8 +630,9 @@ installed. For the operation of the server:
 - The proxy **replaces** `X-Forwarded-For` by the address of the visitor, instead of adding to what the
   visitor has sent, and it is listed in `NEUROPTRA_TRUSTED_PROXIES`. Both the lock against guessing and
   the audit trail use it.
-- Bodies up to `NEUROPTRA_UPLOAD_CHUNK_MB`, and for `/api/` up to `NEUROPTRA_MAX_GEOMETRY_MB` + 1 MB if
-  large models are to be saved. `Content-Encoding` and `ETag` are passed on unchanged.
+- Bodies up to `NEUROPTRA_UPLOAD_CHUNK_MB`, at least 60 MB for reports with pictures, and for `/api/` up to
+  `NEUROPTRA_MAX_GEOMETRY_MB` + 1 MB if large models are to be saved. `Content-Encoding` and `ETag` are
+  passed on unchanged.
 - Bodies and answers are passed on at once and not written to a disk, where they would not be encrypted.
 - Requests may take 300 seconds. Reports and exports of large cases need a while before the first byte.
 - A limit per address for `POST` under `/api/auth/`, stricter for `register`, `resend-verification` and
@@ -734,8 +742,9 @@ What this cannot promise:
 - Reports, images and models that people have downloaded are out of reach.
 
 Expired uploads, sessions, links and files without a case are removed once an hour as well, and models that
-somebody deleted more than a day ago, unless a plan or an earlier version of one still shows them.
-`neuroptra cleanup` does it at once, for up to 200 models each time.
+somebody deleted more than a day ago, unless a plan or an earlier version of one still shows them. Earlier
+versions of plans are thinned out: every save of the last 24 hours stays, then the last one of each hour, and
+after 30 days the last one of each day. `neuroptra cleanup` does it at once, for up to 200 models each time.
 
 ## Upgrades
 
@@ -788,8 +797,8 @@ needs an account. It does not look for workers: `neuroptra check-config` counts 
 line is JSON, except for a few at the start. They contain no names of patients, no file names, no search
 terms and no codes from links. They do contain the numbers of cases and accounts and the network addresses
 of visitors, so treat them as personal data. Compose keeps 10 files of 20 MB per part; send them elsewhere
-if you have to keep them longer. Every answer has an `X-Request-ID` that is also in the logs of nginx and
-the API.
+if you have to keep them longer. Every answer of the API has an `X-Request-ID` that is also in the logs
+of nginx and the API.
 
 Watch for these:
 

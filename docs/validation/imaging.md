@@ -14,7 +14,7 @@ the only basis of a surgical decision.
 | What | Result |
 |---|---|
 | Position and value of imported voxels | Identical to an independent reader in 3,472 of 3,472 slices (positions within 0.007 mm) |
-| Masks from DICOM segmentations | Volume and center identical to the raw frames; within 0.3 % and 0.1 mm where the mask had to be put onto the grid of the image. Drawn on the tilted slices of a CT: centers within 0.3 mm on generated scans |
+| Masks from DICOM segmentations | Volume and center identical to the raw frames; within 0.3 % and 0.1 mm where the mask had to be put onto the grid of the image. Drawn on the tilted slices of a CT: centers within 0.35 mm on generated scans |
 | Rigid registration, known movement | 0.0 to 0.3 mm mean error on computed scans |
 | Rigid registration, MR series of one head | Found in 100 of 100 pairs. Detours over a third series end 0.3 to 0.6 mm away (median of each person), 1.4 mm at most; with slices 12 mm apart up to 3.0 mm |
 | Rigid registration, MR and CT of one head | Found in 11 of 11 pairs of two persons (detours: median 1.2 mm, at most 2.7 mm). **Failed in 9 of 9 pairs of a third one, whose CT ends 7 cm below the top of the head**, and reported as failed |
@@ -41,7 +41,7 @@ the NCI Imaging Data Commons and shows the license first.
 | `glioblastoma-mr` | T1, T1 with contrast agent, T2 and FLAIR, slices 5.2 mm apart | UPENN-GBM, patient UPENN-GBM-00522 [2] | CC BY 4.0 |
 | `brain-mr-segmented` | T1 with contrast agent (1 mm), T2, FLAIR (4 mm), four DICOM segmentations | ReMIND, patient ReMIND-017 [3] | CC BY 4.0 |
 | `spine-ct` | CT with 3 mm slices and a DICOM segmentation of T3 to L5 | Spine-Mets-CT-SEG, patient 13800 [4] | CC BY 4.0 |
-| `ct-and-head-mr` | Whole-body CT (4 mm) that ends 5 cm below the top of the head, and head MR six days apart: T1, T1 with contrast agent, T2, 5 mm apart, one T1 12 mm apart | ACRIN-NSCLC-FDG-PET, patient ACRIN-NSCLC-FDG-PET-099 [5] | CC BY 3.0 |
+| `ct-and-head-mr` | Whole-body CT (4 mm) that ends 5 cm below the top of the head, and head MR six days apart: T1 axial and sagittal, T1 with contrast agent, T2, 5 mm apart. The sagittal T1 also holds ten slices 12 mm apart, which become a series of their own | ACRIN-NSCLC-FDG-PET, patient ACRIN-NSCLC-FDG-PET-099 [5] | CC BY 3.0 |
 | `ct-and-head-mr-2` | Whole-body CT (2.5 mm) and head MR two weeks apart: T1, T1 with contrast agent, T2, FLAIR, 6 to 6.6 mm apart | The same collection, patient ACRIN-NSCLC-FDG-PET-054 [5] | CC BY 3.0 |
 | `ct-and-head-mr-3` | Whole-body CT (4 mm) that ends 7 cm below the top of the head, and two head MR eleven weeks earlier: T1, T1 with contrast agent, T2, FLAIR, PD, 2.5 to 5 mm apart | The same collection, patient ACRIN-NSCLC-FDG-PET-161 [5] | CC BY 3.0 |
 | `body-ct-and-head-mr` | CT (3.3 mm) that ends at the jaw, and head MR three days apart: T1, T1 with contrast agent in three planes, T2, FLAIR, 6.5 mm apart | The same collection, patient ACRIN-NSCLC-FDG-PET-134 [5] | CC BY 3.0 |
@@ -142,21 +142,24 @@ swapped axis, a mirrored image or a shift by one voxel makes them fail.
 | An NRRD file without a position | Placed at 0, 0, 0, with a warning |
 | A NIfTI file that leaves open where its voxels begin | Read if its length tells it, otherwise refused |
 | Tables of b-values or directions with another number of values than volumes | Not used, with a warning |
-| Several blocks, orientations, echoes, b-values, points in time, magnitude and phase, or acquisitions and kernels of a CT in one series | Separate series whose names say what tells them apart, or frames in order |
+| Several blocks, orientations, echoes, b-values, points in time, magnitude and phase, or acquisitions and kernels of a CT in one series | Separate series, or frames in order. The names tell echoes, magnitude and phase, acquisitions and kernels apart, but not blocks and orientations |
 | Multi-frame ("enhanced") files | Same result as single frames |
-| Rescaling per slice, unsigned values, MONOCHROME1 | Same physical values, 16-bit whole numbers where nothing is lost |
+| Rescaling per slice, unsigned values | Same physical values, 16-bit whole numbers where nothing is lost |
+| MR images in which low values are meant to be bright (MONOCHROME1) | The scale is turned around, so that bright tissue has high values |
 | Compression without loss (RLE, JPEG, JPEG-LS, JPEG 2000) and other transfer syntaxes | Identical voxels |
 | Scouts, screenshots, dose reports, mosaics, fewer than four slices, other objects | Rejected, each with the reason |
-| ZIP files with paths out of the folder, links, passwords, extreme compression | Refused, nothing is left behind |
+| Entries of ZIP files with paths out of the folder, links or passwords | Refused with the reason, the rest of the archive is imported |
+| ZIP files with extreme compression | Refused, nothing is left behind |
 
 NIfTI files were tested in every storage order, with conflicting and with missing orientation. NRRD files
 were tested in both coordinate conventions and with separate data files.
 
 **Files that belong together.** Some formats spread one image over several files: `.hdr` and `.img`, an NRRD
-header and its data, tables of b-values, models with separate geometry. NeurOptra joins files only if they
-lie in the same folder of the same upload and no other file could be meant. Otherwise it leaves the file
-out and says why, so that no header gets the voxels of another scan. 138 tests cover this, among them equal
-file names in different folders, as single files, folders and ZIP archives.
+header and its data, tables of b-values, models with separate geometry. NeurOptra joins files only if they lie
+in the same folder of the same upload, or if the header names the other file with its folder, and if no other
+file could be meant. Otherwise it leaves the file out and says why, so that no header gets the voxels of
+another scan. 138 tests cover this, among them equal file names in different folders, as single files, folders
+and ZIP archives.
 
 ### Calculated series
 
@@ -164,8 +167,8 @@ Scanners and workstations add images that nobody acquired. NeurOptra looks for t
 and names them:
 
 * **Reformats** get "(reformat)". If the source is certain (named in the header, or the only series with
-  the same acquisition), its sequence and contrast agent hold for the reformat too. Otherwise a warning
-  says that the contrast agent is unknown.
+  the same acquisition), its sequence and contrast agent hold for the reformat too. Otherwise a T1
+  whose header says nothing about contrast agent gets a warning that this is unknown.
 * **Projections** (MIP, MinIP) get a warning that each slice is a slab.
 * **Maps** (ADC, exponential ADC, fractional anisotropy, perfusion, relaxation) are named. Only the plain
   ADC gets the label ADC, because the exponential one has the opposite brightness.
@@ -201,7 +204,7 @@ sequence name may get lost.
   on a grid of its own with a warning, or refused if the user named the series.
 * A CT is labeled CT angiography by the name of the series (CTA, angio). The name of the protocol counts only if
   the series has no name of its own or the header names a contrast agent. The label is marked as a guess if the
-  header names no contrast agent, or if only the protocol speaks for it.
+  header names no contrast agent, or if the series has a name of its own and only the protocol speaks for it.
 * Resampled series (tilted gantry, uneven distances) contain interpolated values.
 * A slice that is missing exactly where the thickness of the slices changes can be bridged by interpolation without
   being named, or be counted one too many or too few. If the header has neither usable image numbers nor a slice
@@ -432,13 +435,13 @@ strict limit.
 
 | Files | Tested with | Result |
 |---|---|---|
-| Masks: NIfTI, NRRD, DICOM SEG | Axial, oblique, tilted and multi-frame sources; overlapping masks | Identical voxels for files that NeurOptra wrote, and in NRRD and DICOM SEG also names (in any script) and structures. A NIfTI file with several masks holds only numbers; names and structures stand in the JSON file beside it |
+| Masks: NIfTI, NRRD, DICOM SEG | Axial, oblique, tilted and multi-frame sources; overlapping masks | Identical voxels for files that NeurOptra wrote, and in NRRD and DICOM SEG also names (in any script) and structures. A NIfTI file with several masks holds only one number for each voxel: where masks overlap, the later one is kept. Names and structures stand in the JSON file beside it |
 | Surfaces: STL, OBJ, PLY, GLB | Both coordinate conventions (RAS and LPS), several models | Identical coordinates; STL and GLB also checked with another reader |
 | Streamlines: TRK, TCK | Generated lines and the cranial case | Positions within 0.0001 mm |
 | Both demonstration cases: NIfTI, and the CT as DICOM | Complete cases | Identical voxels |
 
-* When identifying fields are removed, a name in a language that NeurOptra does not know becomes "Segment 1" and so
-  on. The structure stays.
+* When identifying fields are removed, a name in a language that NeurOptra does not know is replaced by that of
+  the structure, or by "Segment 1" and so on where the structure is not known. The structure stays.
 * A DICOM segmentation can only be written for a series that came from DICOM.
 * STL, OBJ and PLY do not define a coordinate system. NeurOptra writes a remark into its own files. Files
   without one are taken as LPS in millimeters, as 3D Slicer does, with a warning.

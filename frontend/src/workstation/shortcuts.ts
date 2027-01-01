@@ -13,7 +13,7 @@ import { saveAll, toggleFullscreen } from './panels/top-bar';
 import { shownScene, slicePanes } from './views/panes';
 import { compareSeries } from './views/slice-pane';
 import { isPlaying, player } from './timeline/player';
-import { setObject, setVisible, toggleIsolate } from './state/objects';
+import { removeTrajectory, setObject, setVisible, toggleIsolate } from './state/objects';
 import { findSeries, useCase } from './state/case';
 
 export interface Shortcut { keys: string; label: string; group: string; match: (e: KeyboardEvent) => boolean; run: () => void }
@@ -75,9 +75,12 @@ export const SHORTCUTS: Shortcut[] = [
   } },
   { keys: 'Delete', label: 'Delete the selected trajectory or measurement', group: 'Structures', match: key('Delete'), run: () => {
     const { selectedTrajectory, selectedMeasurement } = view();
-    if (useCase.getState().readOnly || (!selectedTrajectory && !selectedMeasurement)) return;
-    changeStage('Delete', (s) => ({ ...s, trajectories: s.trajectories.filter((t) => t.id !== selectedTrajectory), measurements: s.measurements.filter((m) => m.id !== selectedMeasurement) }));
-    setView({ selectedTrajectory: null, selectedMeasurement: null });
+    if (useCase.getState().readOnly) return;
+    if (selectedMeasurement) {
+      changeStage('Delete measurement', (s) => ({ ...s, measurements: s.measurements.filter((m) => m.id !== selectedMeasurement) }));
+      setView({ selectedMeasurement: null });
+    }
+    if (selectedTrajectory) removeTrajectory(selectedTrajectory); // with the margins that were kept from it
   } },
 
   { keys: '← →', label: 'Previous or next step', group: 'Timeline', match: (e) => (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.ctrlKey && !e.altKey, run: () => undefined },

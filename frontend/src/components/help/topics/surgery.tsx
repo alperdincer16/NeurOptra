@@ -74,7 +74,7 @@ export const surgery: HelpTopic = {
             <li>Drag the points to adjust the path, or set them to the crosshair. On a slice, a point keeps its distance from the slice; a hollow dot lies in front of it or behind it. Where entry and target appear in one place, the point next to the slice moves. <strong>Target tumor center</strong> moves the target into the middle of the selected tumor, or of the nearest one. <strong>Add bend</strong> makes a path that is not straight.</li>
             <li>Under <strong>Corridor</strong>, give the path the width of a tube or of a cone for a microscope.</li>
           </ol>
-          <p><strong>Nearby structures</strong> lists the smallest distance between the wall of the corridor and each surface, and which structures it crosses. A corridor starts in front of the entry, as <strong>Open corridor</strong> opens it, and what it meets there counts. It warns when the path cuts into a structure that is marked as critical. Vessels, ventricles, fiber tracts, the brainstem, nerves, functional areas, and the spinal cord and canal are marked from the start; you can change this in the menu of each structure. Critical structures and fiber tracts are compared also while they are hidden. What could not be compared is named under <strong>Not checked</strong>. <strong>Keep in this step</strong> adds a margin to the measurements, and so to the report, which names every path without one. The panel, the report and the table of measurements tell when a kept margin is out of date, also because a structure was moved. <strong>Update</strong> then gives it the present figure and keeps its name; a hidden structure has to be shown for that.</p>
+          <p><strong>Nearby structures</strong> lists the smallest distance between the wall of the corridor and each surface, and which structures it crosses. A corridor starts in front of the entry, as <strong>Open corridor</strong> opens it, and what it meets there counts. It warns when the path cuts into a structure that is marked as critical. Vessels, ventricles, fiber tracts, the brainstem, nerves, functional areas, and the spinal cord and canal are marked from the start; you can change this in the menu of each structure. Critical structures and fiber tracts are compared also while they are hidden. What could not be compared is named under <strong>Not checked</strong>. <strong>Keep in this step</strong> adds a margin to the measurements, and so to the report, which names every path without one. The panel, the report and the table of measurements tell when a kept margin is out of date, also because a structure was moved. <strong>Update</strong> then gives it the present figure and keeps its name; a hidden structure that is not marked as critical has to be shown for that.</p>
           <p>If a step has several trajectories, <strong>Compare trajectories</strong> shows their lengths, smallest margins and conflicts side by side. One of them can be marked as preferred. If you delete a trajectory, the margins that were kept for it are deleted with it.</p>
           <p><strong>Views along the path</strong> shows what a probe, a microscope or an endoscope would see from there.</p>
           <Caution><p>Only structures that exist as a model can be checked. Brain shift and the inaccuracy of images and registration are not included in the distances.</p></Caution>
@@ -113,7 +113,7 @@ export const surgery: HelpTopic = {
             ]}
           />
           <p>If each vertebra is a structure of its own, laminectomy, hemilaminectomy and laminoplasty take the whole arch of the one you click. Turn on <strong>Also cut neighboring levels</strong> to cut everything inside the outline. If the spinal canal is not segmented, check the direction of the opening on the slices.</p>
-          <p>Open the dura as in the head. <strong>Spinal canal</strong> on the right measures the canal at the crosshair, before and after.</p>
+          <p>Open the dura as in the head. <strong>Spinal canal</strong> on the right measures the canal at the crosshair, always as it was reconstructed, and how much of it cord and lesion take up in the step.</p>
         </>
       ),
     },
@@ -140,7 +140,7 @@ export const surgery: HelpTopic = {
     {
       id: 'exposure',
       title: 'Measure what is exposed',
-      body: <p>Turn the 3D view to the direction in which you would look, open <strong>Exposure</strong> on the right, and choose <strong>From this view</strong>. You see how much of the target is visible, the widest and the narrowest working angle, and what is in the way. Every structure that is shown blocks the view, even a translucent one. <strong>Keep in this step</strong> adds the numbers to the step. Once you turn the view or change the step, they no longer hold: measure again.</p>,
+      body: <p>Turn the 3D view to the direction in which you would look, open <strong>Exposure</strong> on the right, and choose <strong>From this view</strong>. You see how much of the target is visible, the widest and the narrowest working angle, and what is in the way. Every structure that is shown blocks the view, even a translucent one. <strong>Keep in this step</strong> adds the visible area and the narrowest angle to the step. Once you turn the view or change the step, the numbers no longer hold: measure again.</p>,
     },
     {
       id: 'timeline',

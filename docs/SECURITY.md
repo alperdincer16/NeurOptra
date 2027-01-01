@@ -29,7 +29,7 @@ plans, accounts, the keys, and the record of who did what.
 | Somebody who was given access and does more | Viewing, editing and owning are separate rights. Access can end by itself, and ends at once when it is taken away | What has been downloaded cannot be taken back |
 | Another website that is open in the same browser | The cookie is not sent along, changes need a second code, pages cannot be embedded, and only scripts of NeurOptra run | Extensions of the browser and programs on the computer |
 | A stolen disk, bucket or backup | Every file is encrypted with the key of its case; keys are not stored next to it | The database contains names and notes as readable text. It needs an encrypted disk and encrypted backups |
-| Files made to do harm | Limits for number, size and compression, names are never used as paths, contents decide what a file is, nothing from a file is run | A fault in one of the libraries that read images, see [Known gaps](#known-gaps) |
+| Files made to do harm | Limits for number, size and compression, names are cleaned so that none leads out of its directory, contents decide what a file is, nothing from a file is run | A fault in one of the libraries that read images, see [Known gaps](#known-gaps) |
 | Somebody who wants to hide what they did | The audit trail cannot be changed by the program, and changes by others are noticed | Somebody who has both the database and the secret key |
 | Administrators of the server | | They have the keys and can read everything. Choose them accordingly |
 | Overload | Limits for the size of requests and uploads, for the storage of an account, and for the time of a job; the reverse proxy limits what needs no account | Somebody with an account can keep the workers busy. Floods have to be stopped in the network |
@@ -139,9 +139,10 @@ archived while a job is still working in it, so that nothing is added to it afte
 - Number, size and total of the files are limited, also for the pieces they come in, and each piece has a
   checksum. The storage of an account is checked when an upload is announced and again for every piece
   that arrives. Pieces are encrypted when they arrive. `services/uploads.py`
-- ZIP archives are unpacked with limits for size, number, nesting and compression. Links, overlapping
-  entries and passwords are refused. Names from outside are cleaned and never used as paths. Many small
-  archives in one upload are judged together, like one large archive. `imaging/archive.py`, `storage/names.py`
+- ZIP archives are unpacked with limits for size, number, nesting and compression. Links, overlapping entries
+  and passwords are refused. Names from outside are cleaned, so that none can lead out of its directory. Many
+  small archives in one upload are judged together, like one large archive. `imaging/archive.py`,
+  `storage/names.py`
 - What a file announces is checked before memory is reserved for it. A DICOM series is measured by its headers
   before an image is decoded and refused above `NEUROPTRA_MAX_VOLUME_MB`, NIfTI and NRRD files before they are
   unpacked, with at most four bytes for a voxel. A compressed image, also of a segmentation, must have the size
@@ -149,7 +150,7 @@ archived while a job is still working in it, so that nothing is added to it afte
   files in an NRRD header is followed file by file and may not name a file twice.
   `imaging/dicom_headers.py`, `imaging/dicom_pixels.py`, `imaging/masks.py`, `imaging/nifti.py`,
   `imaging/nrrdfile.py`
-- A damaged file, or one object that cannot be stored, costs only itself. The report names it with the reason, and
+- A damaged file, or one object that cannot be stored, costs only itself. The report lists it with the reason, and
   the rest of the upload is imported. `jobs/handlers/ingest.py`
 - Compressed requests are unpacked piece by piece and refused as soon as they get too large.
   `middleware.py`
@@ -166,8 +167,8 @@ archived while a job is still working in it, so that nothing is added to it afte
 - Recorded are signing in and failures, changes of accounts, members and rules, opening a case, uploads,
   changes, shares, exports and deletions, with person, time and network address. An entry is written
   together with the change it describes, so that neither exists without the other.
-- Entries have identifiers and numbers, but no names of patients and no names of files. They remain when a
-  case is deleted.
+- Entries have identifiers and numbers, but no names of patients and no names of files. Those about sharing
+  also have the email address of the person. All of them remain when a case is deleted.
 - Each entry is signed together with the one before it, and the end is signed as well. So changed,
   removed, inserted and cut off entries are noticed. The database itself refuses to change or delete
   entries. `audit.py`, `migrations/`

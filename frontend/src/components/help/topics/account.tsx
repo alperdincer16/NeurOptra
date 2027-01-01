@@ -24,7 +24,7 @@ export const account: HelpTopic = {
           />
           <p>NeurOptra then sends you an email. Open the link in it and choose <strong>Confirm email address</strong>; before that you cannot sign in. The link is valid for 48 hours. If nothing arrives, look in the spam folder or choose <strong>Send the link again</strong>.</p>
           <p>Some installations create accounts by invitation only. The page then says so; ask the administrator of your institution to invite you.</p>
-          <p>An installation that has no mail server shows its messages on the page itself, under <strong>Development mail</strong>.</p>
+          <p>An installation that was only set up to try NeurOptra out sends no mail. It shows its messages on the page itself, under <strong>Development mail</strong>.</p>
         </>
       ),
     },
@@ -46,7 +46,7 @@ export const account: HelpTopic = {
       body: (
         <>
           <p>With a second factor, signing in needs a six-digit code from an authenticator app on your phone, in addition to the password. Set it up under <Link href="/settings?section=security">Settings, Security</Link>; you need your password for this. Your institution may require it.</p>
-          <p>You receive ten recovery codes. Each works once in place of the app. Print them or keep them in a password manager, not on the same phone. If you lose the phone and the codes, an administrator of your institution can remove the second factor. Without an institution, only the operator of your installation can help.</p>
+          <p>You receive ten recovery codes. Each works once in place of the app. Print them or keep them in a password manager, not on the same phone. In the settings, <strong>New recovery codes</strong> replaces the codes that you have. To use another phone, choose <strong>Turn off</strong> there and set up the second factor again. If your institution requires one, you cannot turn it off; ask an administrator to remove it first. If you lose the phone and the codes, an administrator of your institution can remove the second factor. Without an institution, only the operator of your installation can help.</p>
         </>
       ),
     },
@@ -55,7 +55,7 @@ export const account: HelpTopic = {
       title: 'Automatic sign-out',
       body: (
         <>
-          <p>NeurOptra signs you out after a period without activity, 30 minutes unless your institution chose another value. Two minutes before, it asks whether you are still there. Uploads and running jobs do not count as activity, but they are not lost: an upload continues after you sign in again, and jobs run on the server.</p>
+          <p>NeurOptra signs you out after a period without activity, 30 minutes unless your institution chose another value. Two minutes before, it asks whether you are still there. Running jobs do not count as activity, but they are not lost: they run on the server. An upload counts as activity as long as it sends data; one that was interrupted continues after you sign in again.</p>
           <p>A session ends after 12 hours in any case. After signing in again you return to the page you were on.</p>
           <p>Settings, Security lists where you are signed in. End every session that you do not recognize, and change your password.</p>
         </>

@@ -14,7 +14,7 @@ export const cases: HelpTopic = {
         <>
           <p>Choose <strong>New case</strong>. A case needs an identifier and a name; region, pathology, procedure, tags and notes are optional but make it easier to find.</p>
           <p>
-            Identifier, name and notes are stored as you type them and appear in lists, reports and exports. Use a study code or a description such as “Left temporal glioma, awake”, not the name or the hospital number of the patient. If your institution permits identifying data, turn on <strong>Contains identifying patient data</strong>. The case then carries a badge in the list, on its page and in the workstation, and everybody is reminded before they share it or export something from it.
+            Identifier, name and notes are stored as you type them. Identifier and name appear in lists, reports and exports, the notes on the page of the case. Use a study code or a description such as “Left temporal glioma, awake”, not the name or the hospital number of the patient. If your institution permits identifying data, turn on <strong>Contains identifying patient data</strong>. The case then carries a badge in the list, on its page and in the workstation, and everybody is reminded before they share it or export something from it.
           </p>
         </>
       ),
