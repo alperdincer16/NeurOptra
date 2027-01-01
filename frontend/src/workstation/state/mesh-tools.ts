@@ -145,14 +145,17 @@ const describe = (r: RepairReport): string => {
   ].filter(Boolean);
   return parts.length ? `Repaired: ${parts.join(', ')}.` : '';
 };
+/** What Repair cannot do, and what can. */
+const crossings = (count: number): string => `${plural(count, 'self-intersection')}. Repair cannot remove ${count === 1 ? 'it' : 'them'}, “Rebuild closed” can.`;
 export const repairMesh = (options: { holesMm: number; fragmentsMm3: number }): Promise<void> =>
   change('Repair', 'Repairing', async (data) => {
     const { mesh, report } = await session().geometry.repair(data, { fillHolesUpToPerimeterMm: options.holesMm, removeComponentsBelowMm3: options.fragmentsMm3 });
     if (report.leftAsItWas) return { mesh: data, note: 'The surface is closed and has a volume as it is. The repair would have opened it, so nothing was changed.' };
-    const { boundaryLoops, boundaryEdges } = await session().geometry.quality(mesh);
+    const { boundaryLoops, boundaryEdges, selfIntersections } = await session().geometry.quality(mesh, { selfIntersections: true });
     const open = boundaryLoops || boundaryEdges ? `${plural(Math.max(1, boundaryLoops), 'opening')} ${boundaryLoops > 1 ? 'are' : 'is'} left: a hole with a rim longer than ${formatMm(options.holesMm)}, or the outline of a sheet. Raise the limit or use “Fill holes”.` : '';
+    const left = [open, selfIntersections ? crossings(selfIntersections) : ''].filter(Boolean).join(' ');
     const note = describe(report);
-    return note ? { mesh, note: [note, open].filter(Boolean).join(' ') } : { mesh: data, note: open ? `No other defects. ${open}` : 'No defects found.' };
+    return note ? { mesh, note: [note, left].filter(Boolean).join(' ') } : { mesh: data, note: left ? `No other defects. ${left}` : 'No defects found.' };
   }, { compare: true });
 export const fillMeshHoles = (): Promise<void> =>
   change('Fill holes', 'Filling holes', async (data, nearFaces) => {
@@ -447,7 +450,7 @@ export function findings(q: MeshQuality): { tone: 'ok' | 'warn' | 'danger'; text
   if (q.sharedMm3 > SHARED_MM3) space.push([q.sharedMm3, { tone: 'warn', text: `Parts overlap by about ${formatShared(q.sharedMm3)}. The volume counts this space once.` }]);
   if (q.sharedCavityMm3 > SHARED_MM3) space.push([q.sharedCavityMm3, { tone: 'warn', text: `Cavities overlap or reach out of the surface by about ${formatShared(q.sharedCavityMm3)}. The volume takes this into account.` }]);
   list.push(...space.sort(([a], [b]) => b - a).map(([, finding]) => finding));
-  if (q.selfIntersections) list.push({ tone: 'warn', text: `${plural(q.selfIntersections, 'self-intersection')}` });
+  if (q.selfIntersections) list.push({ tone: 'warn', text: crossings(q.selfIntersections) });
   if (q.degenerateTriangles) list.push({ tone: 'warn', text: plural(q.degenerateTriangles, 'degenerate triangle') });
   if (q.duplicateVertices) list.push({ tone: 'warn', text: plural(q.duplicateVertices, 'duplicate vertex', 'duplicate vertices') });
   if (q.sliverFraction > 0.05) list.push({ tone: 'warn', text: `${Math.round(q.sliverFraction * 100)} % thin triangles` });

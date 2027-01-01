@@ -116,6 +116,16 @@ describe('closing a surface', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it('does not say that nothing is wrong with one that crosses itself, which the check has just said', async () => {
+    const aside = { positions: ball.positions.map((value, i) => value + (i % 3 ? 0 : 12)), indices: ball.indices };
+    await openBench({ bone: joined([ball, aside]) });
+    await repair();
+    expect(shownIn(currentStage().id, 'bone')!.version_id).toBe('bone-v1');
+    const crossed = findings(await session().geometry.quality(joined([ball, aside]), { selfIntersections: true })).map(({ text }) => text).find((text) => text.includes('intersection'))!;
+    expect(crossed).toMatch(/^\d+ self-intersections\. Repair cannot remove them, “Rebuild closed” can\.$/);
+    expect(said()).toEqual([`No other defects. ${crossed}`]);
+  });
+
   it('says what is open when that is no hole', async () => {
     await openBench({ tumor: ball });
     await fillMeshHoles();

@@ -872,7 +872,8 @@ how far an edited surface lies from the original, or that parts overlap.
 
 The volume is the space inside the surface, so what several of its parts share counts once. **Check surface**
 names parts and cavities that overlap, and parts that are inside out. Those subtract from the volume until
-**Repair** turns them. **Rebuild closed** makes one solid of overlapping parts.
+**Repair** turns them. **Rebuild closed** makes one solid of overlapping parts, and it removes places where a
+surface runs through itself, which **Repair** only names.
 
 ## Simulate a cranial operation
 
