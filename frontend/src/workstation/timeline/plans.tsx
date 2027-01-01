@@ -46,7 +46,7 @@ export function Plans() {
             <th scope="col" className="text-right">Steps</th>
             {columns.map((c) => <th key={c.key} scope="col" className="text-right"><Tooltip title={c.label} description={c.description}><span tabIndex={0} className="underline decoration-line-strong decoration-dotted underline-offset-2">{c.label}</span></Tooltip></th>)}
             <th scope="col" className="text-left">Changed</th>
-            <th aria-label="Actions" />
+            <th scope="col"><span className="sr-only">Actions</span></th>
           </tr>
         </thead>
         <tbody>{rows.map(({ plan, id }) => <Row key={id} plan={plan} current={id === (meta.id ?? 'new')} readOnly={readOnly} figures={valuesOf(id)} columns={columns} />)}</tbody>

@@ -65,7 +65,8 @@ accurate.
 
 The numbers for MR belong to commit 50e92b0 and those for CT to 927ef2d, unless a line says otherwise. The
 scripts that made these comparisons are not in the repository. The numbers can therefore not be repeated
-with one command yet.
+with one command yet. Since 50e92b0, pieces of the brain below 0.1 ml that hang on nothing are left out. In three
+public scans these were up to ten pieces of a few voxels, less than 0.01 % of the volume.
 
 ## How the masks are made
 

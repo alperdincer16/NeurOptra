@@ -56,6 +56,7 @@ THICK = 3.0  # mm; where thicker slices lie flat on the head, scalp, bone and br
 THICK_OTHER = 7.0  # mm; for other images, which only count where their slices do not lie flat on the head
 CUT_OFF = 0.1  # share of the vault that may lie outside of the image
 SHOWN = 0.7  # share of the vault where the borders of the bone must be visible
+LOOSE = 100.0  # mm³; smaller pieces of the brain that hang on nothing are noise at its border
 
 Part = tuple[Box, Bits]
 Rule = Callable[..., Bits]
@@ -511,7 +512,10 @@ class Layers:
             return found & (bone < 0) & ~self._in_ventricle(value, pool)
 
         fields = [near_border(self._matter, self.step), near_border(self.fluid, self.step), self.bone_side]
-        return self.cut(grow(self._matter, 0.7, self.step), fields, rule)
+        found = self.cut(grow(self._matter, 0.7, self.step), fields, rule)
+        # Single voxels at the border that hang on nothing are noise
+        voxel = float(np.prod(self.head.scan.spacing))
+        return found and (found[0], at_least(found[1], LOOSE / voxel, corners=True))
 
     def skull(self) -> Part | None:
         """The vault between its two surfaces."""
@@ -617,9 +621,9 @@ def _classes() -> tuple[Field, Field, Field]:
 
 # ------------------------------------------------------------------------------------ the masks
 
-BRAIN_ALGORITHM = Algorithm("Brain from relative brightness", "classical", "1.4")
+BRAIN_ALGORITHM = Algorithm("Brain from relative brightness", "classical", "1.5")
 FLUID_ALGORITHM = Algorithm("Pools of fluid in the brain", "classical", "1.1")
-PARTS_ALGORITHM = Algorithm("Brain divided by an average head", "atlas", "1.5")
+PARTS_ALGORITHM = Algorithm("Brain divided by an average head", "atlas", "1.6")
 SCALP_ALGORITHM = Algorithm("Bright layer between air and bone", "classical", "1.2")
 SKULL_ALGORITHM = Algorithm("Dark layer between scalp and brain", "classical", "1.2")
 

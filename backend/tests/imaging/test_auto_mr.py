@@ -178,6 +178,26 @@ def test_the_vault_is_one_shell_without_holes(sagittal):
     assert not set(np.unique(inside[inside > 0])) & set(np.unique(outside[outside > 0]))
 
 
+def test_no_loose_voxels_lie_around_the_brain(sagittal, monkeypatch):
+    """Where a brain is not as smooth as this one, noise leaves voxels at its border that hang on nothing."""
+    cut, added = mr.Layers.cut, []
+
+    def noisy(layers, *arguments):
+        box, found = cut(layers, *arguments)
+        found = found.copy()
+        for corner in itertools.product((0, -1), repeat=3):
+            added.append(not found[corner])
+            found[corner] = True
+        return box, found
+
+    monkeypatch.setattr(mr.Layers, "cut", noisy)
+    masks = with_other_voxels(sagittal, sagittal.volume, monkeypatch).masks
+    [found] = [mask.data for mask in masks if mask.structure == "brain"]
+    [brain] = [mask.data for mask in sagittal.outcome.masks if mask.structure == "brain"]
+    assert all(added)
+    np.testing.assert_array_equal(found, brain)
+
+
 def test_provenance(sagittal):
     for mask in sagittal.outcome.masks:
         automated = mask.structure in ("scalp", "brain", "ventricles")

@@ -87,6 +87,7 @@ function StepCard({ stage, index, data, readOnly, camera, marker, onDragStart, o
   const active = useStage().id === stage.id;
   const outdated = isOutdated(data, stage);
   const first = index === 0;
+  const count = stage.operations.length;
   const items: MenuItem[] = [
     { label: 'Show', onSelect: () => player.show(stage.id) },
     { label: 'Compare side by side', disabled: active, onSelect: () => compareWithActive(stage.id) },
@@ -117,9 +118,9 @@ function StepCard({ stage, index, data, readOnly, camera, marker, onDragStart, o
           marker === 'after' && 'shadow-[5px_0_0_-2px_var(--accent)]',
         )}
       >
-        <button type="button" onClick={() => player.show(stage.id)} aria-current={active ? 'step' : undefined} aria-label={`Step ${index + 1}: ${stage.name}`} title={stage.notes || undefined} className="relative block h-20 w-full">
+        <button type="button" onClick={() => player.show(stage.id)} aria-current={active ? 'step' : undefined} aria-label={[`Step ${index + 1}: ${stage.name}`, count && plural(count, 'operation')].filter(Boolean).join(', ')} title={stage.notes || undefined} className="relative block h-20 w-full">
           <Thumbnail stage={stage} camera={camera} />
-          {stage.operations.length > 0 && <span className="num absolute bottom-1 right-1 rounded-sm bg-[#0a101bcc] px-1 text-[11px] text-[#c5d0e0]" title={plural(stage.operations.length, 'operation')}>{stage.operations.length}</span>}
+          {count > 0 && <span className="num absolute bottom-1 right-1 rounded-sm bg-[#0a101bcc] px-1 text-[11px] text-[#c5d0e0]" title={plural(count, 'operation')}>{count}</span>}
         </button>
         {outdated && (
           <Tooltip title="Built on an earlier state" description="A step before this one was changed, moved or deleted, or a surface that this step was made from was replaced. Update this step to carry the change over.">
