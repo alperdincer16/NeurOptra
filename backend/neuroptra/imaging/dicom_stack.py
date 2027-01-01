@@ -11,11 +11,13 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from itertools import pairwise
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+from pydicom.valuerep import DT
 
 from neuroptra.imaging.classify import agent_given
 from neuroptra.imaging.derived import content_of, unit_key
@@ -206,11 +208,14 @@ def _unmixed(frames: list[Frame], name: str) -> list[tuple[list[Frame], str]]:
     """
     echoes = sorted({frame.echo for frame in frames if frame.echo})
     longer = [later for before, later in pairwise(echoes) if later > 1.1 * before]
-    timed = _volume_like(frames)
+    timed, given = _volume_like(frames), _given_between(frames)
     keys = (
         _Key(_diffusion_key, _TYPE.name),
         _Key(lambda frame: bisect_right(longer, frame.echo or 0.0), _KEYS[0].name),
-        _Key(_has_agent, lambda frame: "with contrast agent" if _has_agent(frame) else ""),
+        _Key(
+            lambda frame: given and _has_agent(frame),
+            lambda frame: "with contrast agent" if _has_agent(frame) else "",
+        ),
         _Key(
             lambda frame: frame.temporal if timed else None, lambda frame: f"time point {frame.temporal:.0f}"
         ),
@@ -219,6 +224,27 @@ def _unmixed(frames: list[Frame], name: str) -> list[tuple[list[Frame], str]]:
     for key in keys:
         found = [piece for part, words in found for piece in _by(key, part, words)]
     return found
+
+
+def _given_between(frames: list[Frame]) -> bool:
+    """Whether the contrast agent was given between two scans. Otherwise some headers of one lack it.
+
+    The images of the second scan do not follow those of the first one like these follow each other. Where
+    the times tell nothing, the numbers of the acquisitions do, unless every image has its own.
+    """
+    parts = [[frame for frame in frames if _has_agent(frame) == agent] for agent in (False, True)]
+    if not all(parts):
+        return False
+    times = [[time for frame in part if (time := _seconds(frame)) is not None] for part in parts]
+    if sum(map(len, times)) == len(frames):
+        before, after = sorted(sorted(one) for one in times)
+        pause = after[0] - before[-1]
+        step = max(later - one for part in (before, after) for one, later in pairwise([part[0], *part]))
+        if pause > 1 or step > 0:  # they are often rounded to seconds
+            return pause > max(1.0, 1.1 * step)
+    first, second = ({frame.acquisition for frame in part} for part in parts)
+    known = None not in first | second and len(frames) >= 2 * len(first | second)
+    return known and first.isdisjoint(second)
 
 
 def _by(key: _Key, frames: list[Frame], name: str) -> list[tuple[list[Frame], str]]:
@@ -316,6 +342,17 @@ def _moment(frame: Frame) -> tuple[str, str] | None:
     return (text_of(dataset, "AcquisitionDate"), clock) if clock else None
 
 
+def _seconds(frame: Frame) -> float | None:
+    """The same as a number, None also for a time that cannot be read."""
+    day, clock = _moment(frame) or ("", "")
+    try:
+        # Without a date, times can still be compared within a day
+        moment = DT(clock if len(clock.partition(".")[0]) > 8 else (day or "20000101") + clock)
+    except ValueError:
+        return None
+    return (moment.replace(tzinfo=None) - datetime(1900, 1, 1)).total_seconds() if clock and moment else None
+
+
 # What an "enhanced" object can count its slices by: position, location, stack and place in the stack
 _PLACE_FIELDS = (0x00200032, 0x00201041, 0x00209056, 0x00209057)
 
@@ -334,12 +371,21 @@ def _index(frame: Frame) -> tuple[int, ...] | None:
     return tuple(n for field, n in zip(fields, numbers, strict=True) if field not in _PLACE_FIELDS) or None
 
 
+def _acquisition(frame: Frame) -> float | None:
+    return frame.acquisition
+
+
+def _number(frame: Frame) -> Hashable:
+    """Stands for the number of an image. What it says depends on the others, see ``_by_number``."""
+
+
 # What tells the volumes of one series apart, in the order in which it is trusted
 _MARKS: tuple[_Mark, ...] = (
     lambda frame: frame.temporal,
     _weighting,
-    lambda frame: frame.acquisition,
+    _acquisition,
     _trigger,
+    _number,
     _moment,
     _index,
 )
@@ -373,6 +419,13 @@ def to_stack(frames: list[Frame]) -> Stack:
     found = _sort_out(images, count, _MARKS)
     stack = Stack(found.whole, _left_out(found)) if found.whole else _incomplete(images, count)
     stack.warnings += _about_packages(stack.frames[0])
+    if len(stack.frames) > 1 and _hold_two_times(stack.frames) is None:
+        text = (
+            "The numbers of the images do not begin with a whole volume, and no time tells which images "
+            "belong together. If only a part of the series was uploaded, each volume can hold images of two "
+            "points in time. Upload the complete series if you have it."
+        )
+        stack.warnings.append(DataWarning("uncertain_frames", "warning", text))
     return stack
 
 
@@ -469,11 +522,10 @@ def _are_shifted(sets: list[list[Frame]]) -> bool:
     images = [frame for volume in sets for frame in volume]
     if _volume_like(images) and any(len({frame.temporal for frame in volume}) > 1 for volume in sets):
         return True
-    marks = [_MARKS[2], _index]
+    marks: list[_Mark] = [_acquisition, _index]
     # Times are often rounded to seconds, so that the end of a volume shares one with the start of the next
-    numbered = {frame.instance for frame in images if frame.index is None}
-    if numbered != set(range(1, len(images) + 1)):  # otherwise no image is missing
-        marks.append(_moment)
+    if not _are_complete(images) and _numbered(sets) is None:
+        marks += [_trigger, _moment]
     for mark in marks:
         found: dict[Hashable, list[tuple[int, int]]] = {}
         for number, volume in enumerate(sets):
@@ -483,10 +535,145 @@ def _are_shifted(sets: list[list[Frame]]) -> bool:
             continue
         for places in found.values():
             volumes, levels = {number for number, _ in places}, {level for _, level in places}
-            whole = len(sets[0]) if mark is _moment else 2
+            whole = len(sets[0]) if mark in (_trigger, _moment) else 2
             if len(volumes) > 1 and whole <= len(levels) == len(places):
                 return True
-    return False
+    return _hold_two_times(sets) is True
+
+
+def _are_complete(images: list[Frame]) -> bool:
+    """Whether the images are numbered from the first one on without a gap. Then none is missing."""
+    numbers = {frame.instance for frame in images if frame.index is None}
+    return any(numbers == set(range(first, first + len(images))) for first in (0, 1))
+
+
+def _numbered(sets: list[list[Frame]]) -> dict[int, int] | None:
+    return _by_number([(level, frame) for volume in sets for level, frame in enumerate(volume)])
+
+
+def _hold_two_times(sets: list[list[Frame]]) -> bool | None:
+    """Whether volumes that were counted off hold the end of one volume and the beginning of the next.
+
+    The numbers of the images say so if they make up other volumes. It is true if the images of these lie
+    closer together in time, and not if they lie further apart. None if no time decides it.
+    """
+    images = [frame for volume in sets for frame in volume]
+    counted = {id(frame): number for number, volume in enumerate(sets) for frame in volume}
+    numbered = None if _are_complete(images) else _numbered(sets)
+    if numbered is None or _are_parts(numbered, sets):
+        return False
+    for clock in (lambda frame: frame.temporal, _acquisition, _trigger, _seconds):
+        times = {id(frame): time for frame in images if (time := clock(frame)) is not None}
+        if len(times) < len(images):
+            continue
+        rounding = 1.0 if clock is _seconds and all(time.is_integer() for time in times.values()) else 0.0
+        longest, shortest = max(_spans(numbered, times)), min(_spans(counted, times))
+        if longest + rounding < 0.9 * shortest:
+            return True
+        if longest > 1.1 * shortest + rounding:
+            return False
+    return None
+
+
+def _are_parts(numbered: dict[int, int], sets: list[list[Frame]]) -> bool:
+    """Whether the numbers tell the same volumes or only parts of them, like the slabs of a scan."""
+    owners: dict[int, set[int]] = {}
+    for number, volume in enumerate(sets):
+        blocks: dict[int, list[int]] = {}
+        for level, frame in enumerate(volume):
+            blocks.setdefault(numbered[id(frame)], []).append(level)
+            owners.setdefault(numbered[id(frame)], set()).add(number)
+        if not _apart(blocks):
+            return False
+    return all(len(owner) == 1 for owner in owners.values())
+
+
+def _spans(volumes: dict[int, int], times: dict[int, float]) -> list[float]:
+    """How long it took until all images of a volume were there, for every volume."""
+    found: dict[int, list[float]] = {}
+    for key, volume in volumes.items():
+        found.setdefault(volume, []).append(times[key])
+    return [max(one) - min(one) for one in found.values()]
+
+
+def _by_number(images: list[_Image]) -> dict[int, int] | None:
+    """The volume of every image, by its id, as its number and its slice tell it. None if they do not.
+
+    This is for positions that hold equally many images. Otherwise some are missing for everybody to see, and
+    one volume is kept with a note.
+    """
+    held = Counter(level for level, _ in images)
+    if len(set(held.values())) > 1 or any(frame.index is not None for _, frame in images):
+        return None  # the index is the place in a file
+    return _counted_through(images) or _between_pauses(images)
+
+
+def _between_pauses(images: list[_Image]) -> dict[int, int] | None:
+    """The volume of every image, if each has a time of its own and the scanner paused between volumes."""
+    for clock in (_trigger, _seconds):
+        taken = sorted(
+            (time, level, id(frame)) for level, frame in images if (time := clock(frame)) is not None
+        )
+        gaps = [later[0] - one[0] for one, later in pairwise(taken)]
+        if len(taken) < len(images) or min(gaps, default=0) <= 0:
+            continue
+        starts = [0, *(n for n, gap in enumerate(gaps, 1) if gap > 2 * float(np.median(gaps)))]
+        found = {key: bisect_right(starts, n) for n, (_, _, key) in enumerate(taken)}
+        if 2 * len(starts) <= len(images) == len({(found[key], level) for _, level, key in taken}):
+            return found
+    return None
+
+
+def _counted_through(images: list[_Image]) -> dict[int, int] | None:
+    """The volume of every image, if they are numbered through their volumes or through their slices.
+
+    That is, through the slices of one volume after the other, or through the images of one slice after the
+    other. Either way the number grows by the same amount from slice to slice within a volume, and the images
+    keep their numbers where others were not uploaded.
+    """
+    numbers = {id(frame): int(frame.instance) for _, frame in images}
+    along = distances([frame for _, frame in images], images[0][1].normal)
+    levels = {level: float(place) for (level, _), place in zip(images, along, strict=True)}
+    if len(set(numbers.values())) < len(images) or len(levels) < 2:
+        return None
+    lowest, step = min(levels.values()), float(np.median(np.diff(sorted(levels.values()))))
+    order = {level: n for n, level in enumerate(sorted(levels, key=lambda level: levels[level]))}
+    # Slices that were not uploaded leave a gap in the numbers as well. The gap between two slabs does not
+    grid = {level: round((place - lowest) / step) for level, place in levels.items()}
+    ways = [
+        _growing([(places[level], frame) for level, frame in images], numbers) for places in (order, grid)
+    ]
+    return min((way for way in ways if way), key=lambda way: len(set(way.values())), default=None)
+
+
+def _growing(images: list[_Image], numbers: dict[int, int]) -> dict[int, int] | None:
+    slices: dict[int, list[int]] = {}
+    for place, frame in images:
+        slices.setdefault(place, []).append(numbers[id(frame)])
+    in_turn = sorted((numbers[id(frame)], place) for place, frame in images)
+    steps = [(b - a) / (up - low) for (a, low), (b, up) in pairwise(in_turn) if up != low]
+    ends = [(place, end(slices[place])) for end in (min, max) for place in sorted(slices)]
+    best: dict[int, int] | None = None
+    for way in (steps, [(b - a) / (up - low) for (low, a), (up, b) in pairwise(ends) if up > low]):
+        growth = Counter(way).most_common(1)[0][0]
+        if growth != int(growth) or not growth:
+            continue
+        found = {id(frame): numbers[id(frame)] - int(growth) * place for place, frame in images}
+        volumes: dict[int, list[int]] = {}
+        for key, volume in found.items():
+            volumes.setdefault(volume, []).append(numbers[key])
+        if 2 * len(volumes) > len(images) or not (_apart(volumes) or _apart(slices)):
+            continue
+        begun = min(volumes) + min(0, int(growth) * max(slices)) >= 0  # none before the first image
+        if begun and (best is None or len(volumes) < len(set(best.values()))):
+            best = found
+    return best
+
+
+def _apart(groups: dict[int, list[int]]) -> bool:
+    """Whether the numbers of each group lie before or behind those of every other one."""
+    ranges = sorted((min(group), max(group)) for group in groups.values())
+    return all(last < first for (_, last), (first, _) in pairwise(ranges))
 
 
 def _is_mixture(volume: list[Frame]) -> bool:
@@ -500,9 +687,11 @@ def _is_mixture(volume: list[Frame]) -> bool:
 
 def _parts(images: list[_Image], mark: _Mark) -> list[list[_Image]]:
     """The images by what the header says of them; all together if it does not say it of each."""
+    numbered = (_by_number(images) or {}) if mark is _number else None
     parts: dict[Hashable, list[_Image]] = {}
     for image in images:
-        parts.setdefault(mark(image[1]), []).append(image)
+        told = mark(image[1]) if numbered is None else numbered.get(id(image[1]))
+        parts.setdefault(told, []).append(image)
     return [images] if None in parts or len(parts) == 1 else list(parts.values())
 
 

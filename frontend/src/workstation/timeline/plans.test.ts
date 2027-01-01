@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MenuItem } from '@/components/ui';
 import { useToasts } from '@/components/ui/feedback';
 import { api } from '@/lib/api/client';
-import type { Case, Mesh, Operation, Plan } from '@/lib/api/types';
+import type { Case, Mesh, MeshVersion, Operation, Plan } from '@/lib/api/types';
 import { measureMesh } from '@/lib/geometry/measure';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box } from '@/lib/geometry/testing/shapes';
@@ -13,6 +13,7 @@ import { resetMeasures, useMeasures, type Size } from '../state/measures';
 import { changeData, openPlan, usePlan } from '../state/plan';
 import { initialPlanData, insertStage, updateStage } from '../state/plan-data';
 import { FIGURES } from '../state/plans';
+import { JOINED_NOTICE, resetTissue, useTissue } from '../state/tissue';
 import { Plans, Row } from './plans';
 
 /** Rendering to text runs no effects. They are kept, to run them as a browser does. */
@@ -60,6 +61,7 @@ function row(current: string, ...operations: Partial<Operation>[]): Record<strin
   useCase.setState({ status: 'ready', case: { id: 'case' } as Case, readOnly: false, meshes: [tumor(current)], plans: [{ ...plan, data: null }] });
   openPlan(plan, [tumor(current)]);
   useMeasures.setState({ sizes: { 'tumor-v1': size(19_800), rest: size(1500) } });
+  useTissue.setState({ known: { rest: { scale: 1, tumors: ['tumor'], other: false } } });
   return cells();
 }
 
@@ -68,6 +70,7 @@ const RETRACTION: Partial<Operation> = { type: 'corridor', params: { method: 're
 describe('the plans of a case in one table', () => {
   afterEach(() => {
     resetMeasures();
+    resetTissue();
     usePlan.setState(usePlan.getInitialState());
     useCase.setState(useCase.getInitialState());
   });
@@ -108,6 +111,7 @@ describe('the plans of a case in one table', () => {
     const outdated = 'Steps are out of date: open the plan and choose Update.';
     expect(signs({ extent: 52, residual: 9, outdated, inexact: { extent: [outdated] } })).toEqual([['4', outdated], ['52%', 'Not exact']]);
     expect(signs({ extent: 52, residual: 9 })).toEqual([['4', null], ['52%', null]]);
+    expect(signs({ inexact: { extent: [JOINED_NOTICE] } })).toEqual([['4', null], ['–', 'Not known']]);
     for (const nothing of [undefined, 'failed'] as const) expect(signs(nothing)[0]).toEqual(['4', null]);
   });
 
@@ -123,10 +127,36 @@ describe('the plans of a case in one table', () => {
     expect(cells()).toMatchObject({ 'Extent of resection': { text: '88%', sign: null }, 'Residual tumor': { text: '1.50 mL', sign: null } });
   });
 
+  it('leaves out volumes that were measured here alone, as for a plan that is not open', () => {
+    row('tumor-v1');
+    const now = (onlyHere: boolean) => {
+      useMeasures.setState({ sizes: { 'tumor-v1': { ...size(19_800), overlapMm3: 0, onlyHere }, rest: { ...size(1500), overlapMm3: 0 } } });
+      return Object.keys(cells());
+    };
+    expect(now(false)).toContain('Extent of resection');
+    expect(now(true)).not.toContain('Extent of resection');
+  });
+
   it('marks figures of a tumor that was resized by hand, which are exact all the same', () => {
     row('tumor-v1', { changes: [{ mesh_id: 'tumor', before_version_id: 'tumor-v1', after_version_id: 'rest' }] });
     changeData('Scale', (data) => updateStage(data, data.stages[1].id, (s) => ({ ...s, objects: s.objects.map((o) => ({ ...o, transform: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1] })) })));
     expect(cells()).toMatchObject({ 'Extent of resection': { text: '92%', sign: 'Tumor resized by hand' }, 'Residual tumor': { text: '1.50 mL', sign: 'Tumor resized by hand' } });
+  });
+
+  it('asks what the surfaces of the open plan are made of before it gives a figure of the tumor', async () => {
+    const before = row('tumor-v1');
+    resetTissue();
+    expect(cells()).not.toHaveProperty('Extent of resection');
+    vi.spyOn(api.plans, 'list').mockResolvedValue(useCase.getState().plans);
+    const asked = vi.spyOn(api.meshes, 'versions').mockResolvedValue([{ id: 'rest', mesh_id: 'tumor', kind: 'simulated', quality: { tissue: { scale: 1, tumors: ['tumor'], other: false } } }] as unknown as MeshVersion[]);
+    vi.stubGlobal('window', { addEventListener: () => undefined });
+    effects.length = 0;
+    markupOf(createElement(Plans));
+    for (const run of effects) run();
+    await vi.waitFor(() => expect(cells()).toEqual(before));
+    expect(asked.mock.calls).toEqual([['tumor']]);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('shows what others have stored or deleted since: when it opens, and when the window comes to the front', async () => {

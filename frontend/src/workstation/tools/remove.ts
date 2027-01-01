@@ -7,9 +7,9 @@ import { solidIntervals } from '@/lib/surgery/chart';
 import { BRIDGE_MM, firstWall, limitedBite, reachBelow, type Bite } from '@/lib/surgery/depth';
 import { along, dist, dot, frameMatrix, multiply, normalize, scale, sub, transformPoint } from '@/lib/vec';
 import { aimAt, live } from '../engine/live';
-import type { Capsule, PickHit } from '../engine/scene-renderer';
+import type { Capsule, HalfSpace, PickHit } from '../engine/scene-renderer';
 import { session } from '../session';
-import { applyBox, applyCorridor, clearAccess, placeBox, setBox, showCorridor, useSpineBox } from '../state/access';
+import { applyBox, applyCorridor, clearAccess, corridorPath, placeBox, setBox, showCorridor, useSpineBox } from '../state/access';
 import { tissueOf, type Tissue } from '../state/anatomy';
 import { findMesh, useCase } from '../state/case';
 import { carve, drop, finish, isCarving, rest } from '../state/carving';
@@ -64,11 +64,8 @@ function contact(pane: ScenePane, x: number, y: number, targets: string[]): Cont
 function leavesAt(hits: PickHit[], first: number): number {
   let inside = 0;
   for (let i = first; i < hits.length; i++) {
-    const { back, distance } = hits[i];
-    // A line through an edge meets both triangles.
-    if (i > first && back === hits[i - 1].back && distance - hits[i - 1].distance < 1e-5) continue;
-    inside += back ? -1 : 1;
-    if (!inside) return distance;
+    inside += hits[i].back ? -1 : 1;
+    if (!inside) return hits[i].distance;
   }
   return Infinity;
 }
@@ -87,14 +84,15 @@ function leaveCapsule(c: Capsule, origin: Vec3, direction: Vec3, from: number): 
   return high + 1e-3;
 }
 
+type Range = [from: number, to: number];
 interface Held {
   p: ToolPointer;
   last: Vec3 | null;
   /** The wall that the last bite was made in, by distance from the viewer, and where the pointer was */
-  wall: { range: [number, number]; x: number; y: number } | null;
+  wall: { range: Range; x: number; y: number } | null;
   timer: ReturnType<typeof setInterval>;
 }
-interface Handpiece { id: 'drill' | 'resect'; meant(): StageObject[]; radius(): number; label(meshId: string): string; shape(center: Vec3, last: Vec3 | null, axis: Vec3): ToolSolid; depth(): number; /** Stops when it is through */ throughStops: boolean; missing: string }
+interface Handpiece { id: 'drill' | 'resect'; meant(): StageObject[]; radius(): number; label(meshId: string): string; shape(center: Vec3, last: Vec3 | null, axis: Vec3): ToolSolid; depth(): number; /** Stops when it is through, in the next press as well */ throughStops: boolean; missing: string }
 let held: Held | null = null;
 let hovered: ToolPointer | null = null;
 const unlocked = (objects: StageObject[]): string[] => objects.filter((o) => !o.locked).map((o) => o.mesh_id);
@@ -121,9 +119,10 @@ const LIMIT_HINTS = {
   sight: 'Depth limit reached. The depth is measured along the line of sight, from the surface as it was before drilling.',
   slice: 'The depth limit does not apply on slices. The drill cuts where you hold it.',
   loading: 'Loading the surface from before drilling. The drill starts when it is there.',
-  failed: 'The surface from before drilling could not be loaded, so the depth limit cannot be checked. Set the depth limit to 0 to drill without it.',
+  failed: 'The surface of this bone from before drilling could not be loaded. Without it the drill cannot tell how deep it is or when it is through. Hold it here to try again.',
   through: 'The drill is through here. It does not go on behind a gap. To drill what lies there, add a step first.',
   apart: 'What lies here is behind a gap. Let go and press again to drill it.',
+  behind: 'What lies here is behind a gap. Let go and press again to remove it.',
   unready: 'The surface is still loading. The tool starts when it is there.',
   absent: 'The surface could not be loaded, so nothing can be removed from it.',
 };
@@ -149,18 +148,18 @@ function notReady(targets: string[]): Map<string, 'loading' | 'failed'> {
  * depth below those surfaces. The surface a step shows will not do, since the pit that the drill
  * has made is part of it as soon as the hand rests.
  */
-function surfacesBeforeDrilling(targets: string[]): { known: { meshId: string; surface: MeshData }[]; missing: 'loading' | 'failed' | null } {
+function surfacesBeforeDrilling(targets: string[]): { known: { meshId: string; surface: MeshData }[]; loading: boolean } {
   const stage = currentStage();
   const known: { meshId: string; surface: MeshData }[] = [];
-  let missing: 'loading' | 'failed' | null = null;
+  let loading = false;
   for (const meshId of targets) {
     const reference = drillReference(stage, meshId);
     if (!reference) continue;
     const surface = referenceSurface(reference);
-    if (typeof surface === 'string') missing = missing === 'failed' ? missing : surface;
-    else known.push({ meshId, surface });
+    if (typeof surface !== 'string') known.push({ meshId, surface });
+    else loading ||= surface === 'loading';
   }
-  return { known, missing };
+  return { known, loading };
 }
 
 type Before = ReturnType<typeof surfacesBeforeDrilling>['known'];
@@ -169,26 +168,14 @@ const WAY_PX = 4;
 const WAY_PLACES = 64;
 /** The shown surface can be a little off the exact one */
 const WALL_SLACK_MM = 0.5;
-/**
- * Whether what the drill touches, at a distance from the viewer, lies behind a gap: behind the
- * bone that was on the line of sight before drilling, or behind the bone that this press works on.
- * A drill that is through stops. Without this it would go on in whatever comes next on the line,
- * such as the far side of the skull. The way of the pointer is followed, since bone may slope away.
- */
-function behindGap(p: ScenePointer, at: number, before: Before): 'through' | 'apart' | null {
-  const items = p.pane.items();
-  const shown = before.map(({ meshId, surface }) => ({ surface, clips: items.find((item) => item.id === meshId)?.clips ?? [] }));
-  const wallAt = (x: number, y: number): [number, number] | null => {
-    const { origin, direction } = p.pane.projection().rayAt(x, y);
-    return firstWall(shown.flatMap(({ surface, clips }) => {
-      // What a clip plane hides in front is not there for the drill.
-      const from = Math.max(0, ...clips.map(({ normal, constant }) => Math.min(0, dot(normal, origin) + constant) / -dot(normal, direction)));
-      return solidIntervals(surface, origin, direction).filter(([, to]) => to > from);
-    }));
-  };
-  const range = wallAt(p.x, p.y);
-  if (!range) return null;
-  if (at > range[1] + WALL_SLACK_MM) return 'through';
+/** Where a line comes out of what a clip plane hides, by distance from its start. Along the plane it stays on the side where it starts. */
+function shownFrom({ normal, constant }: HalfSpace, origin: Vec3, direction: Vec3): number {
+  const height = dot(normal, origin) + constant;
+  const climb = dot(normal, direction);
+  return height >= 0 ? 0 : climb > 0 ? -height / climb : Infinity;
+}
+/** Whether a wall lies behind a gap, seen from the one that this press works on. The way of the pointer is followed, since a surface may slope away. */
+function isApart(p: ScenePointer, range: Range, wallAt: (x: number, y: number) => Range | null): boolean {
   if (held!.wall) {
     const { x, y } = held!.wall;
     let end = held!.wall.range[1];
@@ -197,10 +184,44 @@ function behindGap(p: ScenePointer, at: number, before: Before): 'through' | 'ap
       const next = wallAt(x + ((p.x - x) * i) / places, y + ((p.y - y) * i) / places);
       if (next && next[0] <= end + BRIDGE_MM) end = next[1];
     }
-    if (range[0] > end + BRIDGE_MM) return 'apart';
+    if (range[0] > end + BRIDGE_MM) return true;
   }
   held!.wall = { range, x: p.x, y: p.y };
-  return null;
+  return false;
+}
+/** What the tool is at, as the structures are now: from what it touches to where the line of sight leaves that. */
+function wallTouched(pane: ScenePane, x: number, y: number, targets: string[], touch = contact(pane, x, y, targets)): Range | null {
+  if (!touch) return null;
+  const stretches = targets.flatMap((meshId) => {
+    const hits = pane.pickAll(x, y, [meshId]);
+    return hits.flatMap(({ back, distance }, i): Range[] => (back ? [] : [[distance, leavesAt(hits, i)]]));
+  });
+  return [touch.at, firstWall(stretches.filter(([, to]) => to > touch.at))?.[1] ?? touch.at];
+}
+/**
+ * Whether what the drill touches, at a distance from the viewer, lies behind a gap: behind the
+ * bone that was on the line of sight before drilling, or behind the bone that this press works on.
+ * A drill that is through stops. Without this it would go on in whatever comes next on the line,
+ * such as the far side of the skull.
+ */
+function behindGap(p: ScenePointer, at: number, before: Before): 'through' | 'apart' | null {
+  const items = p.pane.items();
+  const shown = before.flatMap(({ meshId, surface }) => {
+    const item = items.find(({ id }) => id === meshId);
+    return item ? [{ surface, clips: item.clips }] : [];
+  });
+  const wallAt = (x: number, y: number): Range | null => {
+    const { origin, direction } = p.pane.projection().rayAt(x, y);
+    return firstWall(shown.flatMap(({ surface, clips }) => {
+      // What a clip plane hides in front is not there for the drill.
+      const from = Math.max(0, ...clips.map((clip) => shownFrom(clip, origin, direction)));
+      return solidIntervals(surface, origin, direction).filter(([, to]) => to > from);
+    }));
+  };
+  const range = wallAt(p.x, p.y);
+  if (!range) return null;
+  if (at > range[1] + WALL_SLACK_MM) return 'through';
+  return isApart(p, range, wallAt) ? 'apart' : null;
 }
 
 /** One bite at the current position of the pointer. */
@@ -213,6 +234,9 @@ function bite(tool: Handpiece): void {
   if ([...unready.values()].includes('loading')) return void say('unready');
   let center: Vec3;
   let axis: Vec3;
+  /** What the bite cuts. In 3D the drill leaves a bone alone whose surface from before drilling is not there: how deep it gets in it could not be told. */
+  let cut = targets;
+  let before: Before = [];
   /** How far the bite goes along the tool below what it touches */
   let feed = 0;
   // On a slice the tool is put where the pointer is. Nothing there tells from which side the bone is approached, so there is no depth to limit.
@@ -227,13 +251,19 @@ function bite(tool: Handpiece): void {
     if (!touch) return void (held.last = null);
     if (unready.has(touch.meshId)) return void say('absent');
     if (tool.throughStops) {
-      const { known, missing } = surfacesBeforeDrilling(targets);
-      if (missing === 'loading') return void say(missing);
-      const gap = behindGap(p, touch.at, known);
+      const { known, loading } = surfacesBeforeDrilling(targets);
+      if (loading) return void say('loading');
+      before = known;
+      cut = known.map(({ meshId }) => meshId);
+      if (!cut.includes(touch.meshId)) return void say('failed');
+      const gap = behindGap(p, touch.at, before);
       if (gap) {
         held.last = null;
         return void say(gap);
       }
+    } else if (isApart(p, wallTouched(p.pane, p.x, p.y, targets, touch)!, (x, y) => wallTouched(p.pane, x, y, targets))) {
+      held.last = null;
+      return void say('behind');
     }
     center = along(touch.point, touch.normal, radius - Math.min(radius * 0.5, 1.4));
     axis = p.pane.projection().rayAt(p.x, p.y).direction;
@@ -241,10 +271,7 @@ function bite(tool: Handpiece): void {
   }
   let made: Bite | null = { center, from: held.last && dist(held.last, center) < radius * 3 ? held.last : null };
   if (limit > 0) {
-    const { known, missing } = surfacesBeforeDrilling(targets);
-    // A limit that cannot be checked is not passed over: the drill waits for the surface, or says why it does not cut.
-    if (missing) return void say(missing);
-    made = limitedBite((at, from) => tool.shape(at, from, axis), made, axis, feed, limit, known.map(({ surface }) => surface));
+    made = limitedBite((at, from) => tool.shape(at, from, axis), made, axis, feed, limit, before.map(({ surface }) => surface));
     if (!made) {
       held.last = null;
       return void say('sight');
@@ -253,7 +280,7 @@ function bite(tool: Handpiece): void {
     if (held.last && dist(made.center, held.last) < 0.05) return void say('sight');
   }
   say(p.on === 'slice' && tool.depth() > 0 ? 'slice' : null);
-  carve(targets, tool.shape(made.center, made.from, axis), tool.label(targets[0]), removalStep(targets[0]));
+  carve(cut, tool.shape(made.center, made.from, axis), tool.label(targets[0]), removalStep(targets[0]));
   held.last = made.center;
 }
 
@@ -378,7 +405,7 @@ registerTool({
   works: '3d',
   cursor: () => 'grab',
   activate() {
-    setView({ hint: currentStage().trajectories.length ? 'The corridor follows the selected trajectory. Set its size on the right, then apply it.' : 'Place a trajectory first; the corridor follows it.' });
+    setView({ hint: corridorPath() ? 'The corridor follows the selected trajectory. Set its size on the right, then apply it.' : 'Place a trajectory first; the corridor follows it.' });
     showCorridor();
   },
   deactivate: clearAccess,

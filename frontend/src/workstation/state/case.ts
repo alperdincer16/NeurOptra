@@ -2,6 +2,7 @@
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
 import { api, ApiError, waitForJob } from '@/lib/api/client';
+import { useAuth } from '@/lib/auth';
 import { OWNER_DELETES, OWNER_ONLY } from '@/lib/labels';
 import { maskEdits } from '../masks/edits';
 import { refreshRows, removedHere } from '../masks/rows';
@@ -36,6 +37,20 @@ const EMPTY: CaseState = {
 
 export const useCase = create<CaseState>(() => EMPTY);
 export const resetCase = (): void => useCase.setState(EMPTY, true);
+/** Counts how often a case was opened */
+let opened = 0;
+/** For what goes on after an answer: whether the case is still open that it began in. One that was left and opened again counts as another: the answer can be older than what is here. */
+export function whileOpen(): () => boolean {
+  const [id, times] = [useCase.getState().case?.id, opened];
+  return () => useCase.getState().case?.id === id && opened === times;
+}
+/** The same for a task that cannot go on without its case: everything it would read then can belong to another one. */
+export function withinCase(): () => void {
+  const isOpen = whileOpen();
+  return () => {
+    if (!isOpen()) throw new Error('The case was closed in the meantime.');
+  };
+}
 
 export const caseId = (): string => {
   const id = useCase.getState().case?.id;
@@ -91,22 +106,25 @@ export function takeRefusal({ code }: ApiError): boolean {
  * refusal has said that it changed, only the next change shows whether that still holds.
  */
 export async function checkAccess(): Promise<void> {
-  const id = caseId();
+  const isOpen = whileOpen();
   let record: Case | null = null;
   try {
-    record = await api.cases.get(id, true);
+    record = await api.cases.get(caseId(), true);
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 404) throw error;
   }
-  if (useCase.getState().case?.id !== id) return;
+  if (!isOpen()) return;
   useCase.setState((s) => (record ? asOf(record, givenRole, s) : { readOnly: true, ended: NO_ACCESS }));
 }
 
-export async function loadCase(id: string, role: string): Promise<void> {
+/** Reads a case and shows it, unless it was left meanwhile (`signal`): another one can be open by then. */
+export async function loadCase(id: string, role: string, signal?: AbortSignal): Promise<void> {
   const [record, series, segmentations, meshes, tractograms, registrations, plans, structures, system, jobs] = await Promise.all([
     api.cases.get(id), api.series.list(id), api.segmentations.list(id), api.meshes.list(id), api.tractograms.list(id), api.series.registrations(id),
     api.plans.list(id), api.system.structures(), api.system.capabilities(), api.cases.jobs(id, true),
   ]);
+  if (signal?.aborted) return;
+  opened += 1;
   givenRole = role;
   useCase.setState({
     status: 'ready', error: null, case: record, role, readOnly: onlyView(record, role) !== null, ended: null,
@@ -116,13 +134,27 @@ export async function loadCase(id: string, role: string): Promise<void> {
 }
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-/** Asks until the server answers, as long as the case of a job is open. What it refuses is thrown. */
+/** The session has ended, and the page waits out of sight. Resolves when somebody has signed in, or has given the page up. */
+export const uncovered = (): Promise<void> => new Promise((resolve) => {
+  const stop = useAuth.subscribe(({ covered }) => {
+    if (covered) return;
+    stop();
+    resolve();
+  });
+});
+/** Asks until the server answers, as long as the case of a job is open and the same person is here. What it refuses is thrown. */
 async function untilAnswered<R>(job: Job, ask: () => Promise<R>, unanswered: (error: ApiError) => void = () => undefined): Promise<R | null> {
+  const person = useAuth.getState().auth?.user?.id;
   for (let wait = 1000; ; wait = Math.min(wait * 2, 15_000)) {
     try {
       return await ask();
     } catch (error) {
       if (!ofOpenCase(job)) return null;
+      if (error instanceof ApiError && error.status === 401 && useAuth.getState().covered) {
+        await uncovered();
+        if (useAuth.getState().auth?.user?.id !== person || !ofOpenCase(job)) return null;
+        continue;
+      }
       if (!(error instanceof ApiError) || (error.status !== 0 && error.status < 500)) throw error;
       unanswered(error);
     }
@@ -174,12 +206,13 @@ let taken = 0;
 /** Series, masks, surfaces and tracts; keeps meshes that only exist here, and what changed here in the segmentations while the lists were on their way. */
 export async function refreshImagery(): Promise<void> {
   const id = caseId();
+  const isOpen = whileOpen();
   const turn = ++asked;
   const before = useCase.getState();
   const [record, series, segmentations, meshes, tractograms, registrations] = await Promise.all([
     api.cases.get(id, true), api.series.list(id), api.segmentations.list(id), api.meshes.list(id), api.tractograms.list(id), api.series.registrations(id),
   ]);
-  if (useCase.getState().case?.id !== id || turn < taken) return;
+  if (!isOpen() || turn < taken) return;
   taken = turn;
   const listed = new Set(meshes.map((mesh) => mesh.id));
   const deleted = useCase.getState().meshes.filter((mesh) => mesh.plan_id === null && !listed.has(mesh.id)).map((mesh) => `“${mesh.name}”`);
@@ -219,8 +252,8 @@ export const putSegmentation = (segmentation: Segmentation): void =>
     if (!ofOpenCase(segmentation)) return s;
     const surface = s.meshes.find((mesh) => mesh.id === segmentation.mesh_id);
     const sameVoxels = s.segmentations.find((other) => other.id === segmentation.id)?.version === segmentation.version;
-    // The segmentation knows this of the surface that was built last. The case can have an earlier one: with other voxels only the server can say that it is not out of date.
-    const outdated = !!surface && (sameVoxels ? surface.outdated : segmentation.mesh_outdated || surface.outdated);
+    // With other voxels this comes from the server, which has compared them with the current surface. With the same ones more can be known here.
+    const outdated = !!surface && (sameVoxels ? surface.outdated : segmentation.mesh_outdated);
     const now = surface && { outdated, ...reviewWith(surface, segmentation, outdated) };
     const changed = now && Object.entries(now).some(([key, value]) => surface[key as keyof Mesh] !== value);
     return {
@@ -232,12 +265,14 @@ export const putSegmentation = (segmentation: Segmentation): void =>
   });
 export const putMesh = (mesh: Mesh): void =>
   useCase.setState((s) => (!ofOpenCase(mesh) ? s : { meshes: s.meshes.some((other) => other.id === mesh.id) ? s.meshes.map((other) => (other.id === mesh.id ? mesh : other)) : [...s.meshes, mesh] }));
+/** The answer about a structure of the list. One that was deleted here while it was on its way does not come back with it. */
+export const updateMesh = (mesh: Mesh): void => void (findMesh(mesh.id) && putMesh(mesh));
 /** The plans that others have made, renamed, marked or deleted since the list was read. */
 export async function refreshPlans(): Promise<void> {
-  const id = caseId();
+  const isOpen = whileOpen();
   const before = new Set(useCase.getState().plans.map((plan) => plan.id));
-  const listed = await api.plans.list(id);
-  if (useCase.getState().case?.id !== id) return;
+  const listed = await api.plans.list(caseId());
+  if (!isOpen()) return;
   useCase.setState((s) => {
     const known = new Map(s.plans.map((plan) => [plan.id, plan]));
     // What was stored, made or deleted here while the list was on its way is newer.

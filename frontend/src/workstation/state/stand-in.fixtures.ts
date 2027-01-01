@@ -6,11 +6,11 @@
  *   vi.mock('@/lib/api/client', async (original) => (await import('./stand-in.fixtures')).withStandIn(await original()));
  */
 import { createHash } from 'node:crypto';
-import type { Job, Mesh, MeshVersion, Plan, PlanData } from '@/lib/api/types';
+import type { Job, Mesh, MeshVersion, Plan, PlanData, TissueRecord } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { referencedIds } from './plan-data';
 
-interface StoredVersion { id: string; mesh_id: string; number: number; kind: string; label: string; plan_id: string | null; parent_version_id: string | null; shape: string; by: string; at: string }
+interface StoredVersion { id: string; mesh_id: string; number: number; kind: string; label: string; plan_id: string | null; parent_version_id: string | null; shape: string; by: string; at: string; tissue?: TissueRecord }
 interface StoredMesh { id: string; plan_id: string | null; parent_mesh_id: string | null; name: string; structure: string; group: string; origin: string; original: string; current: string; updated: string; deleted: boolean; /** Only the owner of the case may change it. That is another person here. */ reserved?: boolean; review_status?: Mesh['review_status'] }
 interface StoredPlan { id: string; name: string; description: string | null; approach: string | null; revision: number; preferred: boolean; data: PlanData; by: string; /** Who made each revision */ made: string[] }
 type Hook = null | ((request: string) => unknown);
@@ -42,6 +42,8 @@ const state = {
   role: 'surgeon',
   /** Whether the person still has access to the case */
   access: true,
+  /** The reference series of the case, for a test that has one. Any other lies elsewhere. */
+  reference: null as string | null,
 };
 /** The time of the server: every change of a structure is later than the one before. */
 const stamp = (): string => new Date(Date.UTC(2026, 0, 1) + ++state.time * 1000).toISOString();
@@ -58,7 +60,7 @@ const nameOf = (geometry: unknown): string => (geometry instanceof Uint8Array ? 
 const digestOf = (shape: string): string => createHash('sha256').update(shape).digest('hex');
 
 const presentVersion = (version: StoredVersion): MeshVersion =>
-  ({ ...version, sha256: digestOf(version.shape), volume_ml: 10, created_at: version.at, created_by: personOf(version.by) }) as unknown as MeshVersion;
+  ({ ...version, sha256: digestOf(version.shape), volume_ml: 10, quality: version.tissue ? { tissue: version.tissue } : {}, created_at: version.at, created_by: personOf(version.by) }) as unknown as MeshVersion;
 const present = (mesh: StoredMesh): Mesh => ({
   id: mesh.id, case_id: state.caseId, plan_id: mesh.plan_id, parent_mesh_id: mesh.parent_mesh_id, segmentation_id: null, name: mesh.name, structure: mesh.structure, group: mesh.group,
   color: '#ffffff', opacity: 1, origin: mesh.origin, source_method: null, source_edited_fraction: null, review_status: mesh.review_status ?? null, changed_since_review: false, reviewed_by: null, reviewed_at: null, owner_only: !!mesh.reserved,
@@ -68,13 +70,16 @@ const present = (mesh: StoredMesh): Mesh => ({
 }) as unknown as Mesh;
 const presentPlan = (plan: StoredPlan, data: PlanData | null = null): Plan => ({
   id: plan.id, case_id: state.caseId, name: plan.name, revision: plan.revision, is_preferred: plan.preferred, description: plan.description, approach: plan.approach, parent_plan_id: null, parent_stage_id: null,
-  stage_count: plan.data.stages.length, created_by: personOf(plan.by)!, created_at: '', updated_at: `at-${plan.revision}`, data,
+  reference_series_id: state.reference, stage_count: plan.data.stages.length, created_by: personOf(plan.by)!, created_at: '', updated_at: `at-${plan.revision}`, data,
 }) as unknown as Plan;
 const meshOf = (id: string): StoredMesh => {
   const mesh = meshes.get(id);
   return mesh && !mesh.deleted ? mesh : absent('mesh');
 };
 const planOf = (id: string): StoredPlan => plans.get(id) ?? absent('plan');
+const refuseOther = (reference?: string | null): void => {
+  if (reference && state.reference && reference !== state.reference) refuse(409, 'reference_changed', 'Another reference series was chosen for this case after you opened it. Open the case again.');
+};
 const setCurrent = (mesh: StoredMesh, versionId: string): void => {
   if (mesh.current !== versionId) Object.assign(mesh, { current: versionId, updated: stamp() });
 };
@@ -98,13 +103,19 @@ const mayEdit = (): void => {
 /** What a plan keeps on the server: every version that a document refers to */
 const inUse = (): Set<string> => new Set([...plans.values()].flatMap((plan) => [...referencedIds(plan.data).versions]));
 
-interface VersionMeta { kind: string; label: string; plan_id: string | null; parent_version_id: string; base_version_id?: string | null }
+const checkTissue = (tissue?: TissueRecord): void => void (tissue?.tumors.every((id) => meshes.has(id)) === false && invalid('This case has no such mesh.', 'tissue.tumors'));
+/** Whether a stored version says the same of the tumors. What was reconstructed needs no record. */
+const sameTissue = (version: StoredVersion, tissue?: TissueRecord): boolean =>
+  (version.kind === 'simulated' ? JSON.stringify(version.tissue) === JSON.stringify(tissue) : !tissue || (tissue.scale === 1 && !tissue.other && tissue.tumors.every((id) => id === version.mesh_id)));
+
+interface VersionMeta { kind: string; label: string; plan_id: string | null; parent_version_id: string; base_version_id?: string | null; tissue?: TissueRecord }
 const routes = {
-  createMesh(meta: { name: string; structure: string; group?: string; origin: string; plan_id: string | null; parent_mesh_id: string | null; label: string }, geometry: unknown, by: string): Mesh {
+  createMesh(meta: { name: string; structure: string; group?: string; origin: string; plan_id: string | null; parent_mesh_id: string | null; label: string; tissue?: TissueRecord }, geometry: unknown, by: string): Mesh {
     if (!meta.plan_id || !plans.has(meta.plan_id)) invalid('This case has no such plan.', 'plan_id');
     if (meta.parent_mesh_id && !meshes.has(meta.parent_mesh_id)) invalid('This case has no such mesh.', 'parent_mesh_id');
+    checkTissue(meta.tissue);
     const [id, versionId] = [nextId('M'), nextId('V')];
-    versions.set(versionId, { id: versionId, mesh_id: id, number: 1, kind: 'simulated', label: meta.label, plan_id: meta.plan_id, parent_version_id: null, shape: nameOf(geometry), by, at: stamp() });
+    versions.set(versionId, { id: versionId, mesh_id: id, number: 1, kind: 'simulated', label: meta.label, plan_id: meta.plan_id, parent_version_id: null, shape: nameOf(geometry), by, at: stamp(), tissue: meta.tissue });
     meshes.set(id, { id, plan_id: meta.plan_id, parent_mesh_id: meta.parent_mesh_id, name: meta.name, structure: meta.structure, group: meta.group ?? 'Group', origin: meta.origin, original: versionId, current: versionId, updated: stamp(), deleted: false });
     return present(meshes.get(id)!);
   },
@@ -113,13 +124,15 @@ const routes = {
     const edited = meta.kind === 'edited';
     if (!edited && (!meta.plan_id || !plans.has(meta.plan_id))) invalid('This case has no such plan.', 'plan_id');
     if (versions.get(meta.parent_version_id)?.mesh_id !== id) invalid('This mesh has no such version.', 'parent_version_id');
+    checkTissue(meta.tissue);
+    if (edited && meta.tissue) invalid('Only a surface that a plan has made says what it is made of.', 'tissue');
     if (edited) refuseStale(mesh, meta.base_version_id);
     const own = [...versions.values()].filter((version) => version.mesh_id === id);
     const shape = nameOf(geometry);
-    let version = own.find((v) => v.shape === shape && (!edited || v.kind !== 'simulated'));
+    let version = own.find((v) => v.shape === shape && (edited ? v.kind !== 'simulated' : sameTissue(v, meta.tissue)));
     if (!version) {
       const at = stamp();
-      version = { id: nextId('V'), mesh_id: id, number: Math.max(...own.map((v) => v.number)) + 1, kind: meta.kind, label: meta.label, plan_id: edited ? null : meta.plan_id, parent_version_id: meta.parent_version_id, shape, by, at };
+      version = { id: nextId('V'), mesh_id: id, number: Math.max(...own.map((v) => v.number)) + 1, kind: meta.kind, label: meta.label, plan_id: edited ? null : meta.plan_id, parent_version_id: meta.parent_version_id, shape, by, at, tissue: meta.tissue };
       versions.set(version.id, version);
       mesh.updated = at;
     }
@@ -134,14 +147,16 @@ const routes = {
     setCurrent(mesh, versionId);
     return present(mesh);
   },
-  createPlan(body: { name: string; description?: string; approach?: string; data: PlanData }, by: string): Plan {
+  createPlan(body: { name: string; description?: string; approach?: string; data: PlanData; reference_series_id?: string }, by: string): Plan {
+    refuseOther(body.reference_series_id);
     check(body.data);
     const plan: StoredPlan = { id: nextId('P'), name: body.name, description: body.description || null, approach: body.approach || null, revision: 1, preferred: false, data: structuredClone(body.data), by, made: [by] };
     plans.set(plan.id, plan);
     return presentPlan(plan, structuredClone(plan.data));
   },
-  savePlan(id: string, body: { revision: number; name?: string; description?: string; approach?: string; is_preferred?: boolean; data?: PlanData }, by: string): Plan {
+  savePlan(id: string, body: { revision: number; name?: string; description?: string; approach?: string; is_preferred?: boolean; data?: PlanData; reference_series_id?: string }, by: string): Plan {
     const plan = planOf(id);
+    if (body.data) refuseOther(body.reference_series_id);
     refuseOutdated(plan, body.revision, 'Load their version, or save yours as a branch.');
     if (body.data) check(body.data);
     // At most one plan is preferred. The others lose the mark without a new revision.
@@ -171,7 +186,7 @@ export const server = {
   meshes, versions, plans, jobs, state, stamp,
   reset(): void {
     [meshes, versions, plans, jobs].forEach((stored) => stored.clear());
-    Object.assign(state, { caseId: 'case', count: 0, time: 0, requests: [], saves: [], before: null, after: null, permission: 'edit', archived: false, role: 'surgeon', access: true });
+    Object.assign(state, { caseId: 'case', count: 0, time: 0, requests: [], saves: [], before: null, after: null, permission: 'edit', archived: false, role: 'surgeon', access: true, reference: null });
   },
   mesh: (id: string): Mesh => present(meshes.get(id)!),
   /** As GET /cases/{id}/meshes?plan_id= lists them: the anatomy and what the plan owns */
@@ -225,7 +240,7 @@ const edit = <R>(request: string, answer: () => R): Promise<R> => ask(request, (
   mayEdit();
   return answer();
 });
-const caseRecord = () => (state.access ? { id: state.caseId, name: 'Case', permission: state.permission, status: state.archived ? 'archived' : 'active', reference_series_id: null, region: null } : absent('case'));
+const caseRecord = () => (state.access ? { id: state.caseId, name: 'Case', permission: state.permission, status: state.archived ? 'archived' : 'active', reference_series_id: state.reference, region: null } : absent('case'));
 const fake = {
   cases: {
     get: () => ask('GET /cases', caseRecord),
@@ -259,7 +274,10 @@ const fake = {
   },
   plans: {
     list: () => ask('GET /plans', () => [...plans.values()].map((plan) => presentPlan(plan))),
-    get: (id: string) => ask(`GET /plans/${id}`, () => presentPlan(planOf(id), planOf(id).data)),
+    get: (id: string, reference?: string | null) => ask(`GET /plans/${id}`, () => {
+      refuseOther(reference);
+      return presentPlan(planOf(id), planOf(id).data);
+    }),
     create: (_case: string, body: Parameters<typeof routes.createPlan>[0]) => edit('POST /plans', () => routes.createPlan(body, ME.id)),
     save(id: string, body: Parameters<typeof routes.savePlan>[1]) {
       state.saves.push({ ...body });
@@ -338,9 +356,11 @@ const say = (kind: string) => (title: string, more?: string | Error | { descript
 export const withStandInUser = <Module extends object>(module: Module) => ({
   ...module,
   toast: { info: say('info'), success: say('success'), warn: say('warn'), error: say('error') },
-  confirm: async (question: Question) => {
+  confirm: async (question: Question, over?: AbortSignal) => {
     asked.requests.push(question);
-    return typeof asked.answer === 'function' ? asked.answer(question) : asked.answer;
+    const answer = typeof asked.answer === 'function' ? asked.answer(question) : asked.answer;
+    // It can close by itself before the user has answered.
+    return over ? Promise.race([answer, new Promise<boolean>((resolve) => over.addEventListener('abort', () => resolve(false), { once: true }))]) : answer;
   },
 });
 export function resetStandIns(): void {

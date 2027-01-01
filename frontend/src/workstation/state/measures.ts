@@ -2,7 +2,7 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
-import type { Mesh, MeshVersion, PlanData, PlanStage, StageObject } from '@/lib/api/types';
+import type { MeshVersion, PlanData, PlanStage, StageObject } from '@/lib/api/types';
 import { formatVolume } from '@/lib/format';
 import type { MeshQuality } from '@/lib/geometry/contract';
 import { transformMesh, type MeshData } from '@/lib/geometry/mesh';
@@ -10,12 +10,12 @@ import { IDENTITY } from '@/lib/vec';
 import { live, type HeatMap } from '../engine/live';
 import { hasSession, session } from '../session';
 import { redrawScenes } from '../views/panes';
-import { tissueOf } from './anatomy';
 import { useCase } from './case';
 import { finalId } from './ids';
 import { baseVersion } from './operations';
 import { onFinalIds, planData, stageObjectOf, usePlan } from './plan';
 import { isReshaped, referencedIds } from './plan-data';
+import { nameOf, tumorsLeft, type Part, type TumorsLeft } from './tissue';
 import { useView, view } from './view';
 
 export interface Size {
@@ -34,6 +34,8 @@ export interface Size {
   sharedCavityMm3?: number;
   /** What the server has taken off the volume because of both */
   takenOffMm3?: number;
+  /** The volume was measured here. The server gives none for a closed surface whose parts share edges */
+  onlyHere?: boolean;
 }
 export interface DeviationResult { versionId: string; referenceId: string; maxMm: number; meanMm: number; p95Mm: number; perVertex: Float32Array }
 interface MeasureState {
@@ -66,51 +68,6 @@ export function volumeScale(m: number[]): number {
   const det = Math.abs(m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]));
   return Math.abs(det - 1) < 1e-6 ? 1 : det;
 }
-/**
- * An operation takes a tumor as it is shown, and what it leaves has that size. By how much each surface that the plan
- * shows of a tumor and its parts (`family`) is larger than it was reconstructed, because somebody had resized it by hand
- * before an operation. Null where the plan does not tell.
- */
-export function resizedBefore({ stages }: PlanData, meshes: Mesh[], family: ReadonlySet<string>): (versionId: string) => number | null {
-  const placed = stages.flatMap((stage) => [...stage.objects, ...stage.operations.flatMap((operation) => operation.hand ?? [])]);
-  if (!placed.some((o) => family.has(o.mesh_id) && o.transform && volumeScale(o.transform) !== 1)) return () => 1;
-  const known = new Map<string, number | null>(meshes.flatMap((m) => m.reconstruction_ids.map((id) => [id, 1] as const)));
-  for (const first of stages[0].objects) known.set(first.version_id, 1);
-  // What no step has made can come from another size.
-  const made = (versionId: string): number | null => known.get(versionId) ?? null;
-  const parents = new Map(meshes.map((m) => [m.id, m.parent_mesh_id]));
-  for (const [i, stage] of stages.entries()) {
-    if (!i) continue;
-    const base = stages.find((s) => s.id === stage.based_on?.stage_id) ?? stages[i - 1];
-    // A size that was changed since is not the one that the operations found.
-    const isSame = !stage.based_on || stage.based_on.updated_at === base.updated_at;
-    const shown = new Map(base.objects.map((o) => {
-      const scale = volumeScale(o.transform);
-      return [o.mesh_id, { made: made(o.version_id), scale: isSame || scale === 1 ? scale : null }];
-    }));
-    for (const { hand, changes } of stage.operations) {
-      for (const { mesh_id, reconstruction, version_id, transform } of hand ?? []) {
-        if (reconstruction || version_id) shown.set(mesh_id, { made: version_id ? made(version_id) : 1, scale: 1 });
-        const now = shown.get(mesh_id);
-        if (now && transform) shown.set(mesh_id, { ...now, scale: volumeScale(transform) });
-      }
-      const sizeNow = (meshId = ''): number | null => {
-        const now = shown.get(meshId);
-        return now?.made != null && now.scale !== null ? now.made * now.scale : null;
-      };
-      const [left, gone] = [true, false].map((stays) => changes.filter((c) => family.has(c.mesh_id) && !!c.after_version_id === stays));
-      // A part is as large as what it comes from. Parts that are joined have one size only if it was the same.
-      const sizes = left.map((c) => [c.before_version_id ? c.mesh_id : (parents.get(c.mesh_id) ?? ''), ...gone.map((other) => other.mesh_id)].map(sizeNow));
-      for (const [k, { mesh_id, after_version_id }] of left.entries()) {
-        const [size] = sizes[k];
-        const result = size !== null && sizes[k].every((other) => other !== null && Math.abs(other / size - 1) < 1e-6) ? size : null;
-        known.set(after_version_id!, result);
-        shown.set(mesh_id, { made: result, scale: 1 });
-      }
-    }
-  }
-  return made;
-}
 type Placed = Pick<StageObject, 'version_id' | 'transform'>;
 /**
  * A flap as it was cut, whose size is given: the fold stretches one side of it and changes its volume.
@@ -135,8 +92,8 @@ export function fromVersion({ area_cm2, volume_ml, quality }: Pick<MeshVersion, 
   const shared = quality?.overlap_mm3;
   return { areaMm2: area_cm2 * 100, volumeMm3: volume_ml === null ? null : volume_ml * 1000, ...(typeof shared === 'number' && { takenOffMm3: shared }) };
 }
-/** An open surface has no volume that could be wrong. */
-const isComplete = (size: Size | null): boolean => size !== null && (size.volumeMm3 === null || size.overlapMm3 !== undefined);
+/** Whether the surface was examined here. */
+export const isComplete = (size: Size | null): boolean => size !== null && size.overlapMm3 !== undefined;
 
 /**
  * What is still wrong in a volume of the server that had to lose `shared` and has lost `takenOff`. Both are estimates,
@@ -159,7 +116,8 @@ export async function measureObject(object: Placed): Promise<Size | null> {
     // The figures of the server stay. They count what parts share once as well, unless the server could not tell.
     const { overlapMm3, insideOut, sharedMm3, sharedCavityMm3 } = measured;
     const wrong = known ? stillCounted(sharedMm3 - sharedCavityMm3, known) : 0;
-    const size = known ? { ...known, overlapMm3: overlapMm3 + wrong, insideOut, ...(!wrong && { sharedMm3, sharedCavityMm3 }) } : measured;
+    const size = known?.volumeMm3 === null ? { ...measured, areaMm2: known.areaMm2, onlyHere: measured.volumeMm3 !== null }
+      : known ? { ...known, overlapMm3: overlapMm3 + wrong, insideOut, ...(!wrong && { sharedMm3, sharedCavityMm3 }) } : measured;
     useMeasures.setState((s) => ({ sizes: { ...s.sizes, [key]: size } }));
     return size;
   } catch {
@@ -184,9 +142,9 @@ const isSeen = (volumeMm3: number | null, mm3: number): boolean => volumeMm3 !==
 /** Whether the volume is another figure than the space inside the surface. */
 export const isInexact = ({ volumeMm3, overlapMm3 = 0 }: Size): boolean => isSeen(volumeMm3, overlapMm3);
 
-/** Whether the area includes walls that parts have inside of each other. The first cut takes them out. */
-export const hasWallsInside = ({ sharedMm3 = 0, sharedCavityMm3 = 0, takenOffMm3 }: Size): boolean =>
-  takenOffMm3 === undefined ? sharedMm3 > 0 || sharedCavityMm3 > 0 : takenOffMm3 !== 0;
+/** Whether the area includes walls that parts have inside of each other, or between each other where they share edges. The first cut takes them out. */
+export const hasWallsInside = ({ sharedMm3 = 0, sharedCavityMm3 = 0, takenOffMm3, overlapMm3 = 0, insideOut, onlyHere }: Size): boolean =>
+  !!onlyHere || (takenOffMm3 === undefined ? sharedMm3 > 0 || sharedCavityMm3 > 0 : takenOffMm3 !== 0) || (overlapMm3 !== 0 && !insideOut);
 
 /** What to say next to a volume about parts that overlap or are inside out, as far as that changes the figure: what changes it most comes first. Only with `isInexact` something is wrong. */
 export function overlapNote({ volumeMm3, overlapMm3 = 0, insideOut, sharedMm3 = 0, sharedCavityMm3 = 0 }: Size): string | null {
@@ -205,7 +163,10 @@ export function overlapNote({ volumeMm3, overlapMm3 = 0, insideOut, sharedMm3 = 
 // ---------------------------------------------------------- extent of resection
 
 export interface Resection {
+  /** The tumor, or the first of several that one surface holds together */
   meshId: string;
+  /** The others of them: they cannot be told apart */
+  joined?: string[];
   name: string;
   color: string;
   /** The tumor as the first step of the plan shows it. Null while a volume is being computed or cannot be determined */
@@ -219,53 +180,64 @@ export interface Resection {
   overlapping: boolean;
   /** What to say of a tumor that was resized by hand, in this step or before */
   resized?: string;
+  /** Why it is not known how much of it is left */
+  unknown?: string;
+  /** A volume was measured here, and the server gives none for that surface */
+  onlyHere?: boolean;
 }
 /** Said with original and extent of a tumor that is marked as `replaced`, and with the figures of such a plan in the comparison. */
 export const REPLACED_NOTICE = 'The first step of this plan shows another tumor surface than the case has now. Original and extent of resection refer to the surface in the first step.';
 /** Said with original, residual and extent of a tumor that is marked as `overlapping`. */
 export const OVERLAP_NOTICE = 'Parts of this tumor surface overlap or are inside out. Its volumes are not exact, and neither is the extent of resection.';
+/** Said with original, residual and extent of a tumor that is marked as `onlyHere`. */
+export const ONLY_HERE_NOTICE = 'Parts of this tumor surface share edges. Its volumes were measured here. The report and the comparison of plans give no extent of resection for it. “Rebuild closed” makes one closed surface of its parts.';
 /** Said with original, residual and extent of a tumor that was resized by hand. */
 export const RESIZED_NOTICE = 'This tumor was resized by hand, which is no resection. Original and residual volume are given in the size that was reconstructed.';
-/** Said instead of residual and extent when the plan does not tell in which size the tumor was operated on. */
-export const SIZE_UNKNOWN_NOTICE = 'This tumor was resized by hand, and the plan does not tell in which size it was operated on. Its residual volume and the extent of resection are not known.';
+/** Whether figures of a tumor leave out that somebody has resized it by hand: in the step, or before an operation. */
+export const isResized = ({ start, left }: TumorsLeft): boolean =>
+  [...(start ?? []), ...(left ?? [])].some(({ scale }) => scale !== 1) || (left ?? []).some(({ object }) => volumeScale(object.transform) !== 1);
+/** What is gone of a volume, 0..1. What joining and moving a surface rounds off is not. */
+export function shareGone(original: number, residual: number): number {
+  const share = Math.min(1, Math.max(0, 1 - residual / original));
+  return share < 1e-5 ? 0 : share;
+}
 
 /**
- * Reconstructed tumors, with what is left of them in a step. Separated parts count until they are
- * taken out. The original is what the plan started from, the surface in its first step; the report
- * and the comparison of plans use the same one, so the three agree for a plan whose tumor was
- * rebuilt or corrected elsewhere since. All figures are in the size that was reconstructed: a tumor
- * that somebody has made smaller by hand is not resected.
+ * Reconstructed tumors, with what is left of them in a step, see `tumorsLeft`. The original is what
+ * the plan started from, the surface in its first step; the report and the comparison of plans use
+ * the same one, so the three agree for a plan whose tumor was rebuilt or corrected elsewhere since.
+ * All figures are in the size that was reconstructed: a tumor that somebody has made smaller by hand
+ * is not resected. `needed` and `unread` are what has to be measured and read for figures that lack.
  */
-export function resections(data: PlanData, stage: PlanStage, sizes: Record<string, Size>): { rows: Resection[]; needed: Placed[] } {
-  const meshes = useCase.getState().meshes;
+export function resections(data: PlanData, stage: PlanStage, sizes: Record<string, Size>): { rows: Resection[]; needed: Placed[]; unread: ReturnType<typeof tumorsLeft>['unread'] } {
   const needed: Placed[] = [];
-  const sized = (object: Placed): Size | null => {
-    const size = sizeOf(object, sizes);
-    if (!isComplete(size)) needed.push(object);
+  const sized = ({ object }: Part): Size | null => {
+    const reconstructed = { ...object, transform: IDENTITY };
+    const size = sizeOf(reconstructed, sizes);
+    if (!isComplete(size)) needed.push(reconstructed);
     return size;
   };
-  const rows = data.stages[0].objects.flatMap((first): Resection[] => {
-    const mesh = meshes.find((m) => m.id === first.mesh_id);
-    if (!mesh || mesh.origin === 'simulation' || tissueOf(mesh.structure) !== 'tumor') return [];
-    const family = new Set([mesh.id]);
-    for (const m of meshes) if (m.origin === 'simulation' && m.parent_mesh_id && family.has(m.parent_mesh_id) && tissueOf(m.structure) === 'tumor') family.add(m.id);
-    const parts = stage.objects.filter((o) => family.has(o.mesh_id) && (o.visible || o.mesh_id === mesh.id));
-    // The residual was made from the surface in the first step, not from whatever the case shows by now.
-    const original = sized({ ...first, transform: IDENTITY });
-    const left = parts.map((o) => sized({ ...o, transform: IDENTITY }));
-    const before = resizedBefore(data, meshes, family);
-    const by = parts.map((o) => before(o.version_id));
-    const originalMm3 = original?.volumeMm3 ?? null;
-    const residualMm3 = left.reduce<number | null>((sum, size, i) => (sum === null || size?.volumeMm3 == null || by[i] === null ? null : sum + size.volumeMm3 / by[i]), 0);
-    const extent = originalMm3 && residualMm3 !== null ? Math.min(1, Math.max(0, 1 - residualMm3 / originalMm3)) : null;
-    const current = baseVersion(mesh.id);
-    return [{
-      meshId: mesh.id, name: mesh.name, color: first.color, originalMm3, residualMm3, extent,
-      replaced: current !== null && finalId(current) !== finalId(first.version_id), overlapping: [original, ...left].some((size) => size && isInexact(size)),
-      ...(parts.some((o, i) => volumeScale(o.transform) !== 1 || by[i] !== 1) && { resized: by.includes(null) ? SIZE_UNKNOWN_NOTICE : RESIZED_NOTICE }),
-    }];
+  const { groups, unread } = tumorsLeft(data, stage, useCase.getState().meshes);
+  const rows = groups.map((group): Resection => {
+    const { tumors: [tumor, ...others], start, left, why } = group;
+    const [began, remain] = [start, left].map((parts) => parts && parts.map((part) => ({ size: sized(part), scale: part.scale })));
+    const total = (parts: typeof began): number | null =>
+      parts && parts.reduce<number | null>((sum, { size, scale }) => (sum === null || size?.volumeMm3 == null ? null : sum + size.volumeMm3 / scale), 0);
+    const [originalMm3, residualMm3] = [total(began), total(remain)];
+    const first = (meshId: string) => data.stages[0].objects.find((o) => o.mesh_id === meshId);
+    return {
+      meshId: tumor.id, joined: others.length ? others.map((mesh) => mesh.id) : undefined, name: nameOf(group), color: first(tumor.id)?.color ?? tumor.color,
+      originalMm3, residualMm3, extent: originalMm3 && residualMm3 !== null ? shareGone(originalMm3, residualMm3) : null,
+      replaced: [tumor, ...others].some(({ id }) => {
+        const [shown, current] = [first(id), baseVersion(id)];
+        return !!shown && current !== null && finalId(current) !== finalId(shown.version_id);
+      }),
+      overlapping: [...(began ?? []), ...(remain ?? [])].some(({ size }) => size && isInexact(size)),
+      ...(why ? { unknown: why } : isResized(group) && { resized: RESIZED_NOTICE }),
+      ...([...(began ?? []), ...(remain ?? [])].some(({ size }) => size?.onlyHere) && { onlyHere: true }),
+    };
   });
-  return { rows, needed };
+  return { rows, needed, unread };
 }
 
 // --------------------------------------------------------------- deviation
@@ -277,17 +249,18 @@ const surface = (versionId: string): Promise<MeshData> => session().meshes.load(
 export async function compareWith(meshId: string, referenceId: string): Promise<void> {
   const object = stageObjectOf(meshId);
   if (!object) return;
-  const { background } = session();
+  const { background, signal } = session();
   try {
     const reference = await surface(referenceId);
     const now = await surface(object.version_id);
     // Compared in the coordinates of the patient: moving a structure is a deviation, too.
     const { maxMm, meanMm, p95Mm, perVertex } = await background.deviation(scaled(object.transform) || object.transform.some((v, i) => v !== (i % 5 ? 0 : 1)) ? transformMesh(now, object.transform) : now, reference);
+    if (signal.aborted) return; // another case can be open by now
     useMeasures.setState({ deviation: { versionId: object.version_id, referenceId, maxMm, meanMm, p95Mm, perVertex }, heat: true });
     showHeat();
     dropHeat(); // Something else may have been chosen meanwhile.
   } catch (error) {
-    if (hasSession()) toast.error('The versions could not be compared', error);
+    if (!signal.aborted) toast.error('The versions could not be compared', error);
   }
 }
 /** Colors belong to the structure that was compared: they go when another one is chosen, and when the plan has lost one of the two versions. */

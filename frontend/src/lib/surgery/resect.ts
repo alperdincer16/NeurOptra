@@ -1,7 +1,7 @@
 /** Removing a lesion from within, leaving a rim. */
 import { NearestPoint, TriangleTree } from '@/lib/geometry/bvh';
 import { GeometryError } from '@/lib/geometry/contract';
-import { fromManifold, withManifold } from '@/lib/geometry/manifold';
+import { fromManifold, volumeOf, withManifold } from '@/lib/geometry/manifold';
 import { boundsOf, type MeshData, type Vec3 } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { SurfaceSides } from '@/lib/geometry/sides';
@@ -14,7 +14,7 @@ const TOUCH_MM = 0.05;
  * shares a wall with what is left; those walls are no border. A part that lies somewhere else by
  * now, because the structure was moved since, is left out.
  */
-function borderOf(mesh: MeshData, taken: MeshData[]): MeshData {
+function borderOf(mesh: MeshData, taken: MeshData[]): { border: MeshData; apart: number[] } {
   const near = new NearestPoint();
   const solids = [mesh, ...taken].map((solid) => {
     const tree = new TriangleTree(solid);
@@ -39,21 +39,23 @@ function borderOf(mesh: MeshData, taken: MeshData[]): MeshData {
     }
     return shared > all * 0.1;
   });
-  return mergeMeshes(touching.map((one) => ({
+  const border = mergeMeshes(touching.map((one) => ({
     positions: one.solid.positions,
     indices: Uint32Array.from(faces(one).flatMap(({ f, before }) => (before && !touching.some((other) => lies(other, before)) ? [...one.solid.indices.subarray(f * 3, f * 3 + 3)] : []))),
   })));
+  return { border, apart: taken.flatMap((_, i) => (touching.includes(solids[i + 1]) ? [] : [i])) };
 }
 
 /**
  * Hollows a closed structure so that a rim of the given thickness remains. The inner surface is
  * where the exact distance to the outer one equals the rim, sampled at `gridMm`. What was `taken`
- * out before belongs to the structure for that: its walls are not the outer surface.
+ * out before belongs to the structure for that: its walls are not the outer surface. `apart` names
+ * what of it has no wall in common with the structure and is left out.
  */
-export async function debulk(mesh: MeshData, rimMm: number, taken: MeshData[] = [], gridMm?: number): Promise<{ mesh: MeshData; removedMm3: number; core: MeshData }> {
+export async function debulk(mesh: MeshData, rimMm: number, taken: MeshData[] = [], gridMm?: number): Promise<{ mesh: MeshData; removedMm3: number; core: MeshData; apart: number[] }> {
   // The walls of parts that reach into others are not the outside of the structure
-  const whole = await withManifold(({ solid }) => fromManifold(solid(mesh)));
-  const border = taken.length ? borderOf(whole, taken) : whole;
+  const whole = await withManifold(({ space }) => fromManifold(space(mesh)));
+  const { border, apart } = taken.length ? borderOf(whole, taken) : { border: whole, apart: [] };
   const { min, max } = boundsOf(border);
   const size = Math.cbrt(Math.max(1, (max[0] - min[0]) * (max[1] - min[1]) * (max[2] - min[2])));
   const step = Math.max(0.4, gridMm ?? size / 45);
@@ -67,13 +69,13 @@ export async function debulk(mesh: MeshData, rimMm: number, taken: MeshData[] = 
     const d = Math.sqrt(near.squaredDistance);
     return sides.isBehind(near, x, y, z) ? d : -d;
   };
-  return withManifold(({ wasm, solid, keep, volumeIn }) => {
-    const target = solid(mesh);
+  return withManifold(({ wasm, body, apply, meshOf, keep }) => {
+    const target = body(mesh);
     const core = keep(wasm.Manifold.levelSet(depth, { min, max }, step, rimMm));
     if (core.isEmpty()) throw new GeometryError('empty_result', `The structure is nowhere thicker than ${(rimMm * 2).toFixed(0)} mm, so no core can be removed. Choose a thinner rim.`);
-    const rest = keep(target.subtract(core));
-    const removedMm3 = volumeIn(target, mesh) - volumeIn(rest, mesh);
+    const [rest] = apply([target], (solid) => [solid.subtract(core)]);
+    const removedMm3 = volumeOf(target.inside) - volumeOf(rest.inside);
     if (removedMm3 < 1) throw new GeometryError('empty_result', `What is left lies in a rim of ${rimMm} mm, so nothing was removed. Choose a thinner rim.`);
-    return { mesh: fromManifold(rest), removedMm3, core: fromManifold(taken.length ? keep(target.intersect(core)) : core) };
+    return { mesh: meshOf(rest), removedMm3, core: fromManifold(taken.length ? keep(target.inside.intersect(core)) : core), apart };
   });
 }

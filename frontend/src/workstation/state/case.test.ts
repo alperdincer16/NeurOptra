@@ -1,10 +1,11 @@
 /** What this window knows of the case: the person's access to it, and lists that arrive while people work on it. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/lib/api/client';
-import type { Case, Job, Mesh, Segmentation } from '@/lib/api/types';
+import type { AuthState, Case, Job, Mesh, Segmentation } from '@/lib/api/types';
+import { useAuth } from '@/lib/auth';
 import { checkAccess, isReserved, loadCase, onlyView, putMesh, putPlan, putSegmentation, refreshImagery, refreshPlans, takeRefusal, track, useCase } from './case';
 import { closeWindow, networkDown, openWindow } from './saving.fixtures';
-import { said, server, THEM, they } from './stand-in.fixtures';
+import { ME, said, server, THEM, they } from './stand-in.fixtures';
 
 vi.mock('@/lib/api/client', async (original) => (await import('./stand-in.fixtures')).withStandIn(await original<typeof import('@/lib/api/client')>()));
 vi.mock('../session', async (original) => (await import('./stand-in.fixtures')).withStandInSession(await original<typeof import('../session')>()));
@@ -172,9 +173,14 @@ describe('the review of a mask', () => {
     expect(await after(own, { version: 2, mesh_outdated: true })).toMatchObject({ outdated: true, review_status: 'unreviewed', reviewed_by: null });
   });
   it('is not the review of an earlier surface that was chosen again', async () => {
-    // What the segmentation says is about the surface that was built last. That one shows its voxels, this one does not.
+    // The row of the segmentation is older than what is known of the surface: this one does not show its voxels.
     const earlier = { current_version: version('earlier', { built_from: { segmentation_version: 1 } }), outdated: true };
     expect(await after(earlier, { version: 2, review_status: 'approved' }, { version: 2 })).toMatchObject({ outdated: true, review_status: 'unreviewed' });
+  });
+  it('says that this surface is up to date again once the mask was drawn back to what it shows', async () => {
+    const earlier = { current_version: version('earlier', { built_from: { segmentation_version: 1 } }), outdated: true };
+    expect(await after(earlier, { version: 3, mesh_outdated: false }, { version: 2 })).toMatchObject({ outdated: false });
+    expect(await after(earlier, { version: 3, mesh_outdated: true }, { version: 2 })).toMatchObject({ outdated: true });
   });
 });
 
@@ -309,6 +315,47 @@ describe('following a job', () => {
     await vi.advanceTimersByTimeAsync(5000);
     await expect(done).rejects.toThrow('This job does not exist');
     expect(rows()).toEqual([]);
+  });
+
+  describe('while the session has ended', () => {
+    /** The session ends with the next of these requests, and the page waits out of sight. */
+    const signedOut = (request: string): void => void (server.state.before = (name) => {
+      if (name !== request) return undefined;
+      useAuth.setState({ covered: true });
+      return new ApiError(401, 'session_expired', 'Your session has ended. Sign in to continue.');
+    });
+    const signIn = (user: typeof ME): void => {
+      server.state.before = null;
+      useAuth.setState({ auth: { user } as unknown as AuthState, covered: false });
+    };
+
+    it.each(['GET /jobs/job', 'GET /meshes'])('waits with %s until the same person is back, and goes on then', async (request) => {
+      const { done, isOver } = await started();
+      signedOut(request);
+      if (request === 'GET /meshes') end({ status: 'done' });
+      await vi.advanceTimersByTimeAsync(5000);
+      server.state.requests.length = 0;
+      await vi.advanceTimersByTimeAsync(120_000);
+      // Nothing is asked and nothing is said below the cover.
+      expect([isOver(), server.state.requests, said]).toEqual([false, [], []]);
+      end({ status: 'done' });
+      signIn(ME);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await done).toMatchObject({ status: 'done' });
+      expect([rows(), surface(), said]).toEqual([[], 'built', []]);
+    });
+
+    it('asks and says nothing any more when somebody else has signed in', async () => {
+      const { done } = await started();
+      signedOut('GET /jobs/job');
+      await vi.advanceTimersByTimeAsync(5000);
+      server.state.requests.length = 0;
+      end({ status: 'done' });
+      signIn(THEM);
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect([server.state.requests, said]).toEqual([[], []]);
+    });
   });
 
   it('puts nothing into another case that was opened meanwhile', async () => {

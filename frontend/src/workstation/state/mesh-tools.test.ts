@@ -112,7 +112,7 @@ describe('closing a surface', () => {
       await repair();
       expect(shownIn(currentStage().id, 'bone')!.version_id).toBe('bone-v1');
     }
-    expect(said()).toEqual(['No defects found.', 'The surface is closed and has a volume as it is. The repair would have opened it or changed its volume, so nothing was changed.']);
+    expect(said()).toEqual(['No defects found.', 'The surface is closed and has a volume as it is. The repair would have opened it or changed its volume, so nothing was changed. “Rebuild closed” makes one closed surface of its parts.']);
     expect(toast.success).not.toHaveBeenCalled();
     // What is inside out is turned all the same
     await openBench({ bone: joined([shell, beside, flipped(icosphere(3, 3, [40, 0, 0]))]) });
@@ -130,7 +130,7 @@ describe('closing a surface', () => {
     expect(said()).toEqual(['There are no holes. More than two triangles meet at some edges. Use Repair first.']);
     expect(shownIn(currentStage().id, 'tumor')!.version_id).toBe(before);
     await repair();
-    expect(toast.success).toHaveBeenCalledWith('Repair finished', { description: expect.stringMatching(/^Repaired: .*, 1 loose piece that enclosed nothing\. The surface moved by up to 1\.0 mm\.$/) as string });
+    expect(toast.success).toHaveBeenCalledWith('Repair finished', { description: expect.stringMatching(/^Repaired: .*, 1 loose piece that enclosed nothing \(0\.01 cm²\)\. The surface moved by up to 1\.0 mm\.$/) as string });
     const { volumeMm3 } = await session().geometry.measure(stored(currentStage().id, 'tumor'));
     expect(volumeMm3).toBeCloseTo(volume(ball), 1);
   });
@@ -143,6 +143,22 @@ describe('closing a surface', () => {
     const crossed = findings(await session().geometry.quality(joined([ball, aside]), { selfIntersections: true }), null).map(({ text }) => text).find((text) => text.includes('intersection'))!;
     expect(crossed).toMatch(/^\d+ self-intersections\. Repair cannot remove them, “Rebuild closed” can\.$/);
     expect(said()).toEqual([`No other defects. ${crossed}`]);
+  });
+
+  it('finds a closed part also where a sheet touches it in a point, and Repair takes the two apart', async () => {
+    // A triangle that stands on a corner of the ball
+    const corners = ball.positions.length / 3;
+    const above = [...ball.indices.subarray(0, 2)].flatMap((v) => [...ball.positions.subarray(3 * v, 3 * v + 3)].map((value) => 1.08 * value));
+    const touching = { positions: Float32Array.of(...ball.positions, ...above), indices: Uint32Array.of(...ball.indices, ball.indices[0], corners, corners + 1) };
+    await openBench({ tumor: touching });
+    await fillMeshHoles();
+    setSelection(shownIn(currentStage().id, 'tumor')!, { mode: 'face', elements: Uint32Array.of(ball.indices.length / 3) });
+    await fillMeshHoles();
+    const beside = 'What is open is a sheet beside a closed part, and this structure has no volume while it is there. The two touch in a point. Use Repair first.';
+    expect(said()).toEqual([`There are no holes. ${beside}`, `There is nothing to close at the selected triangles. ${beside}`]);
+    await repair();
+    expect(toast.success).toHaveBeenCalledWith('Repair finished', { description: expect.stringMatching(/1 loose piece that enclosed nothing \(0\.0\d cm²\)/) as string });
+    expect((await session().geometry.measure(stored(currentStage().id, 'tumor'))).volumeMm3).toBeCloseTo(volume(ball), 1);
   });
 
   it('says what is open when that is no hole', async () => {
@@ -681,6 +697,33 @@ describe('merging two structures into one', () => {
     else expect(merged).toBeCloseTo(expected, 2);
   });
 
+  describe('with a cavity that reaches out of one of them', () => {
+    /** The cavity has a part of its space outside of the ball: up to 2 mm at x = 20 */
+    const skull = joined([icosphere(20, 12), flipped(icosphere(10, 12, [12, 0, 0]))]);
+
+    it('is refused where the other one lies in there, because that would be missing from the volume', async () => {
+      const nodule = icosphere(3, 12, [21, 0, 0]);
+      await openBench({ skull, nodule });
+      const first = currentStage();
+      await mergeMeshes('nodule');
+      const [[title, options]] = vi.mocked(toast.warn).mock.calls;
+      expect([title, options!.description]).toEqual(['Nodule and Skull meet at a cavity', expect.stringMatching(/^A cavity of one of them reaches out to where the other one is\. Merged, 0\.0\d mL would be missing from the volume\. Unite them instead\.$/)]);
+      expect(usePlan.getState().document.data.stages).toEqual([first]);
+
+      options!.action!.run();
+      await vi.waitFor(() => expect(shownIn(currentStage().id, 'nodule')).toBeUndefined());
+      const [alone, united] = [await session().geometry.measure(skull), await session().geometry.measure(stored(currentStage().id, 'skull'))];
+      expect(Math.abs(united.volumeMm3! - alone.volumeMm3! - volume(nodule))).toBeLessThan(alone.volumeMm3! / 1000);
+    });
+
+    it('asks nothing where the other one lies elsewhere', async () => {
+      await openBench({ skull, nodule: icosphere(3, 12, [-25, 0, 0]) });
+      await mergeMeshes('nodule');
+      expect(toast.warn).not.toHaveBeenCalled();
+      expect(shownIn(currentStage().id, 'nodule')).toBeUndefined();
+    });
+  });
+
   it('merges where the step shows the two, and looks for the overlap there', async () => {
     // Apart as they were made, but moved into each other by hand.
     const nodule = icosphere(3, 8, [20, 0, 0]);
@@ -884,7 +927,7 @@ describe('a mask from a surface', () => {
     await surfaceToMask();
 
     // The server gets the surface at its place in the step, as a simulated version of this plan.
-    expect(addVersion).toHaveBeenCalledWith('tumor', { kind: 'simulated', label: `Position in “${stage.name}”`, plan_id: 'plan-1', parent_version_id: 'tumor-v1' }, expect.anything());
+    expect(addVersion).toHaveBeenCalledWith('tumor', { kind: 'simulated', label: `Position in “${stage.name}”`, plan_id: 'plan-1', parent_version_id: 'tumor-v1', tissue: { scale: 1, tumors: ['tumor'], other: false } }, expect.anything());
     const { min, max } = boundsOf(decodeMesh(addVersion.mock.calls[0][2]));
     expect((min[0] + max[0]) / 2).toBeCloseTo(8, 3);
     expect(max[0] - min[0]).toBeCloseTo(20, 1);
@@ -892,6 +935,13 @@ describe('a mask from a surface', () => {
     expect(toast.success).toHaveBeenCalledWith('Mask created', { description: '“Tumor (from surface)” on T1 (voxels of 1.0 mm), where the structure was moved to. You find it in Segment mode.' });
     // The step keeps the structure and its position as they were.
     expect(shownIn(stage.id, 'tumor')).toMatchObject({ version_id: 'tumor-v1', transform: translation([8, 0, 0]) });
+  });
+
+  it('comes from a copy that says by how much the structure was resized: it can be used in a step later', async () => {
+    const { addVersion } = await open();
+    place(currentStage().id, 'tumor', { transform: [0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1] });
+    await surfaceToMask();
+    expect(addVersion.mock.calls[0][1].tissue).toEqual({ scale: 0.125, tumors: ['tumor'], other: false });
   });
 
   it('is made from the stored surface when the structure lies where it was made', async () => {
@@ -915,6 +965,16 @@ describe('a mask from a surface', () => {
     await surfaceToMask();
     expect(toast.success).toHaveBeenCalledWith('Mask created', { description: '“Tumor (from surface)” on T2 (voxels of 0.5 × 0.5 × 2.0 mm). You find it in Segment mode.' });
     expect(toast.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not announced in another case that was opened meanwhile', async () => {
+    const { voxelize } = await open();
+    voxelize.mockImplementation(async () => {
+      useCase.setState({ case: { id: 'other' } as Case, segmentations: [] });
+      return { id: 'mask-1', case_id: 'case', name: 'Tumor (from surface)' } as Segmentation;
+    });
+    await surfaceToMask();
+    expect([useCase.getState().segmentations, vi.mocked(toast.success).mock.calls, vi.mocked(toast.warn).mock.calls]).toEqual([[], [], []]);
   });
 
   it('is refused for a moved structure as long as the plan is not stored', async () => {

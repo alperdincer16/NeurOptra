@@ -37,9 +37,10 @@ function centerOf(line: Point2[]): Point2 {
  * its thickness and slides over what lies under it.
  *
  * `mesh` is the layer with the slit in it, `widthMm` the distance of the edges in the middle of the line. `floor`: where the layer
- * ends in a filled body. The bottom that the cut has there stays under it.
+ * ends in a filled body. The bottom that the cut has there stays under it. `openMm` is the narrowest way across the wound through
+ * the middle of the line: less than `widthMm` where the line does not run square to the way its edges go there.
  */
-export function spreadWound({ positions, indices }: MeshData, chart: Chart, { points: line, closed, widthMm: bladeMm }: Slit, widthMm: number, floor?: MeshData): MeshData {
+export function spreadWound({ positions, indices }: MeshData, chart: Chart, { points: line, closed, widthMm: bladeMm }: Slit, widthMm: number, floor?: MeshData): { mesh: MeshData; openMm: number } {
   if (closed) throw new GeometryError('invalid_input', 'A closed line cannot be held open. Set “Held open by” to 0.');
   const flat = flatten(chart, line);
   const [cu, cv] = centerOf(flat);
@@ -71,7 +72,7 @@ export function spreadWound({ positions, indices }: MeshData, chart: Chart, { po
   // A straight line from edge to edge, at the height of the middle of the cut
   const radius = dist(chart.apex, line[line.length >> 1]);
   const most = Math.asin(Math.min(1, widthMm / 2 / radius)) * chart.radius - bladeMm / 2;
-  if (most <= 0) return { positions, indices };
+  if (most <= 0) return { mesh: { positions, indices }, openMm: bladeMm };
   // Towards the middle of the circle there is as much room as to the circle, and all around as much as the chart holds.
   const room = Math.min(ROUND * chart.radius - Math.max(...flat.map(([u, v]) => Math.hypot(u, v))), REACH * widthMm);
   const reach = { inner: Math.min(room, Math.min(...heights)), outer: room };
@@ -121,5 +122,34 @@ export function spreadWound({ positions, indices }: MeshData, chart: Chart, { po
     }
     moved.set(fromChart(chart, a, b, to), i);
   }
-  return { positions: moved, indices };
+  const edge = (side: 1 | -1): Point2[] => flat.map(([u, v], i) => {
+    const [before, after] = [flat[Math.max(0, i - 1)], flat[Math.min(flat.length - 1, i + 1)]];
+    const [x, y] = [(u - cu) / heights[i], (v - cv) / heights[i]];
+    // The blade is as wide square to the line.
+    const square = Math.abs(x * (after[1] - before[1]) - y * (after[0] - before[0])) / (Math.hypot(after[0] - before[0], after[1] - before[1]) || 1);
+    const to = side * (bladeMm / 2 / Math.max(0.2, square) + Math.max(0, opened(angles[i])));
+    return [u + x * to, v + y * to];
+  });
+  return { mesh: { positions: moved, indices }, openMm: narrowest(flat[line.length >> 1], edge(1), edge(-1), ([u, v]) => fromChart(chart, u, v, radius)) };
+}
+/** The shortest straight way from one edge of an opening through a point in it to the other edge. */
+function narrowest([mu, mv]: Point2, one: Point2[], other: Point2[], place: (p: Point2) => Vec3): number {
+  /** Where the edge is met in a direction, the nearest place */
+  const meets = (edge: Point2[], x: number, y: number): Point2 | null => {
+    let nearest = Infinity;
+    for (let i = 1; i < edge.length; i++) {
+      const [a, b] = [edge[i - 1], edge[i]].map(([u, v]) => ({ along: (u - mu) * x + (v - mv) * y, aside: (v - mv) * x - (u - mu) * y }));
+      if (a.aside > 0 === b.aside > 0) continue;
+      const along = a.along + ((b.along - a.along) * a.aside) / (a.aside - b.aside);
+      if (along > 0) nearest = Math.min(nearest, along);
+    }
+    return Number.isFinite(nearest) ? [mu + x * nearest, mv + y * nearest] : null;
+  };
+  let least = Infinity;
+  for (let degrees = 0; degrees < 360; degrees += 2) {
+    const [x, y] = [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)];
+    const [from, to] = [meets(one, x, y), meets(other, -x, -y)];
+    if (from && to) least = Math.min(least, dist(place(from), place(to)));
+  }
+  return least;
 }

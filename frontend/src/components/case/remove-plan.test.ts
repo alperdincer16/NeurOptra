@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api/client';
 import type { Plan } from '@/lib/api/types';
-import { removePlan } from './remove-plan';
+import { removePlan, Unknown } from './remove-plan';
 
 /** A stand-in for the server: the plans of a case. It refuses what the real one refuses (docs/API.md, section 11). */
-const server = vi.hoisted(() => ({ plans: [] as Plan[], deletions: [] as string[], refusal: null as Error | null }));
+const server = vi.hoisted(() => ({ plans: [] as Plan[], deletions: [] as string[], refusal: null as Error | null, unlisted: null as Error | null }));
 vi.mock('@/lib/api/client', async (original) => {
   const actual = await original<typeof import('@/lib/api/client')>();
   const find = (id: string): Plan => {
@@ -13,7 +13,10 @@ vi.mock('@/lib/api/client', async (original) => {
     return plan;
   };
   const plans = {
-    list: async (caseId: string) => server.plans.filter((p) => p.case_id === caseId).map((p) => ({ ...p })),
+    async list(caseId: string) {
+      if (server.unlisted) throw server.unlisted;
+      return server.plans.filter((p) => p.case_id === caseId).map((p) => ({ ...p }));
+    },
     versions: async (id: string) => [{ revision: find(id).revision, created_at: new Date().toISOString(), created_by: { id: 'bob', full_name: 'Dr. Bob' }, stage_count: 4 }, { revision: 1, created_at: '', created_by: null, stage_count: 1 }],
     async remove(id: string, revision: number) {
       server.deletions.push(`${id} at ${revision}`);
@@ -39,7 +42,7 @@ let lists: string[][];
 const remove = (seen: Plan) => removePlan(seen, (plans) => lists.push(plans.map((p) => `${p.id} at ${p.revision}`)));
 beforeEach(() => {
   lists = [];
-  Object.assign(server, { plans: [plan('a', 2), plan('b', 1)], deletions: [], refusal: null });
+  Object.assign(server, { plans: [plan('a', 2), plan('b', 1)], deletions: [], refusal: null, unlisted: null });
   Object.assign(asked, { questions: [], answers: [] });
 });
 
@@ -81,6 +84,20 @@ describe('deleting a plan', () => {
     expect(await remove(plan('a', 2))).toBe(true);
     expect(lists).toEqual([['b at 1']]);
     expect(asked.questions).toEqual([]);
+  });
+
+  it.each([[0, 'network'], [502, 'http_502']])('says that nobody knows when there is no answer (%i) and no list either', async (status, code) => {
+    server.refusal = new ApiError(status, code, 'The server cannot be reached.');
+    server.unlisted = server.refusal;
+    await expect(remove(plan('a', 2))).rejects.toThrow(new Unknown('the plan was deleted'));
+    expect(new Unknown('the plan was deleted').message).toBe('It is not known whether the plan was deleted. Look at the list when the connection is back.');
+    expect([server.deletions, lists, asked.questions]).toEqual([['a at 2'], [], []]);
+  });
+
+  it('is certain that a plan which was saved since is still there, also without the list', async () => {
+    server.plans = [plan('a', 5)];
+    server.unlisted = new ApiError(0, 'network', 'The server cannot be reached.');
+    await expect(remove(plan('a', 2))).rejects.toBe(server.unlisted);
   });
 
   it('passes on every other refusal', async () => {

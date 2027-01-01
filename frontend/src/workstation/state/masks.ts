@@ -28,7 +28,7 @@ import { removedHere } from '../masks/rows';
 import { refusal, unsure, upload, type Refusal } from '../masks/uploads';
 import { hasSession, session } from '../session';
 import { redrawSlices } from '../views/panes';
-import { findSeries, putMesh, putSegmentation, useCase } from './case';
+import { findMesh, findSeries, putMesh, putSegmentation, useCase } from './case';
 import { maskHistory, useMaskHistory } from './history';
 import { busy } from './operations';
 import { frameOf, setView, sliceAxes, view, type SliceKind } from './view';
@@ -84,8 +84,14 @@ export function putAnswer(answer: Segmentation): void {
   if (!known) return;
   if (known.version <= answer.version) {
     putSegmentation(answer);
+    const { mesh_id } = answer;
+    if (known.version === answer.version || !mesh_id) return;
     // Whether the surface that the case has now shows these voxels, which need not be the one that was built last
-    if (known.version < answer.version && answer.mesh_id) void api.meshes.get(answer.mesh_id).then((mesh) => row(answer.id)?.version === answer.version && putMesh(mesh), () => undefined);
+    const isListed = findMesh(mesh_id) !== undefined;
+    void api.meshes.get(mesh_id).then((mesh) => {
+      const isDeleted = isListed && !findMesh(mesh_id); // here, while its record was on the way
+      if (row(answer.id)?.version === answer.version && !isDeleted) putMesh(mesh);
+    }, () => undefined);
     return;
   }
   const series = findSeries(known.series_id);

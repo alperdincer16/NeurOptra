@@ -25,7 +25,9 @@ from neuroptra.imaging.geometry import (
 from neuroptra.imaging.naming import clean_description, short_side
 from neuroptra.imaging.nifti import Label, RawImage
 from neuroptra.imaging.types import (
+    CALLED_SIMULATED,
     ORIGINAL_FRAME,
+    TOLD,
     Affine,
     DataWarning,
     GridReference,
@@ -37,7 +39,7 @@ from neuroptra.imaging.types import (
     Volume,
 )
 from neuroptra.imaging.values import label_values
-from neuroptra.segmentation.catalogue import BY_KEY, structure_from_name
+from neuroptra.segmentation.catalogue import BY_KEY, structure_from_name, without_number_sign
 
 _MASK_WORDS = re.compile(
     r"mask|(?<![a-z])d?seg(?![a-z])|segment|label|(?<![a-z])roi(?![a-z])|lesion|aseg|aparc|parcellation|contour|"
@@ -104,28 +106,35 @@ class Piece:
     notes: list[str] = field(default_factory=list)  # what its file says of how it was made
     simulated: bool = False  # whether its file says that it shows the result of a surgical step
 
-    def made(self, text: str, file: str) -> Piece:
+    def made(self, text: str, file: str, label: str = "") -> Piece:
         """The piece with what its file says of how it was made, in the words that NeurOptra writes.
 
-        Nobody must take a mask for something that was found in the images because it was exported once.
+        Nobody must take a mask for something that was found in the images because it was exported once. The
+        name of the ``file`` can tell it as well, and the ``label`` of the piece in it. But whoever has given
+        those may have meant something else, so they are not taken for what the file says.
         """
-        words = re.findall(r"_(estimated|simulated)(?![a-z])", stem_of(file).lower())
-        said = {word: some for some, word in _MADE.findall(text.lower())} | dict.fromkeys(words, "")
-        whole = [word for word, some in said.items() if not some]
+        said = {word: some for some, word in _MADE.findall(text.lower())}
+        whole = {word for word, some in said.items() if not some}
+        named = set(_UNSEEN.findall(stem_of(file).lower())) - whole
         for word in ("estimated", "simulated"):
-            if word in whole and word not in self.name.lower():
+            if word in whole | named | set(_UNSEEN.findall(label.lower())) and word not in self.name.lower():
                 self.name += f", {word}"
-            elif said.get(word):
+            if said.get(word):
                 self.notes.append(f"Its file says that some of its masks were {word}, but not which.")
-        unseen = ", and that nobody has reviewed it" if {"not reviewed", "unreviewed"} & set(whole) else ""
-        if "estimated" in whole:
-            self.notes.append(f"Its file says that it was estimated, not found in the images{unseen}.")
-        elif "automated" in whole:
-            self.notes.append(f"Its file says that it was made automatically{unseen}.")
+        unseen = ", and that nobody has reviewed it" if {"not reviewed", "unreviewed"} & whole else ""
+        for word, told in TOLD.items():
+            if word in whole:
+                self.notes.append(f"Its file {told}{unseen}.")
+            elif word in named:
+                self.notes.append(f"Its file name {told}.")
         self.simulated = "simulated" in whole
+        if "simulated" in named:
+            self.notes.append(CALLED_SIMULATED)
         return self
 
 
+# What a name says of masks that were not seen in the images
+_UNSEEN = re.compile(r"(?<![a-z])(?<!no[nt][ _-])(estimated|simulated)(?![a-z])")
 _MADE = re.compile(r"(?<![a-z])(partly )?(estimated|simulated|automated|not reviewed|unreviewed)(?![a-z])")
 
 
@@ -164,15 +173,15 @@ def display_name(name: str, structure: str, deidentify: bool, fallback: str) -> 
     """A name to show. When de-identifying, nothing of a free file name survives but known words."""
     if not deidentify:
         return re.sub(r"[_\s]+", " ", name).strip()[:120] or fallback
-    side = re.search(r"(?<![a-z])(left|right)(?![a-z])", name, re.IGNORECASE)
+    side = re.search(r"(?<![a-z])(left|right|links|rechts)(?![a-z])", name, re.IGNORECASE)
     short = "" if side else short_side(name)
     if structure == "custom":
-        shown = clean_description(name)
+        shown = clean_description(without_number_sign(name))
         return (f"{shown}, {short}" if shown and short else shown) or fallback
     label = BY_KEY[structure].label
     if side and side.group(1).lower() not in label.lower():
         return f"{label}, {side.group(1).lower()}"
-    return f"{label}, {short}" if short else label
+    return f"{label}, {short}" if short and not label.startswith(("Left ", "Right ")) else label
 
 
 def is_mask(raw: RawImage, kind: str) -> bool:
@@ -278,7 +287,7 @@ def read_label_map(raw: RawImage, options: IngestOptions) -> LabelMap:
             structure = structure_of(told.name, told.structure)
             label = display_name(told.name, structure, options.deidentify, f"Segment {number}")
             piece = Piece(label, structure, np.ascontiguousarray(data, dtype=np.uint8))
-            pieces.append(piece.made(told.made or raw.made, raw.item.name))
+            pieces.append(piece.made(told.made or raw.made, raw.item.name, told.name))
         filled = [piece for piece in pieces if piece.data.any()]
         warnings += without_voxels([piece.name for piece in pieces if not piece.data.any()])
     else:
@@ -305,6 +314,7 @@ def read_label_map(raw: RawImage, options: IngestOptions) -> LabelMap:
                 )
             else:
                 raise ImagingError("not_a_mask", "The file is an image, not a mask with a few labels.")
+        present = values
         if values.size > MOST_LABELS:
             counts = np.bincount(data[data > 0].astype(np.int64).reshape(-1))
             values = np.sort(values[np.argsort(counts[values])[::-1][:MOST_LABELS]])
@@ -335,14 +345,14 @@ def read_label_map(raw: RawImage, options: IngestOptions) -> LabelMap:
         for value in values.tolist():
             piece = Piece(*names[value], np.ascontiguousarray(ordered == value, dtype=np.uint8))
             told = raw.segments.get(value, Label(""))
-            pieces.append(piece.made(told.made or raw.made, raw.item.name))
+            pieces.append(piece.made(told.made or raw.made, raw.item.name, told.name))
             if told.taken:
                 piece.notes.append(
                     "Its file holds only one mask at every voxel. Masks that come after this one took over "
                     f"{told.taken:,} voxels of earlier ones, so this one can be smaller than it was."
                 )
         filled = pieces
-        lost = {value: told for value, told in raw.segments.items() if value and value not in values}
+        lost = {value: told for value, told in raw.segments.items() if value and value not in present}
         warnings += without_voxels(
             [
                 display_name(
@@ -437,6 +447,8 @@ class _Target:
     oriented: bool  # whether its file says how the patient lies in it; if not, the affine is made up
     positioned: bool  # the same for where the patient lies in it
     copied: bool  # whether other images were deformed onto this grid
+    name: str | None  # what a note calls its images. None if it only carries masks
+    to_world: Affine | None = None  # where a series lies in the case
 
     @property
     def placed(self) -> bool:
@@ -467,7 +479,17 @@ def fit(
         frames = tuple(uid for uid in (item.frame_of_reference_uid, *item.other_frames) if uid)
         grids.append(
             _Target(
-                n, None, item.dims, item.affine, frames, series, item.oriented, item.positioned, item.copied
+                n,
+                None,
+                item.dims,
+                item.affine,
+                frames,
+                series,
+                item.oriented,
+                item.positioned,
+                item.copied,
+                None if item.only_masks else item.name,
+                item.to_world,
             )
         )
     for n, volume in enumerate(volumes):
@@ -476,7 +498,16 @@ def fit(
         oriented, positioned = unstated != "how", unstated != "where"
         grids.append(
             _Target(
-                None, n, volume.dims, volume.affine, frames, volume.series_uid, oriented, positioned, False
+                None,
+                n,
+                volume.dims,
+                volume.affine,
+                frames,
+                volume.series_uid,
+                oriented,
+                positioned,
+                False,
+                "uploaded with it",
             )
         )
     # Several volumes can come from one series, also from different places
@@ -518,7 +549,11 @@ def fit(
             raise ImagingError(
                 "no_overlap", "The mask lies outside the chosen series. It probably belongs to another scan."
             )
-        if chosen in foreign:
+        if (drawn := _with_its_voxels(label_map, own, exact, chosen)) is not None:
+            names = (f" ({grid.name})" if grid.name else "" for grid in (chosen, drawn))
+            text = _AGAINST_ITS_GRID.format(*names)
+            label_map.warnings.append(DataWarning("mask_grid", "warning", text))
+        elif chosen in foreign:
             label_map.warnings.append(DataWarning("other_frame_of_reference", "warning", _FROM_ELSEWHERE))
     elif unpositioned:
         chosen = _likely_drawn_on(label_map, exact, _SEVERAL_FIT) if exact else None
@@ -543,6 +578,36 @@ def fit(
     same = None if chosen in exact else _same_slices(label_map, probe, chosen, source)
     known = [_SIDES_UNKNOWN] if unoriented else [_PLACE_UNKNOWN] if unpositioned else []
     return _on_a_series(label_map, chosen, volume, same, known)
+
+
+def _with_its_voxels(
+    label_map: LabelMap, own: list[_Target], exact: list[_Target], chosen: _Target
+) -> _Target | None:
+    """Images with the voxels of a mask of which nothing says that they lie where the chosen ones do.
+
+    None if the chosen ones have these voxels, or others that lie there: then nothing speaks against the
+    choice. If no images have exactly the grid of the mask, it can have been cut out of some.
+    """
+
+    def holds(grid: _Target) -> bool:
+        if (shift := _offset(label_map.affine, grid.affine)) is None:
+            return False
+        apart = grid_distance_mm(label_map.dims, label_map.affine, _shifted(grid.affine, shift))
+        within = (shift >= 0) & (shift + np.asarray(label_map.dims) <= grid.dims)
+        return apart < 0.1 * float(spacing_of(grid.affine).min()) and (grid is chosen or bool(within.all()))
+
+    def lies_there(grid: _Target) -> bool:
+        placed = grid.to_world is not None and chosen.to_world is not None  # one may have been registered
+        if placed and not np.allclose(grid.to_world, chosen.to_world, rtol=0, atol=1e-6):
+            return False
+        return not set(grid.frames).isdisjoint(chosen.frames)
+
+    if not any(grid.name is not None for grid in exact):
+        exact = [grid for grid in own if grid in exact or holds(grid)]
+    images = [grid for grid in exact if grid.name is not None]
+    if chosen in exact or any(lies_there(grid) for grid in images):
+        return None
+    return min(images, key=lambda grid: grid.copied, default=None)
 
 
 def _examinations(grids: list[_Target]) -> int:
@@ -815,6 +880,12 @@ _FROM_ELSEWHERE = (
     "The mask was drawn on images with another frame of reference than the chosen series, for example of "
     "another examination. It was placed by its coordinates and may be displaced. Compare it with the images."
 )
+# What map_grid says of an activation map, see services/placement.py
+_AGAINST_ITS_GRID = (
+    "The mask was put onto the series that was chosen for it{} by its coordinates, but it has the voxels of "
+    "another one{}. Nothing says that the patient lay in the same place in both, so it may be displaced. If "
+    "it was drawn on that one, delete it and upload it again with that series."
+)
 _ON_ANOTHER_SERIES = (
     "The series that the mask was drawn on was not found in this case. The mask was put onto another one by "
     "its coordinates. The files do not say whether the patient lay in the same place in both, so it may be "
@@ -936,6 +1007,7 @@ _ABOUT_THE_OUTLINE = (
     "shifted_frames",
     "gantry_tilt",
     "other_frame_of_reference",
+    "mask_grid",
     "source_series_missing",
 )
 

@@ -235,6 +235,20 @@ describe('what a measurement in 3D was taken on', () => {
     expect(last().value).toBeCloseTo(12.42, 2);
   });
 
+  it('says beside the figure that an outline goes around an opening', () => {
+    const outline = (): void => {
+      for (const point of [[0, 0, 0], [10, 0, 0], [0, 10, 0]] as Vec3[]) tool('area').down!(on3d('brain', point));
+      tool('area').key!({ key: 'Enter' } as KeyboardEvent);
+    };
+    const patch = vi.spyOn(SURFACE_PATHS, 'patch');
+    for (const [gap, label] of [['opening', 'Surface around an opening'], ['edge', 'Surface up to an edge'], [null, '']] as const) {
+      patch.mockReturnValue({ areaMm2: 298, outline: [], faces: new Uint32Array(), gap });
+      outline();
+      expect(last()).toMatchObject({ type: 'surface_area', value: 2.98, label });
+    }
+    patch.mockRestore();
+  });
+
   it('says so when an outline encloses nothing of the surface', () => {
     const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
     const patch = vi.spyOn(SURFACE_PATHS, 'patch').mockReturnValue(null);

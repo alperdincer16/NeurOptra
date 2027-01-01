@@ -1,5 +1,5 @@
 /** Opening and closing the workstation, redrawing on changes, and remembering the layout. */
-import { confirm, toast } from '@/components/ui';
+import { toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Mesh, Segmentation } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
@@ -20,13 +20,14 @@ import { imagesInScene, tractsInView } from './complete';
 import { followCase, strayCorrections } from './corrections';
 import { changePlan, currentStage, freeName, localVersions, resetPlan, startReleasing, usePlan } from './plan';
 import { watchSelection } from './edit';
-import { dropMaskEdits, resetMaskEdits, saveMasks, hasUnsavedMasks, useMaskEdit } from './masks';
+import { dropMaskEdits, editsNotStored, resetMaskEdits, saveMasks, hasUnsavedMasks, useMaskEdit } from './masks';
 import { pending, useBusy } from './operations';
 import { loadPlan, showPlan, UnreadablePlan } from './show-plan';
-import { chooseCorrection, dropPlan, endWork, following, hasOnlyFollowed, hasUnsaved, idle, isGivenUp, leavePlan, save, saveAsBranch, startAutosave, unsavedSteps } from './sync';
+import { askUnsaved, chooseCorrection, dropPlan, endWork, following, hasOnlyFollowed, hasUnsaved, idle, isGivenUp, leavePlan, save, saveAsBranch, startAutosave, unsavedSteps } from './sync';
 import { resetExposure } from './exposure';
 import { resetAcPc } from './stereotaxy';
 import { resetMeasures } from './measures';
+import { resetTissue } from './tissue';
 import { DEFAULTS, setOptions, SPINAL_DEFAULTS, useOptions } from './tool-options';
 import { resetTracts, useTracts } from './tracts';
 import { resetUi } from './ui';
@@ -55,7 +56,8 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
   resetMaskEdits();
   const stop: (() => void)[] = [];
   try {
-    const [, saved] = await Promise.all([loadCase(caseId, role), api.cases.workspace(caseId).catch(() => ({}) as Record<string, unknown>)]);
+    const [, saved] = await Promise.all([loadCase(caseId, role, signal), api.cases.workspace(caseId).catch(() => ({}) as Record<string, unknown>)]);
+    if (signal.aborted) return nothing;
     const { plans, series, case: record } = useCase.getState();
     const remembered = typeof saved.planId === 'string' ? saved.planId : null;
     const wanted = planId ?? remembered;
@@ -110,6 +112,7 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
       resetAcPc();
       resetTracts();
       localVersions.clear();
+      resetTissue();
       resetMaskEdits();
       resetCase();
       resetPlan();
@@ -176,19 +179,27 @@ export async function leaveWorkspace(): Promise<boolean> {
   }
 }
 async function mayLeave(): Promise<boolean> {
-  await saveMasks();
-  const { unsaved, keeping, replacing, error } = useMaskEdit.getState();
-  // About edits that are being kept as a new segmentation, or replaced by a stored version, the user has decided already.
-  const ids = Object.keys(unsaved).filter((id) => !keeping[id] && !replacing[id]);
-  const ok = !ids.length || (await confirm({
-    title: `Edits of ${namesOf(ids).join(', ')} are not saved`,
-    body: `${error ?? 'They are still on their way to the server.'} If you go on, they are lost.`,
-    confirmLabel: 'Discard edits',
-    danger: true,
-  }));
-  if (!ok || !(await leavePlan())) return false;
-  ids.forEach(dropMaskEdits);
-  return true;
+  for (;;) {
+    // What was drawn while the server was busy goes the same way. Only what was refused or has failed is a question.
+    for (let tries = 0; tries < 3; tries++) {
+      await saveMasks();
+      const { unsaved, conflicts, failure } = useMaskEdit.getState();
+      if (failure || Object.keys(unsaved).every((id) => id in conflicts)) break;
+    }
+    const { unsaved, keeping, replacing, error } = useMaskEdit.getState();
+    // About edits that are being kept as a new segmentation, or replaced by a stored version, the user has decided already.
+    const ids = Object.keys(unsaved).filter((id) => !keeping[id] && !replacing[id]);
+    const ok = !ids.length || (await askUnsaved({
+      title: `Edits of ${namesOf(ids).join(', ')} are not saved`,
+      body: `${error ?? 'They are still on their way to the server.'} If you go on, they are lost.`,
+      confirmLabel: 'Discard edits',
+      danger: true,
+    }, () => ids.some((id) => editsNotStored(id) !== null), useMaskEdit));
+    if (ok === null) continue;
+    if (!ok || !(await leavePlan())) return false;
+    ids.forEach(dropMaskEdits);
+    return true;
+  }
 }
 /** Whether something would be lost, or would still have to be stored, if the workstation closed now. */
 const isBusyOrUnsaved = (): boolean => hasUnsaved() || pending.current !== null || hasUnsavedMasks() || useBusy.getState().label !== null;
@@ -210,6 +221,8 @@ function watchBack(): () => void {
     if (id) address.searchParams.set('plan', id);
     else address.searchParams.delete('plan');
     window.history.pushState(state, '', address);
+    // Out of sight there is nobody to ask. After signing in the work is stored, and the way is free.
+    if (useAuth.getState().covered) return;
     void mayGo().then((ok) => {
       if (!ok) return;
       again = true;

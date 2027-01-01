@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Vec3 } from '@/lib/api/types';
+import { createGeometryEngine } from '@/lib/geometry/engine';
+import { surfaceArea } from '@/lib/geometry/measure';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
+import { openLayer } from '@/lib/surgery/open';
 import { lerp, norm, normalize, scale } from '@/lib/vec';
 import { openBench } from '../state/edit.fixtures';
 import { follow, patch } from './surface-path';
@@ -12,11 +15,23 @@ vi.mock('../session', async (original) => {
   return { ...(await original<typeof import('../session')>()), bench, hasSession: () => bench.current !== null, session: () => bench.current };
 });
 
-const areaOf = async (surface: MeshData, outline: Vec3[]): Promise<number | undefined> => {
+const patchOn = async (surface: MeshData, outline: Vec3[]): Promise<ReturnType<typeof patch>> => {
   await openBench({ part: surface });
-  const found = patch('part', outline);
+  return patch('part', outline);
+};
+const areaOf = async (surface: MeshData, outline: Vec3[]): Promise<number | undefined> => {
+  const found = await patchOn(surface, outline);
   return found ? found.areaMm2 / 100 : undefined;
 };
+/** A skull of 6 mm */
+const shellOf = (n: number): MeshData => {
+  const inside = icosphere(69, n);
+  return mergeMeshes([icosphere(75, n), { positions: inside.positions, indices: inside.indices.toReversed() }]);
+};
+const ring = (radius: number, degrees: number, clicks: number): Vec3[] =>
+  Array.from({ length: clicks }, (_, i) => { const [turn, tilt] = [(i * 2 * Math.PI) / clicks, (degrees * Math.PI) / 180]; return scale([Math.sin(turn) * Math.sin(tilt), Math.cos(turn) * Math.sin(tilt), Math.cos(tilt)], radius); });
+const cap = (radius: number, degrees: number): number => (2 * Math.PI * radius ** 2 * (1 - Math.cos((degrees * Math.PI) / 180))) / 100;
+const degreesOf = (radius: number, arcMm: number): number => ((arcMm / radius) * 180) / Math.PI;
 
 describe('the area inside of an outline', () => {
   /** The corners of a square on the upper face of the box, which lies in z = 20 */
@@ -52,12 +67,8 @@ describe('the area inside of an outline', () => {
   });
 
   it('is that of the side it was drawn on, where the other side of the wall is nearer to the middle', async () => {
-    // A skull of 6 mm, and caps of it drawn from outside and from inside
-    const inside = icosphere(69, 30);
-    const shell = mergeMeshes([icosphere(75, 30), { positions: inside.positions, indices: inside.indices.toReversed() }]);
-    const ring = (radius: number, degrees: number, clicks: number): Vec3[] =>
-      Array.from({ length: clicks }, (_, i) => { const [turn, tilt] = [(i * 2 * Math.PI) / clicks, (degrees * Math.PI) / 180]; return scale([Math.sin(turn) * Math.sin(tilt), Math.cos(turn) * Math.sin(tilt), Math.cos(tilt)], radius); });
-    const cap = (radius: number, degrees: number): number => (2 * Math.PI * radius ** 2 * (1 - Math.cos((degrees * Math.PI) / 180))) / 100;
+    // Caps of a skull drawn from outside and from inside
+    const shell = shellOf(30);
     expect(cap(75, 25)).toBeCloseTo(33.1, 1);
     for (const degrees of [12, 25, 40]) {
       expect((await areaOf(shell, ring(75, degrees, 24)))! / cap(75, degrees), `outside, ${degrees}`).toBeCloseTo(1, 1);
@@ -68,5 +79,64 @@ describe('the area inside of an outline', () => {
     expect(75 - norm(lerp(corners[0], corners[1], 0.5))).toBeGreaterThan(3.5);
     for (const p of follow('part', corners, true)) expect(norm(p)).toBeGreaterThan(74.8);
     for (const p of follow('part', ring(69, 28, 4), true)) expect(norm(p)).toBeLessThan(69.01);
+  });
+});
+
+describe('the area around an opening', () => {
+  const engine = createGeometryEngine();
+  const bored = async (mesh: MeshData, tools: Parameters<typeof engine.subtractTools>[1]): Promise<MeshData> => (await engine.subtractTools(mesh, tools)).mesh;
+  /** Of what an outline encloses, in cm², and what it says about it */
+  const expectPatch = async (mesh: MeshData, outline: Vec3[], cm2: number, gap: 'opening' | 'edge' | null, what: string): Promise<void> => {
+    const found = (await patchOn(mesh, outline))!;
+    expect(Math.abs(found.areaMm2 / 100 - cm2), `${what}: ${found.areaMm2 / 100} and not ${cm2}`).toBeLessThan(Math.max(0.12, cm2 * 0.03));
+    expect(found.gap, what).toBe(gap);
+  };
+
+  it('is that of the side of the outline: neither the inner side of the wall counts nor the wall of the hole', async () => {
+    const shell = shellOf(36);
+    for (const radius of [3, 7, 12]) {
+      const open = await bored(shell, [{ kind: 'frustum', a: [0, 0, 95], b: [0, 0, 60], radiusA: radius, radiusB: radius }]);
+      const hole = (r: number) => cap(r, (Math.asin(radius / r) * 180) / Math.PI);
+      for (const degrees of [14, 28]) {
+        await expectPatch(open, ring(75, degrees, 24), cap(75, degrees) - hole(75), 'opening', `hole of ${radius} mm from outside, ${degrees}`);
+        await expectPatch(open, ring(69, degrees, 24), cap(69, degrees) - hole(69), 'opening', `hole of ${radius} mm from inside, ${degrees}`);
+      }
+      // Beside it the bone is whole.
+      const beside = ring(75, 8, 24).map(([x, y, z]): Vec3 => [z, x, y]);
+      await expectPatch(open, beside, cap(75, 8), null, `beside the hole of ${radius} mm`);
+    }
+  }, 120_000);
+
+  it('is right close to a bone opening, whose walls run towards the middle of the head', async () => {
+    const line = ring(75, degreesOf(75, 20), 60);
+    const { rest } = await openLayer(shellOf(36), { points: line, normals: line.map((p) => normalize(p)), slits: [{ points: line, closed: true, widthMm: 1.5 }], panels: [{ line, hinged: false }], burrHoles: [], gapMm: 8, maxDepthMm: 15 });
+    const edge = degreesOf(75, 20.75);
+    for (const beside of [2, 4, 10]) {
+      const degrees = edge + degreesOf(75, beside);
+      await expectPatch(rest, ring(75, degrees, 36), cap(75, degrees) - cap(75, edge), 'opening', `${beside} mm beside the edge`);
+    }
+  }, 120_000);
+
+  it('goes on into furrows, under overhanging walls as well, also where there is an opening beside them', async () => {
+    // A plate of 12 mm with a furrow of 24 mm that is 3 mm wide at the top and 9 mm wide beneath
+    const plate = box([100, 60, 12], 50);
+    const block = ([w, d, h]: Vec3, [x, y, z]: Vec3) => ({ kind: 'box' as const, matrix: [w, 0, 0, 0, 0, d, 0, 0, 0, 0, h, 0, x, y, z, 1] });
+    const around: Vec3[] = [[-24, -20, 6], [0, -20, 6], [24, -20, 6], [24, 0, 6], [24, 20, 6], [0, 20, 6], [-24, 20, 6], [-24, 0, 6]];
+    const folded = await bored(plate, [block([3, 24, 6], [-8, 0, 4]), block([9, 24, 4], [-8, 0, 0])]);
+    const inFurrow = (surfaceArea(folded) - surfaceArea(plate)) / 100;
+    expect(inFurrow).toBeGreaterThan(7);
+    await expectPatch(folded, around, 48 * 40 / 100 + inFurrow, null, 'furrow');
+    const open = await bored(folded, [{ kind: 'frustum', a: [12, 0, 20], b: [12, 0, -20], radiusA: 7, radiusB: 7 }]);
+    await expectPatch(open, around, 48 * 40 / 100 + inFurrow - (Math.PI * 49) / 100, 'opening', 'furrow and hole');
+  }, 60_000);
+
+  it('ends at an edge that the outline goes over', async () => {
+    // Around the corner of a plate of 6 mm: 20 x 15 mm of its upper side, and not as much of the lower side and of the edges
+    const plate = box([100, 60, 6], 50);
+    const over: Vec3[] = [[30, 15, 3], [40, 15, 3], [49, 15, 3], [50, 15, -3], [50, 29, -3], [49, 30, -3], [30, 30, -3], [30, 29, 3], [30, 22, 3]];
+    const found = (await patchOn(plate, over))!;
+    expect(found.gap).toBe('edge');
+    expect(found.areaMm2 / 300).toBeGreaterThan(0.95);
+    expect(found.areaMm2 / 300).toBeLessThan(1.25);
   });
 });

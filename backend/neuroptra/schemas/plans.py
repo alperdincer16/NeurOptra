@@ -31,6 +31,7 @@ class PlanOut(Model):
     revision: int
     stage_count: int
     is_preferred: bool
+    reference_series_id: str | None  # that of the case now, which the positions in the plan belong to
     created_by: PersonRef
     created_at: datetime
     updated_at: datetime
@@ -52,6 +53,7 @@ class PlanUpdate(Model):
     approach: ShortLine | None = None
     is_preferred: bool | None = None
     data: dict[str, Any] | None = None
+    reference_series_id: Id | None = None  # as for a new plan, for the positions in ``data``
 
 
 class PlanBranchIn(Model):

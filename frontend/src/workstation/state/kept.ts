@@ -2,6 +2,7 @@
 import type { Measurement, Mesh, MeshVersion, PlanStage, SegmentationMethod, StageObject } from '@/lib/api/types';
 import { formatCount } from '@/lib/format';
 import { IDENTITY } from '@/lib/vec';
+import type { PlaceNote } from './alignment';
 import { findMesh, fromImages, useCase } from './case';
 import { isSimulated, localVersions, planData } from './plan';
 
@@ -48,10 +49,11 @@ const LABEL_LENGTH = 200;
  * later, in a report or a table, so what limits the figure stands in brackets behind its name.
  * Long names are shortened, never that.
  */
-export function keptLabel(name: string, { estimated, open, passing, fibers }: { estimated: boolean; open: boolean; passing?: string; fibers?: { total: number; inFile: number } }): string {
+export function keptLabel(name: string, { estimated, open, place, passing, fibers }: { estimated: boolean; open: boolean; place?: PlaceNote | null; passing?: string; fibers?: { total: number; inFile: number } }): string {
   const limits = [
     estimated && 'estimated structure',
     open && 'open surface',
+    place?.label.toLowerCase(),
     passing,
     fibers && fibers.inFile > fibers.total && `${formatCount(fibers.total)} of ${formatCount(fibers.inFile)} fibers analyzed`,
   ].filter(Boolean).join('; ');

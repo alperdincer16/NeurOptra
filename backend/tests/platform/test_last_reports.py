@@ -214,8 +214,8 @@ def test_the_table_says_what_a_plan_has_moved_or_resized(planned):
 
 def test_the_table_gives_a_resection_in_the_size_that_was_reconstructed(planned):
     """Resizing a tumor by hand is no resection, and the operation took it in the size that it had then."""
-    _, second, last = planned.data["stages"]
-    last["operations"][0]["hand"] = [{"mesh_id": planned.tumor["id"], "transform": placed(scale=2)}]
+    shown = planned.data["stages"][2]["objects"][0]
+    shown["version_id"] = planned.left(cuboid((0, 0, 0), (20, 20, 5)), scale=8)
     resized = "(in its size before it was resized by hand)"
     rows = [row for row in rows_of(planned) if row["Kind"] == "Resection"]
     assert short(rows, "Label", "Value", "Anatomy") == [
@@ -223,10 +223,15 @@ def test_the_table_gives_a_resection_in_the_size_that_was_reconstructed(planned)
         f"Falx tumor: Volume left {resized} | 0.25 | Simulated",
         f"Falx tumor: Extent of resection {resized} | 96.875 | Simulated",
     ]
-    # The step before was changed since. Nothing tells how large the tumor was when it was resected.
-    del last["operations"][0]["hand"]
-    second["objects"][0]["transform"] = placed(scale=2)
-    assert not [row for row in rows_of(planned) if row["Kind"] == "Resection"]
+    # Parts of different size were joined in it. Nothing tells how much of the tumor that is.
+    shown["version_id"] = planned.left(cuboid((0, 0, 0), (20, 20, 5)), scale=None)
+    unknown = "(not known: parts of different size were joined)"
+    rows = [row for row in rows_of(planned) if row["Kind"] == "Resection"]
+    assert short(rows, "Label", "Value", "Anatomy") == [
+        "Falx tumor: Volume at the start | 8.0 | Original",
+        f"Falx tumor: Volume left {unknown} |  | Simulated",
+        f"Falx tumor: Extent of resection {unknown} |  | Simulated",
+    ]
 
 
 def test_the_table_does_not_say_that_all_is_gone_while_something_is_left(planned):

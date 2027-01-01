@@ -37,7 +37,8 @@ from neuroptra.services.masks import NewSegmentation
 from neuroptra.services.placement import Placement, is_map
 from neuroptra.services.surfaces import NewMesh
 from neuroptra.services.tracts import NewTractogram
-from neuroptra.services.values import matrix, plain_json, same_matrix
+from neuroptra.services.values import IDENTITY, matrix, plain_json, same_matrix
+from neuroptra.services.wording import SEQUENCE
 from neuroptra.storage.vault import read_uid_salt
 
 GIB = 1024**3
@@ -45,6 +46,13 @@ CHOSEN_GONE = (
     "The series that these files belong to was deleted in the meantime. Choose another one and upload them "
     "again."
 )
+NO_PLACE = (
+    "Nothing confirms where the imported {} lie, because the series that they belong to is not aligned with "
+    "the reference series. Register the series, then upload these files again."
+)
+NOT_NAMED = "No series was named for the imported {}, so nothing tells whether they lie in the right place."
+# Files that say nothing of the images they were made from, see looksLikeMesh and looksLikeTract of the page
+_OF_A_SERIES = {".stl", ".obj", ".ply", ".gltf", ".glb", ".trk", ".tck"}
 T = TypeVar("T")
 
 # --------------------------------------------------------- the report on files that were not imported
@@ -140,16 +148,20 @@ def _summary(kind: str, reason: str, found: _Sum) -> dict[str, Any]:
 
 
 def _library_options(
-    options: UploadOptions, known: list[Series], salt: bytes, max_volume_mb: int
+    options: UploadOptions, names: list[Path], known: list[Series], salt: bytes, max_volume_mb: int
 ) -> IngestOptions:
     positions = {item.id: index for index, item in enumerate(known)}
+    # The page asks for the series of surfaces and tracts, and suggests the reference series. So this says
+    # nothing of a mask that is recognized beside them: its grid tells the series. For a map none is suggested
+    for_others = any(uploads.known_ending(name.name) in _OF_A_SERIES for name in names)
+    about_masks = options.kind != "auto" or not for_others
     return IngestOptions(
         deidentify=options.deidentify,
         kind=options.kind,
         sequence=options.sequence,
         mesh_space=options.mesh_space,
         mesh_unit=options.mesh_unit,
-        preferred_reference=positions.get(options.reference_series_id or ""),
+        preferred_reference=positions.get(options.reference_series_id or "") if about_masks else None,
         uid_salt=salt,
         max_volume_mb=max_volume_mb,
     )
@@ -379,7 +391,11 @@ class _Import:
         if chosen is not None:
             for series in maps:
                 self._note(placement.follow(series, chosen, rows))
-        placement.place_new(rows)
+        for note in placement.place_new(rows):
+            self._note(note)
+        self._note(self._about_places(placement, chosen))
+        if chosen is not None and asked:
+            self._warn_about_frame(placement, chosen, maps)
         for item in (*self.masks, *self.meshes, *self.tractograms):
             item.insert(db)
         if chosen is not None:
@@ -409,9 +425,37 @@ class _Import:
         room.require(self.context.rt, db, case)
         return self.result()
 
+    def _about_places(self, placement: Placement, chosen: Series | None) -> DataWarning | None:
+        """What to say of surfaces and tracts, which took the place of the series that was named for them."""
+        kinds = (("surfaces", self.meshes), ("fiber tracts", self.tractograms))
+        what = " and ".join(name for name, items in kinds if items)
+        if not what:
+            return None
+        known = placement.aligned()
+        if chosen is not None:
+            missing = chosen.id not in known
+            return DataWarning("unregistered", "warning", NO_PLACE.format(what)) if missing else None
+        # Where all series lie in one place, it makes no difference to which of them they belong
+        series = placement.series.values()
+        together = all(item.id in known and same_matrix(item.to_world, IDENTITY) for item in series)
+        return None if together else DataWarning("unregistered", "info", NOT_NAMED.format(what))
+
     def _note(self, note: DataWarning | None) -> None:
         if note is not None and note not in self.warnings:  # once for several maps
             self.warnings.append(note)
+
+    def _warn_about_frame(self, placement: Placement, chosen: Series, maps: list[Series]) -> None:
+        """Says so if the series chosen for a map was not used, because its header decides where it lies."""
+        sent = maps or [item.row for item in self.images]  # nothing in a DICOM file calls it such a map
+        known = placement.known_from(chosen)
+        if all(item.id in known and same_matrix(item.to_world, chosen.to_world) for item in sent):
+            return
+        if all(warning.code != "map_grid" for warning in self.warnings):  # that one gives the reason
+            text = (
+                "An activation map in DICOM format lies where its header says, so the series that was chosen "
+                "for it was not used. Check the overlay, and register the map if it does not match."
+            )
+            self.warnings.append(DataWarning("map_frame", "warning", text))
 
     def _warn_about_repetition(self, placement: Placement) -> None:
         known = {item.series_uid for item in placement.series.values() if item.series_uid}
@@ -448,6 +492,9 @@ def _reference(series: Series, placement: Placement) -> GridReference:
         positioned=unstated != "where",
         other_frames=tuple(volume.known_frames - {series.frame_of_reference_uid}),
         copied=placement.is_copy(series),
+        name=SEQUENCE[series.sequence],
+        only_masks=series.details.get("role") == "label_map",
+        to_world=matrix(series.to_world),
     )
 
 
@@ -482,7 +529,7 @@ def run(context: JobContext) -> Finish:
     )
     found = engine.ingest_files(
         files,
-        _library_options(options, known, salt, rt.settings.max_volume_mb),
+        _library_options(options, names, known, salt, rt.settings.max_volume_mb),
         references,
         context.workdir / "work",
         ScaledProgress(progress, 0.15, 0.75),

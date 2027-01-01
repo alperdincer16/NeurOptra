@@ -14,7 +14,7 @@ from neuroptra.api import bodies
 from neuroptra.api.responses import download, json_document
 from neuroptra.deps import CaseEdit, CaseView, ItemContext, PlanEdit, PlanView
 from neuroptra.errors import conflict
-from neuroptra.models import Plan, PlanVersion
+from neuroptra.models import Case, Plan, PlanVersion
 from neuroptra.schemas.common import MAX_INT
 from neuroptra.schemas.plans import (
     PlanBranchIn,
@@ -27,6 +27,7 @@ from neuroptra.schemas.plans import (
     ReportRequest,
 )
 from neuroptra.services import masks, plans
+from neuroptra.services.placement import Placement
 from neuroptra.services.quota import require_room_for_plans
 
 router = APIRouter(tags=["Plans"])
@@ -40,8 +41,21 @@ _AUDIT_PAUSE = timedelta(minutes=10)
 def _with_data(
     ctx: ItemContext[Plan] | CaseEdit, plan: Plan, request: Request, status: int = 200
 ) -> Response:
-    document = plans.present(plan, plans.unpack(plans.current(ctx.db, plan).data))
+    data = plans.unpack(plans.current(ctx.db, plan).data)
+    document = plans.present(plan, ctx.case.reference_series_id, data)
     return json_document(request, document, status_code=status)
+
+
+def _require_world_of(ctx: CaseEdit | ItemContext[Plan], series_id: str | None, words: str) -> None:
+    """Refuses a plan to somebody who still has the case open with an earlier reference series, if the
+    positions in one do not hold for the other. Nobody can choose such a series while the case has a plan,
+    but before it had this one."""
+    if series_id in (None, ctx.case.reference_series_id):
+        return
+    if not Placement(ctx.db, ctx.case).has_world_of(series_id):
+        raise conflict(
+            "reference_changed", f"Another reference series was chosen for this case after {words}"
+        )
 
 
 def _require_room(ctx: CaseEdit | ItemContext[Plan]) -> None:
@@ -51,8 +65,10 @@ def _require_room(ctx: CaseEdit | ItemContext[Plan]) -> None:
 
 @router.get("/cases/{case_id}/plans")
 def list_plans(ctx: CaseView) -> list[PlanOut]:
-    query = select(Plan).where(Plan.case_id == ctx.case.id).order_by(Plan.created_at, Plan.id)
-    return [plans.present(plan) for plan in ctx.db.scalars(query)]
+    # In one query, because both can change between two
+    query = select(Plan, Case.reference_series_id).join(Case, Case.id == Plan.case_id)
+    found = ctx.db.execute(query.where(Case.id == ctx.case.id).order_by(Plan.created_at, Plan.id))
+    return [plans.present(plan, reference) for plan, reference in found]
 
 
 async def _new_plan(request: Request, ctx: CaseEdit) -> bytes:
@@ -68,14 +84,12 @@ async def _new_plan(request: Request, ctx: CaseEdit) -> bytes:
 def create_plan(ctx: CaseEdit, raw: Annotated[bytes, Depends(_new_plan)], request: Request) -> Response:
     body = bodies.parse(PlanIn, raw)
     ctx.lock_case()
-    if body.reference_series_id not in (None, ctx.case.reference_series_id):
-        # Nobody can choose another one while the case has a plan. This one is not stored yet, or was deleted
-        raise conflict(
-            "reference_changed",
-            "Another reference series was chosen for this case after this plan was opened. It would displace "
-            "what the plan has positioned. Choose the earlier reference series again, or open the case again "
-            "and start a new plan.",
-        )
+    _require_world_of(
+        ctx,
+        body.reference_series_id,
+        "this plan was opened. It would displace what the plan has positioned. Choose the earlier reference "
+        "series again, or open the case again and start a new plan.",
+    )
     plan = plans.create(
         ctx.db,
         case_id=ctx.case.id,
@@ -92,7 +106,15 @@ def create_plan(ctx: CaseEdit, raw: Annotated[bytes, Depends(_new_plan)], reques
 
 
 @router.get("/plans/{plan_id}", response_model=PlanOut)
-def read_plan(ctx: PlanView, request: Request) -> Response:
+def read_plan(
+    ctx: PlanView, request: Request, reference_series_id: Annotated[str | None, Query(max_length=32)] = None
+) -> Response:
+    """``reference_series_id`` is the one of the case that the plan is to be shown in, as it is open there."""
+    _require_world_of(
+        ctx,
+        reference_series_id,
+        "you opened it, so this plan would be shown in the wrong place. Open the case again to see it.",
+    )
     return _with_data(ctx, ctx.item, request)
 
 
@@ -124,6 +146,13 @@ def save_plan(ctx: PlanEdit, raw: Annotated[bytes, Depends(_changed_plan)]) -> P
     values = bodies.sent(body, required=("name", "is_preferred", "data"))
     # Checked before the document is looked at: with an outdated one the conflict is what matters
     plan = ctx.lock()
+    if body.data is not None:
+        _require_world_of(
+            ctx,
+            body.reference_series_id,
+            "you opened it. It would displace what you have positioned, so nothing was stored. Open the case "
+            "again.",
+        )
     _refuse_stale(plan, body.revision)
     logged = _starts_a_stretch(ctx, plan)
     if "name" in values:
@@ -140,7 +169,7 @@ def save_plan(ctx: PlanEdit, raw: Annotated[bytes, Depends(_changed_plan)]) -> P
         detail = {"revision": plan.revision, "preferred": plan.is_preferred}
         ctx.audit("plan.updated", "plan", plan.id, detail)
     ctx.touch()
-    return plans.present(plan)
+    return plans.present(plan, ctx.case.reference_series_id)
 
 
 @router.delete("/plans/{plan_id}", status_code=204)

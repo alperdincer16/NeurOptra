@@ -85,9 +85,16 @@ interface ConfirmRequest {
 }
 const useConfirm = create<{ request: ConfirmRequest | null; resolve: ((ok: boolean) => void) | null }>(() => ({ request: null, resolve: null }));
 
-export function confirm(request: ConfirmRequest): Promise<boolean> {
+/** `over` closes the question like a Cancel, for when there is nothing to decide any more. */
+export function confirm(request: ConfirmRequest, over?: AbortSignal): Promise<boolean> {
   useConfirm.getState().resolve?.(false);
-  return new Promise((resolve) => useConfirm.setState({ request, resolve }));
+  return new Promise((resolve) => {
+    useConfirm.setState({ request, resolve });
+    over?.addEventListener('abort', () => {
+      resolve(false);
+      if (useConfirm.getState().request === request) useConfirm.setState({ request: null, resolve: null });
+    }, { once: true });
+  });
 }
 
 export function ConfirmHost() {

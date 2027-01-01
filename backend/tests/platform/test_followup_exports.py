@@ -711,7 +711,7 @@ def test_a_file_tells_how_its_own_version_was_made(registered, method):
         assert file_name_of(alone) == name
         assert f"; SOURCE={source}".encode() in alone.content[:400]
     stl = export(browser, case, {"mesh_version_id": first["id"]})
-    assert stl_header(stl.content).endswith(f"; KIND=original; SOURCE={method}")
+    assert stl_header(stl.content).endswith(f"; KIND=original; SOURCE={method}; OUTDATED=yes")
 
 
 def test_a_file_says_when_nothing_tells_how_its_version_was_made(registered, rt):

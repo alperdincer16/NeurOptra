@@ -98,6 +98,18 @@ describe.each(['list', 'properties'] as const)('the lock in the %s', (where) => 
     expect(steps()).toEqual([[0, []], [3, ['skull']]]);
   });
 
+  it('leaves no entry for a structure that the strokes before it have taken out of the step', async () => {
+    await open({ tumor: icosphere(5, 4), skull: box([40, 40, 20], 4, [0, 0, -40]) });
+    carve(['tumor'], ball([0, 0, 0], 12), 'Aspirate tumor', 'resection');
+    rest();
+    press(where, 'tumor');
+    await settled();
+    expect(steps()).toEqual([[0, []], [1, []]]);
+    expect(shownIn(currentStage().id, 'tumor')).toBeUndefined();
+    expect(usePlan.getState().past.map((entry) => entry.label)).toEqual(['Aspirate tumor']);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it('keeps the strokes on everything that was drilled at once', async () => {
     await open({ skull: box([40, 40, 20], 4), vertebra: box([40, 40, 20], 4) });
     drill(['skull', 'vertebra'], [0, 0, 10]);

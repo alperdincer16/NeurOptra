@@ -1,5 +1,5 @@
 /** The plans of a case side by side: what each of them opens, removes and leaves behind. */
-import { removePlan } from '@/components/case/remove-plan';
+import { removePlan, Unknown } from '@/components/case/remove-plan';
 import { confirm, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { MeasurementUnit, Mesh, Operation, Plan, PlanData, StageObject } from '@/lib/api/types';
@@ -7,15 +7,16 @@ import { useAuth } from '@/lib/auth';
 import { formatExtent, formatMeasure } from '@/lib/format';
 import { IDENTITY, pathLength } from '@/lib/vec';
 import { tissueOf } from './anatomy';
-import { caseId, ofOpenCase, putPlan, refreshPlans, useCase } from './case';
+import { caseId, ofOpenCase, putPlan, refreshPlans, useCase, whileOpen } from './case';
 import { noAnswer } from './corrections';
 import { finalId } from './ids';
-import { REPLACED_NOTICE, RESIZED_NOTICE, resizedBefore, SIZE_UNKNOWN_NOTICE, volumeScale } from './measures';
+import { isResized, REPLACED_NOTICE, RESIZED_NOTICE, shareGone, volumeScale } from './measures';
 import { baseVersion } from './operations';
 import { freeName, inOneLine, planData, usePlan, type PlanDocument, type PlanMeta } from './plan';
 import { activeStage, adoptMeshes, initialPlanData, isOutdated } from './plan-data';
 import { readPlan } from './show-plan';
-import { ensureStored, idle, isOwnRevision, leavePlan, save } from './sync';
+import { ensureStored, idle, leavePlan, ownRevisionAfter, save } from './sync';
+import { isTumor, noteVersions, recordOf, tumorsLeft, type Part } from './tissue';
 import { useUi } from './ui';
 import { switchPlan } from './workspace';
 
@@ -146,7 +147,7 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, 
       case 'laminectomy': add('boneRemoved', value(operation, 'removed') ?? 0); break;
       case 'dura': add('dura', value(operation, 'dural_opening') ?? 0); break;
       case 'corridor': {
-        const parts = operation.metrics.filter((m) => m.key.startsWith('removed:'));
+        const parts = operation.metrics.filter((m) => typeof m.key === 'string' && m.key.startsWith('removed:')); // the server stores a plan without the key as well
         if (!parts.length) {
           // A retraction that does not say how much its slit took: not known, which is not the same as nothing. One that only pushed vessels aside has none.
           if (cutBy(operation).length || !operation.changes.length) doubt('tissue', SLIT);
@@ -180,40 +181,33 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, 
     }
   }
 
-  let original: number | null = 0;
-  let residual: number | null = 0;
+  // As in the panel and the report: what the plan started from is the surface in its first step, not the one that the case has by now.
+  let [original, residual]: (number | null)[] = [0, 0];
   const replaced: string[] = [];
   const measured: Placed[] = [];
-  let resized: string | null = null;
-  for (const first of data.stages[0].objects) {
-    const tumor = byId.get(first.mesh_id);
-    if (!tumor || tumor.origin === 'simulation' || tissueOf(tumor.structure) !== 'tumor') continue;
-    const family = new Set([tumor.id]);
-    for (const m of meshes) if (m.origin === 'simulation' && m.parent_mesh_id && family.has(m.parent_mesh_id) && tissueOf(m.structure) === 'tumor') family.add(m.id);
-    // What the plan started from: the surface in its first step, as in the report. The residual was made
-    // from it, and not from the surface the case has by now, which may have been rebuilt or corrected since.
-    const reconstructed = { ...first, transform: IDENTITY };
-    const began = volumeOf(reconstructed);
+  const volumeIn = (parts: Part[] | null): number | null => parts && parts.reduce<number | null>((sum, { object, scale }) => {
+    const surface = { ...object, transform: IDENTITY };
+    measured.push(surface);
+    const volume = volumeOf(surface);
+    return sum === null || volume === null ? null : sum + volume / scale;
+  }, 0);
+  const { groups } = tumorsLeft(data, last, meshes);
+  for (const group of groups) {
+    const [began, left] = [volumeIn(group.start), volumeIn(group.left)];
     original = original === null || began === null ? null : original + began;
-    measured.push(reconstructed);
-    if (finalId(first.version_id) !== finalId(reconstruction(tumor))) replaced.push(tumor.name);
-    const before = resizedBefore(data, meshes, family);
-    for (const object of last.objects) {
-      // Separated parts count until they are taken out.
-      if (!family.has(object.mesh_id) || (!object.visible && object.mesh_id !== tumor.id)) continue;
-      // In the size that was reconstructed, as in the panel.
-      const surface = { ...object, transform: IDENTITY };
-      const [volume, by] = [volumeOf(surface), before(object.version_id)];
-      residual = residual === null || volume === null || by === null ? null : residual + volume / by;
-      measured.push(surface);
-      if (by === null) resized = SIZE_UNKNOWN_NOTICE;
-      else if (by !== 1 || volumeScale(object.transform) !== 1) resized ??= RESIZED_NOTICE;
+    residual = residual === null || left === null ? null : residual + left;
+    for (const tumor of group.tumors) {
+      const first = data.stages[0].objects.find((o) => o.mesh_id === tumor.id);
+      if (first && finalId(first.version_id) !== finalId(reconstruction(tumor))) replaced.push(tumor.name);
     }
   }
-  if (original && resized) for (const key of ['extent', 'residual'] as const) doubt(key, resized);
+  const notices = new Set(groups.flatMap((group) => group.why ?? []));
+  // Something that is not known has no size, either.
+  if (!notices.size && groups.some(isResized)) notices.add(RESIZED_NOTICE);
+  if (original !== 0) for (const notice of notices) for (const key of ['extent', 'residual'] as const) doubt(key, notice);
   if (original && residual !== null) {
     figures.residual = residual;
-    figures.extent = Math.min(100, Math.max(0, (1 - residual / original) * 100));
+    figures.extent = shareGone(original, residual) * 100;
     if (replaced.length) figures.replacedTumors = replaced;
     for (const reason of [figures.outdated, ...measured.map(caveat)]) {
       if (!reason) continue;
@@ -240,8 +234,7 @@ export const openFigures = (document: PlanDocument, meshes: Mesh[], volumeOf: Vo
   planFigures(document.data, meshes, volumeOf, { reconstruction: (mesh) => baseVersion(mesh.id, document) ?? mesh.current_version.id, caveat, outdated: OUTDATED_HERE });
 
 /** The surfaces that the tumors of the case have now, as one text. */
-export const tumorVersions = (meshes: Mesh[]): string =>
-  meshes.filter((m) => m.origin !== 'simulation' && tissueOf(m.structure) === 'tumor').map((m) => m.current_version.id).join(' ');
+export const tumorVersions = (meshes: Mesh[]): string => meshes.filter(isTumor).map((m) => m.current_version.id).join(' ');
 
 const loaded = new Map<string, Promise<Figures>>();
 /** Figures of a stored plan. Each revision is read once, and again when a tumor of the case has got another surface (`tumorVersions`). */
@@ -252,10 +245,12 @@ export function storedFigures(plan: Plan, tumors: string): Promise<Figures> {
     figures = (async () => {
       const [{ data }, meshes] = await Promise.all([readPlan(plan.id), api.meshes.list(plan.case_id, plan.id)]);
       if (!data?.stages.length) return {};
-      // Tumors, and bone flaps that were drilled: the volumes that the figures need.
+      // Tumors, and bone flaps that were drilled: the volumes that the figures need. And every surface that does not say yet whether it has tissue of a tumor.
       const drilled = new Set(data.stages.flatMap((s) => s.operations).flatMap((o) => (o.type === 'carve' ? cutBy(o).map((c) => c.mesh_id) : [])));
-      const needed = meshes.filter((m) => tissueOf(m.structure) === 'tumor' || (m.structure === 'bone_flap' && drilled.has(m.id)));
+      const shown = [data.stages[0], data.stages[data.stages.length - 1]].flatMap((stage) => stage.objects);
+      const needed = meshes.filter((m) => tissueOf(m.structure) === 'tumor' || (m.structure === 'bone_flap' && drilled.has(m.id)) || shown.some((o) => o.mesh_id === m.id && recordOf(m, o.version_id)?.tumors.length !== 0));
       const versions = (await Promise.all(needed.map((m) => api.meshes.versions(m.id)))).flat();
+      noteVersions(versions);
       // Opening the plan marks steps that began with another surface than the one before them shows (state/show-plan.ts). It is marked here already.
       const { stages } = adoptMeshes(data, meshes);
       const marked = { ...data, stages: data.stages.map((stage, i) => ({ ...stage, based_on: stages[i].based_on })) };
@@ -270,8 +265,6 @@ export function storedFigures(plan: Plan, tumors: string): Promise<Figures> {
 
 // ----------------------------------------------------------------- actions
 
-/** The server did not say what became of a request, and it could not be asked either. */
-class Unknown extends Error {}
 const attempt = async (failed: string, task: () => Promise<void>): Promise<void> => {
   try {
     await task();
@@ -284,7 +277,7 @@ const attempt = async (failed: string, task: () => Promise<void>): Promise<void>
 async function askAgain<R>(error: unknown, unknown: string, look: () => Promise<R | null | undefined>): Promise<R> {
   if (!noAnswer(error)) throw error;
   const found = await look().catch(() => {
-    throw new Unknown(`It is not known whether ${unknown}. Look at the list when the connection is back.`);
+    throw new Unknown(unknown);
   });
   if (!found) throw error;
   return found;
@@ -307,37 +300,56 @@ export async function goToPlan(planId: string | null, stageId?: string): Promise
     return await switchPlan(planId, stageId, { discard: isGone });
   } catch (error) {
     if (!isGone) toast.error('The plan was not opened', error);
-    // It would look as if it were stored. A new plan needs nothing from the server.
-    else if (await switchPlan(null, undefined, { discard: true })) {
-      usePlan.setState(({ meta }) => ({ meta: { ...meta, name: freeName('Plan') } }));
-      toast.error('No other plan could be opened', `${error instanceof Error ? error.message : 'Loading failed.'} “${open.name}” no longer exists, and its steps are not stored. A new plan is open instead.`);
-    }
+    else await openNext(open, planId, error);
     return false;
   }
+}
+/** The plans beside one that no longer exists, the latest change first */
+const plansBeside = (id: string | null): Plan[] => useCase.getState().plans.filter((plan) => plan.id !== id).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+/** What is `open` was deleted, and the plan that was `tried` in its place could not be opened. The others are tried one after the other. */
+async function openNext(open: PlanMeta, tried: string | null, error: unknown): Promise<void> {
+  let why = error;
+  for (const { id } of plansBeside(open.id)) {
+    if (id === tried) continue;
+    // Without an answer from the server, none of them can be read.
+    if (noAnswer(why)) break;
+    try {
+      await switchPlan(id, undefined, { discard: true });
+      return; // or another one was chosen meanwhile
+    } catch (next) {
+      why = next;
+    }
+  }
+  // It would look as if it were stored. A new plan needs nothing from the server.
+  if (!(await switchPlan(null, undefined, { discard: true }))) return;
+  usePlan.setState(({ meta }) => ({ meta: { ...meta, name: freeName('Plan') } }));
+  toast.error('No other plan could be opened', `${why instanceof Error ? why.message : 'Loading failed.'} “${open.name}” no longer exists, and its steps are not stored. A new plan is open instead.`);
 }
 /** The open plan was deleted elsewhere, and the user gives up what is here of it. Another plan takes its place, or a new one. */
 export async function leaveDeleted(): Promise<void> {
   gone = usePlan.getState().meta;
-  await goToPlan(useCase.getState().plans.at(-1)?.id ?? null);
+  await goToPlan(plansBeside(gone.id)[0]?.id ?? null);
 }
 /** Starts again from the patient’s anatomy. */
 export const newPlan = (): Promise<void> => attempt('The plan was not created', async () => {
+  const isOpen = whileOpen();
   // Asked before the server makes a plan: when the person stays with the open one, it would only be left behind.
-  if (!(await leavePlan())) return;
+  if (!(await leavePlan()) || !isOpen()) return;
   const data = initialPlanData(useCase.getState().meshes.filter((m) => m.plan_id === null));
   const reference_series_id = useCase.getState().case?.reference_series_id ?? undefined;
   const plan = await made(freeName('Plan'), 'the plan was created', (name) => api.plans.create(caseId(), { name, data, reference_series_id }));
   putPlan(plan);
-  await goToPlan(plan.id);
+  if (isOpen()) await goToPlan(plan.id);
 });
 /** An alternative that shares everything up to a step of the open plan. */
 export const branchFrom = (stageId: string): Promise<void> => attempt('The alternative was not created', async () => {
+  const isOpen = whileOpen();
   const { name } = usePlan.getState().meta;
   const id = await ensureStored();
-  if (!(await leavePlan())) return;
+  if (!(await leavePlan()) || !isOpen()) return;
   const plan = await made(freeName(name, ', alternative'), 'the alternative was created', (free) => api.plans.branch(id, free, stageId));
   putPlan(plan);
-  if (!(await goToPlan(plan.id, stageId))) return;
+  if (!isOpen() || !(await goToPlan(plan.id, stageId))) return;
   toast.success(`“${plan.name}” started`, { description: `It has the same steps up to “${activeStage(planData()).name}”. Changes here do not affect the first plan.` });
 });
 export const duplicatePlan = (plan: Plan): Promise<void> => attempt('The plan was not copied', async () => {
@@ -360,7 +372,7 @@ export async function deletePlan(plan: Plan): Promise<void> {
     gone = usePlan.getState().meta;
     usePlan.setState({ status: 'saved', conflict: null, saveError: null });
     closeConflict();
-    await goToPlan(useCase.getState().plans.at(-1)?.id ?? null);
+    await goToPlan(plansBeside(plan.id)[0]?.id ?? null);
   }
   await endPause?.(!removed);
 }
@@ -422,7 +434,7 @@ async function describeStored(plan: Plan, { name, approach, preferred }: Descrip
     const isRead = ofOpenCase(plan) && (await refreshPlans().then(() => true, () => false));
     const now = listed();
     const arrived = noAnswer(error) && now && now.revision > revision && (name === undefined || now.name === name) && (preferred === undefined || now.is_preferred === preferred);
-    if (!arrived) throw isRead && error instanceof ApiError && error.code === 'revision_conflict' ? new Error('Somebody else changed this plan in the meantime. The list shows it as it is now. Try again.') : error;
+    if (!arrived) throw isRead && error instanceof ApiError && error.code === 'revision_conflict' ? new Error('This plan was changed elsewhere in the meantime. The list shows it as it is now. Try again.') : error;
   }
   // A mark that the open plan got here, and that is not stored yet, is older than this one.
   if (preferred && ofOpenCase(plan)) usePlan.setState((s) => (s.meta.id === plan.id ? s : { meta: { ...s.meta, preferred: false } }));
@@ -430,15 +442,19 @@ async function describeStored(plan: Plan, { name, approach, preferred }: Descrip
 
 /** Takes an earlier state of the open plan as the newest one. Nothing is lost: the current state stays in the list. */
 export const restoreRevision = (revision: number): Promise<void> => attempt('The version was not restored', async () => {
+  const isOpen = whileOpen();
   const id = await ensureStored();
-  if (!(await leavePlan())) return;
+  if (!(await leavePlan()) || !isOpen()) return;
   const { revision: open } = usePlan.getState().meta;
-  const plan = await api.plans.restore(id, revision).catch((error: unknown) => askAgain(error, 'the version was restored', async () => {
-    const now = await api.plans.get(id);
-    return now.revision > open && (await isOwnRevision(id, now.revision)) ? now : null;
+  const { plan, made } = await api.plans.restore(id, revision).then((plan) => ({ plan, made: plan.revision }), (error: unknown) => askAgain(error, 'the version was restored', async () => {
+    const plan = await api.plans.get(id);
+    // Somebody can have saved the plan right before or after that.
+    const made = plan.revision > open && (await ownRevisionAfter(id, open));
+    return made ? { plan, made } : null;
   }));
   putPlan(plan);
-  if (!(await goToPlan(id))) return;
-  toast.success(`Version ${revision} restored`, { description: `Saved as version ${plan.revision}. The state before is still in the list.` });
+  if (!isOpen() || !(await goToPlan(id))) return;
+  const isNewest = usePlan.getState().meta.revision === made;
+  toast.success(`Version ${revision} restored`, { description: `Saved as version ${made}. ${isNewest ? 'The state before is still in the list.' : 'A newer version was stored since. That one is open now, and both are in the list.'}` });
 });
 

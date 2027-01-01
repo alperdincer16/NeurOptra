@@ -3,8 +3,8 @@ import type { MeshData } from '@/lib/geometry/mesh';
 import { icosphere, translated, tube, warped, withoutFaces } from '@/lib/geometry/testing/shapes';
 import { dist, IDENTITY, translation } from '@/lib/vec';
 import { fiber, markCritical, openBench, resetBench, serveSurface, showAs, streamlines } from './analysis.fixtures';
-import { findMesh, putMesh } from './case';
-import { distanceMeaning, distanceSetup, distanceText, distanceTone, fiberText, groupDistances, isKept, keepDistance, keptAs, measureDistances, openMeaning, useDistances, type StepDistance, type StepDistances } from './distances';
+import { findMesh, putMesh, useCase } from './case';
+import { distanceMeaning, distanceSetup, distanceText, distanceTone, fiberText, groupDistances, isKept, keepDistance, keptAs, measureDistances, openMeaning, placeOfDistance, useDistances, type StepDistance, type StepDistances } from './distances';
 import { currentStage, planData } from './plan';
 import { setTractView } from './tracts';
 import { view } from './view';
@@ -86,6 +86,48 @@ describe('distance from a tumor to a critical structure', () => {
     expect(distanceText(row)).toBe('< 0.1');
     expect(distanceTone(row)).toBe('warn');
     expect(distanceTone({ relation: 'apart', distanceMm: 5.2 })).toBe('ok');
+  });
+});
+
+describe('distance to or from what may not be in the right place', () => {
+  const apart = { code: 'unregistered', severity: 'info', message: 'The files do not say it.' };
+  /** A tumor on the T1, which is the reference series, and what belongs to a T2 that is not aligned */
+  async function rows(tract: object, arteries: object = {}): Promise<{ cst: StepDistance; arteries: StepDistance }> {
+    resetBench();
+    await openBench({ tumor: TUMOR, arteries: vessel(18) }, { tracts: { cst: { lines: streamlines([fiber(20, 0)]) } }, meshes: { tumor: { segmentation_id: 'on-t1' }, arteries: { segmentation_id: 'on-t2', ...arteries } } });
+    useCase.setState((s) => ({
+      series: [{ id: 't1', warnings: [] }, { id: 't2', warnings: [apart] }] as never, segmentations: [{ id: 'on-t1', series_id: 't1' }, { id: 'on-t2', series_id: 't2' }] as never,
+      tractograms: s.tractograms.map((known) => ({ ...known, series_id: 't2', unaligned: false, outdated: false, ...tract })),
+    }));
+    const result = await measured();
+    return { cst: rowTo(result, 'cst')!, arteries: rowTo(result, 'arteries')! };
+  }
+  const shown = (row: StepDistance) => [distanceTone(row, placeOfDistance(row)), placeOfDistance(row)?.label ?? ''];
+
+  it('is never all right: it says nothing about the patient', async () => {
+    const { cst, arteries } = await rows({ unaligned: true });
+    expect([shown(cst), shown(arteries)]).toEqual([['warn', 'Not aligned'], ['warn', 'Not aligned']]);
+    expect(placeOfDistance(cst)!.description).toBe('cst: It was imported for images that are not aligned with the reference series, so nothing confirms where it lies.');
+    expect(placeOfDistance(arteries)!.description).toMatch(/^Arteries: The structure was drawn on a series that is not aligned\./);
+    // So says what is kept of it for the report
+    expect(keptAs(cst)!.label).toBe('Distance from Tumor to cst (not aligned)');
+    const moved = await rows({ outdated: true }, { segmentation_id: null, outdated: true });
+    expect([shown(moved.cst), shown(moved.arteries)]).toEqual([['warn', 'Out of date'], ['warn', 'Out of date']]);
+  });
+
+  it('is what it says for everything that is in its place, and for a surface whose mask alone has changed', async () => {
+    const { cst, arteries } = await rows({ series_id: 't1' }, { segmentation_id: 'on-t1', outdated: true });
+    expect([shown(cst), shown(arteries)]).toEqual([['ok', ''], ['ok', '']]);
+    expect(keptAs(cst)!.label).toBe('Distance from Tumor to cst');
+  });
+
+  it('holds between two that belong to one series, wherever that lies', async () => {
+    const { cst, arteries } = await rows({ unaligned: true });
+    const between = { from: { ...arteries.from, meshId: 'arteries', name: 'Arteries' }, to: cst.to };
+    expect(placeOfDistance(between)).toBeNull();
+    // Not when one of them was left behind by that series
+    useCase.setState((s) => ({ tractograms: s.tractograms.map((known) => ({ ...known, outdated: true })) }));
+    expect(placeOfDistance(between)!.description).toMatch(/^Arteries: .* cst: /);
   });
 });
 

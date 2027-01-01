@@ -9,6 +9,7 @@ import { interpolateCamera, withAngle } from '../engine/camera';
 import { live } from '../engine/live';
 import type { GpuMesh } from '../engine/scene-renderer';
 import { hasSession, session } from '../session';
+import { whileOpen } from '../state/case';
 import { changeData, planData, usePlan } from '../state/plan';
 import { setView, view } from '../state/view';
 import { mainScene, redrawScenes } from '../views/panes';
@@ -112,9 +113,10 @@ export const player = {
     if (usePlayer.getState().playing) return player.stop();
     const data = planData();
     if (data.stages.length < 2) return;
+    const isOpen = whileOpen();
     // Nothing should pop in while playing, but nobody wants to wait for long either.
     await Promise.race([preloadSurfaces(data.stages.flatMap((s) => s.objects.filter((o) => o.visible))), new Promise((resolve) => setTimeout(resolve, PATIENCE_MS))]);
-    if (!hasSession()) return;
+    if (!hasSession() || !isOpen()) return;
     const at = data.stages.findIndex((s) => s.id === data.active_stage_id);
     usePlayer.setState({ playing: true, position: at >= data.stages.length - 1 ? 0 : at });
     hold = 0.3;

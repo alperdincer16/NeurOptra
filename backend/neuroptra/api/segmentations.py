@@ -130,6 +130,7 @@ def create_segmentation(body: SegmentationIn, ctx: CaseEdit) -> SegmentationOut:
             stored = StoredMask(blob, first.sha256, first.voxel_count, first.volume_ml, first.quality)
         except BlobMissingError:
             # Somebody has just deleted the other one. Then the audit trail knows it. If not, the file is lost
+            ctx.lock_case()  # which can have been deleted with it
             ctx.db.expire_all()
             if ctx.db.get(Segmentation, body.origin_id) is not None:
                 raise

@@ -8,7 +8,7 @@ import { session } from '../session';
 import { resetTransform, transformBy } from '../tools/edit';
 import { useCase } from './case';
 import { addStep, openBench, place, shownIn, showStep } from './edit.fixtures';
-import { resections, resetMeasures, RESIZED_NOTICE, SIZE_UNKNOWN_NOTICE, type Resection, type Size } from './measures';
+import { resections, resetMeasures, RESIZED_NOTICE, type Resection, type Size } from './measures';
 import { resetToReconstruction, separateParts } from './mesh-tools';
 import { commit, runOperation, updateFollowing } from './operations';
 import { currentStage, planData, usePlan } from './plan';
@@ -144,7 +144,7 @@ describe('extent of resection of a tumor that was resized by hand', () => {
     expect(row().residualMm3).toBeCloseTo(rest.reduce((sum, o) => sum + volume(o.version_id), 0) / 1.25 ** 3, 4);
   });
 
-  it('is not given when the size was changed after the operation, until the step is updated', async () => {
+  it('is that of the operation when the size was changed after it, until the step is updated', async () => {
     await transformBy(grow(1.25), 'Scale');
     const scaled = currentStage();
     await debulk();
@@ -153,10 +153,7 @@ describe('extent of resection of a tumor that was resized by hand', () => {
     showStep(scaled.id);
     await transformBy(grow(1.2), 'Scale');
     showStep(resected.id);
-    expect(row()).toMatchObject({ residualMm3: null, extent: null, resized: SIZE_UNKNOWN_NOTICE });
-    expect(figures().extent).toBeUndefined();
-    expect(figureCell('extent', figures())?.text).toBe('–');
-    expect(figureCell('residual', figures())?.notice).toContain(SIZE_UNKNOWN_NOTICE);
+    expectLeft(left);
     await updateFollowing(scaled.id);
     expectLeft(volume(versionNow()) / 1.5 ** 3);
     expect(row().residualMm3!).toBeLessThan(left);

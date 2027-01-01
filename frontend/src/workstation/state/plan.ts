@@ -6,6 +6,7 @@ import { session } from '../session';
 import { stageObject } from './anatomy';
 import { findMesh, useCase } from './case';
 import { finalId, noteFinalIds, remapIds, withFinalIds } from './ids';
+import type { Held } from './tissue';
 import { setView, view } from './view';
 import { activeStage, initialPlanData, newId, now, placeByHand, referencedIds, updateObject, updateStage } from './plan-data';
 
@@ -69,7 +70,20 @@ export function freeName(base: string, addition = ''): string {
   }
 }
 
-export const planData = (): PlanData => usePlan.getState().document.data;
+/** What is being drawn instead of the plan on the screen, and the masks that are not on its slices */
+let drawn: { data: PlanData; withoutMasks: ReadonlySet<string> } | null = null;
+/** Draws pictures of another state of the open plan: everything that asks for the plan meanwhile gets that one. Only for what does not wait, so that nobody else asks. */
+export function drawnFrom<R>(data: PlanData, withoutMasks: ReadonlySet<string>, draw: () => R): R {
+  drawn = { data, withoutMasks };
+  try {
+    return draw();
+  } finally {
+    drawn = null;
+  }
+}
+export const planData = (): PlanData => drawn?.data ?? usePlan.getState().document.data;
+/** Whether a mask belongs on the slices of what is being drawn. Which ones are hidden is a matter of the view. */
+export const isDrawnWith = (maskId: string): boolean => !drawn?.withoutMasks.has(maskId);
 export const currentStage = (): PlanStage => activeStage(planData());
 export const stageObjectOf = (meshId: string): StageObject | undefined => currentStage().objects.find((object) => object.mesh_id === finalId(meshId));
 /** For React: the active stage without re-rendering on unrelated plan changes. */
@@ -151,7 +165,14 @@ export function redo(): string | null {
 
 // ------------------------------------------------------------ new geometry
 
-export interface VersionInfo { mesh_id: string; kind: 'edited' | 'simulated'; label: string; parent: string | null }
+export interface VersionInfo {
+  mesh_id: string;
+  kind: 'edited' | 'simulated';
+  label: string;
+  parent: string | null;
+  /** What it is made of. Without it nothing tells how much of a tumor it has */
+  tissue?: Held;
+}
 /** Versions made here and not stored yet. The surfaces themselves are in the MeshStore. */
 export const localVersions = new Map<string, VersionInfo>();
 
@@ -179,11 +200,12 @@ export interface NewMesh {
   opacity: number;
   parentMeshId: string | null;
   label: string;
+  tissue?: Held;
 }
 /** Registers a new simulated object and returns its stage entry. */
 export async function addMesh(spec: NewMesh, mesh: Parameters<ReturnType<typeof session>['meshes']['put']>[1]): Promise<StageObject> {
   const id = `local-${newId()}`;
-  const versionId = await addVersion(id, mesh, { kind: 'simulated', label: spec.label, parent: null });
+  const versionId = await addVersion(id, mesh, { kind: 'simulated', label: spec.label, parent: null, tissue: spec.tissue });
   const version = versionStub(versionId, id, { kind: 'simulated', label: spec.label, parent: null }, mesh.indices.length / 3, mesh.positions.length / 3);
   const at = now();
   const record: Mesh = {

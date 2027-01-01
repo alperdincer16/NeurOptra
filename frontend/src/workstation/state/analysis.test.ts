@@ -7,7 +7,8 @@ import { box, icosphere, randomizer, sheet, translated, tube, warped } from '@/l
 import { corridorSolids, retractTissue, type Corridor } from '@/lib/surgery/corridor';
 import { removeTools } from '@/lib/surgery/removal';
 import { along, IDENTITY, normalize, pointAlong, sub, translation } from '@/lib/vec';
-import { analyzeTrajectory, corridorProfile, cutsInto, participants, summarize, tumorTarget, useAnalysis, type Clearance, type TrajectoryAnalysis } from './analysis';
+import { session } from '../session';
+import { analyzeTrajectory, corridorProfile, cutsInto, participants, resetAnalysis, summarize, tumorTarget, useAnalysis, type Clearance, type TrajectoryAnalysis } from './analysis';
 import { fiber, markCritical, openBench, resetBench, serveTract, showAs, streamlines } from './analysis.fixtures';
 import { findMesh, putMesh, useCase } from './case';
 import { currentAnalysis } from './current-analysis';
@@ -37,6 +38,25 @@ async function analysed(trajectory: Trajectory, again = false): Promise<Trajecto
   return useAnalysis.getState().results[trajectory.id];
 }
 const row = (analysis: TrajectoryAnalysis, id: string) => analysis.structures.find((s) => s.id === id);
+
+it('gives no result to another case that was opened meanwhile', async () => {
+  await openBench({ arteries: icosphere(1, 3, [7, 0, 65]) });
+  const { background } = session();
+  const [begun, goOn] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const corridorAnalysis: typeof background.corridorAnalysis = async (...asked) => {
+    begun.resolve();
+    await goOn.promise;
+    return background.corridorAnalysis(...asked);
+  };
+  Object.assign(session(), { background: { ...background, corridorAnalysis } });
+  analyzeTrajectory(path('a', LINE), currentStage());
+  await begun.promise;
+  resetAnalysis(); // as when the workstation is closed
+  await openBench({ skull: icosphere(60, 2) });
+  goOn.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(useAnalysis.getState().results).toEqual({});
+});
 
 describe('margin of a corridor that changes its width', () => {
   it('judges every part of a structure by the width of the corridor at its depth', async () => {

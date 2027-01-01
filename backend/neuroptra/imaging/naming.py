@@ -21,6 +21,9 @@ _EVENT = (
     r"(?:op|sur|proc|stent|coil|embol|clip|bypass|treat|therap|interv|resect|craniot|craniec|biops|shunt"
     r"|evd|trauma|angio|radi(?:at|o)|rt\b|xrt|chemo|gamma)"
 )
+_UNLISTED = r"(?:km|ce|multihance|dotarem|clariscan|prohance)"  # names of contrast agent that are not kept
+_AGENT = rf"(?:contrast|gad[a-z0-9]*|gd|{_UNLISTED})"
+_INTO_A_VEIN = r"(?:(?:i[.\s_]?v\.?|intraven[a-z]*)[\s_-]+)?"  # "no IV contrast", "ohne i.v. KM"
 _CONTRAST = _any(
     rf"\bpost(?!\s*(?:er|ict|{_EVENT}))\w*",
     r"\+\s?c\b|\bc\s?\+",
@@ -30,7 +33,8 @@ _CONTRAST = _any(
 )
 _NO_CONTRAST = _any(
     rf"\bpre(?!\s*{_EVENT})\b(?:\s*(?:contrast|gad\w*|gd|km))?",
-    r"\b(?:w\s?o|without|non|not|no|sans|ohne)\s*(?:(?:contrast|gad\w*|gd|km)(?: enhanced)?|enhanced)\b",
+    rf"\b(?:w\s?o|without|non|not|no|sans|ohne|kein\w?)\s*"
+    rf"(?:{_INTO_A_VEIN}{_AGENT}(?: enhanced)?|enhanced)\b",
     r"\b(?:before|vor)\s(?:contrast|gad\w*|gd|km)\b",
     r"\b(?:w\s?o|without)\b|\bunenhanced\b|\bnativ?e?\b|\bnoncontrast\b",
 )
@@ -43,8 +47,28 @@ _BOTH_PHASES = _any(
 # name of a plain scan that was not calculated for the bone
 _VESSELS = re.compile(r"\b(?:cta|mra|mrv)\b|(?<!chol)angio(?!ma)")
 _TAKEN_OUT = re.compile(r"\b(?:w\s?o|without)\s(?:bones?|skull|mask|table)\b")
-# "T1 C-" and "T1 -C". A "C-SPINE" is none of them, and in "T1-C" the sign may stand for a minus or a blank
-_MINUS = re.compile(r"(?<![a-z0-9+])c-(?![a-z0-9-])(?!\s*sp)|(?:^|(?<=[\s(_]))-c(?![a-z0-9+])", re.IGNORECASE)
+# "T1 C-", "T1 -C", "T1 Gd (-)", "T1 KM -" and "T1 Contrast: none". A "C-SPINE", a "CE-MRA" and "Gd- DTPA"
+# are none of them, and in "T1-C" and "T1 GD - AX" the sign may stand for a minus or a blank. In "T1 GD minus
+# T1", images were subtracted
+_NAMED = rf"(?:c|kontrast[a-z]*|{_AGENT}(?:[\s_-](?:agent|medi(?:um|a)|material))?)"
+_BEGIN, _END = r"(?:(?<![a-z0-9+])|(?<=t1))", r"(?=\s*(?:$|[)\],;]))"
+_PLANE = r"(?:ax(?:ial|i)?|tra(?:ns[a-z]*)?|sag(?:ittal)?|cor(?:onal)?|[23]d)(?![a-z0-9])"
+_NOT_TWO_PHASES = r"(?<![a-z])(?<!pre[\s_])(?<!nativ[\s_])(?<!native[\s_])"  # before "minus Gd"
+_MINUS = re.compile(
+    "|".join(
+        (
+            rf"{_BEGIN}{_NAMED}(?:-(?![a-z0-9-])(?!\s*(?:sp|dtpa|dota|bopta|eob|do3a))|\s?[(\[]\s?-\s?[)\]])",
+            rf"{_BEGIN}(?<!post\s){_NAMED}\s-{_END}",
+            rf"{_BEGIN}{_NAMED}[\s_:=(\[-]{{0,8}}"
+            rf"(?:none|nein|kein[a-z]?|neg(?:ative?)?|no{_END}|minus(?:{_END}|(?=[\s_]{_PLANE})))(?![a-z0-9])",
+            rf"{_BEGIN}{_NAMED}[\s_]not[\s_](?:given|used|injected|administered)(?![a-z])",
+            rf"(?:^|(?<=[\s(_]))(?<!post\s)-{_NAMED}(?![a-z0-9+])",
+            rf"(?:[(\[]\s?-\s?[)\]]\s?|{_NOT_TWO_PHASES}minus[\s_]){_NAMED}(?![a-z0-9+])",
+        )
+    ),
+    re.IGNORECASE,
+)
+_EITHER_SIGN = re.compile(r"\+\s?/\s?-|-\s?/\s?\+|±")  # both phases, or one of them
 _UNCLEAR_SIGN = re.compile(r"(?<=t1)\s?-\s?c(?![a-z0-9+])", re.IGNORECASE)
 # What an image was taken without, apart from contrast agent
 _TECHNIQUE = re.compile(
@@ -61,7 +85,7 @@ _FORMAT = re.compile(
 _T1 = _any(r"\bt1\w*", r"mprage|\bmp\s?rage\b|\bmp2rage\b", r"bravo|spgr\b|\bvibe\b|\btfl(?:3?d)?\b")
 _T2 = re.compile(r"\bt2\w*")
 _FLAIR = re.compile(r"flair|\bt2f\b|\bdark\s?fluid\b")
-_VENOUS = r"ven(?:o|ous|en)"
+_VENOUS = r"(?:ven(?:o|ous|en)|veins|vein(?!\sof\b))"  # the vein of Galen is the name of a malformation
 _FLOW = r"(?:tof|pca?|mra|phase\scontrast|(?<!chol)angio(?!ma)\w*)"
 _RULES: tuple[tuple[re.Pattern[str], Sequence_], ...] = (
     # Calculated from the diffusion coefficient, but not one: bright where that is low
@@ -116,7 +140,8 @@ _OTHER_ANGIOGRAPHY = re.compile(
 
 def _normalize(text: str) -> str:
     """The words of a text in lower case. A capital letter within a word begins another one."""
-    signed = _UNCLEAR_SIGN.sub(" ", _MINUS.sub(" noncontrast ", text[:_LONGEST]))
+    text = _EITHER_SIGN.sub(" with without ", text[:_LONGEST])
+    signed = _UNCLEAR_SIGN.sub(" ", _MINUS.sub(" noncontrast ", text))
     known = re.sub("([fd])MRI", r" \1mri ", signed)  # but these are one word
     spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", _JOINED.sub(r"\1 ", known))
     return re.sub(r"[^a-z0-9+*]+", " ", spaced.lower()).strip()
@@ -198,15 +223,16 @@ _VOCABULARY = (
     "transverse sag sagittal cor coronal obl oblique 2d 3d 4d iso isotropic se tse fse gre gr ge epi ep2d ir",
     "spgr fspgr bravo mprage mp2rage vibe space cube vista ciss fiesta haste stir tirm blade propeller",
     "resolve fs fatsat fat sat spir dixon water pre post postcontrast precontrast preop postop gad gado",
-    "gadolinium gd contrast noncontrast non no not with without wo enhanced unenhanced native +c c+ arterial",
-    "before after surgery radiation radiotherapy chemotherapy",
+    "gadolinium gd gd+ contrast noncontrast non no not with without wo enhanced unenhanced native +c c+",
+    "arterial before after surgery radiation radiotherapy chemotherapy",
     "venous delayed phase mag magnitude head brain skull neck spine cervical thoracic lumbar sacral sacrum",
     "orbit orbits iac pituitary sella bone soft tissue standard std sharp smooth thin thick helical volume",
     "vol recon reformat mpr mip subtraction derived map high low res resolution hr dose and mask seg",
     "segmentation label labels left right hippocampus thalamus caudate putamen pallidum amygdala cortex",
     "nucleus stn gpi gpe vim cst ica mca aca pca basilar vertebral artery arteries vein veins nerve tract",
     "tracts sinus clivus core necrosis necrotic enhancing nonenhancing cavity resection hematoma aneurysm",
-    "meningioma glioma excision of previous removed defect cyst burr hole",
+    "meningioma glioma excision of previous removed excluded excluding excludes exclude excl minus defect",
+    "cyst burr hole",
     "metastasis schwannoma plate screw implant electrode catheter shunt craniotomy ventricle ventricles",
     "cerebellum brainstem vertebra disc cord canal tumor tumour edema oedema angio carotid",
     "chest thorax lung abdomen liver pelvis body whole kernel atten attenuation corrected correction",
@@ -215,7 +241,7 @@ _VOCABULARY = (
     # Parts of the head, as masks and models are called
     "frontal parietal temporal occipital insula insular lobe lobes gyrus gyri sulcus condyle condyles",
     "petrous mastoid sphenoid ethmoid maxillary mandible maxilla zygomatic flap sigmoid cavernous",
-    "superior inferior",
+    "superior inferior links rechts",
     "anterior posterior medial lateral middle falx tentorium dura scalp skin muscle optic chiasm facial",
     "trigeminal pons midbrain medulla fossa foramen csf lesion lesions",
     # What a functional series, a calibration or a stored screen shows
@@ -237,7 +263,22 @@ _SEPARATORS = re.compile(
     re.IGNORECASE,
 )
 _SPELLINGS = (
+    (_EITHER_SIGN, " with without "),
     (_MINUS, " noncontrast "),
+    (
+        re.compile(
+            rf"(?<![a-z0-9])(no|without|w\s?/?\s?o)[\s_-]+{_INTO_A_VEIN}{_UNLISTED}(?![a-z0-9+-])", re.I
+        ),
+        r"\1 contrast",
+    ),
+    (  # unless it says "mit und ohne KM" or the like, because nothing would be left of the first half
+        re.compile(
+            r"^(?!.*(?<![a-z])(?:mit|avec)(?![a-z]))(.*?)(?<![a-z])(?:ohne|sans|kein[a-z]?)[\s_-]+"
+            rf"{_INTO_A_VEIN}{_AGENT}(?![a-z0-9+-])",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        r"\1 noncontrast ",
+    ),
     # "W_WO", both phases: without the single letter, which is dropped, it would say the opposite
     (
         re.compile(r"(?<![a-z0-9])w[\s/_+&-]{0,4}(?:and[\s_-])?(?=w[\s/_]?o(?![a-z0-9]))", re.IGNORECASE),
@@ -247,7 +288,7 @@ _SPELLINGS = (
         re.compile(r"(?<![a-z0-9])w[\s/_]?o[\s/_+&-]{1,4}(?:and[\s_-])?w/?(?![a-z0-9])", re.IGNORECASE),
         "without with ",
     ),
-    (re.compile(r"(?<![a-z0-9])w(?:\s*/\s*|[\s_])o(?![a-z0-9])", re.IGNORECASE), "without"),
+    (re.compile(r"(?<![a-z0-9])w(?:\s*/\s*|[\s_]|\.\s?)o(?![a-z0-9])", re.IGNORECASE), "without"),
     (re.compile(r"\bw\s*/(?=\s*\w)", re.IGNORECASE), "with "),
     (re.compile(r"\b(pre|post)[\s_-]*(op)(?:erative)?(?=\b|_)", re.IGNORECASE), r"\1\2"),
 )
@@ -282,15 +323,38 @@ def is_vocabulary(word: str) -> bool:
     return word.lower() in _SAFE_WORDS
 
 
+# What stands before or after the name of a structure: "ICA_L_seg", "Tumor_L_v2", "1_Tumor_L"
+_OF_THE_FILE = re.compile(
+    r"masks?|seg|segmentation|labels?|rois?|final|copy|new|old|manual|auto|edited|corrected|smooth(?:ed)?|v?\d+",
+    re.IGNORECASE,
+)
+_LEVEL = re.compile(r"(?<![a-z0-9-])l-\d", re.IGNORECASE)
+# What the spine has. A metastasis and the dura are in the head as well, so beside them "L 4" tells nothing
+_OF_THE_SPINE = re.compile(
+    r"vertebra|spin(?:e|al)|lumbar|lumbal|sacr|dis[ck]|nerve|roots?$|cauda|cord|conus|myel|canal|intradural"
+    r"|extradural|epidural|dura|metasta|pedic|screw|facet|lamina|ligament|herniat|fractur",
+    re.IGNORECASE,
+)
+
+
 def short_side(name: str) -> str:
     """The side at one end of the name of a structure, as it is written there: "Optic nerve L", "lt ICA".
 
-    Beside a word that is not known it can be the initial of a person.
+    Beside a word that is not known it can be the initial of a person. In "spinal tumor L 5" it is a level.
     """
-    words = [word for part in _SEPARATORS.split(name[:_LONGEST]) if (word := part.strip("-."))]
-    for side, beside in (words[:2], words[:-3:-1]) if len(words) > 1 else ():
-        if side.lower() in ("l", "r", "lt", "rt", "lh", "rh") and is_vocabulary(beside):
-            return side
+    name = name[:_LONGEST]
+    words = [word for part in _SEPARATORS.split(name) if (word := part.strip("-."))]
+    numbered = any(a.lower() == "l" and b.isdigit() for a, b in pairwise(words))
+    level = _LEVEL.search(name) or (numbered and any(map(_OF_THE_SPINE.match, words)))
+    inner = list(words)
+    while inner and _OF_THE_FILE.fullmatch(inner[-1]):
+        inner.pop()
+    while inner and _OF_THE_FILE.fullmatch(inner[0]):
+        inner.pop(0)
+    for part in (words, [] if level else inner):
+        for side, beside in (part[:2], part[:-3:-1]) if len(part) > 1 else ():
+            if side.lower() in ("l", "r", "lt", "rt", "lh", "rh") and is_vocabulary(beside):
+                return side
     return ""
 
 

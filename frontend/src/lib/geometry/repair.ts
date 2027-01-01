@@ -326,7 +326,7 @@ function dropLoosePieces(mesh: MeshData, report: RepairReport): MeshData {
   const isLoose = Uint8Array.from({ length: count }, (_, part) => (!closed[part] && area[part] < LOOSE * whole && Math.abs(volume[part]) < largestVolume(area[part]) / 10 ? 1 : 0));
   const loose = isLoose.reduce((sum, flag) => sum + flag, 0);
   if (loose === 0) return mesh;
-  report.removedLoosePieces = loose;
+  report.removedLoosePieces = { count: loose, areaMm2: area.reduce((sum, size, part) => sum + isLoose[part] * size, 0) };
   return subsetMesh(mesh, Uint8Array.from(ofTriangle, (part) => isLoose[part]), 0);
 }
 

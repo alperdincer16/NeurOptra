@@ -4,6 +4,8 @@ import { enclosedVolume, surfaceArea } from '@/lib/geometry/measure';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, icosphere, tube } from '@/lib/geometry/testing/shapes';
 import { solidProblems } from '@/lib/geometry/testing/inspect';
+import { checkSolidity, signedVolume } from '@/lib/geometry/audit';
+import type { ToolSolid } from '@/lib/geometry/contract';
 import { booleanMeshes, subtractTools } from '@/lib/geometry/cut';
 import { add, along, cross, dist, dot, normalize, scale, sub, translation } from '@/lib/vec';
 import { chartFor, directionAt, fromChart, solidIntervals, toChart } from './chart';
@@ -12,6 +14,7 @@ import { visibleArea, workingAngles } from './exposure';
 import { foldFlap, foldFor } from './flap';
 import { detachAbove, foldOf, openLayer, type LayerCut } from './open';
 import { cruciateArms, openingOutline } from './presets';
+import { removeTools } from './removal';
 import { debulk } from './resect';
 import { breachGrade, screwFit } from './screw';
 import { sightPrism } from './sight';
@@ -155,6 +158,21 @@ describe('opening a layer', () => {
       expect(two.pieces.map(({ volumeMm3 }) => Math.round(volumeMm3))).toEqual(one.pieces.map(({ volumeMm3 }) => Math.round(volumeMm3)));
       expect(enclosedVolume(two.rest)! / enclosedVolume(one.rest)!).toBeCloseTo(1, 4);
       closed(two.rest);
+    }
+  });
+
+  it('measures the bone that is there where its inner surface comes up to the outer one and through it', async () => {
+    // A cavity of 75 mm in a ball of 85 mm, moved up. In the middle of the outline it reaches so far out.
+    for (const outMm of [-0.3, 0.1, 0.3]) {
+      const up = 10 + outMm;
+      const skull = mergeMeshes([icosphere(85, 30), flipped(icosphere(75, 30, scale(side, up)))]);
+      const { points, normals } = onSphere(openingOutline('circle', 80, 80), 85, side);
+      const opening = await openLayer(skull, { points, normals, slits: [{ points, closed: true, widthMm: 2 }], panels: [{ line: points, hinged: false }], burrHoles: [], ...layer });
+      const thickness = (mm: number): number => Math.max(0, 85 - up * Math.cos(mm / 85) - Math.sqrt(75 ** 2 - (up * Math.sin(mm / 85)) ** 2));
+      const mean = [0.3, 0.6, 0.9].reduce((sum, share) => sum + thickness(40 * share), 0) / 3;
+      expect(Math.abs(opening.thicknessMm - mean), `${outMm}`).toBeLessThan(0.1);
+      // No place is thicker than the cut is deep
+      expect(opening.closedMm2, `${outMm}`).toBe(0);
     }
   });
 
@@ -586,6 +604,10 @@ describe('flaps with a drawn base', () => {
     expect(volumeMm3).toBeCloseTo(10 * 58.5 * 29.25, 0);
     expect(boundsOf(flap).max[2]).toBeCloseTo(19.25, 3);
     expect(enclosedVolume(rest)!).toBeCloseTo(10 * 58.5 * 25 + 10 * 60 * 14.25 - 64, 0);
+    // Cut together with the skin, whose surface lies 12 mm above: the normals lead down to the muscle.
+    const onSkin = cuts.map((c) => ({ ...c, line: c.line.map(([, y, z]): Vec3 => [17, y, z]), normals: c.line.map((): Vec3 => [1, 0, 0]) }));
+    const alike = await detachAbove(mergeMeshes([...halves, ...cuff]), { ...across, cuts: onSkin });
+    expect([alike.volumeMm3, alike.apart]).toEqual([volumeMm3, true]);
     // Pieces that no cut has separated belong together.
     expect((await detachAbove(mergeMeshes([...halves, ...cuff]), across)).volumeMm3).toBeCloseTo(10 * 58.5 * 29.25 + 10 * 60 * 14.25 - 64, 0);
   });
@@ -685,6 +707,60 @@ describe('a structure with a cavity that reaches out of it', () => {
   });
 });
 
+describe('a skull whose inner wall lies outside of the outer one in a place', () => {
+  /** Moved up by this much more than the bone is thick */
+  const parts = (out: number) => [icosphere(85, 16), icosphere(75, 16, scale(side, 10 + out))];
+  const circle = (mm: number, axis: Vec3): LayerCut => {
+    const { points, normals } = onSphere(openingOutline('circle', mm, mm), 85, axis);
+    return { points, normals, slits: [{ points, closed: true, widthMm: 2 }], panels: [{ line: points, hinged: false }], burrHoles: [], ...layer };
+  };
+  const expectSolid = (mesh: MeshData, mm3: number, what: string): void => {
+    expect(checkSolidity(mesh).problem, what).toBeNull();
+    expect(Math.abs(enclosedVolume(mesh)! - mm3), what).toBeLessThan(Math.max(1, mm3 * 3e-4));
+  };
+
+  it('gives a flap only of bone that is there', async () => {
+    const wide = circle(80, side);
+    const beside = circle(40, normalize(add(side, scale(cross([0, 0, 1], side), 0.5))));
+    for (const [out, cut, reaches] of [[0.3, wide, true], [2, wide, false], [2, beside, true]] as const) {
+      const [outer, inner] = parts(out);
+      const skull = mergeMeshes([outer, flipped(inner)]);
+      if (!reaches) {
+        await expect(openLayer(skull, cut, 'Skull')).rejects.toThrow('does not reach Skull.');
+        continue;
+      }
+      const open = await openLayer(await booleanMeshes(outer, inner, 'subtract'), cut, 'Skull');
+      const { rest, pieces: [piece], lostMm3 } = await openLayer(skull, cut, 'Skull');
+      const right = open.pieces[0].volumeMm3;
+      expect(Math.abs(piece.volumeMm3 - right), `${out}`).toBeLessThan(Math.max(1, right * 0.01));
+      expect(Math.abs(lostMm3 - open.lostMm3), `${out}`).toBeLessThan(Math.max(1, open.lostMm3 * 0.01));
+      expectSolid(piece.mesh, piece.volumeMm3, `${out}, flap`);
+      expectSolid(rest, signedVolume(open.rest), `${out}, rest`);
+    }
+  });
+
+  it('loses nothing to a tool, a corridor or a debulking that is not there', async () => {
+    for (const out of [0.3, 2]) {
+      const [outer, inner] = parts(out);
+      const skull = mergeMeshes([outer, flipped(inner)]);
+      const open = await booleanMeshes(outer, inner, 'subtract');
+      const [there, near]: ToolSolid[] = [0, 0.45].map((aside) => ({ kind: 'mesh', mesh: icosphere(20, 10, scale(normalize(add(side, scale(cross([0, 0, 1], side), aside))), 85)) }));
+      const [cuts, right] = [await removeTools([skull], [there]), await removeTools([open], [there])];
+      const [cut, same] = [(await removeTools([skull], [near])).parts[0], (await removeTools([open], [near])).parts[0]];
+      if (out > 1) expect([cuts.parts[0], right.parts[0]]).toEqual(['untouched', 'untouched']);
+      expect(Math.abs(cuts.totalMm3 - right.totalMm3)).toBeLessThan(0.5);
+      if (typeof cut === 'string' || typeof same === 'string') throw new Error(`${out}`);
+      expect(Math.abs(cut.removedMm3 - same.removedMm3)).toBeLessThan(0.5);
+      expectSolid(cut.mesh, signedVolume(same.mesh), `${out}, tool`);
+      const way = { path: [scale(side, 95), scale(side, 60)], entryRadiusMm: 20, targetRadiusMm: 20, channelMm: 36, influence: 3, cut: true };
+      if (out > 1) await expect(retractTissue(skull, way)).rejects.toThrow('does not pass through');
+      const [rim, rimOfOpen] = [await debulk(skull, 2, [], 4), await debulk(open, 2, [], 4)];
+      expect(rim.removedMm3 / rimOfOpen.removedMm3).toBeCloseTo(1, 3);
+      expectSolid(rim.mesh, signedVolume(rimOfOpen.mesh), `${out}, rim`);
+    }
+  });
+});
+
 describe('exposure', () => {
   it('sees through an opening only what lies behind it', async () => {
     const skull = shell(85, 79);
@@ -725,6 +801,12 @@ describe('screws', () => {
     const fit = screwFit([bone], [0, -21, 0], [0, 15, 0], 3.25);
     expect(fit).toMatchObject({ inBone: 1, breachMm: 0, direction: null, loose: false });
     expect(breachGrade(fit.breachMm)).toBe('A');
+  });
+  it('stays in bone that has its cortical plates as parts of their own', () => {
+    // 20 mm thick, with 3 mm of cortical bone on both sides
+    const block = box([40, 20, 40], 4, [0, 10, 0]);
+    const [near, far] = [box([40, 3, 40], 4, [0, 1.5, 0]), box([40, 3, 40], 4, [0, 18.5, 0])];
+    for (const parts of [[block], [block, near], [block, far], [block, near, far]]) expect(screwFit([mergeMeshes(parts)], [0.3, 0, 0.2], [0.3, 16, 0.2], 2), `${parts.length} parts`).toMatchObject({ inBone: 1, breachMm: 0, loose: false });
   });
   it('measures how far and to which side the shaft leaves the bone', () => {
     // Starts in the middle and drifts to the right: at the tip its edge is at x = 8.5 + 3.25.

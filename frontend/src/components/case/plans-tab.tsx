@@ -14,7 +14,7 @@ import { useDownload } from '@/lib/use-download';
 import { useSubmit } from '@/lib/use-submit';
 import { NameDialog } from './name-dialog';
 import { Block, downloads, Loaded, type CaseTabProps } from './parts';
-import { removePlan } from './remove-plan';
+import { removePlan, Unknown } from './remove-plan';
 
 interface Node { plan: Plan; depth: number }
 
@@ -96,7 +96,8 @@ function Row({ item, mayEdit, plan, depth }: CaseTabProps & { plan: Plan; depth:
       toast.success('Plan deleted', { description: plan.name });
       void refresh();
     } catch (cause) {
-      toast.error('The plan was not deleted', cause);
+      if (cause instanceof Unknown) toast.warn('The server did not answer', { description: cause.message });
+      else toast.error('The plan was not deleted', cause);
     }
   };
 
@@ -185,20 +186,27 @@ function EditForm({ plan, onDone, onCancel }: { plan: Plan; onDone: () => void; 
   );
 }
 
+/** Takes an earlier version as the newest one. False when it was refused, or when nobody knows what became of it. */
+export async function restoreVersion(plan: Plan, revision: number): Promise<boolean> {
+  try {
+    await api.plans.restore(plan.id, revision);
+    toast.success(`Version ${revision} restored`, { description: 'It was saved as a new version. Nothing was deleted.' });
+    return true;
+  } catch (cause) {
+    if (cause instanceof ApiError && (cause.status === 0 || cause.status >= 500)) toast.warn('The server did not answer', { description: new Unknown('the version was restored').message });
+    else toast.error('The version was not restored', cause);
+    return false;
+  }
+}
+
 export function Versions({ plan, mayEdit, onRestored }: { plan: Plan; mayEdit: boolean; onRestored: () => void }) {
   const query: Query<PlanVersion[]> = { key: `/plans/${plan.id}/versions?${plan.revision}`, load: () => api.plans.versions(plan.id) };
   const versions = useResource(query);
   const [restoring, setRestoring] = useState<number | null>(null);
   const restore = async (revision: number) => {
     setRestoring(revision);
-    try {
-      await api.plans.restore(plan.id, revision);
-      toast.success(`Version ${revision} restored`, { description: 'It was saved as a new version. Nothing was deleted.' });
-      onRestored();
-    } catch (cause) {
-      toast.error('The version was not restored', cause);
-      setRestoring(null);
-    }
+    if (await restoreVersion(plan, revision)) onRestored();
+    else setRestoring(null);
   };
   return (
     <Loaded resource={versions} what="versions">

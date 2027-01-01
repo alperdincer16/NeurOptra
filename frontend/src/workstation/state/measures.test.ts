@@ -1,18 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
-import type { Mesh, PlanData } from '@/lib/api/types';
+import type { Mesh, PlanData, TissueRecord } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
+import { weldExact } from '@/lib/geometry/weld';
+import { enclosedVolume } from '@/lib/geometry/measure';
 import { box, flipped, icosphere, translated, warped } from '@/lib/geometry/testing/shapes';
 import { formatVolume } from '@/lib/format';
 import { IDENTITY } from '@/lib/vec';
 import { openBench, resetBench, serveSurface } from './analysis.fixtures';
 import { useCase } from './case';
 import { clearLive, live } from '../engine/live';
-import { compareWith, isInexact, measureObject, overlapNote, resections, REPLACED_NOTICE, resetMeasures, RESIZED_NOTICE, showHeat, SIZE_UNKNOWN_NOTICE, sizeOf, useMeasures, type Size } from './measures';
+import { session } from '../session';
+import { compareWith, hasWallsInside, isInexact, measureObject, overlapNote, resections, REPLACED_NOTICE, resetMeasures, RESIZED_NOTICE, showHeat, sizeOf, useMeasures, type Size } from './measures';
 import { subdivideMesh } from './mesh-tools';
 import { applyIds, changeData, changeObject, currentStage, planData, resetPlan, undo, usePlan } from './plan';
 import { initialPlanData, insertStage, updateStage } from './plan-data';
+import { JOINED_NOTICE, SIZES_NOTICE, UNMARKED_NOTICE, UNRECORDED_NOTICE, useTissue } from './tissue';
 import { resetView, setView } from './view';
 
 // A workstation without a browser: see analysis.fixtures.ts
@@ -34,8 +38,13 @@ function plan(): PlanData {
   return updateStage(next, next.stages[1].id, (s) => ({ ...s, objects: s.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, version_id: 'tumor-resected' } : o)) }));
 }
 const rows = (data: PlanData, step: number) => resections(data, data.stages[step], SIZES).rows;
+/** What the surface that the resection left says of itself */
+const says = (record: Partial<TissueRecord> | null): void => useTissue.setState({ known: { 'tumor-resected': record && { scale: 1, tumors: ['tumor'], other: false, ...record } } });
 
-beforeEach(() => resetPlan());
+beforeEach(() => {
+  resetPlan();
+  says({});
+});
 
 describe('extent of resection in a step', () => {
   it('is measured against the tumor as the first step of the plan shows it', () => {
@@ -74,20 +83,30 @@ describe('extent of resection in a step', () => {
     // The original is what was segmented, and the first step has removed nothing.
     expect(row(data, 0)).toMatchObject({ originalMm3: 20000, residualMm3: 20000, extent: 0, replaced: false });
     // What surgery left of it was made in the size of the first step.
-    expect(row(data, 1)).toMatchObject({ originalMm3: 20000, residualMm3: 4000, extent: 0.8 });
+    says({ scale: 2 });
+    expect(row(data, 1)).toMatchObject({ originalMm3: 20000, residualMm3: 4000, extent: 0.8, resized: RESIZED_NOTICE });
     // A later step can have it back in its own size, or in the other one still.
     for (const transform of [IDENTITY, TWICE]) expect(row(shownAs(data, 1, { version_id: 'tumor-v1', transform }), 1)).toMatchObject({ originalMm3: 20000, residualMm3: 20000, extent: 0 });
   });
 
-  it('is not given for a resized tumor when no step of the plan has made the surface that is shown', () => {
+  it('goes by what the surface says of itself, and is not given when that does not tell it', () => {
     useCase.setState({ meshes: [mesh('brain', 'brain', 'brain-v1'), mesh('tumor', 'tumor', 'tumor-v2')] });
     const shownAs = (data: PlanData, change: { version_id?: string; transform?: number[] }) =>
       updateStage(data, data.stages[1].id, (s) => ({ ...s, objects: s.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, ...change } : o)) }));
     const TWICE = [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1];
     const row = (change: { version_id?: string; transform?: number[] }) => rows(shownAs(plan(), change), 1)[0];
-    // Without any resizing in the plan there is nothing to doubt.
     expect(row({ version_id: 'tumor-resected' })).toMatchObject({ residualMm3: 4000, extent: 0.8 });
-    expect(row({ version_id: 'tumor-resected', transform: TWICE })).toMatchObject({ originalMm3: 20000, residualMm3: null, extent: null, resized: SIZE_UNKNOWN_NOTICE });
+    // Larger or smaller in the step that shows it is still as much of the tumor.
+    expect(row({ version_id: 'tumor-resected', transform: TWICE })).toMatchObject({ originalMm3: 20000, residualMm3: 4000, extent: 0.8, resized: RESIZED_NOTICE });
+    // The original is known in any case. Not being told is no resizing, and the other way round.
+    for (const [record, unknown] of [[null, UNRECORDED_NOTICE], [{ scale: null }, SIZES_NOTICE], [{ other: true }, JOINED_NOTICE], [{ tumors: [] }, UNMARKED_NOTICE]] as const) {
+      says(record as Partial<TissueRecord> | null);
+      for (const transform of [IDENTITY, TWICE]) {
+        const shown = row({ version_id: 'tumor-resected', transform });
+        expect(shown).toMatchObject({ originalMm3: 20000, residualMm3: null, extent: null, unknown });
+        expect(shown.resized).toBeUndefined();
+      }
+    }
     // A reconstruction has the size of the patient.
     expect(row({ version_id: 'tumor-v2', transform: TWICE })).toMatchObject({ residualMm3: 30000, extent: 0, resized: RESIZED_NOTICE });
   });
@@ -228,6 +247,38 @@ describe('the volume of a surface whose parts overlap or are inside out', () => 
     expect(overlapNote((await measureObject(await open(cubes, { sha256: 'a', area_cm2: 48, volume_ml: 16, quality: { overlap_mm3: null } })))!)).toContain('about 4.00 mL counts more than once');
   });
 
+  it('is measured here where the server gives none although nothing is open, and marked', async () => {
+    // A rim and the core in it, as a file has them: more than two triangles meet where they touch
+    const [ball, core] = [icosphere(10, 8), icosphere(6, 8)];
+    const rim = weldExact(mergeMeshes([ball, flipped(core), core]));
+    const object = await open(rim, { sha256: 'a', area_cm2: 21, volume_ml: null, quality: { boundary_edges: 0 } });
+    const before = resections(planData(), currentStage(), useMeasures.getState().sizes);
+    expect([before.rows[0].originalMm3, before.needed.map((o) => o.version_id)]).toEqual([null, ['tumor-v1', 'tumor-v1']]);
+    const measured = (await measureObject(object))!;
+    expect(measured.volumeMm3!).toBeCloseTo(enclosedVolume(ball)!, 1);
+    expect(measured).toMatchObject({ areaMm2: 2100, onlyHere: true });
+    const { rows: shown, needed } = resections(planData(), currentStage(), useMeasures.getState().sizes);
+    expect(shown[0]).toMatchObject({ originalMm3: measured.volumeMm3, extent: 0, onlyHere: true });
+    expect(needed).toEqual([]);
+    // Of an open one it is known then that it has none.
+    const opened = (await measureObject(await open({ ...ball, indices: ball.indices.slice(3) }, { sha256: 'a', area_cm2: 12, volume_ml: null, quality: { boundary_edges: 3 } })))!;
+    expect(opened).toMatchObject({ areaMm2: 1200, volumeMm3: null, onlyHere: false });
+    expect(resections(planData(), currentStage(), useMeasures.getState().sizes)).toMatchObject({ rows: [{ originalMm3: null }], needed: [] });
+  });
+
+  it('tells whether walls lie inside also where the server could not say or gives no volume', async () => {
+    for (const version of [{ volume_ml: 16, quality: { overlap_mm3: null } }, { volume_ml: null, quality: {} }, { volume_ml: 12, quality: { overlap_mm3: 4000 } }]) {
+      expect(hasWallsInside((await measureObject(await open(cubes, { sha256: 'a', area_cm2: 48, ...version })))!)).toBe(true);
+    }
+    // Where parts share edges, walls can lie between them. The server gives no volume then.
+    const touching = weldExact(mergeMeshes([box([20, 20, 20]), translated(box([20, 20, 20]), [20, 0, 0])]));
+    expect(hasWallsInside((await measureObject(await open(touching, { sha256: 'a', area_cm2: 48, volume_ml: null })))!)).toBe(true);
+    const apart = mergeMeshes([box([20, 20, 20]), translated(box([20, 20, 20]), [30, 0, 0])]);
+    expect(hasWallsInside((await measureObject(await open(apart, { sha256: 'a', area_cm2: 48, volume_ml: 16 })))!)).toBe(false);
+    // A part that is inside out has none because of that.
+    expect(hasWallsInside((await measureObject(await open(mergeMeshes([box([20, 20, 20]), flipped(box([5, 5, 5], 1, [30, 0, 0]))]), { sha256: 'a', area_cm2: 25.5, volume_ml: 7.875 })))!)).toBe(false);
+  });
+
   it('is exact where the grid here misses the little that the server took off', async () => {
     const apart = mergeMeshes([box([20, 20, 20]), translated(box([20, 20, 20]), [30, 0, 0])]);
     // 1.8 mm³ more would be another figure: 16.1 mL
@@ -274,6 +325,26 @@ describe('a hidden structure whose surface nothing has loaded yet', () => {
     expect(useMeasures.getState().deviation).toBeNull();
     expect(said).toHaveBeenCalledWith('The versions could not be compared', expect.objectContaining({ message: 'The surface is not available.' }));
   });
+});
+
+it.each(['result', 'error'])('a comparison keeps its %s out of another case that was opened meanwhile', async (end) => {
+  resetBench();
+  resetMeasures();
+  const said = vi.spyOn(toast, 'error').mockImplementation(() => undefined);
+  await openBench({ tumor: icosphere(10, 2) });
+  serveSurface('tumor-v0', icosphere(12, 2));
+  const closing = new AbortController();
+  const compared = Promise.withResolvers<{ maxMm: number; meanMm: number; p95Mm: number; perVertex: Float32Array }>();
+  const begun = new Promise<void>((resolve) => Object.assign(session(), { signal: closing.signal, background: { ...session().background, deviation: () => (resolve(), compared.promise) } }));
+  const comparing = compareWith('tumor', 'tumor-v0');
+  await begun;
+  closing.abort();
+  await openBench({ tumor: icosphere(10, 2) });
+  if (end === 'result') compared.resolve({ maxMm: 2, meanMm: 2, p95Mm: 2, perVertex: new Float32Array(3) });
+  else compared.reject(new Error('The geometry engine was closed.'));
+  await comparing;
+  expect(useMeasures.getState()).toMatchObject({ deviation: null, heat: false });
+  expect(said).not.toHaveBeenCalled();
 });
 
 describe('the colors of a comparison', () => {

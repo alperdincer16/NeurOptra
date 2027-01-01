@@ -189,6 +189,9 @@ const HINTS: Record<string, string> = {
   area: 'Click or drag around the region. Double-click or Enter closes it, Backspace removes the last point.',
 };
 
+/** What an area is called whose surface ends within the outline. */
+const ENDS_AT = { opening: 'Surface around an opening', edge: 'Surface up to an edge' };
+
 function finish(): void {
   if (!draft) return;
   const { tool, points, on, mesh, under } = draft;
@@ -208,7 +211,7 @@ function finish(): void {
   } else if (tool === 'area' && points.length > 2) {
     if (on === '3d' && mesh) {
       const patch = SURFACE_PATHS.patch(mesh, points);
-      if (patch) addMeasurement('surface_area', patch.areaMm2 / 100, 'cm²', patch.outline, p);
+      if (patch) addMeasurement('surface_area', patch.areaMm2 / 100, 'cm²', patch.outline, { ...p, ...(patch.gap && { label: ENDS_AT[patch.gap] }) });
       else toast.info('Nothing was measured', { description: 'The outline encloses no part of the surface. Draw it again.' });
     } else addMeasurement('image_area', outlineArea(points) / 100, 'cm²', points, p);
   } else return;

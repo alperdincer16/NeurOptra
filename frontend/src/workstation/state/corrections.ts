@@ -8,10 +8,11 @@ import { api, ApiError } from '@/lib/api/client';
 import type { Mesh } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
 import { session } from '../session';
-import { caseId, findMesh, isJustBuilt, isReserved, OWNER_ONLY, putMesh, useCase, withSurface } from './case';
+import { caseId, findMesh, isJustBuilt, isReserved, OWNER_ONLY, putMesh, updateMesh, useCase, withSurface } from './case';
 import { finalId, noteFinalIds, remapIds } from './ids';
 import { applyIds, caseVersion, localVersions, onFinalIds, replaced, usePlan, type HistoryEntry, type PlanDocument, type VersionInfo } from './plan';
 import { adoptMeshes, referencedIds } from './plan-data';
+import { noteVersions, recordFor } from './tissue';
 
 // ------------------------------------------------------ what stops storing
 
@@ -34,7 +35,7 @@ export async function sayUnsaved(mesh: Mesh, error: unknown, what: string, isSto
   if (noAnswer(error)) {
     const now = await api.meshes.get(mesh.id).catch(() => null);
     if (!now) return void toast.warn('The server did not answer', { description: `It is not known whether ${what.toLowerCase()} of “${mesh.name}” was saved. What you see here is from before.` });
-    putMesh(now);
+    updateMesh(now);
     if (isStored(now)) return;
   }
   toast.error(`${what} was not saved`, error);
@@ -225,13 +226,14 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
     const info = localVersions.get(id);
     if (!info) continue;
     const bytes = await encode(id);
+    const tissue = await recordFor(info.tissue);
     const mesh = findMesh(info.mesh_id);
     if (gone()) return null;
     if (!mesh) throw new Again(); // it was deleted just now
     if (mesh.id.startsWith('local-')) {
       const created = await api.meshes.create(caseId(), {
         name: mesh.name, structure: mesh.structure, group: mesh.group, color: mesh.color, opacity: mesh.opacity, origin: 'simulation', plan_id: planId,
-        parent_mesh_id: mesh.parent_mesh_id && finalId(mesh.parent_mesh_id), label: info.label,
+        parent_mesh_id: mesh.parent_mesh_id && finalId(mesh.parent_mesh_id), label: info.label, tissue,
       }, bytes);
       uploaded.set(created.original_version.id, { ...info, mesh_id: created.id, parent: null });
       const { name, group } = findMesh(mesh.id) ?? mesh; // it can have been renamed on its way
@@ -250,7 +252,8 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
       await look(mesh.id).catch(() => undefined);
     } else {
       // A correction that the plan does not ask for any more, but an operation began with, does not become current.
-      const version = await about(mesh.id, api.meshes.addVersion(mesh.id, { kind: 'simulated', label: info.label, plan_id: planId, parent_version_id: parent }, bytes));
+      const version = await about(mesh.id, api.meshes.addVersion(mesh.id, { kind: 'simulated', label: info.label, plan_id: planId, parent_version_id: parent, tissue }, bytes));
+      noteVersions([version]);
       uploaded.set(version.id, { ...info, kind: 'simulated', parent });
       stored(new Map([[id, version.id]]));
     }
@@ -305,6 +308,8 @@ async function bring(mesh: Mesh, versionId: string, gone: () => boolean): Promis
   const own = isOwn(mesh.id);
   replaced.delete(mesh.id);
   followEverywhere((state) => (state.corrected[mesh.id] === versionId ? { ...state, corrected: Object.fromEntries(Object.entries(state.corrected).filter(([id]) => id !== mesh.id)) } : state));
+  // A newer correction waits to be stored. That one is the question, and nothing was undone.
+  if (own && mesh.id in usePlan.getState().document.corrected) throw new Again();
   toast.warn(`The case keeps ${own ? 'your correction' : 'the earlier surface'} of “${mesh.name}”`, {
     description: `${OWNER_ONLY} ${own ? 'You had undone the correction after it was stored. The plan shows the surface as it was before.' : 'The plan goes on showing your correction.'}`, durationMs: 15_000,
   });

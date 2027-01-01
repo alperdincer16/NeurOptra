@@ -20,7 +20,7 @@ from neuroptra.imaging.archive import InputFile, inflated
 from neuroptra.imaging.dicom_headers import require_memory
 from neuroptra.imaging.geometry import grid_distance_mm, is_usable, shear_degrees, spacing_of
 from neuroptra.imaging.sniff import read_head
-from neuroptra.imaging.types import Affine, DataWarning, ImagingError
+from neuroptra.imaging.types import Affine, DataWarning, ImagingError, of_the_server
 from neuroptra.imaging.values import WIDEST, to_supported
 
 _STATISTICS = {2: "correlation", 3: "t", 4: "f", 5: "z", 6: "chi2", 22: "p"}
@@ -92,10 +92,22 @@ def check_grid(affine: Affine, dims: tuple[int, ...]) -> list[DataWarning]:
     return warnings
 
 
+def unknown_size() -> ImagingError:
+    return ImagingError(
+        "bad_header",
+        "The file does not say how large its voxels are, so nothing can be measured in it. "
+        "Export it again with the voxel size.",
+    )
+
+
 def _orientation(
-    header: Any, dims: tuple[int, ...], unit: float = 1.0
+    header: Any, sizes: npt.NDArray[np.float64], dims: tuple[int, ...], unit: float = 1.0
 ) -> tuple[Affine, list[DataWarning], str]:
-    """Chooses the affine the way other viewers do and reports every doubt. ``unit`` of the file in mm."""
+    """Chooses the affine the way other viewers do and reports every doubt. ``unit`` of the file in mm.
+
+    ``sizes`` are those of a voxel as the file has them. Only the sform does without: it holds them itself.
+    """
+    sized = bool((np.isfinite(sizes) & (sizes != 0)).all())
     to_mm = np.diag([unit, unit, unit, 1.0])
     warnings: list[DataWarning] = []
     candidates: dict[str, Affine] = {}
@@ -110,7 +122,7 @@ def _orientation(
                 affine = to_mm @ np.asarray(getter(), dtype=np.float64)
             except (ValueError, nib.spatialimages.HeaderDataError):
                 affine = np.zeros((4, 4))
-            if is_usable(affine):
+            if is_usable(affine) and (sized or name == "sform"):
                 candidates[name] = affine
             else:
                 warnings.append(
@@ -119,8 +131,9 @@ def _orientation(
                     )
                 )
     if not candidates:
-        zooms = unit * np.abs(np.asarray(header.get_zooms()[:3], dtype=np.float64))
-        zooms = np.where(np.isfinite(zooms) & (zooms > 0), zooms, 1.0)
+        if not sized:
+            raise unknown_size()
+        zooms = unit * np.abs(sizes)
         if zooms.min() < 1e-6 or zooms.max() > 1e6:
             raise ImagingError("damaged_file", "The NIfTI header is damaged and could not be read.")
         affine = np.diag([*zooms, 1.0])
@@ -179,20 +192,25 @@ def _announced(head: bytes, single: bool, most: int | None = None) -> tuple[int,
     return offset, size
 
 
-def _load(path: Path, voxels: Path | None, most: int | None) -> Any:
+def _load(path: Path, voxels: Path | None, most: int | None) -> tuple[Any, npt.NDArray[np.float64]]:
+    """The image, and the size of its voxels as the file has it. nibabel takes 1 where there is a 0."""
     raw = plain_bytes(path, most)
     try:
         kind = _image_class(raw, voxels is None)
+        layout = kind.header_class
+        sizes = layout(raw[: layout.template_dtype.itemsize], check=False)["pixdim"][1:4].astype(np.float64)
         if voxels is None:
-            return kind.from_bytes(raw)
+            return kind.from_bytes(raw), sizes
         files = {
             "header": nib.FileHolder(fileobj=io.BytesIO(raw)),
             "image": nib.FileHolder(fileobj=io.BytesIO(voxel_bytes(raw, voxels, most))),
         }
-        return kind.from_file_map(files)
+        return kind.from_file_map(files), sizes
     except ImagingError:
         raise
     except Exception as problem:  # nibabel raises many types for damaged headers
+        if of_the_server(problem):
+            raise
         raise ImagingError("damaged_file", "The NIfTI header is damaged and could not be read.") from problem
 
 
@@ -261,7 +279,7 @@ def plain_bytes(path: Path, most: int | None = None) -> bytes:
         offset, size = _announced(head, True, most)
         if offset == 0:
             return _with_offset(_unpacked(raw, 544 + size) if packed else raw, size)
-        return _unpacked(raw, offset + size)[: offset + size] if packed else raw
+        return _whole(_unpacked(raw, offset + size)[: offset + size] if packed else raw, offset + size)
     if not packed:
         return raw
     content = _unpacked(raw, _MAX_BEFORE_VOXELS)
@@ -281,7 +299,20 @@ def voxel_bytes(header: bytes, path: Path, most: int | None = None) -> bytes:
         raw = _unpacked(raw, offset + size)
     if len(raw) > offset + size:
         raise foreign_voxels()
-    return raw
+    return _whole(raw, offset + size)
+
+
+def _whole(content: bytes, size: int) -> bytes:
+    """Refuses a file that holds less than its header announces, before memory is taken for all of that."""
+    if len(content) < size:
+        raise _cut_off()
+    return content
+
+
+def _cut_off() -> ImagingError:
+    return ImagingError(
+        "truncated_file", "The file ends before all voxels were read. Copy or export it again."
+    )
 
 
 def read_nifti(
@@ -291,7 +322,7 @@ def read_nifti(
 
     An image that needs more than ``most`` bytes of memory is refused before it is unpacked.
     """
-    image = _load(item.path, voxels.path if voxels else None, most)
+    image, sizes = _load(item.path, voxels.path if voxels else None, most)
     header = image.header
     dims = tuple(int(n) for n in image.shape)
     while len(dims) > 3 and dims[-1] == 1:
@@ -307,16 +338,16 @@ def read_nifti(
     try:
         raw = np.asanyarray(image.dataobj.get_unscaled()).reshape(dims, order="A")
     except Exception as problem:
-        raise ImagingError(
-            "truncated_file", "The file ends before all voxels were read. Copy or export it again."
-        ) from problem
+        if of_the_server(problem):
+            raise
+        raise _cut_off() from problem
     slope, intercept = image.dataobj.slope, image.dataobj.inter
     code = int(header["intent_code"]) if isinstance(header, nib.Nifti1Header) else 0
     background = 0.0 if statistic or code in _STATISTICS else None
     data, warnings = to_supported(raw, float(slope), float(intercept), fill=background)
     unit = str(header.get_xyzt_units()[0]) if isinstance(header, nib.Nifti1Header) else "unknown"
     scale = {"meter": 1000.0, "micron": 0.001}.get(unit, 1.0)
-    affine, geometry_warnings, source = _orientation(header, dims, scale)
+    affine, geometry_warnings, source = _orientation(header, sizes, dims, scale)
     if scale != 1.0:
         warnings.append(
             DataWarning("unit_converted", "info", f"Coordinates were converted from {unit}s to mm.")

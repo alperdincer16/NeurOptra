@@ -2,7 +2,10 @@ import { createElement, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { revealSection, toast, Tooltip } from '@/components/ui';
 import type { Case, FlapPose, Mesh, MeshVersion, Segmentation } from '@/lib/api/types';
-import { box, icosphere } from '@/lib/geometry/testing/shapes';
+import { mergeMeshes } from '@/lib/geometry/parts';
+import { box, flipped, icosphere, withoutFaces } from '@/lib/geometry/testing/shapes';
+import { weldExact } from '@/lib/geometry/weld';
+import { IDENTITY } from '@/lib/vec';
 import { foldFlap, type FlapFold } from '@/lib/surgery/flap';
 import { session } from '../session';
 import { findMesh, useCase } from '../state/case';
@@ -230,8 +233,8 @@ describe('what stands beside the size', () => {
     await commitCorrection('tumor', icosphere(11, 8), 'Smooth');
     expect(read()).not.toMatch(/from the original, more than|Distance to the original:/);
   });
-  it('is no change of the area where only one of the two surfaces has walls inside, and why', async () => {
-    const why = (which: string): string => `Where parts overlap, ${which} has walls inside, and its area includes them. So no change of the area is shown.`;
+  it('is no change of the area where one of the two surfaces has walls inside, or both, and why', async () => {
+    const why = (which: string): string => `Where parts overlap or touch, ${which} has walls inside, and its area includes them. So no change of the area is shown.`;
     const change = (): string => /Surface 12\.5 cm² 8\.00 cm²( −4\.5)?/.exec(read())?.[1] ?? '';
     const smaller = { area_cm2: 8, volume_ml: 4 };
     const [walls, none] = [{ quality: { overlap_mm3: 300 } }, { quality: { overlap_mm3: 0 } }];
@@ -241,11 +244,48 @@ describe('what stands beside the size', () => {
     expect(read()).toContain('Volume 4.10 mL 4.00 mL −0.10');
     await open({ ...corrected({ ...smaller, ...walls }), original_version: { ...VERSION, ...none } });
     expect(read()).toContain(why('this surface'));
-    for (const both of [walls, none]) {
-      await open({ ...corrected({ ...smaller, ...both }), original_version: { ...VERSION, ...both } });
-      expect(read()).not.toContain('no change of the area');
-      expect(change()).toBe(' −4.5');
-    }
+    // The walls of the two need not be the same.
+    await open({ ...corrected({ ...smaller, ...walls }), original_version: { ...VERSION, ...walls } });
+    expect(read()).toContain('Where parts overlap or touch, both surfaces have walls inside, and their areas include them. So no change of the area is shown.');
+    expect(change()).toBe('');
+    await open({ ...corrected({ ...smaller, ...none }), original_version: { ...VERSION, ...none } });
+    expect(read()).not.toContain('no change of the area');
+    expect(change()).toBe(' −4.5');
+  });
+  it('is no change of the volume that is smaller than the error of an estimate', async () => {
+    const walls = { quality: { overlap_mm3: 300 } };
+    const change = (): string => /Volume 506\.9 mL [\d.]+ mL( [+−][\d.]+)?/.exec(read())![1] ?? 'none';
+    const since = async (volume_ml: number, before = walls) => {
+      await open({ ...corrected({ area_cm2: 8, volume_ml }), original_version: { ...VERSION, volume_ml: 506.9, ...before } });
+      return [change(), read().includes('The volume is an estimate, and its change is smaller than the error of it.')];
+    };
+    expect(await since(506.91)).toEqual(['none', true]);
+    expect(await since(505.9)).toEqual([' −1.00', false]);
+    // Without walls inside both are exact.
+    expect(await since(506.91, { quality: {} } as never)).toEqual([' +0.01', false]);
+  });
+  it('is the volume that was measured here where the server gives none, and no change before both are known', async () => {
+    const [inner, outer] = [icosphere(6, 8), icosphere(10, 8)];
+    const rim = weldExact(mergeMeshes([outer, flipped(inner), inner]));
+    const unknown = { volume_ml: null, quality: {} };
+    await open({ ...corrected({ area_cm2: 8, ...unknown }), original_version: { ...VERSION, ...unknown } });
+    await session().meshes.put('tumor-v1', rim);
+    await session().meshes.put('tumor-v2', outer);
+    expect(read()).toMatch(/Volume – … Surface 12\.5 cm² 8\.00 cm² (?!−)/);
+    expect(read()).not.toContain('measured here');
+    await measureObject({ version_id: 'tumor-v2', transform: IDENTITY });
+    expect(read()).toMatch(/Volume – 4\.15 mL Surface 12\.5 cm² 8\.00 cm² (?!−)/);
+    await measureObject({ version_id: 'tumor-v1', transform: IDENTITY });
+    // A cut takes out the walls between the parts.
+    expect(read()).toMatch(/Volume 4\.15 mL 4\.15 mL Surface 12\.5 cm² 8\.00 cm² (?!−)/);
+    expect(read()).toContain('Parts of this surface share edges. Its volume was measured here.');
+    expect(read()).toContain('So no change of the area is shown.');
+    // Only where edges are open
+    resetMeasures();
+    await open({ ...corrected({ area_cm2: 8, ...unknown }) });
+    await session().meshes.put('tumor-v2', withoutFaces(outer, (t) => t === 0));
+    await measureObject({ version_id: 'tumor-v2', transform: IDENTITY });
+    expect(read()).toContain('Volume 4.10 mL open surface Surface 12.5 cm² 8.00 cm² −4.5');
   });
 });
 

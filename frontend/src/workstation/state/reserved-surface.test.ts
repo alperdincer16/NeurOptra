@@ -10,7 +10,7 @@ import { baseVersion, commitCorrection } from './operations';
 import { changeStage, currentStage, redo, undo, usePlan } from './plan';
 import { closeWindow, craniotomy, note, open, shownVersion, startWorking, status, storedData } from './saving.fixtures';
 import { said, server, shape, they } from './stand-in.fixtures';
-import { hasUnsaved, leavePlan } from './sync';
+import { chooseCorrection, hasUnsaved, leavePlan } from './sync';
 import { setView } from './view';
 
 vi.mock('@/lib/api/client', async (original) => (await import('./stand-in.fixtures')).withStandIn(await original<typeof import('@/lib/api/client')>()));
@@ -128,6 +128,21 @@ describe('a correction that is in the case already', () => {
     await autosave();
     expect([status(), server.current('skull'), server.current('brain'), refused, said]).toEqual(['saved', 'smoothed', 'brain', ['restore skull'], [KEPT]]);
   });
+});
+
+it('a newer correction of a surface that the owner has kept since is a question, and nothing is said about an undo', async () => {
+  await open(server.anatomy('skull', 'Skull'));
+  await commitCorrection('skull', shape('smoothed'), 'Smooth');
+  await autosave();
+  reserved = ['skull'];
+  await commitCorrection('skull', shape('smoother'), 'Smooth');
+  await autosave();
+  expect(usePlan.getState()).toMatchObject({ status: 'conflict', conflict: { kind: 'correction', meshId: 'skull' } });
+  expect([server.current('skull'), said]).toEqual(['smoothed', []]);
+  // Kept in this plan only, it is stored like any other, and the case keeps the one before.
+  await chooseCorrection('here');
+  await autosave();
+  expect([status(), storedShape(), server.current('skull'), said]).toEqual(['saved', 'smoother', 'smoothed', []]);
 });
 
 it('a correction that is done again after its undo was stored is shown by the plan only', async () => {

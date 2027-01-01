@@ -175,6 +175,7 @@ def _reject(ctx: ItemContext[Registration], placement: Placement) -> None:
                 "Segmentations were drawn on the deformed images. Delete them before you reject this "
                 "registration.",
             )
+        registration.status = "rejected"  # so nothing confirms the place of the copy any more
         placement.remove(series)
         removal.series(db, ctx.vault, series)
         db.refresh(registration, ["resampled_series_id"])

@@ -336,6 +336,21 @@ describe('a calculation that the user waits for', () => {
     });
   });
 
+  it('says nothing when it fails because its case was closed', async () => {
+    await openBench({ tumor });
+    const closing = new AbortController();
+    Object.assign(session(), { signal: closing.signal });
+    const work = Promise.withResolvers<void>();
+    const running = busy('Resecting', () => work.promise);
+    closing.abort();
+    ((await import('../session')) as unknown as { bench: { current: unknown } }).bench.current = null;
+    const failed = vi.spyOn(toast, 'error');
+    work.reject(new Error('The engine was stopped.'));
+    expect(await running).toBeNull();
+    expect(failed).not.toHaveBeenCalled();
+    expect(useBusy.getState().label).toBeNull();
+  });
+
   it('lets no other one start, and says which one is running', async () => {
     await openBench({ tumor: joined([tumor, nodule]) });
     hang();

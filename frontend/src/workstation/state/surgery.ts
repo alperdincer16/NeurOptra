@@ -126,6 +126,10 @@ export const incise = defineOperation<IncisionParams>({
         // The length belongs to the operation that made the cut: an incision that is made longer adds only what was still closed.
         cutHere = opening.slits > 0;
         if (cutHere) metrics.push(metric('incision_length', 'Incision length', opening.cutMm, 'mm'));
+        if (opening.openMm !== undefined && opening.openMm < heldOpenMm * 0.9) {
+          metrics.push(metric('open_width', 'Held open at the narrowest', opening.openMm, 'mm'));
+          notes.push(`The wound is ${Math.round(opening.openMm)} mm wide at its narrowest and not ${heldOpenMm} mm: the line runs at an angle to the way its edges are drawn apart.`);
+        }
         const [inner, closed] = [opening.innerAreaMm2, opening.closedMm2];
         // A filled body has no inner side there: the cut ends at its deepest, and that is no thickness.
         if (closed > (inner + closed) * 0.01) notes.push(`The cut ends ${cut.maxDepthMm} mm deep${inner > 0 ? ' in places' : ''}: neither ${name} nor a skull below it shows where the layer ends. Its thickness is not given.`);
@@ -177,12 +181,12 @@ async function scalpFlapOver(context: OperationContext, layer: MeshData, outward
   return found;
 }
 /** Lines along which a muscle was cut by the operations before, alone or together with the skin, and as wide as they are held open */
-const cutsInto = (meshId: string, before: readonly Operation[]): { line: Vec3[]; widthMm: number; heldOpen: boolean }[] =>
+const cutsInto = (meshId: string, before: readonly Operation[]): { line: Vec3[]; normals: Vec3[]; widthMm: number; heldOpen: boolean }[] =>
   before.flatMap(({ type, params, changes }) => {
     if ((type !== 'incision' && type !== 'muscle_incision') || !changes.some((c) => finalId(c.mesh_id) === finalId(meshId))) return [];
-    const { line, widthMm, flap, spreadMm = 0 } = params as unknown as IncisionParams;
+    const { line, normals, widthMm, flap, spreadMm = 0 } = params as unknown as IncisionParams;
     const heldOpen = !flap && spreadMm > widthMm;
-    return [{ line, widthMm: heldOpen ? spreadMm : widthMm, heldOpen }];
+    return [{ line, normals, widthMm: heldOpen ? spreadMm : widthMm, heldOpen }];
   });
 
 export interface MuscleParams { meshId: string; hinge: [Vec3, Vec3]; outward: Vec3; free: Vec3; technique: 'submuscular' | 'subfascial' | 'interfascial'; layerMm: number; angleDeg: number; bendMm: number; /** Lines that were cut into the muscle before, as the operation found them */ cuts?: AcrossCut['cuts'] }
@@ -195,8 +199,8 @@ export const detachMuscle = defineOperation<MuscleParams>({
     const superficial = p.technique !== 'submuscular';
     // Another step can have been deleted or put in between since: the lines are those that the plan holds now.
     const earlier = context.before && cutsInto(p.meshId, context.before);
-    const cuts = earlier?.map(({ line, widthMm }) => ({ line, widthMm })) ?? p.cuts;
-    const { rest, flap, volumeMm3, fold } = await session().geometry.detachAbove(await context.mesh(p.meshId), { hinge: p.hinge, outward: p.outward, free: p.free, layerMm: superficial ? p.layerMm : undefined, cuts }, name);
+    const cuts = earlier?.map(({ line, normals, widthMm }) => ({ line, normals, widthMm })) ?? p.cuts;
+    const { rest, flap, volumeMm3, apart, fold } = await session().geometry.detachAbove(await context.mesh(p.meshId), { hinge: p.hinge, outward: p.outward, free: p.free, layerMm: superficial ? p.layerMm : undefined, cuts }, name);
     // What is turned back with the scalp lies against its inner side.
     const over = superficial ? await scalpFlapOver(context, flap, p.outward) : null;
     const scalp = over?.flap ?? null;
@@ -212,6 +216,7 @@ export const detachMuscle = defineOperation<MuscleParams>({
       notes: [
         ...(superficial ? [`Fascia is not visible in the images. The layer has a constant thickness of ${p.layerMm} mm and only approximates the ${p.technique} plane.${turning}`] : []),
         ...(pushed ? [`A cut in ${name} is held open. The tissue beside it is pushed together, so the reflected volume is smaller than that of the muscle itself.`] : []),
+        ...(cuts?.length && !apart ? [`${name} was cut before, but that left no separate part above this line. Nothing stays on the bone as a cuff.`] : []),
       ],
     };
   },
@@ -548,13 +553,18 @@ export const resect = defineOperation<ResectParams>({
     if (p.method === 'debulk') {
       // The rim is that of the tumor as it was, not one around what was already taken out of it.
       const taken: MeshData[] = [];
+      const from: string[] = [];
       const notes: string[] = [];
       for (const cavity of cavitiesOf(context, p.meshId)) {
         const mesh = await whereMade(context, cavity).catch(() => null);
-        if (mesh && !checkSolidity(mesh).problem) taken.push(mesh);
-        else notes.push(`The surface of ${context.name(cavity.mesh_id)} is ${mesh ? 'open' : 'not available'}. The rim is left beside it as well.`);
+        if (mesh && !checkSolidity(mesh).problem) {
+          taken.push(mesh);
+          from.push(context.name(cavity.mesh_id));
+        } else notes.push(`The surface of ${context.name(cavity.mesh_id)} is ${mesh ? 'open' : 'not available'}. The rim is left beside it as well.`);
       }
-      const { mesh, removedMm3, core } = await geometry.debulk(tumor, p.rimMm, taken);
+      const { mesh, removedMm3, core, apart } = await geometry.debulk(tumor, p.rimMm, taken);
+      // A tumor that was moved since has its hollow somewhere else than the cavity lies.
+      notes.push(...apart.map((i) => `${name} does not border on ${from[i]} where it lies now. The rim is left on all its sides, beside a hollow in it as well.`));
       return result(`Debulk ${name}`, core, mesh, [metric('resected', 'Resected volume', ml(removedMm3), 'mL'), metric('rim', 'Remaining rim', p.rimMm, 'mm')], notes);
     }
     if (!p.corridor) throw new GeometryError('invalid_input', 'Choose a trajectory with a corridor first.');

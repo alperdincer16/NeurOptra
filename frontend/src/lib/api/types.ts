@@ -299,6 +299,15 @@ export interface StructureInfo {
 
 // ----------------------------------------------------------------- meshes
 
+/** What a surface that a plan has made can have of the reconstructed tumors. Stored in `quality.tissue` of the version, and never changed. */
+export interface TissueRecord {
+  /** By how much its volume is larger than it was reconstructed. Null when parts of different size were joined. */
+  scale: number | null;
+  /** The tumors: ids of meshes */
+  tumors: string[];
+  /** Something that is no tumor was joined with it. */
+  other: boolean;
+}
 export interface MeshVersion {
   id: string;
   mesh_id: string;
@@ -362,7 +371,11 @@ export interface Tractogram {
   streamline_count: number;
   point_count: number;
   length_mm: { min: number; mean: number; max: number };
-  /** The series that was named for it was moved after the import, so it lies where the series lay before. */
+  /** The series that was named for it, which can have been deleted since */
+  series_id: string | null;
+  /** That series is not aligned with the reference series, or was not when it was deleted. */
+  unaligned: boolean;
+  /** That series was moved after the import, so the tract lies where the series lay before. */
   outdated: boolean;
   created_at: string;
 }
@@ -539,6 +552,8 @@ export interface Plan {
   revision: number;
   stage_count: number;
   is_preferred: boolean;
+  /** That of the case when the server answered, which the positions in the plan belong to */
+  reference_series_id: string | null;
   created_by: PersonRef;
   created_at: string;
   updated_at: string;

@@ -21,6 +21,7 @@ import numpy.typing as npt
 
 from neuroptra.imaging.archive import InputFile, Refused, unpack
 from neuroptra.imaging.classify import Acquisition, as_strings, classify, modality_of
+from neuroptra.imaging.derived import is_projection, projection_warning
 from neuroptra.imaging.dicom_read import read_dicom
 from neuroptra.imaging.dicom_seg import read_segmentation
 from neuroptra.imaging.geometry import canonicalize, plane_of, spacing_of
@@ -509,6 +510,9 @@ def _volume(job: _Job, raw: RawImage) -> Volume:
                 )
             )
     names = [str(sidecar.get(key) or "") for key in ("SeriesDescription", "ProtocolName")]
+    if is_projection(f"{stem} {names[0]}", as_strings(sidecar.get("ImageType"))):
+        metadata["role"] = "projection"
+        warnings.append(projection_warning(metadata.get("slice_thickness_mm")))
     shown = next((text for text in map(clean_description, (*names, stem)) if text), "")
     description = shown if options.deidentify else display_name(stem, "custom", False, "")
     return Volume(

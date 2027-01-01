@@ -10,8 +10,9 @@ import { formatCount, formatMeasure } from '@/lib/format';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { dist, isIdentity } from '@/lib/vec';
 import { hasSession, session } from '../session';
+import { placeNote, seriesBehind, tractNote, unalignedNote, type PlaceNote } from './alignment';
 import { isLoose, tissueOf } from './anatomy';
-import { findMesh, useCase } from './case';
+import { findMesh, fromImages, useCase } from './case';
 import { isEstimated, keptLabel, onSameSurfaces } from './kept';
 import { changeStage, isSimulated } from './plan';
 import { newId, now } from './plan-data';
@@ -200,9 +201,30 @@ export function groupDistances(rows: StepDistance[]): DistanceGroup[] {
   return groups;
 }
 
-/** The colors of the margin of a trajectory: red where they meet, amber below 5 mm. An open surface is never all right: one may lie inside the other. */
-export const distanceTone = (row: Pick<StepDistance, 'relation' | 'distanceMm'> & Partial<Pick<StepDistance, 'open'>>): 'danger' | 'warn' | 'ok' =>
-  (row.relation !== 'apart' ? 'danger' : row.distanceMm < CLOSE_MM || row.open?.length ? 'warn' : 'ok');
+/** A structure or a tract, as far as its place is concerned: why it may not be in the right one, and the series that it lies with, wherever that is. */
+function standing(id: string): { doubt: PlaceNote | null; series?: string | null } {
+  const { segmentations, series, tractograms } = useCase.getState();
+  const tract = tractograms.find((t) => t.id === id);
+  if (tract) return { doubt: tractNote(tract), series: tract.outdated ? null : tract.series_id };
+  const mesh = findMesh(id);
+  const source = mesh && fromImages(mesh);
+  if (!source) return { doubt: null };
+  // With a segmentation, "out of date" can also mean that only the mask has changed.
+  const doubt = unalignedNote(source, segmentations, series) ?? (source.segmentation_id ? null : placeNote(mesh, source, segmentations, series));
+  return { doubt, series: source.outdated ? null : seriesBehind(source, segmentations) };
+}
+/** Why a structure or a tract may not be in the right place. How far it is from a path then says nothing about the patient. */
+export const placeInDoubt = (id: string): PlaceNote | null => standing(id).doubt;
+/** The same for a distance between two. What belongs to one series lies right to each other, also where that is not aligned. */
+export function placeOfDistance({ from, to }: Pick<StepDistance, 'from' | 'to'>): PlaceNote | null {
+  const [a, b] = [standing(from.meshId), standing(to.id)];
+  if (a.series && a.series === b.series) return null;
+  const found = [{ name: from.name, doubt: a.doubt }, { name: to.name, doubt: b.doubt }].filter(({ doubt }) => doubt);
+  return found.length ? { ...found[0].doubt!, description: found.map(({ name, doubt }) => `${name}: ${doubt!.description}`).join(' ') } : null;
+}
+/** The colors of the margin of a trajectory: red where they meet, amber below 5 mm. An open surface is never all right: one may lie inside the other. Nor is a distance to what may not be in the right place. */
+export const distanceTone = (row: Pick<StepDistance, 'relation' | 'distanceMm'> & Partial<Pick<StepDistance, 'open'>>, place: PlaceNote | null = null): 'danger' | 'warn' | 'ok' =>
+  (row.relation !== 'apart' ? 'danger' : row.distanceMm < CLOSE_MM || row.open?.length || place ? 'warn' : 'ok');
 
 /**
  * What a row reads, in millimeters where there is a distance. A distance of 0 is written in
@@ -242,12 +264,13 @@ export function fiberText(fibers: NonNullable<StepDistance['fibers']>, open = fa
 /**
  * The measurement a row is kept as. Null where one object lies inside the other: there is no
  * distance to keep. A distance of 0 is named as what it is, so that the report says it too, and
- * so is what the panel says about a figure: an open surface, an estimated structure, a thinned tract.
+ * so is what the panel says about a figure: an open surface, an estimated structure, a thinned tract,
+ * a place that nothing confirms.
  */
 export function keptAs(row: StepDistance): Pick<Measurement, 'type' | 'label' | 'points' | 'value' | 'unit' | 'basis' | 'source' | 'mesh_version_ids' | 'mesh_transforms'> | null {
   if (row.relation === 'inside' || row.relation === 'around') return null;
   const name = row.relation === 'touching' ? distanceMeaning(row).replace(/\.$/, '') : `Distance from ${row.from.name} to ${row.to.name}`;
-  const label = keptLabel(name, { estimated: isEstimated(row.from.meshId) || isEstimated(row.to.id), open: row.open.length > 0, fibers: row.fibers });
+  const label = keptLabel(name, { estimated: isEstimated(row.from.meshId) || isEstimated(row.to.id), open: row.open.length > 0, place: placeOfDistance(row), fibers: row.fibers });
   return {
     type: 'clearance', label, points: [row.onFrom, row.onTo], value: row.distanceMm, unit: 'mm',
     basis: row.basis, source: 'model', mesh_version_ids: row.to.versionId ? [row.from.versionId, row.to.versionId] : [row.from.versionId], mesh_transforms: row.transforms,

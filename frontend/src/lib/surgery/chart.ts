@@ -7,7 +7,7 @@
  * map has walls that run towards the apex: perpendicular to a surface that curves around it.
  */
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
-import { measureParts, type PartSizes } from '@/lib/geometry/outward';
+import { partsOf, wallsAmong } from '@/lib/geometry/walls';
 import { bvhOf } from '@/workstation/engine/mesh-prep';
 import { add, along, centroid, cross, dist, dot, normalize, norm, perpendicular, scale, sub } from '@/lib/vec';
 import * as THREE from 'three';
@@ -74,24 +74,19 @@ export interface Stretch { from: number; to: number; entry: number | null; face:
 export function solidStretches(mesh: MeshData, origin: Vec3, direction: Vec3, limit = Infinity): Stretch[] {
   ray.origin.set(...origin);
   ray.direction.set(...direction);
-  const hits = bvhOf(mesh)
+  const walls = wallsAmong(mesh, bvhOf(mesh)
     .raycast(ray, THREE.DoubleSide)
-    .map((h) => ({ t: h.distance, face: h.faceIndex!, enter: normalAt(mesh, h.faceIndex!, direction) < 0 }))
-    .sort((a, b) => a.t - b.t);
-  // Where no walls lie inside, the ray enters and leaves in turn. One through an edge meets both triangles.
-  const takesTurns = hits.every(({ t, enter }, i) => !i || enter !== hits[i - 1].enter || t - hits[i - 1].t < 1e-5);
-  const parts = takesTurns ? null : closedParts(mesh);
-  const partOf = (face: number): number => (parts ? parts.ofTriangle[face] : 0);
-  const count = (face: number, isInside: boolean): number => Number(isInside) - Number(!!parts && parts.volume[partOf(face)] < 0);
-  const counts = new Map<number, number>();
-  for (const { face, enter } of hits) if (!counts.has(partOf(face))) counts.set(partOf(face), count(face, !enter));
-  let times = [...counts.values()].reduce((a, b) => a + b, 0);
+    .map((h) => ({ distance: h.distance, face: h.faceIndex!, back: normalAt(mesh, h.faceIndex!, direction) >= 0 }))
+    .sort((a, b) => a.distance - b.distance));
+  // Where no walls lie inside, the line enters and leaves in turn until it is out. Anywhere else they are counted. It leaves
+  // a closed surface as often as it enters it, so the walls ahead tell how many more solids than cavities it begins in.
+  const takesTurns = walls.every(({ back }, i) => back !== (walls[i + 1]?.back ?? false));
+  const counts = !takesTurns && isClosed(mesh);
+  let times = counts ? walls.reduce((sum, { back }) => sum + (back ? 1 : -1), 0) : Number(walls.length > 0 && walls[0].back);
   const out: Stretch[] = [];
   let from: { t: number; face: number | null } | null = times > 0 ? { t: 0, face: null } : null;
-  for (const { t, face, enter } of hits) {
-    const now = count(face, enter);
-    times += now - counts.get(partOf(face))!;
-    counts.set(partOf(face), now);
+  for (const { distance: t, face, back } of walls) {
+    times = counts ? times + (back ? -1 : 1) : Number(!back);
     if (times > 0) from ??= { t, face };
     else if (from) {
       out.push({ from: from.t, to: t, entry: from.face, face });
@@ -101,16 +96,8 @@ export function solidStretches(mesh: MeshData, origin: Vec3, direction: Vec3, li
   }
   return out;
 }
-const partsKnown = new WeakMap<MeshData, PartSizes | null>();
-/** Null where a part is open: it has no inside that could be counted */
-function closedParts(mesh: MeshData): PartSizes | null {
-  let parts = partsKnown.get(mesh);
-  if (parts === undefined) {
-    const sizes = measureParts(mesh);
-    partsKnown.set(mesh, (parts = sizes.closed.includes(0) ? null : sizes));
-  }
-  return parts;
-}
+/** A surface with an open part has no inside that could be counted */
+const isClosed = (mesh: MeshData): boolean => !partsOf(mesh).closed.includes(0);
 /** Stretches of a ray inside a closed surface, by distance from the origin. */
 export const solidIntervals = (mesh: MeshData, origin: Vec3, direction: Vec3, limit = Infinity): [number, number][] =>
   solidStretches(mesh, origin, direction, limit).map(({ from, to }) => [from, to]);

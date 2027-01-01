@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { icosphere, withoutFaces } from '@/lib/geometry/testing/shapes';
 import { fiber, openBench, resetBench, streamlines, type BenchSetup } from '../state/analysis.fixtures';
+import { useCase } from '../state/case';
 import { distanceSetup, measureDistances, useDistances } from '../state/distances';
 import { currentStage, planData } from '../state/plan';
 import { setTractView } from '../state/tracts';
@@ -57,6 +58,19 @@ describe('distances to critical structures in the panel', () => {
     expect(wordsOf(row)).toMatch(/^Brainstem Estimated 2\d\.\d$/);
     expect(wordsOf(row.match(/<button[\s\S]*?<\/button>/)![0])).toBe('Brainstem');
     expect(wordsOf(markup).match(/Estimated/g)).toHaveLength(1);
+  });
+
+  it('say next to the number that the place of a tract is not known, which was shown in the color for all right', async () => {
+    const lines = streamlines([fiber(20, 0)]);
+    await section({ tumor: TUMOR }, { tracts: { cst: { lines } } });
+    const row = () => rowOf(markupOf(createElement(ResectionSection)), 'cst');
+    expect(wordsOf(row())).toMatch(/^cst 1 fibers?, none within 5 mm 1?\d\.\d$/);
+    expect(row()).toContain('text-ok');
+    useCase.setState((s) => ({ tractograms: s.tractograms.map((tract) => ({ ...tract, unaligned: true })) }));
+    expect(wordsOf(row())).toMatch(/^cst 1 fibers?, none within 5 mm not aligned 1?\d\.\d$/);
+    expect(row()).toContain('text-warn');
+    expect(row()).not.toContain('text-ok');
+    expect(row()).toContain('so nothing confirms where it lies.');
   });
 
   it('list a tract also while it is hidden', async () => {

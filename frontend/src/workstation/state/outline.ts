@@ -181,7 +181,8 @@ export function placeShape(tool: OutlineTool, meshId: string, center: Vec3, norm
   const place = (factor: number) => lay(meshId, center, normal, shape.points.map(([x, y]) => [x * factor, y * factor]), shape.fromAbove);
   let controls = place(1);
   const draft = (): OutlineDraft => derive({ tool, meshId, placed: { center, normal }, controls, closing: shape.closing ? lay(meshId, center, normal, shape.closing, shape.fromAbove) : null, closed: shape.closed, line: [], normals: [], burrHoles: [], free: [0, 0, 1] });
-  if (controls.length < Math.min(3, shape.points.length)) return void toast.info('The shape does not fit there', { description: 'Click closer to the middle of the structure, or make it smaller.' });
+  // A cross needs all its arms.
+  if (controls.length < (tool === 'dura' && options().dura.shape === 'cruciate' ? shape.points.length : Math.min(3, shape.points.length))) return void toast.info('The shape does not fit there', { description: 'Click closer to the middle of the structure, or make it smaller.' });
   // Laying out assumes a round surface. The length of a straight cut is exact also along a tube.
   if (tool === 'dura' && options().dura.shape === 'straight') {
     for (let factor = 1, i = 0; i < 4; i++) {

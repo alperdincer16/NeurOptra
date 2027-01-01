@@ -53,12 +53,13 @@ export function tractLines(tract: Pick<Tractogram, 'id'>): Promise<Streamlines> 
     if (useTracts.getState().errors[tract.id]) useTracts.setState((s) => ({ errors: without(s.errors, tract.id) }));
     loading = api.tractograms.geometry(tract.id).then(decodeStreamlines).then(
       (lines) => {
+        if (pending.get(tract.id) !== loading) return lines; // the case was closed meanwhile
         useTracts.setState((s) => ({ loaded: { ...s.loaded, [tract.id]: lines } }));
         redrawAll();
         return lines;
       },
       (error: unknown) => {
-        useTracts.setState((s) => ({ errors: { ...s.errors, [tract.id]: error instanceof Error ? error.message : 'The tract could not be loaded.' } }));
+        if (pending.get(tract.id) === loading) useTracts.setState((s) => ({ errors: { ...s.errors, [tract.id]: error instanceof Error ? error.message : 'The tract could not be loaded.' } }));
         throw error;
       },
     ).finally(() => pending.get(tract.id) === loading && pending.delete(tract.id));

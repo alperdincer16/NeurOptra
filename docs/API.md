@@ -485,6 +485,25 @@ this was recorded lack it. Where nothing else tells what such a version was buil
   without a `plan_id`, its versions are of the kind `simulated`, `built_from.simulated` is true, and `quality.notes`
   repeats the `limitations` of the mask. Its versions belong to the case and not to a plan, so each can become current.
 
+**What a surface has of the tumors.** A surface that a plan makes says it itself, in `quality.tissue`:
+
+`{scale: number|null, tumors: string[], other: bool}`
+
+`tumors` are the ids of the reconstructed tumors whose tissue the surface can have. `scale` says by how much its volume is
+larger than it was reconstructed, because something was resized by hand before the operation: null when parts of different
+size were joined. `other`: something that is no tumor was joined with it, such as another tissue or a copy. The workstation
+sends it with the geometry, and it never changes. An operation or a correction of a simulated surface gives its result what
+the version had that it started from, with `scale` times the size in which the step shows that one. A part that is separated
+from a structure has the same. Structures that are joined have the tumors of all. What else is created, such as a copy, a
+cavity or a flap, has none. A version of the kind `original` or `edited`, and one that was built from voxels, has no
+`tissue`: it is in its own size, and a tumor has its own tissue. A surgical step that was stored before this was recorded
+lacks it as well.
+
+Extent of resection and residual volume in the workstation, in the report and in the table come from this. Every surface
+with tissue of a tumor that the first step shows counts with its volume divided by `scale`, and tumors that one surface
+holds together are one row. Without `tissue`, with `scale` null and with `other` nothing tells how much is left: then no
+figure is given, and the reason is.
+
 **Review.** `review_status` is that of the segmentation as long as `current_version` is what was built from it, and
 `unreviewed` while the model is `outdated`. A surface that a person has corrected needs a review of its own. Until then
 it is `unreviewed`, with `changed_since_review: true` if the segmentation was reviewed. Once `current_version` was
@@ -500,10 +519,10 @@ edit access can still use it in plans, make masks from it and review it.
 | Method | Path | Notes |
 |---|---|---|
 | GET | /cases/{id}/meshes?plan_id= | case-level meshes, plus those of the plan when given |
-| POST | /cases/{id}/meshes | multipart: `meta` = JSON `{name, structure, group?, color, opacity?, origin: "simulation"\|"imported", plan_id?, parent_mesh_id?, label}`, `geometry` = NPMG (gzip allowed) → 201 `Mesh`. `simulation` needs a `plan_id` (422 `plan_required`) |
+| POST | /cases/{id}/meshes | multipart: `meta` = JSON `{name, structure, group?, color, opacity?, origin: "simulation"\|"imported", plan_id?, parent_mesh_id?, label, tissue?}`, `geometry` = NPMG (gzip allowed) → 201 `Mesh`. `simulation` needs a `plan_id` (422 `plan_required`). `tissue`: what it has of the tumors, see above, only for `simulation`. Each of its `tumors` has to be a mesh of this case, at most 64, and `scale` above 0 or null, otherwise 422 |
 | GET / PATCH / DELETE | /meshes/{id} | PATCH `{name?, structure?, group?, color?, opacity?, owner_only?, review_status?: "approved"\|"unreviewed", reviewed_version_id?}`. `owner_only`: owner only. A review needs `reviewed_version_id`, the version that the reviewer looked at: 409 `version_conflict` with `current_version_id` if another one is current by now. It is for a surface that a person has corrected: 422 for one that is as it was built, whose segmentation is reviewed instead, for a model without a segmentation, and for approving an `outdated` one. DELETE of an imaging-derived mesh: owner only. A deleted mesh is no longer listed, but its geometry stays readable for the plans that show it. Its versions and files are removed a day later at the earliest, once no plan refers to one of them in any revision |
 | GET | /meshes/{id}/versions | `MeshVersion[]`, newest first |
-| POST | /meshes/{id}/versions | multipart: `meta` = JSON `{kind: "edited"\|"simulated", label, plan_id?, parent_version_id, base_version_id?}`, `geometry` → 201 `MeshVersion`. `simulated` needs a `plan_id` (422 `plan_required`); `edited` ignores it, because corrections belong to the case. A geometry that the mesh already has returns the existing version with 200, for `edited` never a surgical step; with `edited` that version becomes current. `base_version_id` is the current version that the client knows: if another one is current by now, an `edited` version is refused with 409 `version_conflict` and `current_version_id`, and nothing is stored |
+| POST | /meshes/{id}/versions | multipart: `meta` = JSON `{kind: "edited"\|"simulated", label, plan_id?, parent_version_id, base_version_id?, tissue?}`, `geometry` → 201 `MeshVersion`. `simulated` needs a `plan_id` (422 `plan_required`); `edited` ignores it, because corrections belong to the case. `tissue` as for a new mesh, only for `simulated`. A geometry that the mesh already has returns the existing version with 200, for `edited` never a surgical step, and for `simulated` only one that says the same of the tumors: otherwise it becomes a version of its own. With `edited` the existing version becomes current. `base_version_id` is the current version that the client knows: if another one is current by now, an `edited` version is refused with 409 `version_conflict` and `current_version_id`, and nothing is stored |
 | POST | /meshes/{id}/restore | `{version_id, base_version_id?}` → `Mesh`. Makes a version current that is no surgical step; 409 `simulated_version` for those, and `version_conflict` as above |
 | GET | /mesh-versions/{id}/geometry?lod=0\|1 | NPMG bytes. `lod=1` is a preview of at most 20 000 triangles for progressive loading; never use it for measurement or editing |
 | POST | /meshes/{id}/voxelize | `{series_id, version_id?, name}` → 201 `Segmentation` (mesh → mask), from the current version by default. The surface must be closed (422 `mesh_not_closed`) and enclose a voxel (422 `empty_mask`). The mask must lie where the surface does: 409 `not_aligned` for a series that is not aligned with the images that the surface was built from, or with the reference series if it was not built from any; 409 `series_moved` if those images, or the series that was named for an imported surface, were moved since; 409 `registration_unreviewed` for a deformed copy that nobody has accepted. `limitations` says so if it is not known whether they were moved, and repeats those of the segmentation behind the surface. `method` is how that one was made (`imported` for an imported surface), or `edited` after a correction by hand; an estimate stays `estimated`, with `edited_fraction` for what was changed in it. A mask of a simulated surface is `manual`, or `estimated` if there is an estimate behind it, and `limitations` says that it is simulated |

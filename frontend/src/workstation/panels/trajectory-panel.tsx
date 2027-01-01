@@ -13,7 +13,7 @@ import { analysisKey, analyzeTrajectory, cutsInto, meetsLine, notInModel, openSu
 import { tissueOf } from '../state/anatomy';
 import { useCase, findMesh } from '../state/case';
 import { currentAnalysis } from '../state/current-analysis';
-import { openMeaning } from '../state/distances';
+import { openMeaning, placeInDoubt } from '../state/distances';
 import { isEstimated } from '../state/kept';
 import { canalBreach, isMarginKept, keepMargin, marginTone, onlyRenamed, outdatedMargins, passingText, summaryTone, updateMargins } from '../state/margins';
 import { currentStage, usePlan, useStage } from '../state/plan';
@@ -170,6 +170,9 @@ function ClearanceTable({ trajectory, rows, keepable }: { trajectory: Trajectory
   // The server sends a large tract thinned: the counts are of the fibers that were analyzed.
   const thinned = rows.filter((r) => r.crossing && r.crossing.inFile > r.crossing.total);
   const open = rows.filter(openSurface).map((r) => r.name);
+  // For what is known about their places
+  useCase((s) => s.series);
+  useCase((s) => s.tractograms);
   return (
     <table className="w-full text-[13px]">
       <thead className="text-left text-xs text-dim"><tr><th className="pb-1 font-normal">Structure</th><th className="pb-1 text-right font-normal">Inside</th><th className="pb-1 pl-3 text-right font-normal">Margin</th>{keepable && <th><span className="sr-only">Keep</span></th>}</tr></thead>
@@ -177,6 +180,7 @@ function ClearanceTable({ trajectory, rows, keepable }: { trajectory: Trajectory
         {rows.map((r) => {
           const inside = r.inside.reduce((sum, s) => sum + s.toMm - s.fromMm, 0);
           const kept = keepable && isMarginKept(trajectory, r, stage);
+          const place = placeInDoubt(r.id);
           return (
             <tr key={r.id} className="border-t border-line hover:bg-raised">
               <td className="w-full max-w-0 py-1 pr-2">
@@ -185,6 +189,7 @@ function ClearanceTable({ trajectory, rows, keepable }: { trajectory: Trajectory
                   <span className={clsx('truncate', r.critical && 'font-medium')}>{r.name}</span>
                 </button>
                 {isEstimated(r.id) && <div className="pl-3.5"><MethodBadge method="estimated" /></div>}
+                {place && <p className="truncate pl-3.5 text-xs text-warn" title={place.description}>{place.label}</p>}
                 {r.crossing && <p className="truncate pl-3.5 text-xs text-dim" title="Fibers that pass through the corridor, of those that were analyzed.">{passingText(r.crossing)}</p>}
               </td>
               <td className="whitespace-nowrap py-1 text-right align-top text-dim">{inside ? <span className="num">{inside.toFixed(1)}</span> : openSurface(r) && <span className="text-xs">open surface</span>}</td>
@@ -215,9 +220,10 @@ function CompareSection({ selected }: { selected: string }) {
   const { trajectories } = stage;
   const results = useAnalysis((s) => s.results);
   const tool = useView((s) => s.tool);
-  // For the names
+  // For the names and the places
   useCase((s) => s.meshes);
   useCase((s) => s.tractograms);
+  useCase((s) => s.series);
   if (trajectories.length < 2) return null;
   return (
     <Section title="Compare trajectories" id="ws-compare">
@@ -245,9 +251,10 @@ function CompareSection({ selected }: { selected: string }) {
                 <td className="num whitespace-nowrap py-1 text-right text-dim">{pathLength(other.points).toFixed(1)}</td>
                 {summary ? (
                   <>
-                    <td className={clsx('whitespace-nowrap py-1 pl-3 text-right', tone && TONES[tone])} title={summary.nearest ? `Closest: ${summary.nearest}. ${openMeaning(summary.open)}`.trim() : 'No critical structure or tract to compare with.'}>
+                    <td className={clsx('whitespace-nowrap py-1 pl-3 text-right', tone && TONES[tone])} title={summary.nearest ? [`Closest: ${summary.nearest}.`, openMeaning(summary.open), summary.misplaced && `May not be in the right place: ${summary.misplaced.join(', ')}.`].filter(Boolean).join(' ') : 'No critical structure or tract to compare with.'}>
                       <span className="num">{summary.marginMm === null ? '–' : summary.crosses ? 'crosses' : oneDecimal(summary.marginMm)}</span>
                       {summary.open.length > 0 && <span className="block text-xs">open surface</span>}
+                      {summary.misplaced && <span className="block text-xs">place in doubt</span>}
                     </td>
                     <td className={clsx('num whitespace-nowrap py-1 pl-3 text-right', summary.conflicts > 0 ? 'text-danger' : 'text-dim')}>
                       {summary.conflicts}

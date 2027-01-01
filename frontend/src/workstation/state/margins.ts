@@ -6,17 +6,17 @@ import type { Measurement, PlanStage, Trajectory, Vec3 } from '@/lib/api/types';
 import { formatCount } from '@/lib/format';
 import { dist, lerp } from '@/lib/vec';
 import { cutsInto, meetsLine, openSurface, type Clearance, type PathSummary } from './analysis';
-import { CLOSE_MM } from './distances';
+import { CLOSE_MM, placeInDoubt } from './distances';
 import { changedSince, isEstimated, keptLabel } from './kept';
 import { changeStage, isSimulated, stageObjectOf } from './plan';
 import { newId, now } from './plan-data';
 
 type Tone = 'danger' | 'warn' | 'ok';
-/** Red where the path meets the structure, amber below 5 mm. An open surface is never all right: the path may run inside it. */
-const toneOf = (meets: boolean, marginMm: number, open: boolean): Tone => (meets ? 'danger' : marginMm < CLOSE_MM || open ? 'warn' : 'ok');
-export const marginTone = (c: Pick<Clearance, 'kind' | 'marginMm' | 'distanceMm' | 'inside' | 'crossing' | 'open'>): Tone => toneOf(cutsInto(c), c.marginMm, openSurface(c));
+/** Red where the path meets the structure, amber below 5 mm. In doubt it is never all right: the path may run inside an open surface, or the structure may not be in the right place. */
+const toneOf = (meets: boolean, marginMm: number, doubt: boolean): Tone => (meets ? 'danger' : marginMm < CLOSE_MM || doubt ? 'warn' : 'ok');
+export const marginTone = (c: Pick<Clearance, 'id' | 'kind' | 'marginMm' | 'distanceMm' | 'inside' | 'crossing' | 'open'>): Tone => toneOf(cutsInto(c), c.marginMm, openSurface(c) || !!placeInDoubt(c.id));
 /** The same for all that a path was compared with */
-export const summaryTone = (summary: PathSummary): Tone | null => (summary.marginMm === null ? null : toneOf(summary.conflicts > 0, summary.marginMm, summary.open.length > 0));
+export const summaryTone = (summary: PathSummary): Tone | null => (summary.marginMm === null ? null : toneOf(summary.conflicts > 0, summary.marginMm, summary.open.length > 0 || !!summary.misplaced));
 
 /** How many fibers of a tract pass through the corridor, of those that were analyzed */
 export const passingText = ({ count, total }: NonNullable<Clearance['crossing']>): string =>

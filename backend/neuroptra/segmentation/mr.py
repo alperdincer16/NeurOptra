@@ -662,18 +662,14 @@ def _caution(head: Head) -> list[str]:
 
 
 def segment_head(
-    scan: Scan,
-    collector: Collector,
-    progress: Progress,
-    others: Sequence[Companion] = (),
-    placed: Callable[[], Head | None] | None = None,
+    scan: Scan, collector: Collector, progress: Progress, others: Sequence[Companion] = ()
 ) -> None:
-    """Fills in what was asked for of :data:`STRUCTURES`. ``placed`` gives the head if others need it too."""
+    """Fills in what was asked for of :data:`STRUCTURES`."""
     asked = collector.open(*STRUCTURES)
     if not asked:
         return
     progress.report(0.02, "Laying an average head over the image")
-    head = analyze(scan, scan.volume.sequence == "T2") if placed is None else placed()
+    head = analyze(scan, scan.volume.sequence == "T2")
     if head is None or head.agreement < AGREES:
         for key in asked:
             collector.skip(key, NO_HEAD)

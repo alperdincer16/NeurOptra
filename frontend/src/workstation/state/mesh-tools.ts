@@ -9,7 +9,7 @@ import { formatArea, formatCount, formatExtent, formatMm, formatPercent, formatV
 import { describeSeries } from '@/lib/series';
 import { cross, dot, IDENTITY, isIdentity } from '@/lib/vec';
 import { session } from '../session';
-import { findMesh, findSeries, putSegmentation, useCase } from './case';
+import { findMesh, findSeries, putSegmentation, useCase, whileOpen } from './case';
 import { commitEdit, correctable, editable, followSelection, inWorld, mustNotCorrect, sayLocked, selectedFaces } from './edit';
 import { finalId } from './ids';
 import { withLids } from './lids';
@@ -18,6 +18,7 @@ import { baseVersion, busy, commit, placeInStep, replaceReconstruction } from '.
 import { isSimulated, setByHand, stageObjectOf, undo, usePlan } from './plan';
 import { hasUnsaved, save } from './sync';
 import { CHANGED, objectIn, startedOn, stepHere, type Shown } from './target';
+import { heldBy, recordFor } from './tissue';
 import { view } from './view';
 
 interface Outcome {
@@ -29,6 +30,8 @@ interface Outcome {
   doubt?: string;
   /** Other structures the result was made from */
   read?: Shown[];
+  /** Those of them that are in it now */
+  joins?: string[];
 }
 interface Options {
   /** Compare old and new surface afterwards */
@@ -100,12 +103,12 @@ async function change(label: string, busyLabel: string, run: (data: MeshData, fa
     // Work that another tool held back has been written by now, possibly onto this structure.
     startedOn(id, start);
     const data = inWorld(target.data, object.transform);
-    const { mesh, errorMm, note, doubt, read } = await run(data, faces);
+    const { mesh, errorMm, note, doubt, read, joins } = await run(data, faces);
     if (mesh === data) return void toast.info(note ?? 'Nothing had to be changed.');
     const moved = errorMm ?? (options.compare ? (await session().geometry.deviation(mesh, data)).maxMm : null);
     const far = moved !== null && moved > TOLERANCE_MM;
     const grown = moved === null || far ? null : await growth(data, mesh);
-    await commitEdit(id, mesh, `${label} ${name}${faces ? ' (region)' : ''}`, { type: 'optimize', keepSelection: options.keepSelection, start, placed: IDENTITY, read });
+    await commitEdit(id, mesh, `${label} ${name}${faces ? ' (region)' : ''}`, { type: 'optimize', keepSelection: options.keepSelection, start, placed: IDENTITY, read, joins });
     const entry = usePlan.getState().past.at(-1)?.id;
     const done = label.replace(/ of$/, '');
     const text = [note, moved === null ? null : moved < 0.005 ? 'The shape did not change.' : `The surface moved by up to ${formatMm(moved)}.`].filter(Boolean).join(' ');
@@ -142,7 +145,7 @@ const describe = (r: RepairReport): string => {
     r.weldedVertices && plural(r.weldedVertices, 'duplicate vertex', 'duplicate vertices'), r.removedDuplicateTriangles && plural(r.removedDuplicateTriangles, 'double triangle'), r.removedDegenerate && plural(r.removedDegenerate, 'degenerate triangle'),
     r.flippedTriangles && plural(r.flippedTriangles, 'turned triangle'), r.resolvedNonManifoldEdges && plural(r.resolvedNonManifoldEdges, 'non-manifold edge'), r.resolvedNonManifoldVertices && plural(r.resolvedNonManifoldVertices, 'non-manifold vertex', 'non-manifold vertices'),
     r.filledHoles && plural(r.filledHoles, 'hole'), r.removedComponents && plural(r.removedComponents, 'loose fragment'),
-    r.removedLoosePieces && `${plural(r.removedLoosePieces, 'loose piece')} that enclosed nothing`,
+    r.removedLoosePieces && `${plural(r.removedLoosePieces.count, 'loose piece')} that enclosed nothing (${formatArea(r.removedLoosePieces.areaMm2)})`,
   ].filter(Boolean);
   return parts.length ? `Repaired: ${parts.join(', ')}.` : '';
 };
@@ -152,7 +155,7 @@ export const repairMesh = (options: { holesMm: number; fragmentsMm3: number }): 
   change('Repair', 'Repairing', async (data) => {
     const { mesh, report } = await session().geometry.repair(data, { fillHolesUpToPerimeterMm: options.holesMm, removeComponentsBelowMm3: options.fragmentsMm3, removeLoosePieces: true });
     if (report.leftAsItWas && report.flippedTriangles) return { mesh, note: `${describe(report)} The other steps would have opened the surface or changed its volume, so they were left out.` };
-    if (report.leftAsItWas) return { mesh: data, note: 'The surface is closed and has a volume as it is. The repair would have opened it or changed its volume, so nothing was changed.' };
+    if (report.leftAsItWas) return { mesh: data, note: 'The surface is closed and has a volume as it is. The repair would have opened it or changed its volume, so nothing was changed. “Rebuild closed” makes one closed surface of its parts.' };
     if (report.notToldApart) return { mesh: data, note: 'Parts of this structure overlap and share edges, and nothing in it tells them apart. Nothing was changed. “Rebuild closed” makes one closed surface of them.' };
     const { boundaryLoops, boundaryEdges, selfIntersections } = await session().geometry.quality(mesh, { selfIntersections: true });
     const open = boundaryLoops || boundaryEdges ? `${plural(Math.max(1, boundaryLoops), 'opening')} ${boundaryLoops > 1 ? 'are' : 'is'} left: a hole with a rim longer than ${formatMm(options.holesMm)}, or the outline of a sheet. Raise the limit or use “Fill holes”.` : '';
@@ -176,7 +179,10 @@ export const fillMeshHoles = (): Promise<void> =>
     const none = nearFaces ? 'There is nothing to close at the selected triangles.' : 'There are no holes.';
     if (nearFaces && (await geometry.fillHoles(data)).filled) return { mesh: data, note: `${none} The holes are elsewhere. Clear the selection to close them.` };
     if (nonManifoldEdges) return { mesh: data, note: `${none} More than two triangles meet at some edges. Use Repair first.` };
-    if (await hasClosedPart(data)) return { mesh: data, note: `${none} What is open is a sheet beside a closed part, and this structure has no volume while it is there. “Split into loose parts” makes a structure of its own of it.` };
+    const beside = `${none} What is open is a sheet beside a closed part, and this structure has no volume while it is there.`;
+    if (await hasClosedPart(data)) return { mesh: data, note: `${beside} “Split into loose parts” makes a structure of its own of it.` };
+    // Parts that touch in a point are one piece. Repair gives each of them a point of its own.
+    if (await hasClosedPart((await geometry.repair(data, {})).mesh)) return { mesh: data, note: `${beside} The two touch in a point. Use Repair first.` };
     return { mesh: data, note: nearFaces ? `${none} A flat sheet encloses nothing; Thicken gives it a volume.` : `${none} What is open is the outline of a sheet, which encloses nothing. Select triangles at the outline to close it, or use Thicken to give it a volume.` };
   }, { region: true });
 /**
@@ -245,7 +251,7 @@ export async function separateRegion(): Promise<void> {
     const world = (m: MeshData) => inWorld(m, object.transform);
     const stage = await commit('separate', {
       label: `Separate part of ${mesh.name}`, params: { mesh_id: mesh.id }, changes: [{ meshId: mesh.id, mesh: world(rest) }],
-      created: [{ name: `${mesh.name} (part)`, structure: mesh.structure, group: mesh.group, color: object.color, opacity: object.opacity, parentMeshId: mesh.id, label: 'Separated', mesh: world(selected) }],
+      created: [{ name: `${mesh.name} (part)`, structure: mesh.structure, group: mesh.group, color: object.color, opacity: object.opacity, parentMeshId: mesh.id, partOf: mesh.id, label: 'Separated', mesh: world(selected) }],
     }, start.stageId, [object]);
     followSelection(object, objectIn(stage!, mesh.id)!.version_id, false);
   });
@@ -268,7 +274,7 @@ export async function separateParts(): Promise<void> {
     const kept = others.slice(0, MOST_PARTS - 1);
     const small = others.slice(MOST_PARTS - 1);
     const world = (m: MeshData) => inWorld(m, object.transform);
-    const spec = { structure: mesh.structure, group: mesh.group, color: object.color, opacity: object.opacity, parentMeshId: mesh.id, label: 'Separated' };
+    const spec = { structure: mesh.structure, group: mesh.group, color: object.color, opacity: object.opacity, parentMeshId: mesh.id, partOf: mesh.id, label: 'Separated' };
     const fragments = small.length ? [{ ...spec, name: `${mesh.name}, fragments`, mesh: world(await geometry.merge(small)) }] : [];
     await commit('separate', {
       label: `Separate ${mesh.name}`, params: { mesh_id: mesh.id }, changes: [{ meshId: mesh.id, mesh: world(largest) }],
@@ -291,6 +297,7 @@ export async function combineMeshes(otherId: string, kind: BooleanKind): Promise
     mesh: await session().geometry.boolean(data, await secondSurface(other), kind),
     // The result holds for the second structure as it was read.
     read: [other],
+    joins: kind === 'union' ? [other.mesh_id] : [],
   }));
 }
 
@@ -314,6 +321,26 @@ async function sharedVolume(a: MeshData, b: MeshData): Promise<number | null> {
   }
 }
 /**
+ * What the volume of two solids would lack in one surface. Where a cavity of one of them reaches out of it, whatever
+ * the other one has there is taken off.
+ */
+async function lostInCavities(parts: MeshData[], merged: MeshData): Promise<number> {
+  const { geometry } = session();
+  const volumeOf = async (mesh: MeshData): Promise<number> => {
+    const { id, volumeMm3 } = await geometry.carverOpen(mesh);
+    await geometry.carverClose(id);
+    return volumeMm3;
+  };
+  try {
+    const sizes = await Promise.all(parts.map((part) => geometry.measure(part)));
+    if (!sizes.every(({ volumeMm3 }) => volumeMm3) || !sizes.some(({ sharedCavityMm3 }) => sharedCavityMm3)) return 0;
+    return (await volumeOf(parts[0])) + (await volumeOf(parts[1])) - (await volumeOf(merged));
+  } catch (error) {
+    if (error instanceof CallStopped || !(error instanceof GeometryError)) throw error;
+    return 0;
+  }
+}
+/**
  * One structure with the triangles of both, without joining them. Solids that overlap are not
  * merged: each would keep its surface inside the other. Uniting them is offered instead.
  */
@@ -327,7 +354,7 @@ export async function mergeMeshes(otherId: string): Promise<void> {
   const [a, b] = [findMesh(object.mesh_id)!, findMesh(otherId)!];
   /** Writes one surface in place of both, into the step both were read in. */
   const join = async (label: string, mesh: MeshData): Promise<void> => {
-    await commit('merge', { label, params: { mesh_id: a.id, other_id: b.id }, changes: [{ meshId: a.id, mesh }], removed: [b.id] }, start.stageId, [object, other]);
+    await commit('merge', { label, params: { mesh_id: a.id, other_id: b.id }, changes: [{ meshId: a.id, mesh, joins: [b.id] }], removed: [b.id] }, start.stageId, [object, other]);
   };
   await busy('Merging', async () => {
     const { geometry } = session();
@@ -343,7 +370,8 @@ export async function mergeMeshes(otherId: string): Promise<void> {
       });
     }
     const shared = await sharedVolume(parts[0], parts[1]);
-    if (shared !== null && shared > SHARED_MM3) {
+    const lost = shared !== null && shared <= SHARED_MM3 ? await lostInCavities(parts, merged) : 0;
+    if ((shared !== null && shared > SHARED_MM3) || lost > SHARED_MM3) {
       // These two, whatever is selected by then.
       const unite = () => busy('Combining', async () => {
         const read = [startedOn(a.id, start).object, startedOn(b.id, { ...start, versionId: other.version_id, transform: other.transform }).object];
@@ -351,8 +379,9 @@ export async function mergeMeshes(otherId: string): Promise<void> {
         if (locked) return sayLocked(locked);
         await join(`Unite ${b.name} with ${a.name}`, await session().geometry.boolean(parts[0], parts[1], 'union'));
       });
-      return void toast.warn(`${b.name} and ${a.name} overlap`, {
-        description: `They share ${formatShared(shared)}. Merged, each would keep its surface inside the other. Unite them instead.`,
+      return void toast.warn(lost ? `${b.name} and ${a.name} meet at a cavity` : `${b.name} and ${a.name} overlap`, {
+        description: lost ? `A cavity of one of them reaches out to where the other one is. Merged, ${formatShared(lost)} would be missing from the volume. Unite them instead.`
+          : `They share ${formatShared(shared!)}. Merged, each would keep its surface inside the other. Unite them instead.`,
         action: { label: 'Unite', run: () => void unite() }, durationMs: 12_000,
       });
     }
@@ -405,6 +434,7 @@ export async function surfaceToMask(): Promise<void> {
   // What is selected and shown now counts, whatever the user turns to while the plan is being saved.
   const { selectedMesh } = view();
   const here = stepHere();
+  const isOpen = whileOpen();
   await busy('Creating the mask', async () => {
     const stage = here();
     const read = selectedMesh && objectIn(stage, selectedMesh);
@@ -422,11 +452,12 @@ export async function surfaceToMask(): Promise<void> {
       if (!planId) throw new Error('The plan has to be saved first. Check the connection and try again.');
       const { meshes, background } = session();
       const shown = transformMesh(await meshes.load({ id: object.version_id, triangle_count: 0 }, 0), object.transform);
-      const placed = await api.meshes.addVersion(mesh.id, { kind: 'simulated', label: `Position in “${stage.name}”`, plan_id: planId, parent_version_id: object.version_id }, await background.encode(shown));
+      const placed = await api.meshes.addVersion(mesh.id, { kind: 'simulated', label: `Position in “${stage.name}”`, plan_id: planId, parent_version_id: object.version_id, tissue: await recordFor(heldBy(object)) }, await background.encode(shown));
       versionId = placed.id;
     }
     const made = await api.meshes.voxelize(mesh.id, { series_id: series.id, version_id: versionId, name: `${mesh.name} (from surface)` });
     putSegmentation(made);
+    if (!isOpen()) return;
     const text = `“${made.name}” on ${describeSeries(series)} (voxels of ${voxels(series)})${moved ? ', where the structure was moved to' : ''}. You find it in Segment mode.`;
     const reference = findSeries(useCase.getState().case?.reference_series_id ?? null);
     if (!reference || Math.max(...series.spacing) <= 2 * Math.max(...reference.spacing)) toast.success('Mask created', { description: text });

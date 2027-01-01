@@ -1,0 +1,456 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from '@/components/ui';
+import { api, ApiError } from '@/lib/api/client';
+import type { Matrix4Elements, Mesh, MeshVersion, PlanStage, TissueRecord } from '@/lib/api/types';
+import { enclosedVolume } from '@/lib/geometry/measure';
+import type { MeshData } from '@/lib/geometry/mesh';
+import { mergeMeshes as joined } from '@/lib/geometry/parts';
+import { box } from '@/lib/geometry/testing/shapes';
+import { IDENTITY } from '@/lib/vec';
+import { session } from '../session';
+import { resetTransform, transformBy } from '../tools/edit';
+import { useCase } from './case';
+import { applyCut, previewCut } from './cut';
+import { setSelection } from './edit';
+import { addStep, openBench, place, shownIn, showStep, structure } from './edit.fixtures';
+import { noteFinalIds } from './ids';
+import { resections, resetMeasures, RESIZED_NOTICE, type Size } from './measures';
+import { combineMeshes, mergeMeshes, restoreVersion, separateParts, separateRegion } from './mesh-tools';
+import { duplicateObject, removeObject, setVisible } from './objects';
+import { commit, commitCorrection, runOperation, updateFollowing } from './operations';
+import { applyIds, changeData, currentStage, localVersions, planData, redo, undo, usePlan } from './plan';
+import { removeStage } from './plan-data';
+import { openFigures, storedVolumes } from './plans';
+import { resect } from './surgery';
+import { heldBy, JOINED_NOTICE, noteVersions, readTissue, recordFor, recordOf, resetTissue, SIZES_NOTICE, tumorsLeft, UNMARKED_NOTICE, UNRECORDED_NOTICE, useTissue } from './tissue';
+import { setOptions } from './tool-options';
+import { setView } from './view';
+
+// A workstation without a browser: see edit.fixtures.ts
+vi.mock('../session', async (original) => {
+  const bench = { current: null as unknown };
+  return { ...(await original<typeof import('../session')>()), bench, hasSession: () => bench.current !== null, session: () => bench.current };
+});
+
+/** 8 mL, 1 mL and 27 mL, side by side */
+const PARTS = { tumor: box([20, 20, 20], 4), second: box([10, 10, 10], 2, [30, 0, 0]), edema: box([30, 30, 30], 2, [0, 50, 0]) };
+const MESHES = [structure('tumor'), structure('second', { structure: 'tumor', name: 'Second' }), structure('edema')];
+const grow = (k: number): Matrix4Elements => [k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, 1];
+/** Takes out all but a rim of 3 mm of it, as the step shows it */
+const debulk = (meshId = 'tumor') => runOperation(resect, { meshId, method: 'debulk', rimMm: 3, corridor: null, around: [] }, 'Debulking');
+const ml = (mesh: MeshData): number => enclosedVolume(mesh)! / 1000;
+const shape = (versionId: string): MeshData => session().meshes.exact(versionId)!;
+const shownNow = (meshId = 'tumor') => shownIn(currentStage().id, meshId)!;
+const meshes = () => useCase.getState().meshes;
+const choose = (meshId: string): void => setView({ selectedMesh: meshId });
+
+type Said = [name: string, original: number | null, left: number | null, why?: string];
+const round = (volume: number | null | undefined): number | null => (volume == null ? null : Math.round(volume * 1e4) / 1e4);
+/**
+ * What a step says of each tumor: what it was, and what is left of it in mL. The comparison of plans has to agree: it
+ * gives the sum for the last step, and no figure when that is not known of one of them.
+ */
+function said(stage: PlanStage = currentStage()): Said[] {
+  const versions = [...new Set(planData().stages.flatMap((s) => s.objects.map((o) => o.version_id)))].filter((id) => session().meshes.exact(id));
+  const sizes = Object.fromEntries(versions.map((id): [string, Size] => [id, { areaMm2: 0, volumeMm3: enclosedVolume(shape(id))!, overlapMm3: 0 }]));
+  const { rows, needed } = resections(planData(), stage, sizes);
+  expect(needed).toEqual([]);
+  if (stage.id === planData().stages.at(-1)!.id) {
+    const figures = openFigures(usePlan.getState().document, meshes(), storedVolumes(versions.map((id) => ({ id, volume_ml: ml(shape(id)) }))));
+    const sum = (key: 'originalMm3' | 'residualMm3') => rows.reduce<number | null>((total, row) => (total === null || row[key] === null ? null : total + row[key]! / 1000), 0);
+    const [original, left] = [sum('originalMm3'), sum('residualMm3')];
+    if (original === null || left === null) expect(figures).not.toMatchObject({ extent: expect.anything() });
+    else if (original) expect([figures.residual, figures.extent]).toEqual([expect.closeTo(left, 4), expect.closeTo(Math.max(0, 1 - left / original) * 100, 1)]);
+    // What is not known is not said to be resized.
+    const why = rows.flatMap((row) => row.unknown ?? []);
+    const told = new Set([...(why.length ? why : rows.flatMap((row) => row.resized ?? [])), ...(figures.extent !== undefined && figures.outdated ? [figures.outdated] : [])]);
+    expect(new Set(figures.inexact?.extent ?? [])).toEqual(told);
+  }
+  for (const row of rows) expect(row.extent).toEqual(row.originalMm3 && row.residualMm3 !== null ? expect.closeTo(Math.max(0, 1 - row.residualMm3 / row.originalMm3), 4) : null);
+  return rows.map((row) => [row.name, round(row.originalMm3 && row.originalMm3 / 1000), round(row.residualMm3 === null ? null : row.residualMm3 / 1000), ...(row.unknown ? [row.unknown] : [])] as Said);
+}
+const resized = (): (string | undefined)[] => resections(planData(), currentStage(), {}).rows.map((row) => row.resized);
+
+beforeEach(async () => {
+  vi.restoreAllMocks();
+  for (const kind of ['info', 'success', 'warn', 'error'] as const) vi.spyOn(toast, kind).mockImplementation(() => undefined);
+  resetMeasures();
+  resetTissue();
+  localVersions.clear();
+  await openBench(PARTS, MESHES);
+  setOptions('transform', { target: 'object', falloffMm: 0 });
+});
+
+describe('tumors that one surface holds together', () => {
+  it('are one, with what is left of both: nothing was taken out by merging them', async () => {
+    expect(said()).toEqual([['Tumor', 8, 8], ['Second', 1, 1]]);
+    await mergeMeshes('second');
+    expect(currentStage().name).toBe('Merge Second into Tumor');
+    expect(said()).toEqual([['Tumor and Second', 9, 9]]);
+    expect(said(planData().stages[0])).toEqual([['Tumor', 8, 8], ['Second', 1, 1]]);
+    await debulk();
+    const left = round(ml(shape(shownNow().version_id)));
+    expect(left).toBeLessThan(7);
+    expect(said()).toEqual([['Tumor and Second', 9, left]]);
+    undo();
+    expect(said()).toEqual([['Tumor and Second', 9, 9]]);
+    undo();
+    expect(said()).toEqual([['Tumor', 8, 8], ['Second', 1, 1]]);
+    redo();
+    redo();
+    expect(said()).toEqual([['Tumor and Second', 9, left]]);
+  });
+
+  it('are one as well when they are united because they overlap', async () => {
+    await openBench({ ...PARTS, second: box([10, 10, 10], 2, [14, 0, 0]) }, MESHES);
+    await mergeMeshes('second');
+    const [, { action }] = vi.mocked(toast.warn).mock.calls[0] as [string, { action: { label: string; run: () => void } }];
+    expect(action.label).toBe('Unite');
+    action.run();
+    await vi.waitFor(() => expect(currentStage().name).toBe('Unite Second with Tumor'));
+    // They shared 0.1 mL, which is in both originals.
+    expect(said()).toEqual([['Tumor and Second', 9, 8.9]]);
+  });
+
+  it('give no figure when one of them was joined as a copy and stays where it is, because it would count twice', async () => {
+    await debulk();
+    const before = said();
+    await combineMeshes('second', 'union');
+    expect(currentStage().objects.map((o) => o.mesh_id)).toContain('second');
+    expect(said()).toEqual([['Tumor and Second', 9, null, JOINED_NOTICE]]);
+    // What another structure was taken away from, or was cut to, has nothing of that one.
+    undo();
+    await session().meshes.put('second-v1', box([10, 10, 10], 2, [14, 0, 0]));
+    for (const kind of ['subtract', 'intersect'] as const) {
+      await combineMeshes('second', kind);
+      const left = round(ml(shape(shownNow().version_id)))!;
+      expect(left).toBeLessThan(before[0][2]!);
+      expect(said()).toEqual([['Tumor', 8, left], ['Second', 1, 1]]);
+      undo();
+    }
+  });
+
+  it('give no figure when one was merged into other tissue', async () => {
+    choose('edema');
+    await mergeMeshes('second');
+    expect(said()).toEqual([['Tumor', 8, 8], ['Second', 1, null, JOINED_NOTICE]]);
+    await debulk('edema');
+    expect(said()[1]).toEqual(['Second', 1, null, JOINED_NOTICE]);
+    // The other way round it is not known, either.
+    undo();
+    undo();
+    choose('tumor');
+    await mergeMeshes('edema');
+    expect(said()).toEqual([['Tumor', 8, null, JOINED_NOTICE], ['Second', 1, 1]]);
+  });
+
+  it('give a figure as long as both had the same size when they were joined', async () => {
+    choose('second');
+    await transformBy(grow(2), 'Scale');
+    choose('tumor');
+    await mergeMeshes('second');
+    expect(said()).toEqual([['Tumor and Second', 9, null, SIZES_NOTICE]]);
+    await debulk();
+    expect(said()).toEqual([['Tumor and Second', 9, null, SIZES_NOTICE]]);
+    undo();
+    undo();
+    await transformBy(grow(2), 'Scale');
+    await mergeMeshes('second');
+    expect(said()).toEqual([['Tumor and Second', 9, 9]]);
+    expect(resized()).toEqual([RESIZED_NOTICE]);
+    await debulk();
+    expect(said()).toEqual([['Tumor and Second', 9, round(ml(shape(shownNow().version_id)) / 8)]]);
+  });
+
+  it('are told apart by what the first step has of them', async () => {
+    // A third one was added later. It is not one of those that the plan started with.
+    await mergeMeshes('second');
+    const without = { ...planData(), stages: planData().stages.map((stage, i) => (i ? stage : { ...stage, objects: stage.objects.filter((o) => o.mesh_id !== 'second') })) };
+    const { groups } = tumorsLeft(without, without.stages[1], meshes());
+    expect(groups.map(({ tumors, why }) => [tumors.map((mesh) => mesh.id), why])).toEqual([[['tumor'], JOINED_NOTICE]]);
+  });
+});
+
+describe('a tumor that was resized before it was operated on', () => {
+  /** Scaled to 60 percent in a step of its own and debulked in the next one */
+  async function scaledAndDebulked(): Promise<{ steps: PlanStage[]; left: Said[] }> {
+    await openBench({ tumor: PARTS.tumor }, [structure('tumor')]);
+    await transformBy(grow(0.6), 'Scale');
+    await debulk();
+    const left = said();
+    expect(left).toEqual([['Tumor', 8, round(ml(shape(shownNow().version_id)) / 0.6 ** 3)]]);
+    expect(resized()).toEqual([RESIZED_NOTICE]);
+    return { steps: planData().stages, left };
+  }
+
+  it('keeps its figure when the operated surface is put into the step where it was resized', async () => {
+    const { steps, left } = await scaledAndDebulked();
+    const { version_id } = shownNow();
+    showStep(steps[1].id);
+    await restoreVersion({ id: version_id, kind: 'simulated', number: 2 }, 'tumor');
+    expect(shownNow()).toMatchObject({ version_id, transform: IDENTITY });
+    expect(said()).toEqual(left);
+    expect(resized()).toEqual([RESIZED_NOTICE]);
+    showStep(steps[2].id);
+    expect(said()).toEqual(left);
+  });
+
+  it('keeps its figure when the step is deleted in which it was resized, or the resize is taken back there', async () => {
+    const { steps, left } = await scaledAndDebulked();
+    changeData('Delete step', (data) => removeStage(data, steps[1].id));
+    expect(said()).toEqual(left);
+    undo();
+    showStep(steps[1].id);
+    resetTransform('tumor');
+    expect(said()).toEqual([['Tumor', left[0][1], left[0][1]]]);
+    showStep(steps[2].id);
+    expect(said()).toEqual(left);
+    // Run again, it is operated on in its own size.
+    await updateFollowing(steps[1].id);
+    expect(said()).toEqual([['Tumor', left[0][1], round(ml(shape(shownNow().version_id)))]]);
+    expect(resized()).toEqual([undefined]);
+  });
+
+  it('says of a surface in the first step that it was resized', async () => {
+    const { steps, left } = await scaledAndDebulked();
+    place(steps[0].id, 'tumor', { version_id: shownNow().version_id });
+    const [[, , rest]] = left;
+    expect(said()).toEqual([['Tumor', rest, rest]]);
+    expect(said(planData().stages[0])).toEqual([['Tumor', rest, rest]]);
+  });
+});
+
+describe('the parts of a tumor', () => {
+  it('do not include a copy of it', async () => {
+    await duplicateObject('tumor');
+    expect(currentStage().objects).toHaveLength(4);
+    expect(said()).toEqual([['Tumor', 8, 8], ['Second', 1, 1]]);
+    await debulk();
+    const left = round(ml(shape(shownNow().version_id)))!;
+    expect(said()).toEqual([['Tumor', 8, left], ['Second', 1, 1]]);
+    // What is done to the copy changes nothing, and it does not stand for a tumor that was taken out.
+    const copy = currentStage().objects.find((o) => meshes().find((m) => m.id === o.mesh_id)!.name === 'Tumor (copy)')!;
+    await debulk(copy.mesh_id);
+    expect(said()).toEqual([['Tumor', 8, left], ['Second', 1, 1]]);
+    await removeObject('tumor');
+    expect(said()).toEqual([['Tumor', 8, 0], ['Second', 1, 1]]);
+  });
+
+  it('count until they are hidden or deleted, however they were divided', async () => {
+    const cut = async () => {
+      const halves = [box([10, 20, 20], 2, [-5, 0, 0]), box([10, 20, 20], 2, [5, 0, 0])];
+      await previewCut('tumor', { a: halves[0], b: halves[1] }, { stageId: currentStage().id, versionId: 'tumor-v1', transform: IDENTITY });
+      setOptions('cut', { result: 'separate' });
+      await applyCut();
+    };
+    const region = async () => {
+      setSelection(shownNow(), { mode: 'face', elements: Uint32Array.from({ length: shape('tumor-v1').indices.length / 3 / 2 }, (_, i) => i) });
+      await separateRegion();
+    };
+    const loose = async () => {
+      await openBench({ ...PARTS, tumor: joined([box([20, 20, 10], 2, [0, 0, -5]), box([20, 20, 10], 2, [0, 0, 15])]) }, MESHES);
+      await separateParts();
+    };
+    for (const divide of [cut, region, loose]) {
+      await openBench(PARTS, MESHES);
+      await divide();
+      const part = currentStage().objects.find((o) => !(o.mesh_id in PARTS))!;
+      expect(part, divide.name).toBeDefined();
+      const record = recordOf(meshes().find((m) => m.id === part.mesh_id)!, part.version_id);
+      expect(record, divide.name).toEqual({ scale: 1, tumors: ['tumor'], other: false });
+      if (divide === region) continue; // it is an open surface
+      expect(said()[0], divide.name).toEqual(['Tumor', 8, 8]);
+      setVisible([part.mesh_id], false);
+      expect(said()[0], divide.name).toEqual(['Tumor', 8, 4]);
+      setVisible([part.mesh_id], true);
+      await removeObject(part.mesh_id);
+      expect(said()[0], divide.name).toEqual(['Tumor', 8, 4]);
+      // The tumor itself counts also while it is hidden.
+      setVisible(['tumor'], false);
+      expect(said()[0], divide.name).toEqual(['Tumor', 8, 4]);
+    }
+  });
+
+  it('keep the size of what they were separated from, and what is cut from them has it as well', async () => {
+    await openBench({ ...PARTS, tumor: joined([box([20, 20, 10], 2, [0, 0, -5]), box([20, 20, 10], 2, [0, 0, 15])]) }, MESHES);
+    await transformBy(grow(0.5), 'Scale');
+    await separateParts();
+    expect(said()[0]).toEqual(['Tumor', 8, 8]);
+    const part = currentStage().objects.find((o) => !(o.mesh_id in PARTS))!;
+    await commit('carve', { label: 'Aspirate', changes: [{ meshId: part.mesh_id, mesh: box([5, 5, 5], 1, [0, 0, 7.5]) }] });
+    expect(said()[0]).toEqual(['Tumor', 8, 5]); // 0.125 mL, which were 1 mL
+    expect(resized()[0]).toBe(RESIZED_NOTICE);
+  });
+
+  it('do not include the cavity that is left, also when the step is run again', async () => {
+    await debulk();
+    expect(currentStage().objects.map((o) => meshes().find((m) => m.id === o.mesh_id)!.structure)).toContain('cavity');
+    const before = said();
+    await commitCorrection('tumor', box([22, 22, 22], 4), 'Correct the tumor');
+    await updateFollowing(planData().stages[0].id);
+    const [[name, original, left]] = said();
+    expect([name, original]).toEqual(['Tumor', round(22 ** 3 / 1000)]);
+    expect(left).toBe(round(ml(shape(shownNow().version_id))));
+    expect(left).toBeGreaterThan(before[0][2]!);
+  });
+});
+
+describe('a structure that is called another tissue', () => {
+  const call = (id: string, tissue: string): void => useCase.setState({ meshes: meshes().map((m) => (m.id === id ? { ...m, structure: tissue } : m)) });
+
+  it('is no tumor any more', async () => {
+    await mergeMeshes('second');
+    call('second', 'edema');
+    expect(said()).toEqual([['Tumor', 8, null, JOINED_NOTICE]]);
+    call('tumor', 'edema');
+    expect(said()).toEqual([]);
+  });
+
+  it('gives no figure when it was operated on before it was marked as a tumor', async () => {
+    await debulk('edema');
+    expect(said()).toEqual([['Tumor', 8, 8], ['Second', 1, 1]]);
+    call('edema', 'tumor');
+    expect(said()[2]).toEqual(['Edema', 27, null, UNMARKED_NOTICE]);
+    // From then on it is one.
+    undo();
+    await debulk('edema');
+    expect(said()[2]).toEqual(['Edema', 27, round(ml(shape(shownNow('edema').version_id)))]);
+  });
+});
+
+describe('plans from before surfaces said what they are made of', () => {
+  const recordless = (...ids: string[]): void => useTissue.setState(({ known }) => ({ known: { ...known, ...Object.fromEntries(ids.map((id) => [id, null])) } }));
+  const merge = (kept: string, gone: string, version: string) =>
+    ({ id: 'merge', type: 'merge', label: `Merge ${gone} into ${kept}`, at: '', params: {}, metrics: [], changes: [{ mesh_id: kept, before_version_id: `${kept}-v1`, after_version_id: version }, { mesh_id: gone, before_version_id: `${gone}-v1`, after_version_id: null }] });
+
+  it('have no figure for what was operated on, and keep those for the rest', () => {
+    recordless('tumor-v2');
+    place(addStep('Surgery').id, 'tumor', { version_id: 'tumor-v2' });
+    expect(said()).toEqual([['Tumor', 8, null, UNRECORDED_NOTICE], ['Second', 1, 1]]);
+  });
+
+  it('do not say that a tumor was taken out which they have merged into another structure', () => {
+    for (const [kept, name] of [['tumor', 'Tumor and Second'], ['edema', 'Second']] as const) {
+      recordless(`${kept}-v2`);
+      const stage = addStep('Surgery');
+      changeData('Merge', (data) => ({ ...data, stages: data.stages.map((s) => (s.id === stage.id ? { ...s, operations: [merge(kept, 'second', `${kept}-v2`)], objects: s.objects.filter((o) => o.mesh_id !== 'second').map((o) => (o.mesh_id === kept ? { ...o, version_id: `${kept}-v2` } : o)) } : s)) }));
+      expect(said().find(([shown]) => shown === name)).toEqual([name, kept === 'tumor' ? 9 : 1, null, UNRECORDED_NOTICE]);
+      undo();
+      undo();
+    }
+  });
+
+  it('can be gone on with: nothing is known of what is made from such a surface', async () => {
+    recordless('tumor-v2');
+    await session().meshes.put('tumor-v2', box([20, 20, 10], 4));
+    place(addStep('Surgery').id, 'tumor', { version_id: 'tumor-v2' });
+    await debulk();
+    expect(said()[0]).toEqual(['Tumor', 8, null, UNRECORDED_NOTICE]);
+    expect(await recordFor(localVersions.get(shownNow().version_id)!.tissue)).toBeUndefined();
+  });
+});
+
+describe('a surface whose record is not read yet', () => {
+  const stored = (id: string, tissue?: TissueRecord, more: Partial<MeshVersion> = {}): MeshVersion => ({ id, mesh_id: 'tumor', kind: 'simulated', quality: tissue ? { tissue } : {}, ...more }) as unknown as MeshVersion;
+  const half: TissueRecord = { scale: 2, tumors: ['tumor'], other: false };
+
+  beforeEach(async () => {
+    await session().meshes.put('tumor-v2', box([20, 20, 10], 4));
+    place(addStep('Surgery').id, 'tumor', { version_id: 'tumor-v2' });
+  });
+
+  it('is asked for once, and says nothing until then, neither a figure nor that it is not known', async () => {
+    let answer: (versions: MeshVersion[]) => void = () => undefined;
+    const ask = vi.spyOn(api.meshes, 'versions').mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    expect(said()).toEqual([['Tumor', 8, null], ['Second', 1, null]]);
+    const { unread } = tumorsLeft(planData(), currentStage(), meshes());
+    expect(unread).toEqual([{ meshId: 'tumor', versionId: 'tumor-v2' }]);
+    readTissue(unread);
+    readTissue(unread);
+    expect(ask.mock.calls).toEqual([['tumor']]);
+    answer([stored('tumor-v2', half)]);
+    await vi.waitFor(() => expect(said()).toEqual([['Tumor', 8, 2], ['Second', 1, 1]]));
+    expect(tumorsLeft(planData(), currentStage(), meshes()).unread).toEqual([]);
+  });
+
+  it('is asked for by itself when it has come while others of the structure were being read', async () => {
+    const answers: ((versions: MeshVersion[]) => void)[] = [];
+    const ask = vi.spyOn(api.meshes, 'versions').mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    readTissue([{ meshId: 'tumor', versionId: 'tumor-v2' }]);
+    readTissue([{ meshId: 'tumor', versionId: 'tumor-v2' }, { meshId: 'tumor', versionId: 'tumor-v3' }]);
+    expect(ask).toHaveBeenCalledTimes(2);
+    // The first answer is from before there was a third version.
+    answers[0]([stored('tumor-v2', half)]);
+    await vi.waitFor(() => expect(useTissue.getState().known).toMatchObject({ 'tumor-v2': half }));
+    expect(useTissue.getState().known).not.toHaveProperty('tumor-v3');
+    answers[1]([stored('tumor-v2', half), stored('tumor-v3', half)]);
+    await vi.waitFor(() => expect(useTissue.getState().known).toMatchObject({ 'tumor-v3': half }));
+  });
+
+  it('stays open when the server cannot be reached, and says nothing when the server has no such version', async () => {
+    const ask = vi.spyOn(api.meshes, 'versions').mockRejectedValueOnce(new ApiError(0, 'network_error', 'The server cannot be reached.')).mockRejectedValue(new ApiError(404, 'not_found', 'Not found.'));
+    const { unread } = tumorsLeft(planData(), currentStage(), meshes());
+    readTissue(unread);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(said()[0]).toEqual(['Tumor', 8, null]);
+    readTissue(unread);
+    await vi.waitFor(() => expect(said()[0]).toEqual(['Tumor', 8, null, UNRECORDED_NOTICE]));
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
+  it('can be operated on meanwhile. What is made of it is known as soon as it is, and stored with that', async () => {
+    vi.spyOn(api.meshes, 'versions').mockResolvedValue([stored('tumor-v2', half)]);
+    await transformBy(grow(2), 'Scale');
+    await debulk();
+    expect(said()[0]).toEqual(['Tumor', 8, null]);
+    const { version_id } = shownNow();
+    expect(tumorsLeft(planData(), currentStage(), meshes()).unread).toMatchObject([{ meshId: 'tumor', versionId: 'tumor-v2' }]);
+    expect(await recordFor(localVersions.get(version_id)!.tissue)).toEqual({ scale: 16, tumors: ['tumor'], other: false });
+    expect(said()[0]).toEqual(['Tumor', 8, round(ml(shape(version_id)) / 16)]);
+  });
+
+  it('in the first step leaves the original open as well', () => {
+    place(planData().stages[0].id, 'tumor', { version_id: 'tumor-v2' });
+    expect(said()).toEqual([['Tumor', null, null], ['Second', 1, null]]);
+    noteVersions([stored('tumor-v2', half)]);
+    expect(said()).toEqual([['Tumor', 2, 2], ['Second', 1, 1]]);
+  });
+});
+
+describe('what is stored with a surface', () => {
+  const part = (id: string, versionId: string, more: Partial<Mesh> = {}): Mesh => structure(id, { origin: 'simulation', structure: 'tumor', reconstruction_ids: [], current_version: { id: versionId } as MeshVersion, original_version: { id: versionId } as MeshVersion, ...more });
+
+  it('follows from where it comes, also after the structures have got their final ids', async () => {
+    await openBench({ ...PARTS, tumor: joined([box([20, 20, 10], 2, [0, 0, -5]), box([20, 20, 10], 2, [0, 0, 15])]) }, MESHES);
+    await separateParts();
+    const local = currentStage().objects.find((o) => !(o.mesh_id in PARTS))!;
+    // Saving gives the part its final ids while it is being worked on.
+    const ids = new Map([[local.mesh_id, 'part-9'], [local.version_id, 'surface-9']]);
+    noteFinalIds(ids);
+    useCase.setState({ meshes: meshes().map((m) => (m.id === local.mesh_id ? part('part-9', 'surface-9') : m)) });
+    noteVersions([{ id: 'surface-9', mesh_id: 'part-9', kind: 'simulated', quality: { tissue: { scale: 1, tumors: ['tumor'], other: false } } } as unknown as MeshVersion]);
+    applyIds(ids);
+    expect(said()[0]).toEqual(['Tumor', 8, 8]);
+    choose('part-9');
+    await mergeMeshes('second');
+    expect(said()).toEqual([['Tumor and Second', 9, 9]]);
+    expect(await recordFor(localVersions.get(shownNow('part-9').version_id)!.tissue)).toEqual({ scale: 1, tumors: ['tumor', 'second'], other: false });
+  });
+
+  it('names no tumor that the case has lost since, which is other tissue then', async () => {
+    await mergeMeshes('second');
+    const held = heldBy(shownNow());
+    expect(await recordFor(held)).toEqual({ scale: 1, tumors: ['tumor', 'second'], other: false });
+    useCase.setState({ meshes: meshes().filter((m) => m.id !== 'second') });
+    expect(await recordFor(held)).toEqual({ scale: 1, tumors: ['tumor'], other: true });
+  });
+
+  it('is the structure itself for what was built from voxels, also from those of a simulated surface', () => {
+    const built = structure('built', { origin: 'simulation', structure: 'tumor', source_method: 'manual' });
+    expect(recordOf(built, 'built-v1')).toEqual({ scale: 1, tumors: ['built'], other: false });
+    expect(recordOf(structure('tumor'), 'tumor-v1')).toEqual({ scale: 1, tumors: ['tumor'], other: false });
+    expect(recordOf(structure('edema'), 'edema-v1')).toEqual({ scale: 1, tumors: [], other: false });
+    noteVersions([{ id: 'built-v2', kind: 'simulated', quality: { built_from: {} } } as unknown as MeshVersion, { id: 'built-v3', kind: 'edited', quality: {} } as unknown as MeshVersion]);
+    for (const id of ['built-v2', 'built-v3']) expect(recordOf(built, id)).toEqual({ scale: 1, tumors: ['built'], other: false });
+  });
+});

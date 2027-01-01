@@ -31,6 +31,7 @@ Marks = dict[str, str]  # what a file says about a surface, the most important f
 Described = tuple[str, MeshGeometry, Color, Marks]  # an item that brings marks: {"KIND": "simulated"}
 
 USE = "research only"
+PLACE = {"ALIGNED", "OUTDATED"}  # the marks that say that a surface does not fit the images
 
 
 def export_mesh(items: Sequence[Item | Described], fmt: Format, space: Space) -> list[tuple[str, bytes]]:
@@ -119,18 +120,45 @@ def _stl(geometry: MeshGeometry, space: Space, marks: Marks) -> bytes:
     lengths = np.linalg.norm(normals, axis=1, keepdims=True)
     record["normal"] = np.divide(normals, lengths, out=np.zeros_like(normals), where=lengths > 0)
     record["corners"] = points[geometry.faces]
-    # The header must not begin with "solid", which would mark a text file. Its 80 bytes hold as many
-    # whole marks as fit. One that names several things ("automated+estimated") can still name one of them
-    # and say that there are more: "estimated+". That is the one which people must not take for the others
-    header = _head(space)
-    for key, value in marks.items():
-        named = value.split("+")
-        one = next((word for word in ("estimated", "unknown") if word in named), named[0])
-        for words in (value, f"{one}+") if len(named) > 1 else (value,):
-            if len(header) + len(key) + len(words) + 3 <= 80:
-                header += f"; {key}={words}"
+    header = _stl_header(space, marks).encode("ascii")
+    return header.ljust(80, b" ") + struct.pack("<I", len(record)) + record.tobytes()
+
+
+def _stl_header(space: Space, marks: Marks) -> str:
+    """As many whole marks as fit into 80 bytes. What says that a surface is in the wrong place is left out
+    last. Beside it, the name of the program makes room for the kind and for how the surface was made, and
+    the unit for the kind and for an estimate.
+
+    It must not begin with "solid", which would mark a text file.
+    """
+    whole = _head(space)
+    short = whole.partition(", ")[2]
+    heads = [whole, short, short.removesuffix("; UNIT=mm")] if PLACE & marks.keys() else [whole]
+    estimate = "estimated" in marks.get("SOURCE", "")
+    fitting = {head: _that_fit(marks, 80 - len(head)) for head in heads}
+
+    def worth(head: str) -> tuple[bool, ...]:
+        kept = fitting[head]
+        return "KIND" in kept, estimate and "SOURCE" in kept, "UNIT" in head, "SOURCE" in kept
+
+    best = max(heads, key=worth)  # the first of those that are worth the same
+    return best + "".join(f"; {key}={fitting[best][key]}" for key in marks if key in fitting[best])
+
+
+def _that_fit(marks: Marks, room: int) -> Marks:
+    """The marks that fit into so many bytes. One that names several things ("automated+estimated") can still
+    name one of them and say that there are more: "estimated+". That is the one which people must not take
+    for the others."""
+    kept: Marks = {}
+    for key in sorted(marks, key=lambda key: key not in PLACE):
+        named = marks[key].split("+")
+        one = next((word for word in ("estimated", "unknown", "simulated") if word in named), named[0])
+        for words in (marks[key], f"{one}+") if len(named) > 1 else (marks[key],):
+            if (size := len(f"; {key}={words}")) <= room:
+                room -= size
+                kept[key] = words
                 break
-    return header.encode("ascii").ljust(80, b" ") + struct.pack("<I", len(record)) + record.tobytes()
+    return kept
 
 
 def _ply(geometry: MeshGeometry, color: Color, space: Space, marks: Marks) -> bytes:

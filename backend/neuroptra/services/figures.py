@@ -6,17 +6,17 @@ The report and the table (services/exports.py) take the resections from here, so
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import pairwise
 
 from sqlalchemy import select
 
 from neuroptra.db import Session
 from neuroptra.models import Case, Mesh, MeshVersion
-from neuroptra.services import builds, surfaces
+from neuroptra.services import builds, surfaces, tissue
 from neuroptra.services.plan_content import Placed, PlanContent, Step, Vec3
 from neuroptra.services.provenance import source_of, trace
+from neuroptra.services.tissue import Tissue
 from neuroptra.services.wording import ANATOMY, VERSION_KIND, amount
 
 TWICE = "can count parts of it twice"  # said of a volume
@@ -50,39 +50,58 @@ def volume_as_cut(item: Placed, volumes: Mapping[str, float | None]) -> tuple[fl
 
 @dataclass(frozen=True, slots=True)
 class Resection:
-    """How much of a tumor is left. What the plan starts with comes from the images, unless it was resized or
-    cut before the first step shows it. The rest is simulated."""
+    """How much of a tumor is left, or of several that one surface holds together. What the plan starts with
+    comes from the images, unless it was resized or cut before the first step shows it. The rest is
+    simulated."""
 
     name: str
     original_ml: float
-    residual_ml: float
+    residual_ml: float | None  # None if nothing tells. Then ``unknown`` says why
     doubled: bool = False  # whether these can count parts of it twice
     resized: bool = False  # by hand, which these volumes leave out
-    mesh_id: str = ""  # two tumors can have the same name
+    tumors: tuple[str, ...] = ()  # mesh ids: two tumors can have the same name
     simulated: bool = False  # what the plan starts with
+    unknown: str = ""
+
+    @property
+    def share(self) -> float | None:
+        """Of the volume that is gone. What merging and moving rounds off the corners is not."""
+        if self.residual_ml is None:
+            return None
+        share = min(1.0, max(0.0, 1 - self.residual_ml / self.original_ml))
+        return 0.0 if share < 1e-5 else share
 
     @property
     def extent(self) -> str:
         """Rounded, but "100%" only when nothing is left and "0%" only when nothing is gone."""
-        share = min(1.0, max(0.0, 1 - self.residual_ml / self.original_ml))
+        if (share := self.share) is None:
+            return "–"
         percent = round(share * 100)
-        if percent == 100 and self.residual_ml > 0:
+        if percent == 100 and self.residual_ml:
             return "> 99%"
         if percent == 0 and share > 0:
             return "< 1%"
         return f"{percent}%"
 
     @property
-    def percent(self) -> float:
+    def percent(self) -> float | None:
         """The same as a number. It is not 100, either, while something is left."""
-        share = 100 * min(1.0, max(0.0, 1 - self.residual_ml / self.original_ml))
-        return min(share, 99.9999) if self.residual_ml > 0 else share
+        if (share := self.share) is None:
+            return None
+        return min(100 * share, 99.9999) if self.residual_ml else 100 * share
+
+    @property
+    def outcome(self) -> str:
+        return "extent of resection not known" if self.unknown else f"{self.extent} resected, simulated"
 
     @property
     def volumes(self) -> str:
         said = "".join(f", {remark}" for remark in self.remarks)
         start = "at the start, simulated" if self.simulated else "originally"
-        return f"{amount(self.original_ml, 'mL')} {start}, {amount(self.residual_ml, 'mL')} left{said}"
+        start = f"{amount(self.original_ml, 'mL')} {start}"
+        if self.residual_ml is None:
+            return f"{start}{said}, what is left is not known: {self.unknown}"
+        return f"{start}, {amount(self.residual_ml, 'mL')} left{said}"
 
     @property
     def remarks(self) -> list[str]:
@@ -90,129 +109,180 @@ class Resection:
         return [*([RESIZED] if self.resized else []), *([TWICE] if self.doubled else [])]
 
 
+# Why nothing tells how much of a tumor is left
+UNRECORDED = "the surface was stored before NeurOptra recorded what it is made of"
+UNMARKED = "it was not marked as a tumor when it was operated on"
+JOINED = "another structure was joined with it"
+SIZES = "parts of different size were joined"
+
+
+@dataclass(frozen=True, slots=True)
+class _Part:
+    """A surface in a step that has tissue of tumors."""
+
+    item: Placed
+    tumors: tuple[str, ...]  # mesh ids
+    scale: float | None  # how much larger its volume is than it was reconstructed
+    doubt: str  # why it does not tell how much of it is left of them
+
+
 def _is_tumor(mesh: Mesh) -> bool:
     return "tumor" in mesh.structure
 
 
-def _families(meshes: Sequence[Mesh]) -> dict[str, set[str]]:
-    """Every reconstructed tumor with the parts that the simulation separated from it."""
-    made = {mesh.id for mesh in meshes if mesh.origin == "simulation" and not builds.was_built(mesh)}
-    families = {mesh.id: {mesh.id} for mesh in meshes if _is_tumor(mesh) and mesh.id not in made}
-    for mesh in meshes:  # parts are younger than what they come from
-        if mesh.id in made and _is_tumor(mesh):
-            for members in families.values():
-                if mesh.parent_mesh_id in members:
-                    members.add(mesh.id)
-    return families
+def _is_real(mesh: Mesh) -> bool:
+    """Reconstructed or imported, and not made by a plan."""
+    return mesh.origin != "simulation" or builds.was_built(mesh)
 
 
-def _resized_before(
-    content: PlanContent, meshes: Sequence[Mesh], family: set[str], simulated: Collection[str]
-) -> dict[str, float | None]:
-    """By how much each surface that the plan shows of a tumor and its parts is larger than it was
-    reconstructed, because somebody had resized it by hand before an operation: that takes a tumor as it is
-    shown, and what it leaves has that size. None where the plan does not tell.
+def _held_before(content: PlanContent, meshes: Mapping[str, Mesh]) -> dict[str, set[str]]:
+    """The tumors that a surface can have tissue of if it was stored before that was recorded: its own, those
+    that it is a part or a copy of, and what an older plan has merged into it. One that was merged is gone
+    from the step, and would count as taken out."""
+    held: dict[str, set[str]] = {}
 
-    This is the rule of the workstation (``resizedBefore`` in ``frontend/src/workstation/state/measures.ts``).
-    """
-    steps = content.steps
-    shown = {item.version_id for step in steps for item in step.objects if item.mesh_id in family}
-    scales = [item.scale for step in steps for item in step.objects if item.mesh_id in family]
-    scales += [
-        scale or 1.0
-        for step in steps
-        for operation in step.operations
-        for mesh_id, _, scale in operation.hand
-        if mesh_id in family
-    ]
-    if all(scale == 1.0 for scale in scales):
-        return dict.fromkeys(shown, 1.0)
-    parents = {mesh.id: mesh.parent_mesh_id for mesh in meshes}
-    known: dict[str, float | None] = {item.version_id: 1.0 for item in steps[0].objects}
+    def of(mesh_id: str) -> set[str]:
+        if mesh_id not in held:
+            held[mesh_id] = set()
+            mesh = meshes.get(mesh_id)
+            if mesh is not None and _is_tumor(mesh):
+                held[mesh_id] |= {mesh_id} if _is_real(mesh) else of(mesh.parent_mesh_id or "")
+        return held[mesh_id]
 
-    def made(version_id: str) -> float | None:
-        """What no step has made can come from another size."""
-        return known.get(version_id, None if version_id in simulated else 1.0)
+    for operation in (operation for step in content.steps for operation in step.operations):
+        if operation.type == "merge":
+            gone = set[str]().union(*map(of, operation.removed))
+            for mesh_id in operation.changed:
+                of(mesh_id).update(gone)
+    for mesh_id in meshes:
+        of(mesh_id)
+    return held
 
-    for before, step in pairwise(steps):
-        base = next((item for item in steps if item.id == step.base), before)
-        now: dict[str, tuple[float | None, float | None]] = {
-            # A size that was changed since is not the one that the operations found
-            item.mesh_id: (made(item.version_id), item.scale if step.base_kept or item.scale == 1.0 else None)
-            for item in base.objects
-        }
-        for operation in step.operations:
-            for mesh_id, version_id, scale in operation.hand:
-                if version_id is not None:
-                    now[mesh_id] = (made(version_id) if version_id else 1.0, 1.0)
-                if scale is not None and mesh_id in now:
-                    now[mesh_id] = (now[mesh_id][0], scale)
-            sizes = {
-                mesh_id: None if first is None or scale is None else first * scale
-                for mesh_id, (first, scale) in now.items()
-            }
-            changes = [change for change in operation.versions if change[0] in family]
-            gone = [sizes.get(mesh_id) for mesh_id, _, after in changes if not after]
-            for mesh_id, earlier, after in changes:
-                if after:
-                    # A part is as large as what it comes from. What is joined has to be of one size
-                    size = sizes.get(mesh_id if earlier else parents.get(mesh_id) or "")
-                    same = size is not None and all(other and abs(other / size - 1) < 1e-6 for other in gone)
-                    known[after] = size if same else None
-                    now[mesh_id] = (known[after], 1.0)
-    return {version_id: made(version_id) for version_id in shown}
+
+def _parts(
+    step: Step,
+    meshes: Mapping[str, Mesh],
+    recorded: Mapping[str, Tissue | None],
+    held_before: Mapping[str, set[str]],
+) -> list[_Part]:
+    """The surfaces of a step that have tissue of tumors. What a plan has separated from them counts as taken
+    out when it is hidden."""
+    found = []
+    for item in step.objects:
+        mesh = meshes.get(item.mesh_id)
+        if mesh is None or not (item.visible or _is_real(mesh)):
+            continue
+        own = (mesh.id,) if _is_real(mesh) and _is_tumor(mesh) else ()
+        known = recorded.get(item.version_id, Tissue(tumors=own))
+        if known is None:
+            part = _Part(item, tuple(sorted(held_before[mesh.id])), None, UNRECORDED)
+        else:
+            doubt = JOINED if known.other else SIZES if known.scale is None else ""
+            if not set(own).issubset(known.tumors):
+                doubt = UNMARKED  # parts of it that were separated by then do not say so either
+            part = _Part(item, tuple(dict.fromkeys((*own, *known.tumors))), known.scale, doubt)
+        if part.tumors:
+            found.append(part)
+    return found
+
+
+def _together(sets: Iterable[Collection[str]]) -> list[set[str]]:
+    """Joins the sets that have a member in common."""
+    groups: list[set[str]] = []
+    for members in sets:
+        touched = [group for group in groups if not group.isdisjoint(members)]
+        groups = [group for group in groups if group not in touched]
+        groups.append(set(members).union(*touched))
+    return groups
 
 
 def resections(
     content: PlanContent,
     meshes: Sequence[Mesh],
-    volumes: dict[str, float | None],
+    volumes: Mapping[str, float | None],
     doubled: Collection[str],
     simulated: Collection[str],
-) -> tuple[list[list[Resection]], list[str]]:
-    """What is left of each tumor after each step. A part counts until it is taken out. ``simulated`` are the
-    versions that do not show the anatomy in the images.
+    recorded: Mapping[str, Tissue | None],
+) -> tuple[list[list[Resection]], list[tuple[str, str]]]:
+    """What each step leaves of the tumors that the first one shows. ``simulated`` are the versions that do
+    not show the anatomy in the images, ``recorded`` what those of a plan say of the tumors.
 
-    All volumes are in the size that was reconstructed: a tumor that somebody has made smaller by hand is not
-    resected. The names are those of the tumors of which the plan does not tell how much is left.
+    Every surface with tissue of a tumor counts, in the size that was reconstructed: a tumor that somebody has
+    made smaller by hand is not resected. Tumors that one surface holds together cannot be told apart, so
+    they are one. The names are those of the tumors of which nothing tells how much is left, with the reason.
+
+    This is the rule of the workstation (``tumorsLeft`` in ``frontend/src/workstation/state/tissue.ts``).
     """
     if not content.steps:
         return [], []
-    names = {mesh.id: mesh.name for mesh in meshes}
-    families = _families(meshes)
-    result: list[list[Resection]] = [[] for _ in content.steps]
-    unknown: list[str] = []
-    for first in content.steps[0].objects:
-        original = volumes.get(first.version_id)
-        if first.mesh_id not in families or not original:
-            continue
-        family = families[first.mesh_id]
-        sizes = _resized_before(content, meshes, family, simulated)
-        for index, step in enumerate(content.steps):
-            shown = [
-                item
-                for item in step.objects
-                if item.mesh_id in family and (item.visible or item.mesh_id == first.mesh_id)
-            ]
-            parts = [(volumes.get(item.version_id), sizes[item.version_id]) for item in shown]
-            if any(volume is None for volume, _ in parts):
-                continue  # an open surface has no volume
-            if any(size is None for _, size in parts):
-                unknown.append(names[first.mesh_id])
-                continue
-            residual = sum((volume or 0.0) / (size or 1.0) for volume, size in parts)
-            twice = not family.isdisjoint(doubled)
-            resized = any(item.scale != 1.0 or sizes[item.version_id] != 1.0 for item in shown)
-            cut = first.version_id in simulated
-            result[index].append(
-                Resection(names[first.mesh_id], original, residual, twice, resized, first.mesh_id, cut)
+    by_id = {mesh.id: mesh for mesh in meshes}
+    held_before = _held_before(content, by_id)
+    shown = [_parts(step, by_id, recorded, held_before) for step in content.steps]
+    first = shown[0]
+    named = dict.fromkeys(name for part in first for name in part.tumors)
+    tumors = [name for name in named if name in by_id and _is_tumor(by_id[name])]
+    result: list[list[Resection]] = []
+    unknown: list[tuple[str, str]] = []
+    for parts in shown:
+        rows: list[Resection] = []
+        held = [set(part.tumors).intersection(tumors) for part in (*first, *parts)]
+        for group in _together([*([name] for name in tumors), *filter(None, held)]):
+            members = tuple(name for name in tumors if name in group)
+            start, left = (
+                [part for part in some if not group.isdisjoint(part.tumors)] for some in (first, parts)
             )
+            if any(volumes.get(part.item.version_id) is None for part in (*start, *left)):
+                continue  # an open surface has no volume
+
+            def doubt(part: _Part) -> str:
+                # What the first step does not show as a tumor is other tissue
+                return part.doubt or ("" if set(part.tumors).issubset(tumors) else JOINED)
+
+            def volume(some: Iterable[_Part]) -> float:
+                return sum((volumes[part.item.version_id] or 0.0) / (part.scale or 1.0) for part in some)
+
+            name = _listed([by_id[member].name for member in members])
+            reason = next(filter(None, map(doubt, (*left, *start))), "")
+            if reason:
+                unknown.append((name, reason))
+            original = volume(start)
+            if not original or any(doubt(part) in (JOINED, SIZES) for part in start):
+                continue
+            scales = [*(part.scale or 1.0 for part in (*start, *left)), *(part.item.scale for part in left)]
+            rows.append(
+                Resection(
+                    name,
+                    original,
+                    None if reason else volume(left),
+                    any(part.item.mesh_id in doubled for part in (*start, *left)),
+                    any(scale != 1.0 for scale in scales),
+                    members,
+                    any(part.item.version_id in simulated for part in start),
+                    reason,
+                )
+            )
+        result.append(sorted(rows, key=lambda row: tumors.index(row.tumors[0])))
     return result, list(dict.fromkeys(unknown))
 
 
+def _listed(names: Sequence[str]) -> str:
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
 def changed(now: list[Resection], before: list[Resection]) -> list[Resection]:
-    known = {item.mesh_id: item.residual_ml for item in before}
-    return [item for item in now if abs(item.residual_ml - known.get(item.mesh_id, item.original_ml)) > 5e-4]
+    """The rows that a step has changed. Tumors that it has joined are compared with what was left of each."""
+    told = []
+    for item in now:
+        if item.residual_ml is None:
+            if not any(row.unknown and row.tumors == item.tumors for row in before):
+                told.append(item)
+            continue
+        known = [row for row in before if not set(row.tumors).isdisjoint(item.tumors)]
+        left = [row.residual_ml for row in known if row.residual_ml is not None]
+        same = len(left) == len(known) and {name for row in known for name in row.tumors} == set(item.tumors)
+        if abs(item.residual_ml - (sum(left) if same else item.original_ml)) > 5e-4:
+            told.append(item)
+    return told
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,27 +334,24 @@ def _of_resections(
     of = MeshVersion
     versions = db.execute(select(of.id, of.volume_ml, of.kind).where(of.case_id == case.id)).all()
     made = {row.id for row in versions if row.kind == "simulated"}
-    after, _ = resections(content, meshes, {row.id: row.volume_ml for row in versions}, doubled, made)
+    volumes = {row.id: row.volume_ml for row in versions}
+    recorded = tissue.recorded(db, case, made)
+    after, _ = resections(content, meshes, volumes, doubled, made, recorded)
     # Like everywhere else, a structure that was moved is no longer the one in the images. That somebody has
     # resized it is left out of these volumes
     begin = content.steps[0].objects if content.steps else []
     moved = {item.mesh_id for item in begin if item.moved and item.scale == 1.0}
     for step, now, before in zip(content.steps, after, [[], *after], strict=False):
         for item in changed(now, before):
-            for words, type_, value, unit, unreal in (
-                (
-                    "Volume at the start",
-                    "Volume",
-                    item.original_ml,
-                    "mL",
-                    item.simulated or item.mesh_id in moved,
-                ),
-                ("Volume left", "Volume", item.residual_ml, "mL", True),
-                ("Extent of resection", "", item.percent, "%", True),
+            unreal = item.simulated or not moved.isdisjoint(item.tumors)
+            doubt = [f"not known: {item.unknown}"] if item.unknown else []
+            for words, type_, value, unit, simulated, remarks in (
+                ("Volume at the start", "Volume", item.original_ml, "mL", unreal, item.remarks),
+                ("Volume left", "Volume", item.residual_ml, "mL", True, doubt or item.remarks),
+                ("Extent of resection", "", item.percent, "%", True, doubt or item.remarks),
             ):
-                label, anatomy = f"{item.name}: {words}", ANATOMY[unreal]
-                label += f" ({', '.join(item.remarks)})" if item.remarks else ""
-                yield Figure(step, "Resection", label, type_, value, unit, anatomy, item.name)
+                label = f"{item.name}: {words}" + (f" ({', '.join(remarks)})" if remarks else "")
+                yield Figure(step, "Resection", label, type_, value, unit, ANATOMY[simulated], item.name)
 
 
 def _of_surfaces(

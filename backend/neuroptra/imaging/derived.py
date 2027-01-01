@@ -131,6 +131,7 @@ CONTENTS = (
 )
 
 
+_PROJECTION = re.compile(r"\b(?:m|max|min|mn) ?ips?\b|\bintensity projection\b")
 _AVERAGE = _content(
     "average", "average", "mean of all directions", r"ISOTROPIC", r"\btrace\w*|\bisotropic\b|\bmean\b"
 )
@@ -140,6 +141,12 @@ _ISOTROPIC = re.compile(r"\btrace\w*|\biso(?:tropic)?\b")
 def average_of_directions(b_value: float | None) -> Content:
     """A diffusion-weighted image without the influence of the direction."""
     return replace(_AVERAGE, label=f"{_AVERAGE.label}, b {b_value:g}") if b_value else _AVERAGE
+
+
+def is_projection(text: str, image_type: tuple[str, ...] = ()) -> bool:
+    """Whether every slice shows a thick slab at once, by the name of an image or by its type."""
+    content = content_of(image_type) if image_type else None
+    return bool(_PROJECTION.search(_plain(text))) or (content is not None and content.role == "projection")
 
 
 def says_isotropic(text: str) -> bool:
@@ -314,19 +321,23 @@ def connect(origins: list[Origin]) -> None:
         _explain(image)
 
 
+def projection_warning(slab: float | None) -> DataWarning:
+    """``slab`` is its thickness in mm, if the header gives it."""
+    depth = f"a slab {slab:g} mm thick" if slab else "a thick slab"
+    text = (
+        f"Every slice shows {depth} at once. What it shows can lie anywhere within the slab: do not "
+        "measure, segment or plan on this series."
+    )
+    return DataWarning("projection", "warning", text)
+
+
 def _explain(image: Origin) -> None:
     """Warns about what could be mistaken for something else."""
     volume, content = image.volume, image.content
     if content is None:
         return
     if content.role == "projection":
-        slab = volume.metadata.get("slice_thickness_mm")
-        depth = f"a slab {slab:g} mm thick" if slab else "a thick slab"
-        text = (
-            f"Every slice shows {depth} at once. What it shows can lie anywhere within the slab: do not "
-            "measure, segment or plan on this series."
-        )
-        volume.warnings.append(DataWarning("projection", "warning", text))
+        volume.warnings.append(projection_warning(volume.metadata.get("slice_thickness_mm")))
     elif content.name == "exponential_adc":
         text = "The values are bright where diffusion is restricted. They are not diffusion coefficients."
         volume.warnings.append(DataWarning("exponential_adc", "info", text))

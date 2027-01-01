@@ -1,16 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useToasts } from '@/components/ui/feedback';
-import type { Case, Mesh, Operation, Plan, PlanData, Trajectory } from '@/lib/api/types';
+import { ApiError } from '@/lib/api/client';
+import type { Case, Mesh, Operation, Plan, PlanData, TissueRecord, Trajectory } from '@/lib/api/types';
 import { IDENTITY } from '@/lib/vec';
 import { saveState } from '../panels/save-state';
 import { useCase } from './case';
 import { noteFinalIds } from './ids';
 import { OVERLAP_NOTICE, REPLACED_NOTICE, RESIZED_NOTICE } from './measures';
 import { busy, pending, useBusy } from './operations';
-import { changeStage, currentStage, openPlan, usePlan } from './plan';
+import { changeStage, currentStage, localVersions, openPlan, usePlan } from './plan';
 import { adoptMeshes, initialPlanData, insertStage, updateStage } from './plan-data';
 import { branchFrom, deletePlan, figureCell, FIGURES, formatFigure, goToPlan, newPlan, openFigures, planFigures, restoreRevision, storedFigures, storedVolumes, tumorVersions, type Figures, type VolumeOf } from './plans';
 import { hasUnsaved, save, startAutosave } from './sync';
+import { JOINED_NOTICE, SIZES_NOTICE, UNRECORDED_NOTICE, useTissue } from './tissue';
 import { useUi } from './ui';
 import { switchPlan } from './workspace';
 
@@ -92,7 +94,13 @@ function planWith(...operations: Operation[]): PlanData {
   return updateStage(next, next.stages[1].id, (s) => ({ ...s, operations }));
 }
 
+/** What the surfaces say of themselves that the steps of these plans have made */
+const says = (known: Record<string, Partial<TissueRecord> | null>): void =>
+  useTissue.setState({ known: Object.fromEntries(Object.entries(known).map(([id, record]) => [id, record && { scale: 1, tumors: ['tumor'], other: false, ...record }])) });
+
 describe('figures of a plan', () => {
+  beforeEach(() => says({ 'tumor-v2': {}, 'piece-v1': {}, 'tumor-resected': {} }));
+
   it('adds up openings and removed volumes by tissue', () => {
     const figures = planFigures(planWith(
       operation('incision', { incision_length: 120 }), operation('incision', { incision_length: 30 }),
@@ -191,6 +199,11 @@ describe('figures of a plan', () => {
     expect(cell()).toBeNull();
   });
 
+  it('reads a plan in which the figures of a corridor have no key: it does not say how much was taken out', () => {
+    const corridor = { ...operation('corridor', {}, ['brain']), metrics: [{ label: 'Brain removed', value: 3, unit: 'mL' }] } as unknown as Operation;
+    expect(figureCell('tissue', planFigures(planWith(corridor), MESHES, volumeOf))).toEqual({ text: '–', notice: expect.stringContaining('slit of a retraction') });
+  });
+
   it('counts bone drilled out of a flap once when the flap is taken away', () => {
     const flap = mesh('flap', 'bone_flap', 12, { origin: 'simulation', parent_mesh_id: 'skull' });
     const changed = (...ids: string[]) => ids.map((mesh_id) => ({ mesh_id, before_version_id: `${mesh_id}-v1`, after_version_id: `${mesh_id}-v2` }));
@@ -283,9 +296,12 @@ describe('figures of a plan', () => {
       const data = resected();
       const corrected = { data: { ...data, stages: [updateStage(data, data.stages[0].id, (s) => ({ ...s, objects: s.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, version_id: 'tumor-local' } : o)) })).stages[0], data.stages[1]] }, corrected: { tumor: 'tumor-local' } };
       const known: VolumeOf = (object) => (object.version_id.startsWith('tumor-local') || object.version_id === 'tumor-stored' ? 16 : volumes(object));
+      localVersions.set('tumor-local', { mesh_id: 'tumor', kind: 'edited', label: 'Smooth Tumor', parent: 'tumor-v1' });
       expect(openFigures(corrected, MESHES, known)).toEqual({ extent: 75, residual: 4 });
       // Saving gives it another id. Whatever still has the old one means the same surface.
       noteFinalIds(new Map([['tumor-local', 'tumor-stored']]));
+      localVersions.clear();
+      useTissue.setState(({ known: read }) => ({ known: { ...read, 'tumor-stored': 'reconstruction' } }));
       expect(openFigures({ ...corrected, corrected: { tumor: 'tumor-stored' } }, MESHES, known).replacedTumors).toBeUndefined();
       // Without a correction, the plan shows a surface that the case does not have.
       expect(openFigures({ ...corrected, corrected: {} }, MESHES, known).replacedTumors).toHaveLength(1);
@@ -381,6 +397,7 @@ describe('figures of a plan', () => {
     server.meshes = server.meshes.map((m) => (m.id === 'tumor' ? { ...m, current_version: { ...m.current_version, id: 'tumor-v2' } } : m));
     // What a plan made does not count: only surfaces of the case are replaced.
     expect(tumorVersions([...server.meshes, mesh('piece', 'tumor', 4, { origin: 'simulation' })])).toBe('tumor-v2');
+    expect(tumorVersions([...server.meshes, mesh('built', 'tumor', 4, { origin: 'simulation', source_method: 'manual' })])).toBe('tumor-v2 built-v1');
     expect((await storedFigures(plan, 'tumor-v2')).replacedTumors).toEqual(['tumor']);
   });
 
@@ -422,8 +439,64 @@ describe('figures of a plan', () => {
     const resect: Operation = { ...operation('resect', { resected: 32 }), changes: [{ mesh_id: 'tumor', before_version_id: 'tumor-v1', after_version_id: 'rest-v1' }] };
     const data = shownAs(planWith(resect), 0, { transform: twice });
     // 8 of 40 mL are left in the size of the first step, which is 4 of 20.
+    says({ 'rest-v1': { scale: 2 } });
     expect(planFigures(shownAs(data, 1, { version_id: 'rest-v1' }), MESHES, stored)).toMatchObject({ residual: 4, extent: 80 });
     for (const transform of [IDENTITY, twice]) expect(planFigures(shownAs(data, 1, { transform }), MESHES, stored)).toMatchObject({ residual: 20, extent: 0 });
+  });
+
+  describe('of a plan that joins tumors', () => {
+    const [SECOND, EDEMA] = [mesh('second', 'tumor', 5, { name: 'Second' }), mesh('edema', 'edema', 60)];
+    const all = [...MESHES, SECOND, EDEMA];
+    const volumes: VolumeOf = ({ version_id }) => ({ ...VOLUMES, 'second-v1': 5, 'edema-v1': 60, merged: 25, rest: 10, mixed: 65 })[version_id] ?? null;
+    /** The last step shows these versions. What is left out is gone from it. */
+    const showingOnly = (shown: Record<string, string>): PlanData => {
+      const first = initialPlanData(all);
+      const data = insertStage(first, first.stages[0].id, 'Surgery', 'resection');
+      return updateStage(data, data.stages[1].id, (s) => ({ ...s, objects: s.objects.filter((o) => o.mesh_id in shown).map((o) => ({ ...o, version_id: shown[o.mesh_id] })) }));
+    };
+
+    it('measures what is left of both against what both were', () => {
+      says({ merged: { tumors: ['tumor', 'second'] }, rest: { tumors: ['tumor', 'second'] } });
+      expect(planFigures(showingOnly({ tumor: 'merged', edema: 'edema-v1' }), all, volumes)).toEqual({ extent: 0, residual: 25 });
+      expect(planFigures(showingOnly({ tumor: 'rest', edema: 'edema-v1' }), all, volumes)).toEqual({ extent: 60, residual: 10 });
+    });
+
+    it('gives a dash and the reason when nothing tells how much is left', () => {
+      const figures = (record: Partial<TissueRecord> | null, shown: Record<string, string>) => {
+        says({ merged: record, mixed: record });
+        return planFigures(showingOnly(shown), all, volumes);
+      };
+      for (const [record, shown, why] of [
+        [{ tumors: ['tumor', 'second'], scale: null }, { tumor: 'merged' }, SIZES_NOTICE],
+        [{ tumors: ['second'], other: true }, { tumor: 'tumor-v1', edema: 'mixed' }, JOINED_NOTICE],
+        [null, { tumor: 'merged', second: 'second-v1' }, UNRECORDED_NOTICE],
+      ] as const) {
+        const found = figures(record as Partial<TissueRecord> | null, shown as Record<string, string>);
+        expect(found).toMatchObject({ inexact: { extent: [why], residual: [why] } });
+        for (const key of ['extent', 'residual'] as const) expect(figureCell(key, found)).toEqual({ text: '–', notice: why });
+      }
+      // What is still being read is not said to be unknown.
+      useTissue.setState({ known: {} });
+      expect(planFigures(showingOnly({ tumor: 'merged' }), all, volumes)).toEqual({});
+    });
+
+    it('asks for what the surfaces of a stored plan are made of, also of structures that are no tumor', async () => {
+      useTissue.setState({ known: {} });
+      const version = (id: string, tissue: TissueRecord) => ({ id, kind: 'simulated', volume_ml: volumes({ version_id: id, transform: IDENTITY }), quality: { tissue } });
+      const made: Record<string, unknown[]> = { edema: [version('mixed', { scale: 1, tumors: ['second'], other: true })], tumor: [version('tumor-v2', { scale: 1, tumors: ['tumor'], other: false })] };
+      server.meshes = all.map((m) => ({ ...m, name: m.id }));
+      const { meshes } = (await import('@/lib/api/client')).api;
+      const listed = vi.spyOn(meshes, 'versions').mockImplementation(async (id) => [...server.meshes.filter((m) => m.id === id).map((m) => m.original_version), ...(made[id] ?? [])] as never);
+      const stored = async (id: string, data: PlanData) => {
+        server.plans.set(id, { id, case_id: 'case', name: id, revision: 1, data } as unknown as Plan);
+        return storedFigures({ ...server.plans.get(id)!, data: null }, 'tumor-v1');
+      };
+      const mixed = await stored('mixed', showingOnly({ tumor: 'tumor-v1', edema: 'mixed' }));
+      expect(figureCell('extent', mixed)).toEqual({ text: '–', notice: JOINED_NOTICE });
+      expect(listed.mock.calls.map(([id]) => id)).toEqual(['tumor', 'second', 'edema']);
+      // 5 of 20 mL are left of the one, and all of the other one.
+      expect(await stored('resected', showingOnly({ tumor: 'tumor-v2', second: 'second-v1' }))).toEqual({ extent: 60, residual: 10 });
+    });
   });
 
   it('writes the extent of resection as the report does', () => {
@@ -452,7 +525,7 @@ describe('figures of a plan', () => {
   });
 });
 
-const OFFLINE = new Error('The server cannot be reached. Check the connection.');
+const OFFLINE = new ApiError(0, 'network_error', 'The server cannot be reached. Check the connection.'); // as the client says it
 const status = () => usePlan.getState().status;
 const openId = () => usePlan.getState().meta.id;
 const note = (text: string): void => changeStage('Edit notes', (stage) => ({ ...stage, notes: text }));

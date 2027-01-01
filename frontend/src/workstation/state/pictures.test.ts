@@ -15,7 +15,7 @@ import { fiber, openBench, resetBench, serveSurface, serveTract, showAs, streaml
 import { useCase } from './case';
 import { followCase } from './corrections';
 import { exportPicture, exportReport, exportVideo, panesSize } from './exports';
-import { addMesh, changeData, changeStage, currentStage, planData, usePlan } from './plan';
+import { addMesh, changeData, changeStage, currentStage, isDrawnWith, planData, usePlan } from './plan';
 import { insertStage } from './plan-data';
 import { toggleIsolate } from './objects';
 import { setTractView, useTracts } from './tracts';
@@ -634,6 +634,108 @@ describe('the pictures of a report', () => {
     showAs('tumor', { visible: false });
     await report(true);
     expect(slicesOf()).toEqual([['Axial slice through the crosshair, with the outline of an imported model', 'Imported models. Research and education only.']]);
+  });
+});
+
+describe('the report of somebody who may only look at the case', () => {
+  /** What the server has of the plan that is open here */
+  const store = (change: (stage: PlanStage) => PlanStage) => {
+    const { meta, document } = usePlan.getState();
+    return vi.spyOn(api.plans, 'get').mockResolvedValue({ id: 'plan1', name: 'Plan 1', revision: meta.revision, data: { ...document.data, stages: document.data.stages.map(change) } } as Plan);
+  };
+  const drawnSteps = () => vi.mocked(stillCanvas).mock.calls.map(([{ stage }]) => names(stage.objects));
+  /** An axial slice. Returns what the plan has at the moment it is drawn. */
+  const watchedSlice = (width?: number): string[][] => {
+    const seen: string[][] = [];
+    const draw = () => (seen.push(names(currentStage().objects)), paper());
+    slice('axial', { picture: draw, snapshot: () => paper(), ...(width ? { width } : {}) });
+    return seen;
+  };
+  beforeEach(async () => {
+    await open();
+    useCase.setState({ series: [T1], readOnly: true });
+    usePlan.setState({ status: 'saved' });
+    setView({ seriesId: 't1', contours: 'all', cursor: [30, 0, 20] });
+  });
+  afterEach(() => useCase.setState({ readOnly: false }));
+
+  it.each([['', undefined], [', drawn as fine as on the screen', 2000]])('shows what the stored plan has, like the tables in it, and says what is missing there%s', async (_, width) => {
+    store(without('tumor'));
+    const slices = watchedSlice(width);
+    expect(await report(true)).toEqual({ title: '“Tumor” is not in the report', description: 'The case got it after this plan was stored. The plan takes it in when somebody who may edit opens the plan and changes something.' });
+    expect([drawnSteps(), slices]).toEqual([[['skull']], [['skull']]]);
+    // What is on the screen stays there.
+    expect(names(currentStage().objects)).toEqual(['skull', 'tumor']);
+  });
+
+  it('leaves the mask of such a structure out of the slices, and does not wait for it', async () => {
+    store(without('tumor'));
+    useCase.setState((s) => ({
+      meshes: s.meshes.map((mesh) => ({ ...mesh, segmentation_id: `mask of the ${mesh.id}` })),
+      segmentations: ['skull', 'tumor'].map((id) => ({ id: `mask of the ${id}`, name: id, series_id: 't1', voxel_count: 5 }) as Segmentation),
+    }));
+    const load = async (): Promise<void> => {
+      throw new Error('It was not found.');
+    };
+    Object.assign(session().masks, { isLoaded: (mask: Segmentation) => mask.name !== 'tumor', error: () => 'It was not found.', load });
+    const seen: boolean[][] = [];
+    slice('axial', { picture: () => (seen.push(['skull', 'tumor'].map((id) => isDrawnWith(`mask of the ${id}`))), paper()), snapshot: () => paper() });
+    expect((await report(true))?.title).toBe('“Tumor” is not in the report');
+    expect(seen).toEqual([[true, false]]);
+    // On the screen it stays, and a report with it would have waited.
+    expect(isDrawnWith('mask of the tumor')).toBe(true);
+    useCase.setState({ readOnly: false });
+    await expect(report(true)).rejects.toThrow('The mask “tumor” would be missing. It was not found.');
+  });
+
+  it('shows nothing that this person has changed here, and says so', async () => {
+    store((stage) => stage);
+    showAs('skull', { visible: false });
+    showAs('tumor', { transform: translation([0, 0, 16]) });
+    const slices = watchedSlice();
+    expect(await report(true)).toEqual({ title: 'The report shows the plan as it is stored', description: 'What you changed here is not stored, and so it is not in the report.' });
+    expect([drawnSteps(), slices]).toEqual([[['skull', 'tumor']], [['skull', 'tumor']]]);
+    expect([linesOnSteps(), slicesOf()]).toEqual([[IMAGES], [['Axial slice through the crosshair', '']]]);
+  });
+
+  it('shows the step that is open here, whichever was open when the plan was stored', async () => {
+    const later = addStep('Resected', without('tumor'));
+    usePlan.setState({ status: 'saved' });
+    store((stage) => stage);
+    changeData('Go to step', (data) => ({ ...data, active_stage_id: later.id }), { undoable: false });
+    usePlan.setState({ status: 'saved' });
+    const slices = watchedSlice();
+    expect(await report(true)).toBeNull();
+    expect(slices).toEqual([['skull']]);
+  });
+
+  it('leaves out what was deleted from the case since, and says so', async () => {
+    store((stage) => stage);
+    caseHas((meshes) => meshes.filter((mesh) => mesh.id !== 'tumor'));
+    usePlan.setState({ status: 'saved' });
+    expect(await report()).toEqual({ title: 'The report shows the plan as it is stored', description: 'Structures that were deleted from the case since are not on the pictures.' });
+    expect(drawnSteps()).toEqual([['skull']]);
+  });
+
+  it('is not made of two versions of the plan', async () => {
+    store((stage) => stage).mockResolvedValue({ id: 'plan1', name: 'Plan 1', revision: usePlan.getState().meta.revision + 1, data: planData() } as Plan);
+    await expect(report()).rejects.toThrow('A newer version of this plan was stored in the meantime. Try again.');
+    expect(sent).toBeNull();
+  });
+
+  it('is the same as a presentation', async () => {
+    store(without('tumor'));
+    const presentation = vi.spyOn(api.plans, 'presentation').mockResolvedValue({ blob: new Blob(['slides']), filename: 'plan.pptx' });
+    const remark = await exportReport({ format: 'pptx', stageIds: planData().stages.map((stage) => stage.id), slices: false, sections: [], notes: '' }, () => undefined);
+    expect(remark?.title).toBe('“Tumor” is not in the presentation');
+    expect([drawnSteps(), presentation.mock.calls.length]).toEqual([[['skull']], 1]);
+  });
+
+  it('asks for nothing more when the person may edit: the plan was just stored as it is shown', async () => {
+    const get = store(without('tumor'));
+    useCase.setState({ readOnly: false });
+    expect(await report(true)).toBeNull();
+    expect([drawnSteps(), get.mock.calls.length]).toEqual([[['skull', 'tumor']], 0]);
   });
 });
 

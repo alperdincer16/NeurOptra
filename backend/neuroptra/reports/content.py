@@ -6,6 +6,7 @@ renderers, ``pdf`` and ``slides``, decide how it looks but never what it says.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -16,7 +17,7 @@ from neuroptra import clock, engine
 from neuroptra.db import Session
 from neuroptra.deps import ItemContext
 from neuroptra.errors import invalid
-from neuroptra.models import Case, Mesh, Plan, Registration, Segmentation, Tractogram
+from neuroptra.models import AuditEntry, Case, Mesh, Plan, Registration, Segmentation, Tractogram
 from neuroptra.reports import limitations
 from neuroptra.reports.pictures import (
     IMPORTED_MODELS,
@@ -27,7 +28,7 @@ from neuroptra.reports.pictures import (
     Picture,
 )
 from neuroptra.schemas.imaging import MeshOut, MeshVersionOut
-from neuroptra.services import builds, figures, plan_content, plans, surfaces, tracts
+from neuroptra.services import builds, figures, plan_content, plans, surfaces, tissue, tracts
 from neuroptra.services.exports import cavities_of, mesh_names
 from neuroptra.services.figures import Resection, changed
 from neuroptra.services.placement import Placement
@@ -233,9 +234,29 @@ class _Basis:
         return "Simulation" if self.created else source_of(self.known, self.version.kind)
 
 
-def _review(mesh: Mesh, version_id: str, known: Provenance, masks: dict[str, tuple[str, str]]) -> str:
+def _once_approved(db: Session, case: Case) -> set[tuple[str | None, int | None]]:
+    """The surfaces that somebody has approved after a correction, each with the number of its version, unless
+    that was taken back. A surface itself keeps the last approval only, the audit trail has them all."""
+    of = AuditEntry
+    actions = ("mesh.approved", "mesh.review_withdrawn", "mesh.updated")
+    query = select(of.action, of.resource_id, of.detail).where(of.case_id == case.id, of.action.in_(actions))
+    approved: dict[str | None, set[int | None]] = {}
+    for action, mesh_id, detail in db.execute(query.order_by(of.created_at, of.seq)):
+        said, numbers = json.loads(detail), approved.setdefault(mesh_id, set())
+        if action == "mesh.approved":
+            numbers.add(said.get("version"))
+        elif action == "mesh.review_withdrawn":
+            numbers.discard(said.get("version"))
+        elif "structure" in said.get("fields", ()):
+            numbers.clear()  # they were for another structure
+    return {(mesh_id, number) for mesh_id, numbers in approved.items() for number in numbers}
+
+
+def _review(
+    mesh: Mesh, version_id: str, known: Provenance, masks: dict[str, tuple[str, str]], once: bool
+) -> str:
     """What a review says about a surface. ``masks`` has the reviews of the segmentations by their ids, each
-    with the structure that the segmentation is called.
+    with the structure that the segmentation is called. ``once``: this very version has been approved before.
 
     It holds for the voxels that somebody has looked at or, once the surface was corrected, for that
     surface. A segmentation loses it when its voxels change, so nothing tells whether an earlier state
@@ -251,7 +272,8 @@ def _review(mesh: Mesh, version_id: str, known: Provenance, masks: dict[str, tup
     if known.corrected and mesh.reviewed_version_id != version_id:
         # Only the last approval of a correction is stored. An earlier version can have had its own
         newest = mesh.current_version_id == version_id
-        return REVIEW["unreviewed"] if newest or mesh.reviewed_version_id is None else NOT_KNOWN
+        never = not once and (newest or mesh.reviewed_version_id is None)
+        return REVIEW["unreviewed"] if never else NOT_KNOWN
     return REVIEW["approved" if known.corrected else status]
 
 
@@ -362,11 +384,14 @@ def _not_in_model(db: Session, case: Case, bases: Sequence[_Basis]) -> list[str]
     ]
 
 
-def _left_behind(db: Session, case: Case) -> list[str]:
-    """The fiber tracts that lie where their series lay before it was placed anew."""
-    behind = tracts.left_behind(db, case.id)
+def _misplaced(db: Session, case: Case) -> tuple[list[str], list[str]]:
+    """The fiber tracts of series without a known place, and those that lie where their series lay before."""
     query = select(Tractogram).where(Tractogram.case_id == case.id).order_by(Tractogram.created_at)
-    return [item.name for item in db.scalars(query) if item.id in behind]
+    found = db.scalars(query).all()
+    unaligned, outdated = tracts.misplaced(found, Placement(db, case))
+    return [item.name for item in found if item.id in unaligned], [
+        item.name for item in found if item.id in outdated
+    ]
 
 
 def _checks(
@@ -375,17 +400,16 @@ def _checks(
     series: Sequence[ImageSeries],
     case: Case,
     absent: Sequence[str],
-    unsized: Sequence[str],
-    tracts: Sequence[str],
+    unknown: Sequence[tuple[str, str]],
+    tracts: tuple[Sequence[str], Sequence[str]],
 ) -> list[str]:
-    """What has to be settled before anybody relies on this plan. ``unsized`` are the tumors of which it does
-    not tell how much is left, and ``tracts`` those that were left behind when their series was moved."""
+    """What has to be settled before anybody relies on this plan. ``unknown`` are the tumors of which nothing
+    tells how much is left, each with the reason, and ``tracts`` those of series without a known place and
+    those that were left behind when their series was moved."""
     found = _out_of_date(content.steps)
-    if unsized:
-        found.append(
-            "Resized by hand, and the plan does not tell in which size surgery took place: "
-            f"{_listed(unsized)}. The residual volume and the extent of resection are not known."
-        )
+    for reason in dict.fromkeys(reason for _, reason in unknown):
+        names = _listed([name for name, why in unknown if why == reason])
+        found.append(f"The residual volume and the extent of resection of {names} are not known: {reason}.")
     anatomy = [item for item in bases if not item.planned]
     reviews: dict[str, list[str]] = {}
     for item in anatomy:
@@ -406,7 +430,8 @@ def _checks(
     if unsure := reviews.get(NOT_KNOWN):
         found.append(f"Nothing says whether the reconstruction in the plan was reviewed: {_listed(unsure)}.")
     changed = [item for item in anatomy if item.known.changed]
-    moved = [item for item in anatomy if item.known.moved and item.mesh.origin != "imported"]
+    # A piece that the plan has made lies where the surface lies that it was cut from
+    moved = [item for item in bases if item.known.moved and item.mesh.origin != "imported"]
     imported = [item for item in anatomy if item.known.moved and item.mesh.origin == "imported"]
     either = [item for item in anatomy if item.known.outdated and item not in (*changed, *moved, *imported)]
     for words, old in (
@@ -417,12 +442,18 @@ def _checks(
     ):
         if old:
             found.append(f"{words}: {_listed([item.mesh.name for item in old])}.")
-    if tracts:
+    unaligned, outdated = tracts
+    if outdated:
         found.append(
             "The series was moved after these fiber tracts were imported, so they lie at the earlier place. "
-            f"Margins to them were measured there: {_listed(tracts)}."
+            f"Margins to them were measured there: {_listed(outdated)}."
         )
-    if apart := [item.mesh.name for item in anatomy if item.known.aligned is False]:
+    if unaligned:
+        found.append(
+            "These fiber tracts were imported for images that are not aligned with the reference images, so "
+            f"nothing confirms their place or the margins to them: {_listed(unaligned)}."
+        )
+    if apart := [item.mesh.name for item in bases if item.known.aligned is False]:
         found.append(
             "Made from images that are not aligned with the reference images, so nothing confirms the place: "
             f"{_listed(apart)}."
@@ -573,10 +604,12 @@ def gather(
     resized, doubled = figures.about_sizes(db, case, used_versions)
     masks = select(Segmentation.id, Segmentation.review_status, Segmentation.structure)
     reviews = {row[0]: (row[1], row[2]) for row in db.execute(masks.where(Segmentation.case_id == case.id))}
+    approved = _once_approved(db, case)
     bases = []
     for mesh, present in zip(used, presented, strict=True):
         version, about = based[mesh.id], known[based[mesh.id].id]
-        review = _review(mesh, version.id, about, reviews)
+        once = (mesh.id, versions[version.id].number) in approved
+        review = _review(mesh, version.id, about, reviews, once)
         planned = mesh.origin == "simulation" and not builds.was_built(mesh)
         size, twice = resized.get(version.id, ""), mesh.id in doubled
         bases.append(_Basis(present, version, about, review, size, twice, planned))
@@ -593,7 +626,8 @@ def gather(
         else:
             general.append(picture)
 
-    resections, unsized = figures.resections(content, meshes, volumes, doubled, simulated)
+    recorded = tissue.recorded(db, case, shown)
+    resections, unknown = figures.resections(content, meshes, volumes, doubled, simulated, recorded)
     origins = {mesh.id: mesh.origin for mesh in meshes}
     steps = [
         StepReport(
@@ -636,16 +670,14 @@ def gather(
         chapters=wanted,
         steps=steps,
         pictures=general,
-        resections=[item for item in resections[-1] if item.residual_ml != item.original_ml]
-        if resections
-        else [],
+        resections=[item for item in resections[-1] if item.share != 0] if resections else [],
         trajectories=trajectories,
         original=[value for value in content.measurements if not value.simulated],
         simulated=[value for value in content.measurements if value.simulated],
         structures=_structures(bases, content, placements, volumes),
         series=series,
         checks=_checks(
-            content, bases, series, case, _not_in_model(db, case, bases), unsized, _left_behind(db, case)
+            content, bases, series, case, _not_in_model(db, case, bases), unknown, _misplaced(db, case)
         ),
         limitations=limitations.listed(
             coarsest_mm=max((item.coarsest_mm for item in series), default=None),

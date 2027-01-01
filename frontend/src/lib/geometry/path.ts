@@ -2,8 +2,8 @@
 import { requireClosed } from './audit';
 import { NearestPoint, nearestOnTriangle, treeOf, visitSegment, type TriangleTree } from './bvh';
 import { GeometryError, type ClosestPair } from './contract';
-import { windingNumber } from './intersections';
 import type { MeshData, Vec3 } from './mesh';
+import { isInside } from './overlap';
 import { IN_PLANE, MISSES, segmentCrossing } from './predicates';
 import { planeParameter, segmentDistance } from './segments';
 import { assertMesh, assertNotEmpty, assertPoint } from './validate';
@@ -135,7 +135,8 @@ export function pathInside(path: Vec3[], mesh: MeshData): { fromMm: number; toMm
   assertPath(path);
   assertMesh(mesh);
   assertNotEmpty(mesh, 'This object');
-  const tree = treeOf(requireClosed(mesh, 'This object'));
+  const closed = requireClosed(mesh, 'This object');
+  const tree = treeOf(closed);
   const { corners } = tree;
   const stretches: { fromMm: number; toMm: number }[] = [];
   let start = 0;
@@ -154,7 +155,7 @@ export function pathInside(path: Vec3[], mesh: MeshData): { fromMm: number; toMm
       const [from, to] = [crossings[k - 1], crossings[k]];
       if ((to - from) * length < 1e-6) continue; // the same crossing, reported by neighboring triangles
       const middle = (from + to) / 2;
-      if (windingNumber(tree, px + middle * (qx - px), py + middle * (qy - py), pz + middle * (qz - pz)) === 0) continue;
+      if (!isInside(closed, px + middle * (qx - px), py + middle * (qy - py), pz + middle * (qz - pz))) continue;
       const last = stretches[stretches.length - 1];
       const fromMm = start + from * length;
       if (last && fromMm - last.toMm < 1e-5) last.toMm = start + to * length;

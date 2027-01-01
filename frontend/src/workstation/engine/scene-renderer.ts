@@ -14,6 +14,7 @@
 import * as THREE from 'three';
 import type { Vec3 } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
+import { wallsAmong } from '@/lib/geometry/walls';
 import { along, dot, perpendicular, scale } from '@/lib/vec';
 import type { Sphere, ViewProjection } from './camera';
 import { asShown, screenQuad, type Gpu } from './gpu';
@@ -731,15 +732,8 @@ function cutFace(item: Shape, origin: Vec3, dir: Vec3, walls: PickHit[]): PickHi
   const p = along(origin, dir, at);
   if (isClipped(item.clips.filter((clip) => clip !== plane), p)) return null;
   const distance = Math.hypot(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]);
-  // Inside, more walls lead out than in. At an edge or a corner the ray meets several triangles, which are one wall all the same.
-  let [depth, last] = [0, -Infinity];
-  const met = new Set<boolean>();
-  for (const wall of walls.filter((w) => w.distance >= distance).sort((a, b) => a.distance - b.distance)) {
-    if (wall.distance - last > 1e-4) met.clear();
-    last = wall.distance;
-    if (!met.has(wall.back)) depth += wall.back ? 1 : -1;
-    met.add(wall.back);
-  }
+  // Inside, more walls lead out than in.
+  const depth = walls.reduce((sum, wall) => (wall.distance < distance ? sum : sum + (wall.back ? 1 : -1)), 0);
   if (depth === 0) return null;
   return { id: item.id, point: p, normal: scale(plane.normal, -1), face: -1, distance, back: false };
 }
@@ -749,7 +743,7 @@ export function raycast(items: Shape[], origin: Vec3, dir: Vec3): PickHit[] {
   const hits: PickHit[] = [];
   const cuts: { hit: PickHit; radius: number }[] = [];
   for (const item of items) {
-    const walls: PickHit[] = [];
+    const met: PickHit[] = [];
     const world = new THREE.Matrix4().fromArray(item.matrix);
     inverse.copy(world).invert();
     threeRay.origin.set(...origin).applyMatrix4(inverse);
@@ -762,8 +756,9 @@ export function raycast(items: Shape[], origin: Vec3, dir: Vec3): PickHit[] {
       // Normals transform with the inverse transpose; for rigid and uniform scaling this is the rotation.
       direction.copy(hit.face.normal).applyMatrix3(normalMatrix(world)).normalize();
       const n = direction.toArray() as Vec3;
-      walls.push({ id: item.id, point: p, normal: n, face: hit.faceIndex, distance: Math.hypot(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]), back: dot(n, dir) > 0 });
+      met.push({ id: item.id, point: p, normal: n, face: hit.faceIndex, distance: Math.hypot(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]), back: dot(n, dir) > 0 });
     }
+    const walls = wallsAmong(item.mesh.data, met.sort((a, b) => a.distance - b.distance));
     const cut = item.clips.length && isCapped(item) ? cutFace(item, origin, dir, walls) : null;
     if (cut) cuts.push({ hit: cut, radius: item.mesh.sphere.radius });
     hits.push(...walls.filter((wall) => !isClipped(item.clips, wall.point)));

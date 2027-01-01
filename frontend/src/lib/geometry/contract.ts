@@ -139,8 +139,8 @@ export interface RepairReport {
   resolvedNonManifoldVertices: number;
   filledHoles: number;
   removedComponents: number;
-  /** Open pieces that enclosed nothing beside a closed surface */
-  removedLoosePieces?: number;
+  /** Open pieces that enclosed nothing beside a closed surface, and their area */
+  removedLoosePieces?: { count: number; areaMm2: number };
   /** The surface was closed and would have been open, or enclosed something else. At most parts that were inside out were turned. */
   leftAsItWas?: true;
   /** Parts overlap and share edges, and nothing tells them apart: the surface was returned as it was */

@@ -364,7 +364,7 @@ def prefer(db: Session, plan: Plan, preferred: bool) -> None:
     plan.is_preferred = preferred
 
 
-def present(plan: Plan, data: Data | None = None) -> PlanOut:
+def present(plan: Plan, reference_series_id: str | None, data: Data | None = None) -> PlanOut:
     return PlanOut(
         id=plan.id,
         case_id=plan.case_id,
@@ -376,6 +376,7 @@ def present(plan: Plan, data: Data | None = None) -> PlanOut:
         revision=plan.revision,
         stage_count=plan.stage_count,
         is_preferred=plan.is_preferred,
+        reference_series_id=reference_series_id,
         created_by=PersonRef(id=plan.author.id, full_name=plan.author.full_name),
         created_at=plan.created_at,
         updated_at=plan.updated_at,

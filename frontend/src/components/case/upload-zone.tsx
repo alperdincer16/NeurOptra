@@ -4,11 +4,12 @@ import { FileUp, FolderUp, Upload as UploadIcon } from 'lucide-react';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Button, SelectField, Switch, toast } from '@/components/ui';
 import type { Case, Sequence, Series, UploadOptions } from '@/lib/api/types';
-import { formatBytes, plural } from '@/lib/format';
+import { formatBytes, formatDateTime, plural } from '@/lib/format';
 import { fromDrop, fromInput, looksLikeMesh, looksLikeTract, type Selection } from '@/lib/files';
 import { sequenceOptions } from '@/lib/labels';
-import { describeSeries } from '@/lib/series';
+import { describeSeries, isMoved } from '@/lib/series';
 import { startUpload } from '@/lib/uploads';
+import { alignmentWarning } from './series-list';
 
 /** Calls back with files dropped anywhere on the page, and says whether files are being dragged over it. */
 export function useFileDrop(onFiles: (selection: Selection) => void): boolean {
@@ -105,11 +106,22 @@ export function UploadZone({ item, series, busy }: { item: Case; series: Series[
 }
 
 /** Chooses the images that files without an image of their own belong to. What was made in the space of a series lies where that series lies. */
-function BelongsTo({ kind, series, value, onChange }: { kind: UploadOptions['kind']; series: Series[]; value: string; onChange: (id: string) => void }) {
-  const options = series.map((entry) => ({ value: entry.id, label: describeSeries(entry) }));
-  if (kind === 'mask') return <SelectField label="Drawn on series" value={value} onChange={onChange} options={options} />;
+function BelongsTo({ kind, series, apart, referenceId, value, onChange }: { kind: UploadOptions['kind']; series: Series[]; apart: boolean; referenceId: string | null; value: string; onChange: (id: string) => void }) {
+  const names = series.map(describeSeries);
+  const options = series.map((entry, i) => ({
+    value: entry.id,
+    label: names[i],
+    // Scans of two days often have the same name
+    ...(names.indexOf(names[i]) !== names.lastIndexOf(names[i]) && {
+      description: `${entry.id === referenceId ? 'Reference series' : `Number ${i + 1} in the list`}, imported ${formatDateTime(entry.created_at)}`,
+    }),
+  }));
+  if (kind === 'mask') {
+    const found = { value: '', label: 'Found by its grid', description: 'The series that the file names, or one with the same voxel grid' };
+    return <SelectField label="Drawn on series" value={value} onChange={onChange} placeholder={found.label} options={options.length > 1 ? [found, ...options] : options} />;
+  }
   if (kind === 'activation') return <SelectField label="Belongs to series" hint="The series it was calculated from. The map lies where that series lies and moves with it. Leave this open if the series is not in the case." value={value} onChange={onChange} options={options} />;
-  return <SelectField label="Belongs to series" hint="The series in whose space it was made. If that series was aligned with the reference series, this file is moved with it. If the series is aligned later, the file stays where it is. Upload it again then." value={value} onChange={onChange} options={options} />;
+  return <SelectField label="Belongs to series" hint={`The series in whose space it was made. If that series was aligned with the reference series, this file is moved with it. If the series is aligned later, the file stays where it is. Upload it again then.${apart ? ' Leave this open if the series is not in the case. Nothing tells then whether the file lies in the right place.' : ''}`} value={value} onChange={onChange} options={options} />;
 }
 
 export function Review({ item, series, selection, onAdd, onDone, over }: { item: Case; series: Series[]; selection: Selection; onAdd: (selection: Selection) => void; onDone: () => void; over: boolean }) {
@@ -123,8 +135,10 @@ export function Review({ item, series, selection, onAdd, onDone, over }: { item:
   const bytes = files.reduce((sum, { file }) => sum + file.size, 0);
   const meshes = files.some(({ path }) => looksLikeMesh(path));
   const needsReference = kind !== 'auto';
-  // Nothing is suggested for a map: with the wrong series it would lie in the wrong place without a word
-  const reference = chosen ?? (kind === 'activation' ? '' : item.reference_series_id ?? series[0]?.id ?? '');
+  // Nothing is suggested for a map or a mask: with the wrong series it would lie in the wrong place without a word. So would a surface or a tract, unless all series lie in one place
+  const apart = series.some((entry) => isMoved(entry) || alignmentWarning(entry));
+  const open = kind === 'activation' || (kind === 'mask' && series.length > 1) || (kind === 'auto' && apart);
+  const reference = chosen || (open ? '' : item.reference_series_id ?? series[0]?.id ?? '');
   // Surfaces and tracts are recognized without a word, but nothing in them says to which images they belong
   const belongsToSeries = needsReference || (series.length > 0 && files.some(({ path }) => looksLikeMesh(path) || looksLikeTract(path)));
 
@@ -174,7 +188,7 @@ export function Review({ item, series, selection, onAdd, onDone, over }: { item:
           {!needsReference && (
             <SelectField label="Sequence" hint="Only if the files do not say it, e.g. NIfTI" value={sequence} onChange={(value) => setSequence(value as Sequence | 'auto')} options={[{ value: 'auto', label: 'Recognize automatically' }, ...sequenceOptions]} />
           )}
-          {belongsToSeries && series.length > 0 && <BelongsTo kind={kind} series={series} value={reference} onChange={setChosen} />}
+          {belongsToSeries && series.length > 0 && <BelongsTo kind={kind} series={series} apart={apart} referenceId={item.reference_series_id} value={reference} onChange={setChosen} />}
           {meshes && (
             <>
               <SelectField label="Surface coordinates" value={space} onChange={(value) => setSpace(value as typeof space)} options={[{ value: 'auto', label: 'As stated in the file' }, { value: 'RAS', label: 'RAS', description: 'x to the right, y to the front' }, { value: 'LPS', label: 'LPS', description: 'x to the left, y to the back, as in DICOM' }]} />
@@ -186,7 +200,7 @@ export function Review({ item, series, selection, onAdd, onDone, over }: { item:
 
       <div className="mt-5 flex justify-end gap-2">
         <Button onClick={onDone}>Cancel</Button>
-        <Button variant="primary" onClick={start} disabled={needsReference && !(reference || (kind === 'activation' && series.length))}>Start upload</Button>
+        <Button variant="primary" onClick={start} disabled={needsReference && !series.length}>Start upload</Button>
       </div>
     </div>
   );

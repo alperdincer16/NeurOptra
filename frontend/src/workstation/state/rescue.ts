@@ -6,12 +6,14 @@
  */
 import { api, ApiError } from '@/lib/api/client';
 import type { Measurement, Mesh, MeshVersion, PlanData, PlanStage } from '@/lib/api/types';
+import { IDENTITY } from '@/lib/vec';
 import { session } from '../session';
 import { findMesh } from './case';
 import { dropStructure, putMeshes, uploaded } from './corrections';
 import { finalId } from './ids';
 import { applyIds, localVersions, usePlan, type VersionInfo } from './plan';
 import { newId, referencedIds } from './plan-data';
+import { heldBy, noteVersions } from './tissue';
 
 /** Adds the versions that a state of the plan uses of each structure. */
 function addVersions(byMesh: Map<string, Set<string>>, data: PlanData): void {
@@ -46,7 +48,10 @@ export const absent = (error: unknown): null => {
 };
 /** The versions of a structure on the server, oldest first. Null when it no longer has the structure. */
 const storedVersions = (meshId: string): Promise<MeshVersion[] | null> =>
-  api.meshes.versions(meshId).then((versions) => [...versions].sort((a, b) => a.number - b.number), absent);
+  api.meshes.versions(meshId).then((versions) => {
+    noteVersions(versions);
+    return [...versions].sort((a, b) => a.number - b.number);
+  }, absent);
 /** What this window knows of the versions of a structure, oldest first */
 function rememberedVersions(mesh: Mesh, used: Iterable<string>): MeshVersion[] {
   const operations = usePlan.getState().document.data.stages.flatMap((stage) => stage.operations);
@@ -83,7 +88,9 @@ function referTo(renewed: Map<string, Renewed>, shapes: Map<string, string>): vo
       const parent = version.parent_version_id ?? '';
       return { ...version, id: shapes.get(version.id)!, mesh_id: copy ?? mesh.id, plan_id: null, parent_version_id: shapes.get(parent) ?? (there.has(parent) ? parent : null) };
     });
-    for (const version of own) surfaces.push([version.id, { mesh_id: version.mesh_id, kind: 'simulated', label: version.label, parent: version.parent_version_id }]);
+    // The new shapes are those of before, and so is what they are made of.
+    const tissue = new Map(versions.map(({ id }) => [shapes.get(id), heldBy({ mesh_id: mesh.id, version_id: id, transform: IDENTITY })]));
+    for (const version of own) surfaces.push([version.id, { mesh_id: version.mesh_id, kind: 'simulated', label: version.label, parent: version.parent_version_id, tissue: tissue.get(version.id) }]);
     if (!copy) continue;
     const copyOf = (version: MeshVersion): MeshVersion => own.find((v) => v.id === shapes.get(version.id)) ?? own[0] ?? { ...version, mesh_id: copy };
     map.set(mesh.id, copy);

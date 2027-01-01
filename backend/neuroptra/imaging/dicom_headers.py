@@ -711,8 +711,10 @@ def read_headers(items: list[InputFile], report: Any, allowed: int | None = None
         # Some programs give the same UID to all images of a series, or to those of several series
         place, count = (text_of(file.dataset, key) for key in ("ImagePositionPatient", "InstanceNumber"))
         image = file.sop_uid, file.series, place, count
+        segmentation = file.sop_class in (SEGMENTATION, LABEL_MAP)
         if file.sop_uid and image in seen:
-            headers.duplicates += 1
+            if not segmentation:  # dicom_seg.py says it itself, once it has found a sound copy
+                headers.duplicates += 1
             seen[image].copies.append(item)
             continue
         seen[image] = file
@@ -720,5 +722,5 @@ def read_headers(items: list[InputFile], report: Any, allowed: int | None = None
         if any(person):
             headers.patients.add(person)
         headers.study_dates.setdefault(file.study, date)
-        (headers.segmentations if file.sop_class in (SEGMENTATION, LABEL_MAP) else headers.files).append(file)
+        (headers.segmentations if segmentation else headers.files).append(file)
     return headers

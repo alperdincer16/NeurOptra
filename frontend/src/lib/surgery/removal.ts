@@ -3,7 +3,7 @@
  * of its own, and how much was taken out of all of them together.
  */
 import { GeometryError, type ToolSolid } from '@/lib/geometry/contract';
-import { fromManifold, withManifold, type Manifold } from '@/lib/geometry/manifold';
+import { fromManifold, volumeOf, withManifold, type Manifold } from '@/lib/geometry/manifold';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { assertMesh } from '@/lib/geometry/validate';
 
@@ -28,19 +28,19 @@ export interface Removals {
 export async function removeTools(targets: MeshData[], tools: ToolSolid[]): Promise<Removals> {
   if (tools.length === 0) throw new GeometryError('no_selection', 'No tool was placed.');
   for (const target of targets) assertMesh(target);
-  return withManifold(({ wasm, solid, space, tool, keep }) => {
+  return withManifold(({ wasm, body, space, apply, meshOf, tool, keep }) => {
     const solids = tools.map((shape) => tool(shape));
     const cutter = solids.length === 1 ? solids[0] : keep(wasm.Manifold.union(solids));
     const taken: Manifold[] = [];
     const parts = targets.map((target): Removals['parts'][number] => {
       const overlap = keep(space(target).intersect(cutter));
       // Measured on the overlap itself: the difference of the volumes before and after is noise for a small cut in a large structure.
-      const removedMm3 = overlap.isEmpty() ? 0 : overlap.volume();
+      const removedMm3 = volumeOf(overlap);
       if (removedMm3 < NOISE_MM3) return 'untouched';
-      const after = keep(solid(target).subtract(cutter));
-      if (after.isEmpty()) return 'nothing-left';
+      const [after] = apply([body(target)], (solid) => [solid.subtract(cutter)]);
+      if (after.inside.isEmpty()) return 'nothing-left';
       taken.push(overlap);
-      return { mesh: fromManifold(after), removed: fromManifold(overlap), removedMm3 };
+      return { mesh: meshOf(after), removed: fromManifold(overlap), removedMm3 };
     });
     const totalMm3 = taken.length === 0 ? 0 : taken.length === 1 ? taken[0].volume() : keep(wasm.Manifold.union(taken)).volume();
     return { parts, totalMm3 };

@@ -3,7 +3,7 @@ import type { ToolSolid } from '@/lib/geometry/contract';
 import { createGeometryEngine } from '@/lib/geometry/engine';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
-import { box, flipped, icosphere } from '@/lib/geometry/testing/shapes';
+import { box, flipped, icosphere, warped } from '@/lib/geometry/testing/shapes';
 import { along, normalize } from '@/lib/vec';
 import { solidIntervals } from './chart';
 import { burrDepth, depthFrom, leadingPoints, limitedBite } from './depth';
@@ -68,6 +68,29 @@ describe('stretches of a line inside a surface whose parts overlap', () => {
     expect(solidIntervals(both, [0, 0, 5], [0, 0, 1])).toEqual([[0, 5]]);
     expect(solidIntervals(mergeMeshes([icosphere(10, 4), icosphere(8, 4, [0, 0, 6])]), [0, 0, 30], DOWN)).toEqual([[16, 40]]);
   });
+
+  it('count a wall for each part that has one there, and only once where the line meets an edge of it', () => {
+    // Bone of 10 mm that has its outer table of 3 mm as a part of its own, seen from below that table
+    const bone = mergeMeshes([slab(0, 10), slab(7, 10)]);
+    for (const x of [0.3, 0]) {
+      expect(solidIntervals(bone, [x, 0, 5], [0, 0, 1])).toEqual([[0, 5]]);
+      expect(solidIntervals(bone, [x, 0, 5], DOWN)).toEqual([[0, 5]]);
+      expect(solidIntervals(bone, [x, 0, 8], [0, 0, 1])).toEqual([[0, 2]]);
+      expect(solidIntervals(bone, [x, 0, -5], [0, 0, 1])).toEqual([[5, 15]]);
+    }
+  });
+
+  it('are none where a cavity reaches through the outer wall', () => {
+    // From inside of the cavity: the outer wall of the bone comes first, and 0.3 mm behind it that of the cavity.
+    const thin = mergeMeshes([slab(0, 10), flipped(slab(-20, 10.3))]);
+    expect(solidIntervals(thin, [0.3, 0.2, 5], [0, 0, 1])).toEqual([]);
+    expect(solidIntervals(thin, [0.3, 0.2, 20], DOWN)).toEqual([]);
+    // The same in bone of one piece: its lower wall is raised through the upper one in the middle.
+    const plate = warped(box([40, 40, 2], 8), (x, y, z) => [x, y, z < 0 && Math.hypot(x, y) < 12 ? 2 : z]);
+    expect(solidIntervals(plate, [0.3, 0.2, -5], [0, 0, 1])).toEqual([]);
+    expect(solidIntervals(plate, [0.3, 0.2, 5], DOWN)).toEqual([]);
+    expect(solidIntervals(plate, [18, 0.2, -5], [0, 0, 1])).toEqual([[4, 6]]);
+  });
 });
 
 describe('depth of a burr below the surface as it was', () => {
@@ -83,6 +106,20 @@ describe('depth of a burr below the surface as it was', () => {
     const still = (center: Vec3): ToolSolid => ball(center, 2);
     expect(limitedBite(still, { center: [0.3, 0.2, 5.5], from: null }, DOWN, 1, 5, [both])).toBeNull();
     expect(limitedBite(still, { center: [0.3, 0.2, 7.5], from: null }, DOWN, 1, 5, [both])).not.toBeNull();
+  });
+
+  it('is that of the whole bone where its tables are parts of their own', () => {
+    const bone = box([40, 40, 10], 4, [0, 0, 5]);
+    const [outer, inner] = [box([40, 40, 3], 4, [0, 0, 8.5]), box([40, 40, 3], 4, [0, 0, 1.5])];
+    for (const parts of [[bone], [bone, outer], [bone, inner], [bone, outer, inner]]) {
+      const before = [mergeMeshes(parts)];
+      for (const depth of [1, 2.5, 4, 5, 6.5, 8, 9.5]) expect(burrDepth(ball([0.3, 0.2, 10 - depth + 2], 2), DOWN, before), `${parts.length} parts, ${depth} mm`).toBeCloseTo(depth, 3);
+      const still = (center: Vec3): ToolSolid => ball(center, 2);
+      for (const limit of [3, 5]) {
+        expect(limitedBite(still, { center: [0.3, 0.2, 12.1 - limit], from: null }, DOWN, 1, limit, before)).not.toBeNull();
+        expect(limitedBite(still, { center: [0.3, 0.2, 11 - limit], from: null }, DOWN, 1, limit, before)).toBeNull();
+      }
+    }
   });
 
   it('counts from the surface the drill came through, also where the far surface is nearer', () => {

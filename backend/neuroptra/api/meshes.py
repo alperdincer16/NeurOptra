@@ -35,12 +35,15 @@ from neuroptra.schemas.imaging import (
     MeshVersionOut,
     RestoreMeshIn,
     SegmentationOut,
+    TissueRecord,
     TractogramOut,
     TractogramPatch,
     VoxelizeIn,
 )
 from neuroptra.services import builds, masking, masks, removal, surfaces, tracts
+from neuroptra.services.placement import Placement
 from neuroptra.services.quota import require_room
+from neuroptra.services.tissue import Tissue
 
 router = APIRouter()
 
@@ -54,6 +57,19 @@ def _plan_of_case(ctx: CaseContext, plan_id: str) -> Plan:
     if plan is None or plan.case_id != ctx.case.id:
         raise invalid("This case has no such plan.", field="plan_id")
     return plan
+
+
+def _tissue_of_case(ctx: CaseContext, given: TissueRecord | None, simulated: bool) -> Tissue | None:
+    """What the workstation says that a surface has of the tumors of this case."""
+    if given is None:
+        return None
+    if not simulated:
+        raise invalid("Only a surface that a plan makes says what it has of a tumor.", field="tissue")
+    tumors = tuple(dict.fromkeys(given.tumors))
+    query = select(Mesh.id).where(Mesh.case_id == ctx.case.id, Mesh.id.in_(tumors))
+    if len(ctx.db.scalars(query).all()) < len(tumors):
+        raise invalid("This case has no such mesh.", field="tissue.tumors")
+    return Tissue(given.scale, tumors, given.other)
 
 
 def _geometry_form(form: tuple[str, bytes], ctx: CaseContext) -> tuple[bytes, MeshGeometry]:
@@ -92,10 +108,13 @@ def create_mesh(ctx: CaseEdit, form: Annotated[tuple[str, bytes], Depends(_new_m
         parent = ctx.db.get(Mesh, meta.parent_mesh_id)
         if parent is None or parent.case_id != ctx.case.id:
             raise invalid("This case has no such mesh.", field="parent_mesh_id")
+    tissue = _tissue_of_case(ctx, meta.tissue, meta.origin == "simulation")
     ctx.db.commit()
     raw, geometry = _geometry_form(form, ctx)
+    stored = surfaces.store(ctx.storing(), geometry, raw=raw)
+    stored.tissue = tissue
     made = surfaces.create(
-        surfaces.store(ctx.storing(), geometry, raw=raw),
+        stored,
         case_id=ctx.case.id,
         name=meta.name,
         structure=meta.structure,
@@ -109,6 +128,9 @@ def create_mesh(ctx: CaseEdit, form: Annotated[tuple[str, bytes], Depends(_new_m
         parent_mesh_id=meta.parent_mesh_id,
     )
     ctx.lock_case()
+    if meta.origin == "simulation" and meta.parent_mesh_id is not None:
+        whole = ctx.db.get(Mesh, meta.parent_mesh_id)
+        made.version.quality |= builds.for_piece(ctx.db, whole) if whole else {}
     mesh = made.insert(ctx.db)
     require_room(ctx.db, ctx.rt.settings, ctx.case.owner_id)
     if meta.origin == "imported":  # simulated objects appear in the trail with their plan
@@ -225,9 +247,9 @@ def _lock_to_replace(ctx: ItemContext[Mesh], known: str | None) -> Mesh:
     return mesh
 
 
-def _reuse(ctx: ItemContext[Mesh], digest: str, kind: str) -> MeshVersion | None:
+def _reuse(ctx: ItemContext[Mesh], digest: str, kind: str, tissue: Tissue | None) -> MeshVersion | None:
     """The version that already has this geometry. A correction makes it the current one."""
-    existing = surfaces.same_geometry(ctx.db, ctx.item.id, digest, current=kind == "edited")
+    existing = surfaces.same_geometry(ctx.db, ctx.item.id, digest, current=kind == "edited", record=tissue)
     if existing is not None and kind == "edited" and ctx.item.current_version_id != existing.id:
         ctx.item.current_version_id = existing.id
         ctx.item.updated_at = clock.utcnow()
@@ -257,6 +279,7 @@ def create_version(
     parent = db.get(MeshVersion, meta.parent_version_id)
     if parent is None or parent.mesh_id != ctx.item.id:
         raise invalid("This mesh has no such version.", field="parent_version_id")
+    tissue = _tissue_of_case(ctx, meta.tissue, meta.kind == "simulated")
     original = db.get_one(MeshVersion, ctx.item.original_version_id)
     original_blob = db.get_one(Blob, original.geometry_blob_id)
     notes = surfaces.size_notes(parent, partial(db.get, MeshVersion)) if meta.kind == "edited" else ()
@@ -270,17 +293,18 @@ def create_version(
         return _lock_to_replace(ctx, meta.base_version_id) if meta.kind == "edited" else ctx.lock()
 
     lock()
-    if (existing := _reuse(ctx, digest, meta.kind)) is not None:
+    if (existing := _reuse(ctx, digest, meta.kind, tissue)) is not None:
         response.status_code = 200
         return surfaces.present_version(existing)
     db.commit()
 
     stored = surfaces.store(ctx.storing(), geometry, raw=raw, notes=notes)
+    stored.tissue = tissue
     if meta.kind == "edited":
         # Simulated steps are not compared: they are meant to differ, and it can take a minute
         surfaces.compare(stored, geometry, surfaces.read_geometry(ctx.vault, original_blob))
     mesh = lock()  # nothing held the model since it was looked at above
-    if (existing := _reuse(ctx, digest, meta.kind)) is not None:  # a parallel request was faster
+    if (existing := _reuse(ctx, digest, meta.kind, tissue)) is not None:  # a parallel request was faster
         ctx.vault.discard()
         response.status_code = 200
         return surfaces.present_version(existing)
@@ -359,8 +383,8 @@ def voxelize(body: VoxelizeIn, ctx: MeshEdit) -> SegmentationOut:
 @router.get("/cases/{case_id}/tractograms", tags=["Tractograms"])
 def list_tractograms(ctx: CaseView) -> list[TractogramOut]:
     query = select(Tractogram).where(Tractogram.case_id == ctx.case.id)
-    found = ctx.db.scalars(query.order_by(Tractogram.created_at, Tractogram.id))
-    return tracts.present(ctx.db, ctx.case.id, found)
+    found = ctx.db.scalars(query.order_by(Tractogram.created_at, Tractogram.id)).all()
+    return tracts.present(found, Placement(ctx.db, ctx.case))
 
 
 @router.get("/tractograms/{tractogram_id}/geometry", tags=["Tractograms"])
@@ -392,7 +416,7 @@ def update_tractogram(body: TractogramPatch, ctx: TractogramEdit) -> TractogramO
             setattr(row, name, values[name])
         ctx.audit("tractogram.updated", "tractogram", row.id, {"fields": fields})
         ctx.touch()
-    return tracts.present(ctx.db, ctx.case.id, [row])[0]
+    return tracts.present([row], Placement(ctx.db, ctx.case))[0]
 
 
 @router.delete("/tractograms/{tractogram_id}", status_code=204, tags=["Tractograms"])

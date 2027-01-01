@@ -274,6 +274,21 @@ describe('the structures near a path', () => {
     useCase.setState({ structures: [] });
   });
 
+  it('to a tract whose place is not known say so, and are never in the color for all right', async () => {
+    const lines = streamlines([fiber(20, 0)]);
+    await openBench({}, { tracts: { cst: { lines } } });
+    const known = await panelOf(planned({ id: 'T', points: down(0) }), planned({ id: 'U', points: down(1) }));
+    expect(rowOf(known, 'cst')).toContain('text-ok');
+    expect(wordsOf(known)).not.toMatch(/Not aligned|place in doubt/);
+    useCase.setState((s) => ({ tractograms: s.tractograms.map((tract) => ({ ...tract, unaligned: true })) }));
+    const markup = panel();
+    expect(wordsOf(rowOf(markup, 'cst'))).toMatch(/^cst Not aligned 1 fibers?, none pass through \d\d\.\d$/);
+    expect(rowOf(markup, 'cst')).toContain('text-warn');
+    // The paths side by side: both margins are to this tract
+    expect(wordsOf(markup).match(/place in doubt/g)).toHaveLength(2);
+    expect(markup.match(/<tr[\s\S]*?<\/tr>/g)!.join('')).not.toContain('text-ok');
+  });
+
   it('that were kept follow a new name of the path or the structure, unless a person has named them', async () => {
     await openBench({ arteries: ARTERY });
     await panelOf(planned({ id: 'T', points: down(0) }));

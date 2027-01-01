@@ -72,9 +72,9 @@ export async function measureExposure(targetId: string): Promise<void> {
   const key = exposureKey(targetId, camera);
   const from = eyeOf(camera);
   const around = aroundOf(targetId);
+  const { background, signal } = session();
   useExposure.setState({ running: true });
   try {
-    const { background } = session();
     const mesh = await worldMesh(target);
     const blockers: MeshData[] = await Promise.all(around.map(worldMesh));
     const area = await background.visibleArea(mesh, blockers, from, 20_000);
@@ -93,12 +93,13 @@ export async function measureExposure(targetId: string): Promise<void> {
       }
       inTheWay.sort((a, b) => b.share - a.share);
     }
+    if (signal.aborted) return; // another case can be open by now
     useExposure.setState({ result: { inTheWay, key, targetId, targetName: findMesh(targetId)?.name ?? 'Target', ...area, angles: angles && { widestDeg: angles.widestDeg, narrowestDeg: angles.narrowestDeg } } });
     check();
   } catch (error) {
-    toast.error('The exposure could not be calculated', error);
+    if (!signal.aborted) toast.error('The exposure could not be calculated', error);
   } finally {
-    useExposure.setState({ running: false });
+    if (!signal.aborted) useExposure.setState({ running: false });
   }
 }
 export function keepExposure(): void {

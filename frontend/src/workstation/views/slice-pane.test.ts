@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Series, StageObject, Vec3 } from '@/lib/api/types';
+import type { Segmentation, Series, StageObject, Vec3 } from '@/lib/api/types';
 import { IDENTITY, transformPoint } from '@/lib/vec';
 import { live } from '../engine/live';
 import { prepareMesh } from '../engine/mesh-prep';
 import { GpuMesh } from '../engine/scene-renderer';
 import { sphereMesh } from '../engine/shapes';
-import type { SlicePlane } from '../engine/slice-renderer';
+import type { MaskLayer, SlicePlane } from '../engine/slice-renderer';
 import { gridCenter, gridOf, sliceRange } from '../engine/volume';
 import { resetCase, useCase } from '../state/case';
-import { resetPlan, usePlan } from '../state/plan';
+import { drawnFrom, resetPlan, usePlan } from '../state/plan';
 import { resetView, restoreView, savedView, setView, sliceAxes, view, type SliceKind } from '../state/view';
 import { registerTool } from '../tools/types';
 import type { PanePointer } from './pane';
@@ -457,6 +457,21 @@ describe('what a slice does by itself', () => {
     target.drawImage(500, 400);
     expect(load).toHaveBeenCalledTimes(1);
   });
+});
+
+it('draws the masks that are shown, except for those that do not belong to the plan of a picture', () => {
+  const drawn: number[][] = [];
+  const draw = (_plane: SlicePlane, _width: number, _height: number, _volumes: unknown, layers: MaskLayer[]) => void drawn.push(layers.flatMap(({ styles }) => styles.map(({ slot }) => slot)));
+  const volume = { has: () => true, slotOf: (id: string) => Number(id) };
+  stores.current = { gpu: { begin: () => undefined, present: () => undefined }, slices: { draw }, masks: { volumes: new Map([['T1', volume]]) }, images: { peek: () => null, state: () => ({ status: 'error' }) } };
+  useCase.setState({ series: [series('T1')], segmentations: ['1', '2', '3'].map((id) => ({ id, series_id: 'T1', color: '#ffffff' }) as Segmentation) });
+  setView({ seriesId: 'T1', hiddenMasks: { 3: true } });
+  const target = pane('axial') as unknown as { drawImage(target: null, width: number, height: number): void };
+  const picture = () => target.drawImage(null, 500, 400);
+  picture();
+  drawnFrom(usePlan.getState().document.data, new Set(['2']), picture);
+  picture();
+  expect(drawn).toEqual([[1, 2], [1], [1, 2]]);
 });
 
 describe('the text in a slice', () => {

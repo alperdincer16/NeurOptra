@@ -13,13 +13,14 @@ from typing import Literal
 
 import numpy as np
 
+from neuroptra.imaging.derived import is_projection
 from neuroptra.imaging.geometry import spacing_of
 from neuroptra.imaging.types import Capability, Volume
 from neuroptra.segmentation import ct
 from neuroptra.segmentation.catalogue import STRUCTURES
 from neuroptra.segmentation.fields import Scan, Work
 from neuroptra.segmentation.mr import LAYERED, THICK
-from neuroptra.segmentation.vessels import CT_THICKEST, THICKEST, THIN
+from neuroptra.segmentation.vessels import THICKEST
 
 Kind = Literal["classical", "atlas"]
 Worth = Literal["automated", "estimated"]
@@ -33,6 +34,7 @@ WHOLE_BODY_MM = 700.0
 SEQUENCES = ("T1", "T1C", "T2", "FLAIR")  # MR images that show the anatomy of the brain
 
 BY_HAND = "Draw it by hand."
+THEM_BY_HAND = "Draw them by hand."
 NO_MODEL = "There is no automatic method for it without an installed AI model."
 
 
@@ -102,10 +104,9 @@ def unusable(volume: Volume) -> str | None:
         return f"This series has only {dims.min()} slices. At least {MIN_SLICES} are needed."
     if spacing.max() > MAX_SPACING_MM:
         return f"The slices are {spacing.max():.0f} mm apart. At most {MAX_SPACING_MM:.0f} mm are possible."
-    if (dims * spacing).min() < (MIN_SLAB_MM if volume.sequence == "MRA" else MIN_EXTENT_MM):
-        return (
-            f"The image covers only {(dims * spacing).min():.0f} mm in one direction, too little of the body."
-        )
+    least = round(float((dims * spacing).min()))  # as it is shown: 30 slices of 1 mm can add up to 29.9999
+    if least < (MIN_SLAB_MM if volume.sequence == "MRA" else MIN_EXTENT_MM):
+        return f"The image covers only {least} mm in one direction, too little of the body."
     return None
 
 
@@ -118,9 +119,19 @@ _LOBES = tuple(
 )
 _PARTS = ("hemisphere_left", "hemisphere_right", "cerebellum", "brainstem", *_LOBES)
 
+# Automatic methods for these were tried on public scans and left out
+_VESSELS_IN_CT = Refusal(
+    "On CT, calcium, bone and contrast agent cannot be told apart reliably. Where contrast agent fills the "
+    "vessels, mark them by hand with Region growing and Threshold."
+)
+_VEINS_IN_MR = Refusal(
+    "In images like this one, automatic methods miss parts of the sinuses and take bright tissue beside them "
+    "for a sinus. Mark the vessels by hand with Region growing and Threshold."
+)
+
 _ALWAYS_BY_HAND: dict[str, Refusal] = {
     "veins": Refusal(f"No method here tells veins from arteries reliably. {BY_HAND}"),
-    "venous_sinuses": Refusal(f"No method here finds their borders reliably in this image. {BY_HAND}"),
+    "venous_sinuses": Refusal(f"No method here finds their borders reliably. {BY_HAND}"),
     "cranial_nerves": Refusal(f"They are too thin for a reliable automatic method. {BY_HAND}"),
     "white_matter_tracts": Refusal(
         "This image does not show the direction of fibers. Import a tractography.", ("tractography",)
@@ -165,31 +176,11 @@ def _head_ct(volume: Volume) -> dict[str, Offer | Refusal]:
         else Refusal(coarse, (f"CT with slices of {ct.DURA_SLICES_MM:.0f} mm or less",)),
         "tumor": Refusal("CT does not show the border of a tumor well enough.", ("T1 with contrast agent",)),
         "edema": Refusal("CT does not show the border of an edema well enough.", ("FLAIR",)),
-        "arteries": _vessels_in_ct(volume),
+        "arteries": _VESSELS_IN_CT,
     }
     for key in _PARTS:
         found[key] = Refusal("CT does not show the borders between the parts of the brain.", ("T1 or T2",))
     return found
-
-
-def _vessels_in_ct(volume: Volume) -> Offer | Refusal:
-    thick = float(spacing_of(volume.affine).max())
-    if not ct.with_contrast(volume):  # as far as the header and the description say
-        return Refusal(
-            "In CT, arteries only show when they are filled with contrast agent. If this series was made "
-            "with it, set its sequence to CT angiography."
-        )
-    if thick > CT_THICKEST:
-        return Refusal(
-            f"Slices of {thick:.1f} mm are too thick for vessels. {BY_HAND}",
-            (f"a CT angiogram with slices of {CT_THICKEST:.1f} mm or less",),
-        )
-    return Offer(
-        "classical",
-        "automated",
-        "Found where contrast agent makes blood denser than the brain. Veins are included. Vessels in bone "
-        "or right next to it are missing.",
-    )
 
 
 def _head_mr(volume: Volume) -> dict[str, Offer | Refusal]:
@@ -232,43 +223,36 @@ def _head_mr(volume: Volume) -> dict[str, Offer | Refusal]:
     if volume.sequence not in SEQUENCES:
         other = Refusal("The brain and its parts can only be found on T1, T2 and FLAIR images.")
         found |= {key: other for key, rule in found.items() if isinstance(rule, Offer)}
-    found["arteries"] = _arteries_in_mr(volume.sequence, thick)
+    found["arteries"] = _arteries_in_mr(volume)
     return found
 
 
-def _arteries_in_mr(sequence: str, thick: float) -> Offer | Refusal:
-    if sequence == "MRV":
+def _arteries_in_mr(volume: Volume) -> Offer | Refusal:
+    if volume.sequence == "MRV":
         return Refusal(
             "This series is marked as a venogram, which shows veins. If it shows arteries, set its sequence "
-            "to MR angiography."
+            "to MR angiography.",
+            ("an MR angiogram",),
         )
-    if sequence != "MRA":
-        return Refusal("This image does not show the arteries clearly.", ("an MR or CT angiogram",))
+    if volume.sequence != "MRA":
+        return Refusal(f"This image does not show the arteries clearly. {THEM_BY_HAND}", ("an MR angiogram",))
+    if volume.metadata.get("role") == "projection" or is_projection(volume.description):
+        return Refusal(
+            "Every slice of this series shows a thick slab at once, so nothing can be measured in it. Choose "
+            "the series that it was calculated from."
+        )
+    # Compared as it is shown: tilted slices of 2 mm come as 2.0000001
+    thick = round(float(spacing_of(volume.affine).max()), 1)
     if thick > THICKEST:
         return Refusal(
-            f"Slices of {thick:.1f} mm are too thick for arteries. {BY_HAND}",
+            f"Slices of {thick:.1f} mm are too thick for arteries. {THEM_BY_HAND}",
             (f"an angiogram with slices of {THICKEST:.1f} mm or less",),
         )
     return Offer(
         "classical",
         "automated",
-        "Found where flowing blood is much brighter than the tissue around it. Small arteries and slow "
-        "flow are missing.",
-    )
-
-
-def _sinuses_in_mr(thick: float) -> Offer | Refusal:
-    """For a T1 image with contrast agent. On other images the sinuses are drawn by hand."""
-    if thick > THIN:
-        return Refusal(
-            f"Slices of {thick:.1f} mm are too thick for the sinuses. {BY_HAND}",
-            (f"T1 with contrast agent and slices of {THIN:.0f} mm or less",),
-        )
-    return Offer(
-        "classical",
-        "automated",
-        "Found where contrast agent is bright and an average head has its large sinuses. Small ones are "
-        "missing.",
+        "Found where flowing blood is much brighter than the tissue around it. Small arteries and slow flow "
+        "are missing. It does not work where the tissue around the vessels was suppressed.",
     )
 
 
@@ -290,8 +274,9 @@ def _rules(volume: Volume, others: Sequence[Volume]) -> dict[str, Offer | Refusa
     if headless is not None:
         rules.update({key: Refusal(headless) for key in cranial})
     rules.update(_ALWAYS_BY_HAND)
-    if headless is None and volume.sequence == "T1C":
-        rules["venous_sinuses"] = _sinuses_in_mr(float(spacing_of(volume.affine).max()))
+    if volume.modality == "CT" or volume.sequence in ("T1C", "MRV"):
+        reason = _VESSELS_IN_CT if volume.modality == "CT" else _VEINS_IN_MR
+        rules.update(dict.fromkeys(("veins", "venous_sinuses"), reason))
     return rules
 
 

@@ -21,9 +21,12 @@ export class UnreadablePlan extends Error {
     super(`“${name}” cannot be opened. Parts of it are missing, or it was made with another version of NeurOptra. The stored plan has not been changed.`);
   }
 }
-/** A plan as the server has it. Nothing of one that cannot be read comes onto the screen, and so nothing is stored over it. */
+/**
+ * A plan as the server has it. Nothing of one that cannot be read comes onto the screen, and so nothing is stored over it.
+ * The same holds for one that was made after another reference series was chosen: the server refuses it then.
+ */
 export async function readPlan(planId: string): Promise<Plan> {
-  const plan = await api.plans.get(planId);
+  const plan = await api.plans.get(planId, useCase.getState().case?.reference_series_id);
   if (!isReadable(plan.data)) throw new UnreadablePlan(plan.name);
   return plan;
 }

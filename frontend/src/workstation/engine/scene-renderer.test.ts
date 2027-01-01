@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec3 } from '@/lib/api/types';
+import type { MeshData } from '@/lib/geometry/mesh';
+import { mergeMeshes } from '@/lib/geometry/parts';
+import { flipped, icosphere } from '@/lib/geometry/testing/shapes';
 import { IDENTITY } from '@/lib/vec';
 import { prepareMesh } from './mesh-prep';
 import { isClipped, raycast, type HalfSpace, type SceneItem } from './scene-renderer';
@@ -43,6 +46,15 @@ describe('what a ray meets', () => {
     for (let v = 0; v < corners.length; v += 3) {
       const [x, z] = [corners[v], corners[v + 2]];
       if (Math.hypot(x, z) < 38) expect(raycast([brain], [x, 100, z], [0, -1, 0])[0].face).toBe(-1);
+    }
+  });
+
+  it('is the wall at the back in the space inside of a skull, and the cut face in its bone, also where a table of the bone is a part of its own', () => {
+    const shell = (outer: number, inner: number): MeshData => mergeMeshes([icosphere(outer, 16), flipped(icosphere(inner, 16))]);
+    for (const parts of [[], [shell(85, 82)], [shell(78, 75)], [shell(85, 82), shell(78, 75)]]) {
+      const skull = ball('skull', [0, 0, 0], 85, [front], { mesh: ((data) => ({ data, prepared: prepareMesh(data), sphere: { center: [0, 0, 0], radius: 85 } }))(mergeMeshes([shell(85, 75), ...parts])) as unknown as SceneItem['mesh'] });
+      expect(look([skull])[0], `${parts.length} tables`).toEqual({ id: 'skull', y: -75, cut: false, inside: false });
+      for (const x of [76.5, 80, 83.5]) expect(look([skull], x)[0], `${x}`).toMatchObject({ y: 0, cut: true });
     }
   });
 

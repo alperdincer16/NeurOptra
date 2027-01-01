@@ -124,7 +124,7 @@ function PlanConflict({ deleted, onClose }: { deleted: boolean; onClose: () => v
     <Dialog
       open
       size="md"
-      title={deleted ? 'This plan was deleted' : 'Somebody else changed this plan'}
+      title={deleted ? 'This plan was deleted' : 'This plan was changed elsewhere'}
       description={deleted ? 'It was deleted from another window or by another person while you had it open. Your version is still here: keep it as a new plan, or discard it.' : 'It was saved from another window or by another person after you opened it. Neither version is lost: choose how to go on.'}
       onOpenChange={(open) => !open && !busy && onClose()}
       footer={

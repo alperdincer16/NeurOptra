@@ -1,6 +1,6 @@
 /** Boolean surgery on closed solids. */
 import { GeometryError, type Plane, type ToolSolid } from './contract';
-import { fromManifold, withManifold } from './manifold';
+import { volumeOf, withManifold, type Body } from './manifold';
 import type { MeshData } from './mesh';
 import { buildToolMesh } from './tools';
 import { assertMesh, normalizedPlane } from './validate';
@@ -13,68 +13,64 @@ const NOTHING_LEFT = 'Nothing would be left of this object.';
  * is noise of this size for an object far from the origin, and would call an untouched object cut.
  */
 const NOISE_MM3 = 1e-7;
+const isNothing = ({ inside }: Body): boolean => volumeOf(inside) < NOISE_MM3;
 
 export type BooleanOperation = 'union' | 'subtract' | 'intersect';
 
 export async function booleanMeshes(a: MeshData, b: MeshData, operation: BooleanOperation): Promise<MeshData> {
   assertMesh(a, 'The first object');
   assertMesh(b, 'The second object');
-  return withManifold(({ solid, keep }) => {
-    const first = solid(a, 'The first object');
-    const second = solid(b, 'The second object');
-    if (operation === 'union') return fromManifold(keep(first.add(second)));
+  return withManifold(({ body, space, apply, meshOf }) => {
+    const both = [body(a, 'The first object'), body(b, 'The second object')];
+    if (operation === 'union') return meshOf(apply(both, (first, second) => [first.add(second)])[0]);
+    const [common] = apply(both, (first, second) => [first.intersect(second)]);
     if (operation === 'intersect') {
-      const common = keep(first.intersect(second));
-      if (common.isEmpty()) throw new GeometryError('empty_result', 'The two objects do not overlap, so they have nothing in common.');
-      return fromManifold(common);
+      if (isNothing(common)) throw new GeometryError('empty_result', 'The two objects do not overlap, so they have nothing in common.');
+      return meshOf(common);
     }
-    const common = keep(first.intersect(second));
-    if (common.isEmpty() || common.volume() < NOISE_MM3) {
-      throw new GeometryError('empty_result', 'The two objects do not overlap, so nothing was removed.');
-    }
-    const rest = keep(first.subtract(second));
-    if (rest.isEmpty()) throw new GeometryError('empty_result', `${NOTHING_LEFT} The second object covers it completely.`);
-    return fromManifold(rest);
+    if (isNothing(common)) throw new GeometryError('empty_result', 'The two objects do not overlap, so nothing was removed.');
+    const [rest] = apply([both[0]], (first) => [first.subtract(space(b))]);
+    if (isNothing(rest)) throw new GeometryError('empty_result', `${NOTHING_LEFT} The second object covers it completely.`);
+    return meshOf(rest);
   });
 }
 
 export async function subtractTools(target: MeshData, tools: ToolSolid[]): Promise<{ mesh: MeshData; removedMm3: number }> {
   assertMesh(target);
   if (tools.length === 0) throw new GeometryError('no_selection', 'No tool was placed.');
-  return withManifold(({ wasm, solid, space, tool, keep }) => {
+  return withManifold(({ wasm, body, space, apply, meshOf, tool, keep }) => {
     const solids = tools.map((shape) => tool(shape));
     const removed = solids.length === 1 ? solids[0] : keep(wasm.Manifold.union(solids));
-    const overlap = keep(space(target).intersect(removed));
-    const removedMm3 = overlap.isEmpty() ? 0 : overlap.volume();
+    const removedMm3 = volumeOf(keep(space(target).intersect(removed)));
     if (removedMm3 < NOISE_MM3) throw new GeometryError('empty_result', 'The tool does not touch this object, so nothing was removed.');
-    const after = keep(solid(target).subtract(removed));
-    if (after.isEmpty()) throw new GeometryError('empty_result', NOTHING_LEFT);
-    return { mesh: fromManifold(after), removedMm3 };
+    const [after] = apply([body(target)], (solid) => [solid.subtract(removed)]);
+    if (after.inside.isEmpty()) throw new GeometryError('empty_result', NOTHING_LEFT);
+    return { mesh: meshOf(after), removedMm3 };
   });
 }
 
 export async function splitBySolid(target: MeshData, cutter: MeshData): Promise<{ inside: MeshData; outside: MeshData }> {
   assertMesh(target);
   assertMesh(cutter, 'The cutting shape');
-  return withManifold(({ solid, keep }) => {
-    const [inside, outside] = solid(target).split(solid(cutter, 'The cutting shape')).map(keep);
-    if (inside.isEmpty()) throw new GeometryError('empty_result', 'The cutting shape does not reach this object.');
-    if (outside.isEmpty()) {
+  return withManifold(({ body, space, apply, meshOf }) => {
+    const [inside, outside] = apply([body(target)], (solid) => solid.split(space(cutter, 'The cutting shape')));
+    if (isNothing(inside)) throw new GeometryError('empty_result', 'The cutting shape does not reach this object.');
+    if (isNothing(outside)) {
       throw new GeometryError('empty_result', 'The cutting shape encloses this object completely. Make it smaller to cut through the object.');
     }
-    return { inside: fromManifold(inside), outside: fromManifold(outside) };
+    return { inside: meshOf(inside), outside: meshOf(outside) };
   });
 }
 
 export async function splitByPlane(target: MeshData, plane: Plane): Promise<{ front: MeshData; back: MeshData }> {
   assertMesh(target);
   const { normal, constant } = normalizedPlane(plane);
-  return withManifold(({ solid, keep }) => {
-    const [front, back] = solid(target).splitByPlane(normal, -constant).map(keep);
-    if (front.isEmpty() || back.isEmpty()) {
+  return withManifold(({ body, apply, meshOf }) => {
+    const [front, back] = apply([body(target)], (solid) => solid.splitByPlane(normal, -constant));
+    if (isNothing(front) || isNothing(back)) {
       throw new GeometryError('empty_result', 'The plane does not pass through this object. Move it into the object to cut.');
     }
-    return { front: fromManifold(front), back: fromManifold(back) };
+    return { front: meshOf(front), back: meshOf(back) };
   });
 }
 

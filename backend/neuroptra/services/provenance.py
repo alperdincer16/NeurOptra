@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sqlalchemy import select
@@ -36,8 +36,8 @@ _NOT_CONFIRMED = (
     "Its series is not aligned with the reference series, so its place in the case world is not confirmed."
 )
 _NEVER_CONFIRMED = (
-    "Its series was not aligned with the reference series when it was built, and was deleted since. So its "
-    "place in the case world is not confirmed."
+    "Its series was not aligned with the reference series, and was deleted since. So its place in the case "
+    "world is not confirmed."
 )
 _BEFORE = "It lies where its series lay when it was built. The series has been placed anew since."
 _IMPORTED_BEFORE = "It lies where its series lay when it was imported. The series has been placed anew since."
@@ -98,6 +98,7 @@ class Version:
     volume_ml: float | None
     parent_version_id: str | None
     bounds: list[list[float]]
+    number: int
 
     @property
     def center(self) -> tuple[float, ...]:
@@ -113,6 +114,7 @@ def versions_of(db: Session, case_id: str) -> dict[str, Version]:
         MeshVersion.volume_ml,
         MeshVersion.parent_version_id,
         MeshVersion.bounds,
+        MeshVersion.number,
     )
     return {row.id: Version(*row) for row in db.execute(columns.where(MeshVersion.case_id == case_id))}
 
@@ -128,7 +130,8 @@ class _Source:
     changed: bool | None  # whether the segmentation has others by now
     moved: bool | None  # whether their series no longer lies where it lay
     edited: Edited | None
-    aligned: bool | None = None  # whether their series was aligned then, if the version says so
+    # Whether their series was aligned when it was deleted or, if nothing says that, when they were built
+    aligned: bool | None = None
 
     @property
     def outdated(self) -> bool | None:
@@ -205,6 +208,21 @@ def _last(mesh: Mesh, behind: dict[str, list[Any]], jobs: dict[str, str]) -> str
     return _agreed(key for key, masks in behind.items() if any(mask.sha256 == known for mask in masks))
 
 
+def _now(source: builds.Source, own: Sequence[Any], series: Series | None) -> _Source:
+    """What a version has kept, compared with the masks of its segmentation and with its series. One that was
+    deleted counts as it was then."""
+    mask = next((mask for mask in reversed(own) if mask.sha256 == source.mask_sha256), None)
+    share = source.edited_fraction  # the version knows it, too, once the segmentation was deleted
+    place = series or source.last
+    return _Source(
+        source.method,
+        source.mask_sha256 != own[-1].sha256 if own else None,
+        None if place is None else not same_matrix(source.to_world, place.to_world),
+        _edited(mask, own) if mask else None if share is None else Edited(source.began, share),
+        (source.last or source).aligned,
+    )
+
+
 def _sources(
     db: Session,
     case: Case,
@@ -236,24 +254,16 @@ def _sources(
         known = {key: versions.source(mesh, key) for key in kept[mesh.id]}
         if not known and (last := _last(mesh, behind, jobs)) is not None:
             known[last] = builds.Source(mesh.source_method, mesh.source_mask_sha256, mesh.source_to_world)
-        for key, source in known.items():
-            mask = next((mask for mask in reversed(own) if mask.sha256 == source.mask_sha256), None)
-            share = source.edited_fraction  # the version knows it, too, once the segmentation was deleted
-            found[mesh.id][key] = _Source(
-                source.method,
-                source.mask_sha256 != own[-1].sha256 if own else None,
-                None if place is None else not same_matrix(source.to_world, place.to_world),
-                _edited(mask, own) if mask else None if share is None else Edited(source.began, share),
-                source.aligned,
-            )
+        found[mesh.id].update({key: _now(source, own, place) for key, source in known.items()})
     return found
 
 
-def _named(db: Session, meshes: Sequence[Mesh]) -> dict[str, dict[str, Any]]:
-    """Which series was named for a surface when it was imported, and where that lay then."""
+def _noted(db: Session, meshes: Sequence[Mesh]) -> dict[str, dict[str, Any]]:
+    """What the first versions of imported surfaces and of pieces have kept of their series."""
     first = MeshVersion.id.in_({mesh.original_version_id for mesh in meshes})
     found = db.execute(select(MeshVersion.mesh_id, MeshVersion.quality).where(first))
-    return {row[0]: row[1][builds.PLACED_WITH] for row in found if builds.PLACED_WITH in row[1]}
+    keys = (builds.PLACED_WITH, builds.CUT_FROM)
+    return {row[0]: row[1][key] for row in found for key in keys if key in row[1]}
 
 
 def trace(db: Session, case: Case, version_ids: Iterable[str]) -> dict[str, Provenance]:
@@ -280,44 +290,59 @@ def trace(db: Session, case: Case, version_ids: Iterable[str]) -> dict[str, Prov
         mesh.id: placement.series.get(series_ids.get(mesh.segmentation_id or "") or behind.series_of(mesh))
         for mesh in imaged.values()
     }
-    named = _named(db, [mesh for mesh in roots.values() if mesh is not None and mesh.id not in imaged])
+    # Where the surface that a piece was cut from is gone, the piece itself says what that was made from
+    lost = [meshes[version.mesh_id] for key, version in shown.items() if roots[key] is None]
+    named = [mesh for mesh in roots.values() if mesh is not None and mesh.id not in imaged]
+    noted = _noted(db, [*named, *lost])
     sources = _sources(db, case, list(imaged.values()), series, behind)
+
+    def imported(kept: dict[str, Any], corrected: bool) -> Provenance:
+        words = _IMPORTED if has_images else ""
+        here = placement.series.get(kept.get("series_id", ""))
+        place = builds.Place(here.to_world, here.id in aligned) if here else builds.last_place(kept)
+        if place is None:
+            return Provenance("imported", coordinates=words, corrected=corrected)
+        # Somebody has said to which series it belongs. That alone proves nothing, but it can tell that
+        # the surface lies in the wrong place
+        moved = not same_matrix(kept["to_world"], place.to_world)
+        apart = _NOT_CONFIRMED if here else _NEVER_CONFIRMED
+        words = _IMPORTED_BEFORE if moved else words if place.aligned else apart
+        return Provenance(
+            "imported",
+            aligned=None if place.aligned else False,
+            outdated=True if moved else None,
+            coordinates=words,
+            moved=moved,
+            corrected=corrected,
+        )
 
     def follow(version: Version, root: Mesh | None) -> Provenance:
         if root is None:
-            return Provenance(coordinates=_PLANNED if has_images else "")
+            kept = noted.get(version.mesh_id)
+            if kept is None:
+                return Provenance(coordinates=_PLANNED if has_images else "")
+            if "imported" in kept:
+                return imported(kept, corrected=True)
+            source, place = builds.source_in(kept), placement.series.get(kept.get("series_id", ""))
+            behind_it = _now(source, (), place)
+            if source.to_world is None:  # the builds of that surface lay in different places
+                behind_it = replace(behind_it, moved=None)
+            return built([behind_it], place, corrected=True)
         if root.id not in imaged:
-            corrected = version.id != root.original_version_id
-            words = _IMPORTED if has_images else ""
-            kept = named.get(root.id)
-            place = placement.series.get(kept["series_id"]) if kept else None
-            if kept is None or place is None:
-                return Provenance("imported", coordinates=words, corrected=corrected)
-            # Somebody has said to which series it belongs. That alone proves nothing, but it can tell that
-            # the surface lies in the wrong place
-            apart = place.id not in aligned
-            moved = not same_matrix(kept["to_world"], place.to_world)
-            words = _IMPORTED_BEFORE if moved else _NOT_CONFIRMED if apart else words
-            return Provenance(
-                "imported",
-                aligned=False if apart else None,
-                outdated=True if moved else None,
-                coordinates=words,
-                moved=moved,
-                corrected=corrected,
-            )
+            return imported(noted.get(root.id, {}), corrected=version.id != root.original_version_id)
         # A piece says what it was cut from, but not which version of it
         build = behind.build_behind(root, version.id)
         possible = [sources[root.id][build.id]] if build else list(sources[root.id].values())
-        corrected = build is None or build.id != version.id
+        return built(possible, series[root.id], corrected=build is None or build.id != version.id)
+
+    def built(possible: Sequence[_Source], place: Series | None, corrected: bool) -> Provenance:
         method = _agreed(source.method for source in possible)
         edited = _agreed(source.edited for source in possible)
-        place = series[root.id]
+        moved = _agreed(source.moved for source in possible)
         if place is None:
             apart = _agreed(source.aligned for source in possible) is False
-            words, known = (_NEVER_CONFIRMED, False) if apart else (_DELETED, None)
-            return Provenance(method, known, coordinates=words, edited=edited, corrected=corrected)
-        moved = _agreed(source.moved for source in possible)
+            words, known = (_NEVER_CONFIRMED, False) if apart else (_BEFORE if moved else _DELETED, None)
+            return Provenance(method, known, moved or None, words, None, moved, edited, corrected)
         if place.id not in aligned:
             there = moved is False and same_matrix(place.to_world, IDENTITY)
             words = _OWN if there else _NOT_CONFIRMED

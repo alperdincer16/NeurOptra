@@ -1,7 +1,7 @@
 /** Opening a tissue layer along lines drawn on it: incisions, flaps, bone flaps and burr holes. */
 import { componentVolumes } from '@/lib/geometry/audit';
 import { GeometryError } from '@/lib/geometry/contract';
-import { fromManifold, withManifold, type Manifold, type ManifoldScope } from '@/lib/geometry/manifold';
+import { fromManifold, keepsWalls, volumeOf, withManifold, type Body, type Manifold, type ManifoldScope } from '@/lib/geometry/manifold';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { measureParts } from '@/lib/geometry/outward';
 import { mergeMeshes, subsetMesh } from '@/lib/geometry/parts';
@@ -67,26 +67,28 @@ export interface LayerOpening {
   slits: number;
   /** Length along these where the layer was still closed: where an earlier cut has opened it, nothing is cut */
   cutMm: number;
+  /** How far the edges were drawn apart where the opening is narrowest, in the middle of the line. Left out when they were not */
+  openMm?: number;
 }
 /** What is needed to fold a flap; the angle and bend are chosen later. */
 export interface Hinge { hinge: [Vec3, Vec3]; outward: Vec3; towards: Vec3; minBendMm: number }
 
 export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This structure'): Promise<LayerOpening> {
   return withManifold((scope) => {
-    const { keep, wasm } = scope;
-    const filled = scope.solid(mesh, name);
+    const { keep, wasm, apply } = scope;
+    const filled = scope.body(mesh, name);
     // A wall opened before has far less volume for its surface than a filled body.
-    const hollowed = !!cut.wallMm && filled.volume() / filled.surfaceArea() > cut.wallMm * 1.5;
-    const target = hollowed ? keep(filled.subtract(scope.solid(inwards(mesh, cut.wallMm!), name))) : filled;
+    const hollowed = !!cut.wallMm && filled.inside.volume() / filled.inside.surfaceArea() > cut.wallMm * 1.5;
+    const hollow = hollowed && scope.space(inwards(mesh, cut.wallMm!), name);
+    const [target] = hollow ? apply([filled], (solid) => [solid.subtract(hollow)]) : [filled];
     // Walls that parts have inside of each other are no end of the layer
-    const surface = hollowed ? fromManifold(target) : scope.surface(mesh, name);
-    const volumeOf = (part: Manifold): number => scope.volumeIn(part, mesh);
+    const surface = hollowed ? fromManifold(target.walls) : scope.surface(mesh, name);
     const chart = chartFor(cut.points, cut.normals);
     const layer = measureLayer(surface, chart, cut.points, {
       ...cut, beside: cut.burrHoles.flatMap((hole) => rimOf(hole)), base: cut.panels.flatMap((panel) => panel.closing ?? []),
     });
     if (layer.coverage < 0.05) throw new GeometryError('empty_result', `The line does not lie on ${name}.`);
-    const before = volumeOf(target);
+    const before = volumeOf(target.inside);
 
     const slits = cut.slits.flatMap((slit) => (!isOpenAlong(layer, slit) ? [slit] : slit.unlessOpen === 'mostly' ? closedParts(layer, slit) : []));
     const cutMm = slits.reduce((sum, slit) => sum + closedMm(layer, slit), 0);
@@ -94,31 +96,34 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     const blades: Manifold[] = tracks.map((path) => layerCutter(scope, layer, path));
     const bits = cut.burrHoles.map((hole) => bitFor(surface, hole, cut));
     for (const { center, normal, radiusMm, endMm } of bits) blades.push(scope.tool({ kind: 'frustum', a: along(center, normal, 5), b: along(center, normal, -endMm), radiusA: radiusMm, radiusB: radiusMm }));
-    let rest = blades.length ? keep(target.subtract(blades.length > 1 ? keep(wasm.Manifold.union(blades)) : blades[0])) : target;
-    if (blades.length && before - volumeOf(rest) < 1e-3) {
+    const blade = blades.length > 1 ? keep(wasm.Manifold.union(blades)) : blades[0];
+    let [rest] = blades.length ? apply([target], (solid) => [solid.subtract(blade)]) : [target];
+    if (blades.length && before - volumeOf(rest.inside) < 1e-3) {
       // A blade that runs in a cut made before finds nothing to remove, and the pieces along it come free all the same.
       // The layer is then right beside its path; where it is not, the blade has not reached it.
       const beside = cut.panels.length ? slits.map((slit) => layerCutter(scope, layer, track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm * 2))) : [];
-      if (!beside.some((wide) => keep(target.intersect(wide)).volume() > 1e-3)) throw new GeometryError('empty_result', `The cut does not reach ${name}.`);
+      if (!beside.some((wide) => keep(target.inside.intersect(wide)).volume() > 1e-3)) throw new GeometryError('empty_result', `The cut does not reach ${name}.`);
     }
-    let lostMm3 = before - volumeOf(rest);
+    let lostMm3 = before - volumeOf(rest.inside);
 
     const regions = cut.panels.map((panel) => region(scope, flatten(chart, [...panel.line, ...(panel.closing ?? [])])));
     const pieces: LayerOpening['pieces'] = [];
     let crumbs = 0;
     for (const [i, panel] of cut.panels.entries()) {
-      const [inside, outside] = rest.split(layerCutter(scope, layer, regions[i])).map(keep);
+      const cutter = layerCutter(scope, layer, regions[i]);
+      const [piece, others] = apply([rest], (solid) => solid.split(cutter));
+      const mm3 = volumeOf(piece.inside);
       // Where the same outline was cut out before, no more than splinters are left inside it.
-      if (inside.volume() < (cut.crumbMm3 ?? 20)) throw new GeometryError('empty_result', `The outline does not reach ${name}.`);
-      const tidy = withoutCrumbs(inside, Math.max(cut.crumbMm3 ?? 20, inside.volume() * 0.01));
+      if (mm3 < (cut.crumbMm3 ?? 20)) throw new GeometryError('empty_result', `The outline does not reach ${name}.`);
+      const tidy = tidied(piece, Math.max(cut.crumbMm3 ?? 20, mm3 * 0.01));
       crumbs += tidy.count;
       lostMm3 += tidy.mm3;
-      pieces.push({ mesh: tidy.mesh, volumeMm3: volumeOf(inside) - tidy.mm3, fold: panel.hinged ? hingeOf(layer, panel.line, panel.closing ?? []) : null });
-      rest = outside;
+      pieces.push({ mesh: tidy.mesh, volumeMm3: mm3 - tidy.mm3, fold: panel.hinged ? hingeOf(layer, panel.line, panel.closing ?? []) : null });
+      rest = others;
     }
-    if (rest.isEmpty()) throw new GeometryError('empty_result', `Nothing would be left of ${name}.`);
+    if (rest.inside.isEmpty()) throw new GeometryError('empty_result', `Nothing would be left of ${name}.`);
     // Splinters at the edge of the opening; parts elsewhere are left alone.
-    const tidy = withoutCrumbs(rest, cut.crumbMm3 ?? 20, boxOf(layer));
+    const tidy = tidied(rest, cut.crumbMm3 ?? 20, boxOf(layer));
     lostMm3 += tidy.mm3;
     crumbs += tidy.count;
 
@@ -128,8 +133,12 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
       ...bits.map((bit) => openedByBit(layer, bit, on)),
     ];
     const areas = regions.length || tracks.length ? areasOf(layer, opened) : holesAreas(surface, cut, bits);
+    const held = (cut.heldOpenMm ? slits : []).reduce<{ mesh: MeshData; openMm?: number }>((before, slit) => {
+      const { mesh: spread, openMm } = spreadWound(before.mesh, chart, slit, cut.heldOpenMm!, cut.floor);
+      return { mesh: spread, openMm: Math.min(openMm, before.openMm ?? Infinity) };
+    }, { mesh: tidy.mesh });
     return {
-      rest: cut.heldOpenMm ? slits.reduce((held, slit) => spreadWound(held, chart, slit, cut.heldOpenMm!, cut.floor), tidy.mesh) : tidy.mesh, pieces, lostMm3, crumbs, hollowed, slits: slits.length, cutMm, ...areas, panelAreaMm2: openingArea(layer, regions.map((shape) => ({ shape }))),
+      rest: held.mesh, openMm: held.openMm, pieces, lostMm3, crumbs, hollowed, slits: slits.length, cutMm, ...areas, panelAreaMm2: openingArea(layer, regions.map((shape) => ({ shape }))),
       ...extent(opened('outer').flatMap(({ shape }) => shape.flat())), thicknessMm: meanThickness(layer, regions.length ? regions : tracks, Math.max(cut.maxDepthMm, THICKNESS_TO_MM)),
     };
   });
@@ -322,6 +331,14 @@ function withoutCrumbs(solid: Manifold, below: number, within?: { min: Vec3; max
   }
 }
 
+/** The same for what operations have left of a structure. The space inside tells what is a tiny solid. */
+function tidied({ walls, inside, outsideMm3 }: Body, below: number, within?: { min: Vec3; max: Vec3 }): ReturnType<typeof withoutCrumbs> {
+  const tidy = withoutCrumbs(inside, below, within);
+  if (walls === inside) return tidy;
+  const { mesh } = withoutCrumbs(walls, below, within);
+  return keepsWalls(mesh, volumeOf(inside) - tidy.mm3, outsideMm3, volumeOf(inside) - volumeOf(walls)) ? { ...tidy, mesh } : tidy;
+}
+
 function boxOf(layer: LayerMap): { min: Vec3; max: Vec3 } {
   const min: Vec3 = [Infinity, Infinity, Infinity];
   const max: Vec3 = [-Infinity, -Infinity, -Infinity];
@@ -406,24 +423,35 @@ export interface AcrossCut {
   free: Vec3;
   /** Only the superficial layer of this thickness is taken; the rest stays in place */
   layerMm?: number;
-  /** Lines along which the structure was cut before. What they have separated from the base, such as a cuff, stays in place */
-  cuts?: { line: Vec3[]; widthMm: number }[];
+  /**
+   * Lines along which the structure was cut before. What they have separated from the base, such as a cuff, stays in place.
+   * A line on the skin lies above the structure: `normals` lead down along the wall of the cut. Older plans do not have them
+   */
+  cuts?: { line: Vec3[]; normals?: Vec3[]; widthMm: number }[];
 }
+/** As deep as an incision goes below its line at most */
+const CUT_MM = 30;
 
-/** Detaches everything on one side of a line drawn across a structure, e.g. the temporalis above its base. */
-export async function detachAbove(mesh: MeshData, cut: AcrossCut, name = 'This structure'): Promise<{ rest: MeshData; flap: MeshData; volumeMm3: number; fold: Hinge }> {
+/** Detaches everything on one side of a line drawn across a structure, e.g. the temporalis above its base. `apart`: earlier cuts have separated a part that stays */
+export async function detachAbove(mesh: MeshData, cut: AcrossCut, name = 'This structure'): Promise<{ rest: MeshData; flap: MeshData; volumeMm3: number; apart: boolean; fold: Hinge }> {
   return withManifold((scope) => {
     const { keep } = scope;
     const direction = normalize(sub(cut.hinge[1], cut.hinge[0]));
     let normal = normalize(cross(direction, cut.outward));
     if (dot(normal, cut.free) < 0) normal = scale(normal, -1);
-    const target = scope.solid(mesh, name);
+    // Without the walls that a cavity has outside: in the pieces, they could not be told from parts that are inside out
+    const target = scope.space(mesh, name);
     const [above, below] = target.splitByPlane(normal, dot(normal, cut.hinge[0])).map(keep);
     if (above.isEmpty()) throw new GeometryError('empty_result', `Nothing of ${name} lies on that side of the line.`);
+    const beside = ({ line, normals, widthMm }: NonNullable<AcrossCut['cuts']>[number], q: Vec3): boolean =>
+      line.some((a, i) => {
+        const [d, n] = [sub(q, a), normals?.[i]];
+        return norm(n ? sub(d, scale(n, Math.min(0, Math.max(-CUT_MM, dot(d, n))))) : d) < widthMm / 2 + 2;
+      });
     const separated = (points: Vec3[]): boolean =>
       // A part that reaches the base hangs on it, on whichever side of a cut it lies.
-      points.every((q) => dot(normal, sub(q, cut.hinge[0])) > 0.5) && !!cut.cuts?.some(({ line, widthMm }) => line.some((a) => points.some((q) => dist(a, q) < widthMm / 2 + 2)));
-    const [front, elsewhere] = nearBase(scope, above, lerp(cut.hinge[0], cut.hinge[1], 0.5), separated);
+      points.every((q) => dot(normal, sub(q, cut.hinge[0])) > 0.5) && !!cut.cuts?.some((earlier) => points.some((q) => beside(earlier, q)));
+    const { near: front, others: elsewhere, apart } = nearBase(scope, above, lerp(cut.hinge[0], cut.hinge[1], 0.5), separated);
     const back = elsewhere ? keep(below.add(elsewhere)) : below;
     let flap = front;
     let rest = back;
@@ -443,7 +471,7 @@ export async function detachAbove(mesh: MeshData, cut: AcrossCut, name = 'This s
     if (rest.isEmpty()) throw new GeometryError('empty_result', `The line would detach ${name} completely. Move it further up.`);
     const { mesh: result, mm3 } = withoutCrumbs(flap, flap.volume() * 0.01);
     return {
-      rest: fromManifold(rest), flap: result, volumeMm3: scope.volumeIn(flap, mesh) - mm3,
+      rest: fromManifold(rest), flap: result, volumeMm3: volumeOf(flap) - mm3, apart,
       fold: { hinge: cut.hinge, outward: normalize(sub(cut.outward, scale(direction, dot(cut.outward, direction)))), towards: along(lerp(cut.hinge[0], cut.hinge[1], 0.5), normal, 30), minBendMm: 3 },
     };
   });
@@ -453,9 +481,9 @@ export async function detachAbove(mesh: MeshData, cut: AcrossCut, name = 'This s
  * of a structure present on both sides of the head it also reaches the other side, which must stay.
  * So must what an earlier cut has separated.
  */
-function nearBase(scope: ManifoldScope, solid: Manifold, base: Vec3, separated: (points: Vec3[]) => boolean): [Manifold, Manifold | null] {
+function nearBase(scope: ManifoldScope, solid: Manifold, base: Vec3, separated: (points: Vec3[]) => boolean): { near: Manifold; others: Manifold | null; apart: boolean } {
   const parts = solid.decompose().map(scope.keep);
-  if (parts.length < 2) return [solid, null];
+  if (parts.length < 2) return { near: solid, others: null, apart: false };
   const boxes = parts.map((part) => part.boundingBox());
   const away = boxes.map(({ min, max }) => Math.hypot(...[0, 1, 2].map((c) => Math.max(0, min[c] - base[c], base[c] - max[c]))));
   const enough = solid.volume() * 0.01;
@@ -471,10 +499,10 @@ function nearBase(scope: ManifoldScope, solid: Manifold, base: Vec3, separated: 
   const around = (i: number): number => solids.map((k) => [k, Math.min(...points[k].map((q) => dist(q, points[i][0])))]).sort((a, b) => a[1] - b[1])[0][0];
   const close = parts.map((part, i) => [0, 1, 2].every((c) => boxes[i].min[c] - margin <= boxes[main].max[c] && boxes[i].max[c] + margin >= boxes[main].min[c]) && !(apart.size && apart.has(part.volume() > 0 ? i : around(i))));
   const others = parts.filter((_, i) => !close[i]);
-  if (!others.length) return [solid, null];
+  if (!others.length) return { near: solid, others: null, apart: false };
   // Cavities are parts of their own, turned inside out. Meshes can simply be put together again; a union would fill them.
-  const join = (list: Manifold[]) => scope.solid(mergeMeshes(list.map(fromManifold)));
-  return [join(parts.filter((_, i) => close[i])), join(others)];
+  const join = (list: Manifold[]) => scope.space(mergeMeshes(list.map(fromManifold)));
+  return { near: join(parts.filter((_, i) => close[i])), others: join(others), apart: [...apart].some((i) => parts[i].volume() > enough) };
 }
 function outwardSamples({ positions: p, indices: t }: MeshData, outward: Vec3): { points: Vec3[]; normals: Vec3[] } {
   const points: Vec3[] = [];

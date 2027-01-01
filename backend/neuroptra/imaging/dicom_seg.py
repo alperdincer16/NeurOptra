@@ -19,9 +19,10 @@ from neuroptra.imaging.dicom_headers import (
     Groups,
     Vector,
     frames_of,
+    read_header,
     with_pixels,
 )
-from neuroptra.imaging.dicom_pixels import decoded
+from neuroptra.imaging.dicom_pixels import decoded, refuse_surplus
 from neuroptra.imaging.dicom_stack import distances, lateral
 from neuroptra.imaging.dicom_tags import number_of, text_of, value_of
 from neuroptra.imaging.geometry import LPS_TO_RAS, canonicalize, is_usable
@@ -35,7 +36,7 @@ from neuroptra.imaging.masks import (
     without_voxels,
 )
 from neuroptra.imaging.nifti import RawImage
-from neuroptra.imaging.types import Affine, DataWarning, ImagingError, IngestOptions
+from neuroptra.imaging.types import Affine, DataWarning, ImagingError, IngestOptions, of_the_server
 from neuroptra.segmentation.catalogue import BY_KEY, structure_from_name
 
 
@@ -46,9 +47,12 @@ def _names(dataset: Dataset, options: IngestOptions) -> dict[int, tuple[str, str
     for segment in value_of(dataset, "SegmentSequence") or []:
         number = int(number_of(segment, "SegmentNumber") or 0)
         label = text_of(segment, "SegmentLabel")
-        if not label and (kinds := value_of(segment, "SegmentedPropertyTypeCodeSequence")):
-            # Only without a label: a cavity or cyst is often coded by the organ it lies in
-            label = text_of(kinds[0], "CodeMeaning")
+        kinds = value_of(segment, "SegmentedPropertyTypeCodeSequence")
+        kind = text_of(kinds[0], "CodeMeaning") if kinds else ""
+        if number == 0 and "background" in (label.lower(), kind.lower()):
+            continue  # a label map can name what lies outside of its segments
+        # Only without a label: a cavity or cyst is often coded by the organ it lies in
+        label = label or kind
         # Our own files say it in the identifier of the segment, for example "tumor-1"
         noted = text_of(segment, "TrackingID").rpartition("-")[0] if own else ""
         structure = noted if noted in BY_KEY else structure_from_name(label)
@@ -261,6 +265,7 @@ def _planes(dataset: Dataset, early: bool) -> Iterator[npt.NDArray[Any]]:
     if not _is_packed(dataset):
         yield from decoded(dataset)
         return
+    refuse_surplus(dataset)
     rows, columns = int(dataset.Rows), int(dataset.Columns)
     packed = np.frombuffer(dataset.PixelData, dtype=np.uint8)
     for start in _starts(rows * columns, int(dataset.NumberOfFrames), early):
@@ -294,6 +299,24 @@ def _labels(
 
 
 def read_segmentation(file: DicomFile, options: IngestOptions) -> LabelMap:
+    """The masks of an object, from the first sound copy if it was sent more than once."""
+    faults: list[ImagingError] = []
+    for item in (file.item, *file.copies):
+        try:
+            # The headers of two copies can differ, for one that is damaged
+            copy = file if item is file.item else read_header(item, options.max_volume_mb << 20)
+            found = _read(copy, options)
+        except ImagingError as problem:
+            faults.append(problem)
+            continue
+        if file.copies:
+            text = "A segmentation was contained more than once in the upload and was imported once."
+            found.warnings.append(DataWarning("duplicate_files", "info", text))
+        return found
+    raise faults[0]
+
+
+def _read(file: DicomFile, options: IngestOptions) -> LabelMap:
     """One mask per segment on the grid of the object. Slices without a frame are empty."""
     frames = frames_of(file)
     if not frames:
@@ -327,6 +350,8 @@ def read_segmentation(file: DicomFile, options: IngestOptions) -> LabelMap:
     except ImagingError:
         raise
     except Exception as problem:
+        if of_the_server(problem):
+            raise
         raise ImagingError("truncated_file", "The segmentation object is damaged or incomplete.") from problem
 
     pieces, warnings, canonical = [], [], layout.affine

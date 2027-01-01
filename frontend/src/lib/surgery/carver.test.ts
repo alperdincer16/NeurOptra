@@ -60,6 +60,31 @@ describe('drill and aspirator', () => {
     expect(again.volumeMm3).toBeCloseTo(second.volumeMm3, 3);
   });
 
+  it('leaves a solid that measures right where a cavity reaches out of the structure', async () => {
+    const cells = ([x, y, z]: Vec3, [a, b, c]: Vec3): MeshData => boxOf([2 * a, 2 * b, 2 * c], 1, [2 * x + a, 2 * y + b, 2 * z + c]);
+    // 1 mm deep, of which 0.3 mm are outside
+    const recess = warped(mergeMeshes([boxOf([40, 40, 40]), flipped(boxOf([20, 20, 1], 1, [0, 0, -19.8]))]), (x, y, z) => [Math.cos(0.3) * x - Math.sin(0.3) * y, Math.sin(0.3) * x + Math.cos(0.3) * y, z]);
+    const edge: Vec3 = [10 * Math.cos(0.3), 10 * Math.sin(0.3), -20];
+    const structures: [MeshData, number, Vec3][] = [
+      [recess, 64_000 - 280, [0, 0, 20]],
+      [recess, 64_000 - 280, edge],
+      [mergeMeshes([cells([1, 1, 3], [7, 2, 2]), cells([3, 0, 2], [5, 4, 6]), flipped(cells([6, 0, 3], [3, 3, 1]))]), 126 * 8, [10, 4, 16]],
+    ];
+    for (const [structure, mm3, at] of structures) {
+      const { id, volumeMm3 } = await start(structure);
+      expect(volumeMm3).toBeCloseTo(mm3, 1);
+      for (const radius of [2, 3]) {
+        const { mesh, volumeMm3: left, removed } = await carver.carverCommit(id, [ball(at, radius)], true);
+        if (at !== edge) expect((mm3 - left) / ((2 / 3) * Math.PI * radius ** 3)).toBeCloseTo(1, 1);
+        // The next stroke begins with what this one has left
+        expect((await start(mesh)).volumeMm3).toBeCloseTo(left, 1);
+        expect(checkSolidity(mesh).problem).toBeNull();
+        expect(Math.abs(volume(mesh) - left)).toBeLessThan(Math.max(1, left * 3e-4));
+        expect(volume(mesh) + volume(removed!)).toBeCloseTo(mm3, -1);
+      }
+    }
+  });
+
   it('can remove everything', async () => {
     const { id } = await start(sphereMesh([0, 0, 0], 3));
     const { mesh, volumeMm3 } = await carver.carverCommit(id, [ball([0, 0, 0], 5)]);

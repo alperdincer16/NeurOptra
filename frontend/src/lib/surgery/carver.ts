@@ -3,7 +3,7 @@
  * computed and shown; the whole structure follows when the hand rests.
  */
 import { GeometryError, type ToolSolid } from '@/lib/geometry/contract';
-import { fromManifold, isSpace, loadManifold, manifoldGeneration, toManifold, toSpace, withManifold, type Manifold, type ManifoldScope } from '@/lib/geometry/manifold';
+import { fromManifold, isSpace, keepsWalls, loadManifold, manifoldGeneration, toManifold, toSpace, volumeOf, withManifold, type Manifold, type ManifoldScope } from '@/lib/geometry/manifold';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { prepareMesh, type PreparedMesh } from '@/workstation/engine/mesh-prep';
 
@@ -35,7 +35,6 @@ function get(id: number): Work {
   if (!work || work.generation !== manifoldGeneration()) throw new GeometryError('internal', 'The tool lost its connection to the structure. Start the stroke again.');
   return work;
 }
-const volumeOf = (solid: Manifold): number => (solid.isEmpty() ? 0 : solid.volume());
 const surface = (solid: Manifold): CarvedSurface => {
   const mesh = fromManifold(solid);
   return { mesh, prepared: prepareMesh(mesh) };
@@ -79,6 +78,17 @@ function takenOf(work: Work, { wasm, tool, keep }: ManifoldScope): Manifold {
 /** How much is left inside of the structure. The kernel would subtract what a cavity has outside of it. */
 const volumeLeft = (work: Work): Promise<number> =>
   withManifold((scope) => (work.space ? volumeOf(work.space) - (work.tools.length ? volumeOf(takenOf(work, scope)) : 0) : volumeOf(work.whole)));
+/** The surface of what is left. Without the walls that a cavity has outside of the structure where it would be wrong with them */
+async function surfaceLeft(work: Work, volumeMm3: number): Promise<MeshData> {
+  const mesh = fromManifold(work.whole);
+  if (!work.space || !work.tools.length || keepsWalls(mesh, volumeMm3, volumeOf(work.space) - volumeOf(work.opened), volumeMm3 - volumeOf(work.whole))) return mesh;
+  const inside = await minus(work.space, work.tools);
+  try {
+    return fromManifold(inside);
+  } finally {
+    inside.delete();
+  }
+}
 /**
  * What the tools have removed since the structure was opened, as one solid. Only the part of the
  * structure near the tools is compared: taking a large structure from its former self as a whole
@@ -145,7 +155,8 @@ export const carver = {
       work.whole = next;
       reached(work, tools);
     }
-    return { mesh: fromManifold(work.whole), volumeMm3: await volumeLeft(work), removed: removed ? await removedFrom(work) : null };
+    const volumeMm3 = await volumeLeft(work);
+    return { mesh: await surfaceLeft(work, volumeMm3), volumeMm3, removed: removed ? await removedFrom(work) : null };
   },
   async carverClose(id: number): Promise<void> {
     const work = works.get(id);

@@ -13,6 +13,7 @@ import { loadResource, refreshResources, setResource, useResource, type Query } 
 import { describeSeries } from '@/lib/series';
 import { useStructures } from '@/lib/structures';
 import { useDownload } from '@/lib/use-download';
+import { TRACT_UNALIGNED, unalignedNote } from '@/workstation/state/alignment';
 import { NameDialog } from './name-dialog';
 import { Block, GroupedList, Loaded, PhiReminder, Swatch, type CaseTabProps } from './parts';
 
@@ -55,6 +56,7 @@ export function ModelsTab(props: CaseTabProps) {
                   key={entry.id}
                   {...props}
                   mesh={entry}
+                  apart={segmentations && series ? unalignedNote(entry, segmentations, series)?.description : undefined}
                   selected={selected.has(entry.id)}
                   onSelect={(on) => setSelected((current) => { const next = new Set(current); if (on) next.add(entry.id); else next.delete(entry.id); return next; })}
                   onExport={() => setExporting([entry])}
@@ -74,9 +76,10 @@ export function ModelsTab(props: CaseTabProps) {
   );
 }
 
-const volumeOf = (version: MeshVersion) => (version.volume_ml === null ? 'open surface' : formatMeasure(version.volume_ml, 'mL'));
+/** The server gives no volume for a closed surface either when more than two triangles meet at its edges. */
+const volumeOf = ({ volume_ml, quality }: MeshVersion) => (volume_ml === null ? (quality.boundary_edges === 0 ? 'no volume' : 'open surface') : formatMeasure(volume_ml, 'mL'));
 
-function Row({ item, mesh, mayEdit, isOwner, selected, onSelect, onExport }: CaseTabProps & { mesh: Mesh; selected: boolean; onSelect: (on: boolean) => void; onExport: () => void }) {
+function Row({ item, mesh, apart, mayEdit, isOwner, selected, onSelect, onExport }: CaseTabProps & { mesh: Mesh; /** Why nothing confirms its place */ apart?: string; selected: boolean; onSelect: (on: boolean) => void; onExport: () => void }) {
   const { label } = useStructures();
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -128,6 +131,7 @@ function Row({ item, mesh, mayEdit, isOwner, selected, onSelect, onExport }: Cas
             <KindBadge kind={current.kind} origin={mesh.origin} />
             {mesh.origin !== 'simulation' && mesh.source_method && <MethodBadge method={mesh.source_method} onSurface />}
             {mesh.review_status && <ReviewBadge status={mesh.review_status} />}
+            {apart && <Tooltip title="Not aligned" description={apart}><Badge tone="warn">Not aligned</Badge></Tooltip>}
             {mesh.outdated && <Badge tone="warn">Outdated</Badge>}
           </div>
           <p className="num text-xs text-dim max-md:pl-[18px]">
@@ -303,6 +307,7 @@ function Tractograms({ item, mayEdit, list }: CaseTabProps & { list: Tractogram[
             <div className="min-w-0 flex-1 sm:grid sm:grid-cols-2 sm:items-center sm:gap-6">
               <p className="truncate font-medium">{tract.name}</p>
               <p className="num text-xs text-dim">{formatCount(tract.streamline_count)} streamlines, {tract.length_mm.min.toFixed(0)} to {tract.length_mm.max.toFixed(0)} mm, {tract.source_format.toUpperCase()}</p>
+              {tract.unaligned && <p className="text-[13px] text-warn">Not aligned. {TRACT_UNALIGNED}</p>}
               {tract.outdated && <p className="text-[13px] text-warn">Its series was moved after the import, so it lies where the series lay before. Import it again.</p>}
             </div>
             <Menu

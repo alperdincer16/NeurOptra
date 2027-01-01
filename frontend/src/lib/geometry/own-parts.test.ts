@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { checkSolidity, closedForm, signedVolume } from './audit';
 import { treeOf } from './bvh';
 import type { ToolSolid } from './contract';
-import { booleanMeshes, subtractTools } from './cut';
+import { booleanMeshes, splitByPlane, splitBySolid, subtractTools } from './cut';
 import { windingNumber } from './intersections';
 import { fromManifold, loadManifold, toManifold, toSpace } from './manifold';
 import { measureMesh } from './measure';
@@ -142,6 +142,84 @@ describe('operations on a surface whose parts share space', () => {
     expect(wide.removedMm3).toBeLessThan(wall.removedMm3);
   });
 
+  it.each([0.3, 2])('find nothing outside of a skull whose inner wall lies %s mm out of the outer one', async (out) => {
+    const [outer, inner] = [icosphere(85, 16), icosphere(75, 16, [10 + out, 0, 0])];
+    const skull = mergeMeshes([outer, flipped(inner)]);
+    // The same bone as a single part, open where the inner wall lies outside
+    const open = await booleanMeshes(outer, inner, 'subtract');
+    const [lens, near, opposite] = [icosphere(25, 10, [80, 30, 0]), icosphere(20, 10, [85, 0, 0]), icosphere(20, 10, [-80, 30, 0])];
+    const cut = async (bone: MeshData, x: number): Promise<MeshData[]> => {
+      const { front, back } = await splitByPlane(bone, { normal: [1, 0, 0], constant: -x });
+      return [front, back];
+    };
+    const split = async (bone: MeshData, shape: MeshData): Promise<MeshData[]> => {
+      const { inside, outside } = await splitBySolid(bone, shape);
+      return [inside, outside];
+    };
+    const operations: ((bone: MeshData) => Promise<MeshData[]>)[] = [
+      ...[0, 60, 75, 80, 84].map((x) => (bone: MeshData) => cut(bone, x)),
+      ...[lens, near, opposite].flatMap((shape) => [
+        (bone: MeshData) => split(bone, shape),
+        ...(['union', 'subtract', 'intersect'] as const).map((operation) => async (bone: MeshData) => [await booleanMeshes(bone, shape, operation)]),
+        async (bone: MeshData) => [(await subtractTools(bone, [{ kind: 'mesh', mesh: shape }])).mesh],
+      ]),
+    ];
+    let refused = 0;
+    for (const [i, run] of operations.entries()) {
+      const right = await run(open).catch((error: Error) => error.message);
+      const results = await run(skull).catch((error: Error) => error.message);
+      if (typeof right === 'string' || typeof results === 'string') {
+        expect(results, String(i)).toBe(right);
+        refused++;
+        continue;
+      }
+      results.forEach((result, k) => {
+        expect(checkSolidity(result).problem, `${i}, ${k}`).toBeNull();
+        expect(Math.abs(measureMesh(result).volumeMm3! - signedVolume(right[k])), `${i}, ${k}`).toBeLessThan(Math.max(1, signedVolume(right[k]) * 3e-4));
+      });
+    }
+    // The further the inner wall lies outside, the less bone is there
+    expect(refused).toBe(out < 1 ? 1 : 7);
+  });
+
+  it('leave what the next one needs where they cut through the edge of a place without bone', async () => {
+    const [outer, inner] = [icosphere(85, 16), icosphere(75, 16, [0, 0, 11])];
+    let [skull, open] = [mergeMeshes([outer, flipped(inner)]), await booleanMeshes(outer, inner, 'subtract')];
+    // The two walls cross 23 degrees from the top
+    const edge = (turn: number, degrees = 23): Vec3 => {
+      const angle = (degrees * Math.PI) / 180;
+      return [85 * Math.sin(angle) * Math.cos(turn), 85 * Math.sin(angle) * Math.sin(turn), 85 * Math.cos(angle)];
+    };
+    for (const [at, radius] of [[edge(0), 4], [edge(0.4), 4], [edge(1, 12), 20], [edge(2, 28), 6]] as const) {
+      const tool: ToolSolid = { kind: 'capsule', a: at, b: at, radius };
+      const [result, right] = [await subtractTools(skull, [tool]), await subtractTools(open, [tool])];
+      expect(right.removedMm3).toBeGreaterThan(1);
+      expect(result.removedMm3).toBeCloseTo(right.removedMm3, 2);
+      [skull, open] = [result.mesh, right.mesh];
+    }
+    expect(signedVolume(await solidOf(skull, toSpace))).toBeCloseTo(signedVolume(open), 0);
+  });
+
+  it('leave a solid that measures right also where they cut far from a cavity that reaches out', async () => {
+    const turnedBy17 = (mesh: MeshData): MeshData => warped(mesh, (x, y, z) => [Math.cos(0.3) * x - Math.sin(0.3) * y, Math.sin(0.3) * x + Math.cos(0.3) * y, z]);
+    const cells = ([x, y, z]: Vec3, [a, b, c]: Vec3): MeshData => box([2 * a, 2 * b, 2 * c], 1, [2 * x + a, 2 * y + b, 2 * z + c]);
+    const bite = (mesh: MeshData, at: Vec3, radius: number): Promise<MeshData> => subtractTools(mesh, [{ kind: 'capsule', a: at, b: at, radius }]).then((after) => after.mesh);
+    const checked = async (result: Promise<MeshData>, mm3: number): Promise<void> => {
+      const mesh = await result;
+      expect(checkSolidity(mesh).problem).toBeNull();
+      expect(measureMesh(mesh).volumeMm3! / mm3).toBeCloseTo(1, 3);
+    };
+    const [one, other, hollow] = [icosphere(15, 12), icosphere(11.04, 10, [4.85, -3.85, 3.94]), icosphere(6.38, 8, [7.62, 3.71, 6.23])];
+    // What is in both balls is not hollow
+    const left = await booleanMeshes(await booleanMeshes(await booleanMeshes(one, other, 'union'), hollow, 'subtract'), await booleanMeshes(one, other, 'intersect'), 'union');
+    await checked(bite(mergeMeshes([one, other, flipped(hollow)]), [-15, 0, 0], 2.5), signedVolume(await bite(left, [-15, 0, 0], 2.5)));
+    // A recess 1 mm deep, of which 0.3 mm are outside
+    const block = mergeMeshes([box([40, 40, 40]), flipped(box([20, 20, 1], 1, [0, 0, -19.8]))]);
+    await checked(bite(turnedBy17(block), [0, 0, 20], 3), 64_000 - 280 - (2 / 3) * Math.PI * 27);
+    const boxes = [cells([1, 1, 3], [7, 2, 2]), cells([3, 0, 2], [5, 4, 6]), flipped(cells([6, 0, 3], [3, 3, 1]))];
+    await checked(booleanMeshes(mergeMeshes(boxes), far, 'union'), 126 * 8 + 64);
+  });
+
   it('open no wall that a cavity lies flush with, also where cavities overlap there', async () => {
     const block = box([40, 40, 40], 2);
     const side = (mesh: MeshData): number => triangles(mesh).filter((corners) => corners.split(' ').every((corner) => corner.startsWith('20,'))).length;
@@ -200,10 +278,10 @@ describe('solids of one file that share space and edges', () => {
   const legs = warped(onGrid(...[1, 5].flatMap((x) => [0, 1, 2].flatMap((y) => [0, 1, 2].map((z): Vec3 => [x, y, z]))), ...[2, 3, 4].map((x): Vec3 => [x, 0, 3]), [1, 0, 3], [5, 0, 3]), (x, y, z) => (x > 16 ? [x + 0.7, y + 0.4, z + 0.3] : [x, y, z]));
   const file = weldExact(mergeMeshes([bar, legs]));
   const space = signedVolume(bar) + signedVolume(legs) - 2 * 64;
-  const inOrderOf = (seed: number): MeshData => {
+  const inOrderOf = (seed: number, { positions, indices } = file): MeshData => {
     const random = randomizer(seed);
-    const order = Array.from({ length: file.indices.length / 3 }, (_, t) => ({ t, at: random() })).sort((a, b) => a.at - b.at);
-    return { positions: file.positions, indices: Uint32Array.from(order.flatMap(({ t }) => [...file.indices.subarray(3 * t, 3 * t + 3)])) };
+    const order = Array.from({ length: indices.length / 3 }, (_, t) => ({ t, at: random() })).sort((a, b) => a.at - b.at);
+    return { positions, indices: Uint32Array.from(order.flatMap(({ t }) => [...indices.subarray(3 * t, 3 * t + 3)])) };
   };
 
   it('are parts of their own, and what they share counts once', async () => {
@@ -236,6 +314,33 @@ describe('solids of one file that share space and edges', () => {
     }
     expect(refused).toBeGreaterThan(0);
     expect(refused).toBeLessThan(12);
+  });
+
+  it('are told apart from the cavity of another one, or refused', async () => {
+    const block = (from: Vec3, to: Vec3): Vec3[] => {
+      const cells: Vec3[] = [];
+      for (let x = from[0]; x < to[0]; x++) for (let y = from[1]; y < to[1]; y++) for (let z = from[2]; z < to[2]; z++) cells.push([x, y, z]);
+      return cells;
+    };
+    // A cavity of three cells. The other solid runs through the middle of it
+    const first = block([0, 0, 0], [7, 5, 5]).filter((cell) => !['2,2,2', '3,2,2', '4,2,2'].includes(cell.join()));
+    const hollow = weldExact(mergeMeshes([onGrid(...first), onGrid(...block([3, 1, 1], [4, 4, 8]))]));
+    let [told, refused] = [0, 0];
+    for (let seed = 1; seed <= 24; seed++) {
+      const surface = inOrderOf(seed, hollow);
+      const solid = await solidOf(surface).catch((error: Error) => error.message);
+      if (typeof solid === 'string') {
+        expect(solid, String(seed)).toContain('nothing in it tells them apart. Use Rebuild closed');
+        refused++;
+        continue;
+      }
+      told++;
+      expect(signedVolume(solid), String(seed)).toBeCloseTo((173 + 9) * 64, 2);
+      const { removedMm3 } = await subtractTools(surface, [{ kind: 'frustum', a: [-1, 10, 10], b: [29, 10, 10], radiusA: 1, radiusB: 1 }]);
+      expect(removedMm3 / (20 * Math.PI), String(seed)).toBeCloseTo(1, 1);
+    }
+    expect(told).toBeGreaterThan(0);
+    expect(refused).toBeGreaterThan(0);
   });
 });
 

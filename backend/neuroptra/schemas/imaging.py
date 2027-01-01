@@ -282,6 +282,14 @@ Group = Annotated[Line, StringConstraints(max_length=64, strip_whitespace=True)]
 Label = Annotated[Line, StringConstraints(max_length=200, strip_whitespace=True)]
 
 
+class TissueRecord(Model):
+    """What a surface that a plan makes can have of the reconstructed tumors."""
+
+    scale: Annotated[Finite, Field(gt=0)] | None
+    tumors: Annotated[list[Id], Field(max_length=64)]
+    other: bool
+
+
 class MeshMeta(Model):
     name: Name
     structure: Slug
@@ -292,6 +300,7 @@ class MeshMeta(Model):
     plan_id: Id | None = None
     parent_mesh_id: Id | None = None
     label: Label = ""
+    tissue: TissueRecord | None = None
 
 
 class MeshPatch(Model):
@@ -311,6 +320,7 @@ class MeshVersionMeta(Model):
     plan_id: Id | None = None
     parent_version_id: Id
     base_version_id: Id | None = None  # the current version, as far as the client knows
+    tissue: TissueRecord | None = None
 
 
 class RestoreMeshIn(Model):
@@ -342,7 +352,9 @@ class TractogramOut(Model):
     streamline_count: int
     point_count: int
     length_mm: Lengths
-    outdated: bool  # the series that was named for it was placed anew since it was imported
+    series_id: str | None  # the series that was named for it, which can have been deleted since
+    unaligned: bool  # the place of that series is not known
+    outdated: bool  # that series was placed anew since it was imported
     created_at: datetime
 
 

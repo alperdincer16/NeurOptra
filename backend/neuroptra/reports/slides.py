@@ -242,7 +242,8 @@ def _step(deck: Deck, report: Report, entry: StepReport) -> None:
         write([[Run("By hand: "), Run(f"{words}, simulated", SIMULATED)]])
     for item in entry.resections[:2]:
         words = f"{item.name}: {item.volumes}"
-        write([[Run(f"{item.extent} resected, simulated", SIMULATED, bold=True, scale=1.4)], [Run(words)]])
+        outcome = item.outcome[0].upper() + item.outcome[1:]
+        write([[Run(outcome, SIMULATED, bold=True, scale=1.4)], [Run(words)]])
 
     rows = _compact(step.operations)
     if pictured:

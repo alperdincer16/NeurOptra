@@ -23,6 +23,7 @@ import { addMesh, addVersion, caseVersion, changePlan, currentStage, planData, s
 import { clearAdjusted, createStage, exchangeVersion, handOf, isReshaped, markAdjusted, mergeUpdated, newId, now, placeByHand, STAGE_KINDS, stageIndex, updateObject, updateStage } from './plan-data';
 import { whyNotChange, whyNotEverywhere } from './protected';
 import { CHANGED, objectIn, sayWhere, stageNow, stepHere, stillShown, type Shown } from './target';
+import { heldBy, NO_TISSUE, type Held } from './tissue';
 import { useUi } from './ui';
 import { view } from './view';
 import { mainScene } from '../views/panes';
@@ -34,9 +35,13 @@ export interface MeshChange {
   hidden?: boolean;
   /** Shown solid from now on, so that an opening in it can be seen */
   solid?: boolean;
+  /** Structures that were joined with it. One that stays in the step is joined as a copy */
+  joins?: readonly string[];
 }
-export interface MeshCreation extends NewMesh {
+export interface MeshCreation extends Omit<NewMesh, 'tissue'> {
   mesh: MeshData;
+  /** The structure it was separated from, whose tissue it is. Everything else that is created is no tissue of a tumor */
+  partOf?: string;
   /** The piece is stored flat and folded; the angle can be changed later */
   fold?: FlapFold | null;
   /** Where it is put, e.g. a bone flap lifted off */
@@ -89,6 +94,12 @@ export const operationType = (type: string): OperationType | undefined => regist
  * else reads the geometry, or dropped by undo.
  */
 export const pending: { current: { finish(): Promise<void>; drop(): void } | null } = { current: null };
+/** Changes by hand that are finished on the screen and still being stored, e.g. a stroke that was sculpted. None of them fails: it says so itself. */
+export const storing = new Set<Promise<unknown>>();
+export function whileStored(work: Promise<unknown>): void {
+  storing.add(work);
+  void work.finally(() => storing.delete(work));
+}
 
 /** `stop` ends the task. It is there while something is being calculated, because only that can be stopped. */
 export const useBusy = create<{ label: string | null; since: number; stop: (() => void) | null }>(() => ({ label: null, since: 0, stop: null }));
@@ -102,13 +113,14 @@ export async function busy<R>(label: string, task: (going: () => void) => Promis
     toast.info('Please wait', { description: `“${useBusy.getState().label}” is still running.` });
     return null;
   }
+  const { signal } = session();
   useBusy.setState({ label, since: performance.now() });
   try {
     // Strokes that a tool still holds back are not part of the task: stopping it does not lose them.
     await pending.current?.finish();
     return await stoppable(label, task);
   } catch (error) {
-    if (!session().signal.aborted) toast.error(`${label} did not work`, error);
+    if (!signal.aborted) toast.error(`${label} did not work`, error);
     return null;
   } finally {
     useBusy.setState({ label: null });
@@ -228,30 +240,38 @@ export async function runOperation<P extends object>(operation: OperationType<P>
 /** Structures that a result changes or takes out of the step */
 const touchedBy = ({ changes, removed }: OperationResult): string[] => [...(changes ?? []).map((change) => change.meshId), ...(removed ?? [])];
 
+/** What a surface is made of that was made from a version where that lies, and not as a step shows it. */
+const madeFrom = (meshId: string, versionId: string): Held => heldBy({ mesh_id: meshId, version_id: versionId, transform: IDENTITY });
+
 /** New geometry of a result as it was put into the store: a version for each change, null where the step lacks the structure, and what was created. */
 interface Stored { versions: (string | null)[]; created: StageObject[] }
 /** Stores new geometry for a step. The previous versions stay as they are, and so does the step. */
 async function store(stage: PlanStage, result: OperationResult, reuse: string[] = []): Promise<Stored> {
-  const latest = new Map(stage.objects.map((o) => [o.mesh_id, o.version_id]));
+  const latest = new Map<string, Shown>(stage.objects.map((o) => [o.mesh_id, o]));
   const versions: Stored['versions'] = [];
-  for (const { meshId, mesh } of result.changes ?? []) {
-    const parent = latest.get(meshId);
-    const id = parent === undefined ? null : await addVersion(meshId, mesh, { kind: 'simulated', label: result.label, parent });
-    if (id) latest.set(meshId, id);
+  for (const { meshId, mesh, joins = [] } of result.changes ?? []) {
+    const from = latest.get(meshId);
+    // What was joined and stays in the step is there twice now. Like every copy, the one in here is no tissue that could be left.
+    const copied = joins.some((id) => !result.removed?.includes(id)) ? NO_TISSUE : [];
+    const tissue = from && [...heldBy(from, ...joins.flatMap((id) => latest.get(id) ?? [])), ...copied];
+    const id = from ? await addVersion(meshId, mesh, { kind: 'simulated', label: result.label, parent: from.version_id, tissue }) : null;
+    if (id) latest.set(meshId, { mesh_id: meshId, version_id: id, transform: IDENTITY });
     versions.push(id);
   }
   const created: StageObject[] = [];
   for (const [i, creation] of (result.created ?? []).entries()) {
-    const { mesh, fold, transform, hidden, material, ...spec } = creation;
+    const { mesh, fold, transform, hidden, material, partOf, ...spec } = creation;
+    const whole = stage.objects.find((o) => o.mesh_id === partOf);
+    const tissue = whole ? heldBy(whole) : NO_TISSUE;
     // A step that is computed again keeps the objects it created before, with their colors and names.
     const known = reuse[i] && findMesh(reuse[i]) ? reuse[i] : null;
     let object: StageObject = known
-      ? { ...(stage.objects.find((o) => o.mesh_id === known) ?? blankObject(known)), version_id: await addVersion(known, mesh, { kind: 'simulated', label: result.label, parent: null }), flap: null }
-      : { ...(await addMesh(spec, mesh)), visible: !hidden, ...(material ? { material } : {}) };
+      ? { ...(stage.objects.find((o) => o.mesh_id === known) ?? blankObject(known)), version_id: await addVersion(known, mesh, { kind: 'simulated', label: result.label, parent: null, tissue }), flap: null }
+      : { ...(await addMesh({ ...spec, tissue }, mesh)), visible: !hidden, ...(material ? { material } : {}) };
     object = { ...object, transform: transform ?? IDENTITY };
     if (fold) {
       const rest = object.version_id;
-      const folded = await addVersion(object.mesh_id, foldFlap(mesh, fold), { kind: 'simulated', label: result.label, parent: rest });
+      const folded = await addVersion(object.mesh_id, foldFlap(mesh, fold), { kind: 'simulated', label: result.label, parent: rest, tissue });
       object = { ...object, version_id: folded, flap: { ...fold, rest_version_id: rest } };
     }
     created.push(object);
@@ -386,7 +406,7 @@ export async function refold(meshId: string, change: Partial<FlapFold>, stageId:
   const { rest_version_id, ...before } = object.flap;
   const fold = { ...before, ...change };
   const rest = await session().meshes.load({ id: rest_version_id, triangle_count: 0 }, 0);
-  const versionId = await addVersion(meshId, foldFlap(rest, fold), { kind: 'simulated', label: `Reflected ${Math.round(fold.angle_deg)}°`, parent: rest_version_id });
+  const versionId = await addVersion(meshId, foldFlap(rest, fold), { kind: 'simulated', label: `Reflected ${Math.round(fold.angle_deg)}°`, parent: rest_version_id, tissue: madeFrom(meshId, rest_version_id) });
   // The cut, or the fold before this one, may have been undone meanwhile. A flap that was only moved is folded where it is.
   const shown = objectIn(stageNow(stageId), meshId);
   if (shown?.version_id !== finalId(object.version_id) || shown.flap?.rest_version_id !== finalId(rest_version_id)) throw new Error(CHANGED);
@@ -411,12 +431,12 @@ async function applyHand(stage: PlanStage, hand: HandState[] | undefined, made: 
     if (!fold || !object?.flap) continue;
     if (object.flap.angle_deg !== fold.angle_deg || object.flap.bend_radius_mm !== fold.bend_radius_mm) {
       const { rest_version_id, ...cut } = object.flap;
-      if (isReshaped([...earlier, next], object.version_id)) throw new Error(`Step ${earlier.length + 1}, “${stage.name}”: ${findMesh(meshId)?.name ?? 'The flap'} was changed in a step before, after it was turned back. Turned further here, it would lose that change. No step was updated. Undo that change, or delete this step and make it again, then update.`);
+      if (isReshaped([...earlier, next], object.version_id)) throw new Error(`Step ${earlier.length + 1}, “${stage.name}”: ${findMesh(meshId)?.name ?? 'The flap'} was changed in a step before, after it was turned back. Turned further here, it would lose that change. No step was updated. Undo that change, or delete this step and leave the flap as it is turned, then update.`);
       const pose = { ...cut, ...fold };
       // When the cut itself was not computed again, the flap folded like this exists already.
       const same = made.find((o) => o.mesh_id === meshId && o.flap?.rest_version_id === rest_version_id && o.flap.angle_deg === fold.angle_deg && o.flap.bend_radius_mm === fold.bend_radius_mm);
       const versionId = same?.version_id
-        ?? (await addVersion(meshId, foldFlap(await session().meshes.load({ id: rest_version_id, triangle_count: 0 }, 0), pose), { kind: 'simulated', label: `Reflected ${Math.round(fold.angle_deg)}°`, parent: rest_version_id }));
+        ?? (await addVersion(meshId, foldFlap(await session().meshes.load({ id: rest_version_id, triangle_count: 0 }, 0), pose), { kind: 'simulated', label: `Reflected ${Math.round(fold.angle_deg)}°`, parent: rest_version_id, tissue: madeFrom(meshId, rest_version_id) }));
       next = updateObject(next, meshId, { version_id: versionId, flap: { ...pose, rest_version_id } });
     }
     next = markAdjusted(next, meshId, 'folded');
@@ -452,7 +472,7 @@ export async function commitCorrection(meshId: string, mesh: MeshData, label: st
     if (why) throw new Error(why);
   };
   allowed();
-  const versionId = await addVersion(meshId, mesh, { kind: 'edited', label, parent: before });
+  const versionId = await addVersion(meshId, mesh, { kind: 'edited', label, parent: before, tissue: madeFrom(meshId, before) });
   check?.();
   allowed();
   if (baseVersion(meshId) !== finalId(before)) throw new Error(CHANGED);

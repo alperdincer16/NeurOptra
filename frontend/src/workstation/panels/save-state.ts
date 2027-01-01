@@ -40,7 +40,7 @@ export function saveState({ plan, masks, ended, readOnly, unsaved }: SaveFacts):
     description: `${why} Your work is kept here${retrying ? ' and saved as soon as possible. Click to try now.' : '. Nothing is stored until this is resolved. Click to try again.'}`.trim(),
     act: 'save',
   });
-  if (plan.status === 'conflict') return { mark: 'conflict', text: 'Conflict', description: `${plan.saveError ?? 'Somebody else changed this plan.'} Nothing is stored until you decide. Click to choose how to go on.`, act: 'decide' };
+  if (plan.status === 'conflict') return { mark: 'conflict', text: 'Conflict', description: `${plan.saveError ?? 'This plan was changed elsewhere.'} Nothing is stored until you decide. Click to choose how to go on.`, act: 'decide' };
   if (plan.status === 'failed') return refused(plan.saveError ?? 'Saving failed.', plan.retrying);
   if (masks.failure) return refused(masks.failure, true);
   if (masks.refused) return { mark: 'failed', text: 'Not saved', description: masks.error ?? 'Edits of a segmentation wait for your decision.', act: 'mask' };

@@ -146,8 +146,9 @@ function describeVolume(closed: MeshData, parts: PartSizes, what: string): strin
     if (turned && wrong > unseen) {
       if (right <= unseen) return `${what} is inside out. Use Repair to turn it the right way.`;
       const many = turned.reduce((sum, isTurned) => sum + isTurned, 0);
-      if (many === 1) return `${what} has a part that is inside out. Use Repair to turn it the right way.`;
-      return `${what} has ${plural(many, 'part')} that are inside out. Use Repair to turn them the right way.`;
+      // Nothing but the place tells which of the two it is. Repair takes it for a part.
+      if (many === 1) return `${what} has a part that is inside out, or a cavity that lies largely outside. If it is a part, use Repair to turn it the right way.`;
+      return `${what} has ${plural(many, 'part')} that are inside out, or cavities that lie largely outside. If they are parts, use Repair to turn them the right way.`;
     }
   }
   if (total > 0) return null;

@@ -162,6 +162,10 @@ class Browser:
     def mesh_version(self, mesh: dict[str, Any], geometry: Any, status: int = 201, **meta: Any) -> dict:
         parent = mesh["original_version"]["id"]
         meta = {"kind": "edited", "label": "Step", "parent_version_id": parent} | meta
+        if meta["kind"] == "simulated" and mesh.get("plan_id") is None:
+            # As the workstation does, for a step that took a reconstructed structure in its own size
+            own = [mesh["id"]] if "tumor" in mesh.get("structure", "") else []
+            meta = {"tissue": {"scale": 1, "tumors": own, "other": False}} | meta
         return self.post(f"/meshes/{mesh['id']}/versions", files=form(meta, geometry), status=status).json()
 
     def plan(self, case_id: str, data: dict[str, Any] | None = None, **values: Any) -> dict[str, Any]:

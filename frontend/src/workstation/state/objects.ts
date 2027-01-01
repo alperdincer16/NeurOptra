@@ -4,13 +4,13 @@ import { api } from '@/lib/api/client';
 import type { Mesh, StageObject, Trajectory } from '@/lib/api/types';
 import { session } from '../session';
 import { shownScene } from '../views/panes';
-import { findMesh, isReserved, OWNER_ONLY, putMesh, useCase, whyNotDelete } from './case';
+import { findMesh, isReserved, OWNER_ONLY, putMesh, updateMesh, useCase, whyNotDelete } from './case';
 import { sayUnsaved } from './corrections';
 import { sayLocked } from './edit';
 import { finalId } from './ids';
 import { changeObject, changeStage, currentStage, planData, stageObjectOf } from './plan';
 import { isOutdated, newId, now, startingVersion, updateObject } from './plan-data';
-import { baseVersion, commit, contextFor, busy, pending, replaceReconstruction } from './operations';
+import { baseVersion, commit, contextFor, busy, pending, replaceReconstruction, storing } from './operations';
 import { whyNotEverywhere } from './protected';
 import { CHANGED, objectIn, stepHere } from './target';
 import { setView, view } from './view';
@@ -18,14 +18,17 @@ import { setView, view } from './view';
 export const setVisible = (meshIds: string[], visible: boolean): void =>
   changeStage(visible ? 'Show' : 'Hide', (stage) => meshIds.reduce((s, id) => updateObject(s, id, { visible }), stage));
 export const setObject = (meshId: string, change: Partial<StageObject>, label: string): void => changeObject(label, meshId, change, { merge: `${label}:${meshId}` });
-/** Locks a structure in the step that is shown, or unlocks it. What a tool still holds back was done before, so it is stored first. */
+/** Locks a structure in the step that is shown, or unlocks it. What was done before that and is not in the plan yet is stored first. */
 export async function setLocked(meshId: string, locked: boolean): Promise<void> {
   const here = stepHere();
   try {
+    const before = [...storing];
     if (locked && pending.current) await pending.current.finish();
+    if (locked && before.length) await Promise.all(before);
     const step = here();
-    // Pressed a second time while it waited, it changes nothing any more.
-    if (objectIn(step, meshId)?.locked !== locked) changeStage(locked ? 'Lock' : 'Unlock', (stage) => updateObject(stage, finalId(meshId), { locked }), { stageId: step.id });
+    const object = objectIn(step, meshId);
+    // It can have been taken out of the step by then. And pressed a second time while it waited, it changes nothing any more.
+    if (object && object.locked !== locked) changeStage(locked ? 'Lock' : 'Unlock', (stage) => updateObject(stage, finalId(meshId), { locked }), { stageId: step.id });
   } catch (error) {
     toast.error('The structure was not locked', error);
   }
@@ -53,9 +56,9 @@ export async function renameMesh(mesh: Mesh, name: string): Promise<void> {
   // Objects made here and not stored yet are created on the server with the new name.
   if (mesh.id.startsWith('local-')) return;
   try {
-    putMesh(await api.meshes.update(mesh.id, { name: text }));
+    updateMesh(await api.meshes.update(mesh.id, { name: text }));
   } catch (error) {
-    putMesh(mesh);
+    updateMesh(mesh);
     await sayUnsaved(mesh, error, 'The name', (now) => now.name === text);
   }
 }
@@ -64,16 +67,16 @@ export async function regroupMesh(mesh: Mesh, group: string): Promise<void> {
   putMesh({ ...mesh, group });
   if (mesh.id.startsWith('local-')) return;
   try {
-    putMesh(await api.meshes.update(mesh.id, { group }));
+    updateMesh(await api.meshes.update(mesh.id, { group }));
   } catch (error) {
-    putMesh(mesh);
+    updateMesh(mesh);
     await sayUnsaved(mesh, error, 'The group', (now) => now.group === group);
   }
 }
 /** Keeps a surface for the owner of the case, or lets everybody change it who may edit the case. It is shown as soon as the server has stored it. */
 export async function reserveMesh(mesh: Mesh, owner_only: boolean): Promise<void> {
   try {
-    putMesh(await api.meshes.update(mesh.id, { owner_only }));
+    updateMesh(await api.meshes.update(mesh.id, { owner_only }));
   } catch (error) {
     await sayUnsaved(mesh, error, 'The change', (now) => !!now.owner_only === owner_only);
   }

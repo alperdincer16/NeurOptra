@@ -10,7 +10,7 @@ import { formatMeasure } from '@/lib/format';
 import { seriesName } from '@/lib/series';
 import { pathLength } from '@/lib/vec';
 import { useImages, useMeshes } from '../hooks';
-import { alignmentWarning, LEFT_BEHIND, placeNote } from '../state/alignment';
+import { alignmentWarning, placeNote, tractNote } from '../state/alignment';
 import { SEE_THROUGH, tissueOf } from '../state/anatomy';
 import { fromImages, isReserved, OWNER_ONLY, useCase, whyNotDelete } from '../state/case';
 import { isEstimated } from '../state/kept';
@@ -392,6 +392,7 @@ function TractsSection() {
 function TractRow({ tract }: { tract: Tractogram }) {
   const state = useTracts((s) => s.views[tract.id]) ?? DEFAULT_TRACT_VIEW;
   const error = useTracts((s) => s.errors[tract.id]);
+  const place = tractNote(tract);
   return (
     <Row>
       <EyeButton on={state.visible} name={tract.name} onChange={() => setTractView(tract.id, { visible: !state.visible })} />
@@ -401,7 +402,7 @@ function TractRow({ tract }: { tract: Tractogram }) {
         { label: 'Color by direction', checked: state.directional, onSelect: () => setTractView(tract.id, { directional: !state.directional }) },
         { label: 'Show through solid structures', checked: state.xray, onSelect: () => setTractView(tract.id, { xray: !state.xray }) },
       ]} />
-      {tract.outdated && <Tooltip title="Not in the right place" description={`${LEFT_BEHIND} Import it again.`}><AlertCircle size={13} className="shrink-0 text-warn" aria-label="Out of date" /></Tooltip>}
+      {place && <Tooltip title={place.title} description={place.description}><AlertCircle size={13} className="shrink-0 text-warn" aria-label={place.label} /></Tooltip>}
       {error && <LoadAgain name={tract.name} title="Tract not loaded" reason={error} onClick={() => loadTract(tract)} />}
     </Row>
   );

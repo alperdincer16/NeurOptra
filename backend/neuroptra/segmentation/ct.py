@@ -600,18 +600,13 @@ NOTABLE_ML = 1.0  # tips of thin bone alone stay below this
 LINED = "Share of the inner surface of the skull where the image shows bone"
 
 
-def segment_head(
-    scan: Scan,
-    collector: Collector,
-    progress: Progress,
-    skull: Callable[[], Head | None] | None = None,
-) -> None:
-    """Fills in what was asked for of :data:`STRUCTURES`. ``skull`` gives the head if others need it too."""
+def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
+    """Fills in what was asked for of :data:`STRUCTURES`."""
     asked = collector.open(*STRUCTURES)
     if not asked:
         return
     progress.report(0.02, "Looking for the skull")
-    head = analyze(scan) if skull is None else skull()
+    head = analyze(scan)
     if head is None:
         for key in asked:
             collector.skip(key, NO_SKULL)
@@ -808,9 +803,12 @@ DURA_SLICES_MM = 2.0
 
 def too_thick_for_dura(spacing_mm: float) -> str | None:
     """Why the dura cannot be drawn on slices this far apart, or None. Known before anything is computed."""
-    if spacing_mm <= DURA_SLICES_MM + 1e-3:
+    if spacing_mm < DURA_SLICES_MM + 5e-3:  # what reads like the limit with two decimals is no more than that
         return None
-    return f"Slices of {spacing_mm:.1f} mm are too thick for a layer of one millimeter."
+    thick = f"{spacing_mm:.1f}"
+    if float(thick) == DURA_SLICES_MM:
+        thick = f"{spacing_mm:.2f}"
+    return f"Slices of {thick} mm are too thick for a layer of one millimeter."
 
 
 def _notes(head: Head, thick: float) -> list[str]:

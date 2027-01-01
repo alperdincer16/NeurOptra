@@ -177,6 +177,23 @@ describe('drilling bone', () => {
     expect(toast.info).not.toHaveBeenCalled();
   });
 
+  it('keeps strokes on one bone apart from those on both, so that they take out the same when computed again', async () => {
+    await open({ left: box([20, 20, 20], 4, [-10, 0, 0]), right: box([20, 20, 20], 4, [10, 0, 0]) });
+    const anatomy = currentStage().id;
+    // The right bone is not known yet at the first stroke, which reaches into both.
+    carve(['left'], ball([0, -5, 10], 4), 'Drill', 'skull_base_drilling');
+    carve(['left', 'right'], ball([0, 5, 10], 4), 'Drill', 'skull_base_drilling');
+    await finish();
+    const volumes = () => ['left', 'right'].map((id) => enclosedVolume(shown(currentStage(), id))!);
+    const quarter = (Math.PI * 64) / 3;
+    const made = volumes();
+    expect((8000 - made[0]) / (2 * quarter)).toBeCloseTo(1, 1);
+    expect((8000 - made[1]) / quarter).toBeCloseTo(1, 1);
+    expect(currentStage().operations.map((o) => o.params.targets)).toEqual([['left'], ['left', 'right']]);
+    expect(await updateFollowing(anatomy)).toMatchObject({ kept: [] });
+    volumes().forEach((volume, i) => expect(volume / made[i]).toBeCloseTo(1, 3));
+  });
+
   it('adds up what bones beside each other lose', async () => {
     await open({ vertebra_l3: box([20, 40, 20], 4, [-10, 0, 0]), vertebra_l4: box([20, 40, 20], 4, [10, 0, 0]) });
     await strokes(['vertebra_l3', 'vertebra_l4'], 'Drill', 'skull_base_drilling', ball([0, 0, 10], 4));

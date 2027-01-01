@@ -6,7 +6,7 @@ import type { ToolSolid } from '@/lib/geometry/contract';
 import { createGeometryEngine } from '@/lib/geometry/engine';
 import { enclosedVolume } from '@/lib/geometry/measure';
 import { mergeMeshes } from '@/lib/geometry/parts';
-import { box as boxMesh, icosphere } from '@/lib/geometry/testing/shapes';
+import { box as boxMesh, flipped, icosphere } from '@/lib/geometry/testing/shapes';
 import { solidIntervals } from '@/lib/surgery/chart';
 import { normalize, scale } from '@/lib/vec';
 import { session } from '../session';
@@ -231,6 +231,144 @@ describe('the drill once it is through', () => {
     expect(bone()[0][1]).toBeCloseTo(78, 3);
     expect(bone()[1][0]).toBeLessThan(-79);
   });
+
+  it('stops also where a clip plane lies along the line of sight, in a parallel and in a perspective view', async () => {
+    const along = (): [number, number][] => solidIntervals(shown(), [200, 0, 0], [-1, 0, 0]).map(([from, to]) => [200 - from, 200 - to]);
+    const clip = (...planes: [Vec3, number][]): void => changeStage('Clip', (stage) => ({ ...stage, clips: planes.map(([normal, constant], i) => ({ id: `plane-${i}`, name: 'Plane', normal, constant, enabled: true, scope: null })) as typeof stage.clips }));
+    const planes: [string, ...[Vec3, number][]][] = [['none'], ['axial', [[0, 0, -1], 37.3]], ['axial, turned over', [[0, 0, 1], 37.3]], ['coronal', [[0, 1, 0], 20]], ['axial, and another behind the head', [[0, 0, -1], 37.3], [[1, 0, 0], 81]]];
+    for (const orthographic of [true, false]) {
+      // From the right, as with key 4. In the middle row the line of sight lies in the planes, also in perspective.
+      const from = () => scenePane([420, 0, 0], [0, 0, 0], 800, 600, { up: [0, 0, 1], orthographic });
+      expect(from().pane.projection().rayAt(400, 300).direction.map(Math.abs)).toEqual([1, 0, 0]);
+      for (const [name, ...list] of planes) {
+        const what = `${name}, ${orthographic ? 'parallel' : 'perspective'}`;
+        await open(0);
+        clip(...list);
+        await press(from().pixel(400, 300), 24);
+        expect(view().hint, what).toMatch(/^The drill is through here/);
+        expect(along(), what).toHaveLength(1);
+        expect(along()[0][0], what).toBeCloseTo(-78, 3);
+        expect(volumeMl(SKULL) - volumeMl(shown()), what).toBeLessThan(0.12);
+      }
+      // A second plane takes the near side away: then the far side is what the drill is put on.
+      await open(0);
+      clip([[0, 0, -1], 37.3], [[-1, 0, 0], 60]);
+      await press(from().pixel(400, 300), 3);
+      expect(view().hint).toMatch(/^Hold on the bone/);
+      expect(along()[0]).toEqual([expect.closeTo(85, 3), expect.closeTo(78, 3)]);
+      expect(along()[1][0]).toBeLessThan(-79);
+    }
+  });
+
+  it('does not stop at a bone that the view leaves out', async () => {
+    const [plate, lamina] = [box([40, 40, 6], [0, 0, 60]), box([40, 40, 6], [0, 0, 30])];
+    await openBench({ skull: plate, vertebra_c1: lamina });
+    setOptions('drill', { burr: 'round', diameterMm: BURR_MM, depthMm: 0, targets: 'bone', step: '' });
+    setView({ isolated: ['vertebra_c1'] });
+    drill = toolById('drill')!;
+    drill.activate!();
+    const at = scenePane([0, 0, 420], [0, 0, 0]).at([0, 0, 33]);
+    expect(at.hit?.id).toBe('vertebra_c1');
+    await press(at, 3);
+    setView({ isolated: null });
+    expect(view().hint).toMatch(/^Hold on the bone/);
+    expect(currentStage().operations.at(-1)!.changes.map((change) => change.mesh_id)).toEqual(['vertebra_c1']);
+  });
+});
+
+describe('a surface from before drilling that cannot be loaded', () => {
+  const FAILED = 'The surface of this bone from before drilling could not be loaded. Without it the drill cannot tell how deep it is or when it is through. Hold it here to try again.';
+  const C1 = icosphere(12, 8, [0, 0, 110]);
+  /** A skull and a vertebra beside it that were both drilled in this step; the surface of one from before that is not in memory and the server does not answer. */
+  async function openLost(lost: string, depthMm: number): Promise<{ arrive(): void; tries: () => number }> {
+    await openBench({ skull: SKULL, vertebra_c1: C1 });
+    setOptions('drill', { burr: 'round', diameterMm: BURR_MM, depthMm: 0, targets: 'bone', step: '' });
+    setView({ tool: 'drill', hint: null });
+    drill = toolById('drill')!;
+    drill.activate!();
+    for (const place of [[85, 0, 0], [12, 0, 110]] as Vec3[]) await click(scenePane([420, 0, place[2]], [0, 0, place[2]], 800, 600, { up: [0, 0, 1] }).at(place));
+    expect(new Set(currentStage().operations.flatMap((operation) => operation.changes.map((change) => change.mesh_id)))).toEqual(new Set(['skull', 'vertebra_c1']));
+    const { meshes } = session();
+    const [exact, load] = [meshes.exact.bind(meshes), meshes.load.bind(meshes)];
+    let there = false;
+    let tries = 0;
+    vi.spyOn(meshes, 'exact').mockImplementation((id) => (id === `${lost}-v1` && !there ? null : exact(id)));
+    vi.spyOn(meshes, 'load').mockImplementation((version, priority) => {
+      if (version.id !== `${lost}-v1`) return load(version, priority);
+      tries++;
+      return there ? load(version, priority) : Promise.reject(new Error('No connection.'));
+    });
+    setOptions('drill', { depthMm });
+    setView({ hint: null });
+    return { arrive: () => void (there = true), tries: () => tries };
+  }
+  const from = (z: number) => scenePane([420, 0, z], [0, 0, z], 800, 600, { up: [0, 0, 1] });
+  async function hold(p: ToolPointer, bites: number): Promise<void> {
+    drill.down!(p);
+    for (let i = 1; i < bites; i++) {
+      await new Promise((done) => setTimeout(done));
+      drill.move!(p, 0, 0);
+    }
+    drill.up!(p);
+    await finish();
+  }
+
+  it('keeps the drill out of that bone, with the reason, until it is there', async () => {
+    for (const depthMm of [0, 3]) {
+      const { arrive, tries } = await openLost('skull', depthMm);
+      const before = currentStage();
+      const place = from(0).at([85, 0, 0]);
+      await hold(place, 30);
+      expect(view().hint, `${depthMm}`).toBe(FAILED);
+      expect(currentStage(), `${depthMm}`).toBe(before);
+      expect(tries(), `${depthMm}`).toBe(1);
+      // Held on, it asks again after a few seconds, and drills once the surface is there.
+      arrive();
+      const now = performance.now();
+      vi.spyOn(performance, 'now').mockReturnValue(now + 4000);
+      await hold(place, 4);
+      expect(view().hint, `${depthMm}`).toMatch(depthMm ? /^Depth limit reached|^Hold on the bone/ : /^Hold on the bone/);
+      expect(currentStage().operations.length, `${depthMm}`).toBe(before.operations.length + 1);
+      drill.deactivate!();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('does not keep it out of another bone, and leaves the one alone that is not known', async () => {
+    for (const depthMm of [0, 3]) {
+      await openLost('vertebra_c1', depthMm);
+      const before = currentStage();
+      const c1 = before.objects.find((o) => o.mesh_id === 'vertebra_c1')!.version_id;
+      await hold(from(0).at([85, 0, 0]), 24);
+      expect(view().hint, `${depthMm}`).toMatch(depthMm ? /^Depth limit reached/ : /^The drill is through here/);
+      expect(currentStage().operations.length, `${depthMm}`).toBe(before.operations.length + 1);
+      expect(currentStage().operations.at(-1)!.params.targets, `${depthMm}`).toEqual(['skull']);
+      // One wall, not two
+      expect(solidIntervals(shown(), [200, 0, 0], [-1, 0, 0]).length, `${depthMm}`).toBe(depthMm ? 2 : 1);
+      await hold(from(110).at([12, 0, 110]), 5);
+      expect(view().hint, `${depthMm}`).toBe(FAILED);
+      expect(currentStage().objects.find((o) => o.mesh_id === 'vertebra_c1')!.version_id, `${depthMm}`).toBe(c1);
+      drill.deactivate!();
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+describe('the corridor tool', () => {
+  const path = (id: string, purpose: string) => ({ id, name: id, purpose, points: [[0, 0, 30], [0, 0, 5]], color: '#ffffff', visible: true, preferred: false, corridor: { shape: 'none', entry_radius_mm: 4, target_radius_mm: 4 }, implant: null, notes: '' });
+  it('asks for a path while the step has only an electrode or a screw', async () => {
+    await openBench({ skull: SKULL });
+    drill = toolById('corridor')!;
+    const hint = (...paths: ReturnType<typeof path>[]): string => {
+      changeStage('Plan', (stage) => ({ ...stage, trajectories: paths as unknown as typeof stage.trajectories }));
+      drill.activate!();
+      return view().hint!;
+    };
+    const none = 'Place a trajectory first; the corridor follows it.';
+    expect(hint()).toBe(none);
+    expect(hint(path('electrode', 'electrode'), path('screw', 'screw'))).toBe(none);
+    expect(hint(path('electrode', 'electrode'), path('approach', 'surgical'))).toMatch(/^The corridor follows/);
+  });
 });
 
 describe('a drill that is held until it is through', () => {
@@ -300,6 +438,33 @@ describe('a drill that is held until it is through', () => {
   });
 });
 
+describe('the drill in bone that has its tables as parts of their own', () => {
+  const shell = (outer: number, inner: number): MeshData => mergeMeshes([icosphere(outer, 12), flipped(icosphere(inner, 12))]);
+  const tables = { outer: shell(85, 82), inner: shell(81, 78) };
+  it.each<[string, MeshData[]]>([['the outer one', [tables.outer]], ['the inner one', [tables.inner]], ['both', [tables.outer, tables.inner]]])('stops at the depth limit with %s', async (_which, more) => {
+    for (const depthMm of [3, 5]) {
+      await openBench({ skull: mergeMeshes([SKULL, ...more]) });
+      setOptions('drill', { burr: 'round', diameterMm: BURR_MM, depthMm, targets: 'bone', step: '' });
+      setView({ tool: 'drill', hint: null });
+      drill = toolById('drill')!;
+      drill.activate!();
+      const at = scenePane([0, 0, 420], [0, 0, 0]).at([0, 0, 85]);
+      drill.down!(at);
+      for (let i = 0; i < 40 && !/^(Depth limit|The drill is through)/.test(view().hint ?? ''); i++) {
+        await new Promise((done) => setTimeout(done));
+        drill.move!(at, 0, 0);
+      }
+      drill.up!(at);
+      await finish();
+      expect(view().hint).toMatch(/^Depth limit reached/);
+      const depth = solidIntervals(shown(), [0, 0, 200], [0, 0, -1])[0][0] - (200 - 85);
+      expect(depth).toBeGreaterThan(depthMm - 0.2);
+      expect(depth).toBeLessThan(depthMm + 0.05);
+      drill.deactivate!();
+    }
+  });
+});
+
 describe('a tool that is held still', () => {
   it('goes deeper with every bite, also while the strokes before are being stored', async () => {
     await openBench({ skull: icosphere(85, 12) });
@@ -319,6 +484,76 @@ describe('a tool that is held still', () => {
     const depth = solidIntervals(shown(), [0, 0, 200], [0, 0, -1])[0][0] - (200 - 85);
     expect(depth / ((31 * BURR_MM) / 4)).toBeCloseTo(1, 1);
     expect(currentStage().operations).toHaveLength(2);
+  });
+});
+
+describe('the aspirator', () => {
+  const BEHIND = 'What lies here is behind a gap. Let go and press again to remove it.';
+  const now = (): MeshData => session().meshes.exact(currentStage().objects.find((o) => o.mesh_id === 'tumor')!.version_id)!;
+  /** The tumor on a line from the front, as distances from y = 300 */
+  const left = (x = 0): number[][] => solidIntervals(now(), [x, 300, 0], [0, -1, 0]).map((ends) => ends.map(Math.round));
+  async function openTumor(tumor: MeshData): Promise<void> {
+    await openBench({ tumor });
+    setOptions('resect', { method: 'aspirate', diameterMm: 8, targets: 'tumor' });
+    setView({ tool: 'resect', hint: null });
+    drill = toolById('resect')!;
+    drill.activate!();
+  }
+  async function press(places: ToolPointer[]): Promise<void> {
+    setView({ hint: null });
+    for (const [i, at] of places.entries()) {
+      if (i) await new Promise((done) => setTimeout(done));
+      if (i) drill.move!(at, 0, 0);
+      else drill.down!(at);
+    }
+    drill.up!(places.at(-1)!);
+    await finish();
+  }
+  const held = (at: ToolPointer, bites = 20): ToolPointer[] => Array.from({ length: bites }, () => at);
+
+  it('stops once it is through the part that it was put on, and a new press removes what is seen behind it', async () => {
+    const far = icosphere(10, 8, [0, -40, 0]);
+    await openTumor(mergeMeshes([icosphere(6, 8, [0, 60, 0]), far]));
+    const at = scenePane([0, 300, 0], [0, 0, 0]).at([0, 66, 0]);
+    await press(held(at));
+    expect(view().hint).toBe(BEHIND);
+    expect(left()).toEqual([[330, 350]]);
+    const rest = enclosedVolume(now())!;
+    expect(rest).toBeGreaterThan(enclosedVolume(far)!);
+    await press(held(at, 3));
+    expect(view().hint).not.toBe(BEHIND);
+    expect(left()[0][0]).toBeGreaterThan(332);
+    expect(currentStage().operations).toHaveLength(2);
+  });
+
+  it('stops at a cavity, whether it was there or was made before, and bridges a narrow one', async () => {
+    const ball = icosphere(20, 10);
+    const front = (): ToolPointer => scenePane([0, 300, 0], [0, 0, 0]).at([0, 20, 0]);
+    for (const [radius, stops] of [[12, true], [3, false]] as const) {
+      await openTumor(mergeMeshes([ball, flipped(icosphere(radius, 8))]));
+      await press(held(front(), 24));
+      expect(view().hint === BEHIND, `${radius}`).toBe(stops);
+      expect(left(), `${radius}`).toEqual(stops ? [[312, 320]] : []);
+      drill.deactivate!();
+    }
+    await openTumor(ball);
+    // A bore of 14 mm from the right through the middle, then from the front as far as into it
+    setOptions('resect', { diameterMm: 14 });
+    await press(held(scenePane([300, 0, 0], [0, 0, 0]).at([20, 0, 0]), 24));
+    setOptions('resect', { diameterMm: 4 });
+    await press(held(front(), 30));
+    expect(view().hint).toBe(BEHIND);
+    expect(left()).toEqual([[307, 320]]);
+  });
+
+  it('follows a surface that slopes away, and does not change to another part on the way', async () => {
+    await openTumor(mergeMeshes([icosphere(25, 10), icosphere(25, 10, [30, -90, 0])]));
+    const pane = scenePane([0, 300, 0], [0, 0, 0]);
+    await press([pane.at([0, 25, 0]), pane.at([24, 7, 0])]);
+    expect(view().hint).not.toBe(BEHIND);
+    expect(currentStage().operations.at(-1)!.params.strokes).toHaveLength(2 * 8);
+    await press([pane.at([0, 20, 0]), pane.at([40, -70, 0]), pane.at([-20, 15, 0])]);
+    expect(currentStage().operations.at(-1)!.params.strokes).toHaveLength(2 * 8);
   });
 });
 

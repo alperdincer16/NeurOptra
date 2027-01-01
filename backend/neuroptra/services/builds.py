@@ -9,18 +9,24 @@ parents lead to it, and what is known about its voxels holds for them, too.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from sqlalchemy import select
 
 from neuroptra.db import Session
+from neuroptra.imaging.types import CALLED_SIMULATED, TOLD
 from neuroptra.models import Mesh, MeshVersion, Segmentation, SegmentationVersion, Series
 from neuroptra.services.values import same_matrix
 
 BUILT_FROM = "built_from"  # in MeshVersion.quality
 # Also there, in the first version of a surface that was imported: where the series lay that was named for it
 PLACED_WITH = "placed_with"
+# And in the first version of a piece of a surface: what that was built from or imported for. The surface can
+# be gone before the piece is
+CUT_FROM = "cut_from"
+# In each of these once its series was deleted: where that lay last, and whether its place was known
+DELETED = "deleted"
 # In the limitations of a mask that was made from a simulated surface, which is how such a mask is recognized,
 # and in the notes of a surface that was built from one
 SIMULATED = (
@@ -31,6 +37,21 @@ SIMULATED = (
 def is_simulated(segmentation: Segmentation) -> bool:
     """Whether a mask shows the result of a surgical step instead of the images."""
     return SIMULATED in segmentation.limitations
+
+
+def is_called_simulated(segmentation: Segmentation) -> bool:
+    """The same for a file that leaves, also if only the name of its own file has said so."""
+    return is_simulated(segmentation) or CALLED_SIMULATED in segmentation.limitations
+
+
+def method_of(segmentation: Segmentation, version: SegmentationVersion) -> str:
+    """How the voxels of a version were made, for a file that leaves and for the surface that is built from
+    them. An imported mask counts as what its own file has told of it. Like an estimate that was made here,
+    it stays one until nothing of it is left."""
+    said = " ".join(segmentation.limitations)
+    if TOLD["estimated"] in said and version.edited_fraction != 1.0:
+        return "estimated"
+    return "automated" if TOLD["automated"] in said and version.method == "imported" else version.method
 
 
 def record(
@@ -49,7 +70,7 @@ def record(
     kept: dict[str, Any] = {
         "segmentation_version": version.version,
         "mask_sha256": version.sha256,
-        "method": version.method,
+        "method": method_of(segmentation, version),
         "series_id": series.id,
         "to_world": series.to_world,
     }
@@ -81,6 +102,35 @@ def may_be_current(version: MeshVersion) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class Place:
+    """Where a series lies, or where it lay when it was deleted."""
+
+    to_world: list[list[float]]
+    aligned: bool  # whether that place in the case is known
+
+
+def last_place(kept: dict[str, Any]) -> Place | None:
+    """What a record of the above, or that of a tract, says of its series once that was deleted."""
+    return Place(**kept[DELETED]) if DELETED in kept else None
+
+
+def remember_place(db: Session, series: Series, aligned: bool) -> None:
+    """Before a series is deleted: what was made from it goes on knowing where it lay last.
+
+    Otherwise a surface that it had left behind would look like one in the right place.
+    """
+    last = {DELETED: asdict(Place(series.to_world, aligned))}
+    drawn = select(Mesh.id).join(Segmentation, Segmentation.id == Mesh.segmentation_id)
+    shown = set(db.scalars(drawn.where(Segmentation.series_id == series.id)))
+    for version in db.scalars(select(MeshVersion).where(MeshVersion.case_id == series.case_id)):
+        for key in (BUILT_FROM, PLACED_WITH, CUT_FROM):
+            kept = version.quality.get(key)
+            # The first versions that kept what they were built from did not name the series
+            if kept and kept.get("series_id", series.id if version.mesh_id in shown else None) == series.id:
+                version.quality = {**version.quality, key: {**kept, **last}}
+
+
+@dataclass(frozen=True, slots=True)
 class Source:
     """The voxels behind a version. None stands for what nothing tells."""
 
@@ -91,16 +141,19 @@ class Source:
     aligned: bool | None = None  # whether that place was known then
     edited_fraction: float | None = None  # how much of them a person had changed
     began: str | None = None  # how the mask was made that this person has changed
+    last: Place | None = None  # of their series, if that was deleted
 
     def differs_from(self, version: SegmentationVersion, series: Series) -> bool:
         """Whether the segmentation shows something else by now, or elsewhere. Also when nothing tells."""
         return self.mask_sha256 != version.sha256 or not same_matrix(self.to_world, series.to_world)
 
 
-def _kept(build: MeshVersion) -> Source:
-    kept = build.quality[BUILT_FROM]
-    more = (kept.get(name) for name in ("series_id", "aligned", "edited_fraction", "began"))
-    return Source(kept["method"], kept["mask_sha256"], kept["to_world"], *more)
+_FIELDS = ("method", "mask_sha256", "to_world", "series_id", "aligned", "edited_fraction", "began")
+
+
+def source_in(kept: dict[str, Any]) -> Source:
+    """What one of the records above says."""
+    return Source(*(kept.get(name) for name in _FIELDS), last_place(kept))
 
 
 class Versions:
@@ -152,10 +205,10 @@ class Versions:
         if not builds:
             return None
         if build is not None and BUILT_FROM in build.quality:
-            return _kept(build)
+            return source_in(build.quality[BUILT_FROM])
         # From before versions kept it. The mesh knows it for its last build. As long as none has kept it,
         # that is the newest one, unless the voxels were changed back to exactly what an older one shows
-        known = [_kept(item) for item in builds if BUILT_FROM in item.quality]
+        known = [source_in(item.quality[BUILT_FROM]) for item in builds if BUILT_FROM in item.quality]
         last = Source(mesh.source_method, mesh.source_mask_sha256, mesh.source_to_world)
         if build is builds[-1] and not known:
             return last
@@ -172,3 +225,29 @@ class Versions:
         """The voxels behind all builds of a surface. A piece of it does not say from which one it was cut."""
         found = (self.source(mesh, version_id) for version_id in self._builds[mesh.id])
         return [source for source in found if source is not None]
+
+
+def for_piece(db: Session, parent: Mesh) -> dict[str, Any]:
+    """What the first version of a piece keeps of the surface it is cut from, or of what that was cut from.
+
+    The piece does not say from which build it was cut, so this is only what holds for all of them.
+    """
+    while not was_built(parent) and parent.origin == "simulation":
+        first = db.get_one(MeshVersion, parent.original_version_id)
+        if CUT_FROM in first.quality:
+            return {CUT_FROM: first.quality[CUT_FROM]}
+        if parent.parent_mesh_id is None:
+            return {}
+        parent = db.get_one(Mesh, parent.parent_mesh_id)
+    if not was_built(parent):
+        named = db.get_one(MeshVersion, parent.original_version_id).quality.get(PLACED_WITH)
+        return {CUT_FROM: {"imported": True, **(named or {})}}
+    versions = Versions(db, [parent])
+    sources = versions.sources(parent)
+    told = {name: [getattr(source, name) for source in sources] for name in _FIELDS}
+    kept = {name: found[0] for name, found in told.items() if found and found.count(found[0]) == len(found)}
+    segmentation = db.get(Segmentation, parent.segmentation_id) if parent.segmentation_id else None
+    kept["series_id"] = segmentation.series_id if segmentation else versions.series_of(parent) or None
+    if last := next((source.last for source in sources if source.last), None):
+        kept[DELETED] = asdict(last)
+    return {CUT_FROM: {name: value for name, value in kept.items() if value is not None}}

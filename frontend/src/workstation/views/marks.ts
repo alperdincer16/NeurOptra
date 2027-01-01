@@ -13,6 +13,7 @@ import { withCorridor } from '../state/access';
 import { meetsLine, openSurface, type Clearance } from '../state/analysis';
 import { useCase } from '../state/case';
 import { currentAnalysis } from '../state/current-analysis';
+import { placeInDoubt } from '../state/distances';
 import { changedSince, isEstimated, keptLabel } from '../state/kept';
 import { marginTone } from '../state/margins';
 import { currentStage } from '../state/plan';
@@ -307,7 +308,7 @@ function drawClearances(ctx: CanvasRenderingContext2D, projection: ViewProjectio
   return labels;
 }
 /** The margin with what the panel of the path says of it. A picture has no panel beside it, so what limits the figure follows as in a margin that is kept. */
-const clearanceText = (c: Clearance, path: Pick<Trajectory, 'implant'>): string => keptLabel(marginText(c, path), { estimated: isEstimated(c.id), open: openSurface(c), fibers: c.crossing });
+const clearanceText = (c: Clearance, path: Pick<Trajectory, 'implant'>): string => keptLabel(marginText(c, path), { estimated: isEstimated(c.id), open: openSurface(c), place: placeInDoubt(c.id), fibers: c.crossing });
 /** Where the margin of a screw is not how deep it reaches */
 const CUTS: Record<NonNullable<Clearance['cut']>, string> = { through: 'passes through', tip: 'the tip reaches into', unknown: 'reaches into' };
 /**

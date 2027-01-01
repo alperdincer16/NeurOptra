@@ -7,6 +7,7 @@ import { seriesName } from '@/lib/series';
 import { session } from '../session';
 import { PATIENCE_MS, preloadSurfaces } from '../timeline/player';
 import { findMesh, findSeries, useCase } from './case';
+import { isDrawnWith } from './plan';
 import { tractLines, tractView } from './tracts';
 import { frameOf, view } from './view';
 
@@ -31,7 +32,7 @@ export function masksOnTheirWay(): Segmentation[] {
   const { masks, hiddenMasks } = view();
   const store = session().masks;
   if (!masks.visible) return [];
-  return useCase.getState().segmentations.filter((mask) => mask.voxel_count > 0 && !hiddenMasks[mask.id] && (store.arriving(mask.id) || (!store.isLoaded(mask) && store.error(mask.id) !== null)));
+  return useCase.getState().segmentations.filter((mask) => mask.voxel_count > 0 && !hiddenMasks[mask.id] && isDrawnWith(mask.id) && (store.arriving(mask.id) || (!store.isLoaded(mask) && store.error(mask.id) !== null)));
 }
 
 /** 'Skull', 'Skull and Tumor', 'Skull, Tumor, Ventricles and 2 more' */

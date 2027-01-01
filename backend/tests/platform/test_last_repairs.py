@@ -14,7 +14,7 @@ from support import plan_with
 from test_followup_exports import IDENTITY, built, kept_margin, report_of, segmented, showing
 from test_followup_models import statements
 from test_last_masks import CHANGED, ELSEWHERE, make, said, scanned, taking
-from test_last_positions import add_functional_images, registration_of, review
+from test_last_positions import add_functional_images, add_map, place, registration_of, review
 from test_last_positions import register as register_again
 from test_last_reports import placed, planned, rows_of, short, text_of
 from test_reports import KINDS, measurement
@@ -23,6 +23,7 @@ from test_review_exports_reports import Registered, export, file_name_of, regist
 from neuroptra import engine
 from neuroptra.api import segmentations
 from neuroptra.meshing.codec import encode_npmg
+from neuroptra.models import MeshVersion
 from neuroptra.services import masking, plan_content
 
 __all__ = ["planned", "registered", "scanned"]  # fixtures
@@ -105,6 +106,31 @@ def test_a_surface_and_a_tract_say_that_their_series_has_left_them_behind(regist
     assert twin["outdated"] and line["outdated"]
     register_again(registered, registered.moved)
     assert outdated(browser, case, mesh["id"], tract) == (False, False)
+
+
+def test_what_belongs_to_a_series_belongs_to_its_copy_in_a_copy_of_the_case(registered):
+    """There, its registration is rejected and accepted again. Nothing of that reaches the original."""
+    browser, case = registered.browser, registered.case
+    add_map(registered, registered.moved)
+    bring(registered, registered.moved)
+    (there, _), (home, _) = (place(registered, item) for item in (registered.moved, registered.reference))
+    copy = browser.post(f"/cases/{case}/duplicate", {"name": "Copy"}, 201).json()["id"]
+
+    def state(which: str) -> tuple[Any, ...]:
+        """Where the series and its map lie, and whether the surface and the tract were left behind."""
+        series = {item["sequence"]: item["id"] for item in browser.get(f"/cases/{which}/series").json()}
+        [mesh] = browser.get(f"/cases/{which}/meshes").json()
+        [tract] = browser.get(f"/cases/{which}/tractograms").json()
+        places = (place(registered, series[kind]) for kind in ("T2", "FMRI"))
+        return *places, *outdated(browser, which, mesh["id"], tract["id"])
+
+    aligned = (there, True), (there, True), False, False
+    apart = (home, False), (home, False), True, True
+    assert state(copy) == state(case) == aligned
+    [registration] = browser.get(f"/cases/{copy}/registrations").json()
+    for status, expected in (("rejected", apart), ("accepted", aligned), ("rejected", apart)):
+        review(registered, registration, status)
+        assert state(copy) == expected and state(case) == aligned
 
 
 def test_a_surface_of_a_series_without_a_place_says_so_and_that_it_stays_behind(registered):
@@ -296,7 +322,7 @@ def test_an_earlier_build_says_that_its_series_was_moved(registered):
     )
 
 
-def test_a_piece_without_what_it_was_cut_from_does_not_hide_that_its_place_is_not_known(registered):
+def test_a_piece_without_what_it_was_cut_from_does_not_hide_that_its_place_is_not_known(registered, rt):
     """Its structure was deleted. A copy of the case has the piece with the plan, and no structure for it."""
     browser, case = registered.browser, registered.case
     _, mesh = drawn(registered, registered.moved)
@@ -307,6 +333,9 @@ def test_a_piece_without_what_it_was_cut_from_does_not_hide_that_its_place_is_no
     step = {"id": "s1", "name": "Step", "kind": "resection"}
     step |= {"objects": [shown | {"visible": True, "transform": IDENTITY}]}
     browser.put(f"/plans/{plan['id']}", {"revision": plan["revision"], "data": plan_with(step)}, 200)
+    with rt.db.write() as db:  # as if it had been stored before pieces kept what they were cut from
+        row = db.get_one(MeshVersion, piece["current_version"]["id"])
+        row.quality = {key: value for key, value in row.quality.items() if key != "cut_from"}
     browser.delete(f"/meshes/{mesh['id']}")
     wanted = {"name": "Copy", "include_plans": True}
     copy = browser.post(f"/cases/{case}/duplicate", wanted, 201).json()["id"]
@@ -387,7 +416,7 @@ def test_a_value_on_the_last_structure_of_a_step_does_not_outlive_it(planned, ki
     assert short(rows, "Label", "Still fits") == [f"Depth{since} | No", f"Margin to Falx tumor{since} | No"]
     # A plan from elsewhere that does not say what its steps show is another matter
     item = last["measurements"][0]
-    assert [plan_content._since(item, stage) for stage in ({}, {"objects": None})] == [(None, "")] * 2
+    assert [plan_content._since(item, stage, ()) for stage in ({}, {"objects": None})] == [(None, "")] * 2
 
 
 # --------------------------------------------------------------------- the volume at the start
@@ -408,17 +437,15 @@ def test_the_volume_at_the_start_is_one_number_and_says_whether_it_is_simulated(
     planned.data["stages"][0]["objects"][0]["version_id"] = {
         "cut": planned.rest,
     }.get(how, planned.tumor["original_version"]["id"])
-    planned.data["stages"][2]["objects"][0]["version_id"] = smaller = planned.browser.mesh_version(
-        planned.tumor, cuboid((0, 0, 0), (10, 10, 10)), kind="simulated", plan_id=planned.plan["id"]
-    )["id"]
+    planned.data["stages"][2]["objects"][0]["version_id"] = smaller = planned.left(
+        cuboid((0, 0, 0), (10, 10, 10)), scale=8 if how == "resized" else 1
+    )
     planned.data["stages"][1]["objects"][0]["version_id"] = planned.data["stages"][0]["objects"][0][
         "version_id"
     ]
     planned.data["stages"][2]["operations"][0]["changes"][0]["after_version_id"] = smaller
-    # Otherwise nothing tells in which size the tumor was operated on
-    planned.data["stages"][2]["based_on"]["updated_at"] = planned.data["stages"][1]["updated_at"]
     text = text_of(planned, kind)
-    start, left = {"resized": ("8.00 mL", "0.13 mL"), "cut": ("2.00 mL", "1.00 mL")}.get(
+    start, left = {"resized": ("8.00 mL", "0.12 mL"), "cut": ("2.00 mL", "1.00 mL")}.get(
         how, ("8.00 mL", "1.00 mL")
     )
     words = "at the start, simulated" if how == "cut" else "originally"  # moving changes no volume

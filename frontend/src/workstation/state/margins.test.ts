@@ -6,6 +6,7 @@ import { icosphere, withoutFaces } from '@/lib/geometry/testing/shapes';
 import { along, dist, IDENTITY } from '@/lib/vec';
 import { analyzeTrajectory, useAnalysis, type Clearance } from './analysis';
 import { fiber, openBench, resetBench, showAs, streamlines } from './analysis.fixtures';
+import { useCase } from './case';
 import { canalBreach, isMarginKept, keepMargin, marginAsKept, marginTone, outdatedMargins, updateMargins } from './margins';
 import { addTrajectory, updateTrajectory } from './objects';
 import { changeStage, currentStage, undo } from './plan';
@@ -57,6 +58,15 @@ describe('the color of a margin', () => {
     expect(marginTone(clearance({ open: true, marginMm: -0.1 }))).toBe('danger');
     // Every tract is open in that sense: its fibers are counted
     expect(marginTone(clearance({ kind: 'tract', open: true, crossing: { count: 0, total: 10, inFile: 10 } }))).toBe('ok');
+  });
+  it('is never that one either for what may not be in the right place', () => {
+    for (const mark of ['unaligned', 'outdated']) {
+      useCase.setState({ tractograms: [{ id: 'cst', name: 'CST', [mark]: true }] as never });
+      expect(marginTone(clearance({ id: 'cst', kind: 'tract' })), mark).toBe('warn');
+      expect(marginTone(clearance({ id: 'cst', kind: 'tract', marginMm: -1, crossing: { count: 1, total: 10, inFile: 10 } })), mark).toBe('danger');
+      expect(marginTone(clearance({}))).toBe('ok');
+    }
+    useCase.setState({ tractograms: [] });
   });
 });
 

@@ -51,7 +51,7 @@ interface Target {
   focus: { min: Vec3; max: Vec3 } | null;
   shown: GpuMesh | null;
 }
-interface Job { stageId: string; label: string; step: StageKind; targets: Map<string, Target>; strokes: ToolSolid[] }
+interface Job { stageId: string; label: string; step: StageKind; /** What the strokes are for */ meshIds: string[]; targets: Map<string, Target>; strokes: ToolSolid[] }
 /** One movement of the tool, and the step it was made in */
 interface Stroke { stageId: string; meshIds: string[]; tool: ToolSolid; label: string; step: StageKind }
 let job: Job | null = null;
@@ -66,6 +66,7 @@ export const useCarving = create<{ active: boolean; writing: boolean; lastRemove
 onFinalIds((map) => {
   held = remapIds(held, map);
   if (!job) return;
+  job.meshIds = remapIds(job.meshIds, map);
   const targets = [...job.targets.values()];
   for (const target of targets) {
     target.meshId = map.get(target.meshId) ?? target.meshId;
@@ -121,13 +122,13 @@ function add(stroke: Stroke): void {
   pending.current = { finish, drop };
   clearTimeout(timer);
   useCarving.setState({ active: true });
-  // In another step, or under another name, it belongs to an operation of its own.
-  if (job && (job.stageId !== stageId || job.label !== label)) void store();
+  // In another step, under another name or on other structures, it belongs to an operation of its own: repeated, all strokes of one go through all of its structures.
+  if (job && (job.stageId !== stageId || job.label !== label || job.meshIds.join() !== meshIds.join())) void store();
   if (storing) {
     held.push(stroke);
     return meshIds.forEach(preview);
   }
-  job ??= { stageId, label, step, targets: new Map(), strokes: [] };
+  job ??= { stageId, label, step, meshIds, targets: new Map(), strokes: [] };
   job.strokes.push(tool);
   for (const meshId of meshIds) {
     let target = job.targets.get(meshId);

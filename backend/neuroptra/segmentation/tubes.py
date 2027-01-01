@@ -1,4 +1,4 @@
-"""Finds bright vessels on a cubic grid, whatever kind of scan they come from.
+"""Finds the bright vessels of an angiogram on a cubic grid.
 
 A voxel is compared with the tissue within a few millimeters and not with one value for the whole image,
 because coils shade an image and the slabs of an angiogram meet in steps. What stands out is divided into
@@ -43,7 +43,7 @@ class Rules:
     """
 
     reach: tuple[float, float, float]  # mm along the three axes; how far the tissue around is looked at
-    brightest_tissue: float  # in units; brighter voxels are no tissue
+    tissue: tuple[float, float]  # in units; darker voxels are bone or air, brighter ones blood or fat
     least_spread: float  # in units; the tissue never counts as more even than this
     contrast: tuple[float, float, float]
     clear: tuple[float, float, float] = (5.0, 3.5, 1.8)
@@ -92,9 +92,8 @@ class Image:
     smooth: Field  # without most of the noise
     sigma: float  # mm; how much it was smoothed
     usable: Bits  # where a vessel may be
-    unit: Map  # what counts as 1: the brightness of tissue in MR, 100 HU in CT
-    depth: Map  # distance to the surface, larger inside
-    plain: Bits | None = None  # where the tissue is measured, if not wherever a vessel may be
+    unit: Map  # what counts as 1: the brightness of tissue within some centimeters
+    depth: Map  # distance to the skin
 
     def slabs(self) -> Iterator[slice]:
         for start in range(0, self.work.dims[0], PLANES):
@@ -108,16 +107,16 @@ def _tissue(image: Image, rules: Rules) -> tuple[Map, Map]:
     """Brightness of the tissue around every place, and how much it varies there. Both in units.
 
     Vessels must not count. They are taken out in rounds: whatever is far above the tissue around it is
-    left out when the tissue is measured again.
+    left out when the tissue is measured again. Bone and air do not count either, or else the tissue would
+    seem uneven wherever it ends, and no artery on the surface of the brain would be clear.
     """
     work, half = image.work, BLOCK // 2  # every second voxel is enough
     dims = tuple(-(-n // BLOCK) * half for n in work.dims)
     values, inside = np.zeros(dims, np.float32), np.zeros(dims, dtype=bool)
-    plain = image.usable if image.plain is None else image.plain
     for slab in image.slabs():
         part = image.smooth[slab][::2, ::2, ::2] / image.unit.planes(slab.start, slab.stop)[::2, ::2, ::2]
         there = (slice(slab.start // 2, slab.start // 2 + part.shape[0]), *map(slice, part.shape[1:]))
-        values[there], inside[there] = part, plain[slab][::2, ::2, ::2]
+        values[there], inside[there] = part, image.usable[slab][::2, ::2, ::2]
     width = np.array(rules.reach) / (BLOCK * work.step)
     size = [n // half for n in dims]
 
@@ -125,7 +124,8 @@ def _tissue(image: Image, rules: Rules) -> tuple[Map, Map]:
         parts = field.reshape(size[0], half, size[1], half, size[2], half)
         return blur(parts.mean(axis=(1, 3, 5), dtype=np.float32), 1.0, 1 / width)
 
-    counted = inside & (values < rules.brightest_tissue)
+    possible = inside & (values > rules.tissue[0]) & (values < rules.tissue[1])
+    counted = possible
     usual = float(np.median(values[counted])) if counted.any() else 1.0
     level, spread = np.zeros(size, np.float32), np.zeros(size, np.float32)
     # Where nothing counts, as in the middle of a wide vessel, the tissue of the whole image does
@@ -137,8 +137,7 @@ def _tissue(image: Image, rules: Rules) -> tuple[Map, Map]:
         spread = np.sqrt(np.maximum(square - level * level, 0))
         matrix = np.diag([1 / half, 1 / half, 1 / half, 1.0])
         matrix[:3, 3] = -(half - 1) / 2 / half
-        counted = inside & (values < rules.brightest_tissue)
-        counted &= values < _linear(level + 2.5 * spread, matrix, dims)
+        counted = possible & (values < _linear(level + 2.5 * spread, matrix, dims))
     return Map(level, work.dims), Map(np.maximum(spread, rules.least_spread), work.dims)
 
 
@@ -173,12 +172,14 @@ class Pieces:
             yield here, there[here]
 
 
-def _neighbors(flat: Numbers, dims: tuple[int, int, int]) -> npt.NDArray[np.int32]:
+def _neighbors(places: npt.NDArray[np.int32], dims: tuple[int, int, int]) -> npt.NDArray[np.int32]:
     """The 26 neighbors of every voxel in a list, as places in this list."""
-    number = np.full(int(np.prod(dims)), -1, np.int32)
+    wide = tuple(n + 2 for n in dims)  # so that voxels at the end of the image have neighbors as well
+    flat = np.ravel_multi_index(tuple((places + 1).T), wide)
+    number = np.full(int(np.prod(wide)), -1, np.int32)
     number[flat] = np.arange(flat.size, dtype=np.int32)
     turns = [turn for turn in product((-1, 0, 1), repeat=3) if any(turn)]
-    return np.stack([number[flat + (i * dims[1] + j) * dims[2] + k] for i, j, k in turns])
+    return np.stack([number[flat + (i * wide[1] + j) * wide[2] + k] for i, j, k in turns])
 
 
 def stand_out(image: Image, rules: Rules) -> Pieces | None:
@@ -193,14 +194,12 @@ def stand_out(image: Image, rules: Rules) -> Pieces | None:
         chosen[slab] = image.usable[slab] & (
             values > np.maximum(0.5 * rules.clear[2] * spread.planes(slab.start, slab.stop), 0.05)
         )
-    for axis in range(3):  # so that every voxel in the list has all its neighbors
-        np.moveaxis(chosen, axis, 0)[[0, -1]] = False
     flat = np.flatnonzero(chosen)
     if not flat.size:
         return None
     places = np.stack(np.unravel_index(flat, dims), axis=1).astype(np.int32)
     height = image.smooth.reshape(-1)[flat] / image.unit.at(places) - level.at(places)
-    beside = _neighbors(flat, dims)
+    beside = _neighbors(places, dims)
     pieces = Pieces(image, places, flat, beside, height, flat, flat, flat, height, height, height, height)
     pieces.up, pieces.owner, pieces.summit = _climb(pieces)
     tops = places[pieces.summit]
@@ -297,6 +296,10 @@ class Passes:
             both = member[other]
             np.maximum.at(found, one[both], values[other[both]])
         return found
+
+    def beside(self, member: Bits) -> Bits:
+        """The pieces that touch a member."""
+        return np.asarray(self.brightest_beside(member.astype(np.float32), member) > 0)
 
 
 def _passes(pieces: Pieces, member: Bits) -> Passes:
@@ -396,6 +399,8 @@ def _radii(pieces: Pieces, held: Bits) -> Values:
         for turn in (-1, 1):
             beside = pieces.places[held].copy()
             beside[:, axis] += turn
+            # Where the image ends, a vessel goes on
+            beside = beside[(beside[:, axis] >= 0) & (beside[:, axis] < grid.dims[axis])]
             outside.append(beside[~mask[tuple(beside.T)]])
     distance, _ = cKDTree(np.concatenate(outside)).query(pieces.places[held])
     found[held] = (distance - 0.5) * grid.step
@@ -416,8 +421,8 @@ class Vessels:
     member: Bits  # the pieces that belong to a vessel
     radius: Values  # the largest one in every piece, in mm
     size: npt.NDArray[np.float64]  # voxels in every piece
-    length: npt.NDArray[np.float64]  # of every part in mm
     contrast: float  # of vessels that are wide enough to show how bright the blood is, 0 without any
+    shortest: float  # mm; no part is shorter
 
     def share(self, pieces: Bits) -> npt.NDArray[np.float64]:
         """For every part, the share of its volume that lies in some of the pieces."""
@@ -429,8 +434,23 @@ class Vessels:
         return share
 
     def keep(self, pieces: Bits) -> None:
-        """Drops the other pieces."""
+        """Drops the other pieces, and what is too short without them."""
         self.member &= pieces
+        self.part = self.passes.parts(self.member)
+        length = _lengths(self.pieces, self.height > 1, self.part, self.member)
+        self.member &= length[self.part] >= self.shortest
+
+    def bring_back(self, pieces: Bits, longest: float) -> None:
+        """Takes in those of some other pieces that lead from one vessel to another."""
+        self.member |= _links(self.pieces, self.passes, self.member, pieces & ~self.member, longest)
+        self.part = self.passes.parts(self.member)
+
+    def count(self) -> int:
+        """Of the parts."""
+        return len(np.unique(self.part[self.member]))
+
+    def milliliters(self) -> float:
+        return float(self.size[self.member].sum() * self.pieces.image.work.step**3 / 1000)
 
     def level(self) -> Field:
         """On the grid: more than 1 in a vessel, 1 on its border."""
@@ -438,6 +458,12 @@ class Vessels:
         chosen = self.member[self.pieces.owner]
         found.reshape(-1)[self.pieces.flat[chosen]] = self.height[chosen]
         return found
+
+
+def _lengths(pieces: Pieces, held: Bits, part: Numbers, member: Bits) -> npt.NDArray[np.float64]:
+    """Of every part in mm."""
+    held = held & member[pieces.owner]
+    return _extent(pieces.places[held], part[pieces.owner[held]], len(pieces)) * pieces.image.work.step
 
 
 def by_shape(pieces: Pieces, rules: Rules) -> tuple[Bits, Bits, Bits]:
@@ -470,12 +496,8 @@ def connect(pieces: Pieces, rules: Rules, strong: Bits, medium: Bits, weak: Bits
         return None
     vessels, part = beside_strong(vessels | _links(pieces, passes, vessels, weak, rules.link))
     height = pieces.height / _borders(pieces, passes, vessels)
-    held = height > 1
-    count = len(pieces)
-    step = pieces.image.work.step
-    length = _extent(pieces.places[held], part[pieces.owner[held]], count) * step
-    vessels &= length[part] >= rules.length
-    held &= vessels[pieces.owner]
+    vessels &= _lengths(pieces, height > 1, part, vessels)[part] >= rules.length
+    held, count = (height > 1) & vessels[pieces.owner], len(pieces)
     if not held.any():
         return None
     radius = np.zeros(count, np.float32)
@@ -483,4 +505,4 @@ def connect(pieces: Pieces, rules: Rules, strong: Bits, medium: Bits, weak: Bits
     size = np.bincount(pieces.owner[held], minlength=count).astype(np.float64)
     wide = vessels & (radius > 0.9) & (radius < 2.6) & (pieces.roundness > 0.6) & (pieces.clear > 6)
     usual = float(np.percentile(pieces.contrast[wide], 90)) if wide.sum() > 5 else 0.0
-    return Vessels(pieces, passes, height, part, vessels, radius, size, length, usual)
+    return Vessels(pieces, passes, height, part, vessels, radius, size, usual, rules.length)

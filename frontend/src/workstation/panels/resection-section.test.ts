@@ -1,16 +1,21 @@
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
+import type { Mesh } from '@/lib/api/types';
 import { mergeMeshes } from '@/lib/geometry/parts';
-import { box, flipped, icosphere } from '@/lib/geometry/testing/shapes';
+import { box, flipped, icosphere, withoutFaces } from '@/lib/geometry/testing/shapes';
+import { weldExact } from '@/lib/geometry/weld';
 import { session } from '../session';
 import { openBench, resetBench } from '../state/analysis.fixtures';
 import { useCase } from '../state/case';
-import { measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, resections, resetMeasures, RESIZED_NOTICE, SIZE_UNKNOWN_NOTICE, useMeasures } from '../state/measures';
+import { measureObject, ONLY_HERE_NOTICE, OVERLAP_NOTICE, REPLACED_NOTICE, resections, resetMeasures, RESIZED_NOTICE, useMeasures } from '../state/measures';
+import { combineMeshes, mergeMeshes as merge } from '../state/mesh-tools';
 import { takeCurrentSurface } from '../state/objects';
 import { placeInStep, runOperation, updateFollowing } from '../state/operations';
 import { currentStage, planData } from '../state/plan';
 import { resect } from '../state/surgery';
+import { setView } from '../state/view';
+import { JOINED_NOTICE, UNRECORDED_NOTICE, useTissue } from '../state/tissue';
 import { markupOf, wordsOf } from './panel.fixtures';
 import { ResectionSection } from './surgery-summary';
 
@@ -61,6 +66,61 @@ describe('extent of resection of a tumor whose parts share space', () => {
   });
 });
 
+describe('extent of resection of tumors that were joined', () => {
+  const PARTS = { tumor: box([20, 20, 20], 4), second: box([10, 10, 10], 2, [30, 0, 0]), edema: box([30, 30, 30], 2, [0, 50, 0]) };
+  const open = async () => {
+    await openBench(PARTS);
+    useCase.setState((s) => ({ meshes: s.meshes.map((m) => (m.id === 'second' ? { ...m, name: 'Second tumor', structure: 'tumor' } : m)) }));
+    resetMeasures();
+    setView({ selectedMesh: 'tumor' });
+  };
+  const debulk = (meshId: string) => runOperation(resect, { meshId, method: 'debulk', rimMm: 3, corridor: null, around: [] }, 'Resecting');
+
+  it('is that of all of them, under the names of all', async () => {
+    await open();
+    expect(await said()).toContain('Tumor 0% Original 8.00 mL Residual 8.00 mL Second tumor 0% Original 1.00 mL Residual 1.00 mL');
+    await merge('second');
+    const merged = await said();
+    expect(merged).toContain('Tumor and Second tumor 0% Original 9.00 mL Residual 9.00 mL');
+    expect(merged).not.toContain('100%');
+    await debulk('tumor');
+    const left = (await session().geometry.measure(session().meshes.exact(currentStage().objects.find((o) => o.mesh_id === 'tumor')!.version_id)!)).volumeMm3! / 1000;
+    expect(extent(await said())).toBe(Math.round((1 - left / 9) * 100));
+  });
+
+  it('is a dash with the reason when the tumor was joined with other tissue, or as a copy', async () => {
+    await open();
+    setView({ selectedMesh: 'edema' });
+    await merge('second');
+    expect(await said()).toContain(`Second tumor – Original 1.00 mL Residual – ${JOINED_NOTICE}`);
+    await open();
+    await debulk('tumor');
+    await combineMeshes('second', 'union');
+    expect(await said()).toContain(`Tumor and Second tumor – Original 9.00 mL Residual – ${JOINED_NOTICE}`);
+  });
+});
+
+describe('extent of resection of a tumor for which the server gives no volume', () => {
+  const shown = () => wordsOf(markupOf(createElement(ResectionSection)));
+  const stored = { current_version: { id: 'tumor-v1', sha256: 'a', area_cm2: 12, volume_ml: null, quality: {} } } as unknown as Partial<Mesh>;
+
+  it('has the figures that were measured here, and says so', async () => {
+    const [ball, core] = [icosphere(10, 8), icosphere(6, 8)];
+    await openBench({ tumor: weldExact(mergeMeshes([ball, flipped(core), core])) }, { meshes: { tumor: stored } });
+    expect(shown()).toContain('– Original … Residual –');
+    const measured = await said();
+    expect(measured).toContain('0% Original 4.15 mL Residual 4.15 mL');
+    expect(measured).toContain(ONLY_HERE_NOTICE);
+  });
+
+  it('has none where edges are open', async () => {
+    await openBench({ tumor: withoutFaces(icosphere(10, 8), (t) => t === 0) }, { meshes: { tumor: stored } });
+    const measured = await said();
+    expect(measured).toContain('– Original open surface Residual –');
+    expect(measured).not.toContain(ONLY_HERE_NOTICE);
+  });
+});
+
 describe('extent of resection of a tumor that was resized by hand', () => {
   const TWICE = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1];
   it('says so beside figures in the size that was reconstructed', async () => {
@@ -75,13 +135,17 @@ describe('extent of resection of a tumor that was resized by hand', () => {
 
   it('shows a dash for what nothing tells, and not that it is being computed', async () => {
     await openBench({ tumor: icosphere(10, 5) });
-    placeInStep('Scale Tumor', { mesh_id: 'tumor', transform: TWICE });
+    const before = await said();
     await session().meshes.put('from-elsewhere', icosphere(8, 5));
-    placeInStep('Show version 2 of Tumor', { mesh_id: 'tumor', version_id: 'from-elsewhere', transform: TWICE });
+    placeInStep('Show version 2 of Tumor', { mesh_id: 'tumor', version_id: 'from-elsewhere' });
+    // Until it is known what the surface is made of, nothing is said of it.
+    expect(await said()).toMatch(/Tumor ?… ?Original/i);
+    useTissue.setState({ known: { 'from-elsewhere': null } });
     const text = await said();
-    expect(text).toContain(SIZE_UNKNOWN_NOTICE);
+    expect(text).toContain(UNRECORDED_NOTICE);
     expect(text).toMatch(/Tumor ?– ?Original/i);
     expect(text).not.toContain('%');
+    expect(/Original [\d.]+ mL/.exec(text)![0]).toBe(/Original [\d.]+ mL/.exec(before)![0]);
   });
 });
 

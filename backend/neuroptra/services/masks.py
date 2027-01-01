@@ -23,7 +23,7 @@ from neuroptra.schemas.common import PersonRef
 from neuroptra.schemas.imaging import SegmentationOut
 from neuroptra.services import builds
 from neuroptra.services.images import voxel_volume_mm3
-from neuroptra.services.values import matrix, one_line, plain_json, same_matrix
+from neuroptra.services.values import matrix, one_line, plain_json
 from neuroptra.services.wording import amount
 from neuroptra.storage.vault import CaseVault
 
@@ -308,11 +308,6 @@ def size_note(voxel_count: int, series: Series) -> str | None:
     return note
 
 
-def is_outdated(mesh: Mesh, version: SegmentationVersion, series: Series) -> bool:
-    """Whether a surface no longer shows what its segmentation shows, or not at the same place."""
-    return mesh.source_mask_sha256 != version.sha256 or not same_matrix(mesh.source_to_world, series.to_world)
-
-
 def person(user: User | None) -> PersonRef | None:
     return PersonRef(id=user.id, full_name=user.full_name) if user else None
 
@@ -337,11 +332,14 @@ def present(db: Session, segmentations: Sequence[Segmentation]) -> list[Segmenta
         for row in db.scalars(select(Mesh).where(Mesh.segmentation_id.in_(ids), Mesh.deleted_at.is_(None)))
     }
     started = began(db, [key for key, version in versions.items() if version.edited_fraction == 1.0])
+    made = builds.Versions(db, list(meshes.values()))
     result = []
     for item in segmentations:
         version, surface, series = versions[item.id], meshes.get(item.id), places[item.series_id]
         note = size_note(version.voxel_count, series)
         said = account(item, version.edited_fraction, started.get(item.id))
+        # Behind the current version, as surfaces.present says it of the surface: it need not be the last one
+        source = made.source(surface, surface.current_version_id) if surface else None
         result.append(
             SegmentationOut(
                 id=item.id,
@@ -363,7 +361,7 @@ def present(db: Session, segmentations: Sequence[Segmentation]) -> list[Segmenta
                 reviewed_by=person(item.reviewer),
                 reviewed_at=item.reviewed_at,
                 mesh_id=surface.id if surface else None,
-                mesh_outdated=bool(surface and is_outdated(surface, version, series)),
+                mesh_outdated=source is not None and source.differs_from(version, series),
                 created_at=item.created_at,
                 updated_at=item.updated_at,
             )

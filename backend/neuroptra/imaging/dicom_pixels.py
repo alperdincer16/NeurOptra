@@ -8,6 +8,7 @@ was compared and its parts were counted.
 
 from __future__ import annotations
 
+import math
 import struct
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
@@ -34,6 +35,10 @@ from neuroptra.imaging.dicom_tags import text_of
 from neuroptra.imaging.types import ImagingError
 
 UNDECODABLE = "The image compression could not be decoded; the file is damaged or uses a rare variant."
+_TOO_MANY = (
+    "The file holds more images than its header announces, so nobody can tell which slice each of them "
+    "shows. Export it again."
+)
 
 _ALWAYS_LOSSY = (JPEGBaseline8Bit, JPEGExtended12Bit, JPEGLSNearLossless)
 _MAYBE_LOSSY = (JPEG2000, HTJ2K)
@@ -240,11 +245,7 @@ def _coded(dataset: Dataset, indices: Sequence[int]) -> Iterator[bytes]:
     """The compressed images of a file."""
     options = as_pixel_options(dataset)
     if _count_images(dataset) > options["number_of_frames"]:
-        raise ImagingError(
-            "damaged_file",
-            "The file holds more images than its header announces, so nobody can tell which slice each of "
-            "them shows. Export it again.",
-        )
+        raise ImagingError("damaged_file", _TOO_MANY)
     table = options.get("extended_offsets")
     if table is not None and len(table[0]) != len(table[1]):
         table = None  # pydicom does not use such a table either
@@ -252,6 +253,21 @@ def _coded(dataset: Dataset, indices: Sequence[int]) -> Iterator[bytes]:
         yield get_frame(
             dataset.PixelData, index, number_of_frames=options["number_of_frames"], extended_offsets=table
         )
+
+
+def refuse_surplus(dataset: Dataset) -> None:
+    """Refuses a file whose uncompressed pixels are enough for one more image than it announces.
+
+    Fewer bytes than that only fill it up. An image with one bit for each pixel can end within a byte.
+    """
+    options = as_pixel_options(dataset)
+    # A size that is missing makes this zero. pydicom says so itself
+    image = math.prod(options.get(key) or 0 for key in ("rows", "columns", "bits_allocated"))
+    image *= options.get("samples_per_pixel", 1)
+    kinds = ("PixelData", "FloatPixelData", "DoubleFloatPixelData")
+    held = 8 * sum(len(dataset[kind].value or b"") for kind in kinds if kind in dataset)
+    if held - options["number_of_frames"] * image >= image > 0:
+        raise ImagingError("damaged_file", _TOO_MANY)
 
 
 def _is_coded(dataset: Dataset) -> bool:
@@ -270,6 +286,7 @@ def decoded(
     options = as_pixel_options(dataset)
     wanted = range(options["number_of_frames"]) if indices is None else indices
     if not _is_coded(dataset):
+        refuse_surplus(dataset)
         yield from iter_pixels(dataset, indices=wanted)
         return
     syntax = UID(str(dataset.file_meta.TransferSyntaxUID))

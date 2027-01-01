@@ -90,6 +90,16 @@ describe('how far a changed model is from the original', () => {
   });
 });
 
+it('a model is called open only where edges are open', async () => {
+  const without = (name: string, quality: Record<string, unknown>): Mesh => {
+    const mesh = modelOf(name);
+    return { ...mesh, current_version: { ...mesh.current_version, volume_ml: null, quality } };
+  };
+  const rows = await rowsOf([without('Skull', { boundary_edges: 3, non_manifold_edges: 0 }), without('Tumor', { boundary_edges: 0, non_manifold_edges: 2 })]);
+  expect(rows.Skull.row).toContain(' open surface, ');
+  expect(rows.Tumor.row).toContain(' no volume, ');
+});
+
 describe('a model that its owner keeps', () => {
   const kept = modelOf('Skull', { owner_only: true });
   const plate = modelOf('Plate', { owner_only: true, origin: 'imported', source_method: null });
@@ -142,6 +152,25 @@ describe('the list of tractograms', () => {
     };
     expect(await shown(true)).toMatch(/CST .*Its series was moved after the import, so it lies where the series lay before\. Import it again\./);
     expect(await shown(false)).not.toMatch(/was moved/);
+  });
+
+  it('marks what belongs to a series that is not aligned, tracts and models alike', async () => {
+    const tract = { id: 't2', name: 'CST', source_format: 'trk', color: '#ffffff', streamline_count: 5, length_mm: { min: 1, mean: 2, max: 3 }, outdated: false };
+    const shown = async (unaligned: boolean) => {
+      await rowsOf([modelOf('Tumor', { segmentation_id: 's1' }), modelOf('Skull', { segmentation_id: 's2' })]);
+      await loadResource({ key: '/cases/c1/segmentations', load: async () => [{ id: 's1', series_id: 'bold' }, { id: 's2', series_id: 'ct' }] }, true);
+      const series = (id: string, ...warnings: object[]) => ({ id, description: id, sequence: 'CT', metadata: {}, warnings });
+      await loadResource({ key: '/cases/c1/series', load: async () => [series('bold', ...(unaligned ? [{ code: 'unregistered', severity: 'info', message: 'The files do not say it.' }] : [])), series('ct')] }, true);
+      await loadResource({ key: '/cases/c1/tractograms', load: async () => [{ ...tract, unaligned }] }, true);
+      return textOf(createElement(ModelsTab, { item: caseOf({ permission: 'owner' }), mayEdit: true, isOwner: true }));
+    };
+    const text = await shown(true);
+    const [, tumor, skull] = text.split('Tractograms')[0].split(/ Select (?=[A-Z])/);
+    expect(tumor).toMatch(/^Tumor .*Not aligned/);
+    expect(skull).toMatch(/^Skull /);
+    expect(skull).not.toMatch(/Not aligned/);
+    expect(text).toMatch(/CST .*Not aligned\. It was imported for images that are not aligned with the reference series, so nothing confirms where it lies\./);
+    expect(await shown(false)).not.toMatch(/Not aligned/);
   });
 });
 

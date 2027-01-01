@@ -16,6 +16,8 @@ interface Surface {
   closest: (p: Vec3) => { point: Vec3; face: number; normal: Vec3 };
   /** Where the line through a point along `normal` meets faces that look the same way */
   facing: (p: Vec3, normal: Vec3) => Vec3[];
+  /** The walls that a line meets on its way from one point to another, in the coordinates of `data`; `out`: it leaves the structure there */
+  between: (from: Vec3, to: Vec3) => { face: number; out: boolean }[];
 }
 
 export function surfaceOf(meshId: string): Surface | null {
@@ -40,6 +42,11 @@ export function surfaceOf(meshId: string): Surface | null {
       const ahead = bvh.raycast(line, THREE.BackSide);
       line.direction.negate();
       return [...ahead, ...bvh.raycast(line, THREE.FrontSide)].map((hit) => transformPoint(object.transform, hit.point.toArray() as Vec3));
+    },
+    between(from, to) {
+      const way = new THREE.Vector3(...normalize(sub(to, from)));
+      return bvh.raycast(new THREE.Ray(new THREE.Vector3(...from), way), THREE.DoubleSide, 1e-4, dist(from, to)).sort((a, b) => a.distance - b.distance)
+        .map((hit) => ({ face: hit.faceIndex!, out: hit.face!.normal.dot(way) > 0 }));
     },
   };
 }
@@ -89,12 +96,24 @@ function enclosed(triangle: Flat[], outline: Flat[]): number {
   return Math.min(1, Math.abs(twiceArea(rest) / whole));
 }
 
+/** Of the map inside an outline, a surface that closes covers this much at least */
+const CLOSES = 0.95;
+/** Less than this share of a surface is its uneven edge, and no other side of a wall */
+const SPECK = 0.02;
+/** Other depths to look from, as parts of the first one */
+const POLES = [1.5, 2.2, 0.7];
+
 /**
  * Surface enclosed by an outline: triangles reached from it on the inside without crossing the
  * "fence" that stands on the outline along the surface normals. Triangles on the fence count by
- * the share of their corners inside, which is accurate to about half an edge length.
+ * the share that lies inside.
+ *
+ * What lies in a furrow is part of it, overhanging walls as well: beneath each of them the surface
+ * comes back, so that seen from outside it covers the inside of the outline once. Through an
+ * opening, or over an edge, it goes on to the other side of the wall and does not come back. There
+ * the area ends, and `gap` says so: neither the other side counts nor the wall of the opening.
  */
-export function patch(meshId: string, points: Vec3[]): { areaMm2: number; outline: Vec3[]; faces: Uint32Array } | null {
+export function patch(meshId: string, points: Vec3[]): { areaMm2: number; outline: Vec3[]; faces: Uint32Array; gap: 'opening' | 'edge' | null } | null {
   const surface = surfaceOf(meshId);
   if (!surface) return null;
   const outline = follow(meshId, points, true);
@@ -110,7 +129,7 @@ export function patch(meshId: string, points: Vec3[]): { areaMm2: number; outlin
   const x = normalize(cross(Math.abs(axis[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0], axis));
   const y = cross(axis, x);
   const reach = Math.max(...local.map((p) => dist(p, middle)));
-  const pole = add(middle, scale(axis, -Math.max(30, reach * 1.4)));
+  let pole = add(middle, scale(axis, -Math.max(30, reach * 1.4)));
   const flat = (p: Vec3): Flat => {
     const d = sub(p, pole);
     const h = Math.max(1e-3, dot(d, axis));
@@ -119,7 +138,7 @@ export function patch(meshId: string, points: Vec3[]): { areaMm2: number; outlin
     const l = norm(lateral) || 1;
     return [(dot(lateral, x) / l) * r, (dot(lateral, y) / l) * r];
   };
-  const polygon = local.map(flat);
+  let polygon = local.map(flat);
   const inside = (p: Vec3): boolean => {
     // Never wrap around to the far side of the head.
     if (dist(p, middle) > reach * 2.5) return false;
@@ -136,7 +155,7 @@ export function patch(meshId: string, points: Vec3[]): { areaMm2: number; outlin
     const [a, b, c] = corners;
     const lengths = [dist(b, c), dist(c, a), dist(a, b)];
     const longest = Math.max(...lengths);
-    if (whole && !(longest > LARGE_MM)) return share;
+    if (whole && !(longest > LARGE_MM)) return share % 1 ? enclosed(corners.map(flat), polygon) : share;
     const mid = scale(add(add(a, b), c), 1 / 3);
     // The points of the outline are 1.5 mm apart.
     const around = Math.max(...corners.map((p) => dist(p, mid))) + 1;
@@ -150,31 +169,80 @@ export function patch(meshId: string, points: Vec3[]): { areaMm2: number; outlin
   const { positions, indices } = surface.data;
   const { triangleNeighbors } = topologyOf(surface.data);
   const vertex = (i: number): Vec3 => [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
-  const seen = new Set<number>();
-  const faces: number[] = [];
-  let area = 0;
-  // The points of the outline lead to what it encloses, on the side where it was drawn. Its middle lies inside a curved structure, where the other side of a thin wall is nearer, and that of a crescent lies outside of it.
-  for (const starts of [outline, [center]]) {
-    if (area) break;
-    const stack = [...new Set(starts.map((p) => surface.closest(p).face))].filter((f) => !seen.has(f));
-    stack.forEach((f) => seen.add(f));
-    while (stack.length) {
-      const f = stack.pop()!;
-      const corners = [0, 1, 2].map((k) => vertex(indices[f * 3 + k])) as [Vec3, Vec3, Vec3];
-      const share = shareOf(corners);
-      if (!share) continue;
-      const [a, b, c] = corners.map((p) => transformPoint(surface.toWorld, p));
-      area += (norm(cross(sub(b, a), sub(c, a))) / 2) * share;
-      if (share > 0.5) faces.push(f);
+  const cornersOf = (f: number) => [0, 1, 2].map((k) => vertex(indices[f * 3 + k])) as [Vec3, Vec3, Vec3];
+  let shares = new Map<number, number>();
+  const encloses = (f: number): boolean => {
+    if (!shares.has(f)) shares.set(f, shareOf(cornersOf(f)));
+    return shares.get(f)! > 0;
+  };
+  /** The faces that count and hang together with others that do */
+  const reached = (starts: readonly number[], counts: (f: number) => boolean): Set<number> => {
+    const found = new Set(starts.filter(counts));
+    for (const f of found) {
       for (let k = 0; k < 3; k++) {
         const n = triangleNeighbors[f * 3 + k];
-        if (n !== 0xffffffff && !seen.has(n)) {
-          seen.add(n);
-          stack.push(n);
-        }
+        if (n !== 0xffffffff && !found.has(n) && counts(n)) found.add(n);
       }
     }
+    return found;
+  };
+  const areaOf = (faces: Iterable<number>): number => {
+    let area = 0;
+    for (const f of faces) {
+      const [a, b, c] = cornersOf(f).map((p) => transformPoint(surface.toWorld, p));
+      area += (norm(cross(sub(b, a), sub(c, a))) / 2) * shares.get(f)!;
+    }
+    return area;
+  };
+  // The points of the outline lead to what it encloses, on the side where it was drawn. Its middle lies inside a curved structure, where the other side of a thin wall is nearer, and that of a crescent lies outside of it.
+  const under = outline.map((p) => surface.closest(p).face);
+  const enclosedFaces = (): Set<number> => {
+    const faces = reached(under, encloses);
+    return faces.size ? faces : reached([surface.closest(center).face], encloses);
+  };
+  let inner = enclosedFaces();
+  let areaMm2 = areaOf(inner);
+  let gap: 'opening' | 'edge' | null = null;
+  const closes = (faces: Set<number>): boolean => {
+    let covered = 0;
+    for (const f of faces) covered += twiceArea(cornersOf(f).map(flat)) * shares.get(f)!;
+    return covered >= CLOSES * Math.abs(twiceArea(polygon));
+  };
+  const first = { pole, polygon, shares };
+  // The pole can lie in a deep furrow, with the surface all around it. From another one it is seen to close.
+  const closesFrom = (depth: number): boolean => {
+    pole = add(middle, scale(sub(first.pole, middle), depth));
+    polygon = local.map(flat);
+    shares = new Map();
+    return closes(enclosedFaces());
+  };
+  const isOpen = !closes(inner) && !POLES.some(closesFrom);
+  ({ pole, polygon, shares } = first);
+  if (isOpen) {
+    const normalOf = (f: number): Vec3 => { const [a, b, c] = cornersOf(f); return normalize(cross(sub(b, a), sub(c, a))); };
+    const middleOf = (f: number): Vec3 => scale(cornersOf(f).reduce(add), 1 / 3);
+    const otherSide = [...inner].filter((f) => {
+      const at = middleOf(f);
+      if (dot(normalOf(f), sub(at, pole)) >= 0) return false;
+      // Beneath an overhanging wall of a furrow comes its other wall or its floor.
+      const beneath = surface.between(at, pole).find(({ face }) => inner.has(face));
+      return !beneath || beneath.out;
+    });
+    if (areaOf(otherSide) > SPECK * areaMm2) {
+      const outwards = normals.map((n) => normalize(transformDirection(surface.toLocal, n)));
+      /** More than 60 degrees from where the surface around it faces */
+      const isSteep = (f: number): boolean => {
+        const at = middleOf(f);
+        const around = outwards.reduce((sum, n, i) => add(sum, scale(n, 1 / (dist(at, local[i]) ** 2 + 25))), [0, 0, 0] as Vec3);
+        return dot(normalOf(f), normalize(around, axis)) < 0.5;
+      };
+      const beyond = new Set(otherSide);
+      const left = reached(otherSide, (f) => beyond.has(f) || (inner.has(f) && isSteep(f)));
+      gap = under.some((f) => left.has(f)) ? 'edge' : 'opening';
+      inner = reached(under, (f) => inner.has(f) && !left.has(f));
+      areaMm2 = areaOf(inner);
+    }
   }
-  return area ? { areaMm2: area, outline, faces: new Uint32Array(faces).sort() } : null;
+  return areaMm2 ? { areaMm2, outline, faces: new Uint32Array([...inner].filter((f) => shares.get(f)! > 0.5)).sort(), gap } : null;
 }
 export const SURFACE_PATHS = { follow, patch };

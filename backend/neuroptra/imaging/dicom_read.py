@@ -415,6 +415,11 @@ class _Count:
     acquisitions: set[tuple[str, tuple[str, float] | None]]  # number, date and time of day
     acquired: bool  # one in each file, and none calculated: those repeat what their source says
 
+    @property
+    def unbroken(self) -> bool:
+        """Whether the images are numbered from the first one on. Then only the last ones can be missing."""
+        return any(self.numbers == set(range(first, first + self.images)) for first in (0, 1))
+
 
 def _count(files: list[DicomFile], refused: int) -> _Count:
     headers = [file.dataset for file in files]
@@ -445,9 +450,15 @@ def _missing_ends(own: _Count, every: Iterable[_Count]) -> list[DataWarning]:
     stated = next(iter(own.stated)) if len(own.stated) == 1 else None
     if stated and len(scans := {number for number, _ in own.acquisitions}) == 1 and "" not in scans:
         arrived = own.images + sum(other.images for other in others if _share_acquisition(own, other))
-        numbered = [other.images for other in others if scans & {number for number, _ in other.acquisitions}]
+        numbered = [other for other in others if scans & {number for number, _ in other.acquisitions}]
         # Two reconstructions of one acquisition can have times of their own
-        if arrived + between >= stated or own.images + sum(numbered) == stated:
+        if arrived + between >= stated or own.images + sum(other.images for other in numbered) == stated:
+            return []
+        # The number can also be that of other images, like the thin slices behind thick ones or all echoes.
+        # Then it is much larger, or it is that of none of several series
+        alike = [other for other in numbered if other.acquired and other.stated == own.stated]
+        fits_none = alike and all(other.unbroken and other.images != stated for other in alike)
+        if own.unbroken and (2 * own.images <= stated or fits_none):
             return []
         text = (
             f"The header speaks of {stated:,.0f} images, {arrived:,} arrived. The series may be incomplete "
@@ -494,20 +505,43 @@ def _hold_one_slice_each(files: list[DicomFile]) -> bool:
     return len(along) >= FEWEST_SLICES and float(np.median(np.diff(along))) < 1.5 * nominal
 
 
-def _lost_between(
-    parts: list[slice], along: npt.NDArray[np.float64], numbers: set[float], volumes: int
-) -> DataWarning | None:
+@dataclass(slots=True)
+class _Scan:
+    """A volume of a series, or several on the same slices, and the blocks in which the slices lie."""
+
+    stack: Stack
+    name: str  # what tells it from the others of its series
+    blocks: list[slice]
+    whole: list[slice]  # the blocks that form a volume
+    gaps: list[float]  # mm, between these
+    room: float  # how many images would fill the gaps
+
+
+def _scan(part: list[Frame], name: str) -> _Scan:
+    stack = to_stack(part)
+    along = distances(stack.frames[0], stack.first.normal)
+    cut = blocks(along, np.array([frame.instance for frame in stack.frames[0]]))
+    whole = [block for block in cut if block.stop - block.start >= FEWEST_SLICES]
+    gaps = [float(along[above.start] - along[below.stop - 1]) for below, above in pairwise(whole)]
+    room = 0.0
+    if gaps:
+        step = float(np.median(np.concatenate([np.diff(along[block]) for block in whole])))
+        room = len(stack.frames) * sum(gap / step - 1 for gap in gaps)
+    return _Scan(stack, name, cut, whole, gaps, room)
+
+
+def _lost_between(scan: _Scan, every: float, numbers: set[float]) -> DataWarning | None:
     """Whether images are missing between the parts of a series.
 
-    Its images tell it if about as many numbers are left out as there is room for. Where the numbers run on,
-    the parts were scanned one by one.
+    Its images tell it if about as many numbers are left out as there is room for. ``every`` is the room in
+    all volumes of the series: two echoes can be numbered one after the other, or each from one. Where the
+    numbers run on, the parts were scanned one by one.
     """
-    gaps = [float(along[above.start] - along[below.stop - 1]) for below, above in pairwise(parts)]
-    step = float(np.median(np.concatenate([np.diff(along[part]) for part in parts])))
-    room = volumes * sum(gap / step - 1 for gap in gaps)
-    lost = int(max(numbers) - min(numbers)) + 1 - len(numbers)
-    if not 0.5 * room <= lost <= 1.5 * room:
+    gaps, lost = scan.gaps, int(max(numbers) - min(numbers)) + 1 - len(numbers)
+    room = min((scan.room, every), key=lambda room: abs(lost - room))
+    if not gaps or not 0.5 * room <= lost <= 1.5 * room:
         return None
+    lost = round(lost * scan.room / room)
     where = (
         f"a gap of {gaps[0]:.0f} mm" if len(gaps) == 1 else f"{len(gaps)} gaps of up to {max(gaps):.0f} mm"
     )
@@ -535,33 +569,28 @@ def _collect(files: list[DicomFile], stacks: list[Stack], rejected: list[tuple[I
     groups = geometry_groups(frames)
     found: list[Stack] = []
     small: list[Frame] = []
-    for group in groups:
-        for part, name in separate(group):
-            stack = to_stack(part)
-            along = distances(stack.frames[0], stack.first.normal)
-            numbers = np.array([frame.instance for frame in stack.frames[0]])
-            cut = blocks(along, numbers)
-            alone = sum(n for block in cut if (n := block.stop - block.start) < FEWEST_SLICES)
-            if alone and len(cut) > 1:
-                text = f"{alone} slices of the same series lie apart from this block and were"
-                if alone == 1:
-                    text = "1 slice of the same series lies apart from this block and was"
-                text += f" left out, because fewer than {FEWEST_SLICES} do not form a volume."
-                stack.warnings.append(DataWarning("slices_left_out", "info", text))
-            whole = [block for block in cut if block.stop - block.start >= FEWEST_SLICES]
-            lost = None
-            if len(whole) > 1:
-                lost = _lost_between(whole, along, {frame.instance for frame in frames}, len(stack.frames))
-            for block in cut:
-                piece = Stack([frames[block] for frames in stack.frames], list(stack.warnings), name)
-                if lost is not None and block in whole:
-                    words = (name, f"part {whole.index(block) + 1} of {len(whole)}")
-                    piece.part = ", ".join(word for word in words if word)
-                    piece.warnings.append(lost)
-                if len(piece.frames[0]) < FEWEST_SLICES:
-                    small += [frame for frames in piece.frames for frame in frames]
-                else:
-                    found.append(piece)
+    scans = [_scan(part, name) for group in groups for part, name in separate(group)]
+    every, numbers = sum(scan.room for scan in scans), {frame.instance for frame in frames}
+    for scan in scans:
+        stack, name, cut, whole = scan.stack, scan.name, scan.blocks, scan.whole
+        alone = sum(n for block in cut if (n := block.stop - block.start) < FEWEST_SLICES)
+        if alone and len(cut) > 1:
+            text = f"{alone} slices of the same series lie apart from this block and were"
+            if alone == 1:
+                text = "1 slice of the same series lies apart from this block and was"
+            text += f" left out, because fewer than {FEWEST_SLICES} do not form a volume."
+            stack.warnings.append(DataWarning("slices_left_out", "info", text))
+        lost = _lost_between(scan, every, numbers)
+        for block in cut:
+            piece = Stack([frames[block] for frames in stack.frames], list(stack.warnings), name)
+            if lost is not None and block in whole:
+                words = (name, f"part {whole.index(block) + 1} of {len(whole)}")
+                piece.part = ", ".join(word for word in words if word)
+                piece.warnings.append(lost)
+            if len(piece.frames[0]) < FEWEST_SLICES:
+                small += [frame for frames in piece.frames for frame in frames]
+            else:
+                found.append(piece)
     if _LOCALIZER.search(description) and sum(len(stack.frames[0]) for stack in found) < 60:
         small += [frame for stack in found for frames in stack.frames for frame in frames]
         found = []
@@ -856,7 +885,9 @@ def _describe(
     weights = tuple(sets[t][0].b_value for t in range(len(sets)))
     b_values = tuple(value for value in weights if value is not None)
     vectors = {frames[0].b_vector for frames in sets if frames[0].b_vector and (frames[0].b_value or 0) > 50}
-    agent = _agent(dataset)
+    # Some headers of one scan can lack the field
+    agents = (_agent(frame.file.dataset) for frames in sets for frame in frames)
+    agent = next((name for name in agents if agent_given(name)), _agent(dataset))
     groups = Groups(dataset, middle.index or 0)
     timing = groups.item("MRTimingAndRelatedParametersSequence")
     tr = number_of(timing, "RepetitionTime") or number_of(dataset, "RepetitionTime")

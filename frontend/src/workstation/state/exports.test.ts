@@ -1,8 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, saveFile } from '@/lib/api/client';
-import type { Case, Mesh } from '@/lib/api/types';
+import type { Case, Mesh, Plan } from '@/lib/api/types';
+import { preloadSurfaces } from '../timeline/player';
+import { recordVideo } from '../timeline/recorder';
+import { stillCanvas } from '../views/still';
 import { useCase } from './case';
-import { exportable, exportModels, exportPicture, exportVideo } from './exports';
+import { exportable, exportModels, exportPicture, exportReport, exportVideo } from './exports';
 import { changeData, changeStage, currentStage, localVersions, openPlan, planData, usePlan } from './plan';
 import { createStage } from './plan-data';
 import { ensureStored } from './sync';
@@ -28,7 +31,7 @@ beforeEach(() => {
   vi.spyOn(api.exports, 'models').mockResolvedValue({ blob: new Blob(['model']), filename: 'models.zip' });
   vi.spyOn(api.exports, 'log').mockResolvedValue(undefined);
   vi.mocked(ensureStored).mockResolvedValue('plan1');
-  useCase.setState({ case: { id: 'case1', case_identifier: 'NP-0042' } as Case, meshes: MESHES });
+  useCase.setState({ case: { id: 'case1', case_identifier: 'NP-0042' } as Case, readOnly: false, meshes: MESHES });
   openPlan(null, MESHES);
   // A later step in which the tumor is partly resected.
   changeData('Add step', (data) => {
@@ -89,6 +92,39 @@ describe('models as reconstructed', () => {
   });
 });
 
+describe('the models of a step, for somebody who may only look at the case', () => {
+  const models = (...meshIds: string[]) => exportModels({ source: 'step', meshIds, format: 'glb', space: 'RAS', combined: true });
+  beforeEach(() => {
+    // The plan was stored before the case got the tumor. What this person has done to the skull is only here.
+    const data = structuredClone(planData());
+    for (const stage of data.stages) stage.objects = stage.objects.filter((o) => o.mesh_id !== 'tumor');
+    vi.spyOn(api.plans, 'get').mockResolvedValue({ id: 'plan1', name: 'Plan 1', revision: usePlan.getState().meta.revision, data } as Plan);
+    changeStage('Opacity', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, opacity: 0.4 })) }));
+    useCase.setState({ readOnly: true });
+  });
+  afterEach(() => useCase.setState({ readOnly: false }));
+
+  it('are those of the stored plan, and what it does not have yet is named', async () => {
+    expect(await models('skull', 'tumor')).toEqual({
+      title: '“Tumor” is not in the file', made: '1 structure',
+      description: 'The case got it after this plan was stored. The plan takes it in when somebody who may edit opens the plan and changes something.',
+    });
+    expect(sent().items).toEqual([{ mesh_version_id: 'skull-v1', name: 'Skull', color: '#ffffff' }]);
+    expect(await models('skull')).toBeNull();
+  });
+
+  it('are not made when the stored plan has none of them', async () => {
+    await expect(models('tumor')).rejects.toThrow('“Tumor” is not in the file. The case got it after this plan was stored.');
+    expect(api.exports.models).not.toHaveBeenCalled();
+  });
+
+  it('are not needed for the structures as they were reconstructed', async () => {
+    await exportModels({ source: 'original', meshIds: ['tumor'], format: 'stl', space: 'RAS', combined: false });
+    expect(sent().items).toEqual([{ mesh_version_id: 'tumor-v2', name: 'Tumor', color: '#ffffff' }]);
+    expect(api.plans.get).not.toHaveBeenCalled();
+  });
+});
+
 describe('the audit entry of a picture or a video', () => {
   const size = { width: 1280, height: 720 };
   const video = { ...size, seconds: 10, speed: 1, marks: true, background: '#000000' };
@@ -113,5 +149,36 @@ describe('the audit entry of a picture or a video', () => {
     await exportVideo({ kind: 'turn', ...video }, () => undefined, never);
     expect(logged()[2]).toEqual({ content: 'turn', ...size, stage_id: currentStage().id, step: 2 });
     for (const [, , detail] of vi.mocked(api.exports.log).mock.calls) expect(JSON.stringify(detail)).not.toContain('Resection');
+  });
+});
+
+describe('a case that is closed while its file is being made', () => {
+  /** Another case is open when the file is ready. */
+  const next = <R,>(result: R): R => {
+    useCase.setState({ case: { id: 'case2', case_identifier: 'NP-0099' } as Case });
+    return result;
+  };
+  const CLOSED = 'The case was closed in the meantime.';
+  const nothing = () => expect([vi.mocked(api.exports.log).mock.calls, vi.mocked(saveFile).mock.calls]).toEqual([[], []]);
+
+  it('gets no picture in the name of the next one', async () => {
+    vi.spyOn(canvas, 'toBlob').mockImplementationOnce((done) => done(next(new Blob(['picture']))));
+    await expect(exportPicture({ what: '3d', width: 1920, height: 1080, background: '#000000', marks: true })).rejects.toThrow(CLOSED);
+    nothing();
+  });
+
+  it('gets no video in the name of the next one', async () => {
+    vi.mocked(recordVideo).mockImplementationOnce(async () => next({ blob: new Blob(['video']), extension: 'mp4' }));
+    const spec = { kind: 'plan' as const, width: 1280, height: 720, seconds: 10, speed: 1, marks: true, background: '#000000' };
+    await expect(exportVideo(spec, () => undefined, new AbortController().signal)).rejects.toThrow(CLOSED);
+    nothing();
+  });
+
+  it('gets no report with pictures of the next one', async () => {
+    const report = vi.spyOn(api.plans, 'report');
+    vi.mocked(preloadSurfaces).mockImplementationOnce(async () => next([]));
+    await expect(exportReport({ format: 'pdf', stageIds: planData().stages.map((stage) => stage.id), slices: false, sections: [], notes: '' }, () => undefined)).rejects.toThrow(CLOSED);
+    expect([vi.mocked(stillCanvas), report].map((made) => made.mock.calls.length)).toEqual([0, 0]);
+    nothing();
   });
 });

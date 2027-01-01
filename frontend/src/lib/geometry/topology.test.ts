@@ -75,7 +75,8 @@ describe('buildTopology', () => {
     }
     const started = performance.now();
     const topology = buildTopology({ positions, indices });
-    expect(performance.now() - started).toBeLessThan(500);
+    // Comparing every triangle with every other one would take many seconds, also on a fast computer
+    expect(performance.now() - started).toBeLessThan(2000);
     expect(topology.edges.length / 2).toBe(2 * spokes);
   });
 

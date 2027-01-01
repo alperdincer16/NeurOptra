@@ -290,6 +290,11 @@ describe('resection cavity', () => {
     expect(innermost(thinner.tumor.mesh)).toBeGreaterThan(16.5);
     expect(volume(thinner.tumor.mesh) + Object.values(thinner).filter((part) => part.structure === 'cavity').reduce((sum, part) => sum + volume(part.mesh), 0)).toBeCloseTo(volume(whole.tumor.mesh), 0);
     await expect(debulk(thinner, 5)).rejects.toThrow('What is left lies in a rim of 5 mm, so nothing was removed. Choose a thinner rim.');
+    // Moved by hand, the tumor has its hollow beside the cavity: the rim is left there as well, and that is said.
+    const moved = after({ ...twice, tumor: { ...twice.tumor, mesh: transformMesh(twice.tumor.mesh, [...IDENTITY.slice(0, 12), 10, 0, 0, 1]) } }, { changes: [] } as unknown as OperationResult);
+    const beside = await debulk(moved, 3);
+    expect(volume(after(moved, beside).tumor.mesh)).toBeGreaterThan(rim(3) * 1.2);
+    expect(beside.notes).toEqual(['tumor does not border on Resection cavity where it lies now. The rim is left on all its sides, beside a hollow in it as well.']);
 
     // After a pit from the outside to the middle, the rim is left where the surface of the tumor was, and not along the pit.
     const pit = after(whole, await carveAgain.run(step(whole), strokes(ball([0, 0, 20], 5), ball([0, 0, 12], 5), ball([0, 0, 4], 5))));

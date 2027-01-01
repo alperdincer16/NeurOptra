@@ -9,7 +9,7 @@ import { fromImages, useCase } from '../state/case';
 import { listed } from '../state/complete';
 import {
   exportable, exportMasks, exportMeasurements, exportModels, exportPicture, exportReport, exportVideo, panesSize, REPORT_SECTIONS, stepsOnPanes,
-  type ExportItem, type ModelExport, type ModelFormat, type PictureSpec, type ReportSpec,
+  type ExportItem, type ModelExport, type ModelFormat, type PictureSpec, type Remark, type ReportSpec,
 } from '../state/exports';
 import { usePlan, useStage } from '../state/plan';
 import { goToReview, unconfirmed, unconfirmedWords } from '../state/review';
@@ -42,16 +42,22 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** A file has been handed over. What is on the screen and not in it is said beside that, until somebody closes it. */
+export function sayExported(what: string, remark?: Remark | null | void): void {
+  toast.success(`${remark?.made ?? what} exported`, { description: 'The file is in your downloads folder.' });
+  if (remark) toast.warn(remark.title, { description: remark.description, durationMs: 0 });
+}
+
 interface TabProps { busy: boolean; setBusy: (busy: boolean) => void; onClose: () => void }
 /** Runs an export and closes the dialog when the file has been handed over. */
 function useExport({ setBusy, onClose }: TabProps) {
-  return async (what: string, task: () => Promise<void>): Promise<void> => {
+  return async (what: string, task: () => Promise<Remark | null | void>): Promise<void> => {
     setBusy(true);
     try {
-      await task();
+      const remark = await task();
       setBusy(false);
       onClose();
-      toast.success(`${what} exported`, { description: 'The file is in your downloads folder.' });
+      sayExported(what, remark);
     } catch (error) {
       setBusy(false);
       if (!(error instanceof DOMException && error.name === 'AbortError')) toast.error(`${what} not exported`, error);
@@ -136,7 +142,7 @@ function Report(props: TabProps) {
   const make = () => run('Report', async () => {
     setProgress(0);
     try {
-      await exportReport(spec, setProgress);
+      return await exportReport(spec, setProgress);
     } finally {
       setProgress(null);
     }

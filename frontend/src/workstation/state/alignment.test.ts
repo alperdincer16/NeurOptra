@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Warning } from '@/lib/api/types';
-import { alignmentWarning, placeNote } from './alignment';
+import { alignmentWarning, placeNote, tractNote } from './alignment';
 
 const apart: Warning = { code: 'unregistered', severity: 'warning', message: 'This series was acquired in another frame of reference than the reference series.' };
 const unknown: Warning = { code: 'unregistered', severity: 'info', message: 'The files do not say whether this series is aligned with the reference series.' };
@@ -41,6 +41,20 @@ describe('the place of a structure', () => {
       expect(placeNote({ id: 'x' }, make('t1', true), segmentations, series)!.description).toMatch(/This comes from “Skull”\.$/);
     }
     expect(placeNote({ id: 'x' }, imported('ct'), segmentations, series)!.description).toMatch(/^The structure belongs to a series that is not aligned\./);
+  });
+  it('stays in doubt when the series was not aligned and was deleted since', () => {
+    const last = (aligned: boolean) => ({ series_id: 'gone', deleted: { to_world: [], aligned } });
+    for (const [key, words] of [['built_from', 'was drawn on'], ['placed_with', 'belongs to']]) {
+      const left = (aligned: boolean) => ({ ...surface(null), original_version: { quality: { [key]: last(aligned) } } }) as never;
+      expect(placeNote({ id: 'x' }, left(false), segmentations, series)).toEqual({ label: 'Not aligned', title: 'May not be in the right place', description: `The structure ${words} a series that was not aligned with the reference series, and that was deleted since. Nothing confirms where it lies.` });
+      expect(placeNote({ id: 'x' }, left(true), segmentations, series)).toBeNull();
+    }
+  });
+  it('is said of a tract as of a surface', () => {
+    expect(tractNote({ unaligned: false, outdated: false })).toBeNull();
+    expect(tractNote({ unaligned: true, outdated: false })).toEqual({ label: 'Not aligned', title: 'May not be in the right place', description: 'It was imported for images that are not aligned with the reference series, so nothing confirms where it lies.' });
+    expect(tractNote({ unaligned: false, outdated: true })).toMatchObject({ label: 'Out of date', title: 'Not in the right place', description: expect.stringMatching(/^Its series was moved.* Import it again\.$/) });
+    expect(tractNote({ unaligned: true, outdated: true })).toMatchObject({ label: 'Not aligned', title: 'Not in the right place', description: expect.stringMatching(/^Its series was moved.* nothing confirms where it lies\.$/) });
   });
   it('takes no other remark about a series for one about its place', () => {
     expect(series.map(alignmentWarning)).toEqual([null, apart, unknown]);

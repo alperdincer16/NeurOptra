@@ -21,7 +21,14 @@ from neuroptra.imaging.archive import InputFile, inflated
 from neuroptra.imaging.dicom_headers import require_memory
 from neuroptra.imaging.geometry import is_usable, spacing_of
 from neuroptra.imaging.naming import clean_description
-from neuroptra.imaging.nifti import MAX_IMAGE_BYTES, Label, RawImage, check_grid, foreign_voxels
+from neuroptra.imaging.nifti import (
+    MAX_IMAGE_BYTES,
+    Label,
+    RawImage,
+    check_grid,
+    foreign_voxels,
+    unknown_size,
+)
 from neuroptra.imaging.partners import Partners
 from neuroptra.imaging.types import DataWarning, ImagingError
 from neuroptra.imaging.values import WIDEST, to_supported
@@ -51,10 +58,11 @@ _SPACES = {
 _LENGTHS = {
     name: (size, shown)
     for size, shown, *names in (
-        (1.0, "millimeters", "mm", "millimeter", "millimeters"),
-        (10.0, "centimeters", "cm", "centimeter", "centimeters"),
-        (1000.0, "meters", "m", "meter", "meters"),
-        (0.001, "micrometers", "um", "µm", "micron", "microns", "micrometer", "micrometers"),
+        (1.0, "millimeters", "mm", "millimeter", "millimeters", "millimetre", "millimetres"),
+        (10.0, "centimeters", "cm", "centimeter", "centimeters", "centimetre", "centimetres"),
+        (1000.0, "meters", "m", "meter", "meters", "metre", "metres"),
+        (0.001, "micrometers", "um", "\u00b5m", "\u03bcm", "micron", "microns", "micrometer", "micrometers"),
+        (0.001, "micrometers", "micrometre", "micrometres"),
         (25.4, "inches", "in", "inch", "inches"),
     )
     for name in names
@@ -268,11 +276,16 @@ def _check_kind(kind: str, components: int, diffusion: bool) -> None:
     raise ImagingError("vector_image", "Vector and tensor images are not supported.")
 
 
+def _units(text: str) -> list[str]:
+    """The unit of each axis. They belong between quotation marks, which some programs leave out."""
+    return [unit.strip() for unit in re.findall(r'"([^"]*)"', text) or text.split()]
+
+
 def _millimeters(text: str, axes: Iterable[int]) -> tuple[npt.NDArray[np.float64], list[DataWarning]]:
     """How many millimeters the unit of each axis has, one where the header states none."""
-    stated = [unit.strip().lower() for unit in re.findall(r'"([^"]*)"', text) or text.split()]
-    units = [stated[axis] if axis < len(stated) else "" for axis in axes]
-    units = ["mm" if unit in ("", "???") else unit for unit in units]
+    stated = [unit.lower() for unit in _units(text)]
+    given = [stated[axis] if axis < len(stated) else "" for axis in axes]
+    units = ["mm" if unit in ("", "???") else unit for unit in given]
     if not all(unit in _LENGTHS for unit in units):
         raise ImagingError(
             "bad_header",
@@ -280,6 +293,12 @@ def _millimeters(text: str, axes: Iterable[int]) -> tuple[npt.NDArray[np.float64
             "millimeters.",
         )
     others = dict.fromkeys(_LENGTHS[unit][1] for unit in units if _LENGTHS[unit][0] != 1)
+    if others and not {"", "???"}.isdisjoint(given):
+        raise ImagingError(
+            "bad_header",
+            "The NRRD header gives the unit of some axes only, so it is not known how large the voxels are. "
+            "Export the file in millimeters.",
+        )
     note = f"Coordinates were converted from {' and '.join(others)} to mm."
     warnings = [DataWarning("unit_converted", "info", note)] if others else []
     return np.array([_LENGTHS[unit][0] for unit in units]), warnings
@@ -303,11 +322,7 @@ def _assemble(
         for position, axis in enumerate(spatial):
             step = abs(spacings[axis]) if axis < len(spacings) else 0.0
             if not 0 < step < np.inf:  # said this way around because it may not be a number
-                raise ImagingError(
-                    "bad_header",
-                    "The file does not say how large its voxels are, so nothing can be measured in it. "
-                    "Export it again with the voxel size.",
-                )
+                raise unknown_size()
             directions[axis] = np.eye(3)[position] * step * scale[position]
         known = False
     else:
@@ -400,7 +415,7 @@ _KINDS = (
     r"domain|space|time|list|point|vector|covariant-vector|normal|stub|scalar|complex|quaternion|none|\?\?\?"
     r"|[234]-vector|3-gradient|3-normal|(?:3|rgb|hsv|xyz|4|rgba)-color|[23]d-(?:masked-)?(?:symmetric-)?matrix"
 )
-_UNITS = rf'(?:"(?:{"|".join(_LENGTHS)}|sec|msec|usec|s|ms|us)?"\s*)+'
+_TIMES = ("sec", "msec", "usec", "s", "ms", "us")
 _REPRESENTATIONS = r"(?:(?:Binary labelmap|Closed surface|Fractional labelmap|Planar contour)\|?)+"
 
 _Check = Callable[[str], str | None]  # the value to write, or None if the line is left out
@@ -435,6 +450,20 @@ def _vector_text(value: str) -> str | None:
     return " ".join(found) or None
 
 
+def _units_text(value: str, axes: int) -> str | None:
+    """One unit for each axis, between quotation marks. Other programs refuse a file with more or fewer.
+
+    One that is not known can be a name, so it is left open. Without the line, every program takes all lengths
+    for millimeters. So a line with the wrong number of units is only needed if they are others.
+    """
+    stated = _units(value)
+    known = [unit if unit.lower() in (*_LENGTHS, *_TIMES) else "" for unit in stated[:axes]]
+    others = any(_LENGTHS.get(unit.lower(), (1.0, ""))[0] != 1 for unit in known)
+    if not others and (len(stated) != axes or not all(known)):
+        return None
+    return " ".join(f'"{unit}"' for unit in [*known, *[""] * (axes - len(known))])
+
+
 def _matching(form: str) -> _Check:
     return lambda value: value if re.fullmatch(form, value, re.IGNORECASE) else None
 
@@ -453,7 +482,6 @@ _FIELDS: _Rules = (
     (r"space", lambda value: value if value.lower() in _SPACE_NAMES else None),
     (r"kinds", _each(_KINDS)),
     (r"centerings|centers", _each(r"cell|node|none|\?\?\?")),
-    (r"(?:space )?units", _matching(_UNITS)),
     (r"space directions|space origin|measurement frame", _vector_text),
     (r"(?:space )?dimension|sizes|spacings|thicknesses|axis ?m(?:in|ax)s|block ?size", _numbers),
     (r"(?:old ?)?m(?:in|ax)", _numbers),
@@ -481,10 +509,16 @@ def _allowed(rules: _Rules, name: str, value: str) -> str | None:
 def _cleaned(lines: list[str], encoding: str) -> list[str]:
     """The header lines of a copy that holds its voxels right behind them."""
     fields, custom, _ = _parse(lines)
+    directed = "space directions" in fields
     kept = [lines[0][:8] if re.fullmatch(r"NRRD000\d", lines[0][:8]) else "NRRD0005"]
     for name, value in fields.items():
         if name == "encoding":
             kept.append(f"encoding: {encoding}")
+        elif name in ("space units", "units"):
+            # The latter are those of the spacings. A file with directions has none
+            axes = 3 if name == "space units" else 0 if directed else int(fields["dimension"])
+            if (clean := _units_text(value, axes)) is not None:
+                kept.append(f"{name}: {clean}")
         elif (clean := _allowed(_FIELDS, name, value)) is not None:
             kept.append(f"{name}: {clean}")
     kept += [

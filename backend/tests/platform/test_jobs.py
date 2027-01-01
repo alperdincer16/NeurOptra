@@ -86,6 +86,7 @@ def test_a_problem_of_the_data_is_explained(alice, rt):
     ("problem", "message"),
     [
         (MemoryError(), "not have enough memory"),
+        (OSError(12, "Cannot allocate memory"), "not have enough memory"),
         (OSError(28, "No space left on device"), "disk of the server is full"),
         (ImagingError("x", "The slices are missing."), "The slices are missing."),
         (KeyError("PatientName"), "unexpected problem"),

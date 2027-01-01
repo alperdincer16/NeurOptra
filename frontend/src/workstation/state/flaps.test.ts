@@ -7,7 +7,8 @@ import { session } from '../session';
 import { addStep, openBench, showStep, structure } from './edit.fixtures';
 import { commitFold, previewFold } from './flaps';
 import { CHANGED_FLAP, commit, updateFollowing } from './operations';
-import { applyIds, changeObject, changeStage, currentStage, planData, undo } from './plan';
+import { applyIds, changeData, changeObject, changeStage, currentStage, planData, undo } from './plan';
+import { removeStage } from './plan-data';
 
 vi.mock('../session', async (original) => {
   const bench = { current: null as unknown };
@@ -58,9 +59,13 @@ describe('a flap that was changed after it was turned back', () => {
     const before = planData();
     expect(await updateFollowing(cut)).toBeNull();
     expect(vi.mocked(toast.error).mock.calls.at(-1)).toEqual([expect.any(String), expect.objectContaining({
-      message: 'Step 3, “Turn further”: Flap was changed in a step before, after it was turned back. Turned further here, it would lose that change. No step was updated. Undo that change, or delete this step and make it again, then update.',
+      message: 'Step 3, “Turn further”: Flap was changed in a step before, after it was turned back. Turned further here, it would lose that change. No step was updated. Undo that change, or delete this step and leave the flap as it is turned, then update.',
     })]);
     expect(planData()).toBe(before);
+    // Both ways work.
+    changeData('Delete step', (data) => removeStage(data, further));
+    expect(await updateFollowing(cut)).toMatchObject({ kept: [] });
+    undo();
     undo();
     expect(await updateFollowing(cut)).toMatchObject({ kept: [] });
     expect(angle(further)).toBe(60);

@@ -100,6 +100,7 @@ def test_a_long_name_in_an_archive_does_not_stall_the_import(tmp_path: Path) -> 
         "pre ",
         "without ",
         "anat",
+        "_gad" * 83 + "_" * 668,
     ],
 )
 def test_the_time_to_read_a_name_is_limited(unit: str) -> None:
@@ -183,6 +184,10 @@ def test_a_long_text_beside_an_image_does_not_stall_the_import(tmp_path: Path, l
         ("2D TOF veno", "MRV"),
         ("PC venous", "MRV"),
         ("3D PCA SAG VENO", "MRV"),
+        ("tof_fl2d_cor_veins", "MRV"),
+        ("2D TOF VEINS", "MRV"),
+        ("MRA vein", "MRV"),
+        ("TOF vein of Galen", "MRA"),  # a malformation with this name, shown with its arteries
         ("TOF_3D", "MRA"),
         ("MRAHead", "MRA"),
     ],

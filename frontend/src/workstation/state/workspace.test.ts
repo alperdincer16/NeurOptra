@@ -524,6 +524,20 @@ describe('leaving the workstation', () => {
     expect(await leaving).toBe(false);
   });
 
+  it('needs no answer any more once everything is stored: the question closes, and the person leaves', async () => {
+    const id = await open(server.anatomy('skull', 'Skull'));
+    note('Mine');
+    refuseSaving();
+    asked.answer = () => new Promise(() => undefined);
+    const leaving = leaveWorkspace();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(asked.requests.map(({ title }) => title)).toEqual(['“Plan 1” is not saved']);
+    // The connection is back, and saving is tried again by itself.
+    server.state.before = null;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([await leaving, storedData(id).stages[0].notes, asked.requests.length]).toEqual([true, 'Mine', 1]);
+  });
+
   it('shows the versions to choose from when somebody else changed the plan', async () => {
     const id = await open(server.anatomy('skull', 'Skull'));
     they.save(id);
@@ -673,6 +687,22 @@ describe('the Back button of the browser', () => {
     expect(said).toEqual([]);
   });
 
+  it('asks nothing while the page waits out of sight for somebody to sign in, and is free once everything is stored', async () => {
+    note('Mine');
+    server.state.before = () => new ApiError(401, 'session_expired', 'Your session has ended. Sign in to continue.');
+    useAuth.setState({ covered: true });
+    go(-1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([asked.requests, router.mock.calls, entries[at].url]).toEqual([[], [], `${PAGE}/workstation?plan=${id}`]);
+    server.state.before = null;
+    useAuth.setState({ covered: false });
+    await settled();
+    expect([storedData(id).stages[0].notes, asked.requests, router.mock.calls]).toEqual(['Mine', [], []]);
+    go(-1);
+    await settled();
+    expect([asked.requests, router.mock.calls]).toEqual([[], [[PAGE]]]);
+  });
+
   it('asks nothing of its own while the link to the case asks, and leaves the way to it', async () => {
     note('Mine');
     cannotStore();
@@ -757,6 +787,34 @@ describe('a session that ends while work is not stored', () => {
     expect([server.plans.size, server.plans.get(id)!.revision, storedData(id).stages[0].notes, said]).toEqual([1, before, 'First', []]);
   });
 
+  it('lets a person who was leaving go without a question when they are back', async () => {
+    note('An hour of work');
+    server.state.before = () => {
+      endSession('expired');
+      return new ApiError(401, 'session_expired', 'Your session has ended. Sign in again to continue.');
+    };
+    const leaving = leaveWorkspace();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(asked.requests).toEqual([]);
+    server.state.before = null;
+    useAuth.getState().apply(ANSWER);
+    await vi.advanceTimersByTimeAsync(100);
+    expect([await leaving, storedData(id).stages[0].notes, asked.requests]).toEqual([true, 'An hour of work', []]);
+  });
+
+  it('closes a question about the work when somebody else has signed in', async () => {
+    note('An hour of work');
+    server.state.before = (request) => (request.startsWith('PUT ') ? networkDown() : undefined);
+    asked.answer = () => new Promise(() => undefined);
+    const leaving = leaveWorkspace();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(asked.requests).toHaveLength(1);
+    endSession('expired');
+    server.state.before = null;
+    useAuth.getState().apply({ ...ANSWER, user: THEM } as never);
+    expect([await leaving, storedData(id).stages[0].notes, asked.requests.length]).toEqual([true, 'First', 1]);
+  });
+
   it('ends like any other when everything is stored, or when the person has signed out', () => {
     endSession('expired');
     expect(useAuth.getState()).toMatchObject({ covered: false, ended: 'expired', auth: { status: 'anonymous', user: null } });
@@ -802,7 +860,7 @@ describe('closing the workstation', () => {
     they.save(id);
     note('Mine');
     await close();
-    expect(said).toEqual(['warn: Your version of “Plan 1” was kept as a new plan (Somebody else saved this plan in the meantime. The new plan is called “Plan 1, my version”.)']);
+    expect(said).toEqual(['warn: Your version of “Plan 1” was kept as a new plan (This plan was saved elsewhere in the meantime. The new plan is called “Plan 1, my version”.)']);
     const [own] = [...server.plans.values()].filter((plan) => plan.id !== id);
     expect([own.name, own.data.stages[0].notes, storedData(id).stages[0].notes]).toEqual(['Plan 1, my version', 'Mine', 'First']);
 

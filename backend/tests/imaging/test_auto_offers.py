@@ -19,18 +19,33 @@ def answers(modality: str, sequence: str, slices: float = 1.0, frames: int = 1) 
     return {item.structure: item for item in capabilities(header)}
 
 
-def test_an_angiogram_is_not_told_to_be_missing():
-    """The label tells an angiogram only if a header or the description names it."""
-    arteries = answers("CT", "CT")["arteries"]
-    assert not arteries.supported and not arteries.requires
-    assert "filled with contrast agent" in arteries.reason
-    assert "set its sequence to CT angiography" in arteries.reason
+BY_HAND = "by hand with Region growing and Threshold."  # the tools that the workstation has for it
 
 
-def test_arteries_on_an_image_that_does_not_show_them():
-    arteries = answers("MR", "T2")["arteries"]
-    assert not arteries.supported and arteries.reason == "This image does not show the arteries clearly."
-    assert arteries.requires == ["an MR or CT angiogram"]
+@pytest.mark.parametrize("sequence", ["CT", "CTA"])
+@pytest.mark.parametrize("key", ["arteries", "veins", "venous_sinuses"])
+def test_vessels_on_ct_are_marked_by_hand(sequence, key):
+    """The sentence names no angiogram as missing: this one may be one, and no other CT would help."""
+    found = answers("CT", sequence)[key]
+    assert not found.supported and (found.kind, found.yields) == ("manual", None) and not found.requires
+    assert "calcium, bone and contrast agent cannot be told apart reliably" in found.reason
+    assert found.reason.endswith(BY_HAND)
+
+
+@pytest.mark.parametrize("sequence", ["T1C", "MRV"])
+@pytest.mark.parametrize("key", ["veins", "venous_sinuses"])
+def test_veins_on_images_that_show_them_are_marked_by_hand(sequence, key):
+    found = answers("MR", sequence)[key]
+    assert not found.supported and (found.kind, found.yields) == ("manual", None) and not found.requires
+    assert "miss parts of the sinuses and take bright tissue beside them for a sinus" in found.reason
+    assert found.reason.endswith(BY_HAND)
+
+
+@pytest.mark.parametrize("sequence", ["T2", "T1C"])
+def test_arteries_on_an_image_that_does_not_show_them(sequence):
+    arteries = answers("MR", sequence)["arteries"]
+    assert not arteries.supported and arteries.requires == ["an MR angiogram"]
+    assert arteries.reason == "This image does not show the arteries clearly. Draw them by hand."
 
 
 def test_every_structure_has_its_own_reason_on_other_mr_images():

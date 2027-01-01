@@ -1,6 +1,7 @@
 /** Files made from the case. Models, masks and reports come from the server; pictures and videos are made here and reported to its audit log. */
 import { api, saveFile } from '@/lib/api/client';
 import type { CameraState, Mesh, MeshVersion, PlanData, PlanStage, ReportRequest, Series, StageObject } from '@/lib/api/types';
+import { plural } from '@/lib/format';
 import { dot, isIdentity } from '@/lib/vec';
 import { planeContour } from '../engine/contour';
 import { live } from '../engine/live';
@@ -13,13 +14,15 @@ import { mainScene, redrawAll, scenePanes, slicePanes } from '../views/panes';
 import { SCENE_BACKGROUND, type ScenePane } from '../views/scene-pane';
 import type { SlicePane } from '../views/slice-pane';
 import { releaseStills, stillCanvas } from '../views/still';
-import { caseId, findMesh, findSeries, fromImages, useCase } from './case';
+import { unalignedNote } from './alignment';
+import { caseId, findMesh, findSeries, fromImages, useCase, withinCase } from './case';
 import { complete, imagesInScene, listed, masksOnTheirWay, tractsInView, type Parts } from './complete';
 import { beganWith, isEstimated } from './kept';
 import { baseVersion } from './operations';
-import { currentStage, isSimulated, localVersions, planData, usePlan } from './plan';
-import { loadPlan } from './show-plan';
-import { ensureStored } from './sync';
+import { currentStage, drawnFrom, isSimulated, localVersions, planData, usePlan } from './plan';
+import { activeStage, referencedIds } from './plan-data';
+import { loadPlan, readPlan } from './show-plan';
+import { ensureStored, hasOnlyFollowed } from './sync';
 import { SLICE_KINDS, view } from './view';
 
 const slug = (text: string) => text.normalize('NFKD').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'neuroptra';
@@ -37,8 +40,8 @@ function placeOf(mesh: Mesh, source: ModelExport['source']): ExportItem['place']
   const mask = useCase.getState().segmentations.find((s) => s.id === root?.segmentation_id);
   const series = findSeries(mask?.series_id ?? null);
   if (root?.outdated && !mask) return 'changed'; // its series was moved, and no segmentation stands behind it any more
+  if (root && unalignedNote(root, useCase.getState().segmentations, useCase.getState().series)) return 'unaligned';
   if (!root || !series) return 'unknown';
-  if (series.warnings.some((warning) => warning.code === 'unregistered')) return 'unaligned';
   if (source === 'step' && !beganWithPresent(root)) return 'earlier';
   return root.outdated ? 'changed' : 'known';
 }
@@ -69,16 +72,62 @@ const objectsFor = (source: ModelExport['source'], stage: PlanStage): StageObjec
 /** Structures that can be exported: as this step shows them, or as they were reconstructed. */
 export const exportable = (source: ModelExport['source'], stage: PlanStage): ExportItem[] => objectsFor(source, stage).flatMap((object) => exportItem(source, object) ?? []);
 
-export async function exportModels(spec: ModelExport): Promise<void> {
+/** What is on the screen and not in a finished file, for a message beside the one that it is there */
+export interface Remark { title: string; description: string; /** What the file has, where that is less than was asked for */ made?: string }
+interface StoredPlan { data: PlanData; /** Structures of the case that it does not have yet */ lacks: Mesh[]; /** The masks they were built from, which a slice would show without a name */ withoutMasks: Set<string>; /** It still has some that the case no longer has */ hasDeleted: boolean }
+/**
+ * The plan as the server has it, for somebody who may only look. They see more than that: what the case got since the
+ * plan was stored, and what they have changed here. The tables of a document are made by the server, and nothing in the
+ * same file may show more than these. Null for everybody else: their plan was just stored as it is shown.
+ */
+async function storedPlan(planId: string): Promise<StoredPlan | null> {
+  const { readOnly, meshes } = useCase.getState();
+  if (!readOnly) return null;
+  const checkCase = withinCase();
+  const { data, revision } = await readPlan(planId);
+  checkCase();
+  if (!data?.stages.length) return null; // without steps it stands for the anatomy of the case, there as here
+  if (revision !== usePlan.getState().meta.revision) throw new Error('A newer version of this plan was stored in the meantime. Try again.');
+  const known = referencedIds(data).meshes;
+  const isThere = (object: StageObject): boolean => findMesh(object.mesh_id) !== undefined;
+  const lacks = meshes.filter((mesh) => mesh.plan_id === null && !known.has(mesh.id));
+  return {
+    data: { ...data, active_stage_id: planData().active_stage_id, stages: data.stages.map((stage) => ({ ...stage, objects: stage.objects.filter(isThere) })) },
+    lacks, withoutMasks: new Set(lacks.flatMap((mesh) => mesh.segmentation_id ?? [])),
+    hasDeleted: !data.stages.every((stage) => stage.objects.every(isThere)),
+  };
+}
+function notIn(file: 'file' | 'report' | 'presentation', lacks: Mesh[]): Remark {
+  const [are, them] = lacks.length > 1 ? ['are', 'them'] : ['is', 'it'];
+  return {
+    title: `${listed(lacks.map((mesh) => `“${mesh.name}”`))} ${are} not in the ${file}`,
+    description: `The case got ${them} after this plan was stored. The plan takes ${them} in when somebody who may edit opens the plan and changes something.`,
+  };
+}
+function remarkOn(file: 'report' | 'presentation', { lacks, hasDeleted }: StoredPlan): Remark | null {
+  const isChanged = usePlan.getState().status !== 'saved' && !hasOnlyFollowed();
+  const more = [
+    ...(hasDeleted ? ['Structures that were deleted from the case since are not on the pictures.'] : []),
+    ...(isChanged ? [`What you changed here is not stored, and so it is not in the ${file}.`] : []),
+  ];
+  const { title, description } = lacks.length ? notIn(file, lacks) : { title: `The ${file} shows the plan as it is stored`, description: '' };
+  return lacks.length || more.length ? { title, description: [description, ...more].filter(Boolean).join(' ') } : null;
+}
+
+export async function exportModels(spec: ModelExport): Promise<Remark | null> {
   // Ids of new structures change when they are stored.
   const objects = objectsFor(spec.source, currentStage());
   const wanted = spec.meshIds.map((id) => objects.findIndex((o) => o.mesh_id === id)).filter((i) => i >= 0);
   // The server has to know every shape it is asked for: the step as it is shown, or a correction made since the last save.
   const unsaved = wanted.some((i) => localVersions.has(exportItem(spec.source, objects[i])?.version ?? ''));
-  if (spec.source === 'step' || unsaved) await ensureStored();
-  const stored = objectsFor(spec.source, currentStage());
-  const items = wanted.flatMap((i) => {
-    const object = stored[i];
+  const planId = spec.source === 'step' || unsaved ? await ensureStored() : null;
+  const plan = planId && spec.source === 'step' ? await storedPlan(planId) : null;
+  const stored = objectsFor(spec.source, plan ? activeStage(plan.data) : currentStage());
+  const chosen = plan ? spec.meshIds.flatMap((id) => stored.find((o) => o.mesh_id === id) ?? []) : wanted.map((i) => stored[i]);
+  const lacks = plan?.lacks.filter((mesh) => spec.meshIds.includes(mesh.id)) ?? [];
+  const remark = lacks.length ? { ...notIn('file', lacks), made: plural(chosen.length, 'structure') } : null;
+  if (remark && !chosen.length) throw new Error(`${remark.title}. ${remark.description}`);
+  const items = chosen.flatMap((object) => {
     const item = exportItem(spec.source, object);
     if (!item) return [];
     return [{
@@ -88,6 +137,7 @@ export async function exportModels(spec: ModelExport): Promise<void> {
     }];
   });
   saveFile(await api.exports.models(caseId(), { items, format: spec.format, space: spec.space, combined: spec.combined }));
+  return remark;
 }
 export async function exportMasks(ids: string[], format: 'nifti' | 'nrrd' | 'dicom-seg', combined: boolean): Promise<void> {
   saveFile(await api.exports.segmentations(caseId(), { segmentation_ids: ids, format, combined }));
@@ -206,12 +256,15 @@ const numbered = <K extends 'step' | 'compared_step'>(name: K, plan: PlanData | 
 /** `finer`, for all panes: how many times as many pixels as the screen has, in each direction */
 export interface PictureSpec { what: '3d' | 'panes'; width: number; height: number; finer?: number; background: string; marks: boolean }
 export async function exportPicture(spec: PictureSpec): Promise<void> {
+  const checkCase = withinCase();
   const stage = currentStage();
   const { canvas, caption, beside } = spec.what === 'panes' ? await panesPicture(spec.finer) : await scenePicture(spec, stage);
   const blob = await toBlob(signed(canvas, caption));
+  checkCase();
+  const filename = fileName(stage.name, 'png');
   // What cannot be logged is not handed out.
   await api.exports.log(caseId(), 'screenshot', exportRecord(spec.what, canvas, [stage], beside));
-  saveFile({ blob, filename: fileName(stage.name, 'png') });
+  saveFile({ blob, filename });
 }
 /** A picture, in words what it shows, and for the audit trail the step that the pane for comparison shows on it */
 interface Picture { canvas: HTMLCanvasElement; caption: string; beside?: Partial<ExportRecord> }
@@ -276,7 +329,8 @@ function around(panes: (SlicePane | ScenePane)[]): { left: number; top: number; 
   const [left, top] = [Math.min(...boxes.map((box) => box.left)), Math.min(...boxes.map((box) => box.top))];
   return { left, top, width: Math.max(...boxes.map((box) => box.right)) - left, height: Math.max(...boxes.map((box) => box.bottom)) - top };
 }
-function arranged(panes: (SlicePane | ScenePane)[], finer = 1): HTMLCanvasElement {
+/** `anew`: drawn for this picture, and not taken from the page */
+function arranged(panes: (SlicePane | ScenePane)[], finer = 1, anew = finer > 1): HTMLCanvasElement {
   const { left, top, ...size } = around(panes);
   const ratio = panes[0].pixelRatio * finer;
   const canvas = document.createElement('canvas');
@@ -291,12 +345,13 @@ function arranged(panes: (SlicePane | ScenePane)[], finer = 1): HTMLCanvasElemen
   ctx.fillRect(0, height, canvas.width, strip);
   for (const pane of panes) {
     const box = pane.element.getBoundingClientRect();
-    ctx.drawImage(finer > 1 ? pane.picture(ratio) : pane.snapshot(), Math.round((box.left - left) * ratio), Math.round((box.top - top) * ratio));
+    ctx.drawImage(anew ? pane.picture(ratio) : pane.snapshot(), Math.round((box.left - left) * ratio), Math.round((box.top - top) * ratio));
   }
   return canvas;
 }
 
 export async function exportVideo(spec: Omit<VideoSpec, 'stages' | 'objects' | 'camera'>, onProgress: (fraction: number) => void, signal: AbortSignal): Promise<void> {
+  const checkCase = withinCase();
   const stages = spec.kind === 'turn' ? [currentStage()] : planData().stages;
   // The turning model is the 3D view as it is, with the same surfaces as a picture of it.
   const objects = spec.kind === 'turn' ? onScreen(stages[0]) : undefined;
@@ -304,9 +359,10 @@ export async function exportVideo(spec: Omit<VideoSpec, 'stages' | 'objects' | '
   const tracts = spec.kind === 'plan' || !view().isolated;
   await complete({ surfaces: objects ?? stages.flatMap((s) => visible(s.objects)), tracts: tracts ? tractsInView(false) : [], images: imagesInScene(stages) }, signal);
   const { blob, extension } = await recordVideo({ ...spec, stages, objects, tracts, shown, camera: mainScene()?.camera() ?? view().camera }, onProgress, signal);
-  const name = spec.kind === 'turn' ? stages[0].name : usePlan.getState().meta.name;
+  checkCase();
+  const filename = fileName(spec.kind === 'turn' ? stages[0].name : usePlan.getState().meta.name, extension);
   await api.exports.log(caseId(), 'video', exportRecord(spec.kind, spec, stages));
-  saveFile({ blob, filename: fileName(name, extension) });
+  saveFile({ blob, filename });
 }
 
 // ---------------------------------------------------------------- reports
@@ -321,39 +377,46 @@ export const REPORT_SECTIONS: { key: string; label: string }[] = [
   { key: 'imaging', label: 'Images used' },
 ];
 
-export async function exportReport(spec: ReportSpec, onProgress: (fraction: number) => void): Promise<void> {
+export async function exportReport(spec: ReportSpec, onProgress: (fraction: number) => void): Promise<Remark | null> {
+  const checkCase = withinCase();
   const planId = await ensureStored();
+  const stored = await storedPlan(planId);
+  const drawing = <R,>(draw: () => R): R => (stored ? drawnFrom(stored.data, stored.withoutMasks, draw) : draw());
+  const remark = stored && remarkOn(spec.format === 'pdf' ? 'report' : 'presentation', stored);
   const { revision } = usePlan.getState().meta;
-  const { stages } = planData();
+  const { stages } = drawing(planData);
   const chosen = stages.filter((s) => spec.stageIds.includes(s.id));
   // The same line as on an exported picture: these can be copied out of the report, too. All are of the moment of the steps.
-  const lines = chosen.map((stage) => captionFor([shownOf(stage)]));
+  const lines = drawing(() => chosen.map((stage) => captionFor([shownOf(stage)])));
   const slices = spec.slices ? onPage(slicePanes) : [];
-  const onSlices = inSlices(slices);
+  const onSlices = drawing(() => inSlices(slices));
   await complete({ ...onSlices, surfaces: [...chosen.flatMap((s) => visible(s.objects)), ...onSlices.surfaces], tracts: tractsInView(false), images: [...new Set([...imagesInScene(chosen), ...onSlices.images])] });
+  checkCase();
   const fallback: CameraState | null = openingCamera(stages) ?? mainScene()?.camera() ?? view().camera;
   const images: ReportRequest['images'] = [];
   for (const [i, stage] of chosen.entries()) {
-    const canvas = stillCanvas({ stage, camera: stage.camera ?? fallback, width: 1500, height: 1000, background: '#ffffff', marks: true });
+    const canvas = drawing(() => stillCanvas({ stage, camera: stage.camera ?? fallback, width: 1500, height: 1000, background: '#ffffff', marks: true }));
     images.push({ stage_id: stage.id, caption: stage.name, png: await base64(await toBlob(signed(canvas, lines[i]))) });
     onProgress((0.8 * (i + 1)) / chosen.length);
   }
   releaseStills();
   if (slices.length) {
-    await redrawn(() => inSlices(slices));
+    await redrawn(() => drawing(() => inSlices(slices)));
     for (const kind of SLICE_KINDS) {
       const pane = slices.find((p) => p.kind === kind);
       if (!pane) continue;
-      const shown = shownOnSlice(pane);
+      const shown = drawing(() => shownOnSlice(pane));
       const outlines = notInImage(shown);
       // Finer than on the screen, where a slice may be small: about as fine as the pictures of the steps.
       const finer = Math.max(1, 1500 / (pane.width * pane.pixelRatio));
-      const canvas = outlines ? signed(arranged([pane], finer), captionFor([shown])) : pane.picture(pane.pixelRatio * finer);
+      const canvas = drawing(() => (outlines ? signed(arranged([pane], finer, true), captionFor([shown])) : pane.picture(pane.pixelRatio * finer)));
       images.push({ stage_id: null, caption: `${kind[0].toUpperCase()}${kind.slice(1)} slice through the crosshair${outlines}`, png: await base64(await toBlob(canvas)) });
     }
   }
+  checkCase();
   const request: ReportRequest = { revision, images, sections: [...spec.sections, 'notes', 'limitations'], notes: spec.notes.trim() || undefined };
   saveFile(await (spec.format === 'pdf' ? api.plans.report(planId, request) : api.plans.presentation(planId, request)));
+  return remark;
 }
 /** Names the outlines on a slice that are not a plain reconstruction of the images below them. */
 function notInImage({ simulated, planned, estimated, imported }: Shown): string {

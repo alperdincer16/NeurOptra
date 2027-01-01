@@ -65,11 +65,21 @@ class ScaledProgress:
         self._parent.report(self._start + (self._end - self._start) * clipped, stage)
 
 
+# What the limitations of an imported mask say if its file, or the name of that, tells how it was made. It
+# stands nowhere else, so such a mask is recognized by these words (services/builds.py)
+TOLD = {
+    "estimated": "says that it was estimated, not found in the images",
+    "automated": "says that it was made automatically",
+}
+# The same if only the name of its file calls it simulated. What the file itself says is kept in other words
+CALLED_SIMULATED = "Its file name says that it was simulated, so it may not show the anatomy in the images."
+
+
 def of_the_server(problem: BaseException) -> bool:
     """Whether the memory or the disk of the server gave out. That says nothing about a file, and another
     attempt can help, so it ends the whole job (jobs/execution.py)."""
-    disk = (errno.ENOSPC, errno.EDQUOT, errno.EIO)
-    return isinstance(problem, MemoryError) or (isinstance(problem, OSError) and problem.errno in disk)
+    its_own = (errno.ENOMEM, errno.ENOSPC, errno.EDQUOT, errno.EIO)
+    return isinstance(problem, MemoryError) or (isinstance(problem, OSError) and problem.errno in its_own)
 
 
 class ImagingError(Exception):
@@ -256,6 +266,9 @@ class GridReference:
     positioned: bool = True  # the same for where the patient lies in it
     other_frames: tuple[str, ...] = ()  # the same frame of reference in other forms, as far as they are known
     copied: bool = False  # whether these are other images that were deformed onto the grid of a series
+    name: str = ""  # the kind of its images, as a note calls it
+    only_masks: bool = False  # whether it has no images, because it was made for masks that fit no series
+    to_world: Affine | None = None  # where it lies in the case, which a registration can have changed
 
 
 @dataclass(slots=True)

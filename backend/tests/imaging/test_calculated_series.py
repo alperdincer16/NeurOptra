@@ -6,6 +6,7 @@ description of the acquired series, and a b-value of zero is written into every 
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -416,3 +417,31 @@ def test_a_projection_says_that_its_slices_are_slabs(tmp_path: Path) -> None:
     assert projection.sequence == "SWI" and projection.metadata["derived_from"] == "Ax SWI"
     note = next(item for item in projection.warnings if item.code == "projection")
     assert note.severity == "warning" and "10 mm" in note.message
+
+
+@pytest.mark.parametrize(
+    ("name", "beside", "expected"),
+    [
+        ("TOF_3D_MIP", {}, True),
+        ("sub-01_desc-mIP_angio", {}, True),
+        ("TOF_3D", {"ImageType": ["DERIVED", "PRIMARY", "PROJECTION IMAGE", "MIP"]}, True),
+        ("TOF_3D", {"SeriesDescription": "TOF maximum intensity projection"}, True),
+        ("TOF_3D", {"ImageType": ["ORIGINAL", "PRIMARY", "M", "TOF"]}, False),
+        ("TOF_mippy_ship", {}, False),
+    ],
+)
+def test_a_projection_in_a_file_without_a_header(
+    tmp_path: Path, name: str, beside: dict[str, Any], expected: bool
+) -> None:
+    """NIfTI files say it in their name or in the file beside them. Nothing can be measured in them."""
+    path = tmp_path / "in" / f"{name}.nii.gz"
+    path.parent.mkdir()
+    data = (np.random.default_rng(1).random((12, 12, 12)) * 100).astype(np.int16)
+    nib.save(nib.Nifti1Image(data, np.eye(4)), path)
+    files = [path]
+    if beside:
+        files.append(path.with_name(f"{name}.json"))
+        files[1].write_text(json.dumps({"Modality": "MR", "EchoTime": 0.003, **beside}))
+    volume = only(ingest(files, tmp_path / "work"))
+    assert (volume.metadata.get("role") == "projection") == expected
+    assert ("projection" in codes(volume.warnings)) == expected

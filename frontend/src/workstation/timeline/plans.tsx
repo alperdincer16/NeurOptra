@@ -11,6 +11,7 @@ import { refreshPlans, useCase } from '../state/case';
 import { isInexact, measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, RESIZED_NOTICE, sizeOf, useMeasures } from '../state/measures';
 import { usePlan, useStage } from '../state/plan';
 import { branchFrom, deletePlan, describePlan, duplicatePlan, figureCell, FIGURES, goToPlan, newPlan, openFigures, storedFigures, tumorVersions, type Figures } from '../state/plans';
+import { readTissue, tumorsLeft, useTissue } from '../state/tissue';
 import { useView } from '../state/view';
 
 export function Plans() {
@@ -107,7 +108,7 @@ export function Row({ plan, current, readOnly, figures, columns }: { plan: Plan 
       {columns.map((c) => {
         const cell = known && figureCell(c.key, known);
         const replaced = cell?.notice === REPLACED_NOTICE;
-        const doubt = cell?.notice === RESIZED_NOTICE ? 'Tumor resized by hand' : 'Not exact';
+        const doubt = cell?.notice === RESIZED_NOTICE ? 'Tumor resized by hand' : cell?.text === '–' ? 'Not known' : 'Not exact';
         return (
           <td key={c.key} className="num text-right text-xs">
             {!cell ? <span className="text-faint">{known ? '–' : figures ? 'not loaded' : '…'}</span> : cell.notice ? (
@@ -132,21 +133,26 @@ function useLiveFigures(): Figures {
   const document = usePlan((s) => s.document);
   const meshes = useCase((s) => s.meshes);
   const sizes = useMeasures((s) => s.sizes);
-  const { figures, unknown } = useMemo(() => {
+  const known = useTissue((s) => s.known);
+  const { figures, unknown, unread } = useMemo(() => {
+    void known; // what surfaces are made of comes from the server
     const missing: Parameters<typeof measureObject>[0][] = [];
     const result = openFigures(document, meshes, (object) => {
       const size = sizeOf(object, sizes);
       if (!size) missing.push(object);
-      return size?.volumeMm3 != null ? size.volumeMm3 / 1000 : null;
+      // Of a stored plan the server has no such volume to compare it with.
+      return size?.volumeMm3 != null && !size.onlyHere ? size.volumeMm3 / 1000 : null;
     }, (object) => {
       const size = sizeOf(object, sizes);
       if (size?.volumeMm3 != null && size.overlapMm3 === undefined) missing.push(object);
       return size && isInexact(size) ? OVERLAP_NOTICE : null;
     });
-    return { figures: result, unknown: missing };
-  }, [document, meshes, sizes]);
+    const { stages } = document.data;
+    return { figures: result, unknown: missing, unread: tumorsLeft(document.data, stages[stages.length - 1], meshes).unread };
+  }, [document, meshes, sizes, known]);
   useEffect(() => {
     for (const object of unknown) void measureObject(object);
-  }, [unknown]);
+    readTissue(unread);
+  }, [unknown, unread]);
   return figures;
 }

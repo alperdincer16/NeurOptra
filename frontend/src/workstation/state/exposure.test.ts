@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from '@/components/ui';
 import type { CameraState } from '@/lib/api/types';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
 import { IDENTITY, translation } from '@/lib/vec';
@@ -41,6 +42,26 @@ beforeEach(() => {
 });
 
 describe('exposure from the current view', () => {
+  it.each(['result', 'error'])('keeps its %s out of another case that was opened meanwhile', async (end) => {
+    const said = vi.spyOn(toast, 'error').mockImplementation(() => undefined);
+    await openBench({ tumor, skull: plate });
+    setView({ camera: from(400) });
+    const closing = new AbortController();
+    const area = Promise.withResolvers<{ visibleMm2: number; facingMm2: number; totalMm2: number }>();
+    const begun = new Promise<void>((resolve) => Object.assign(session(), { signal: closing.signal, background: { ...session().background, visibleArea: () => (resolve(), area.promise) } }));
+    const measuring = measureExposure('tumor');
+    await begun;
+    closing.abort();
+    resetExposure();
+    await openBench({ tumor });
+    useExposure.setState({ running: true }); // for the exposure that is measured there
+    if (end === 'result') area.resolve({ visibleMm2: 0, facingMm2: 1, totalMm2: 2 });
+    else area.reject(new Error('The geometry engine was closed.'));
+    await measuring;
+    expect(useExposure.getState()).toEqual({ result: null, running: true, current: false });
+    expect(said).not.toHaveBeenCalled();
+  });
+
   it('holds only for the view it was measured from', async () => {
     await openBench({ tumor, skull: plate });
     setView({ camera: from(400) });

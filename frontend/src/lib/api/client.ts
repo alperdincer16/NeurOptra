@@ -177,6 +177,8 @@ export interface MeshCreateMeta {
   plan_id?: string | null;
   parent_mesh_id?: string | null;
   label: string;
+  /** Only for an object that a plan makes, like `tissue` of MeshVersionMeta. */
+  tissue?: T.TissueRecord;
 }
 export interface MeshVersionMeta {
   kind: 'edited' | 'simulated';
@@ -185,6 +187,8 @@ export interface MeshVersionMeta {
   parent_version_id: string;
   /** The current version as far as the client knows. A correction is refused (409 version_conflict) when it is another one by now. */
   base_version_id?: string | null;
+  /** What a simulated version has of the tumors. The server keeps it in `quality.tissue`. */
+  tissue?: T.TissueRecord;
 }
 async function meshForm(meta: MeshCreateMeta | MeshVersionMeta, npmg: Uint8Array): Promise<FormData> {
   const form = new FormData();
@@ -395,10 +399,11 @@ export const api = {
     /** `reference_series_id` is the one that the positions of the plan are relative to: 409 `reference_changed` if the case has another one by now. */
     create: (caseId: string, body: { name: string; description?: string; approach?: string; data: T.PlanData; reference_series_id?: string }) =>
       post<T.Plan>(`/cases/${caseId}/plans`, body),
-    get: (id: string) => json<T.Plan>(`/plans/${id}`),
+    /** `reference_series_id` is the one that the case is open with where the plan is to be shown, and the same refusal if its positions belong elsewhere. */
+    get: (id: string, reference_series_id?: string | null) => json<T.Plan>(`/plans/${id}${query({ reference_series_id })}`),
     save: (
       id: string,
-      body: { revision: number; name?: string; description?: string; approach?: string; is_preferred?: boolean; data?: T.PlanData },
+      body: { revision: number; name?: string; description?: string; approach?: string; is_preferred?: boolean; data?: T.PlanData; reference_series_id?: string },
     ) => put<T.Plan>(`/plans/${id}`, body),
     branch: (id: string, name: string, from_stage_id?: string) => post<T.Plan>(`/plans/${id}/branch`, { name, from_stage_id }),
     duplicate: (id: string, name: string) => post<T.Plan>(`/plans/${id}/duplicate`, { name }),

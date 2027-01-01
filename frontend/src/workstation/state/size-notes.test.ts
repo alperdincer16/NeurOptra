@@ -31,6 +31,11 @@ describe('what stands beside the volume', () => {
   it('is how much parts share, without a warning, because the volume counts it once', () => {
     expect(sizeNotes({ ...SIZE, sharedMm3: 4000 }, undefined)).toEqual([{ text: 'Parts of this surface overlap by about 4.00 mL. This space is counted once.' }]);
   });
+  it('is that the volume was measured here, where the server gives none', () => {
+    const note = 'Parts of this surface share edges. Its volume was measured here. Reports, exports and the comparison of plans give none for it. “Rebuild closed” makes one closed surface of its parts.';
+    expect(sizeNotes({ ...SIZE, onlyHere: true }, version('original', 0.3))).toEqual([{ text: note }]);
+    expect(sizeNotes({ ...SIZE, volumeMm3: null, onlyHere: false }, version('original', 0.3))).toEqual([]);
+  });
   it('is each note of the server once, after the others', () => {
     expect(sizeNotes({ ...SIZE, overlapMm3: 4000 }, version('edited', 4.96, [RESIZED, BUILT_AGAIN, RESIZED]))).toEqual([
       { text: 'Up to 5.0 mm from the original, more than 1 mm. Compare it with the images.', warn: true },

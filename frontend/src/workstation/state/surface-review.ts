@@ -5,7 +5,7 @@
 import { toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Mesh, MeshVersion, PersonRef, ReviewStatus, Segmentation } from '@/lib/api/types';
-import { isBuilt, putMesh, withSurface } from './case';
+import { isBuilt, updateMesh, withSurface } from './case';
 import { sayUnsaved } from './corrections';
 
 export interface SurfaceReview {
@@ -56,10 +56,10 @@ export function reviewOf(mesh: Mesh, mask: Segmentation | undefined, { base, sim
 /** Stores what a person says about the version that they have looked at. The server takes it only while the case has that one. */
 export async function reviewSurface(mesh: Mesh, versionId: string, review_status: 'approved' | 'unreviewed'): Promise<void> {
   try {
-    putMesh(await api.meshes.update(mesh.id, { review_status, reviewed_version_id: versionId }));
+    updateMesh(await api.meshes.update(mesh.id, { review_status, reviewed_version_id: versionId }));
   } catch (error) {
     if (!(error instanceof ApiError && error.code === 'version_conflict')) return sayUnsaved(mesh, error, 'The review', (now) => now.review_status === review_status);
-    await api.meshes.get(mesh.id).then(putMesh, () => undefined);
+    await api.meshes.get(mesh.id).then(updateMesh, () => undefined);
     toast.error('The review was not saved', `Somebody has changed “${mesh.name}” in the meantime. Compare the surface that the case has now with the images.`);
   }
 }

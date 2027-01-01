@@ -21,9 +21,10 @@ from neuroptra.errors import forbidden
 from neuroptra.imaging.types import Deviation, ImagingError, MeshGeometry, MeshMetrics
 from neuroptra.models import Blob, Case, Mesh, MeshVersion, Segmentation, SegmentationVersion, Series
 from neuroptra.schemas.imaging import MeshOut, MeshVersionOut
-from neuroptra.services import builds
+from neuroptra.services import builds, tissue
 from neuroptra.services.builds import Source
 from neuroptra.services.masks import person
+from neuroptra.services.tissue import Tissue
 from neuroptra.services.values import finite, one_line, plain_json, same_matrix
 from neuroptra.storage.vault import CaseVault
 
@@ -54,6 +55,7 @@ class StoredGeometry:
     notes: tuple[str, ...] = ()
     built_from: dict[str, Any] | None = None  # see services/builds.py. None if not made from voxels
     placed_with: Series | None = None  # the series that was named for a surface from a file
+    tissue: Tissue | None = None  # see services/tissue.py. None if no plan has made it, or if nobody said it
 
     @property
     def blobs(self) -> list[Blob]:
@@ -155,6 +157,8 @@ def version_row(
         quality[builds.BUILT_FROM] = stored.built_from
     if (named := stored.placed_with) is not None:
         quality[builds.PLACED_WITH] = {"series_id": named.id, "to_world": named.to_world}
+    if stored.tissue is not None:
+        quality[tissue.RECORD] = tissue.write(stored.tissue)
     return MeshVersion(
         id=new_id(),
         case_id=mesh.case_id,
@@ -292,14 +296,20 @@ def add_version(
     return version
 
 
-def same_geometry(db: Session, mesh_id: str, sha256: str, *, current: bool) -> MeshVersion | None:
+def same_geometry(
+    db: Session, mesh_id: str, sha256: str, *, current: bool, record: Tissue | None = None
+) -> MeshVersion | None:
     """An existing version with this geometry that can stand in for a new one.
 
-    A surgical step may reuse anything. What becomes ``current`` may not reuse a surgical step.
+    A surgical step may reuse anything that says the same of the tumors as its ``record``. What becomes
+    ``current`` may not reuse a surgical step.
     """
     query = select(MeshVersion).where(MeshVersion.mesh_id == mesh_id, MeshVersion.sha256 == sha256)
     found = db.scalars(query.order_by(MeshVersion.number))
-    return next((version for version in found if not current or builds.may_be_current(version)), None)
+    return next(
+        (item for item in found if (builds.may_be_current(item) if current else tissue.fits(item, record))),
+        None,
+    )
 
 
 # ----------------------------------------------------------------------------------- rights
@@ -400,25 +410,27 @@ def _edited_shares(db: Session, wanted: set[tuple[str, str]]) -> dict[tuple[str,
 def _left_behind(
     db: Session, meshes: Sequence[Mesh], versions: builds.Versions, sources: dict[str, Source | None]
 ) -> set[str]:
-    """The surfaces without a segmentation whose series was placed anew since they were built or imported."""
+    """The surfaces without a segmentation whose series was placed anew since they were built or imported,
+    also if it was deleted after that."""
     lay = {}
     for mesh in meshes:
         named = versions.rows[mesh.original_version_id].quality.get(builds.PLACED_WITH)
         source = sources[mesh.id] if mesh.segmentation_id is None else None
         if named is not None:
-            lay[mesh.id] = named["series_id"], named["to_world"]
+            lay[mesh.id] = named["series_id"], named["to_world"], builds.last_place(named)
         elif source is not None and source.series_id is not None:
-            lay[mesh.id] = source.series_id, source.to_world
+            lay[mesh.id] = source.series_id, source.to_world, source.last
     if not lay:
         return set()
     query = select(Series.id, Series.to_world)
-    wanted = Series.id.in_({series_id for series_id, _ in lay.values()})
+    wanted = Series.id.in_({series_id for series_id, _, _ in lay.values()})
     now = {row[0]: row[1] for row in db.execute(query.where(wanted))}
-    return {
-        mesh_id
-        for mesh_id, (series_id, then) in lay.items()
-        if series_id in now and not same_matrix(then, now[series_id])
-    }
+    behind = set()
+    for mesh_id, (series_id, then, last) in lay.items():
+        place = now.get(series_id) or (last and last.to_world)
+        if place and not same_matrix(then, place):
+            behind.add(mesh_id)
+    return behind
 
 
 @dataclass(frozen=True, slots=True)

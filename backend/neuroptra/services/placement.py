@@ -17,7 +17,7 @@ accepted the registration it is only there to be looked at, and nothing may be b
 
 from __future__ import annotations
 
-from collections.abc import Callable, Container, Iterable
+from collections.abc import Callable, Container, Iterable, Sequence
 from functools import cached_property
 from itertools import combinations, product
 
@@ -27,10 +27,10 @@ from sqlalchemy import select
 from neuroptra.db import Session, new_id
 from neuroptra.errors import conflict
 from neuroptra.imaging.types import ORIGINAL_FRAME, Affine, DataWarning
-from neuroptra.models import Case, Job, Mesh, Plan, Registration, Series, Tractogram
+from neuroptra.models import Case, Job, Mesh, MeshVersion, Plan, Registration, Series, Tractogram
 from neuroptra.schemas.common import Warning_
 from neuroptra.schemas.imaging import SeriesOut
-from neuroptra.services import images, tracts
+from neuroptra.services import builds, images, tracts
 from neuroptra.services.values import IDENTITY, matrix, rows, same_matrix
 from neuroptra.services.wording import SEQUENCE
 
@@ -41,8 +41,10 @@ Relation = Callable[[Series, Series], bool]
 _UPLOAD = "upload"
 # And under this one the series in whose space a map was made, if a person named it with the upload
 _SPACE = "space_of"
+# In the details of a reference series: the ones before it under which the case world was the same
+_SAME_WORLD = "same_world_as"
 # What of the details is not shown to anybody
-_INTERNAL = {_UPLOAD, _SPACE, tracts.PLACED, ORIGINAL_FRAME}
+_INTERNAL = {_UPLOAD, _SPACE, _SAME_WORLD, tracts.PLACED, ORIGINAL_FRAME}
 # How far the registration of images that already lay right may move a corner of them
 _ACCURACY_MM = 3.0
 # What is said of a map with the voxels of other images than those that were named for it. First that the
@@ -140,7 +142,8 @@ class _Examinations:
       belong to it.
     * A series on it came with others that all had to be registered to a place elsewhere, and it did not.
 
-    Of a map, a person can have named the series. Then that is known, and its grid tells nothing more.
+    Of a map, a person can have named the series. Then that is known, and its grid tells nothing more, also
+    when that series was deleted.
 
     ``unplaced`` are new series whose place has yet to be found.
     """
@@ -148,9 +151,8 @@ class _Examinations:
     def __init__(self, placement: Placement, unplaced: Iterable[Series] = ()) -> None:
         self._placement = placement
         waiting = {item.id for item in unplaced}
-        self._told = {
-            item.id for item in placement.series.values() if item.details.get(_SPACE) in placement.series
-        }
+        # Also if that series was deleted: it was not one of those with the grid of the map
+        self._told = {item.id for item in placement.series.values() if _SPACE in item.details}
         grids: dict[int, list[Series]] = {}
         for item in placement.series.values():
             if not placement.is_copy(item) and item.id not in self._told:
@@ -454,36 +456,68 @@ class Placement:
         """
         if _other_frame(new, series):
             return None
-        other = self._other_grid(new, series, together)
+        other = self._other_grid(new, series, (*self.series.values(), *together))
         if other is not None and series is self.reference:
             return DataWarning("map_grid", "info", _BY_ITS_GRID.format(SEQUENCE[other.sequence]))
         new.details = {**new.details, _SPACE: series.id}
         new.to_world = series.to_world
-        if other is None:
-            return None
-        words = _AGAINST_ITS_GRID.format(SEQUENCE[series.sequence], SEQUENCE[other.sequence])
+        return None if other is None else self._against_its_grid(new, series, other)
+
+    def _against_its_grid(self, new: Series, named: Series, other: Series) -> DataWarning:
+        words = _AGAINST_ITS_GRID.format(SEQUENCE[named.sequence], SEQUENCE[other.sequence])
         note = DataWarning("map_grid", "warning", words)
         new.warnings = [*new.warnings, images.warning_json(note)]
         return note
 
-    def _other_grid(self, new: Series, named: Series, together: Iterable[Series]) -> Series | None:
+    def _other_grid(self, new: Series, named: Series, among: Iterable[Series]) -> Series | None:
         """Images with the voxels of a map that the series named for it does not have, and that are not known
         to lie where that one lies."""
         if _same_grid(new, named):
             return None
         known = self.known_from(named)
-        for item in (*self.series.values(), *together):
+        for item in among:
             there = item.id in known and _same_place(item, named)
             if not (there or is_map(item) or self.is_copy(item)) and _same_grid(item, new):
                 return item
         return None
 
-    def place_new(self, new: Iterable[Series]) -> None:
-        """Gives series that were just added with one upload the place of the examination they belong to."""
-        upload, placed, waiting = new_id(), list(self.series.values()), list(new)
-        for item in waiting:
+    def place_new(self, new: Iterable[Series]) -> list[DataWarning]:
+        """Gives series that were just added with one upload the place of the examination they belong to.
+
+        The notes that are returned say what they have shown about maps that were there before them.
+        """
+        upload, placed, added = new_id(), list(self.series.values()), list(new)
+        for item in added:
             item.details = {**item.details, _UPLOAD: upload}
             self.series[item.id] = item
+        self._place(added, placed)
+        notes, again = [], []
+        for item, named, other in self._with_grid_of(added):
+            if named is not self.reference:
+                notes.append(self._against_its_grid(item, named, other))
+                continue
+            # As if the map had come after these images, see follow()
+            item.details = {key: value for key, value in item.details.items() if key != _SPACE}
+            notes.append(DataWarning("map_grid", "info", _BY_ITS_GRID.format(SEQUENCE[other.sequence])))
+            again.append(item)
+        self._place(again, [item for item in self.series.values() if item not in again])
+        return notes
+
+    def _with_grid_of(self, new: Sequence[Series]) -> list[tuple[Series, Series, Series]]:
+        """The maps that were there before new images with their voxels, which speak against the series that
+        was named for them. Each comes with that one and with the new one."""
+        found = []
+        for item in self.series.values():
+            named = self.series.get(item.details.get(_SPACE, ""))
+            told = any(note["code"] == "map_grid" for note in item.warnings)
+            if named is None or told or item in new or item.id in self.placed_alone():
+                continue
+            if (other := self._other_grid(item, named, new)) is not None:
+                found.append((item, named, other))
+        return found
+
+    def _place(self, new: Iterable[Series], placed: list[Series]) -> None:
+        waiting = list(new)
 
         def place(related: Relation) -> bool:
             found = [item for item in waiting if self._place_like(item, placed, related)]
@@ -573,8 +607,9 @@ class Placement:
         self.require_reviewed(series)
         # The world stays as it is only under a series that lies exactly where the reference does. One
         # whose place is not known has not been moved either, but nothing says where it lies
-        moved = not same_matrix(series.to_world, IDENTITY)
-        if (moved or series.id not in self.aligned()) and self._has_geometry():
+        former, moved = self.reference, not same_matrix(series.to_world, IDENTITY)
+        stays = not moved and series.id in self.aligned()
+        if not stays and self._has_geometry():
             advice = "Duplicate the case without plans, or delete them first."
             if self._has_geometry(with_plans=False):  # which a copy of the case has as well
                 advice = "Delete them first, or duplicate the case and delete them in the copy."
@@ -590,6 +625,21 @@ class Placement:
             series.to_world = IDENTITY
         self._turn_around(series)
         self._case.reference_series_id = series.id
+        if former is not None and stays:
+            self._keep_world(series, former)
+
+    def _keep_world(self, reference: Series, former: Series) -> None:
+        before = {former.id, *former.details.get(_SAME_WORLD, ()), *reference.details.get(_SAME_WORLD, ())}
+        reference.details = {**reference.details, _SAME_WORLD: sorted(before - {reference.id})}
+
+    def has_world_of(self, series_id: str) -> bool:
+        """Whether positions that somebody found while this was the reference series are still right."""
+        reference, series = self.reference, self.series.get(series_id)
+        if reference is None or series_id in (reference.id, *reference.details.get(_SAME_WORLD, ())):
+            return True
+        # The reference can have changed before that was noted
+        known = series is not None and series.id in self.aligned()
+        return series is not None and known and same_matrix(series.to_world, IDENTITY)
 
     def _turn_around(self, reference: Series) -> None:
         """Registrations that placed the new reference now place the series it was fitted to."""
@@ -619,9 +669,42 @@ class Placement:
 
     # ------------------------------------------------------------------------- deletion
 
+    def _hand_over(self, series: Series) -> None:
+        """What was made in the space of a series that is deleted was made in that of its examination, too.
+
+        So another series of it in the same place keeps the notes, and what was brought in for the one that is
+        gone goes by the place of that from now on. Without such a series the records themselves tell where it
+        lay last, see remember_place().
+        """
+        certain = _Examinations(self).certain
+        heirs = (
+            item
+            for item in self.series.values()
+            if item is not series
+            and certain(series, item)
+            and _same_place(series, item)
+            and not (is_map(item) or self.is_copy(item))
+        )
+        heir = next(heirs, None)
+        if heir is None:
+            return
+        if lay := series.details.get(tracts.PLACED):
+            heir.details = {**heir.details, tracts.PLACED: [*heir.details.get(tracts.PLACED, ()), *lay]}
+        first = select(MeshVersion).join(Mesh, Mesh.original_version_id == MeshVersion.id)
+        for version in self._db.scalars(first.where(Mesh.case_id == self._case.id)):
+            named = version.quality.get(builds.PLACED_WITH, {})
+            if named.get("series_id") == series.id:
+                version.quality = {**version.quality, builds.PLACED_WITH: {**named, "series_id": heir.id}}
+        for item in self.series.values():
+            if item.details.get(_SPACE) == series.id:
+                item.details = {**item.details, _SPACE: heir.id}
+
     def remove(self, series: Series) -> None:
         """Takes a series out before it is deleted. All others stay where they are."""
         known = self.aligned()  # before the series and its registrations are gone
+        builds.remember_place(self._db, series, series.id in known)
+        tracts.remember_place(self._db, series, series.id in known)
+        self._hand_over(series)
         self.series.pop(series.id, None)
         involved = {
             item.id for item in self._accepted if series.id in (item.moving_series_id, item.fixed_series_id)
@@ -633,10 +716,15 @@ class Placement:
         if self._case.reference_series_id != series.id:
             return
         self._case.reference_series_id = None
-        others = [item for item in self.series.values() if not self.is_unreviewed_copy(item)]
+        # The statistics of a functional study are no images that anything else could be placed by
+        others = [
+            item for item in self.series.values() if not (is_map(item) or self.is_unreviewed_copy(item))
+        ]
         unmoved = [item for item in others if item.id in known and same_matrix(item.to_world, IDENTITY)]
         if unmoved:  # lies exactly where the old one was, so nothing has to move
-            self._case.reference_series_id = images.choose_reference(unmoved).id
+            successor = images.choose_reference(unmoved)
+            self._case.reference_series_id = successor.id
+            self._keep_world(successor, series)
         elif others and not self._has_geometry():
             self.set_reference(images.choose_reference(others))
         elif others:

@@ -12,6 +12,7 @@ export function sizeNotes(size: Size | null, version: MeshVersion | undefined): 
     if (!deviation) notes.push({ text: 'Distance to the original: not measured' });
     else if (deviation.max_mm > deviation.tolerance_mm) notes.push({ warn: true, text: `Up to ${formatMm(deviation.max_mm)} from the original, more than ${deviation.tolerance_mm} mm. Compare it with the images.` });
   }
+  if (size?.onlyHere) notes.push({ text: 'Parts of this surface share edges. Its volume was measured here. Reports, exports and the comparison of plans give none for it. “Rebuild closed” makes one closed surface of its parts.' });
   const overlap = size && overlapNote(size);
   if (overlap) notes.push({ ...(isInexact(size) && { warn: true }), text: overlap });
   const said = version?.quality?.notes;

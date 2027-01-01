@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { toast } from '@/components/ui';
+import { confirm, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Segmentation, Series, Vec3 } from '@/lib/api/types';
 import { voxelVolumeMl } from '@/lib/masks/measure';
@@ -15,9 +15,10 @@ import {
 } from './masks';
 import { fakeSession, makeSegmentation, makeSeries, middleOf, slicePointer } from './masks.fixtures';
 import { resetView, setView, sliceAxes, view } from './view';
+import { leaveWorkspace } from './workspace';
 
 const fake = vi.hoisted(() => ({ session: null as unknown }));
-vi.mock('@/components/ui', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), warn: vi.fn() } }));
+vi.mock('@/components/ui', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), warn: vi.fn() }, confirm: vi.fn() }));
 vi.mock('../session', async (original) => ({ ...(await original<typeof import('../session')>()), session: () => fake.session, hasSession: () => fake.session !== null }));
 vi.mock('@/lib/api/client', async (original) => {
   const actual = await original<typeof import('@/lib/api/client')>();
@@ -134,6 +135,41 @@ const A = box([2, 2, 3], [8, 8, 5]);
 const B = box([12, 4, 6], [18, 10, 8]);
 /** What another person stores meanwhile. It overlaps A. */
 const THEIRS = box([4, 4, 3], [16, 12, 5]);
+
+describe('leaving the workstation with edits of a mask', () => {
+  /** Nobody answers a question here. It can only close by itself. */
+  beforeEach(() => void vi.mocked(confirm).mockReset().mockImplementation((_question, over) => new Promise((resolve) => over!.addEventListener('abort', () => resolve(false)))));
+
+  it('stores what was drawn while the server was busy as well, and asks nothing', async () => {
+    await open(['tumor']);
+    draw('tumor', A);
+    const answer = Promise.withResolvers<void>();
+    routes.saveMask.mockImplementationOnce(async (id, mask, base) => {
+      const stored = server.save(id, mask, base);
+      await answer.promise;
+      return stored;
+    });
+    const leaving = leaveWorkspace();
+    await settle();
+    draw('tumor', B);
+    answer.resolve();
+    expect(await leaving).toBe(true);
+    expect(Array.from(server.current('tumor'))).toEqual(Array.from(filled(A, B)));
+    expect([confirm, toast.warn].map((said) => vi.mocked(said).mock.calls.length)).toEqual([0, 0]);
+  });
+
+  it('asks when they could not be stored, and needs no answer once they are', async () => {
+    await open(['tumor']);
+    draw('tumor', A);
+    routes.saveMask.mockRejectedValueOnce(new ApiError(0, 'network_error', 'The server cannot be reached.'));
+    const leaving = leaveWorkspace();
+    await settle();
+    expect(vi.mocked(confirm).mock.calls.map(([{ title, body }]) => [title, body])).toEqual([['Edits of “tumor” are not saved', 'The server cannot be reached. If you go on, they are lost.']]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await leaving).toBe(true);
+    expect(Array.from(server.current('tumor'))).toEqual(Array.from(filled(A)));
+  });
+});
 
 describe('edits the server does not have', () => {
   it('are not replaced by a version that was stored elsewhere', async () => {

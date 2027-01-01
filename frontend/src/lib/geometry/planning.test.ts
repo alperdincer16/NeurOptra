@@ -3,9 +3,9 @@ import { corridorAnalysis, corridorClearance, corridorFibers, fiberClearance, su
 import { surfaceClearance } from './clearance';
 import type { MeshData, Vec3 } from './mesh';
 import { mergeMeshes } from './parts';
-import { pathClearance } from './path';
+import { pathClearance, pathInside } from './path';
 import { bruteDistance } from './testing/inspect';
-import { box, icosphere, randomizer, sheet, translated, tube, warped } from './testing/shapes';
+import { box, flipped, icosphere, randomizer, sheet, translated, tube, warped } from './testing/shapes';
 
 /**
  * Distance of a point from the wall of the corridor, negative inside, written down from the
@@ -373,6 +373,32 @@ describe('fibers and a surface', () => {
     expect(found.within).toBe(each.filter((d) => d <= 3).length);
     expect(found.through).toBeGreaterThan(0);
     expect(found.within).toBeLessThan(25);
+  });
+});
+
+describe('what a cavity has outside of the solid around it', () => {
+  /** The cavity reaches from x = 2 to x = 22, the ball around it ends at 20. */
+  const hollow = mergeMeshes([icosphere(20, 10), flipped(icosphere(10, 10, [12, 0, 0]))]);
+
+  // Also where the surface is inside out as a whole
+  it.each([['outwards', hollow], ['inwards', flipped(hollow)]])('is not inside, in a surface that faces %s', (_, surface) => {
+    const stretches = pathInside([[30, 0.1, 0.2], [-30, 0.1, 0.2]], surface);
+    expect(stretches.map((s) => [s.fromMm, s.toMm].map(Math.round))).toEqual([[28, 50]]);
+
+    const beside = streamlines([[[21, -0.5, 0], [21, 0.5, 0]]]);
+    const fibers = fiberClearance(beside.points, beside.offsets, surface, 2)!;
+    expect(fibers).toMatchObject({ through: 0, within: 1, total: 1 });
+    expect(fibers.distanceMm).toBeCloseTo(1, 1);
+    const through = streamlines([[[-10, -0.5, 0], [-10, 0.5, 0]]]);
+    expect(fiberClearance(through.points, through.offsets, surface, 2)).toMatchObject({ distanceMm: 0, through: 1 });
+
+    expect(surfaceRelation(surface, icosphere(0.5, 3, [21, 0, 0])).relation).toBe('apart');
+    expect(surfaceRelation(surface, icosphere(0.5, 3, [-10, 0, 0])).relation).toBe('b-in-a');
+  });
+
+  it('leaves a part that is inside out its inside', () => {
+    const wrong = mergeMeshes([icosphere(20, 10), flipped(icosphere(10, 10, [40, 0, 0]))]);
+    expect(pathInside([[-30, 0.1, 0.2], [60, 0.1, 0.2]], wrong).map((s) => [s.fromMm, s.toMm].map(Math.round))).toEqual([[10, 50], [60, 80]]);
   });
 });
 

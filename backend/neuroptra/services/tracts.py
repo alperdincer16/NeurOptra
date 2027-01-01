@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import struct
-from collections.abc import Iterable
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Iterable, Sequence
+from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import numpy.typing as npt
@@ -16,9 +16,13 @@ from neuroptra.db import Session, new_id
 from neuroptra.imaging.types import ImportedTractogram
 from neuroptra.models import Blob, Series, Tractogram
 from neuroptra.schemas.imaging import TractogramOut
+from neuroptra.services import builds
 from neuroptra.services.values import one_line, same_matrix
 from neuroptra.storage.crypto import CorruptBlobError
 from neuroptra.storage.vault import CaseVault
+
+if TYPE_CHECKING:
+    from neuroptra.services.placement import Placement
 
 COLORS = ("#4f9ddb", "#d9774f", "#5fb87a", "#b57edc", "#d9b44a", "#4fc3c7")
 # Series.details holds under this key the tracts that were imported in the space of a series, with the place
@@ -114,22 +118,51 @@ def keep_place(rows: Iterable[Tractogram], series: Series) -> None:
         series.details = {**series.details, PLACED: [*series.details.get(PLACED, ()), *lay]}
 
 
-def left_behind(db: Session, case_id: str) -> set[str]:
-    """The tracts whose series was placed anew since they were imported. They lie where it lay before."""
-    query = select(Series.details, Series.to_world).where(Series.case_id == case_id)
-    return {
-        item["tractogram_id"]
-        for details, now in db.execute(query)
-        for item in details.get(PLACED, ())
-        if not same_matrix(item["to_world"], now)
+def remember_place(db: Session, series: Series, aligned: bool) -> None:
+    """Before a series is deleted: its tracts go on knowing where it lay last, like surfaces, see builds.py.
+
+    They have one column for more than a word, which holds their lengths.
+    """
+    lay = {item["tractogram_id"]: item["to_world"] for item in series.details.get(PLACED, ())}
+    if not lay:
+        return
+    last = {builds.DELETED: asdict(builds.Place(series.to_world, aligned))}
+    for row in db.scalars(select(Tractogram).where(Tractogram.case_id == series.case_id)):
+        if row.id in lay:
+            kept = {"series_id": series.id, "to_world": lay[row.id], **last}
+            row.length_mm = {**row.length_mm, builds.PLACED_WITH: kept}
+
+
+def misplaced(rows: Iterable[Tractogram], placement: Placement) -> tuple[set[str], set[str]]:
+    """The tracts that were imported for a series whose place in the case is not known, and those that lie
+    where their series lay before it was placed anew."""
+    known = placement.aligned()
+    lay = {
+        item["tractogram_id"]: (item["to_world"], builds.Place(series.to_world, series.id in known))
+        for series in placement.series.values()
+        for item in series.details.get(PLACED, ())
     }
+    for row in rows:
+        kept = row.length_mm.get(builds.PLACED_WITH, {})
+        # Unless another series of the examination has taken it over, whose place can change
+        if row.id not in lay and (last := builds.last_place(kept)) is not None:
+            lay[row.id] = kept["to_world"], last
+    unaligned = {key for key, (_, place) in lay.items() if not place.aligned}
+    return unaligned, {key for key, (then, place) in lay.items() if not same_matrix(then, place.to_world)}
 
 
-def present(db: Session, case_id: str, tractograms: Iterable[Tractogram]) -> list[TractogramOut]:
-    behind = left_behind(db, case_id)
-    columns = [name for name in TractogramOut.model_fields if name != "outdated"]
+def present(tractograms: Sequence[Tractogram], placement: Placement) -> list[TractogramOut]:
+    unaligned, outdated = misplaced(tractograms, placement)
+    named = {
+        item["tractogram_id"]: series.id
+        for series in placement.series.values()
+        for item in series.details.get(PLACED, ())
+    }
+    marks = ("series_id", "unaligned", "outdated")
+    columns = [name for name in TractogramOut.model_fields if name not in marks]
     result = []
     for row in tractograms:
         values: dict[str, Any] = {name: getattr(row, name) for name in columns}
-        result.append(TractogramOut(**values, outdated=row.id in behind))
+        values["series_id"] = named.get(row.id) or row.length_mm.get(builds.PLACED_WITH, {}).get("series_id")
+        result.append(TractogramOut(**values, unaligned=row.id in unaligned, outdated=row.id in outdated))
     return result

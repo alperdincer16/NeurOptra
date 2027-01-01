@@ -11,6 +11,7 @@ import { useCase } from '../state/case';
 import { useCut } from '../state/cut';
 import { setSelection, useEdit } from '../state/edit';
 import { addStep, openBench, place, scenePane, shownIn, showStep, structure } from '../state/edit.fixtures';
+import { setLocked } from '../state/objects';
 import { useBusy } from '../state/operations';
 import { applyIds, changeStage, currentStage, planData, redo, undo, usePlan } from '../state/plan';
 import { setOptions } from '../state/tool-options';
@@ -271,6 +272,96 @@ describe('the brushes on a structure that was scaled along one axis', () => {
     expect(reached.length).toBeGreaterThan(3);
     expect(Math.max(...reached)).toBeLessThan(4);
     setOptions('transform', { target: 'object', falloffMm: 0 });
+  });
+});
+
+describe('a lock that is pressed while something is being stored', () => {
+  const SPHERE = icosphere(10, 12);
+  const labels = () => usePlan.getState().past.map((entry) => entry.label);
+  /** How far each step has the structure from where it was made, and whether it is locked there */
+  const steps = () => planData().stages.map((stage) => {
+    const object = shownIn(stage.id, 'tumor')!;
+    return [movedVertices(SPHERE, session().meshes.exact(object.version_id)!).length, object.locked];
+  });
+  function sculptor() {
+    const sculpt = choose('sculpt');
+    const view = scenePane([0, 0, 300], [0, 0, 0]);
+    setOptions('sculpt', { tool: 'draw', radiusMm: 2, strength: 1 });
+    return (at: Vec3) => {
+      sculpt.down!(view.at(at));
+      sculpt.up!(view.at(at));
+    };
+  }
+
+  it('comes after every stroke that was sculpted before it', async () => {
+    const places: Vec3[] = [[0, 5, 8.6], [0, -5, 8.6], [5, 0, 8.6]];
+    for (const step of [null, 'Surgery']) {
+      for (const strokes of [places.slice(0, 1), places]) {
+        await openBench({ tumor: SPHERE });
+        // A correction of the reconstruction, and a change in a step that has its own surface
+        if (step) {
+          await session().meshes.put('cut', SPHERE);
+          place(addStep(step).id, 'tumor', { version_id: 'cut' });
+        }
+        const before = labels();
+        const stroke = sculptor();
+        strokes.forEach(stroke);
+        const locked = setLocked('tumor', true);
+        expect(shownIn(currentStage().id, 'tumor')!.locked).toBe(false);
+        await locked;
+        expect(labels().slice(before.length)).toEqual([...strokes.map(() => 'Push and pull Tumor'), 'Lock']);
+        const [changed, isLocked] = steps().at(-1)!;
+        expect(isLocked).toBe(true);
+        for (const at of strokes) expect(Math.hypot(...vertex(session().meshes.exact(shownIn(currentStage().id, 'tumor')!.version_id)!, nearestVertex(SPHERE, at)))).toBeGreaterThan(10.1);
+        expect(changed).toBeGreaterThan(0);
+        // Nothing waits any more: it opens at once, and closes at once.
+        void setLocked('tumor', false);
+        void setLocked('tumor', true);
+        expect(labels().slice(-2)).toEqual(['Unlock', 'Lock']);
+      }
+    }
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stroke that is sculpted after it', async () => {
+    await openBench({ tumor: SPHERE });
+    const stroke = sculptor();
+    stroke([0, 5, 8.6]);
+    const locked = setLocked('tumor', true);
+    stroke([0, -5, 8.6]);
+    await locked;
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(toast.error).toHaveBeenCalledWith('The stroke was not kept', expect.objectContaining({ message: expect.stringContaining('is locked') }));
+    expect(labels()).toEqual(['Push and pull Tumor', 'Lock']);
+    // From now on none begins.
+    stroke([5, 0, 8.6]);
+    expect(toast.info).toHaveBeenCalledWith('“Tumor” is locked', expect.anything());
+  });
+
+  it('comes after a region that was moved, in the step that this opens', async () => {
+    await openBench({ tumor: SPHERE });
+    setOptions('transform', { target: 'selection', falloffMm: 0 });
+    setSelection(currentStage().objects[0], { mode: 'vertex', elements: Uint32Array.of(0) });
+    const moved = transformBy(translation([0, 0, 2]), 'Move');
+    await setLocked('tumor', true);
+    await moved;
+    setOptions('transform', { target: 'object' });
+    expect(steps()).toEqual([[0, false], [1, true]]);
+    expect(labels()).toEqual(['Move region of Tumor', 'Lock']);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('comes after a stroke that erased', async () => {
+    await openBench({ tumor: SPHERE });
+    const erase = choose('erase');
+    const view = scenePane([0, 0, 300], [0, 0, 0]);
+    setOptions('erase', { radiusMm: 2 });
+    erase.down!(view.at([0, 4, 9.17]));
+    erase.up!(view.at([0, 4, 9.17]));
+    await setLocked('tumor', true);
+    expect(labels()).toEqual(['Erase surface of Tumor', 'Lock']);
+    expect(session().meshes.exact(currentStage().objects[0].version_id)!.indices.length).toBeLessThan(SPHERE.indices.length);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });
 

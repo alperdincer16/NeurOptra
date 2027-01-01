@@ -7,7 +7,7 @@ import { Badge, Banner, Button, ColorPicker, Datum, IconButton, KindBadge, Metho
 import { api } from '@/lib/api/client';
 import type { Mesh, MeshVersion, StageObject } from '@/lib/api/types';
 import { formatArea, formatCount, formatDateTime, formatMm, formatPercent, formatRelative, formatVolume } from '@/lib/format';
-import { isIdentity } from '@/lib/vec';
+import { IDENTITY, isIdentity } from '@/lib/vec';
 import { useMeshes } from '../hooks';
 import { LEFT_BEHIND } from '../state/alignment';
 import { materialOf } from '../state/anatomy';
@@ -15,7 +15,7 @@ import { isReserved, OWNER_ONLY, putMesh, useCase } from '../state/case';
 import { useEdit } from '../state/edit';
 import { commitFold, previewFold, whyNotTurn } from '../state/flaps';
 import { methodBehind } from '../state/kept';
-import { beforeFolding, compareWith, fromVersion, hasWallsInside, heatScale, showHeat, TOLERANCE_MM, useMeasures, useSize, type Size } from '../state/measures';
+import { beforeFolding, compareWith, fromVersion, hasWallsInside, heatScale, isComplete, showHeat, TOLERANCE_MM, useMeasures, useSize, type Size } from '../state/measures';
 import {
   checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, flipNormals, mergeMeshes, remeshMesh, repairMesh, resetToReconstruction, restoreVersion, separateParts, separateRegion, simplifyMesh,
   smoothMesh, subdivideMesh, surfaceToMask, thickenMesh, VOLUME_TOLERANCE, type BooleanKind,
@@ -70,7 +70,10 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
   const kind: MeshVersion['kind'] = simulated ? 'simulated' : object.version_id === mesh.original_version.id ? 'original' : 'edited';
   const error = meshes.error(object.version_id);
   const material = object.material ?? materialOf(mesh.structure);
-  const original = mesh.origin === 'simulation' ? null : fromVersion(mesh.original_version);
+  const first = mesh.origin === 'simulation' ? null : mesh.original_version;
+  const unseen = first && !isExamined(null, first) ? first.id : null;
+  const asMade = useMemo(() => (unseen ? { version_id: unseen, transform: IDENTITY } : null), [unseen]);
+  const original = useSize(asMade) ?? (first && fromVersion(first));
   const version = [mesh.current_version, mesh.original_version, ...(stored ?? [])].find((v) => v.id === (flat ?? object).version_id);
   const base = usePlan(() => baseVersion(mesh.id));
   const another = !simulated && object.version_id !== base;
@@ -98,7 +101,7 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
       {mesh.outdated && !mesh.segmentation_id && <div className="mb-2"><Banner tone="warn" title="Not in the right place">{LEFT_BEHIND}{mesh.origin === 'imported' && ' Import it again.'}</Banner></div>}
       {mesh.outdated && mesh.segmentation_id && <div className="mb-2"><Banner tone="warn" title="Out of date" action={<Button size="sm" onClick={() => { chooseMode('segment'); setView({ selectedSegmentation: mesh.segmentation_id }); }}>Open mask</Button>}>The mask was changed, or its series was moved, after this surface was made. Create the surface again to bring both together.</Banner></div>}
       {error && <div className="mb-2"><Banner tone="danger" title="Surface not loaded">{error}</Banner></div>}
-      <SizeTable now={size} original={original} simulated={simulated} state={object.flap ? (flat ? ' before folding' : ' as folded') : ''} />
+      <SizeTable now={size} original={original} examined={isExamined(size, version) && !!first && isExamined(original, first)} simulated={simulated} state={object.flap ? (flat ? ' before folding' : ' as folded') : ''} />
       {sizeNotes(size, version).map(({ text, warn }) => <p key={text} className={clsx('mt-1 text-xs', warn ? 'text-warn' : 'text-dim')}>{text}</p>)}
       {replaced && <p className="mt-1.5 text-xs text-warn">The first step of this plan shows another surface of this structure than the case has now.</p>}
       {replaced && !readOnly && <Button size="sm" className="mt-1.5" onClick={() => void takeCurrentSurface(mesh.id)}>Use the current surface</Button>}
@@ -157,9 +160,17 @@ function OwnerOnly({ mesh, readOnly }: { mesh: Mesh; readOnly: boolean }) {
   };
   return <Switch label="Only the owner may change this surface" description="Others can still use it in their plans, and simulated steps can change it there; its name, color, versions and the surface itself stay as they are" checked={!!mesh.owner_only} disabled={readOnly || sending} onChange={(on) => void set(on)} />;
 }
-/** Original and current values stay in separate columns. */
-function SizeTable({ now, original, simulated, state }: { now: Size | null; original: Size | null; simulated: boolean; state: string }) {
-  const comparable = !original || !now || original.areaMm2 === now.areaMm2 || hasWallsInside(original) === hasWallsInside(now);
+/** Whether it is known if a surface has walls inside: from here, or from the server, which looks for them where it measures a volume and says when it could not. */
+const isExamined = (size: Size | null, version: MeshVersion | undefined): boolean => isComplete(size) || (typeof version?.volume_ml === 'number' && version.quality?.overlap_mm3 !== null);
+/** Largest error of a volume that is an estimate, as a share of it */
+const ESTIMATE_ERROR = 0.001;
+/** Original and current values stay in separate columns. `examined`: for both it is known whether they have walls inside. */
+function SizeTable({ now, original, examined, simulated, state }: { now: Size | null; original: Size | null; examined: boolean; simulated: boolean; state: string }) {
+  const walled = original && now && original.areaMm2 !== now.areaMm2 ? [original, now].filter(hasWallsInside) : [];
+  // Where parts overlap, a volume is an estimate. A change smaller than its error does not even tell whether something was added or removed.
+  const unsure = walled.length > 0 && Math.abs((original?.volumeMm3 ?? 0) - (now?.volumeMm3 ?? 0)) < ESTIMATE_ERROR * (now?.volumeMm3 ?? 0);
+  // The server gives no volume for some closed surfaces either. Whether one is open is known once it was looked at here.
+  const volumeOf = (size: Size | null): number | null | undefined => (size?.volumeMm3 === null && !isComplete(size) ? undefined : size?.volumeMm3);
   const row = (label: string, a: number | null | undefined, b: number | null | undefined, format: (v: number | null) => string, unit: number, digits: number, hasChange = true) => (
     <tr className="border-t border-line">
       <th scope="row" className="py-1 text-left font-normal text-dim">{label}</th>
@@ -175,11 +186,16 @@ function SizeTable({ now, original, simulated, state }: { now: Size | null; orig
         <tr><td />{original && <th className="pb-1 text-right font-normal">Original</th>}<th className={clsx('pb-1 text-right font-normal', simulated && 'text-sim')}>{simulated ? 'Simulated' : 'Now'}</th>{original && <th className="pb-1 text-right font-normal">Change</th>}</tr>
       </thead>
       <tbody>
-        {row(`Volume${state}`, original?.volumeMm3, now?.volumeMm3, formatVolume, 1000, 2)}
-        {row(`Surface${state}`, original?.areaMm2, now?.areaMm2, (v) => (v === null ? '–' : formatArea(v)), 100, 1, comparable)}
+        {row(`Volume${state}`, volumeOf(original), volumeOf(now), formatVolume, 1000, 2, !unsure)}
+        {row(`Surface${state}`, original?.areaMm2, now?.areaMm2, (v) => (v === null ? '–' : formatArea(v)), 100, 1, examined && !walled.length)}
       </tbody>
     </table>
-    {!comparable && <p className="mt-1 text-xs text-dim">Where parts overlap, {hasWallsInside(now) ? 'this surface' : 'the original'} has walls inside, and its area includes them. So no change of the area is shown.</p>}
+    {walled.length > 0 && (
+      <p className="mt-1 text-xs text-dim">
+        Where parts overlap or touch, {walled.length > 1 ? 'both surfaces have walls inside, and their areas include them' : `${walled[0] === now ? 'this surface' : 'the original'} has walls inside, and its area includes them`}. So no change of the area is shown.
+        {unsure && ' The volume is an estimate, and its change is smaller than the error of it.'}
+      </p>
+    )}
     </>
   );
 }
@@ -268,7 +284,7 @@ function RepairTools({ object, why }: { object: StageObject; why: string | null 
 
         <div className="space-y-1.5 border-t border-line pt-3">
           <div className={line}>
-            {named('Repair, holes up to', 'Repair', 'Joins duplicate vertices, removes broken triangles, fixes their direction and splits non-manifold spots. Holes up to the given circumference are closed.')}
+            {named('Repair, holes up to', 'Repair', 'Joins duplicate vertices, removes broken triangles, fixes their direction and splits non-manifold spots. Small open pieces beside a closed surface, which enclose nothing, are removed. Holes up to the given circumference are closed.')}
             <NumberField className="w-24" ariaLabel="Largest hole" value={holes} min={0} max={1000} step={5} decimals={0} unit="mm" onChange={setHoles} />
             {run(() => repairMesh({ holesMm: holes, fragmentsMm3: 0 }), 'Repair')}
           </div>

@@ -10,8 +10,8 @@ import { NearestPoint, nearestOnTriangle, treeOf, type TriangleTree } from './bv
 import { surfaceClearance } from './clearance';
 import { findComponents, NONE } from './connectivity';
 import { GeometryError, type ClosestPair } from './contract';
-import { windingNumber } from './intersections';
 import { vertexCount, type MeshData, type Vec3 } from './mesh';
+import { isInside } from './overlap';
 import { pathInside } from './path';
 import { IN_PLANE, MISSES, segmentCrossing } from './predicates';
 import { planeParameter, segmentDistance } from './segments';
@@ -569,7 +569,6 @@ export function fiberClearance(points: Float32Array, offsets: Uint32Array, mesh:
   if (!(withinMm >= 0) || !Number.isFinite(withinMm)) throw new GeometryError('invalid_input', 'The distance to count fibers within is not a valid length.');
   const tree = treeOf(mesh);
   const solid = closedForm(mesh);
-  const inner = solid ? treeOf(solid) : null;
   const { bounds } = tree;
   const nearest = new NearestPoint();
   const best = { squared: Infinity, a: [0, 0, 0] as Vec3, b: [0, 0, 0] as Vec3 };
@@ -609,7 +608,7 @@ export function fiberClearance(points: Float32Array, offsets: Uint32Array, mesh:
     // What matters about this fiber: whether it is closer than the closest so far, or within the asked distance
     const reach = Math.max(Math.sqrt(best.squared), withinMm);
     let apart = 0;
-    let enclosed = inner !== null;
+    let enclosed = solid !== null;
     for (let axis = 0; axis < 3; axis++) {
       const d = Math.max(0, bounds[axis] - high[axis], low[axis] - bounds[3 + axis]);
       apart += d * d;
@@ -657,7 +656,7 @@ export function fiberClearance(points: Float32Array, offsets: Uint32Array, mesh:
       before = here;
     }
     // A fiber that never meets a closed surface lies wholly inside or outside of it
-    if (own.squared > 0 && enclosed && windingNumber(inner!, points[from], points[from + 1], points[from + 2]) !== 0) {
+    if (own.squared > 0 && enclosed && isInside(solid!, points[from], points[from + 1], points[from + 2])) {
       own.squared = 0;
       own.a = [points[from], points[from + 1], points[from + 2]];
       own.b = own.a;
@@ -740,7 +739,6 @@ export function surfaceRelation(a: MeshData, b: MeshData): SurfaceRelation {
 function partInside(inner: MeshData, outer: MeshData): boolean {
   const solid = closedForm(outer);
   if (!solid) return false;
-  const tree = treeOf(solid);
   const merge = mergeEqualVertices(inner.positions);
   const joined = merge.count === vertexCount(inner) ? inner : applyMerge(inner, merge);
   const { count, ofVertex } = findComponents(joined.indices, vertexCount(joined));
@@ -749,7 +747,7 @@ function partInside(inner: MeshData, outer: MeshData): boolean {
     const part = ofVertex[v];
     if (part === NONE || asked[part]) continue;
     asked[part] = 1;
-    if (windingNumber(tree, joined.positions[3 * v], joined.positions[3 * v + 1], joined.positions[3 * v + 2]) !== 0) return true;
+    if (isInside(solid, joined.positions[3 * v], joined.positions[3 * v + 1], joined.positions[3 * v + 2])) return true;
   }
   return false;
 }

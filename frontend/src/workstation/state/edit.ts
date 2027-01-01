@@ -196,6 +196,8 @@ interface EditOptions {
   placed?: Matrix4Elements;
   /** Other structures the surface was made from, as the tool read them in the step */
   read?: readonly Shown[];
+  /** Ids of those that are in it now */
+  joins?: readonly string[];
 }
 /**
  * Stores an edited surface in the step the edit was started in: as an edit of the reconstruction
@@ -203,7 +205,7 @@ interface EditOptions {
  * when that step no longer shows what the tool read. Returns what was written, which is where
  * the next edit starts.
  */
-export async function commitEdit(id: string, mesh: MeshData, label: string, { type = 'edit', keepSelection = false, simulated = false, start, placed, read = [] }: EditOptions = {}): Promise<EditStart> {
+export async function commitEdit(id: string, mesh: MeshData, label: string, { type = 'edit', keepSelection = false, simulated = false, start, placed, read = [], joins }: EditOptions = {}): Promise<EditStart> {
   const shown = stageObjectOf(id);
   if (!start && !shown) throw new Error('The structure is no longer in this step.');
   const from = start ?? { stageId: currentStage().id, versionId: shown!.version_id, transform: shown!.transform };
@@ -218,7 +220,7 @@ export async function commitEdit(id: string, mesh: MeshData, label: string, { ty
     // A correction holds in every step with the reconstruction, so possibly in the one that is shown as well.
     if (stageObjectOf(meshId)?.version_id !== finalId(corrected)) sayWhere(stage, stage.id);
   } else {
-    const written = (await commit(type, { label, params: { mesh_id: meshId }, changes: [{ meshId, mesh: world }] }, stage.id, [object, ...read]))!;
+    const written = (await commit(type, { label, params: { mesh_id: meshId }, changes: [{ meshId, mesh: world, joins }] }, stage.id, [object, ...read]))!;
     const { version_id: versionId, transform } = objectIn(written, meshId)!;
     after = { stageId: written.id, versionId, transform };
   }

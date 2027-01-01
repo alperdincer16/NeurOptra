@@ -16,7 +16,7 @@ import { corridorRadius, joinMeshes } from '../engine/shapes';
 import { session } from '../session';
 import { isLoose, tissueOf } from './anatomy';
 import { findMesh, useCase } from './case';
-import { resetDistances } from './distances';
+import { placeInDoubt, resetDistances } from './distances';
 import { planData } from './plan';
 import { placedMesh, reasonOf } from './surfaces';
 import { tractLines, useTracts } from './tracts';
@@ -204,16 +204,19 @@ export interface PathSummary {
   unchecked: number;
   /** Critical structures with an open surface: the path may run inside them, whatever the margin says */
   open: string[];
+  /** Critical structures and tracts that may not be in the right place, if there are any */
+  misplaced?: string[];
 }
 /** What paths are compared by. Null while a path is being analyzed or the analysis has failed: numbers of an earlier geometry are not put beside current ones. */
 export function summarize(analysis: Pick<TrajectoryAnalysis, 'status' | 'structures' | 'unchecked'> | undefined): PathSummary | null {
   if (!analysis || analysis.status !== 'ready') return null;
   const critical = analysis.structures.filter((s) => s.critical);
   const worst = critical.reduce<Clearance | null>((least, s) => (!least || s.marginMm < least.marginMm ? s : least), null);
+  const misplaced = critical.filter((s) => placeInDoubt(s.id)).map((s) => s.name);
   return {
     marginMm: worst?.marginMm ?? null, nearest: worst?.name ?? null, crosses: worst ? meetsLine(worst) : false,
     conflicts: critical.filter(cutsInto).length, unchecked: analysis.unchecked.filter((u) => u.critical).length,
-    open: critical.filter(openSurface).map((s) => s.name),
+    open: critical.filter(openSurface).map((s) => s.name), misplaced: misplaced.length ? misplaced : undefined,
   };
 }
 

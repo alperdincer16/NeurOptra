@@ -363,7 +363,7 @@ def explain(rt: Runtime, claim: Claim, exc: BaseException) -> tuple[str, str]:
     if isinstance(exc, CaseKeyDestroyedError):
         return "The case was deleted.", "bad_data"
     log.error("Job %s failed", claim.kind, exc_info=exc)
-    if isinstance(exc, MemoryError):
+    if isinstance(exc, MemoryError) or (isinstance(exc, OSError) and exc.errno == errno.ENOMEM):
         return (
             "The server does not have enough memory for this image. Try again when fewer jobs are "
             "running, or use an image with fewer voxels.",

@@ -184,4 +184,14 @@ describe('playing', () => {
     await vi.advanceTimersByTimeAsync(1_500);
     expect(usePlayer.getState().playing).toBe(true);
   });
+
+  it('does not start in another case that was opened while the surfaces were on their way', async () => {
+    changeStage('Fill', (stage) => ({ ...stage, objects: [{ mesh_id: 'skull', version_id: 'skull-v1', visible: true, opacity: 1, color: '#ffffff', wireframe: false, locked: false, transform: IDENTITY, flap: null }] }));
+    surfaces.current = { peek: () => null, error: () => null, exact: () => false, load: () => new Promise(() => undefined) };
+    useCase.setState({ case: { id: 'case' } as Case });
+    void player.toggle();
+    useCase.setState({ case: { id: 'other' } as Case });
+    await vi.advanceTimersByTimeAsync(21_000);
+    expect(usePlayer.getState().playing).toBe(false);
+  });
 });

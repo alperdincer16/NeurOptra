@@ -86,7 +86,7 @@ export async function applyCut(): Promise<void> {
       else {
         await commit('separate', {
           label: `Divide ${mesh.name}`, params: { mesh_id: meshId }, changes: [{ meshId, mesh: inWorld(kept, start.transform) }],
-          created: [{ name: `${mesh.name} (part)`, structure: mesh.structure, group: mesh.group, color: object.color, opacity: object.opacity, parentMeshId: mesh.id, label: 'Divided', mesh: inWorld(other, start.transform) }],
+          created: [{ name: `${mesh.name} (part)`, structure: mesh.structure, group: mesh.group, color: object.color, opacity: object.opacity, parentMeshId: mesh.id, partOf: mesh.id, label: 'Divided', mesh: inWorld(other, start.transform) }],
         }, start.stageId, [object]);
       }
       cancelCut();

@@ -52,6 +52,13 @@ describe('the list of fiber tracts', () => {
     };
     expect([marked(false), marked(true)]).toEqual([false, true]);
   });
+  it('marks a tract whose series is not aligned, like a surface of that series', () => {
+    const marked = (unaligned: boolean) => {
+      useCase.setState({ tractograms: [{ id: 'cst', name: 'CST', color: '#ffffff', streamline_count: 5, outdated: false, unaligned }] as never });
+      return markupOf(createElement(AnatomyPanel)).includes('aria-label="Not aligned"');
+    };
+    expect([marked(false), marked(true)]).toEqual([false, true]);
+  });
 });
 
 describe('the marks of a structure', () => {

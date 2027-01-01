@@ -3,21 +3,23 @@
 import clsx from 'clsx';
 import { Check, Crosshair, Eye, EyeOff, Pin } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Banner, Button, Datum, IconButton, KindBadge, MethodBadge, Section, SelectField, Spinner, toast } from '@/components/ui';
 import { formatArea, formatCount, formatExtent, formatMeasure, formatMm, formatPercent, formatVolume } from '@/lib/format';
 import { formatPoint } from '@/lib/vec';
 import { tissueOf } from '../state/anatomy';
 import { measureCanal, type CanalSection as Canal } from '../state/canal';
 import { findMesh, useCase } from '../state/case';
-import { distanceMeaning, distanceSetup, distanceText, distanceTone, fiberText, groupDistances, isKept, keepDistance, keptAs, measureDistances, openMeaning, useDistances, type StepDistance } from '../state/distances';
+import { distanceMeaning, distanceSetup, distanceText, distanceTone, fiberText, groupDistances, isKept, keepDistance, keptAs, measureDistances, openMeaning, placeOfDistance, useDistances, type StepDistance } from '../state/distances';
 import { exposureKey, keepExposure, measureExposure, useExposure } from '../state/exposure';
 import { isEstimated } from '../state/kept';
-import { measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, resections, SIZE_UNKNOWN_NOTICE, useMeasures } from '../state/measures';
+import { measureObject, ONLY_HERE_NOTICE, OVERLAP_NOTICE, REPLACED_NOTICE, resections, useMeasures } from '../state/measures';
 import { meshOptions } from '../state/operations';
 import { currentSurfaceFor, setVisible, takeCurrentSurface } from '../state/objects';
 import { usePlan, useStage } from '../state/plan';
 import { isOutdated, stageIndex } from '../state/plan-data';
 import { acpcCoordinates, clearAcPc, formatAcPc, useAcPc } from '../state/stereotaxy';
+import { readTissue, useTissue } from '../state/tissue';
 import { setView, useView } from '../state/view';
 import { ACPC_POINTS, startAcPc } from '../tools/acpc';
 import { Note } from './tool-settings';
@@ -50,11 +52,14 @@ function ExtentSection() {
   const stage = useStage();
   const sizes = useMeasures((s) => s.sizes);
   const meshes = useCase((s) => s.meshes);
-  const { rows, needed } = useMemo(() => {
-    void meshes; // names and origins come from the case
+  const known = useTissue((s) => s.known);
+  const { rows, needed, unread } = useMemo(() => {
+    void meshes; // names and origins come from the case,
+    void known; // and what surfaces are made of from the server
     return resections(data, stage, sizes);
-  }, [data, stage, sizes, meshes]);
+  }, [data, stage, sizes, meshes, known]);
   useEffect(() => needed.forEach((object) => void measureObject(object)), [needed]);
+  useEffect(() => readTissue(unread), [unread]);
   const readOnly = useCase((s) => s.readOnly);
   if (!rows.length) return null;
   const outdated = data.stages.slice(0, stageIndex(data, stage.id) + 1).some((s) => isOutdated(data, s));
@@ -64,18 +69,20 @@ function ExtentSection() {
         {rows.map((r) => {
           // As in the report: "100%" only when no tumor is left, "0%" only when nothing was removed.
           const extent = r.extent === null ? null : formatExtent(r.extent, (r.residualMm3 ?? 0) > 0);
+          const behind = [r.meshId, ...(r.joined ?? [])].find(currentSurfaceFor);
           return (
             <div key={r.meshId} className="text-[13px]">
               <div className="flex items-baseline justify-between gap-2">
-                <span className="flex min-w-0 items-center gap-1.5"><span className="size-2 shrink-0 rounded-full" style={{ background: r.color }} /><span className="truncate font-medium">{r.name}</span></span>
-                <span className="num text-sm font-semibold">{extent ?? (r.originalMm3 === null || r.resized === SIZE_UNKNOWN_NOTICE ? '–' : '…')}</span>
+                <span className="flex min-w-0 items-center gap-1.5"><span className="size-2 shrink-0 rounded-full" style={{ background: r.color }} /><span className="truncate font-medium" title={r.joined && r.name}>{r.name}</span></span>
+                <span className="num text-sm font-semibold">{extent ?? (r.originalMm3 === null || r.unknown ? '–' : '…')}</span>
               </div>
               <div role="img" aria-label={extent === null ? 'Extent of resection unknown' : `${extent.replace('> ', 'More than ').replace('< ', 'Less than ')} resected`} className="mt-1 h-1.5 overflow-hidden rounded-full bg-sunken"><div className="h-full bg-sim" style={{ width: `${(r.extent ?? 0) * 100}%` }} /></div>
-              <div className="mt-1.5 flex justify-between text-xs text-dim"><span>Original <span className="num text-text">{r.originalMm3 === null ? 'open surface' : formatVolume(r.originalMm3)}</span></span><span className="text-sim">Residual <span className="num">{r.residualMm3 === null ? '–' : formatVolume(r.residualMm3)}</span></span></div>
+              <div className="mt-1.5 flex justify-between text-xs text-dim"><span>Original <span className="num text-text">{r.originalMm3 === null && (r.unknown || unread.length) ? '–' : r.originalMm3 === null && needed.length > 0 ? '…' : formatVolume(r.originalMm3)}</span></span><span className="text-sim">Residual <span className="num">{r.residualMm3 === null ? '–' : formatVolume(r.residualMm3)}</span></span></div>
               {r.overlapping && <p className="mt-1 text-xs text-warn">{OVERLAP_NOTICE}</p>}
-              {r.resized && <p className="mt-1 text-xs text-warn">{r.resized}</p>}
+              {r.onlyHere && <p className="mt-1 text-xs text-dim">{ONLY_HERE_NOTICE}</p>}
+              {(r.unknown ?? r.resized) && <p className="mt-1 text-xs text-warn">{r.unknown ?? r.resized}</p>}
               {r.replaced && <p className="mt-1 text-xs text-warn">{REPLACED_NOTICE}</p>}
-              {r.replaced && !readOnly && currentSurfaceFor(r.meshId) && <Button size="sm" className="mt-1.5" onClick={() => void takeCurrentSurface(r.meshId)}>Use the current surface</Button>}
+              {r.replaced && !readOnly && behind && <Button size="sm" className="mt-1.5" onClick={() => void takeCurrentSurface(behind)}>Use the current surface</Button>}
             </div>
           );
         })}
@@ -151,6 +158,7 @@ function DistancesSection() {
 }
 
 function DistanceRow({ row, kept, keepable }: { row: StepDistance; kept: boolean; keepable: boolean }) {
+  const place = useCase(useShallow(() => placeOfDistance(row)));
   return (
     <tr className="border-t border-line hover:bg-raised">
       <td className="w-full max-w-0 py-1 pr-2">
@@ -164,7 +172,8 @@ function DistanceRow({ row, kept, keepable }: { row: StepDistance; kept: boolean
         </span>
         {row.fibers && <p className="truncate pl-3.5 text-xs text-dim">{fiberText(row.fibers, row.open.length > 0)}</p>}
       </td>
-      <td className={clsx('whitespace-nowrap py-1 text-right align-top', TONES[distanceTone(row)])} title={`${distanceMeaning(row)} ${openMeaning(row.open)}`.trim()}>
+      <td className={clsx('whitespace-nowrap py-1 text-right align-top', TONES[distanceTone(row, place)])} title={[distanceMeaning(row), openMeaning(row.open), place?.description].filter(Boolean).join(' ')}>
+        {place && <span className="mr-1.5 text-xs">{place.label.toLowerCase()}</span>}
         {row.relation === 'apart' && row.open.length > 0 && <span className="mr-1.5 text-xs">open surface</span>}
         <span className="num">{distanceText(row)}</span>
       </td>

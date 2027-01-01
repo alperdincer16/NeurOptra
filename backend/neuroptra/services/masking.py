@@ -7,7 +7,7 @@ both only for the voxels it was built from (see services/builds.py), so this ask
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from sqlalchemy import select
@@ -39,6 +39,10 @@ MOVED_ALONE = (  # nobody can build it again without its segmentation
 MOVED_FILE = (
     "The series that this surface was imported for was moved since, so a mask of it would lie at the wrong "
     "place. Import the surface again first."
+)
+NEVER_ALIGNED = (
+    "The images that this surface belongs to were not aligned with the reference series, and they were "
+    "deleted. Nothing says where it lies in other images, so no mask can be made of it."
 )
 UNSURE = (
     "It is not known whether the images were moved after this surface was built, so this mask can lie at the "
@@ -74,8 +78,15 @@ def describe(db: Session, case: Case, mesh: Mesh, version: MeshVersion, series: 
     else:
         sources = versions.sources(root)
     first = db.get_one(MeshVersion, root.original_version_id)
-    if (named := first.quality.get(builds.PLACED_WITH)) is not None:
-        sources = [Source("imported", to_world=named["to_world"], series_id=named["series_id"])]
+    named, cut = first.quality.get(builds.PLACED_WITH), None
+    if root.origin == "simulation" and not sources:  # the structure that it was cut from is gone
+        cut = first.quality.get(builds.CUT_FROM)
+        if cut is not None and "imported" not in cut:
+            sources = [builds.source_in(cut)]
+        elif cut is not None and "series_id" in cut:
+            named = cut
+    if named is not None:
+        sources = [replace(builds.source_in(named), method="imported")]
     segmentation = db.get(Segmentation, root.segmentation_id) if root.segmentation_id else None
     kept = next((source.series_id for source in sources if source.series_id), None)
     placement = Placement(db, case)
@@ -83,9 +94,14 @@ def describe(db: Session, case: Case, mesh: Mesh, version: MeshVersion, series: 
     if named is not None and own is not None and not same_matrix(named["to_world"], own.to_world):
         raise conflict("series_moved", MOVED_FILE)
     moved = MOVED if segmentation else MOVED_ALONE
+    last = None if own else next((source.last for source in sources if source.last), None)
+    if last and all(item.to_world and not same_matrix(item.to_world, last.to_world) for item in sources):
+        raise conflict("series_moved", MOVED_FILE if named is not None else moved)
+    if last and not last.aligned:
+        raise conflict("not_aligned", NEVER_ALIGNED)
     doubts = _doubts(placement, series, sources if named is None or own else [], own, moved)
-    if root.origin == "simulation" and not sources:
-        doubts = [UNSURE]  # a piece whose structure was deleted does not say where the images of that lay
+    if root.origin == "simulation" and not sources and cut is None:
+        doubts = [UNSURE]  # the piece does not say either where the images of that structure lay
 
     simulated = version.kind == "simulated" or mesh.origin == "simulation"
     by_hand = surfaces.by_hand(mesh, version)

@@ -5,11 +5,13 @@
  * `withManifold` and register each one with `scope.keep`; everything registered is deleted when
  * the work ends, also after an error.
  *
- *   const flap = await withManifold(({ solid, keep }) =>
- *     fromManifold(keep(solid(skull, 'The skull').subtract(solid(cutter)))));
+ *   const flap = await withManifold(({ body, apply, meshOf, space }) => {
+ *     const [rest] = apply([body(skull, 'The skull')], (solid) => [solid.subtract(space(cutter))]);
+ *     return meshOf(rest);
+ *   });
  */
 import Module, { type Manifold, type ManifoldToplevel } from 'manifold-3d';
-import { requireSolid } from './audit';
+import { checkSolidity, requireSolid } from './audit';
 import { GeometryError, type ToolSolid } from './contract';
 import { enclosedVolume } from './measure';
 import type { MeshData } from './mesh';
@@ -22,18 +24,28 @@ export type { Manifold, ManifoldToplevel } from 'manifold-3d';
 
 interface Deletable { delete(): void }
 
+/**
+ * A mesh, or what operations have left of it, in the kernel. `inside` is the space inside: amounts come from it, and
+ * whether anything is left. `walls` also has the walls that a cavity has outside of the solid, which the kernel takes for
+ * less than nothing. Both are the same object unless there are such walls. `outsideMm3` is what they enclosed before
+ * the operations.
+ */
+export interface Body { readonly walls: Manifold; readonly inside: Manifold; readonly outsideMm3: number }
+
 export interface ManifoldScope {
   readonly wasm: ManifoldToplevel;
   /** Registers a WASM object for deletion at the end of the scope and returns it */
   readonly keep: <T extends Deletable>(object: T) => T;
-  /** The solid enclosed by a mesh; `what` names it in the error for surfaces that are not closed */
-  readonly solid: (mesh: MeshData, what?: string) => Manifold;
-  /** The space inside a mesh, to measure amounts on: see `toSpace` */
+  /** The space enclosed by a mesh; `what` names it in the error for surfaces that are not closed */
   readonly space: (mesh: MeshData, what?: string) => Manifold;
-  /** The surface `solid` is made from: the mesh without the walls inside that its parts have where they share space */
+  /** The same with the walls of its cavities outside of it, for results: take their surface with `meshOf` */
+  readonly body: (mesh: MeshData, what?: string) => Body;
+  /** What an operation makes of bodies */
+  readonly apply: (bodies: Body[], run: (...solids: Manifold[]) => Manifold[]) => Body[];
+  /** The surface of a body: with the walls outside, unless the result would be wrong with them */
+  readonly meshOf: (body: Body) => MeshData;
+  /** The surface a body is made from: the mesh without the walls inside that its parts have where they share space */
   readonly surface: (mesh: MeshData, what?: string) => MeshData;
-  /** How much is inside of a solid that was made from a mesh. The kernel would subtract what a cavity of it has outside */
-  readonly volumeIn: (solid: Manifold, mesh: MeshData) => number;
   /** The solid of a parametric tool; `tolerance` is the largest deviation from the round shape in millimeters */
   readonly tool: (tool: ToolSolid, tolerance?: number) => Manifold;
 }
@@ -72,19 +84,32 @@ export async function withManifold<T>(work: (scope: ManifoldScope) => T | Promis
     kept.push(object);
     return object;
   };
-  const solids = new Map<MeshData, Manifold>();
-  const solid = (mesh: MeshData, what?: string): Manifold => {
-    const made = solids.get(mesh) ?? keep(toManifold(wasm, mesh, what));
-    solids.set(mesh, made);
+  const spaces = new Map<MeshData, Manifold>();
+  const space = (mesh: MeshData, what?: string): Manifold => {
+    const made = spaces.get(mesh) ?? keep(toSpace(wasm, mesh, what));
+    spaces.set(mesh, made);
     return made;
   };
   const scope: ManifoldScope = {
     wasm,
     keep,
-    solid,
-    space: (mesh, what) => (isSpace(wasm, mesh, what) ? solid(mesh, what) : keep(toSpace(wasm, mesh, what))),
+    space,
+    body: (mesh, what) => {
+      const inside = space(mesh, what);
+      const walls = isSpace(wasm, mesh, what) ? inside : keep(toManifold(wasm, mesh, what));
+      return { inside, walls, outsideMm3: volumeOf(inside) - volumeOf(walls) };
+    },
+    apply: (bodies, run) => {
+      const made = run(...bodies.map(({ inside }) => inside)).map(keep);
+      const withWalls = bodies.every(({ walls, inside }) => walls === inside) ? made : run(...bodies.map(({ walls }) => walls)).map(keep);
+      const outsideMm3 = bodies.reduce((sum, body) => sum + body.outsideMm3, 0);
+      return made.map((inside, i) => ({ inside, walls: withWalls[i], outsideMm3 }));
+    },
+    meshOf: ({ walls, inside, outsideMm3 }) => {
+      const mesh = fromManifold(walls);
+      return walls === inside || keepsWalls(mesh, volumeOf(inside), outsideMm3, volumeOf(inside) - volumeOf(walls)) ? mesh : fromManifold(inside);
+    },
     surface: (mesh, what) => shapesOf(wasm, mesh, what).surface,
-    volumeIn: (part, mesh) => volumeInside(part, isSpace(wasm, mesh)),
     tool: (tool, tolerance) => keep(toolManifold(wasm, tool, tolerance)),
   };
   let crashed = false;
@@ -160,10 +185,19 @@ export const isSpace = (wasm: ManifoldToplevel, mesh: MeshData, what?: string): 
   return surface === space;
 };
 
-/** How much is inside of a solid. An estimate where it was made from a surface with a cavity that reaches out */
-function volumeInside(solid: Manifold, isExact: boolean): number {
-  if (solid.isEmpty()) return 0;
-  return isExact ? solid.volume() : (enclosedVolume(fromManifold(solid)) ?? 0);
+export const volumeOf = (solid: Manifold): number => (solid.isEmpty() ? 0 : solid.volume());
+
+/**
+ * Whether a result can keep the walls that its cavities have outside, which enclosed `beforeMm3` and now `afterMm3`.
+ * Not where the operation has reached them: it joins them to the outer wall, and the kernel would subtract what is left
+ * between the two. Nothing but the place of such a wall tells it from a part that is inside out. So the result has to
+ * measure right as well: where little is left of the solid around it, it would be taken for tissue.
+ * A hole through both walls elsewhere makes one part of them that runs through itself. They stay, and a later operation
+ * right at them counts too little.
+ */
+export function keepsWalls(mesh: MeshData, insideMm3: number, beforeMm3: number, afterMm3: number): boolean {
+  if (Math.abs(afterMm3 - beforeMm3) > 0.01 || checkSolidity(mesh).problem) return false;
+  return Math.abs((enclosedVolume(mesh) ?? 0) - insideMm3) <= Math.max(0.5, insideMm3 / 5000);
 }
 
 function solidOf(wasm: ManifoldToplevel, mesh: MeshData, what: string, which: keyof Shapes): Manifold {

@@ -1,5 +1,6 @@
 import { createElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from '@/components/ui';
 import type { Case, Mesh, Segmentation, Series, StageObject } from '@/lib/api/types';
 import { IDENTITY } from '@/lib/vec';
 import { resetCase, useCase } from '../state/case';
@@ -7,7 +8,7 @@ import { exportable } from '../state/exports';
 import { currentStage, resetPlan, usePlan } from '../state/plan';
 import { createStage } from '../state/plan-data';
 import { resetView, setView } from '../state/view';
-import { ExportDialog, finerSizes, modelNote } from './export-dialog';
+import { ExportDialog, finerSizes, modelNote, sayExported } from './export-dialog';
 import { markupOf, wordsOf } from './panel.fixtures';
 
 // The page puts the dialog into the document and shows one tab at a time. Here all of them are read together.
@@ -44,6 +45,15 @@ beforeEach(() => {
   open(false);
 });
 
+it('says what a file does not have beside the message that it is there', () => {
+  const messages = (['success', 'warn'] as const).map((kind) => vi.spyOn(toast, kind).mockImplementation(() => undefined));
+  sayExported('Report');
+  sayExported('2 structures', { title: '“Tumor” is not in the file', description: 'The case got it later.', made: '1 structure' });
+  const there = { description: 'The file is in your downloads folder.' };
+  expect(messages.map(({ mock }) => mock.calls)).toEqual([[['Report exported', there], ['1 structure exported', there]], [['“Tumor” is not in the file', { description: 'The case got it later.', durationMs: 0 }]]]);
+  messages.forEach((message) => message.mockRestore());
+});
+
 describe('the sizes of a picture of all panes', () => {
   it('are multiples of the screen up to 8K', () => {
     expect(finerSizes({ width: 1400, height: 900 }).map(({ value, label }) => `${value}: ${label}`)).toEqual(['1: 1400 × 900 (screen)', '2: 2800 × 1800', '3: 4200 × 2700', '4: 5600 × 3600']);
@@ -67,6 +77,9 @@ describe('what the export dialog says about the files', () => {
     useCase.setState((s) => ({ segmentations: [...s.segmentations, mask('edema', 'flair')], series: [...s.series, series('flair', 'contrast_unknown', 'unregistered')] }));
     const remarks: [Partial<Mesh>, string][] = [
       [{ segmentation_id: 'edema' }, 'tumor is not aligned with the reference series.'],
+      // Imported for that series, and drawn on one that was not aligned when it was deleted
+      [{ origin: 'imported', segmentation_id: null, original_version: { id: 'tumor-1', quality: { placed_with: { series_id: 'flair' } } } as unknown as Mesh['original_version'] }, 'tumor is not aligned with the reference series.'],
+      [{ segmentation_id: null, original_version: { id: 'tumor-1', quality: { built_from: { series_id: 'deleted', deleted: { aligned: false } } } } as unknown as Mesh['original_version'] }, 'tumor is not aligned with the reference series.'],
       [{ outdated: true }, 'tumor was built before the segmentation or the place of the series changed.'],
       [{ outdated: true, segmentation_id: null }, 'tumor was built before the segmentation or the place of the series changed.'],
       [{ segmentation_id: 'deleted' }, 'Nothing says whether tumor fits the images.'],

@@ -26,7 +26,17 @@ from neuroptra.db import Session
 from neuroptra.deps import CaseContext, ItemContext
 from neuroptra.errors import conflict, invalid, not_found
 from neuroptra.imaging.types import MaskOrigin, MeshGeometry
-from neuroptra.models import Blob, Case, Mesh, MeshVersion, Plan, Segmentation, SegmentationVersion, Series
+from neuroptra.models import (
+    Blob,
+    Case,
+    Mesh,
+    MeshVersion,
+    Plan,
+    PlanVersion,
+    Segmentation,
+    SegmentationVersion,
+    Series,
+)
 from neuroptra.schemas.cases import ModelExportIn, SegmentationExportIn
 from neuroptra.services import builds, figures, images, masks, plan_content, plans, surfaces
 from neuroptra.services.placement import Placement
@@ -307,24 +317,57 @@ def _merged(geometries: Sequence[MeshGeometry]) -> MeshGeometry:
     )
 
 
-def _folded(ctx: CaseContext, chosen: Sequence[_Model]) -> dict[str, float | None]:
+# So many saved states of a plan are read for a surface that it no longer shows. As a rule the first one
+# after the surface was stored shows it
+_LOOK_THROUGH = 20
+
+
+def _folded(ctx: CaseContext, chosen: Sequence[_Model]) -> tuple[dict[str, float | None], set[str]]:
     """The flaps among the models that their plan has turned back, with the volume each was cut with.
 
     Null for a flap that was changed after it was turned back: then only the volume with the fold is known.
+    The second value has the simulated surfaces of which no saved state of a plan tells whether they are one.
     """
     of_plan = {model.version.id: model.version.plan_id for model in chosen if model.version.plan_id}
     cut_as: dict[str, str | None] = {}
+    seen: set[str] = set()
+
+    def look(data: bytes) -> None:
+        for step in plan_content.read(plans.unpack(data)).steps:
+            for item in step.objects:
+                if item.version_id in of_plan:
+                    seen.add(item.version_id)
+                    if item.folded:
+                        cut_as[item.version_id] = item.unfolded
+
     for plan in ctx.db.scalars(select(Plan).where(Plan.id.in_(set(of_plan.values())))):
-        for step in plan_content.read(plans.unpack(plans.current(ctx.db, plan).data)).steps:
-            turned = [item for item in step.objects if item.folded and item.version_id in of_plan]
-            cut_as |= {item.version_id: item.unfolded for item in turned}
+        look(plans.current(ctx.db, plan).data)
+    simulated = [model.version for model in chosen if model.version.kind == "simulated"]
+    for version in simulated:
+        if version.id in seen or not version.plan_id:
+            continue
+        saved = (
+            select(PlanVersion.data)
+            .where(PlanVersion.plan_id == version.plan_id, PlanVersion.created_at >= version.created_at)
+            .order_by(PlanVersion.revision)
+            .limit(_LOOK_THROUGH)
+        )
+        for data in ctx.db.scalars(saved):
+            look(data)
+            if version.id in seen:
+                break
     query = select(MeshVersion.id, MeshVersion.volume_ml).where(MeshVersion.id.in_(set(cut_as.values())))
     volumes = {row.id: row.volume_ml for row in ctx.db.execute(query)}
-    return {version_id: volumes.get(unfolded) for version_id, unfolded in cut_as.items()}
+    known = {version_id: volumes.get(unfolded) for version_id, unfolded in cut_as.items()}
+    return known, {version.id for version in simulated} - seen
 
 
 def _model_entry(
-    model: _Model, geometry: MeshGeometry, files: list[str], folded: dict[str, float | None]
+    model: _Model,
+    geometry: MeshGeometry,
+    files: list[str],
+    folded: dict[str, float | None],
+    unclear: set[str],
 ) -> dict[str, Any]:
     version, moved, edited = model.version, model.moved, model.provenance.edited
     metrics = engine.mesh_metrics(geometry) if moved else None
@@ -364,12 +407,14 @@ def _model_entry(
     if version.id in folded:  # which changes the volume, not the tissue
         before, scale = folded[version.id], abs(np.linalg.det(matrix(model.transform)[:3, :3]))
         entry |= {"folded": True, "volume_before_folding_ml": None if before is None else before * scale}
+    elif version.id in unclear:  # null: no saved state of a plan shows it, so nothing tells
+        entry["folded"] = None
     return entry
 
 
 def models(ctx: CaseContext, wanted: ModelExportIn) -> Download:
     chosen = _models(ctx, wanted)
-    folded = _folded(ctx, chosen)
+    folded, unclear = _folded(ctx, chosen)
     ctx.db.commit()  # what follows takes a while and must not keep others from writing
     # A file may travel alone, so the name of a model says when it is not a plain reconstruction
     names = _distinct((model.name, _label([model])) for model in chosen)
@@ -406,7 +451,7 @@ def models(ctx: CaseContext, wanted: ModelExportIn) -> Download:
         "coordinates": _MODELS if ctx.case.reference_series_id else _NO_IMAGES,
         "reference_series_id": ctx.case.reference_series_id,
         "models": [
-            _model_entry(model, geometry, names_of, folded)
+            _model_entry(model, geometry, names_of, folded, unclear)
             for model, geometry, names_of in zip(chosen, geometries, belonging, strict=True)
         ],
     }
@@ -542,11 +587,11 @@ def _masks_of_series(
             item.color,
             masks.to_array(ctx.vault.read(blob, size=series.voxels), series),
             MaskOrigin(
-                version.method,
+                builds.method_of(item, version),
                 item.review_status,
                 item.algorithm,
                 edited=version.method == "edited" or version.edited_fraction is not None,
-                simulated=builds.is_simulated(item),
+                simulated=builds.is_called_simulated(item),
             ),
         )
         for item, version, _, blob in rows

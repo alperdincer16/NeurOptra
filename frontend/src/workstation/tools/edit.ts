@@ -19,7 +19,7 @@ import { findMesh } from '../state/case';
 import { applyCut, cancelCut, previewCut, useCut } from '../state/cut';
 import { commitEdit, correctable, currentSelection, editable, elementsObject, inWorld, refreshSelection, sayLocked, selectedVertices, setSelection } from '../state/edit';
 import { finalId } from '../state/ids';
-import { busy, placeInStep, useBusy } from '../state/operations';
+import { busy, placeInStep, useBusy, whileStored } from '../state/operations';
 import { currentStage, setByHand, stageObjectOf } from '../state/plan';
 import { startedOn, type EditStart } from '../state/target';
 import { options, setOptions } from '../state/tool-options';
@@ -385,6 +385,7 @@ registerTool({
         s.surface.dispose();
       }
     });
+    whileStored(queue);
   },
   hover: hoverIn3d,
   leave,
@@ -441,10 +442,10 @@ registerTool({
     const done = erasing;
     erasing = null;
     if (!done?.faces) return;
-    void busy('Erasing', async () => {
+    whileStored(busy('Erasing', async () => {
       const mesh = await session().geometry.deleteFaces(done.data, done.faces!.elements);
       await commitEdit(done.object.mesh_id, mesh, `Erase surface of ${findMesh(done.object.mesh_id)?.name}`, { type: 'erase', start: done.start });
-    }).finally(() => setGhost('solids', 'erase', null));
+    }).finally(() => setGhost('solids', 'erase', null)));
   },
   hover: hoverIn3d,
   leave,
@@ -702,7 +703,9 @@ async function applyTransform(matrix: Matrix4Elements, label: string, { object, 
   if (isIdentity(matrix)) return; // nothing was moved
   const name = findMesh(object.mesh_id)?.name ?? 'structure';
   if (vertices?.length) {
-    await busy(MOVING_REGION, () => commitEdit(object.mesh_id, transformRegion(inWorld(data, object.transform), vertices, matrix, options().transform.falloffMm), `${label} region of ${name}`, { type: 'transform-region', keepSelection: true, simulated: true, start, placed: IDENTITY }));
+    const moved = busy(MOVING_REGION, () => commitEdit(object.mesh_id, transformRegion(inWorld(data, object.transform), vertices, matrix, options().transform.falloffMm), `${label} region of ${name}`, { type: 'transform-region', keepSelection: true, simulated: true, start, placed: IDENTITY }));
+    whileStored(moved);
+    await moved;
     return;
   }
   try {

@@ -27,7 +27,7 @@ from neuroptra.imaging.geometry import Affine, apply_affine
 from neuroptra.imaging.masks import display_name, stem_of
 from neuroptra.imaging.mesh_files import mapped
 from neuroptra.imaging.mesh_read import FARTHEST
-from neuroptra.imaging.types import DataWarning, ImagingError, ImportedTractogram
+from neuroptra.imaging.types import DataWarning, ImagingError, ImportedTractogram, of_the_server
 
 MOST_POINTS = 60_000_000
 MOST_LINES = 5_000_000
@@ -54,9 +54,9 @@ def read_tractogram(item: InputFile, deidentify: bool) -> ImportedTractogram:
             points, lengths = _read_trk(item.path, header)
     except ImagingError:
         raise
-    except MemoryError as problem:
-        raise _too_large() from problem
     except Exception as problem:  # nibabel raises many types for damaged headers
+        if of_the_server(problem):
+            raise
         raise _damaged() from problem
     if any("vox_to_ras" in str(entry.message) or "voxel_order" in str(entry.message) for entry in raised):
         found.append(

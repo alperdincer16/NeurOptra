@@ -10,7 +10,7 @@ import { confirm, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Plan, PlanData } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
-import { caseId, checkAccess, findMesh, isReserved, OWNER_ONLY, putPlan, refreshPlans, takeRefusal, useCase } from './case';
+import { caseId, checkAccess, findMesh, isReserved, OWNER_ONLY, putPlan, refreshPlans, takeRefusal, uncovered, useCase, withinCase } from './case';
 import { Again, decideCorrection, disputedIn, dropShapes, dropStructure, forgetCorrections, Missing, noAnswer, noteStored, settle, storeGeometry, takeBack, withdraw } from './corrections';
 import { withFinalIds } from './ids';
 import { pending, useBusy } from './operations';
@@ -192,6 +192,7 @@ function markTakenOver(): void {
 }
 /** For everything the server does with a plan: it must know the plan exactly as it is shown. */
 export async function ensureStored(): Promise<string> {
+  const checkCase = withinCase();
   // A new plan without changes has never been stored.
   if (!usePlan.getState().meta.id && !useCase.getState().readOnly) usePlan.setState({ status: 'dirty' });
   // Something may change while saving, and a newer version can take the place of this one.
@@ -199,11 +200,13 @@ export async function ensureStored(): Promise<string> {
     markTakenOver();
     if (i && usePlan.getState().status !== 'dirty') break;
     await save();
+    checkCase();
   }
   const { meta, saveError } = usePlan.getState();
   const { readOnly, ended } = useCase.getState();
   if (!meta.id || hasUnsaved()) throw new Error(ended ?? saveError ?? (readOnly ? 'This case has no saved plan yet, and you can only view it.' : 'The plan could not be saved.'));
   await takeNewer();
+  checkCase();
   return meta.id;
 }
 /** Everything here is stored, so saving has not found out whether somebody else stored the plan since. Their version is opened, and whoever asked for something looks at it first. */
@@ -218,9 +221,25 @@ async function takeNewer(): Promise<void> {
   await alone(async () => {
     same = await compare({ gone: () => plan !== opened, renewed: false });
   });
-  if (!same) throw new Error(usePlan.getState().saveError ?? 'Somebody else has stored a newer version of this plan. Look at it first, then try again.');
+  if (!same) throw new Error(usePlan.getState().saveError ?? 'A newer version of this plan was stored elsewhere. Look at it first, then try again.');
 }
 
+/**
+ * Asks whether something that is not stored may be lost. Null: that is not the question any more. The dialog closes by
+ * itself once everything is stored, and while the page waits out of sight for somebody to sign in, nobody is asked.
+ */
+export async function askUnsaved(question: Parameters<typeof confirm>[0], isUnsaved: () => boolean, changes: { subscribe(listener: () => void): () => void }): Promise<boolean | null> {
+  if (useAuth.getState().covered) {
+    await uncovered();
+    return useAuth.getState().auth?.user ? null : false;
+  }
+  const over = new AbortController();
+  // The case as well: for somebody else who has signed in, nothing here is a question.
+  const stops = [changes, useCase].map((store) => store.subscribe(() => isUnsaved() || over.abort()));
+  const ok = await confirm(question, over.signal);
+  stops.forEach((stop) => stop());
+  return over.signal.aborted ? null : ok;
+}
 /**
  * Before another plan takes the place of the open one, or the workstation is left: what a tool
  * still holds back is finished, and what is not saved yet is stored. When that is not possible the
@@ -252,12 +271,13 @@ export async function leavePlan(): Promise<boolean> {
       continue;
     }
     if (hasOnlyFollowed()) return true;
-    const ok = await confirm({
+    const ok = await askUnsaved({
       title: `“${meta.name}” is not saved`,
       body: `${useCase.getState().ended ?? saveError ?? 'The latest changes are not stored yet.'} If you go on, ${meta.id ? 'the changes since it was last saved are lost' : 'this plan is lost'}.`,
       confirmLabel: 'Discard changes',
       danger: true,
-    });
+    }, hasUnsaved, usePlan);
+    if (ok === null) continue;
     if (!ok) return false;
     // A save can still be under way. Whatever is done until it has ended is not part of the answer.
     const agreed = content();
@@ -359,6 +379,7 @@ async function store({ gone }: Attempt): Promise<void> {
       approach: meta.approach ?? undefined,
       is_preferred: marked ? meta.preferred : undefined,
       data: stored.data,
+      reference_series_id: known.reference,
     }).catch((error: unknown) => {
       if (noAnswer(error) && !gone()) {
         noteSent(text, meta.preferred);
@@ -484,7 +505,7 @@ async function compare({ gone }: Attempt): Promise<boolean> {
     const { revision, preferred } = usePlan.getState().meta;
     // The mark was changed here, and is as it was. Either somebody has changed it back since, or that request never arrived.
     const isAsBefore = preferred !== known.preferred && marks.has(preferred) && plan.is_preferred === known.preferred;
-    const arrived = !isAsBefore || (await isOwnRevision(plan.id, revision + 1));
+    const arrived = !isAsBefore || (await ownRevisionAfter(plan.id, revision)) === revision + 1;
     if (gone()) return false;
     putPlan(plan);
     noteMark(plan.is_preferred);
@@ -508,13 +529,15 @@ async function compare({ gone }: Attempt): Promise<boolean> {
   return decide({ kind: 'changed' });
 }
 
-export async function isOwnRevision(id: string, revision: number): Promise<boolean> {
-  const versions = await api.plans.versions(id);
-  return versions.find((version) => version.revision === revision)?.created_by?.id === useAuth.getState().auth?.user?.id;
+/** The first version after `revision` that this person has stored. Undefined when there is none. */
+export async function ownRevisionAfter(id: string, revision: number): Promise<number | undefined> {
+  const me = useAuth.getState().auth?.user?.id;
+  const own = (await api.plans.versions(id)).filter((version) => version.revision > revision && version.created_by?.id === me);
+  return own.map((version) => version.revision).sort((a, b) => a - b)[0];
 }
 
 const WHY: Record<Conflict['kind'], string> = {
-  changed: 'Somebody else saved this plan in the meantime.',
+  changed: 'This plan was saved elsewhere in the meantime.',
   deleted: 'This plan was deleted in the meantime.',
   correction: 'A structure that you corrected here was changed elsewhere in the meantime.',
 };
@@ -583,11 +606,16 @@ export async function saveAsBranch(name: string): Promise<void> {
 export async function reloadPlan(): Promise<void> {
   const { id } = usePlan.getState().meta;
   if (!id) return;
+  const plan = opened;
+  const gone = () => plan !== opened;
   const loaded = await loadPlan(id).catch(async (error: unknown) => {
+    if (gone()) return null;
     // Deleted since the conflict arose: there is nothing to open, and another question.
-    if (error instanceof ApiError && error.status === 404) await sortOut(error, { gone: () => usePlan.getState().meta.id !== id, renewed: true });
+    if (error instanceof ApiError && error.status === 404) await sortOut(error, { gone, renewed: true });
     throw error;
   });
+  // The workstation was left meanwhile. What is open now is not what the person has given up.
+  if (!loaded || gone()) return;
   await dropWork();
   await alone(takeBack);
   showPlan(loaded, { stageId: usePlan.getState().document.data.active_stage_id });

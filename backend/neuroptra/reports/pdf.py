@@ -661,7 +661,7 @@ def _steps(report: Report, draft: bool) -> list[Any]:
 
 
 def _change(item: Resection) -> Paragraph:
-    share = f"<b>{tinted(f'{escape(item.extent)} resected, simulated', SIMULATED)}</b>"
+    share = f"<b>{tinted(escape(item.outcome), SIMULATED)}</b>"
     return Paragraph(f"{text(item.name)} after this step: {share} ({text(item.volumes)})", BODY)
 
 

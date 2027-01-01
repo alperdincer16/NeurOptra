@@ -8,7 +8,7 @@ import type { MaskLayer, SlicePlane, VolumeLayer } from '../engine/slice-rendere
 import { betweenSlices, gridCorners, gridMiddle, gridOf, stepSlices, type Grid } from '../engine/volume';
 import { session } from '../session';
 import { findSeries, useCase } from '../state/case';
-import { currentStage } from '../state/plan';
+import { currentStage, isDrawnWith } from '../state/plan';
 import { describeFrame } from '../state/frames';
 import { frameOf, isOblique, PLANE_COLORS, setView, setWindow, SLICE_KINDS, sliceAxes, tiltSlices, useView, view, windowOf, type SliceKind, type ViewState } from '../state/view';
 import { toolById, type SlicePointer } from '../tools/types';
@@ -167,7 +167,7 @@ export class SlicePane extends Pane {
       if (state.masks.visible) {
         for (const [, volume] of masks.volumes) {
           const styles = useCase.getState().segmentations
-            .filter((s) => volume.has(s.id) && !state.hiddenMasks[s.id])
+            .filter((s) => volume.has(s.id) && !state.hiddenMasks[s.id] && isDrawnWith(s.id))
             .map((s) => ({ slot: volume.slotOf(s.id), color: s.color, emphasized: s.id === state.selectedSegmentation }))
             // The selected mask is drawn last, on top of the others.
             .sort((a, b) => Number(a.emphasized) - Number(b.emphasized));

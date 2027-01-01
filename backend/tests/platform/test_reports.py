@@ -129,6 +129,12 @@ class Planned:
         ]
         return plan_with(*stages, critical_mesh_ids=[self.tumor["id"]])
 
+    def left(self, geometry: Any, *, older: bool = False, **tissue: Any) -> str:
+        """Another surface that an operation left of the tumor, with what the workstation says of it."""
+        record = {"scale": 1, "tumors": [self.tumor["id"]], "other": False} | tissue
+        meta = {"kind": "simulated", "plan_id": self.plan["id"], "tissue": None if older else record}
+        return self.browser.mesh_version(self.tumor, geometry, **meta)["id"]
+
     def save(self) -> None:
         whole = plan_with(*self.data["stages"], critical_mesh_ids=self.data["critical_mesh_ids"])
         body = {"revision": self.plan["revision"], "data": whole, "is_preferred": True}
@@ -255,9 +261,7 @@ def test_the_extent_of_resection_comes_from_the_models(planned, kind):
 def test_the_extent_of_resection_is_that_of_the_tumor_as_it_was_reconstructed(planned):
     """An older plan can have it resized in its first step. What surgery left of it was made in that size."""
     twice = [2.0, *IDENTITY[1:]]
-    rest = planned.browser.mesh_version(
-        planned.tumor, cuboid((0, 0, 0), (40, 20, 5)), kind="simulated", plan_id=planned.plan["id"]
-    )["id"]
+    rest = planned.left(cuboid((0, 0, 0), (40, 20, 5)), scale=2)
     first, second, third = planned.data["stages"]
     for stage in (first, second):
         stage["objects"][0]["transform"] = twice
@@ -277,12 +281,10 @@ def test_the_extent_of_resection_is_that_of_the_tumor_as_it_was_reconstructed(pl
 
 
 def test_the_extent_of_resection_goes_by_the_size_in_which_the_tumor_was_operated_on(planned):
-    """Each operation takes the tumor as it is shown. What it was before or is later changes nothing."""
-    tumor, before = planned.tumor["id"], planned.tumor["original_version"]["id"]
+    """The surface that an operation left says it. What the steps show, or no longer show, changes nothing."""
+    before = planned.tumor["original_version"]["id"]
     twice = [2.0, *IDENTITY[1:]]
     first, second, third = planned.data["stages"]
-    third["based_on"]["updated_at"] = second["updated_at"]
-    [debulking] = third["operations"]
 
     def said() -> str:
         planned.save()
@@ -292,33 +294,47 @@ def test_the_extent_of_resection_goes_by_the_size_in_which_the_tumor_was_operate
     first["objects"][0]["transform"] = twice
     assert "75%" in (text := said()) and "8.00 mL originally, 2.00 mL left)" in text
 
-    # The same with both in one step: the operation says what had been set by hand before it.
-    second["objects"][0]["transform"] = twice
-    for by_hand in ({"transform": IDENTITY}, {"reconstruction": True}):
-        debulking["hand"] = [{"mesh_id": tumor} | by_hand]
-        assert "75%" in (text := said()) and "8.00 mL originally, 2.00 mL left)" in text
-
-    # Made larger only before the operation: 2 of 16 mL are left, which is 1 of 8.
-    first["objects"][0]["transform"] = second["objects"][0]["transform"] = IDENTITY
-    debulking["hand"] = [{"mesh_id": tumor, "transform": twice}]
-    assert "88%" in (text := said()) and "8.00 mL originally, 1.00 mL left, in its size before" in text
+    # Made larger before the operation: 2 of 16 mL are left, which is 1 of 8. Also when no step shows that
+    # size any more, because it was deleted or changed, or when the surface was put into an earlier step.
+    third["objects"][0]["version_id"] = planned.left(cuboid((0, 0, 0), (20, 20, 5)), scale=2)
+    for size in (twice, IDENTITY, [3.0, *IDENTITY[1:]]):
+        first["objects"][0]["transform"] = IDENTITY
+        second["objects"][0]["transform"] = size
+        assert "88%" in (text := said()) and "8.00 mL originally, 1.00 mL left, in its size before" in text
+    second["objects"][0] |= {"version_id": third["objects"][0]["version_id"], "transform": IDENTITY}
+    bone_work = said().split("Two burr holes beside the sinus.", 1)[1].split("Tumor removal", 1)[0]
+    assert "88% resected, simulated (8.00 mL originally, 1.00 mL left, in its size before" in bone_work
 
     # No operation has touched it, whatever size the steps show.
-    del debulking["hand"]
+    second["objects"][0]["version_id"] = before
     third["operations"] = []
     first["objects"][0]["transform"] = twice
     third["objects"][0] |= {"version_id": before, "transform": [1.5, *IDENTITY[1:]]}
     assert "mL originally" not in said()
 
 
-def test_no_extent_of_resection_is_given_when_the_plan_does_not_tell_the_size(planned):
-    """The step before has changed since. Nothing tells how large the tumor was when it was resected."""
-    planned.data["stages"][1]["objects"][0]["transform"] = [2.0, *IDENTITY[1:]]
+@pytest.mark.parametrize(
+    ("tissue", "reason"),
+    [
+        (None, "the surface was stored before NeurOptra recorded what it is made of"),
+        ({"scale": None}, "parts of different size were joined"),
+        ({"other": True}, "another structure was joined with it"),
+        ({"tumors": []}, "it was not marked as a tumor when it was operated on"),
+    ],
+    ids=["older", "sizes", "other", "unmarked"],
+)
+def test_no_extent_of_resection_is_given_when_the_surface_does_not_tell_it(planned, tissue, reason):
+    """The volume that it started with is still known, and the reason is said wherever the figure would be."""
+    left = planned.left(cuboid((0, 0, 0), (20, 20, 4)), **(tissue or {"older": True}))
+    planned.data["stages"][2]["objects"][0]["version_id"] = left
     planned.save()
     for kind in KINDS:
         text = " ".join(planned.pages(kind))
-        assert "mL originally" not in text and "75%" not in text
-        assert "does not tell in which size surgery took place: Falx tumor." in text
+        assert "% resected" not in text and "mL left" not in text
+        assert f"8.00 mL originally, what is left is not known: {reason}" in text
+        assert "xtent of resection not known" in text
+        sentence = "The residual volume and the extent of resection of Falx tumor are not known"
+        assert f"{sentence}: {reason}." in text
 
 
 def test_the_extent_of_resection_is_never_rounded_to_all_or_nothing():
@@ -340,6 +356,7 @@ def test_a_removed_piece_counts_until_it_is_taken_out(planned):
         origin="simulation",
         plan_id=plan,
         parent_mesh_id=planned.tumor["id"],
+        tissue={"scale": 1, "tumors": [planned.tumor["id"]], "other": False},
     )
     placed = {"mesh_id": piece["id"], "version_id": piece["original_version"]["id"], "transform": IDENTITY}
     last = planned.data["stages"][-1]

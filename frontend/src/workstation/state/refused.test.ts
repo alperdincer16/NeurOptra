@@ -7,8 +7,9 @@ import { checkAccess, findMesh, refreshImagery, refreshPlans, useCase } from './
 import { commitCorrection } from './operations';
 import { addMesh, addVersion, changeData, changeStage, currentStage, undo, usePlan } from './plan';
 import { adoptMeshes, insertStage } from './plan-data';
-import { describePlan, newPlan } from './plans';
+import { describePlan, goToPlan, newPlan } from './plans';
 import { closeWindow, craniotomy, names, networkDown, note, open, otherPlan, planId, shown, shownVersion, startWorking, status, storedData } from './saving.fixtures';
+import { readPlan } from './show-plan';
 import { asked, memory, said, server, shape, they } from './stand-in.fixtures';
 import { hasUnsaved, leavePlan, reloadPlan, save, saveAsBranch } from './sync';
 import { useUi } from './ui';
@@ -676,4 +677,41 @@ it('stores a correction and undoes it while somebody else saves the plan, and as
   expect(usePlan.getState().conflict).toEqual({ kind: 'changed' });
   await saveAsBranch('Mine');
   expect([status(), server.current('tumor'), findMesh('tumor')!.current_version.id]).toEqual(['saved', 'tumor', 'tumor-v1']);
+});
+
+describe('a plan of other coordinates', () => {
+  /** The case as this window has it open, and as it is on the server since somebody else has chosen another reference series */
+  const reference = (here: string, there = here): void => {
+    useCase.setState((s) => ({ case: { ...s.case!, reference_series_id: here } }));
+    server.state.reference = there;
+  };
+  const SAYS = 'Another reference series was chosen for this case after you opened it. Open the case again.';
+
+  it('is not shown on the images of before, and nothing that is open is lost', async () => {
+    const first = await open(server.anatomy('skull', 'Skull'));
+    const other = await otherPlan();
+    reference('t1', 't2');
+    note('Mine');
+    expect(await goToPlan(other)).toBe(false);
+    expect([planId(), currentStage().notes, status()]).toEqual([first, 'Mine', 'dirty']);
+    expect(said).toEqual([`error: The plan was not opened (${SAYS})`]);
+    await expect(readPlan(other)).rejects.toThrow(SAYS); // nor beside the open one
+    reference('t2'); // the case was opened again
+    expect(await goToPlan(other)).toBe(true);
+    expect(planId()).toBe(other);
+  });
+
+  it('is not changed from here', async () => {
+    const first = await open(server.anatomy('skull', 'Skull'));
+    reference('t1');
+    expect(await switchPlan(first)).toBe(true);
+    note('Mine');
+    await autosave();
+    expect([status(), server.state.saves.at(-1)!.reference_series_id]).toEqual(['saved', 't1']);
+    server.state.reference = 't2';
+    note('Mine as well');
+    await autosave();
+    expect(usePlan.getState()).toMatchObject({ status: 'failed', saveError: SAYS, retrying: false });
+    expect([currentStage().notes, storedData().stages[0].notes]).toEqual(['Mine as well', 'Mine']);
+  });
 });

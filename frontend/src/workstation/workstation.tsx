@@ -31,7 +31,8 @@ import './tools/segment';
 import './tools/trajectory';
 
 export function Workstation({ caseId, planId, commentId }: { caseId: string; planId: string | null; commentId: string | null }) {
-  const status = useCase((s) => s.status);
+  // Another case can still be there for a moment: what was done in it is being stored.
+  const status = useCase((s) => (s.status === 'ready' && s.case?.id !== caseId ? 'loading' : s.status));
   const error = useCase((s) => s.error);
   const role = useAuth((s) => s.auth?.user?.role ?? 'viewer');
   const [attempt, setAttempt] = useState(0);

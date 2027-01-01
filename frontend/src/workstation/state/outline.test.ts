@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
 import type { Operation, PlanStage, Vec3 } from '@/lib/api/types';
+import { createGeometryEngine } from '@/lib/geometry/engine';
 import { enclosedVolume } from '@/lib/geometry/measure';
 import { boundsOf, type MeshData } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
 import { solidIntervals } from '@/lib/surgery/chart';
-import { normalize, scale } from '@/lib/vec';
+import { dist, normalize, scale } from '@/lib/vec';
 import { session } from '../session';
 import { useCase } from './case';
 import { addStep, openBench, showStep } from './edit.fixtures';
@@ -293,6 +294,29 @@ describe('an incision that is meant to be opened', () => {
     expect(skin().positions).toEqual(before.positions);
   }, 30_000);
 
+  it('says how wide it really is where its line bends both ways', async () => {
+    /** Straight across the middle, in the direction in which the wound is narrowest */
+    const narrowestMm = (): number => {
+      const open = (way: number, mm: number) => !solidIntervals(skin(), [0, 0, 0], [Math.cos(way) * Math.sin(mm / 92), Math.sin(way) * Math.sin(mm / 92), Math.cos(mm / 92)]).length;
+      const edge = (way: number): Vec3 => { let mm = 0; while (mm < 90 && open(way, mm)) mm += 0.1; return scale([Math.cos(way) * Math.sin(mm / 92), Math.sin(way) * Math.sin(mm / 92), Math.cos(mm / 92)], 92); };
+      return Math.min(...Array.from({ length: 60 }, (_, i) => dist(edge((i * Math.PI) / 60), edge((i * Math.PI) / 60 + Math.PI))));
+    };
+    for (const [sizeMm, spreadMm] of [[60, 60], [100, 60], [60, 30]]) {
+      await placed({ preset: 's-shape', sizeMm, spreadMm });
+      expect(await applyOutline()).toBe(true);
+      const [incision] = currentStage().operations;
+      const told = value(incision, 'open_width')!;
+      expect(told, `${sizeMm}, ${spreadMm}`).toBeLessThan(spreadMm * 0.9);
+      expect(Math.abs(told - narrowestMm()), `${told} and ${narrowestMm()}`).toBeLessThan(1);
+      expect(toast.info).toHaveBeenCalledWith(`The wound is ${Math.round(told)} mm wide at its narrowest and not ${spreadMm} mm: the line runs at an angle to the way its edges are drawn apart.`);
+    }
+    for (const preset of ['linear', 'curvilinear'] as const) {
+      await placed({ preset, sizeMm: 90, spreadMm: 40 });
+      expect(await applyOutline()).toBe(true);
+      expect(value(currentStage().operations[0], 'open_width'), preset).toBeUndefined();
+    }
+  }, 60_000);
+
   it('can be turned into a flap afterwards only if it goes around one, and is not held open', async () => {
     const offered: Record<string, boolean> = {};
     for (const [name, change] of Object.entries({
@@ -365,6 +389,28 @@ describe('the superficial layer of the muscle', () => {
   }, 30_000);
 });
 
+describe('a cross on the dura', () => {
+  it('is placed only where all its arms lie on dura', async () => {
+    const dura = (await createGeometryEngine().subtractTools(shell(75, 74), [{ kind: 'frustum', a: [0, 0, 85], b: [0, 0, 60], radiusA: 15, radiusB: 15 }])).mesh;
+    await openBench({ dura });
+    setOptions('dura', { ...DEFAULTS.dura, shape: 'cruciate', sizeMm: 40 });
+    const place = (mm: number) => {
+      const normal: Vec3 = [Math.sin(mm / 75), 0, Math.cos(mm / 75)];
+      placeShape('dura', 'dura', scale(normal, 75), normal);
+    };
+    // One arm ends in the opening that is there.
+    for (const mm of [20, 26, 32]) {
+      place(mm);
+      expect(outlineDraft(), `${mm} mm`).toBeNull();
+      expect(toast.info).toHaveBeenLastCalledWith('The shape does not fit there', expect.anything());
+    }
+    place(60);
+    expect(outlineDraft()!.controls).toHaveLength(5);
+    expect(await applyOutline()).toBe(true);
+    expect(toast.error).not.toHaveBeenCalled();
+  }, 30_000);
+});
+
 describe('a line cut into the muscle', () => {
   // On the side of the head, 6 mm thick: its outer face lies in x = 83.
   const open = async () => {
@@ -427,6 +473,15 @@ describe('a line cut into the muscle', () => {
     expect([muscleAt(0, 25), muscleAt(0, 10)]).toEqual([true, false]);
   }, 30_000);
 
+  it('says so where a cut leaves no separate part, so that nothing stays on the bone', async () => {
+    await open();
+    draw([0, 20], [0, 0]);
+    expect(await applyOutline()).toBe(true);
+    await detach();
+    expect(muscleAt(10, 25)).toBe(false);
+    expect(toast.info).toHaveBeenCalledWith('Muscle was cut before, but that left no separate part above this line. Nothing stays on the bone as a cuff.');
+  }, 30_000);
+
   const detach = async (): Promise<void> => {
     setOptions('muscle', { action: 'detach' });
     draw([-25, -15], [25, -15]);
@@ -461,13 +516,20 @@ describe('a line cut into the muscle', () => {
   }, 30_000);
 
   it('leaves a cuff also when it was cut together with the skin, or is held open', async () => {
-    await open();
-    const line = Array.from({ length: 33 }, (_, i): Vec3 => [83, -32 + i * 2, 15]);
-    await runOperation(incise, { ...INCISION, line, normals: line.map((): Vec3 => [1, 0, 0]), layers: ['scalp', 'muscle'] }, 'Cutting');
+    // The line lies on the skin, 8 to 15 mm above the muscle.
+    await openBench({ scalp: shell(98, 86), muscle: box([6, 60, 60], 12, [80, 0, 0]) });
+    const line = Array.from({ length: 41 }, (_, i): Vec3 => { const [y, z] = [-40 + i * 2, 15]; return [Math.sqrt(98 ** 2 - y ** 2 - z ** 2), y, z]; });
+    await runOperation(incise, { ...INCISION, line, normals: line.map((p) => normalize(p)), layers: ['scalp', 'muscle'] }, 'Cutting');
     await detach();
     expect(muscleAt(0, 25)).toBe(true);
     expect(flapTop()).toBeLessThan(15);
     const volumeOf = () => value(currentStage().operations.at(-1)!, 'reflected_volume')!;
+    // What is left of the muscle is what lies below the base and the cuff: 6 x 60 mm, from the cut up to the edge at 30 mm.
+    const cuff = 6 * 60 * (30 - (15 * 80) / Math.hypot(95.6, 15) - 0.7);
+    const below = 6 * 60 * (30 - 15 + (3 * 0.59) / 0.807);
+    expect(enclosedVolume(surface(versionOf('muscle')))! / (cuff + below)).toBeCloseTo(1, 1);
+    expect(volumeOf()).toBeLessThan(9.3);
+    expect(toast.info).not.toHaveBeenCalledWith(expect.stringContaining('no separate part'));
     const [whole, label] = [volumeOf(), currentStage().operations.at(-1)!.metrics[0].label];
     expect(label).toBe('Reflected volume');
 

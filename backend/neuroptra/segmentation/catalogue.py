@@ -140,10 +140,20 @@ BY_KEY: dict[str, StructureInfo] = {item.key: item for item in STRUCTURES}
 # only if the name says nothing more specific. The structure is "custom" when the catalogue has none for it.
 # Only the identifier of a case, with which NeurOptra begins the names of its own files, does not count.
 
-# Something that is not the structure although it is named after it, such as "excision of brain"
+# Something that is not the structure although it is named after it, such as "excision of brain". "No" and
+# "wo" leave something out only between two words, and not in "tumor no 2"
 _ABSENT = re.compile(
     r"\b(excisions?|resect\w*|cavit(y|ies)|cysts?|defects?|removed|minus|without|not|margins?|distance|"
-    r"burr|craniotomy|implants?|electrodes?|catheters?|shunts?|screws?|h(a?)ematoma\w*|non(?! enhanc))\b"
+    r"burr|craniotomy|implants?|electrodes?|catheters?|shunts?|screws?|h(a?)ematoma\w*|non(?! enhanc)|"
+    r"excl|exclud\w*|(?<=\w )(no(?! \d)|w ?o)(?= \w))\b"
+)
+# In "Patient no. K17", "Metastasis no III" and "Lesion no B" it stands for a number and leaves nothing out.
+# So it does in "Case no Smith", unless something that a mask can show follows
+_NUMBER = re.compile(
+    r"(?<![a-z0-9])(?:no\.(?=[\s_]+[a-z0-9]|[a-z]*\d)"
+    r"|no(?=[\s_-]+(?:[a-z]*\d|(?:[ivx]+|[a-km-qs-z])(?![a-z0-9])))"
+    r"|(?P<whose>patient|pat|case|study|mrn|id)[\s_-]+no(?=[\s_-]+(?P<then>[a-z]+)))",
+    re.IGNORECASE,
 )
 # Of the patterns in each of these lists the first match wins, so specific entries come first
 _FINDINGS: tuple[tuple[str, str], ...] = (
@@ -425,9 +435,23 @@ def _title(name: str) -> str | None:
     return title if numbered and named else None
 
 
+def without_number_sign(name: str) -> str:
+    """A name without "no" where that stands for "number", so that nobody reads it as "without"."""
+
+    def shorter(found: re.Match[str]) -> str:
+        whose, then = found["whose"], (found["then"] or "").lower()
+        known = _structure([then]) != "custom" or _any_of(_OTHER_PARTS, [then])
+        return found[0] if whose and (known or _any_of(_OTHER_FINDINGS, [then])) else whose or " "
+
+    return _NUMBER.sub(shorter, name)
+
+
 def structure_from_name(name: str) -> str:
     """Best guess of the structure behind a file or segment name; ``custom`` when unsure."""
     name = name[:1000]  # one in a file can have any length, and the time may grow with the square of it
-    if re.match(r"[\W_]*(?:(?:no(?![\W_]*\d)|not|without)(?![a-z])|non[\W_]*tumou?r)", name, re.IGNORECASE):
+    name = without_number_sign(name)
+    if re.match(
+        r"[\W_]*(?:(?:no(?![\W_]*\d)|not|without|w/o)(?![a-z])|non[\W_]*tumou?r)", name, re.IGNORECASE
+    ):
         return "custom"  # "No tumor", but not "No. 3 tumor"
     return _structure(_words(_title(name) or name))

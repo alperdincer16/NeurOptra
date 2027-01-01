@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mesh, Plan } from '@/lib/api/types';
 import { findMesh, loadCase, useCase } from './case';
 import { regroupMesh, renameMesh, reserveMesh } from './objects';
-import { freeName, usePlan } from './plan';
-import { deletePlan, describePlan, duplicatePlan, newPlan, restoreRevision } from './plans';
+import { currentStage, freeName, usePlan } from './plan';
+import { deletePlan, describePlan, duplicatePlan, goToPlan, leaveDeleted, newPlan, restoreRevision } from './plans';
 import { closeWindow, networkDown, note, open, openWindow, otherPlan, planId, startWorking, status, storedData } from './saving.fixtures';
 import { loadPlan, showPlan } from './show-plan';
 import { asked, said, server, they } from './stand-in.fixtures';
@@ -118,7 +118,7 @@ describe('the mark and the name of a plan that is not open', () => {
     they.save(other.id);
     await describePlan(other, { preferred: true });
     expect([marked(), markedThere(), usePlan.getState().meta.preferred]).toEqual([['Plan 1'], ['Plan 1'], true]);
-    expect(said).toEqual(['error: The change was not saved (Somebody else changed this plan in the meantime. The list shows it as it is now. Try again.)']);
+    expect(said).toEqual(['error: The change was not saved (This plan was changed elsewhere in the meantime. The list shows it as it is now. Try again.)']);
     await describePlan(listed(other.id), { preferred: true });
     expect([marked(), markedThere(), usePlan.getState().meta.preferred]).toEqual([['Plan 2'], ['Plan 2'], false]);
   });
@@ -224,6 +224,35 @@ describe('a request about a plan whose answer was lost', () => {
     expect(status()).toBe('saved');
   });
 
+  it.each<[string, () => void, () => void, string]>([
+    ['right after it', () => undefined, () => they.save(planId()!), 'Saved as version 3. A newer version was stored since. That one is open now, and both are in the list.'],
+    ['right before it', () => they.save(planId()!), () => undefined, 'Saved as version 4. The state before is still in the list.'],
+  ])('has restored the version, also when a colleague has stored the plan %s', async (_, before, after, kept) => {
+    const id = await open(server.anatomy('skull', 'Skull'));
+    note('Second version');
+    await save();
+    server.state.before = (request) => void (request === `POST /plans/${id}/restore` && before());
+    server.state.after = (request) => (request === `POST /plans/${id}/restore` ? (after(), networkDown()) : undefined);
+    await restoreRevision(1);
+    expect([said, usePlan.getState().meta.revision]).toEqual([[`success: Version 1 restored (${kept})`], 4]);
+  });
+
+  it('says so as well when the answer arrives and a colleague was faster than what is opened then', async () => {
+    const id = await open(server.anatomy('skull', 'Skull'));
+    note('Second version');
+    await save();
+    server.state.after = (request) => void (request === `POST /plans/${id}/restore` && they.save(id));
+    await restoreRevision(1);
+    expect([said, usePlan.getState().meta.revision]).toEqual([['success: Version 1 restored (Saved as version 3. A newer version was stored since. That one is open now, and both are in the list.)'], 4]);
+  });
+
+  it('has not restored the version when only colleagues have stored the plan since', async () => {
+    const id = await open(server.anatomy('skull', 'Skull'));
+    server.state.before = (request) => (request === `POST /plans/${id}/restore` ? (they.save(id), networkDown()) : undefined);
+    await restoreRevision(1);
+    expect(said).toEqual(['error: The version was not restored (The server cannot be reached. Check the connection.)']);
+  });
+
   it('has deleted the plan', async () => {
     await open(server.anatomy('skull', 'Skull'));
     const other = await otherPlan();
@@ -232,6 +261,99 @@ describe('a request about a plan whose answer was lost', () => {
     loseAnswer(`DELETE /plans/${other}`);
     await deletePlan(listed(other));
     expect([useCase.getState().plans.map((plan) => plan.name), said]).toEqual([['Plan 1'], []]);
+  });
+
+  it.each(['open', 'not open'])('is not called undeleted while nobody can tell, for a plan that is %s', async (which) => {
+    const id = await open(server.anatomy('skull', 'Skull'));
+    const other = await otherPlan();
+    await loadCase('case', 'surgeon');
+    const deleted = which === 'open' ? id : other;
+    asked.answer = true;
+    server.state.after = (request) => {
+      if (request !== `DELETE /plans/${deleted}`) return undefined;
+      server.state.before = networkDown;
+      return networkDown();
+    };
+    await deletePlan(listed(deleted));
+    expect(said).toEqual(['warn: The server did not answer (It is not known whether the plan was deleted. Look at the list when the connection is back.)']);
+    expect([planId(), useCase.getState().plans.length, server.plans.size]).toEqual([id, 2, 1]);
+    // Work on the open one is not lost: it is asked about as soon as the server says that the plan has gone.
+    Object.assign(server.state, { before: null, after: null });
+    note('Later');
+    await save();
+    expect([status(), usePlan.getState().conflict?.kind, currentStage().notes]).toEqual(which === 'open' ? ['conflict', 'deleted', 'Later'] : ['saved', undefined, 'Later']);
+  });
+});
+
+describe('what takes the place of an open plan that was deleted', () => {
+  beforeEach(startWorking);
+  /** Three more plans in this order, of which the second was changed last. The `damaged` ones cannot be read. */
+  async function among(...damaged: string[]): Promise<string> {
+    const id = await open(server.anatomy('skull', 'Skull'));
+    for (const name of ['Early', 'Latest', 'Middle']) {
+      const plan = server.plans.get(await otherPlan())!;
+      plan.name = name;
+      for (let i = 0; i < { Early: 0, Latest: 3, Middle: 1 }[name]!; i++) they.save(plan.id);
+      if (damaged.includes(name)) Object.assign(plan.data, { acpc: { ac: null } });
+    }
+    await loadCase('case', 'surgeon');
+    asked.answer = true;
+    return id;
+  }
+  const isGone = (why: string): string => `error: No other plan could be opened (${why} “Plan 1” no longer exists, and its steps are not stored. A new plan is open instead.)`;
+  const unreadable = (name: string): string => `“${name}” cannot be opened. Parts of it are missing, or it was made with another version of NeurOptra. The stored plan has not been changed.`;
+  const ways: [string, (id: string) => Promise<void>][] = [
+    ['here', (id) => deletePlan(listed(id))],
+    ['elsewhere', async (id) => {
+      note('Mine');
+      they.removePlan(id);
+      await save();
+      await leaveDeleted();
+    }],
+  ];
+
+  describe.each(ways)('%s', (_, leave) => {
+    it.each<[string[], string]>([
+      [[], 'Latest'],
+      [['Latest'], 'Middle'],
+      [['Latest', 'Middle'], 'Early'],
+    ])('is the one that was changed last of those that can be read (damaged: %j)', async (damaged, opened) => {
+      await leave(await among(...damaged));
+      expect([usePlan.getState().meta.name, status(), said]).toEqual([opened, 'saved', []]);
+    });
+
+    it('is a new plan when none of them can be read', async () => {
+      await leave(await among('Early', 'Latest', 'Middle'));
+      expect([planId(), status(), said]).toEqual([null, 'saved', [isGone(unreadable('Early'))]]);
+    });
+
+    it('is a new plan at once when the server does not answer', async () => {
+      const id = await among();
+      server.state.before = (request) => (request.startsWith('GET /plans/') ? networkDown() : undefined);
+      await leave(id);
+      expect([planId(), said]).toEqual([null, [isGone('The server cannot be reached. Check the connection.')]]);
+      expect(server.state.requests.filter((request) => request.startsWith('GET /plans/'))).toHaveLength(1);
+    });
+  });
+
+  it('is the next one when the one before was deleted as well in the meantime', async () => {
+    const id = await among();
+    they.removePlan(useCase.getState().plans.find((plan) => plan.name === 'Latest')!.id);
+    await deletePlan(listed(id));
+    expect([usePlan.getState().meta.name, said]).toEqual(['Middle', []]);
+  });
+
+  it('is what the person has chosen meanwhile', async () => {
+    const id = await among('Latest');
+    const latest = useCase.getState().plans.find((plan) => plan.name === 'Latest')!;
+    const held = server.hold(`GET /plans/${latest.id}`);
+    const deleting = deletePlan(listed(id));
+    await held.arrived;
+    const chosen = goToPlan(useCase.getState().plans.find((plan) => plan.name === 'Early')!.id);
+    held.release();
+    expect(await chosen).toBe(true);
+    await deleting;
+    expect([usePlan.getState().meta.name, said]).toEqual(['Early', []]);
   });
 });
 
@@ -248,7 +370,7 @@ describe('a newer version of the open plan that somebody else has stored', () =>
     const id = await opened();
     expect(await ensureStored()).toBe(id);
     they.save(id, (data) => ({ ...data, stages: data.stages.map((stage) => ({ ...stage, name: 'Renamed by a colleague' })) }));
-    await expect(ensureStored()).rejects.toThrow('Somebody else has stored a newer version of this plan. Look at it first, then try again.');
+    await expect(ensureStored()).rejects.toThrow('A newer version of this plan was stored elsewhere. Look at it first, then try again.');
     expect([usePlan.getState().document.data.stages[0].name, usePlan.getState().meta.revision, status()]).toEqual(['Renamed by a colleague', 2, 'saved']);
     expect(said).toEqual(['info: A newer version of this plan is open (It was stored elsewhere in the meantime. You had not changed anything here since you last saved.)']);
     expect(await ensureStored()).toBe(id);
@@ -261,7 +383,7 @@ describe('a newer version of the open plan that somebody else has stored', () =>
     they.save(id);
     await restoreRevision(1);
     expect([server.plans.get(id)!.revision, usePlan.getState().meta.revision]).toEqual([3, 3]);
-    expect(said.at(-1)).toBe('error: The version was not restored (Somebody else has stored a newer version of this plan. Look at it first, then try again.)');
+    expect(said.at(-1)).toBe('error: The version was not restored (A newer version of this plan was stored elsewhere. Look at it first, then try again.)');
   });
 
   it('needs no look when a colleague has only marked the plan', async () => {
