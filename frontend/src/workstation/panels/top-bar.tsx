@@ -39,7 +39,7 @@ export function TopBar() {
     <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-2 max-[899px]:gap-0.5 max-[899px]:px-1">
       <BackLink href={record ? `/cases/${record.id}` : '/cases'} />
       <div className="min-w-22 max-w-72 leading-tight" title={record ? `${record.name} (${record.case_identifier})` : undefined}>
-        <p className="truncate text-[13px] font-semibold">{record?.name}</p>
+        <h1 className="truncate text-[13px] font-semibold">{record?.name}</h1>
         <p className="num truncate text-[11px] text-faint">{record?.case_identifier}</p>
       </div>
       {record?.contains_phi && (
@@ -208,10 +208,10 @@ export function toggleFullscreen(): void {
 
 /** Tools of the active mode, and in a small window the way to their settings. */
 export const ToolBar = () => (
-  <div className="flex h-10 shrink-0 items-center border-b border-line bg-surface">
+  <section aria-label="Tools of this mode" className="flex h-10 shrink-0 items-center border-b border-line bg-surface">
     <Tools />
     <OpenSettings />
-  </div>
+  </section>
 );
 
 function Tools() {

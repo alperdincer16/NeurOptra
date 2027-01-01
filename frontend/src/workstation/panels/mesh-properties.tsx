@@ -162,7 +162,7 @@ function SizeTable({ now, original, simulated }: { now: Size | null; original: S
   return (
     <table className="w-full text-[13px]">
       <thead className="text-xs text-dim">
-        <tr><th />{original && <th className="pb-1 text-right font-normal">Original</th>}<th className={clsx('pb-1 text-right font-normal', simulated && 'text-sim')}>{simulated ? 'Simulated' : 'Now'}</th>{original && <th className="pb-1 text-right font-normal">Change</th>}</tr>
+        <tr><td />{original && <th className="pb-1 text-right font-normal">Original</th>}<th className={clsx('pb-1 text-right font-normal', simulated && 'text-sim')}>{simulated ? 'Simulated' : 'Now'}</th>{original && <th className="pb-1 text-right font-normal">Change</th>}</tr>
       </thead>
       <tbody>
         {row('Volume', original?.volumeMm3, now?.volumeMm3, formatVolume, 1000, 2)}

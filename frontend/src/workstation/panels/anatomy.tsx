@@ -143,7 +143,7 @@ function ImageRow({ series }: { series: Series }) {
     <Row selected={active} onClick={show}>
       <button type="button" data-name aria-current={active || undefined} title={series.description} onClick={(e) => { e.stopPropagation(); show(); }} className="min-w-0 flex-1 truncate rounded-sm text-left">
         <span className="font-medium">{name}</span>
-        <span className="ml-1.5 text-faint">{name === series.description ? '' : series.description}</span>
+        <span className="ml-1.5 text-dim">{name === series.description ? '' : series.description}</span>
       </button>
       {!active && (
         <span className={clsx('flex shrink-0', !overlaid && WHILE_USED)}>

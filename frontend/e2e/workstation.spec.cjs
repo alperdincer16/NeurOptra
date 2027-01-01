@@ -54,6 +54,13 @@ test.describe('a planning session', () => {
   });
   test.afterAll(() => page.close());
 
+  test('a screen reader finds the case, the views, the panels and the tools', async () => {
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(/glioma/);
+    await expect(page.getByRole('main', { name: 'Views' }).getByLabel('Axial view')).toBeVisible();
+    for (const panel of ['Anatomy panel', 'Properties panel', 'Timeline']) await expect(page.getByRole('complementary', { name: panel })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Tools of this mode' }).getByRole('toolbar', { name: 'Tools' })).toBeVisible();
+  });
+
   test('a point chosen in one view is shown in all, and distances are true to size', async () => {
     await clickIn('Axial', 0.45, 0.4);
     const first = await crosshair();

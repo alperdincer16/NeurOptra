@@ -110,7 +110,7 @@ function Desk() {
           {beside.left && <Separator className={upright} />}
           <Panel id="middle" minSize="30%" className="relative">
             <Group id="np-desk-rows" orientation="vertical" defaultLayout={vertical.defaultLayout} onLayoutChanged={vertical.onLayoutChanged}>
-              <Panel id="views" minSize="30%" className="relative"><Viewport /><BusyOverlay /></Panel>
+              <Panel id="views" minSize="30%" className="relative"><main aria-label="Views" className="size-full"><Viewport /><BusyOverlay /></main></Panel>
               {open.bottom && <Separator className={level} />}
               {open.bottom && <Panel id="bottom" data-testid="bottom-room" defaultSize="176px" minSize="110px" maxSize="60%" groupResizeBehavior="preserve-pixel-size"><Room panel="bottom" desk={desk} /></Panel>}
             </Group>
