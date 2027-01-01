@@ -10,17 +10,20 @@ import { formatRelative, plural } from '@/lib/format';
  */
 export async function removePlan(seen: Plan, onList: (plans: Plan[]) => void): Promise<boolean> {
   for (let plan = seen; ; ) {
+    let refused: ApiError;
     try {
       await api.plans.remove(plan.id, plan.revision);
       return true;
     } catch (cause) {
-      // Not found: the list tells whether somebody else has deleted the plan.
-      if (!(cause instanceof ApiError) || (cause.code !== 'revision_conflict' && cause.status !== 404)) throw cause;
+      // Not found, or no answer: the list tells whether the plan is gone.
+      if (!(cause instanceof ApiError) || (cause.code !== 'revision_conflict' && cause.status !== 404 && cause.status !== 0 && cause.status < 500)) throw cause;
+      refused = cause;
     }
     const plans = await api.plans.list(plan.case_id);
     onList(plans);
     const now = plans.find((other) => other.id === seen.id);
     if (!now) return true;
+    if (now.revision === plan.revision) throw refused;
     const [last] = await api.plans.versions(now.id);
     const ok = await confirm({
       title: `“${now.name}” was changed`,

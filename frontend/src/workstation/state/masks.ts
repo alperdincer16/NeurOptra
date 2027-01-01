@@ -28,7 +28,7 @@ import { removedHere } from '../masks/rows';
 import { refusal, unsure, upload, type Refusal } from '../masks/uploads';
 import { hasSession, session } from '../session';
 import { redrawSlices } from '../views/panes';
-import { findSeries, putSegmentation, useCase } from './case';
+import { findSeries, putMesh, putSegmentation, useCase } from './case';
 import { maskHistory, useMaskHistory } from './history';
 import { busy } from './operations';
 import { frameOf, setView, sliceAxes, view, type SliceKind } from './view';
@@ -82,7 +82,12 @@ const stillOpen = (opened: ReturnType<typeof session>): boolean => hasSession() 
 export function putAnswer(answer: Segmentation): void {
   const known = row(answer.id);
   if (!known) return;
-  if (known.version <= answer.version) return putSegmentation(answer);
+  if (known.version <= answer.version) {
+    putSegmentation(answer);
+    // Whether the surface that the case has now shows these voxels, which need not be the one that was built last
+    if (known.version < answer.version && answer.mesh_id) void api.meshes.get(answer.mesh_id).then((mesh) => row(answer.id)?.version === answer.version && putMesh(mesh), () => undefined);
+    return;
+  }
   const series = findSeries(known.series_id);
   if (series) void session().masks.load(known, series).catch(() => undefined);
 }

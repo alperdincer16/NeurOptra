@@ -162,7 +162,7 @@ def test_what_an_algorithm_said_does_not_describe_what_somebody_has_drawn_elsewh
     """Its confidence and its limits are those of voxels that are all gone."""
     browser, case, series = scanned
     found = make(browser, case, series, method)
-    what = "an imported mask" if method == "imported" else "an automatic result"
+    what = {"automated": "an automatic result", "estimated": "an estimate"}.get(method, "an imported mask")
     replaced = {"method": "edited", "edited_fraction": 1.0, "algorithm": None, "confidence": None}
     replaced |= {"limitations": [f"It began as {what}. Nothing of that is left."]}
 

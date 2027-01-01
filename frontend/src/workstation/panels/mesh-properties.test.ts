@@ -71,7 +71,7 @@ const corrected = (more: Partial<MeshVersion> = {}): Partial<Mesh> => {
 
 /** A tumor that is selected, in a case of this person or one that is shared with them */
 async function open(more: Partial<Mesh> = {}, permission: Case['permission'] = 'owner'): Promise<void> {
-  await openBench({ tumor: icosphere(10, 8) }, [structure('tumor', { original_version: VERSION, current_version: VERSION, source_method: 'automated', owner_only: false, source_edited_fraction: null, ...REVIEWED, ...more })]);
+  await openBench({ tumor: icosphere(10, 8) }, [structure('tumor', { case_id: 'case', original_version: VERSION, current_version: VERSION, source_method: 'automated', owner_only: false, source_edited_fraction: null, ...REVIEWED, ...more })]);
   await session().meshes.put('tumor-v2', icosphere(10.5, 8));
   useCase.setState({ case: { id: 'case', permission } as Case, readOnly: permission === 'view', segmentations: [MASK] });
   setView({ mode: 'edit' });
@@ -406,4 +406,20 @@ it('gives the size of a flap as it was before folding, which changes it', async 
   expect(said()).toMatch(/Volume as folded ?4\.80 mL/);
   // Folding starts from the shape it was cut with, so it would undo the second cut.
   expect(said()).toContain('Another tool has changed this flap since it was folded, so it keeps its angle.');
+});
+
+describe('a surface that its series has left behind', () => {
+  it('does not offer a mask that is not there', async () => {
+    await open({ outdated: true });
+    expect(read()).toContain('Create the surface again to bring both together.');
+    const gone = { outdated: true, segmentation_id: null, review_status: null };
+    await open({ ...gone, origin: 'imported' });
+    expect(read()).toMatch(/Not in the right place Its series was moved after it was made or imported, so it lies where the series lay before\. Import it again\./);
+    await open(gone);
+    expect(read()).toMatch(/so it lies where the series lay before\. (?!Import)/);
+    for (const origin of ['imported', 'imaging'] as const) {
+      await open({ ...gone, origin });
+      expect(read()).not.toMatch(/Open mask|Create the surface again/);
+    }
+  });
 });

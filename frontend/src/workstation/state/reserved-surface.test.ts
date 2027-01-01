@@ -49,7 +49,7 @@ const storedShape = (): string | undefined => server.versions.get(storedData().s
 const first = { id: 'skull-v1', kind: 'original' as const, number: 1 };
 
 describe('a correction that is in the case already', () => {
-  const KEPT = 'warn: The case keeps your correction of “Skull” (Only the owner of the case may change this surface now. This plan goes on showing the surface from before it.)';
+  const KEPT = 'warn: The case keeps your correction of “Skull” (Only the owner of the case may change this surface. You had undone the correction after it was stored. The plan shows the surface as it was before.)';
 
   it('stays there when it is undone, and the plan is stored with the surface that it shows', async () => {
     await open(server.anatomy('skull', 'Skull'));
@@ -142,7 +142,7 @@ it('a correction that is done again after its undo was stored is shown by the pl
   note('Plan');
   await autosave();
   expect([status(), storedShape(), server.current('skull'), storedData().stages[0].notes]).toEqual(['saved', 'smoothed', 'skull', 'Plan']);
-  expect(said).toEqual(['warn: The case keeps the earlier surface of “Skull” (Only the owner of the case may change this surface now. This plan goes on showing your correction.)']);
+  expect(said).toEqual(['warn: The case keeps the earlier surface of “Skull” (Only the owner of the case may change this surface. The plan goes on showing your correction.)']);
 });
 
 describe('a correction that the case has refused', () => {
@@ -157,7 +157,7 @@ describe('a correction that the case has refused', () => {
     await craniotomy();
     note('Plan');
     await autosave();
-    expect([status(), findMesh('skull')!.owner_only, server.current('skull')]).toEqual(['failed', true, 'skull']);
+    expect([status(), findMesh('skull')!.owner_only, server.current('skull')]).toEqual(['conflict', true, 'skull']);
     await restoreVersion(first, 'skull');
     await autosave();
     expect([status(), baseVersion('skull'), storedData().stages[0].notes, server.current('skull')]).toEqual(['saved', 'skull-v1', 'Plan', 'skull']);

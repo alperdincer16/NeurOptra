@@ -1,12 +1,12 @@
 /** What the server knows about the open case, plus meshes made here that are not stored yet. */
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
-import { api, ApiError, isJobActive, waitForJob } from '@/lib/api/client';
+import { api, ApiError, waitForJob } from '@/lib/api/client';
 import { OWNER_DELETES, OWNER_ONLY } from '@/lib/labels';
 import { maskEdits } from '../masks/edits';
 import { refreshRows, removedHere } from '../masks/rows';
 import { finalId } from './ids';
-import type { Case, Job, Mesh, MeshVersion, Plan, Registration, ReviewStatus, Segmentation, Series, StructureInfo, SystemCapabilities, Tractogram } from '@/lib/api/types';
+import type { Case, Job, Mesh, MeshVersion, Plan, Registration, Segmentation, Series, StructureInfo, SystemCapabilities, Tractogram } from '@/lib/api/types';
 
 export interface CaseState {
   status: 'loading' | 'ready' | 'error';
@@ -51,6 +51,8 @@ export function fromImages(mesh: Mesh): Mesh | undefined {
   return root;
 }
 export const findSeries = (id: string | null): Series | undefined => useCase.getState().series.find((series) => series.id === id);
+/** Whether a record belongs to the open case. An answer can arrive when another case is open by now, or none: it changes nothing there. */
+export const ofOpenCase = ({ case_id }: { case_id: string }): boolean => case_id === useCase.getState().case?.id;
 
 export { OWNER_ONLY };
 /** Whether the owner of the case has kept a surface to themselves, and this person is somebody else. */
@@ -110,18 +112,59 @@ export async function loadCase(id: string, role: string): Promise<void> {
     status: 'ready', error: null, case: record, role, readOnly: onlyView(record, role) !== null, ended: null,
     series, segmentations, meshes, tractograms, registrations, plans, structures, system, jobs,
   });
-  for (const job of jobs) void track(job);
+  for (const job of jobs) void track(job).catch(() => undefined);
 }
 
-/** Follows a job in the background and refreshes what it produced. */
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/** Asks until the server answers, as long as the case of a job is open. What it refuses is thrown. */
+async function untilAnswered<R>(job: Job, ask: () => Promise<R>, unanswered: (error: ApiError) => void = () => undefined): Promise<R | null> {
+  for (let wait = 1000; ; wait = Math.min(wait * 2, 15_000)) {
+    try {
+      return await ask();
+    } catch (error) {
+      if (!ofOpenCase(job)) return null;
+      if (!(error instanceof ApiError) || (error.status !== 0 && error.status < 500)) throw error;
+      unanswered(error);
+    }
+    await pause(wait);
+  }
+}
+/** Jobs that have just ended, while what they have made is being read */
+const ending = new Set<Job>();
+/** Whether a surface comes from a job of this window that has just ended. */
+export const isJustBuilt = (versionId: string): boolean => [...ending].some(({ kind, result }) => kind === 'mesh' && result?.mesh_version_id === versionId);
+
+/**
+ * Follows a job in the background and refreshes what it produced. Only the server knows how it ended: after an
+ * interruption it is asked again. Gives the last that is known when another case was opened meanwhile.
+ */
 export async function track(job: Job): Promise<Job> {
-  const put = (next: Job) => useCase.setState((s) => ({ jobs: [next, ...s.jobs.filter((j) => j.id !== next.id)] }));
+  let last = job;
+  const put = (next: Job) => {
+    last = next;
+    if (ofOpenCase(job)) useCase.setState((s) => ({ jobs: [next, ...s.jobs.filter((j) => j.id !== next.id)] }));
+  };
+  // What has ended leaves the list. A failure stays there until it is dismissed.
+  const leave = () => useCase.setState((s) => ({ jobs: s.jobs.filter((j) => j.id !== job.id) }));
   put(job);
-  const open = useCase.getState().case?.id;
-  const done = await waitForJob(job.id, put);
-  if (useCase.getState().case?.id !== open) return done;
-  await refreshImagery();
-  useCase.setState((s) => ({ jobs: s.jobs.filter((j) => isJobActive(j) || j.id === done.id || j.status === 'failed') }));
+  const done = await untilAnswered(job, () => waitForJob(job.id, put)).catch((error: unknown) => {
+    leave();
+    throw error;
+  });
+  if (!done || !ofOpenCase(job)) return last;
+  if (done.status !== 'failed') leave();
+  ending.add(done);
+  let isSaid = false;
+  try {
+    await untilAnswered(job, refreshImagery, ({ message }) => {
+      if (!isSaid) toast.warn('The latest results are not shown yet', { description: `${message} They are loaded as soon as the server answers.` });
+      isSaid = true;
+    });
+  } catch (error) {
+    toast.error('The latest results could not be loaded', error);
+  } finally {
+    ending.delete(done);
+  }
   return done;
 }
 
@@ -157,25 +200,28 @@ export const isBuilt = ({ origin, original_version, current_version: { id, quali
  * The review of the current surface of a structure, from that of its segmentation. A surface that was built from a mask is
  * reviewed with it, one that a person corrected since has a review of its own. The server says the same.
  */
-function reviewWith(mesh: Mesh, mask: ReviewStatus, outdated: boolean): Pick<Mesh, 'review_status' | 'changed_since_review' | 'reviewed_by' | 'reviewed_at'> {
+function reviewWith(mesh: Mesh, mask: Pick<Segmentation, 'review_status' | 'structure'> | undefined, outdated: boolean): Pick<Mesh, 'review_status' | 'changed_since_review' | 'reviewed_by' | 'reviewed_at'> {
   const none = { changed_since_review: false, reviewed_by: null, reviewed_at: null };
   if (outdated) return { ...none, review_status: 'unreviewed' };
-  if (isBuilt(mesh)) return { ...none, review_status: mask };
+  const status = mask?.review_status ?? 'unreviewed';
+  // An approval says that the voxels are one structure. It says nothing about a surface that is called another one
+  if (isBuilt(mesh)) return { ...none, review_status: status === 'approved' && (mask?.structure ?? mesh.structure) !== mesh.structure ? 'unreviewed' : status };
   if (mesh.reviewed_at) return { ...none, review_status: 'approved', reviewed_by: mesh.reviewed_by, reviewed_at: mesh.reviewed_at };
-  return { ...none, review_status: 'unreviewed', changed_since_review: mask !== 'unreviewed' };
+  return { ...none, review_status: 'unreviewed', changed_since_review: status !== 'unreviewed' };
 }
 /** A structure whose current surface becomes another one here. What was approved of the surface before does not hold for it. */
 export function withSurface(mesh: Mesh, version: MeshVersion, mask = useCase.getState().segmentations.find(({ id }) => id === mesh.segmentation_id)): Mesh {
   const next = { ...mesh, current_version: version, reviewed_by: null, reviewed_at: null };
-  return { ...next, ...(mesh.review_status && reviewWith(next, mask?.review_status ?? 'unreviewed', mesh.outdated)) };
+  return { ...next, ...(mesh.review_status && reviewWith(next, mask, mesh.outdated)) };
 }
 export const putSegmentation = (segmentation: Segmentation): void =>
   useCase.setState((s) => {
+    if (!ofOpenCase(segmentation)) return s;
     const surface = s.meshes.find((mesh) => mesh.id === segmentation.mesh_id);
     const sameVoxels = s.segmentations.find((other) => other.id === segmentation.id)?.version === segmentation.version;
-    // The segmentation knows this of the surface that was built last. An earlier one that was chosen again stays out of date.
-    const outdated = segmentation.mesh_outdated || (sameVoxels && !!surface?.outdated);
-    const now = surface && { outdated, ...reviewWith(surface, segmentation.review_status, outdated) };
+    // The segmentation knows this of the surface that was built last. The case can have an earlier one: with other voxels only the server can say that it is not out of date.
+    const outdated = !!surface && (sameVoxels ? surface.outdated : segmentation.mesh_outdated || surface.outdated);
+    const now = surface && { outdated, ...reviewWith(surface, segmentation, outdated) };
     const changed = now && Object.entries(now).some(([key, value]) => surface[key as keyof Mesh] !== value);
     return {
       segmentations: s.segmentations.some((other) => other.id === segmentation.id)
@@ -185,7 +231,7 @@ export const putSegmentation = (segmentation: Segmentation): void =>
     };
   });
 export const putMesh = (mesh: Mesh): void =>
-  useCase.setState((s) => ({ meshes: s.meshes.some((other) => other.id === mesh.id) ? s.meshes.map((other) => (other.id === mesh.id ? mesh : other)) : [...s.meshes, mesh] }));
+  useCase.setState((s) => (!ofOpenCase(mesh) ? s : { meshes: s.meshes.some((other) => other.id === mesh.id) ? s.meshes.map((other) => (other.id === mesh.id ? mesh : other)) : [...s.meshes, mesh] }));
 /** The plans that others have made, renamed, marked or deleted since the list was read. */
 export async function refreshPlans(): Promise<void> {
   const id = caseId();
@@ -204,6 +250,7 @@ export async function refreshPlans(): Promise<void> {
 /** What the server says about a plan. At most one is preferred: when this one is, the others are not any more. */
 export const putPlan = (plan: Plan): void =>
   useCase.setState((s) => {
+    if (!ofOpenCase(plan)) return s;
     const header = { ...plan, data: null };
     const others = plan.is_preferred ? s.plans.map((other) => ({ ...other, is_preferred: false })) : s.plans;
     return { plans: others.some((other) => other.id === plan.id) ? others.map((other) => (other.id === plan.id ? header : other)) : [...others, header] };

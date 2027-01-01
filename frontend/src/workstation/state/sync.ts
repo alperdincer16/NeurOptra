@@ -10,11 +10,11 @@ import { confirm, toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Plan, PlanData } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
-import { caseId, checkAccess, putPlan, refreshPlans, takeRefusal, useCase } from './case';
+import { caseId, checkAccess, findMesh, isReserved, OWNER_ONLY, putPlan, refreshPlans, takeRefusal, useCase } from './case';
 import { Again, decideCorrection, disputedIn, dropShapes, dropStructure, forgetCorrections, Missing, noAnswer, noteStored, settle, storeGeometry, takeBack, withdraw } from './corrections';
 import { withFinalIds } from './ids';
 import { pending, useBusy } from './operations';
-import { usePlan, type Conflict, type PlanDocument, type PlanMeta } from './plan';
+import { inOneLine, usePlan, type Conflict, type PlanDocument, type PlanMeta } from './plan';
 import { referencedIds } from './plan-data';
 import { absent, ownShapes, type LeftOut } from './rescue';
 import { loadPlan, openedAs, showPlan } from './show-plan';
@@ -51,6 +51,8 @@ const nothingKnown = () => {
     givenUp: null as Content | null,
     /** The plan as it is when it differs from the stored one only because it followed the case: nobody here has changed anything */
     followed: null as string | null,
+    /** The reference series of the case when the plan was opened, which its positions are relative to */
+    reference: useCase.getState().case?.reference_series_id ?? undefined,
   };
 };
 let known = nothingKnown();
@@ -91,6 +93,11 @@ export function startAutosave(): () => void {
     // The person may change the case again: what had to wait is stored.
     useCase.subscribe((state, before) => before.readOnly && !state.readOnly && hasUnsaved() && void save()),
     useCase.subscribe((state, before) => state.plans !== before.plans && followMark()),
+    // The owner lets others change the structure again.
+    useCase.subscribe((state, before) => {
+      const { status, conflict, document } = usePlan.getState();
+      if (state.meshes !== before.meshes && status === 'conflict' && conflict?.kind === 'correction' && !disputedIn(document)) goOn();
+    }),
   ];
   const warn = (event: BeforeUnloadEvent) => {
     if (hasUnsaved() || pending.current) event.preventDefault();
@@ -127,10 +134,12 @@ export const hasUnsaved = (): boolean => {
 export const unsavedSteps = (): string[] => [...new Set(usePlan.getState().past.filter((entry) => !known.steps.has(entry.id)).map((entry) => entry.label))];
 /** Whether the user has agreed to lose what is not stored of the plan as it is now. Ids can have become final since. */
 export const isGivenUp = (): boolean => known.givenUp !== null && contentsOf(withFinalIds(known.givenUp)) === contents();
+/** Whether nobody here has changed anything that is not stored. What the plan took over from the case, it takes over again when it is opened. */
+export const hasOnlyFollowed = (): boolean => known.followed !== null && known.followed === contents();
 
 /** For what the plan takes over from the case. As long as nothing else is new here, a newer version of the plan simply takes its place. */
 export function following(change: () => void): void {
-  const isFollowed = usePlan.getState().status === 'saved' || (known.followed !== null && known.followed === contents());
+  const isFollowed = usePlan.getState().status === 'saved' || hasOnlyFollowed();
   change();
   if (isFollowed) known.followed = contents();
 }
@@ -194,7 +203,22 @@ export async function ensureStored(): Promise<string> {
   const { meta, saveError } = usePlan.getState();
   const { readOnly, ended } = useCase.getState();
   if (!meta.id || hasUnsaved()) throw new Error(ended ?? saveError ?? (readOnly ? 'This case has no saved plan yet, and you can only view it.' : 'The plan could not be saved.'));
+  await takeNewer();
   return meta.id;
+}
+/** Everything here is stored, so saving has not found out whether somebody else stored the plan since. Their version is opened, and whoever asked for something looks at it first. */
+async function takeNewer(): Promise<void> {
+  await refreshPlans();
+  const { id, revision } = usePlan.getState().meta;
+  const listed = useCase.getState().plans.find((plan) => plan.id === id);
+  if (!listed || listed.revision <= revision) return;
+  following(() => undefined); // nothing is new here, so that version simply takes the place of this one
+  const plan = opened;
+  let same = true;
+  await alone(async () => {
+    same = await compare({ gone: () => plan !== opened, renewed: false });
+  });
+  if (!same) throw new Error(usePlan.getState().saveError ?? 'Somebody else has stored a newer version of this plan. Look at it first, then try again.');
 }
 
 /**
@@ -227,6 +251,7 @@ export async function leavePlan(): Promise<boolean> {
       await save();
       continue;
     }
+    if (hasOnlyFollowed()) return true;
     const ok = await confirm({
       title: `“${meta.name}” is not saved`,
       body: `${useCase.getState().ended ?? saveError ?? 'The latest changes are not stored yet.'} If you go on, ${meta.id ? 'the changes since it was last saved are lost' : 'this plan is lost'}.`,
@@ -378,7 +403,7 @@ function firstContent(data: PlanData): PlanData {
 /** False when another plan was opened meanwhile. The new one exists then, but it is not this one. */
 async function createPlan(content: PlanData, gone: () => boolean): Promise<boolean> {
   const { meta } = usePlan.getState();
-  const body = { name: meta.name, approach: meta.approach ?? undefined, description: meta.description ?? undefined, data: firstContent(content) };
+  const body = { name: meta.name, approach: meta.approach ?? undefined, description: meta.description ?? undefined, data: firstContent(content), reference_series_id: known.reference };
   const others = useCase.getState().plans.map((plan) => plan.id);
   const plan = (known.asked && (await lostPlan(known.asked))) ?? await api.plans.create(caseId(), body).catch((error: unknown) => {
     known.asked = noAnswer(error) ? { name: meta.name, text: textOf(body.data, meta), others } : null;
@@ -470,7 +495,7 @@ async function compare({ gone }: Attempt): Promise<boolean> {
     });
     return true;
   }
-  const onlyFollowed = () => known.followed !== null && known.followed === contents() && !pending.current && !useBusy.getState().label;
+  const onlyFollowed = () => hasOnlyFollowed() && !pending.current && !useBusy.getState().label;
   if (onlyFollowed()) {
     const loaded = await loadPlan(plan.id);
     if (gone()) return false;
@@ -483,7 +508,7 @@ async function compare({ gone }: Attempt): Promise<boolean> {
   return decide({ kind: 'changed' });
 }
 
-async function isOwnRevision(id: string, revision: number): Promise<boolean> {
+export async function isOwnRevision(id: string, revision: number): Promise<boolean> {
   const versions = await api.plans.versions(id);
   return versions.find((version) => version.revision === revision)?.created_by?.id === useAuth.getState().auth?.user?.id;
 }
@@ -494,7 +519,8 @@ const WHY: Record<Conflict['kind'], string> = {
   correction: 'A structure that you corrected here was changed elsewhere in the meantime.',
 };
 function decide(conflict: Conflict): false {
-  usePlan.setState({ status: 'conflict', conflict, saveError: WHY[conflict.kind] });
+  const mesh = conflict.kind === 'correction' ? findMesh(conflict.meshId) : undefined;
+  usePlan.setState({ status: 'conflict', conflict, saveError: mesh && isReserved(mesh) ? `“${mesh.name}” cannot get your correction. ${OWNER_ONLY}` : WHY[conflict.kind] });
   useUi.setState({ dialog: 'conflict' }); // nothing is saved from here on until this is decided
   return false;
 }
@@ -506,7 +532,7 @@ function goOn(): void {
 }
 
 /** The user has chosen between a correction made here (`mine`) and what the case has now of the structure. */
-export async function chooseCorrection(mine: boolean): Promise<void> {
+export async function chooseCorrection(mine: boolean | 'here'): Promise<void> {
   const { status, conflict } = usePlan.getState();
   if (status !== 'conflict' || conflict?.kind !== 'correction') return;
   decideCorrection(conflict.meshId, mine);
@@ -542,7 +568,7 @@ export async function saveAsBranch(name: string): Promise<void> {
     useBusy.setState({ label: null });
   }
   Object.assign(known, { stored: null, sent: new Map(), asked: null, steps: new Set(), preferred: false });
-  usePlan.setState((state) => ({ meta: { ...state.meta, id: null, name, revision: 0, preferred: false }, status: 'dirty', conflict: null, saveError: null }));
+  usePlan.setState((state) => ({ meta: { ...state.meta, id: null, name: inOneLine(name), revision: 0, preferred: false }, status: 'dirty', conflict: null, saveError: null }));
   sayLeft(left);
   await save();
   const { status, saveError, meta } = usePlan.getState();

@@ -321,7 +321,7 @@ describe('the values of an image', () => {
   const ct = { ...makeSeries(DIMS, [1, 1, 2], { id: 'ct' }), description: 'CT head', unit: 'HU', intensity: { min: -1024, max: 3071, p01: -1000, p50: 20, p99: 1200 } } as Series;
   const values = (from: string, to: string) => [from, to].map((label) => by('ariaLabel', label)!.props);
 
-  it.each([[0, 10.4, 2], [-5, 15, 2], [0, 120, 1], [-100, 100, 1], [0, 201, 0]])('are shown as exactly as they differ: %d to %d', async (min, max, decimals) => {
+  it.each([[0, 0.0031, 5], [0, 1, 3], [7, 7, 2], [0, 10.4, 2], [-5, 15, 2], [0, 120, 1], [-100, 100, 1], [0, 201, 0], [0, 4095, 0]])('are shown as exactly as they differ: %d to %d', async (min, max, decimals) => {
     await open({ tumor: filled(FIRST) });
     useCase.setState({ series: [{ ...series, intensity: { min, max, p01: min, p50: (min + max) / 2, p99: max } }] });
     setView({ tool: 'brush' });
@@ -443,6 +443,12 @@ describe('building a surface', () => {
     // A correction that the plan has made and the case has not heard of yet
     usePlan.setState((p) => ({ document: { ...p.document, corrected: { m: 'local-1' } } }));
     expect(offered()[1]).toEqual(['Build again without corrections']);
+    // The one that was built was chosen again in the list of versions: first the case has not heard of it, then it has it.
+    usePlan.setState((p) => ({ document: { ...p.document, corrected: { m: 'v1' } } }));
+    for (const id of ['v2', 'v1']) {
+      is({}, { id, quality: {} });
+      expect(offered()).toEqual(['The surface matches this mask', ['Build again']]);
+    }
     resetPlan();
     is({ mesh_outdated: true }, { id: 'v2', quality: {} });
     expect(offered()).toEqual(['The mask was changed, or its series was moved, after the surface was made', ['Update surface']]);

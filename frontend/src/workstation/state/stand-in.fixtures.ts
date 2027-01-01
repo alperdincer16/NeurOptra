@@ -6,12 +6,12 @@
  *   vi.mock('@/lib/api/client', async (original) => (await import('./stand-in.fixtures')).withStandIn(await original()));
  */
 import { createHash } from 'node:crypto';
-import type { Mesh, MeshVersion, Plan, PlanData } from '@/lib/api/types';
+import type { Job, Mesh, MeshVersion, Plan, PlanData } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { referencedIds } from './plan-data';
 
 interface StoredVersion { id: string; mesh_id: string; number: number; kind: string; label: string; plan_id: string | null; parent_version_id: string | null; shape: string; by: string; at: string }
-interface StoredMesh { id: string; plan_id: string | null; parent_mesh_id: string | null; name: string; structure: string; group: string; origin: string; original: string; current: string; updated: string; deleted: boolean }
+interface StoredMesh { id: string; plan_id: string | null; parent_mesh_id: string | null; name: string; structure: string; group: string; origin: string; original: string; current: string; updated: string; deleted: boolean; /** Only the owner of the case may change it. That is another person here. */ reserved?: boolean; review_status?: Mesh['review_status'] }
 interface StoredPlan { id: string; name: string; description: string | null; approach: string | null; revision: number; preferred: boolean; data: PlanData; by: string; /** Who made each revision */ made: string[] }
 type Hook = null | ((request: string) => unknown);
 type Refusal = new (status: number, code: string, message: string, fields?: { field: string; message: string }[], body?: unknown) => Error;
@@ -23,7 +23,11 @@ const personOf = (id: string) => [ME, THEM].find((person) => person.id === id) ?
 const meshes = new Map<string, StoredMesh>();
 const versions = new Map<string, StoredVersion>();
 const plans = new Map<string, StoredPlan>();
+/** Jobs as the server has them. A test lets them go on. */
+const jobs = new Map<string, Job>();
 const state = {
+  /** The case that everything here belongs to. A test that opens another one gives it another id. */
+  caseId: 'case',
   count: 0,
   time: 0,
   requests: [] as string[],
@@ -56,14 +60,14 @@ const digestOf = (shape: string): string => createHash('sha256').update(shape).d
 const presentVersion = (version: StoredVersion): MeshVersion =>
   ({ ...version, sha256: digestOf(version.shape), volume_ml: 10, created_at: version.at, created_by: personOf(version.by) }) as unknown as MeshVersion;
 const present = (mesh: StoredMesh): Mesh => ({
-  id: mesh.id, case_id: 'case', plan_id: mesh.plan_id, parent_mesh_id: mesh.parent_mesh_id, segmentation_id: null, name: mesh.name, structure: mesh.structure, group: mesh.group,
-  color: '#ffffff', opacity: 1, origin: mesh.origin, source_method: null, source_edited_fraction: null, review_status: null, changed_since_review: false, reviewed_by: null, reviewed_at: null, owner_only: false,
+  id: mesh.id, case_id: state.caseId, plan_id: mesh.plan_id, parent_mesh_id: mesh.parent_mesh_id, segmentation_id: null, name: mesh.name, structure: mesh.structure, group: mesh.group,
+  color: '#ffffff', opacity: 1, origin: mesh.origin, source_method: null, source_edited_fraction: null, review_status: mesh.review_status ?? null, changed_since_review: false, reviewed_by: null, reviewed_at: null, owner_only: !!mesh.reserved,
   original_version: presentVersion(versions.get(mesh.original)!), current_version: presentVersion(versions.get(mesh.current)!),
   reconstruction_ids: [...versions.values()].filter((v) => v.mesh_id === mesh.id && v.kind !== 'simulated').map((v) => v.id),
   version_count: [...versions.values()].filter((v) => v.mesh_id === mesh.id).length, outdated: false, created_at: '', updated_at: mesh.updated,
 }) as unknown as Mesh;
 const presentPlan = (plan: StoredPlan, data: PlanData | null = null): Plan => ({
-  id: plan.id, case_id: 'case', name: plan.name, revision: plan.revision, is_preferred: plan.preferred, description: plan.description, approach: plan.approach, parent_plan_id: null, parent_stage_id: null,
+  id: plan.id, case_id: state.caseId, name: plan.name, revision: plan.revision, is_preferred: plan.preferred, description: plan.description, approach: plan.approach, parent_plan_id: null, parent_stage_id: null,
   stage_count: plan.data.stages.length, created_by: personOf(plan.by)!, created_at: '', updated_at: `at-${plan.revision}`, data,
 }) as unknown as Plan;
 const meshOf = (id: string): StoredMesh => {
@@ -74,6 +78,7 @@ const planOf = (id: string): StoredPlan => plans.get(id) ?? absent('plan');
 const setCurrent = (mesh: StoredMesh, versionId: string): void => {
   if (mesh.current !== versionId) Object.assign(mesh, { current: versionId, updated: stamp() });
 };
+const refuseReserved = (mesh: StoredMesh): void => void (mesh.reserved && refuse(403, 'owner_only', 'Only the owner of the case may change this surface.'));
 const refuseStale = (mesh: StoredMesh, known?: string | null): void => {
   if (known && known !== mesh.current) refuse(409, 'version_conflict', 'Somebody else changed this model in the meantime. Look at its current version before you replace it.', undefined, { current_version_id: mesh.current });
 };
@@ -163,10 +168,10 @@ const routes = {
 };
 
 export const server = {
-  meshes, versions, plans, state, stamp,
+  meshes, versions, plans, jobs, state, stamp,
   reset(): void {
-    [meshes, versions, plans].forEach((stored) => stored.clear());
-    Object.assign(state, { count: 0, time: 0, requests: [], saves: [], before: null, after: null, permission: 'edit', archived: false, role: 'surgeon', access: true });
+    [meshes, versions, plans, jobs].forEach((stored) => stored.clear());
+    Object.assign(state, { caseId: 'case', count: 0, time: 0, requests: [], saves: [], before: null, after: null, permission: 'edit', archived: false, role: 'surgeon', access: true });
   },
   mesh: (id: string): Mesh => present(meshes.get(id)!),
   /** As GET /cases/{id}/meshes?plan_id= lists them: the anatomy and what the plan owns */
@@ -199,6 +204,7 @@ const lookedAround = (data: PlanData): PlanData => ({ ...data, viewpoints: [...d
 export const they = {
   correct: (id: string, shape: string): string => routes.addVersion(id, { kind: 'edited', label: 'Their correction', plan_id: null, parent_version_id: meshes.get(id)!.current }, { name: shape }, THEM.id).id,
   restore: (id: string, versionId: string): Mesh => routes.restore(id, versionId),
+  reserve: (id: string, reserved = true): void => void Object.assign(meshes.get(id)!, { reserved, updated: stamp() }),
   removeMesh: (id: string): void => void Object.assign(meshes.get(id)!, { deleted: true, updated: stamp() }),
   save: (planId: string, change: (data: PlanData) => PlanData = lookedAround): Plan => routes.savePlan(planId, { revision: plans.get(planId)!.revision, data: change(structuredClone(plans.get(planId)!.data)) }, THEM.id),
   prefer: (planId: string): Plan => routes.savePlan(planId, { revision: plans.get(planId)!.revision, is_preferred: true }, THEM.id),
@@ -219,7 +225,7 @@ const edit = <R>(request: string, answer: () => R): Promise<R> => ask(request, (
   mayEdit();
   return answer();
 });
-const caseRecord = () => (state.access ? { id: 'case', name: 'Case', permission: state.permission, status: state.archived ? 'archived' : 'active', reference_series_id: null, region: null } : absent('case'));
+const caseRecord = () => (state.access ? { id: state.caseId, name: 'Case', permission: state.permission, status: state.archived ? 'archived' : 'active', reference_series_id: null, region: null } : absent('case'));
 const fake = {
   cases: {
     get: () => ask('GET /cases', caseRecord),
@@ -232,14 +238,24 @@ const fake = {
   segmentations: { list: async () => [] },
   tractograms: { list: async () => [] },
   system: { structures: async () => [], capabilities: async () => ({}) },
+  jobs: { get: (id: string) => ask(`GET /jobs/${id}`, () => jobs.get(id) ?? absent('job')) },
   meshes: {
     list: (_case: string, planId?: string) => ask('GET /meshes', () => server.list(planId ? planOf(planId).id : null)),
     get: (id: string) => ask(`GET /meshes/${id}`, () => present(meshOf(id))),
-    update: (id: string, body: { name?: string; group?: string }) => edit(`PATCH /meshes/${id}`, () => present(Object.assign(meshOf(id), body, { updated: stamp() }))),
+    update: (id: string, { owner_only, ...body }: { name?: string; group?: string; owner_only?: boolean; review_status?: 'approved' | 'unreviewed' }) => edit(`PATCH /meshes/${id}`, () => {
+      refuseReserved(meshOf(id));
+      return present(Object.assign(meshOf(id), body, owner_only !== undefined && { reserved: owner_only }, { updated: stamp() }));
+    }),
     versions: (id: string) => ask(`GET /meshes/${id}/versions`, () => [...versions.values()].filter((version) => version.mesh_id === meshOf(id).id).reverse().map(presentVersion)),
     create: (_case: string, meta: Parameters<typeof routes.createMesh>[0], geometry: unknown) => edit('POST /meshes', () => routes.createMesh(meta, geometry, ME.id)),
-    addVersion: (id: string, meta: VersionMeta, geometry: unknown) => edit(`POST /meshes/${id}/versions`, () => routes.addVersion(id, meta, geometry, ME.id)),
-    restore: (id: string, versionId: string, base?: string) => edit(`POST /meshes/${id}/restore`, () => routes.restore(id, versionId, base)),
+    addVersion: (id: string, meta: VersionMeta, geometry: unknown) => edit(`POST /meshes/${id}/versions`, () => {
+      if (meta.kind === 'edited') refuseReserved(meshOf(id));
+      return routes.addVersion(id, meta, geometry, ME.id);
+    }),
+    restore: (id: string, versionId: string, base?: string) => edit(`POST /meshes/${id}/restore`, () => {
+      refuseReserved(meshOf(id));
+      return routes.restore(id, versionId, base);
+    }),
   },
   plans: {
     list: () => ask('GET /plans', () => [...plans.values()].map((plan) => presentPlan(plan))),
@@ -250,13 +266,30 @@ const fake = {
       return edit(`PUT /plans/${id}`, () => routes.savePlan(id, body, ME.id));
     },
     remove: (id: string, revision: number) => edit(`DELETE /plans/${id}`, () => routes.removePlan(id, revision)),
+    duplicate: (id: string, name: string) => edit(`POST /plans/${id}/duplicate`, () => routes.createPlan({ name, data: planOf(id).data }, ME.id)),
+    /** What a version had in it is not kept here. Only the new revision counts. */
+    restore: (id: string, _revision: number) => edit(`POST /plans/${id}/restore`, () => routes.savePlan(id, { revision: planOf(id).revision }, ME.id)),
     versions: (id: string) => ask(`GET /plans/${id}/versions`, () => planOf(id).made.map((by, i) => ({ revision: i + 1, created_at: '', created_by: personOf(by), stage_count: 1 })).reverse()),
   },
 };
+/** As the one of the client, which would ask the real server */
+async function waitForJob(id: string, onUpdate?: (job: Job) => void): Promise<Job> {
+  for (let failures = 0; ; ) {
+    try {
+      const job = await fake.jobs.get(id);
+      failures = 0;
+      onUpdate?.(job);
+      if (job.status !== 'queued' && job.status !== 'running') return job;
+    } catch (error) {
+      if ((error as { status?: number }).status !== 0 || ++failures > 10) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}
 /** The client with the stand-in in place of the requests */
 export function withStandIn<Client extends { ApiError: unknown }>(client: Client): Client & { api: typeof fake } {
   RefusalType = client.ApiError as Refusal;
-  return { ...client, api: fake };
+  return { ...client, api: fake, waitForJob };
 }
 
 // ---------------------------------------------------------------- the window

@@ -3,11 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
 import type { Measurement } from '@/lib/api/types';
 import { IDENTITY } from '@/lib/vec';
-import { checkAccess, findMesh, OWNER_ONLY, refreshImagery, refreshPlans, useCase } from './case';
+import { checkAccess, findMesh, refreshImagery, refreshPlans, useCase } from './case';
 import { commitCorrection } from './operations';
 import { addMesh, addVersion, changeData, changeStage, currentStage, undo, usePlan } from './plan';
 import { adoptMeshes, insertStage } from './plan-data';
-import { describePlan } from './plans';
+import { describePlan, newPlan } from './plans';
 import { closeWindow, craniotomy, names, networkDown, note, open, otherPlan, planId, shown, shownVersion, startWorking, status, storedData } from './saving.fixtures';
 import { asked, memory, said, server, shape, they } from './stand-in.fixtures';
 import { hasUnsaved, leavePlan, reloadPlan, save, saveAsBranch } from './sync';
@@ -42,6 +42,24 @@ describe('a plan that was deleted by somebody else', () => {
     expect(planId()).not.toBe(first);
     expect(storedData().stages[0].notes).toBe('Mine');
     expect(window.location.href).toContain(`plan=${planId()}`);
+  });
+
+  it('says to which reference series its positions belong, also when the case has another one by now', async () => {
+    const reference = (reference_series_id: string) => useCase.setState((s) => ({ case: { ...s.case!, reference_series_id } }));
+    const first = await open(server.anatomy('skull', 'Skull'));
+    reference('t1');
+    expect(await switchPlan(first)).toBe(true);
+    they.removePlan(first);
+    note('Mine');
+    await autosave();
+    reference('t2'); // somebody else has chosen it, and the lists were loaded again since
+    const create = vi.spyOn(api.plans, 'create');
+    await saveAsBranch('Plan 1');
+    expect(create.mock.calls.map(([, body]) => body.reference_series_id)).toEqual(['t1']);
+    // One that starts here begins with the places that the images have now
+    await newPlan();
+    expect(create.mock.calls[1][1].reference_series_id).toBe('t2');
+    create.mockRestore();
   });
 
   it('keeps the shapes that this window still has of objects that were deleted with it', async () => {
@@ -250,14 +268,13 @@ describe('a case that can no longer be changed', () => {
 describe('a correction of a surface that the owner has kept to themselves meanwhile', () => {
   it('is refused with the name of the structure and what can be done, and stays in the plan until the user takes it back', async () => {
     const id = await open(server.anatomy('skull', 'Skull'));
-    const { ApiError } = await import('@/lib/api/client');
-    server.state.before = (request) => (request === 'POST /meshes/skull/versions' ? new ApiError(403, 'owner_only', OWNER_ONLY) : undefined);
+    they.reserve('skull');
     await commitCorrection('skull', shape('smoothed'), 'Smooth');
     note('Mine');
     await autosave();
     expect(usePlan.getState()).toMatchObject({
-      status: 'failed', retrying: false,
-      saveError: '“Skull” cannot be saved as you corrected it. Only the owner of the case may change this surface now. Undo the correction, or use the earlier version in the list of versions.',
+      status: 'conflict', retrying: false, conflict: { kind: 'correction', meshId: 'skull' },
+      saveError: '“Skull” cannot get your correction. Only the owner of the case may change this surface.',
     });
     // Nobody lost access to the case, and nothing that was drawn.
     expect(useCase.getState()).toMatchObject({ readOnly: false, ended: null });

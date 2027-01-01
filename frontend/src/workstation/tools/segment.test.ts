@@ -378,6 +378,21 @@ describe('tools that work on the slice in view', () => {
     }
   });
 
+  it('grow the same region from every voxel of a thin vessel, without the brain around it', async () => {
+    const DIMS = [16, 16, 8] as const;
+    for (const width of [1, 2]) {
+      const inside = (index: number) => [index % DIMS[0], Math.floor(index / DIMS[0]) % DIMS[1]].every((v) => v >= 7 && v < 7 + width);
+      const data = Int16Array.from({ length: DIMS[0] * DIMS[1] * DIMS[2] }, (_, index) => (inside(index) ? 300 : 30));
+      for (let x = 0; x < width; x++) for (let y = 0; y < width; y++) {
+        await open({ ...makeSeries([...DIMS], [1, 1, 1]), unit: 'HU' } as unknown as Series);
+        session.images.peek = () => ({ volume: { data } });
+        click('grow', 'axial', 0.5 - x, y - 0.5);
+        expect([x, y, painted(), extent()]).toEqual([x, y, width * width * DIMS[2], [width, width, DIMS[2]]]);
+        expect(vi.mocked(toast.success).mock.calls.at(-1)![1]).toEqual({ description: 'Values from 250 to 350' });
+      }
+    }
+  });
+
   it('says the values of an image with a narrow range as exactly as they differ', async () => {
     await open({ ...makeSeries([32, 32, 8], [1, 1, 1]), intensity: { min: 0, max: 10.4, p01: 0, p50: 2, p99: 10 } } as unknown as Series);
     session.images.peek = () => ({ volume: { data: new Float32Array(32 * 32 * 8).fill(3.12) } });

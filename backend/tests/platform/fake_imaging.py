@@ -119,7 +119,9 @@ def ingest_files(files, options, references, workdir: Path, progress) -> IngestR
                 study_uid=info.get("study"),
                 series_uid=info.get("uid"),
                 acquisition_plane="axial",
-                metadata={"echo_time_ms": 3.5} | info.get("metadata", {}),
+                metadata={"echo_time_ms": 3.5}
+                | ({"role": "activation"} if options.kind == "activation" else {})
+                | info.get("metadata", {}),
                 warnings=[DataWarning("thick_slices", "info", "The slices are 3 mm apart.")],
                 source_files=[path],
                 deidentified=options.deidentify,

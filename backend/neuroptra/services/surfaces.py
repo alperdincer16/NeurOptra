@@ -9,7 +9,7 @@ is itself nothing but simulated. All numbers are measured here, not taken from t
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,8 +22,9 @@ from neuroptra.imaging.types import Deviation, ImagingError, MeshGeometry, MeshM
 from neuroptra.models import Blob, Case, Mesh, MeshVersion, Segmentation, SegmentationVersion, Series
 from neuroptra.schemas.imaging import MeshOut, MeshVersionOut
 from neuroptra.services import builds
+from neuroptra.services.builds import Source
 from neuroptra.services.masks import person
-from neuroptra.services.values import finite, one_line, plain_json
+from neuroptra.services.values import finite, one_line, plain_json, same_matrix
 from neuroptra.storage.vault import CaseVault
 
 PREVIEW_TRIANGLES = 20_000
@@ -52,6 +53,7 @@ class StoredGeometry:
     deviation: Deviation | None = None
     notes: tuple[str, ...] = ()
     built_from: dict[str, Any] | None = None  # see services/builds.py. None if not made from voxels
+    placed_with: Series | None = None  # the series that was named for a surface from a file
 
     @property
     def blobs(self) -> list[Blob]:
@@ -111,14 +113,14 @@ def not_compared(stored: StoredGeometry) -> None:
     stored.notes = (*stored.notes, NOT_COMPARED)
 
 
-def size_notes(db: Session, version: MeshVersion | None) -> tuple[str, ...]:
+def size_notes(version: Any, find: Callable[[str], Any]) -> tuple[str, ...]:
     """What is said about the size of the series behind a surface, for a correction of that surface.
 
     Both are measured in the same coordinates. A surgical step does not say it, so what counts is the
-    surface it was made from.
+    surface it was made from. ``find`` has the versions by their ids.
     """
     while version is not None and not builds.may_be_current(version):
-        version = db.get(MeshVersion, version.parent_version_id) if version.parent_version_id else None
+        version = find(version.parent_version_id) if version.parent_version_id else None
     notes = version.quality.get("notes", ()) if version is not None else ()
     return tuple(note for note in notes if note.startswith(RESIZED))
 
@@ -151,6 +153,8 @@ def version_row(
         quality["notes"] = list(stored.notes)
     if stored.built_from:
         quality[builds.BUILT_FROM] = stored.built_from
+    if (named := stored.placed_with) is not None:
+        quality[builds.PLACED_WITH] = {"series_id": named.id, "to_world": named.to_world}
     return MeshVersion(
         id=new_id(),
         case_id=mesh.case_id,
@@ -354,6 +358,7 @@ class _Mask:
     """The segmentation behind a surface, as it is now."""
 
     review_status: str
+    structure: str
     version: SegmentationVersion
     series: Series
 
@@ -364,7 +369,13 @@ def _masks(db: Session, meshes: Sequence[Mesh]) -> dict[str, _Mask]:
     if not ids:
         return {}
     query = (
-        select(Segmentation.id, Segmentation.review_status, SegmentationVersion, Series)
+        select(
+            Segmentation.id,
+            Segmentation.review_status,
+            Segmentation.structure,
+            SegmentationVersion,
+            Series,
+        )
         .join(
             SegmentationVersion,
             (SegmentationVersion.segmentation_id == Segmentation.id)
@@ -386,11 +397,41 @@ def _edited_shares(db: Session, wanted: set[tuple[str, str]]) -> dict[tuple[str,
     return {(row[0], row[1]): row[2] for row in found}
 
 
+def _left_behind(
+    db: Session, meshes: Sequence[Mesh], versions: builds.Versions, sources: dict[str, Source | None]
+) -> set[str]:
+    """The surfaces without a segmentation whose series was placed anew since they were built or imported."""
+    lay = {}
+    for mesh in meshes:
+        named = versions.rows[mesh.original_version_id].quality.get(builds.PLACED_WITH)
+        source = sources[mesh.id] if mesh.segmentation_id is None else None
+        if named is not None:
+            lay[mesh.id] = named["series_id"], named["to_world"]
+        elif source is not None and source.series_id is not None:
+            lay[mesh.id] = source.series_id, source.to_world
+    if not lay:
+        return set()
+    query = select(Series.id, Series.to_world)
+    wanted = Series.id.in_({series_id for series_id, _ in lay.values()})
+    now = {row[0]: row[1] for row in db.execute(query.where(wanted))}
+    return {
+        mesh_id
+        for mesh_id, (series_id, then) in lay.items()
+        if series_id in now and not same_matrix(then, now[series_id])
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class _Review:
     status: str | None
     changed: bool = False  # by a person, since the segmentation was reviewed
     own: bool = False  # somebody has approved this very surface, not only the voxels it was built from
+
+
+def review_of_the_voxels(mesh: Mesh, status: str, structure: str) -> str:
+    """What the review of a segmentation says about the surface that was built from it. Somebody has approved
+    its voxels as one structure. That says nothing about a surface that is called another one."""
+    return "unreviewed" if status == "approved" and structure != mesh.structure else status
 
 
 def _review_of(mesh: Mesh, current: MeshVersion, mask: _Mask | None, outdated: bool) -> _Review:
@@ -401,7 +442,7 @@ def _review_of(mesh: Mesh, current: MeshVersion, mask: _Mask | None, outdated: b
     if outdated:
         return _Review("unreviewed")
     if builds.is_build(mesh, current):
-        return _Review(mask.review_status)
+        return _Review(review_of_the_voxels(mesh, mask.review_status, mask.structure))
     if mesh.reviewed_version_id == current.id:
         return _Review("approved", own=True)
     return _Review("unreviewed", changed=mask.review_status != "unreviewed")
@@ -418,12 +459,18 @@ def present(db: Session, meshes: Sequence[Mesh]) -> list[MeshOut]:
         for mesh in meshes
         if (source := sources[mesh.id]) is not None
     }
-    shares = _edited_shares(db, set(voxels.values()))
+    known_shares = _edited_shares(db, set(voxels.values()))
+    left_behind = _left_behind(db, meshes, versions, sources)
     result = []
     for mesh in meshes:
         current, source = versions.rows[mesh.current_version_id], sources[mesh.id]
         mask = masks.get(mesh.segmentation_id or "")
-        outdated = bool(mask and source and source.differs_from(mask.version, mask.series))
+        outdated = mesh.id in left_behind
+        share = None
+        if source is not None:  # the version knows the share, too, once the segmentation was deleted
+            share = known_shares.get(voxels[mesh.id], source.edited_fraction)
+            if mask is not None:
+                outdated = source.differs_from(mask.version, mask.series)
         review = _review_of(mesh, current, mask, outdated)
         result.append(
             MeshOut(
@@ -439,7 +486,7 @@ def present(db: Session, meshes: Sequence[Mesh]) -> list[MeshOut]:
                 opacity=mesh.opacity,
                 origin=mesh.origin,  # type: ignore[arg-type]
                 source_method=source.method if source else None,  # type: ignore[arg-type]
-                source_edited_fraction=shares.get(voxels[mesh.id]) if source else None,
+                source_edited_fraction=share,
                 review_status=review.status,  # type: ignore[arg-type]
                 changed_since_review=review.changed,
                 reviewed_by=person(mesh.reviewer) if review.own else None,

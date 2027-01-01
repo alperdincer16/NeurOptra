@@ -9,6 +9,7 @@ import { api } from '@/lib/api/client';
 import type { Case } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
 import { formatBytes, plural } from '@/lib/format';
+import { leaveFor } from '@/lib/leaving';
 import { queries } from '@/lib/queries';
 import { dropResources, refreshResources, setResource } from '@/lib/resource';
 import { useSubmit } from '@/lib/use-submit';
@@ -112,7 +113,7 @@ function DuplicateForm({ item, onDone }: { item: Case; onDone: () => void }) {
             const copy = await api.cases.duplicate(item.id, { name: name.trim(), case_identifier: identifier.trim(), include_plans: plans });
             void refreshResources('/cases?', '/cases/facets', '/account/storage');
             onDone();
-            toast.success('Case duplicated', { description: copy.name, action: { label: 'Open the copy', run: () => router.push(casePath(copy.id)) } });
+            toast.success('Case duplicated', { description: copy.name, action: { label: 'Open the copy', run: () => void leaveFor(() => router.push(casePath(copy.id))) } });
           },
           { name: !name.trim() && 'Give the copy a name.', case_identifier: !identifier.trim() && 'Enter an identifier.' },
         );

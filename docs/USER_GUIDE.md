@@ -160,6 +160,10 @@ in any case.
 After signing in again you are back on the page where you were. An interrupted upload continues, and
 work on the server has gone on in the meantime.
 
+If the session ends while something in the workstation is not stored yet, the page stays and is covered, so that
+nobody can read it. Sign in again in a new tab, with the same account, and come back: your changes are then stored,
+and you can go on. They are lost if you close the page.
+
 ### Settings
 
 | Section | What you find there |
@@ -308,7 +312,7 @@ approval or with the consent of the patient.
    | **Remove identifying header fields** | It is on. Turn it off only if you are allowed to store identifying data and need them. Your institution may not allow it. |
    | **Read as** | A NIfTI or NRRD file is a segmentation mask or an activation map, and you want to be sure that it is taken for one. **Segmentation mask** also lets you name the series of a DICOM segmentation that the import could not match. |
    | **Drawn on series** | Appears when you choose **Segmentation mask**: the series that the mask belongs to. Upload that series first. |
-   | **Belongs to series** | Appears with surfaces and fiber tracts, and when you choose **Activation map**, because these files do not say to which images they belong: the series in whose space they were made. If that series was aligned with the reference series, they are moved with it. An activation map also moves along when the series is registered later; surfaces and fiber tracts are placed once, at the import. |
+   | **Belongs to series** | Appears with surfaces and fiber tracts, and when you choose **Activation map**, because these files do not say to which images they belong: the series in whose space they were made. If that series was aligned with the reference series, they are moved with it. For an activation map no series is suggested: choose the one it was calculated from, or leave this open if that one is not in the case. The map also moves along when the series is registered later. Surfaces and fiber tracts are placed once, at the import. If their series is moved later, they are marked and have to be imported again. |
    | **Sequence** | The files do not say what they show, as with most NIfTI files, and you know it. |
    | **Surface coordinates**, **Surface unit** | Appear with a surface file; see [Import a surface](#import-a-surface). |
 
@@ -414,7 +418,8 @@ Errors come first, then warnings. Notes without a warning sign are for informati
 One series defines the coordinates of the case. It carries the badge **Reference**, and every
 surface, point and measurement refers to it. Choose the scan with the best resolution that covers
 the whole region, usually a 3D T1 or a thin-slice CT, and then **Use as reference** in its menu. Do
-this before you build surfaces and plans.
+this before you build surfaces and plans. Later, another reference series would displace them, so it is refused:
+delete them first, or duplicate the case and delete them in the copy.
 
 ### Align two series
 
@@ -760,7 +765,8 @@ especially at the borders to neighboring structures. Then choose **Approve** or 
 workstation or on the tab **Segmentation**.
 
 Any change to the voxels sets a mask back to **Unreviewed**, because the approval was given for
-something else. Some results carry a note, for example that the mask consists of separate pieces or
+something else. The approval also counts for the surface that was built from the mask, as long as both are called
+the same structure; otherwise the surface says **Approved as another structure**. Some results carry a note, for example that the mask consists of separate pieces or
 reaches the edge of the image. Such a note points to a likely problem. A result without one can
 still be wrong.
 
@@ -806,6 +812,9 @@ smoothing, or **Build again without corrections** if it was corrected by hand. E
 they were made with. A surface that is built again contains nothing that was corrected by hand on the one
 before. NeurOptra says so when it takes the place of such a version, and the corrected version stays in the
 list of versions.
+
+An imported surface or fiber tract is marked as well when the series it belongs to has been moved since. Import it
+again then.
 
 ### Import a surface
 
@@ -906,9 +915,12 @@ reconstruction into that step.
 
 The owner of a case can keep a surface as it is: **Only the owner may change this surface** on the right.
 Others who may edit the case can still use it in their plans, and simulated steps can change it there. Its
-name, its color, its versions and the surface itself stay as they are. If the owner turns this on while you
-correct the surface, your correction is not stored, and **Not saved** says why: undo it, or press **Use** on
-the version that the case has. A correction that is stored already stays in the case when you undo it. A
+name, its color, its versions and the surface itself stay as they are, and nobody else can delete the mask it was
+built from. If the owner turns this on while you
+correct the surface, your correction cannot be stored in the case, and you are asked: **Keep it in this plan only**
+keeps your shape in this plan, where it counts as simulated and not as the reconstruction, and no other plan gets
+it. **Discard my correction** shows the surface of the case. Everything else in your plan is stored as soon as you
+have chosen. A correction that is stored already stays in the case when you undo it. A
 message says so, and your plan goes on showing the surface from before it. The lock in the list of structures
 is something else: it belongs to a step of the plan, and holds for everybody.
 
@@ -1271,7 +1283,8 @@ independent copy.
 
 The tab **History** below the views lists your changes since you opened the plan, and the saved
 versions of the plan. **Restore** brings an older version back as the newest one, so nothing is
-overwritten.
+overwritten. If somebody else has stored a newer version of the plan that you have open, NeurOptra shows you that
+one first: look at it, then restore, export or make an alternative again.
 
 Every save is kept for 24 hours. After that the last version of each hour remains, and after 30 days
 the last one of each day. A version without any step, which only made room for the first surfaces of the plan, is
@@ -1312,14 +1325,16 @@ The workstation saves your work a few seconds after each change. The top bar say
 |---|---|
 | **Saved** | Everything is stored on the server. |
 | **Unsaved** | The last change will be saved in a few seconds. `Ctrl`+`S` saves it now. |
-| **Not saved** | The server cannot be reached. Your work stays in the window and is saved as soon as possible. Leave the window open. It is also shown when the server refuses to store something, for example because the storage is full, your access has ended, or only the owner of the case may change a surface that you corrected: point at the words to see the reason, and click them to try again once that is settled. And it is shown when a segmentation was changed elsewhere while you edited it: your edits are then stored only when you decide what to do with them, see [Go back to an earlier version](#go-back-to-an-earlier-version). |
-| **Conflict** | Somebody else has changed the same plan. **Keep mine as a new plan** keeps both versions, **Discard mine, open theirs** drops yours. It is also shown when the plan was deleted, or when a surface that you corrected here was changed elsewhere. Nothing of the plan is stored until you have decided; a click on the words opens the question again. |
+| **Not saved** | The server cannot be reached. Your work stays in the window and is saved as soon as possible. Leave the window open. It is also shown when the server refuses to store something, for example because the storage is full or your access has ended: point at the words to see the reason, and click them to try again once that is settled. And it is shown when a segmentation was changed elsewhere while you edited it: your edits are then stored only when you decide what to do with them, see [Go back to an earlier version](#go-back-to-an-earlier-version). |
+| **Conflict** | Somebody else has changed the same plan. **Keep mine as a new plan** keeps both versions, **Discard mine, open theirs** drops yours. It is also shown when the plan was deleted, when a surface that you corrected here was changed elsewhere, or when the owner of the case keeps it for themselves now. Nothing of the plan is stored until you have decided; a click on the words opens the question again. |
 | **View only: changes are not saved** | You may only view this case. You can look around and measure, but nothing is stored. |
 
 When you leave the workstation with the arrow at the top left or with the Back button of the browser, your
-changes are saved first. If something cannot be saved, you are asked before the page closes.
+changes are saved first. If something cannot be saved, or the server does not answer, you are asked before the
+page closes.
 
-When you open the case again, it shows the plan, the step and the views where you stopped. If a stored plan
+When you open the case again, it shows the plan, the step and the views where you stopped. If that plan was
+deleted in the meantime, the one that was changed last is open, and a message says so. If a stored plan
 cannot be read, the case opens with its anatomy all the same; a message names the plan, and nothing is stored
 over it. If your plan has to be kept as a new one and some of its surfaces are gone, the steps that show them
 and the measurements on them are left out and named. Undo covers the last 200 changes since you opened the
@@ -1700,7 +1715,7 @@ adult measures. Muscles and organs appear in the images only.
 * *A structure shows no volume.* Its surface has a hole. Close it with **Fill holes** in the mode
   **Edit model**, or build the surface again.
 * *A surface is marked as outdated.* Its mask was changed, or its series was moved, after it was made. Choose
-  **Update surface**.
+  **Update surface**, or import it again if it came from a file.
 
 ### Workstation
 

@@ -362,6 +362,7 @@ def _as_matrix(transform: Any) -> Affine:
 
 _STEP_MM = 1.5  # the first step of the optimizer, for each time that the image was shrunk
 _SIZES = (0.8, 1.25)  # further than any change of size that is accepted (_SCALE)
+_CLEARLY_LESS = 0.98  # of the similarity. A smaller loss says little, the optimizer measures on other samples
 
 
 def _refine(
@@ -370,11 +371,13 @@ def _refine(
     """Climbs to the optimum of the mutual information next to ``start``.
 
     With sizes to change, a first step can leave that optimum behind for good. Smaller ones stay near it.
+    If they leave it as well, ``start`` is the better position, with the size as it was.
     """
     found = _climb(fixed, moving, start, rigid, _STEP_MM, report)
-    if rigid or not _ran_away(_Judge.of(fixed, moving, 20_000), start, found):
+    if rigid or not _ran_away(judge := _Judge.of(fixed, moving, 20_000), start, found):
         return found
-    return _climb(fixed, moving, start, rigid, _STEP_MM / 3, lambda done: report(1.0))
+    found = _climb(fixed, moving, start, rigid, _STEP_MM / 3, lambda done: report(1.0))
+    return start if judge(found)[0] < _CLEARLY_LESS * judge(start)[0] else found
 
 
 def _ran_away(judge: _Judge, start: Affine, found: Affine) -> bool:

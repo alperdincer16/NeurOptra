@@ -34,7 +34,7 @@ from neuroptra.schemas.cases import UploadOptions
 from neuroptra.services import builds, images, masks, surfaces, tracts, uploads
 from neuroptra.services.images import NewSeries
 from neuroptra.services.masks import NewSegmentation
-from neuroptra.services.placement import Placement
+from neuroptra.services.placement import Placement, is_map
 from neuroptra.services.surfaces import NewMesh
 from neuroptra.services.tracts import NewTractogram
 from neuroptra.services.values import matrix, plain_json, same_matrix
@@ -204,7 +204,9 @@ class _Import:
             self._store_mask(mask, found.volumes, stored)
         carrying = {item.row.series_id for item in self.masks}
         self.grids = [item for item in self.grids if item.row.id in carrying]  # empty without their masks
-        world = self._mesh_placement()
+        # Surfaces and tracts take the place of the series they were made from, if the person named one. They
+        # keep that place, because the series can be placed anew later
+        world = matrix(self.chosen.to_world) if self.chosen else None
         for mesh in found.meshes:
             step("Checking the models")
             if (model := self._store_mesh(mesh, world)) is not None:
@@ -309,8 +311,10 @@ class _Import:
             return None
 
         def store() -> NewMesh:
+            stored = surfaces.store(self.context.vault, geometry)
+            stored.placed_with = self.chosen
             return surfaces.create(
-                surfaces.store(self.context.vault, geometry),
+                stored,
                 case_id=self.context.claim.case_id,
                 name=mesh.name,
                 structure=mesh.structure or engine.structure_from_name(mesh.name),
@@ -320,10 +324,6 @@ class _Import:
             )
 
         return self._stored(store, [mesh.source_file])
-
-    def _mesh_placement(self) -> npt.NDArray[np.float64] | None:
-        """Surfaces and tracts follow the series they were made from, if the person named one."""
-        return matrix(self.chosen.to_world) if self.chosen else None
 
     # ---------------------------------------------------------------------------------- end
 
@@ -357,8 +357,9 @@ class _Import:
                 "The series these masks belong to was deleted while they were imported. Upload the masks "
                 "together with their images."
             )
+        # Only where the person was asked about maps. Otherwise the question was about a tract or a surface
         asked = self.options.kind == "activation"
-        maps = [item.row for item in self.images if asked or item.row.details.get("role") == "activation"]
+        maps = [item.row for item in self.images if asked and is_map(item.row)]
         chosen = placement.series.get(self.chosen.id) if self.chosen is not None else None
         if self.chosen is not None and (maps or self.meshes or self.tractograms):
             if chosen is None:
@@ -377,10 +378,12 @@ class _Import:
             case.reference_series_id = images.choose_reference(candidates).id
         if chosen is not None:
             for series in maps:
-                placement.follow(series, chosen)
+                self._note(placement.follow(series, chosen, rows))
         placement.place_new(rows)
         for item in (*self.masks, *self.meshes, *self.tractograms):
             item.insert(db)
+        if chosen is not None:
+            tracts.keep_place([item.row for item in self.tractograms], chosen)
         if not self.options.deidentify:
             case.contains_phi = True
         meant = [_meant(item["file"]) for item in self.rejected]
@@ -405,6 +408,10 @@ class _Import:
             uploads.discard_chunks(db, self.context.rt.store, upload)
         room.require(self.context.rt, db, case)
         return self.result()
+
+    def _note(self, note: DataWarning | None) -> None:
+        if note is not None and note not in self.warnings:  # once for several maps
+            self.warnings.append(note)
 
     def _warn_about_repetition(self, placement: Placement) -> None:
         known = {item.series_uid for item in placement.series.values() if item.series_uid}

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
 import type { Job, Segmentation } from '@/lib/api/types';
 import { stageObject } from './anatomy';
-import { findMesh, putMesh, refreshImagery, useCase } from './case';
+import { findMesh, putMesh, refreshImagery, track, useCase } from './case';
 import { baseVersion, canCorrect, commitCorrection } from './operations';
 import { addMesh, addVersion, changeStage, currentStage, isSimulated, redo, undo, usePlan } from './plan';
 import { closeWindow, craniotomy, networkDown, note, open, otherPlan, shown, shownVersion, startWorking, status, storedData } from './saving.fixtures';
@@ -168,9 +168,18 @@ describe('corrections by two people', () => {
     await save();
     // The mask is the same as at first, and so is the surface that is built from it.
     await api.meshes.restore('tumor', 'tumor-v1');
-    useCase.setState({ jobs: [{ id: 'job', kind: 'mesh', status: 'done', result: { mesh_id: 'tumor', mesh_version_id: 'tumor-v1', replaced_correction: 2 } } as unknown as Job] });
-    await refreshImagery();
+    const job = { id: 'job', case_id: 'case', kind: 'mesh', status: 'done', result: { mesh_id: 'tumor', mesh_version_id: 'tumor-v1', replaced_correction: 2 } } as unknown as Job;
+    server.jobs.set('job', job);
+    await track(job);
     expect(said).toEqual(['warn: “Tumor” was built again (The plan shows that surface now. Your correction is still in the list of versions of the structure.)']);
+    await settled('tumor');
+    // The job is over. When somebody chooses that surface once more, nobody has built it.
+    said.length = 0;
+    await correct('mine');
+    await save();
+    they.restore('tumor', 'tumor-v1');
+    await refreshImagery();
+    expect(said).toEqual(['warn: “Tumor” was changed elsewhere (The plan shows that surface now. Your correction is still in the list of versions of the structure.)']);
     await settled('tumor');
     // What another job has built says nothing about a surface that somebody else chooses.
     said.length = 0;
@@ -500,4 +509,99 @@ it('shows a separated part and what is left of its structure together while they
   expect(status()).toBe('saved');
   expect(seen.length).toBeGreaterThan(5);
   expect(new Set(seen)).toEqual(new Set(['together']));
+});
+
+describe('a surface that the owner keeps for themselves while a colleague has corrected it', () => {
+  const CASE_KEEPS = 'warn: The case keeps your correction of “Tumor” (Only the owner of the case may change this surface. You had undone the correction after it was stored. The plan shows the surface as it was before.)';
+  const question = { kind: 'correction', meshId: 'tumor' };
+  const inStep = () => currentStage().objects.find((o) => o.mesh_id === 'tumor')!;
+  beforeEach(async () => {
+    await open(server.anatomy('tumor', 'Tumor'));
+  });
+
+  it('is asked about once, and the plan without the correction is stored', async () => {
+    note('Before');
+    await correct('mine');
+    note('After');
+    they.reserve('tumor');
+    await save();
+    expect([status(), usePlan.getState().conflict, useUi.getState().dialog, usePlan.getState().saveError]).toEqual(['conflict', question, 'conflict', '“Tumor” cannot get your correction. Only the owner of the case may change this surface.']);
+    await chooseCorrection(false);
+    await settled('tumor');
+    expect([storedData().stages[0].notes, useUi.getState().dialog, usePlan.getState().document.corrected]).toEqual(['After', null, {}]);
+    // Undo leads to no state that would ask for it again.
+    for (let i = 0; i < 3; i++) undo();
+    await save();
+    redo();
+    redo();
+    await save();
+    expect([status(), shownShape(), server.current('tumor'), said]).toEqual(['saved', 'tumor', 'tumor', []]);
+  });
+
+  it('stays as it is when the plan goes on with the corrected shape as its own', async () => {
+    await correct('first');
+    await correct('mine');
+    they.reserve('tumor');
+    await save();
+    await chooseCorrection('here');
+    expect([status(), server.current('tumor'), storedShape(), shownShape(), isSimulated(inStep()), canCorrect(inStep())]).toEqual(['saved', 'tumor', 'mine', 'mine', true, false]);
+    // The state before shows the other shape that was made here. Nothing of it is a correction of the case either.
+    undo();
+    await save();
+    expect([status(), server.current('tumor'), storedShape(), said]).toEqual(['saved', 'tumor', 'first', []]);
+    undo();
+    await settled('tumor');
+  });
+
+  it('is asked about without a request when the case has told that before', async () => {
+    await correct('mine');
+    they.reserve('tumor');
+    await refreshImagery();
+    server.state.requests.length = 0;
+    await save();
+    expect([status(), usePlan.getState().conflict, server.state.requests]).toEqual(['conflict', question, []]);
+    // The owner has thought better of it: there is nothing to decide any more.
+    they.reserve('tumor', false);
+    await refreshImagery();
+    expect([useUi.getState().dialog, usePlan.getState().conflict]).toEqual([null, null]);
+    await settled('mine');
+  });
+
+  it('keeps a correction that was stored, when it is undone afterwards', async () => {
+    await correct('mine');
+    await save();
+    they.reserve('tumor');
+    undo();
+    note('Goes on');
+    await save();
+    expect([status(), storedData().stages[0].notes, storedShape(), server.current('tumor'), said]).toEqual(['saved', 'Goes on', 'tumor', 'mine', [CASE_KEEPS]]);
+    note('And on');
+    await save();
+    expect([status(), said.length]).toEqual(['saved', 1]);
+  });
+
+  it('does not get a correction back that was undone and is done again', async () => {
+    await correct('mine');
+    await save();
+    undo();
+    await save();
+    expect(server.current('tumor')).toBe('tumor');
+    they.reserve('tumor');
+    redo();
+    await save();
+    // The shape is among the versions of the structure, so there is nothing to decide.
+    expect([status(), storedShape(), server.current('tumor'), isSimulated(inStep())]).toEqual(['saved', 'mine', 'tumor', false]);
+    expect(said).toEqual(['warn: The case keeps the earlier surface of “Tumor” (Only the owner of the case may change this surface. The plan goes on showing your correction.)']);
+  });
+
+  it('is named when the changes are discarded and the case keeps the correction', async () => {
+    await correct('mine');
+    server.state.before = (request) => (request.startsWith('PUT ') ? networkDown() : undefined);
+    await save();
+    expect([status(), server.current('tumor')]).toEqual(['failed', 'mine']);
+    they.reserve('tumor');
+    asked.answer = true;
+    expect(await leavePlan()).toBe(true);
+    expect(said).toEqual(['warn: The case keeps your correction of “Tumor” (It was stored before the changes were discarded and could not be taken back now. The earlier surface is still in the list of versions.)']);
+  });
 });

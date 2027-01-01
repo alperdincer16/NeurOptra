@@ -9,7 +9,7 @@ const full = () => ({
   schema: 1, critical_mesh_ids: ['artery'], acpc: { ac: [0, 0, 0], pc: [0, -25, 0], midline: [0, 0, 40] }, viewpoints: [{ camera: camera() }],
   stages: [{
     id: 'first', camera: camera(),
-    objects: [{ mesh_id: 'skull', version_id: 'v1', visible: true, opacity: 1, color: '#ffffff', transform: IDENTITY }],
+    objects: [{ mesh_id: 'skull', version_id: 'v1', visible: true, opacity: 1, color: '#ffffff', transform: [...IDENTITY] }],
     operations: [{ params: {}, metrics: [{ label: 'Opening' }], changes: [{ before_version_id: null, after_version_id: 'v2' }] }],
     measurements: [{ points: [[0, 0, 0]], value: 4, mesh_version_ids: ['v1'], created_at: '2026-01-01T00:00:00Z' }],
     annotations: [{ text: 'Here', point: [0, 0, 0] }],
@@ -46,6 +46,16 @@ describe('a stored plan', () => {
     const needed = parts(full()).filter((path) => !optional.includes(path.at(-1)!) && (!/^\d+$/.test(path.at(-1)!) || ['ac', 'position', 'transform', 'normal'].includes(path.at(-2)!))).map((path) => path.join('.'));
     expect(needed).toContain('stages.0.trajectories');
     expect(needed.filter((path) => isReadable(without(path.split('.'))))).toEqual([]);
+  });
+
+  it('is not when what was set by hand before an operation is anything else than a list of structures', () => {
+    const set = (hand: unknown) => {
+      const data = full();
+      Object.assign(data.stages[0].operations[0], { hand });
+      return data;
+    };
+    expect([undefined, null, [], [{ mesh_id: 'tumor', version_id: 't2' }, { mesh_id: 'skull', visible: false }]].map((hand) => isReadable(set(hand)))).toEqual([true, true, true, true]);
+    expect([{}, 'tumor', [null], ['tumor'], [{ version_id: 't2' }]].map((hand) => isReadable(set(hand)))).toEqual([false, false, false, false, false]);
   });
 
   it('is not when it was made with another version, has two steps with one id, or is no plan at all', () => {

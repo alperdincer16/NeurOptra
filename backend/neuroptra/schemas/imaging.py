@@ -342,6 +342,7 @@ class TractogramOut(Model):
     streamline_count: int
     point_count: int
     length_mm: Lengths
+    outdated: bool  # the series that was named for it was placed anew since it was imported
     created_at: datetime
 
 

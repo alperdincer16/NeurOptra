@@ -27,7 +27,7 @@ from neuroptra.reports.pictures import (
     Picture,
 )
 from neuroptra.schemas.imaging import MeshOut, MeshVersionOut
-from neuroptra.services import figures, plan_content, plans, surfaces
+from neuroptra.services import builds, figures, plan_content, plans, surfaces, tracts
 from neuroptra.services.exports import mesh_names
 from neuroptra.services.figures import Resection, changed
 from neuroptra.services.placement import Placement
@@ -221,6 +221,7 @@ class _Basis:
     review: str
     resized: str  # how an affine registration has changed the size of its series
     doubled: bool  # whether the volume of what the plan shows of it can count parts of it twice
+    planned: bool  # whether a step of the plan has made it, not a segmentation or a file
 
     @property
     def created(self) -> bool:
@@ -232,22 +233,26 @@ class _Basis:
         return "Simulation" if self.created else source_of(self.known, self.version.kind)
 
 
-def _review(mesh: Mesh, version_id: str, known: Provenance, masks: dict[str, str]) -> str:
-    """What a review says about a surface. ``masks`` has the reviews of the segmentations by their ids.
+def _review(mesh: Mesh, version_id: str, known: Provenance, masks: dict[str, tuple[str, str]]) -> str:
+    """What a review says about a surface. ``masks`` has the reviews of the segmentations by their ids, each
+    with the structure that the segmentation is called.
 
     It holds for the voxels that somebody has looked at or, once the surface was corrected, for that
     surface. A segmentation loses it when its voxels change, so nothing tells whether an earlier state
     of it ever had one.
     """
-    if mesh.origin == "simulation":
+    if mesh.origin == "simulation" and not builds.was_built(mesh):
         return ""
-    if (status := masks.get(mesh.segmentation_id or "")) is None:
+    if (mask := masks.get(mesh.segmentation_id or "")) is None:
         return "Not applicable"
     if known.outdated is not False:
         return NOT_KNOWN
-    if known.corrected:
-        status = "approved" if mesh.reviewed_version_id == version_id else "unreviewed"
-    return REVIEW[status]
+    status = surfaces.review_of_the_voxels(mesh, *mask)
+    if known.corrected and mesh.reviewed_version_id != version_id:
+        # Only the last approval of a correction is stored. An earlier version can have had its own
+        newest = mesh.current_version_id == version_id
+        return REVIEW["unreviewed"] if newest or mesh.reviewed_version_id is None else NOT_KNOWN
+    return REVIEW["approved" if known.corrected else status]
 
 
 def _volume(basis: _Basis, content: PlanContent, volumes: dict[str, float | None]) -> str:
@@ -357,6 +362,13 @@ def _not_in_model(db: Session, case: Case, bases: Sequence[_Basis]) -> list[str]
     ]
 
 
+def _left_behind(db: Session, case: Case) -> list[str]:
+    """The fiber tracts that lie where their series lay before it was placed anew."""
+    behind = tracts.left_behind(db, case.id)
+    query = select(Tractogram).where(Tractogram.case_id == case.id).order_by(Tractogram.created_at)
+    return [item.name for item in db.scalars(query) if item.id in behind]
+
+
 def _checks(
     content: PlanContent,
     bases: Sequence[_Basis],
@@ -364,15 +376,17 @@ def _checks(
     case: Case,
     absent: Sequence[str],
     unsized: Sequence[str],
+    tracts: Sequence[str],
 ) -> list[str]:
-    """What has to be settled before anybody relies on this plan."""
+    """What has to be settled before anybody relies on this plan. ``unsized`` are the tumors of which it does
+    not tell how much is left, and ``tracts`` those that were left behind when their series was moved."""
     found = _out_of_date(content.steps)
     if unsized:
         found.append(
             "Resized by hand, and the plan does not tell in which size surgery took place: "
             f"{_listed(unsized)}. The residual volume and the extent of resection are not known."
         )
-    anatomy = [item for item in bases if not item.created]
+    anatomy = [item for item in bases if not item.planned]
     reviews: dict[str, list[str]] = {}
     for item in anatomy:
         reviews.setdefault(item.review, []).append(item.mesh.name)
@@ -392,15 +406,27 @@ def _checks(
     if unsure := reviews.get(NOT_KNOWN):
         found.append(f"Nothing says whether the reconstruction in the plan was reviewed: {_listed(unsure)}.")
     changed = [item for item in anatomy if item.known.changed]
-    moved = [item for item in anatomy if item.known.moved]
-    either = [item for item in anatomy if item.known.outdated and item not in (*changed, *moved)]
+    moved = [item for item in anatomy if item.known.moved and item.mesh.origin != "imported"]
+    imported = [item for item in anatomy if item.known.moved and item.mesh.origin == "imported"]
+    either = [item for item in anatomy if item.known.outdated and item not in (*changed, *moved, *imported)]
     for words, old in (
         ("The segmentation was changed after the model was built", changed),
         ("The series was moved after the model was built, so the model lies at the earlier place", moved),
         ("The segmentation was changed, or its series was moved, after the model was built", either),
+        ("The series was moved after the model was imported, so it lies at the earlier place", imported),
     ):
         if old:
             found.append(f"{words}: {_listed([item.mesh.name for item in old])}.")
+    if tracts:
+        found.append(
+            "The series was moved after these fiber tracts were imported, so they lie at the earlier place. "
+            f"Margins to them were measured there: {_listed(tracts)}."
+        )
+    if apart := [item.mesh.name for item in anatomy if item.known.aligned is False]:
+        found.append(
+            "Made from images that are not aligned with the reference images, so nothing confirms the place: "
+            f"{_listed(apart)}."
+        )
     if estimated := [item.mesh.name for item in anatomy if item.known.method == "estimated"]:
         found.append(
             f"Estimated from an average anatomy, not seen in the images: {_listed(estimated)}. "
@@ -545,13 +571,15 @@ def gather(
     used_versions = shown | {version.id for version in based.values()}
     known = trace(db, case, used_versions)
     resized, doubled = figures.about_sizes(db, case, used_versions)
-    masks = select(Segmentation.id, Segmentation.review_status).where(Segmentation.case_id == case.id)
-    reviews = {row[0]: row[1] for row in db.execute(masks)}
+    masks = select(Segmentation.id, Segmentation.review_status, Segmentation.structure)
+    reviews = {row[0]: (row[1], row[2]) for row in db.execute(masks.where(Segmentation.case_id == case.id))}
     bases = []
     for mesh, present in zip(used, presented, strict=True):
         version, about = based[mesh.id], known[based[mesh.id].id]
         review = _review(mesh, version.id, about, reviews)
-        bases.append(_Basis(present, version, about, review, resized.get(version.id, ""), mesh.id in doubled))
+        planned = mesh.origin == "simulation" and not builds.was_built(mesh)
+        size, twice = resized.get(version.id, ""), mesh.id in doubled
+        bases.append(_Basis(present, version, about, review, size, twice, planned))
 
     centers = {row.id: row.center for row in versions.values()}
     placements = {mesh.id: plan_content.placements(content.steps, mesh.id, centers) for mesh in used}
@@ -616,7 +644,9 @@ def gather(
         simulated=[value for value in content.measurements if value.simulated],
         structures=_structures(bases, content, placements, volumes),
         series=series,
-        checks=_checks(content, bases, series, case, _not_in_model(db, case, bases), unsized),
+        checks=_checks(
+            content, bases, series, case, _not_in_model(db, case, bases), unsized, _left_behind(db, case)
+        ),
         limitations=limitations.listed(
             coarsest_mm=max((item.coarsest_mm for item in series), default=None),
             registered=any(item.position.startswith("Registered") for item in series),

@@ -8,7 +8,7 @@ import {
   Badge, Banner, Button, Checkbox, ColorPicker, confirm, Datum, Dialog, Menu, MethodBadge, NumberField, ReviewBadge, Section, Segmented, SelectField, Slider, Spinner, Switch, TextField, toast, Tooltip,
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
-import type { Job, Segmentation, SegmentationCapability, SegmentationVersion, Series } from '@/lib/api/types';
+import type { Job, MeshVersion, Segmentation, SegmentationCapability, SegmentationVersion, Series } from '@/lib/api/types';
 import { formatDateTime, formatExtent, formatMeasure, formatMm, formatPercent, plural } from '@/lib/format';
 import { replacedCorrection } from '@/lib/labels';
 import { surfaceToleranceMm } from '@/lib/masks/measure';
@@ -18,7 +18,7 @@ import { useMasks } from '../hooks';
 import { refusal } from '../masks/uploads';
 import { session } from '../session';
 import { alignmentWarning } from '../state/alignment';
-import { caseId, findSeries, isBuilt, putSegmentation, structureInfo, track, useCase } from '../state/case';
+import { caseId, findSeries, isBuilt, ofOpenCase, putSegmentation, structureInfo, track, useCase } from '../state/case';
 import { listed } from '../state/complete';
 import {
   alignSlices, combineMasks, describeSegmentation, discardMaskEdits, dropSegmentation, editsNotStored, imageValues, interpolateMask, keepMaskAsNew, liveVolumeMl, maskReady, partAtCrosshair, putAnswer, replaceMask, restoreMaskVersion, runMaskOperation, saveMasks, sayNotReady,
@@ -76,7 +76,7 @@ function SegmentationJobs() {
         </div>
       ) : (
         <div className="flex items-center gap-2"><Spinner size={13} /> <span className="flex-1 truncate">{job.stage || 'Waiting to start'}</span><span className="num text-dim">{Math.round(job.progress * 100)}%</span>
-          <button type="button" aria-label="Cancel" title="Cancel" onClick={() => void api.jobs.cancel(job.id).catch((e: unknown) => toast.error('The job was not cancelled', e))} className="text-dim hover:text-text"><X size={14} /></button></div>
+          <button type="button" aria-label="Cancel" title="Cancel" onClick={() => void api.jobs.cancel(job.id).catch((e: unknown) => toast.error('The job was not canceled', e))} className="text-dim hover:text-text"><X size={14} /></button></div>
       )}
     </div>
   ));
@@ -119,11 +119,23 @@ async function duplicate(s: Segmentation): Promise<void> {
   if (reason) return void toast.warn(`Not duplicated: your edits to “${s.name}” are not stored`, { description: reason });
   try {
     const copy = await api.segmentations.duplicate(s.id);
+    if (!ofOpenCase(copy)) return;
     putSegmentation(copy);
     setView({ selectedSegmentation: copy.id });
   } catch (error) {
     toast.error('The segmentation was not duplicated', error);
   }
+}
+
+/** Builds the surface of a mask, and says what became of it. */
+export async function buildSurface(s: Segmentation, smoothing: 'none' | 'light' | 'standard'): Promise<void> {
+  const job = await api.segmentations.buildMesh(s.id, { smoothing }).catch((e: unknown) => void toast.error('The surface was not built', e));
+  if (!job) return;
+  const done = await track(job).catch((e: unknown) => void toast.error('It is not known whether the surface was built', e));
+  if (!done || !ofOpenCase(done)) return;
+  if (done.status === 'failed') toast.error('The surface was not built', new Error(done.error ?? ''));
+  else if (done.status === 'cancelled') toast.info(`Building the surface of “${s.name}” was canceled`, { description: 'Nothing was changed.' });
+  else toast.success(`Surface of “${s.name}” is ready`, { description: replacedCorrection(done) });
 }
 
 function SegmentationRow({ segmentation: s, selected }: { segmentation: Segmentation; selected: boolean }) {
@@ -202,7 +214,9 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
   const series = findSeries(s.series_id);
   const mesh = useCase((c) => c.meshes.find((m) => m.id === s.mesh_id));
   const kept = usePlan(() => (mesh ? whyNotCorrect(mesh) : null)); // building again replaces the reconstruction
-  const corrected = usePlan((p) => !!mesh && (mesh.id in p.document.corrected || !isBuilt(mesh)));
+  // What the plan has chosen can still be on its way to the case.
+  const chosen = usePlan((p) => (mesh && p.document.corrected[mesh.id]) || mesh?.current_version.id);
+  const corrected = !!mesh && !isBuilt(chosen === mesh.current_version.id ? mesh : { ...mesh, current_version: { id: chosen } as MeshVersion });
   const [surface, builds] = !s.mesh_id ? ['No surface has been made from this mask.', 'Build surface']
     : s.mesh_outdated || unsaved ? ['The mask was changed, or its series was moved, after the surface was made.', 'Update surface']
     : corrected ? ['The surface was made from this mask and corrected by hand since.', 'Build again without corrections']
@@ -232,14 +246,7 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
     await listVersions();
   };
   const build = async () => {
-    if (!(await storedFirst(s, 'Surface not built'))) return;
-    try {
-      const done = await track(await api.segmentations.buildMesh(s.id, { smoothing }));
-      if (done.status === 'failed') toast.error('The surface was not built', new Error(done.error ?? ''));
-      else toast.success(`Surface of “${s.name}” is ready`, { description: replacedCorrection(done) });
-    } catch (e) {
-      toast.error('The surface was not built', e);
-    }
+    if (await storedFirst(s, 'Surface not built')) await buildSurface(s, smoothing);
   };
   return (
     <Section title={s.name} id="ws-mask-details">
@@ -454,6 +461,7 @@ function NewDialog({ series, onClose }: { series: Series; onClose: () => void })
     setBusy(true);
     try {
       const made = await api.segmentations.create(caseId(), { series_id: series.id, structure, name: name.trim() || info?.label || 'Segmentation' });
+      if (!ofOpenCase(made)) return;
       putSegmentation(made);
       setView({ selectedSegmentation: made.id });
       onClose();
@@ -483,6 +491,15 @@ export function sayFound({ result }: Job): void {
   const why = reasons.map((reason) => `${skipped.filter((s) => s.reason === reason).map(({ structure }) => structureInfo(structure)?.label ?? structure).join(', ')}: ${reason}`).join(' ');
   if (!made) return void toast.warn('Nothing could be segmented', { description: why || 'The server gave no reason.', durationMs: 0 });
   toast.warn(`${plural(made, 'structure')} segmented`, { description: `${plural(skipped.length, 'structure was', 'structures were')} left out. ${why} ${compare}`, durationMs: 0 });
+}
+
+/** Waits for an automatic segmentation, and says how it ended. */
+export async function followAuto(job: Job): Promise<void> {
+  const done = await track(job).catch((e: unknown) => void toast.error('It is not known how the automatic segmentation ended', e));
+  if (!done || !ofOpenCase(done)) return;
+  if (done.status === 'failed') toast.error('Automatic segmentation failed', new Error(done.error ?? ''));
+  else if (done.status === 'cancelled') toast.info('The segmentation was canceled', { description: 'Nothing was added to the case.' });
+  else sayFound(done);
 }
 
 const KIND_TEXT: Record<SegmentationCapability['kind'], string> = { classical: 'Image processing', atlas: 'Atlas', ai_model: 'Trained model', manual: 'By hand' };
@@ -523,10 +540,7 @@ function AutoDialog({ series, onClose }: { series: Series; onClose: () => void }
     setBusy(true);
     try {
       const job = await api.segmentations.auto(caseId(), series.id, [...chosen]);
-      void track(job).then((done) => {
-        if (done.status === 'failed') toast.error('Automatic segmentation failed', new Error(done.error ?? ''));
-        else if (done.status === 'done') sayFound(done);
-      });
+      void followAuto(job);
       onClose();
     } catch (e) {
       toast.error('Automatic segmentation did not start', e);

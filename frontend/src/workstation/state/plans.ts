@@ -1,19 +1,21 @@
 /** The plans of a case side by side: what each of them opens, removes and leaves behind. */
 import { removePlan } from '@/components/case/remove-plan';
 import { confirm, toast } from '@/components/ui';
-import { api } from '@/lib/api/client';
+import { api, ApiError } from '@/lib/api/client';
 import type { MeasurementUnit, Mesh, Operation, Plan, PlanData, StageObject } from '@/lib/api/types';
+import { useAuth } from '@/lib/auth';
 import { formatExtent, formatMeasure } from '@/lib/format';
 import { IDENTITY, pathLength } from '@/lib/vec';
 import { tissueOf } from './anatomy';
-import { caseId, putPlan, useCase } from './case';
+import { caseId, ofOpenCase, putPlan, refreshPlans, useCase } from './case';
+import { noAnswer } from './corrections';
 import { finalId } from './ids';
 import { REPLACED_NOTICE, RESIZED_NOTICE, resizedBefore, SIZE_UNKNOWN_NOTICE, volumeScale } from './measures';
 import { baseVersion } from './operations';
-import { planData, usePlan, type PlanDocument, type PlanMeta } from './plan';
+import { freeName, inOneLine, planData, usePlan, type PlanDocument, type PlanMeta } from './plan';
 import { activeStage, adoptMeshes, initialPlanData, isOutdated } from './plan-data';
 import { readPlan } from './show-plan';
-import { ensureStored, hasUnsaved, idle, leavePlan, save } from './sync';
+import { ensureStored, idle, isOwnRevision, leavePlan, save } from './sync';
 import { useUi } from './ui';
 import { switchPlan } from './workspace';
 
@@ -268,20 +270,33 @@ export function storedFigures(plan: Plan, tumors: string): Promise<Figures> {
 
 // ----------------------------------------------------------------- actions
 
-/** A name that no plan of the case has yet. */
-export function freeName(base: string): string {
-  const taken = new Set([...useCase.getState().plans.map((p) => p.name), usePlan.getState().meta.name]);
-  if (!taken.has(base)) return base;
-  for (let i = 2; ; i++) if (!taken.has(`${base} ${i}`)) return `${base} ${i}`;
-}
-
+/** The server did not say what became of a request, and it could not be asked either. */
+class Unknown extends Error {}
 const attempt = async (failed: string, task: () => Promise<void>): Promise<void> => {
   try {
     await task();
   } catch (error) {
-    toast.error(failed, error);
+    if (error instanceof Unknown) toast.warn('The server did not answer', { description: error.message });
+    else toast.error(failed, error);
   }
 };
+/** What became of a request without an answer, as the server tells when it is asked again. `look` gives null when nothing came of it. */
+async function askAgain<R>(error: unknown, unknown: string, look: () => Promise<R | null | undefined>): Promise<R> {
+  if (!noAnswer(error)) throw error;
+  const found = await look().catch(() => {
+    throw new Unknown(`It is not known whether ${unknown}. Look at the list when the connection is back.`);
+  });
+  if (!found) throw error;
+  return found;
+}
+/** A plan that the server is asked to make under a name that was free. When the answer is lost, the list shows whether it was made. */
+async function made(name: string, done: string, request: (name: string) => Promise<Plan>): Promise<Plan> {
+  const id = caseId();
+  const before = new Set(useCase.getState().plans.map((plan) => plan.id));
+  const me = useAuth.getState().auth?.user?.id;
+  return request(name).catch((error: unknown) => askAgain(error, done, async () =>
+    (await api.plans.list(id)).find((plan) => plan.name === name && !before.has(plan.id) && (!me || plan.created_by.id === me))));
+}
 /** What was open when it was deleted here. It leaves the screen without a question, also when no other plan can be loaded. */
 let gone: PlanMeta | null = null;
 /** Opens another plan, or says why that is not possible. False: the open plan stays, or another one was chosen meanwhile. */
@@ -300,11 +315,18 @@ export async function goToPlan(planId: string | null, stageId?: string): Promise
     return false;
   }
 }
+/** The open plan was deleted elsewhere, and the user gives up what is here of it. Another plan takes its place, or a new one. */
+export async function leaveDeleted(): Promise<void> {
+  gone = usePlan.getState().meta;
+  await goToPlan(useCase.getState().plans.at(-1)?.id ?? null);
+}
 /** Starts again from the patient’s anatomy. */
 export const newPlan = (): Promise<void> => attempt('The plan was not created', async () => {
   // Asked before the server makes a plan: when the person stays with the open one, it would only be left behind.
   if (!(await leavePlan())) return;
-  const plan = await api.plans.create(caseId(), { name: freeName('Plan'), data: initialPlanData(useCase.getState().meshes.filter((m) => m.plan_id === null)) });
+  const data = initialPlanData(useCase.getState().meshes.filter((m) => m.plan_id === null));
+  const reference_series_id = useCase.getState().case?.reference_series_id ?? undefined;
+  const plan = await made(freeName('Plan'), 'the plan was created', (name) => api.plans.create(caseId(), { name, data, reference_series_id }));
   putPlan(plan);
   await goToPlan(plan.id);
 });
@@ -313,14 +335,14 @@ export const branchFrom = (stageId: string): Promise<void> => attempt('The alter
   const { name } = usePlan.getState().meta;
   const id = await ensureStored();
   if (!(await leavePlan())) return;
-  const plan = await api.plans.branch(id, freeName(`${name}, alternative`), stageId);
+  const plan = await made(freeName(name, ', alternative'), 'the alternative was created', (free) => api.plans.branch(id, free, stageId));
   putPlan(plan);
   if (!(await goToPlan(plan.id, stageId))) return;
   toast.success(`“${plan.name}” started`, { description: `It has the same steps up to “${activeStage(planData()).name}”. Changes here do not affect the first plan.` });
 });
 export const duplicatePlan = (plan: Plan): Promise<void> => attempt('The plan was not copied', async () => {
   if (plan.id === usePlan.getState().meta.id) await ensureStored();
-  putPlan(await api.plans.duplicate(plan.id, freeName(`${plan.name} (copy)`)));
+  putPlan(await made(freeName(plan.name, ' (copy)'), 'the plan was copied', (name) => api.plans.duplicate(plan.id, name)));
 });
 export async function deletePlan(plan: Plan): Promise<void> {
   const ok = await confirm({ title: `Delete “${plan.name}”?`, body: 'Its steps, simulated shapes and all earlier versions are deleted for everyone. The images and the reconstructed anatomy stay.', confirmLabel: 'Delete plan', danger: true });
@@ -330,7 +352,7 @@ export async function deletePlan(plan: Plan): Promise<void> {
   let removed = false;
   await attempt('The plan was not deleted', async () => {
     // What this window has stored is no news to the person: saving has kept the list up to date.
-    removed = await removePlan(useCase.getState().plans.find((p) => p.id === plan.id) ?? plan, (plans) => useCase.setState({ plans }));
+    removed = await removePlan(useCase.getState().plans.find((p) => p.id === plan.id) ?? plan, (plans) => ofOpenCase(plan) && useCase.setState({ plans }));
   });
   if (removed) useCase.setState((s) => ({ plans: s.plans.filter((p) => p.id !== plan.id) }));
   if (removed && isOpen()) {
@@ -374,32 +396,47 @@ async function pauseSaving(id: string): Promise<(stays: boolean) => Promise<void
   };
 }
 
-/** Name, description and preference of a plan, whether it is open or not. */
-export async function describePlan(plan: Plan | null, change: { name?: string; approach?: string; preferred?: boolean }): Promise<void> {
-  const { meta } = usePlan.getState();
-  if (!plan || plan.id === meta.id) {
+interface Description { name?: string; approach?: string; preferred?: boolean }
+/** Name, description and preference of a plan, whether it is open or not. At most one plan is preferred: what the server answers takes the mark from the others. */
+export async function describePlan(plan: Plan | null, { name, approach, preferred }: Description): Promise<void> {
+  const change = { name: name && inOneLine(name), approach: approach && inOneLine(approach), preferred };
+  if (!plan || plan.id === usePlan.getState().meta.id) {
     usePlan.setState((s) => ({
       meta: { ...s.meta, name: change.name ?? s.meta.name, approach: change.approach ?? s.meta.approach, preferred: change.preferred ?? s.meta.preferred },
       status: s.status === 'conflict' ? 'conflict' : 'dirty',
     }));
-    await save();
-    if (hasUnsaved()) return; // the reason is shown beside the save button
-  } else {
-    await attempt('The change was not saved', async () => putPlan(await api.plans.save(plan.id, { revision: plan.revision, name: change.name, approach: change.approach, is_preferred: change.preferred })));
+    return save(); // why it was not stored is shown beside the save button
   }
-  if (change.preferred) {
-    // At most one plan is preferred; the server has taken the mark from the others.
-    const id = plan?.id ?? usePlan.getState().meta.id;
-    useCase.setState((s) => ({ plans: s.plans.map((p) => ({ ...p, is_preferred: p.id === id })) }));
-    if (id !== usePlan.getState().meta.id) usePlan.setState((s) => ({ meta: { ...s.meta, preferred: false } }));
+  const before = describing;
+  await (describing = before.then(() => attempt('The change was not saved', () => describeStored(plan, change))));
+}
+/** Changes of plans that are not open wait for each other: every one names the revision that the one before has made. */
+let describing: Promise<void> = Promise.resolve();
+async function describeStored(plan: Plan, { name, approach, preferred }: Description): Promise<void> {
+  const listed = () => useCase.getState().plans.find((other) => other.id === plan.id);
+  const { revision } = listed() ?? plan;
+  try {
+    putPlan(await api.plans.save(plan.id, { revision, name, approach, is_preferred: preferred }));
+  } catch (error) {
+    // The list is older than the plan, or the answer was lost.
+    const isRead = ofOpenCase(plan) && (await refreshPlans().then(() => true, () => false));
+    const now = listed();
+    const arrived = noAnswer(error) && now && now.revision > revision && (name === undefined || now.name === name) && (preferred === undefined || now.is_preferred === preferred);
+    if (!arrived) throw isRead && error instanceof ApiError && error.code === 'revision_conflict' ? new Error('Somebody else changed this plan in the meantime. The list shows it as it is now. Try again.') : error;
   }
+  // A mark that the open plan got here, and that is not stored yet, is older than this one.
+  if (preferred && ofOpenCase(plan)) usePlan.setState((s) => (s.meta.id === plan.id ? s : { meta: { ...s.meta, preferred: false } }));
 }
 
 /** Takes an earlier state of the open plan as the newest one. Nothing is lost: the current state stays in the list. */
 export const restoreRevision = (revision: number): Promise<void> => attempt('The version was not restored', async () => {
   const id = await ensureStored();
   if (!(await leavePlan())) return;
-  const plan = await api.plans.restore(id, revision);
+  const { revision: open } = usePlan.getState().meta;
+  const plan = await api.plans.restore(id, revision).catch((error: unknown) => askAgain(error, 'the version was restored', async () => {
+    const now = await api.plans.get(id);
+    return now.revision > open && (await isOwnRevision(id, now.revision)) ? now : null;
+  }));
   putPlan(plan);
   if (!(await goToPlan(id))) return;
   toast.success(`Version ${revision} restored`, { description: `Saved as version ${plan.revision}. The state before is still in the list.` });

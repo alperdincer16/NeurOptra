@@ -552,6 +552,13 @@ describe('a structure that arrives while a picture is being made', () => {
 });
 
 describe('the pictures of a report', () => {
+  it('say which version of the plan they show, also when it is saved while they are made', async () => {
+    await open();
+    usePlan.setState((s) => ({ meta: { ...s.meta, revision: 7 } }));
+    await report(false, () => usePlan.setState((s) => ({ meta: { ...s.meta, revision: 8 } })));
+    expect(sent!.revision).toBe(7);
+  });
+
   it('carry the same line as an exported picture, each for its own step', async () => {
     await open();
     addStep('Resected', without('tumor'));

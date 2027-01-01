@@ -173,13 +173,13 @@ export async function ownShapes(from: string | null, check: boolean, lacking: re
 
 /** The names of the steps that had to go, and of measurements in those that stay */
 export interface LeftOut { left: string[]; measurements: string[] }
-/** Measurements of a surface, with what one without a name is called. The others lie between points and stand for themselves. */
-const OF_SURFACES: Partial<Record<Measurement['type'], string>> = { clearance: 'Clearance', surface_area: 'Surface area', volume: 'Volume', derived: 'Result' };
+/** What a measurement without a name is called */
+const NAMES: Record<Measurement['type'], string> = { distance: 'Distance', angle: 'Angle', path: 'Path', surface_area: 'Surface area', volume: 'Volume', clearance: 'Clearance', image_area: 'Area', derived: 'Result' };
 /**
  * A plan without shapes that are lost. A step stays when the shapes of everything it shows are
  * there, and those its operations started from; of the shapes in between, the last one that is
- * there takes their place. A number that was taken of a lost surface goes: nothing would tell any
- * more that the step shows another one. Pure.
+ * there takes their place. What was measured on a lost surface goes, also between points on it:
+ * nothing would tell any more that the step shows another one. Pure.
  */
 export function withoutLost(data: PlanData, lost: ReadonlySet<string>): { data: PlanData } & LeftOut {
   const there = (id: string | null | undefined): boolean => !id || !lost.has(id);
@@ -188,7 +188,7 @@ export function withoutLost(data: PlanData, lost: ReadonlySet<string>): { data: 
     return stage.objects.every((o) => there(o.version_id) && there(o.flap?.rest_version_id) && there(changes.find((change) => change.mesh_id === o.mesh_id)?.before_version_id))
       && stage.operations.every(({ hand }) => (hand ?? []).every((state) => there(state.version_id)));
   };
-  const isOfLost = (m: Measurement): boolean => m.type in OF_SURFACES && !m.mesh_version_ids.every(there);
+  const isOfLost = (m: Measurement): boolean => !m.mesh_version_ids.every(there);
   const standing = data.stages.filter(stands);
   const stages = standing.map((stage): PlanStage => {
     const shown = new Set(stage.objects.map((o) => o.mesh_id));
@@ -206,18 +206,12 @@ export function withoutLost(data: PlanData, lost: ReadonlySet<string>): { data: 
         })
         .filter((change) => change.before_version_id !== change.after_version_id),
     }));
-    const measurements = stage.measurements.filter((m) => !isOfLost(m)).map((m) => ({
-      ...m,
-      mesh_version_ids: m.mesh_version_ids.filter(there),
-      // Where a surface lay then goes with it.
-      ...(m.mesh_transforms && { mesh_transforms: m.mesh_transforms.filter((_, i) => there(m.mesh_version_ids[i])) }),
-    }));
-    return { ...stage, operations, measurements };
+    return { ...stage, operations, measurements: stage.measurements.filter((m) => !isOfLost(m)) };
   });
   const active = stages.some((stage) => stage.id === data.active_stage_id) ? data.active_stage_id : (stages.at(-1)?.id ?? null);
   return {
     data: { ...data, stages, active_stage_id: active },
     left: data.stages.filter((stage) => !stands(stage)).map((stage) => stage.name),
-    measurements: standing.flatMap((stage) => stage.measurements.filter(isOfLost)).map((m) => m.label || OF_SURFACES[m.type]!),
+    measurements: standing.flatMap((stage) => stage.measurements.filter(isOfLost)).map((m) => m.label || NAMES[m.type]),
   };
 }

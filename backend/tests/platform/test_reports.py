@@ -565,6 +565,18 @@ def test_slides_do_not_overflow(planned):
             assert (shape.top + shape.height) / 12700 <= deck.HEIGHT + 0.1
 
 
+@pytest.mark.parametrize("kind", KINDS)
+def test_pictures_of_another_revision_are_refused(planned, kind):
+    shown = planned.plan["revision"]
+    planned.ask(kind, revision=shown)
+    planned.save()
+    error = planned.ask(kind, 409, revision=shown).json()
+    assert error["code"] == "revision_conflict" and error["current_revision"] == shown + 1
+    assert "saved again while its pictures were being made" in error["detail"]
+    planned.ask(kind, revision=shown + 1)
+    planned.ask(kind)  # whoever does not say what the pictures show gets the plan as it is
+
+
 def test_readers_may_make_reports_and_strangers_may_not(planned, world, bob):
     planned.browser.share(planned.case, bob, "view")
     assert planned.ask("pdf", browser=bob).content.startswith(b"%PDF")

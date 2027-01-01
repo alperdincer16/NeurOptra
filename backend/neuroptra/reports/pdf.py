@@ -832,9 +832,11 @@ def _structures(report: Report) -> list[Any]:
         if not items:
             continue
         created = items[0].created
-        labels = ("", "Structure", "Source", "Review", "Volume at the start", "In this plan")
+        labels = ("", "Structure", "Source", "Review", "Volume as reconstructed", "In this plan")
         if created:
-            labels = ("", "Structure", "", "", "Volume", "In this plan")
+            # Only a model that was built from the mask of a simulated surface has a review
+            review = "Review" if any(item.review for item in items) else ""
+            labels = ("", "Structure", "", review, "Volume", "In this plan")
         rows = [_heads(*labels, right=(4,)), *map(_structure, items)]
         roomy = ("RIGHTPADDING", (4, 0), (4, -1), 18)
         story += [_Section(title, H3, 1), _table(rows, (13, 158, 86, 70, 80, INNER - 407), roomy)]

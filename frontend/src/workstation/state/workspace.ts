@@ -2,7 +2,9 @@
 import { confirm, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Mesh, Segmentation } from '@/lib/api/types';
+import { useAuth } from '@/lib/auth';
 import { beforeRouter } from '@/lib/history-steps';
+import { askBeforeLeaving } from '@/lib/leaving';
 import { usePreferences } from '@/lib/preferences';
 import { incisionPreset, usualIncision } from '@/lib/surgery/presets';
 import { clearLive } from '../engine/live';
@@ -13,15 +15,15 @@ import type { ScenePane } from '../views/scene-pane';
 import type { SlicePane } from '../views/slice-pane';
 import { withCorridor } from './access';
 import { analyzeTrajectory, resetAnalysis, useAnalysis } from './analysis';
-import { checkAccess, findMesh, findSeries, loadCase, resetCase, useCase } from './case';
+import { checkAccess, findMesh, findSeries, isReserved, loadCase, OWNER_ONLY, resetCase, useCase } from './case';
 import { imagesInScene, tractsInView } from './complete';
 import { followCase, strayCorrections } from './corrections';
-import { changePlan, currentStage, localVersions, resetPlan, startReleasing, usePlan } from './plan';
+import { changePlan, currentStage, freeName, localVersions, resetPlan, startReleasing, usePlan } from './plan';
 import { watchSelection } from './edit';
 import { dropMaskEdits, resetMaskEdits, saveMasks, hasUnsavedMasks, useMaskEdit } from './masks';
 import { pending, useBusy } from './operations';
 import { loadPlan, showPlan, UnreadablePlan } from './show-plan';
-import { chooseCorrection, dropPlan, endWork, following, hasUnsaved, idle, isGivenUp, leavePlan, save, saveAsBranch, startAutosave, unsavedSteps } from './sync';
+import { chooseCorrection, dropPlan, endWork, following, hasOnlyFollowed, hasUnsaved, idle, isGivenUp, leavePlan, save, saveAsBranch, startAutosave, unsavedSteps } from './sync';
 import { resetExposure } from './exposure';
 import { resetAcPc } from './stereotaxy';
 import { resetMeasures } from './measures';
@@ -43,6 +45,7 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
   const nothing = async () => undefined;
   await closing;
   if (signal.aborted) return nothing;
+  person = useAuth.getState().auth?.user?.id;
   const current = openSession();
   let ready = false;
   signal.addEventListener('abort', () => ready || closeSession(current), { once: true });
@@ -55,8 +58,10 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     const [, saved] = await Promise.all([loadCase(caseId, role), api.cases.workspace(caseId).catch(() => ({}) as Record<string, unknown>)]);
     const { plans, series, case: record } = useCase.getState();
     const remembered = typeof saved.planId === 'string' ? saved.planId : null;
-    const wanted = planId ?? remembered ?? [...plans].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]?.id ?? null;
-    const loaded = await loadPlan(plans.some((p) => p.id === wanted) ? wanted : null).catch((error: unknown) => {
+    const wanted = planId ?? remembered;
+    const isThere = plans.some((p) => p.id === wanted);
+    const latest = [...plans].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]?.id ?? null;
+    const loaded = await loadPlan(isThere ? wanted : latest).catch((error: unknown) => {
       if (!(error instanceof UnreadablePlan)) throw error;
       // One plan must not keep anybody from the case.
       if (!signal.aborted) toast.warn('The case is open without its last plan', { description: error.message, durationMs: 15_000 });
@@ -65,6 +70,7 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     if (signal.aborted) return nothing;
     const { plan } = loaded;
     showPlan(loaded, { name: `Plan ${plans.length + 1}` });
+    if (wanted && !isThere) toast.warn(planId ? 'The plan in the address does not exist' : 'The plan that was open last no longer exists', { description: `${plan ? `“${plan.name}”, the plan that was changed last,` : 'A new plan'} is open instead.`, durationMs: 15_000 });
 
     const first = findSeries(record?.reference_series_id ?? null) ?? series[0];
     setView({ seriesId: first?.id ?? null, layout: PREFERRED_LAYOUT[usePreferences.getState().preferences?.default_layout ?? ''] ?? 'quad' });
@@ -80,7 +86,7 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     const incision = usualIncision(record?.region);
     setOptions('incision', { ...DEFAULTS.incision, preset: incision, sizeMm: incisionPreset(incision)!.sizeMm });
     setOptions('dura', (record?.region?.startsWith('spine') ? SPINAL_DEFAULTS : DEFAULTS).dura);
-    stop.push(connect(current), startAutosave(), startReleasing(() => useBusy.getState().label !== null), watchSelection(), rememberWorkspace(caseId), watchBack());
+    stop.push(connect(current), startAutosave(), startReleasing(() => useBusy.getState().label !== null), watchSelection(), rememberWorkspace(caseId), watchBack(), askBeforeLeaving(mayGo, isBusyOrUnsaved), watchPerson());
     loadMasks();
     // The panes are on the page since the case is there. They were drawn before an image was chosen for them.
     redrawAll();
@@ -94,7 +100,7 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
   return () => {
     choice += 1;
     closing = (async () => {
-      await Promise.all([keepPlan(), saveMasks()]);
+      if (!isSomebodyElse()) await Promise.all([keepPlan(), saveMasks()]);
       stop.forEach((f) => f());
       resetUi();
       clearLive();
@@ -155,9 +161,17 @@ let leaving = false;
 export async function leaveWorkspace(): Promise<boolean> {
   if (leaving) return false;
   leaving = true;
+  const over = new AbortController();
+  const timer = setTimeout(() => {
+    // It can also be the person who is thinking about a question.
+    if (usePlan.getState().status !== 'saving' && !useMaskEdit.getState().saving) return;
+    toast.warn('The server has not answered yet', { description: 'Your latest changes are not confirmed as stored. You leave as soon as they are. To leave without them, close this tab.', durationMs: 0, signal: over.signal });
+  }, LONGEST_WAIT_MS);
   try {
     return await mayLeave();
   } finally {
+    clearTimeout(timer);
+    over.abort();
     leaving = false;
   }
 }
@@ -196,13 +210,30 @@ function watchBack(): () => void {
     if (id) address.searchParams.set('plan', id);
     else address.searchParams.delete('plan');
     window.history.pushState(state, '', address);
-    void leaveWorkspace().then((ok) => {
+    void mayGo().then((ok) => {
       if (!ok) return;
       again = true;
       window.history.back();
-    }, (error: unknown) => void toast.error('The workstation stays open', error));
+    });
   });
 }
+/** Who has opened the case */
+let person: string | undefined;
+const isSomebodyElse = (): boolean => {
+  const user = useAuth.getState().auth?.user;
+  return !!person && !!user && user.id !== person;
+};
+/** The session can end while work is not stored. That is stored when the same person has signed in again. For another one nothing of it is stored or named. */
+const watchPerson = (): (() => void) => useAuth.subscribe(({ auth, covered }, before) => {
+  if (isSomebodyElse()) {
+    useCase.setState({ readOnly: true });
+    Object.keys(useMaskEdit.getState().unsaved).forEach(dropMaskEdits);
+  } else if (before.covered && !covered && auth?.user) void Promise.all([save(), saveMasks()]);
+});
+const mayGo = (): Promise<boolean> => leaveWorkspace().catch((error: unknown) => {
+  toast.error('The workstation stays open', error);
+  return false;
+});
 const namesOf = (ids: string[]): string[] => ids.map((id) => `“${useCase.getState().segmentations.find((s) => s.id === id)?.name ?? 'A segmentation'}”`);
 
 const LONGEST_WAIT_MS = 15_000;
@@ -223,10 +254,13 @@ async function keepPlan(): Promise<void> {
       const { status, conflict, saveError: why } = usePlan.getState();
       if (status !== 'conflict') await save();
       else if (conflict?.kind === 'correction') {
-        toast.warn(`Your correction of “${findMesh(conflict.meshId)?.name}” was not kept`, { description: 'It was changed elsewhere in the meantime, and the workstation was closed before you had chosen between the two.', durationMs: 0 });
-        await chooseCorrection(false);
+        const mesh = findMesh(conflict.meshId);
+        const reserved = mesh && isReserved(mesh);
+        if (reserved) toast.warn(`Your correction of “${mesh.name}” is in this plan only`, { description: `${OWNER_ONLY} The case keeps the surface it has.`, durationMs: 0 });
+        else toast.warn(`Your correction of “${mesh?.name}” was not kept`, { description: 'It was changed elsewhere in the meantime, and the workstation was closed before you had chosen between the two.', durationMs: 0 });
+        await chooseCorrection(reserved ? 'here' : false);
       } else {
-        kept = { why, name: conflict?.kind === 'deleted' ? name : `${name}, my version` };
+        kept = { why, name: conflict?.kind === 'deleted' ? name : freeName(name, ', my version') };
         await saveAsBranch(kept.name).catch((error: unknown) => {
           if (usePlan.getState().status === 'conflict') throw error; // its objects could not be read
         });
@@ -234,7 +268,7 @@ async function keepPlan(): Promise<void> {
       if (!hasUnsaved()) break;
       if (useCase.getState().readOnly || usePlan.getState().status === 'failed') failed += 1;
     }
-    if (hasUnsaved()) throw new Error(useCase.getState().ended ?? usePlan.getState().saveError ?? 'The latest changes were not stored.');
+    if (hasUnsaved() && !hasOnlyFollowed()) throw new Error(useCase.getState().ended ?? usePlan.getState().saveError ?? 'The latest changes were not stored.');
     if (kept) toast.warn(`Your version of “${name}” was kept as a new plan`, { description: `${kept.why} The new plan is called “${kept.name}”.`, durationMs: 0 });
   } catch (error) {
     const { names, sure } = strayCorrections();
@@ -250,7 +284,13 @@ function sayEnded(why: string): void {
   const parts = [...(hasUnsaved() ? unsavedSteps().map((label) => `“${label}”`) : []), ...namesOf(masks).map((name) => `edits of ${name}`)];
   const more = parts.length - 5;
   const named = parts.length ? `${parts.slice(0, 5).join(', ')}${more > 0 ? ` and ${more} more` : ''}` : 'your latest changes';
-  toast.error('Your changes are no longer saved', `${why} ${hasUnsaved() || masks.length ? `Not stored: ${named}. They stay here as long as this page is open.` : 'Everything you did before is stored.'}`);
+  const over = new AbortController();
+  const stop = useCase.subscribe(({ readOnly }) => {
+    if (readOnly) return;
+    stop();
+    over.abort();
+  });
+  toast.error('Your changes are no longer saved', `${why} ${hasUnsaved() || masks.length ? `Not stored: ${named}. They stay here as long as this page is open.` : 'Everything you did before is stored.'}`, { signal: over.signal });
 }
 
 /** The surfaces of the case changed: the open plan follows. */

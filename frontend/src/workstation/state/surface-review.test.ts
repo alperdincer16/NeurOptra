@@ -36,6 +36,10 @@ describe('what is known about the review of a surface', () => {
     expect(reviewOf(built('approved'), mask('approved'), shown)).toEqual({ status: 'approved', words: 'Approved', by: REED, at: AT, withMask: true, why: null });
     expect(reviewOf(built('rejected'), mask('rejected'), shown)).toMatchObject({ words: 'Rejected', by: REED });
     expect(reviewOf(built('unreviewed'), mask('unreviewed'), shown)).toMatchObject({ words: 'Unreviewed', by: null, at: null });
+    // The mask was approved as what it is called, and the surface is called an artery
+    const renamed = { ...built('unreviewed'), structure: 'arteries' };
+    expect(reviewOf(renamed, { ...mask('approved'), structure: 'tumor' }, shown)).toEqual({ status: 'unreviewed', words: 'Approved as another structure', by: null, at: null, withMask: true, why: null });
+    expect(reviewOf({ ...renamed, outdated: true }, { ...mask('approved'), structure: 'tumor' }, shown)).toMatchObject({ words: 'Unreviewed' });
     // The mask was approved again, and this surface shows an earlier one.
     expect(reviewOf({ ...built('unreviewed'), outdated: true }, mask('approved'), shown)).toMatchObject({ words: 'Unreviewed', by: null, at: null });
   });

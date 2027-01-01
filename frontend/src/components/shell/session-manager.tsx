@@ -1,12 +1,19 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { Button, Dialog } from '@/components/ui';
-import { api } from '@/lib/api/client';
-import { endSession, lastSessionActivity, useAuth } from '@/lib/auth';
+import { api, ApiError } from '@/lib/api/client';
+import { endSession, lastSessionActivity, markActivity, useAuth } from '@/lib/auth';
 
 const WARN_BEFORE_MS = 120_000;
 /** Somebody who works without causing requests, e.g. drawing, must not be signed out. */
 const KEEPALIVE_AFTER_MS = 60_000;
+
+/** An outage must not end the session of somebody who is at work. Whether the server has ended it shows when it answers again. */
+function workGoesOn(error: unknown): boolean {
+  const unanswered = error instanceof ApiError && (error.status === 0 || error.status >= 500);
+  if (unanswered) markActivity();
+  return unanswered;
+}
 
 interface Warning {
   secondsLeft: number;
@@ -23,7 +30,8 @@ export function SessionManager() {
   const [problem, setProblem] = useState<string | null>(null);
   const [acknowledged, setAcknowledged] = useState(false);
 
-  const authenticated = auth?.status === 'authenticated';
+  const covered = useAuth((s) => s.covered);
+  const authenticated = auth?.status === 'authenticated' && !covered;
   const idleMs = (auth?.idle_timeout_seconds ?? 1800) * 1000;
   const expiresAt = auth?.expires_at ?? null;
 
@@ -61,7 +69,7 @@ export function SessionManager() {
       const since = Date.now() - lastSessionActivity();
       if (asking || since < KEEPALIVE_AFTER_MS || since > idleMs - WARN_BEFORE_MS) return;
       asking = true;
-      void api.auth.session().catch(() => undefined).finally(() => { asking = false; });
+      void api.auth.session().catch(workGoesOn).finally(() => { asking = false; });
     };
     const options = { passive: true, capture: true } as const;
     const inputs = ['pointerdown', 'keydown', 'wheel'] as const;
@@ -93,7 +101,8 @@ export function SessionManager() {
       useAuth.getState().apply(await api.auth.session());
       setWarning(null);
     } catch (cause) {
-      setProblem(cause instanceof Error ? cause.message : 'The session could not be extended.');
+      if (workGoesOn(cause)) setWarning(null);
+      else setProblem(cause instanceof Error ? cause.message : 'The session could not be extended.');
     } finally {
       setExtending(false);
     }

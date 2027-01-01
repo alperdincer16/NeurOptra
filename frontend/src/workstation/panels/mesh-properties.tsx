@@ -9,6 +9,7 @@ import type { Mesh, MeshVersion, StageObject } from '@/lib/api/types';
 import { formatArea, formatCount, formatDateTime, formatMm, formatPercent, formatRelative, formatVolume } from '@/lib/format';
 import { isIdentity } from '@/lib/vec';
 import { useMeshes } from '../hooks';
+import { LEFT_BEHIND } from '../state/alignment';
 import { materialOf } from '../state/anatomy';
 import { isReserved, OWNER_ONLY, putMesh, useCase } from '../state/case';
 import { useEdit } from '../state/edit';
@@ -94,7 +95,8 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
         {review && !simulated && !another && <ReviewBadge status={review.status} />}
       </div>
       {typeof edited === 'number' && <p className="mb-2 text-xs text-dim">Built from a segmentation that was edited by hand ({edited < 0.01 ? 'less than 1%' : formatPercent(edited)} of the voxels)</p>}
-      {mesh.outdated && <div className="mb-2"><Banner tone="warn" title="Out of date" action={<Button size="sm" onClick={() => { chooseMode('segment'); setView({ selectedSegmentation: mesh.segmentation_id }); }}>Open mask</Button>}>The mask was changed, or its series was moved, after this surface was made. Create the surface again to bring both together.</Banner></div>}
+      {mesh.outdated && !mesh.segmentation_id && <div className="mb-2"><Banner tone="warn" title="Not in the right place">{LEFT_BEHIND}{mesh.origin === 'imported' && ' Import it again.'}</Banner></div>}
+      {mesh.outdated && mesh.segmentation_id && <div className="mb-2"><Banner tone="warn" title="Out of date" action={<Button size="sm" onClick={() => { chooseMode('segment'); setView({ selectedSegmentation: mesh.segmentation_id }); }}>Open mask</Button>}>The mask was changed, or its series was moved, after this surface was made. Create the surface again to bring both together.</Banner></div>}
       {error && <div className="mb-2"><Banner tone="danger" title="Surface not loaded">{error}</Banner></div>}
       <SizeTable now={size} original={original} simulated={simulated} state={object.flap ? (flat ? ' before folding' : ' as folded') : ''} />
       {sizeNotes(size, version).map(({ text, warn }) => <p key={text} className={clsx('mt-1 text-xs', warn ? 'text-warn' : 'text-dim')}>{text}</p>)}

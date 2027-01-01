@@ -21,13 +21,13 @@ import { useBusy } from './operations';
 import { setView, view } from './view';
 import { openWorkspace } from './workspace';
 
-const stand = vi.hoisted(() => ({ session: null as unknown, loaded: null as null | { case: unknown; series: unknown }, server: null as null | { routes: Record<string, (...args: never[]) => unknown> }, meshes: null as null | Promise<void> }));
+const stand = vi.hoisted(() => ({ session: null as unknown, loaded: null as null | { case: unknown; series: unknown }, server: null as null | { routes: Record<string, (...args: never[]) => unknown> }, meshes: null as null | Promise<void>, surface: null as null | (() => unknown) }));
 vi.mock('@/components/ui', async (original) => ({ ...(await original<typeof import('@/components/ui')>()), toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), warn: vi.fn() } }));
 vi.mock('@/lib/api/client', async (original) => {
   const groups: Record<string, Record<string, unknown>> = {
     cases: { workspace: async () => ({}), saveWorkspace: async () => undefined, get: async () => stand.loaded!.case },
     series: { list: async () => stand.loaded!.series, registrations: async () => [] },
-    meshes: { list: async () => (await stand.meshes, []) },
+    meshes: { list: async () => (await stand.meshes, []), get: async () => stand.surface?.() ?? Promise.reject(new Error('This test has no surface.')) },
     tractograms: { list: async () => [] },
   };
   const group = (name: string) => new Proxy({}, {
@@ -91,6 +91,7 @@ async function open(masksAtFirst: Record<string, Uint8Array>): Promise<void> {
   stand.session = session;
   stand.server = server as never;
   stand.meshes = null;
+  stand.surface = null;
   const segmentations = Object.entries(masksAtFirst).map(([id, mask]) => server.add(makeSegmentation(id, series), mask));
   stand.loaded = { status: 'ready', readOnly: false, case: { id: 'case', region: 'cranial', reference_series_id: series.id }, series: [series], segmentations } as never;
   close = await openWorkspace('case', null, 'editor', new AbortController().signal);
@@ -949,6 +950,45 @@ describe('a version that is being restored', () => {
     draw('tumor', A);
     await expect(restoreMaskVersion('tumor', 1)).rejects.toThrow(/still on their way/);
     expect(server.rows.get('tumor')!.version).toBe(1);
+  });
+});
+
+describe('whether the surface of a mask is out of date', () => {
+  // Surfaces were built from two versions of the mask, and the first one was chosen again. The segmentation only knows about the one built last.
+  const SURFACE = { id: 'surface', case_id: 'case', plan_id: null, segmentation_id: 'tumor', name: 'Tumor', structure: 'tumor', origin: 'imaging', color: '#ffffff', opacity: 1, review_status: 'unreviewed', original_version: { id: 'first' }, current_version: { id: 'first' }, reconstruction_ids: ['first', 'last'], updated_at: '2026-01-05T08:00:00Z' };
+  const outdated = () => useCase.getState().meshes[0].outdated;
+  async function built(lastIsOutdated: boolean, chosenIsOutdated: boolean): Promise<void> {
+    await open({ tumor: filled(FIRST) });
+    draw('tumor', A);
+    await saveMasks();
+    server.rows.set('tumor', { ...server.rows.get('tumor')!, mesh_id: 'surface', mesh_outdated: lastIsOutdated, review_status: 'approved' });
+    useCase.setState({ segmentations: [...server.rows.values()], meshes: [{ ...SURFACE, outdated: chosenIsOutdated }] as never });
+  }
+
+  it('is not answered by what is true of the one that was built last', async () => {
+    await built(false, true);
+    stand.surface = () => ({ ...SURFACE, outdated: true });
+    await restoreMaskVersion('tumor', 2);
+    draw('tumor', B);
+    await saveMasks();
+    expect(outdated()).toBe(true);
+    await settle();
+    // The approval of the mask says nothing about it either.
+    putSegmentation({ ...row('tumor')!, review_status: 'approved' });
+    expect([outdated(), useCase.getState().meshes[0].review_status]).toEqual([true, 'unreviewed']);
+  });
+
+  it('is asked of the server when the mask has other voxels, and stays so while it does not answer', async () => {
+    await built(true, true);
+    await restoreMaskVersion('tumor', 1);
+    await settle();
+    expect(outdated()).toBe(true);
+    stand.surface = () => ({ ...SURFACE, outdated: false, review_status: 'approved' });
+    draw('tumor', A);
+    await saveMasks();
+    await restoreMaskVersion('tumor', 1);
+    await settle();
+    expect([outdated(), useCase.getState().meshes[0].review_status]).toEqual([false, 'approved']);
   });
 });
 

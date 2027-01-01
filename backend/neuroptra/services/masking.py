@@ -32,6 +32,14 @@ MOVED = (
     "The images that this surface was built from were moved since, so a mask of it would lie at the wrong "
     "place. Build the surface again first."
 )
+MOVED_ALONE = (  # nobody can build it again without its segmentation
+    "The images that this surface was built from were moved since, so a mask of it would lie at the wrong "
+    "place. Its segmentation was deleted, so the structure has to be segmented again."
+)
+MOVED_FILE = (
+    "The series that this surface was imported for was moved since, so a mask of it would lie at the wrong "
+    "place. Import the surface again first."
+)
 UNSURE = (
     "It is not known whether the images were moved after this surface was built, so this mask can lie at the "
     "wrong place. Compare it with the images before you use it."
@@ -57,7 +65,7 @@ class Shown:
 def describe(db: Session, case: Case, mesh: Mesh, version: MeshVersion, series: Series) -> Shown:
     """Refuses images on which the surface would lie at the wrong place."""
     root = mesh
-    while root.origin == "simulation" and root.parent_mesh_id is not None:
+    while not builds.was_built(root) and root.parent_mesh_id is not None:
         root = db.get_one(Mesh, root.parent_mesh_id)  # a piece shows what it was cut from
     versions = builds.Versions(db, [root])
     if root is mesh:
@@ -65,17 +73,28 @@ def describe(db: Session, case: Case, mesh: Mesh, version: MeshVersion, series: 
         sources = [source] if source else []
     else:
         sources = versions.sources(root)
+    first = db.get_one(MeshVersion, root.original_version_id)
+    if (named := first.quality.get(builds.PLACED_WITH)) is not None:
+        sources = [Source("imported", to_world=named["to_world"], series_id=named["series_id"])]
     segmentation = db.get(Segmentation, root.segmentation_id) if root.segmentation_id else None
     kept = next((source.series_id for source in sources if source.series_id), None)
     placement = Placement(db, case)
     own = placement.series.get((segmentation.series_id if segmentation else kept) or "")
-    doubts = _doubts(placement, series, sources, own)
+    if named is not None and own is not None and not same_matrix(named["to_world"], own.to_world):
+        raise conflict("series_moved", MOVED_FILE)
+    moved = MOVED if segmentation else MOVED_ALONE
+    doubts = _doubts(placement, series, sources if named is None or own else [], own, moved)
+    if root.origin == "simulation" and not sources:
+        doubts = [UNSURE]  # a piece whose structure was deleted does not say where the images of that lay
 
     simulated = version.kind == "simulated" or mesh.origin == "simulation"
     by_hand = surfaces.by_hand(mesh, version)
     share, before = _edits(db, segmentation, sources[0]) if sources else (None, None)
     said = [builds.SIMULATED] if simulated else []
-    said += masks.account(segmentation, share).limitations if segmentation else []
+    if segmentation:
+        started = sources[0].began if sources else None
+        started = started or masks.began(db, [segmentation.id]).get(segmentation.id)
+        said += masks.account(segmentation, share, started).limitations
     surface = db.get_one(Blob, version.geometry_blob_id)
     shown = Shown(mesh, version, surface, "manual", [*dict.fromkeys(said), *doubts])
     if any(source.method == "estimated" for source in sources):
@@ -99,8 +118,11 @@ def describe(db: Session, case: Case, mesh: Mesh, version: MeshVersion, series: 
     return shown
 
 
-def _doubts(placement: Placement, series: Series, sources: Sequence[Source], own: Series | None) -> list[str]:
-    """What is not known about the place of a surface. ``own`` is the series whose voxels it shows.
+def _doubts(
+    placement: Placement, series: Series, sources: Sequence[Source], own: Series | None, moved: str
+) -> list[str]:
+    """What is not known about the place of a surface. ``own`` is the series whose voxels it shows, and
+    ``moved`` is said when that one lies elsewhere by now.
 
     A surface without any lies in the coordinates of the case: it came with a file or was made in a plan.
     """
@@ -110,14 +132,14 @@ def _doubts(placement: Placement, series: Series, sources: Sequence[Source], own
     # A piece does not say from which build it was cut, and the oldest builds not where they were made
     there = [same_matrix(item.to_world, own.to_world) if own and item.to_world else None for item in sources]
     if there and all(answer is False for answer in there):
-        raise conflict("series_moved", MOVED)
+        raise conflict("series_moved", moved)
     return [] if all(there) else [UNSURE]
 
 
 def _edits(db: Session, segmentation: Segmentation | None, source: Source) -> tuple[float | None, str | None]:
     """How much of an estimated mask a person has changed, and the file with the mask from before that."""
     if segmentation is None:
-        return None, None
+        return source.edited_fraction, None  # the file was deleted with the segmentation
     of = SegmentationVersion
     columns = select(of.sha256, of.method, of.edited_fraction, of.blob_id)
     rows = db.execute(columns.where(of.segmentation_id == segmentation.id).order_by(of.version)).all()

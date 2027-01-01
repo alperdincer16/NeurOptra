@@ -1,20 +1,23 @@
 /** Opening another plan, leaving the workstation and closing it: nothing goes without a question or a message. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api } from '@/lib/api/client';
-import type { PlanStage, Segmentation, Tractogram, Trajectory } from '@/lib/api/types';
+import { toast } from '@/components/ui';
+import { api, ApiError } from '@/lib/api/client';
+import type { AuthState, PlanStage, Segmentation, Tractogram, Trajectory } from '@/lib/api/types';
+import { endSession, useAuth } from '@/lib/auth';
 import { heard } from '@/lib/history-steps';
+import { leaveFor } from '@/lib/leaving';
 import { scenePanes, slicePanes } from '../views/panes';
 import type { ScenePane } from '../views/scene-pane';
 import type { SlicePane } from '../views/slice-pane';
 import { useAnalysis } from './analysis';
-import { useCase } from './case';
+import { checkAccess, useCase } from './case';
 import { useMaskEdit } from './masks';
 import { makeSeries } from './masks.fixtures';
 import { busy, commitCorrection, pending, useBusy } from './operations';
 import { addVersion, changeStage, currentStage, usePlan } from './plan';
 import { initialPlanData } from './plan-data';
 import { closeWindow, craniotomy, names, networkDown, note, open, openWindow, otherPlan, planId, shown, shownVersion, startWorking, status, storedData } from './saving.fixtures';
-import { asked, memory, said, server, shape, they } from './stand-in.fixtures';
+import { asked, ME, memory, said, server, shape, THEM, they } from './stand-in.fixtures';
 import { ensureStored, hasUnsaved, reloadPlan, save } from './sync';
 import { setTractView, useTracts } from './tracts';
 import { useUi } from './ui';
@@ -300,6 +303,24 @@ describe('opening the workstation', () => {
     close = await opening;
     expect([view().seriesId, drawn]).toEqual(['T1', 'T1']);
   });
+
+  const gone: [string, string | null, Record<string, unknown>, string][] = [
+    ['in the address', 'gone', {}, 'The plan in the address does not exist'],
+    ['that was open last', null, { planId: 'gone' }, 'The plan that was open last no longer exists'],
+  ];
+  it.each(gone)('takes the plan that was changed last when the one %s is gone, and says so', async (_which, planId, remembered, title) => {
+    const data = initialPlanData([server.anatomy('skull', 'Skull')]);
+    they.createPlan('Plan 1', data);
+    they.save(they.createPlan('Plan 2', data).id);
+    vi.spyOn(api.cases, 'workspace').mockResolvedValueOnce(remembered);
+    close = await openWorkspace('case', planId, 'surgeon', new AbortController().signal);
+    expect([usePlan.getState().meta.name, said]).toEqual(['Plan 2', [`warn: ${title} (“Plan 2”, the plan that was changed last, is open instead.)`]]);
+  });
+  it.each(gone)('starts a new plan when the one %s is gone and there is no other, and says so', async (_which, planId, remembered, title) => {
+    vi.spyOn(api.cases, 'workspace').mockResolvedValueOnce(remembered);
+    close = await openWorkspace('case', planId, 'surgeon', new AbortController().signal);
+    expect([usePlan.getState().meta, said]).toMatchObject([{ id: null, name: 'Plan 1' }, [`warn: ${title} (A new plan is open instead.)`]]);
+  });
 });
 
 describe('a stored plan that cannot be read', () => {
@@ -414,6 +435,22 @@ describe('what a plan takes over from the case when it is opened', () => {
     await shut();
     expect([writes(), said]).toEqual([[], []]);
   });
+
+  it('is nothing to ask about or to report as lost when it could not be stored', async () => {
+    server.state.before = (request) => (request.startsWith('PUT ') ? networkDown() : undefined);
+    await expect(ensureStored()).rejects.toThrow();
+    expect(await leaveWorkspace()).toBe(true);
+    await shut();
+    expect([asked.requests, said]).toEqual([[], []]);
+  });
+
+  it('is asked about together with a change of the user', async () => {
+    server.state.before = (request) => (request.startsWith('PUT ') ? networkDown() : undefined);
+    await expect(ensureStored()).rejects.toThrow();
+    note('Mine');
+    expect(await leaveWorkspace()).toBe(false);
+    expect(asked.requests).toHaveLength(1);
+  });
 });
 
 it('compares the paths again when a fiber tract was added or deleted', async () => {
@@ -457,6 +494,34 @@ describe('leaving the workstation', () => {
     expect([currentStage().notes, hasUnsaved()]).toEqual(['Mine', true]);
     asked.answer = true;
     expect(await leaveWorkspace()).toBe(true);
+  });
+
+  it('says so when the server takes the changes and does not answer, and goes when it does', async () => {
+    const id = await open(server.anatomy('skull', 'Skull'));
+    note('Mine');
+    const { arrived, release } = server.hold(`PUT /plans/${id}`, 'after');
+    const message = vi.spyOn(toast, 'warn');
+    const leaving = leaveWorkspace();
+    await arrived;
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(said).toEqual([]);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(said).toEqual(['warn: The server has not answered yet (Your latest changes are not confirmed as stored. You leave as soon as they are. To leave without them, close this tab.)']);
+    release();
+    expect([await leaving, message.mock.calls[0][1]!.signal!.aborted, asked.requests]).toEqual([true, true, []]);
+  });
+
+  it('does not say that while the person thinks about a question', async () => {
+    await open(server.anatomy('skull', 'Skull'));
+    note('Mine');
+    refuseSaving();
+    const answer = Promise.withResolvers<boolean>();
+    asked.answer = () => answer.promise;
+    const leaving = leaveWorkspace();
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect([asked.requests.length, said.filter((message) => message.includes('not answered'))]).toEqual([1, []]);
+    answer.resolve(false);
+    expect(await leaving).toBe(false);
   });
 
   it('shows the versions to choose from when somebody else changed the plan', async () => {
@@ -574,6 +639,23 @@ describe('the Back button of the browser', () => {
     expect(said).toEqual([]);
   });
 
+  it('has company: a link in a message waits for the same, and goes at once where no case is open', async () => {
+    const go = vi.fn();
+    note('Mine');
+    await leaveFor(go);
+    expect([go.mock.calls.length, storedData(id).stages[0].notes, asked.requests]).toEqual([1, 'Mine', []]);
+    note('Later');
+    cannotStore();
+    await leaveFor(go);
+    expect([go.mock.calls.length, asked.requests.length, currentStage().notes]).toEqual([1, 1, 'Later']);
+    asked.answer = true;
+    await leaveFor(go);
+    expect(go).toHaveBeenCalledTimes(2);
+    await shut();
+    await leaveFor(go);
+    expect([go.mock.calls.length, asked.requests.length]).toEqual([3, 2]);
+  });
+
   it('asks about edits of segmentations that are not stored, once, however often it is pressed', async () => {
     useCase.setState({ segmentations: [{ id: 's1', name: 'Tumor' } as Segmentation] });
     useMaskEdit.setState({ unsaved: { s1: true }, conflicts: { s1: 2 }, error: '“Tumor” was changed elsewhere in the meantime.' });
@@ -629,6 +711,59 @@ describe('the Back button of the browser', () => {
     expect([window.location.href, planId()]).toEqual([`${PAGE}/workstation?plan=${other}`, other]);
     asked.answer = true;
     expect(await leaveWorkspace()).toBe(true);
+  });
+});
+
+describe('a session that ends while work is not stored', () => {
+  const ANSWER = { user: ME, status: 'authenticated', idle_timeout_seconds: 1800, expires_at: null, csrf_token: 'x' } as unknown as AuthState;
+  const signedOut = () => void (server.state.before = () => new ApiError(401, 'session_expired', 'Your session has ended. Sign in again to continue.'));
+  let id: string;
+  beforeEach(async () => {
+    openWindow();
+    useAuth.setState({ auth: ANSWER, covered: false, ended: null });
+    server.anatomy('skull', 'Skull');
+    ({ id, close } = await openCase());
+  });
+  afterEach(async () => {
+    server.state.before = null;
+    await shut();
+    useAuth.setState({ covered: false });
+  });
+
+  it('keeps the page out of sight, and stores the work when the same person is back', async () => {
+    note('An hour of work');
+    signedOut();
+    await save();
+    endSession('expired');
+    expect(useAuth.getState()).toMatchObject({ covered: true, auth: { user: ME } });
+    server.state.before = null;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(storedData(id).stages[0].notes).toBe('First');
+    useAuth.getState().apply(ANSWER);
+    await vi.advanceTimersByTimeAsync(100);
+    expect([storedData(id).stages[0].notes, status(), said]).toEqual(['An hour of work', 'saved', []]);
+  });
+
+  it('stores nothing in the name of somebody else, and tells them nothing of it', async () => {
+    const before = server.plans.get(id)!.revision;
+    note('An hour of work');
+    signedOut();
+    await save();
+    endSession('expired');
+    server.state.before = null;
+    useAuth.getState().apply({ ...ANSWER, user: THEM } as never);
+    await vi.advanceTimersByTimeAsync(600_000);
+    await shut();
+    expect([server.plans.size, server.plans.get(id)!.revision, storedData(id).stages[0].notes, said]).toEqual([1, before, 'First', []]);
+  });
+
+  it('ends like any other when everything is stored, or when the person has signed out', () => {
+    endSession('expired');
+    expect(useAuth.getState()).toMatchObject({ covered: false, ended: 'expired', auth: { status: 'anonymous', user: null } });
+    useAuth.setState({ auth: ANSWER, ended: null });
+    note('An hour of work');
+    endSession('signed_out');
+    expect(useAuth.getState()).toMatchObject({ covered: false, ended: 'signed_out', auth: { status: 'anonymous' } });
   });
 });
 
@@ -731,6 +866,15 @@ describe('closing the workstation', () => {
     expect(said).toEqual(['warn: Your correction of “Skull” was not kept (It was changed elsewhere in the meantime, and the workstation was closed before you had chosen between the two.)']);
   });
 
+  it('keeps a correction that only the owner may give to the case in the plan', async () => {
+    const { id, close } = await openCase();
+    await commitCorrection('skull', shape('mine'), 'Smooth');
+    they.reserve('skull');
+    await close();
+    expect([server.current('skull'), server.versions.get(storedData(id).stages[0].objects[0].version_id)!.shape]).toEqual(['skull', 'mine']);
+    expect(said).toEqual(['warn: Your correction of “Skull” is in this plan only (Only the owner of the case may change this surface. The case keeps the surface it has.)']);
+  });
+
   it('waits for a calculation that cannot be stopped, and stores its result', async () => {
     const { id, close } = await openCase();
     const calculation = calculate();
@@ -763,6 +907,20 @@ describe('closing the workstation', () => {
     said.length = 0;
     await close();
     expect(said).toEqual([`error: “Plan 1” was not saved (${why} The changes since it was last saved are lost.)`]);
+  });
+
+  it('takes that back as soon as the case can be changed again', async () => {
+    const { close } = await openCase();
+    const message = vi.spyOn(toast, 'error');
+    note('Mine');
+    server.state.archived = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    const signal = message.mock.calls[0][2]!.signal!;
+    expect([message.mock.calls.length, signal.aborted]).toEqual([1, false]);
+    server.state.archived = false;
+    await checkAccess();
+    expect([useCase.getState().readOnly, signal.aborted]).toEqual([false, true]);
+    await close();
   });
 
   it('is quiet for somebody who only looks', async () => {

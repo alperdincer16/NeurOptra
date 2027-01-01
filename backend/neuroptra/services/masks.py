@@ -7,7 +7,7 @@ included, adds a new one and takes back the review.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,13 +34,10 @@ FALLBACK_COLOR = "#8fb8de"
 RESIZED = 0.005
 # In the limitations of a mask that holds the edits of one that was deleted, by how that one was made. Such a
 # mask is recognized by it: there is nothing left to compare it with
+_BEGAN = {"automated": "an automatic result", "estimated": "an estimate", "imported": "an imported mask"}
 CONTINUED = {
     method: f"It began as {what} that was deleted. A person has changed it, and nothing tells how much."
-    for method, what in (
-        ("automated", "an automatic result"),
-        ("estimated", "an estimate"),
-        ("imported", "an imported mask"),
-    )
+    for method, what in _BEGAN.items()
 }
 
 
@@ -219,6 +216,16 @@ def add_version(
     return version
 
 
+def began(db: Session, segmentation_ids: Collection[str], before: int | None = None) -> dict[str, str]:
+    """How the last mask of each segmentation was made that no person had touched, up to this version."""
+    of = SegmentationVersion
+    untouched = of.method.in_(UNEDITED) & of.edited_fraction.is_(None)
+    query = select(of.segmentation_id, of.method).where(of.segmentation_id.in_(segmentation_ids), untouched)
+    if before is not None:
+        query = query.where(of.version <= before)
+    return {row[0]: row[1] for row in db.execute(query.order_by(of.version))}
+
+
 @dataclass(frozen=True, slots=True)
 class Account:
     """How a version of a segmentation was made, in the words of whatever has made it."""
@@ -228,16 +235,17 @@ class Account:
     limitations: list[str]
 
 
-def account(segmentation: Segmentation, share: float | None) -> Account:
-    """What holds for a version of which a person has changed this share of the voxels.
+def account(segmentation: Segmentation, share: float | None, started: str | None) -> Account:
+    """What holds for a version of which a person has changed this share of the voxels. ``started`` is how
+    the mask was made that it is compared with (``began``): one that was made from a surface has no algorithm.
 
     What an algorithm says about its result describes nothing any more once every voxel is another one.
     """
     if share != 1.0:
         return Account(segmentation.algorithm, segmentation.confidence, segmentation.limitations)
-    began = "an automatic result" if segmentation.algorithm else "an imported mask"
+    what = _BEGAN[started or ("automated" if segmentation.algorithm else "imported")]
     kept = [text for text in segmentation.limitations if text == builds.SIMULATED]
-    return Account(None, None, [*kept, f"It began as {began}. Nothing of that is left."])
+    return Account(None, None, [*kept, f"It began as {what}. Nothing of that is left."])
 
 
 def is_continued(segmentation: Segmentation) -> bool:
@@ -328,10 +336,12 @@ def present(db: Session, segmentations: Sequence[Segmentation]) -> list[Segmenta
         row.segmentation_id: row
         for row in db.scalars(select(Mesh).where(Mesh.segmentation_id.in_(ids), Mesh.deleted_at.is_(None)))
     }
+    started = began(db, [key for key, version in versions.items() if version.edited_fraction == 1.0])
     result = []
     for item in segmentations:
         version, surface, series = versions[item.id], meshes.get(item.id), places[item.series_id]
-        note, said = size_note(version.voxel_count, series), account(item, version.edited_fraction)
+        note = size_note(version.voxel_count, series)
+        said = account(item, version.edited_fraction, started.get(item.id))
         result.append(
             SegmentationOut(
                 id=item.id,

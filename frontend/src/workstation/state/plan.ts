@@ -56,6 +56,19 @@ const HISTORY_LIMIT = 200;
 export const usePlan = create<PlanState>(() => EMPTY);
 export const resetPlan = (): void => usePlan.setState(EMPTY, true);
 
+/** A name or an approach as the server stores it: single spaces, and none at the ends. What is open here is compared with what the server has. */
+export const inOneLine = (text: string): string => text.trim().split(/\s+/).join(' ');
+const LONGEST_NAME = 200;
+/** A name that no plan of the case has yet. A long one is cut, so that the server takes it with the addition. */
+export function freeName(base: string, addition = ''): string {
+  const taken = new Set([...useCase.getState().plans.map((plan) => plan.name), usePlan.getState().meta.name]);
+  for (let i = 1; ; i++) {
+    const end = i === 1 ? addition : `${addition} ${i}`;
+    const name = inOneLine(`${base.slice(0, LONGEST_NAME - end.length)}${end}`);
+    if (!taken.has(name)) return name;
+  }
+}
+
 export const planData = (): PlanData => usePlan.getState().document.data;
 export const currentStage = (): PlanStage => activeStage(planData());
 export const stageObjectOf = (meshId: string): StageObject | undefined => currentStage().objects.find((object) => object.mesh_id === finalId(meshId));

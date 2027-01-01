@@ -26,6 +26,7 @@ const stage = having({
   operations: list(having({
     label: orNone(text), params: having({}), metrics: list(having({ label: orNone(text) })),
     changes: list(having({ before_version_id: orNone(text), after_version_id: orNone(text) })),
+    hand: orNone(list(having({ mesh_id: text, version_id: orNone(text) }))), // the server does not look at it
   })),
   measurements: list(having({ label: orNone(text), points: list(point), value: number, mesh_version_ids: list(text), created_at: moment })),
   annotations: list(having({ text, point })),

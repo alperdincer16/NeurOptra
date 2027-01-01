@@ -36,6 +36,7 @@ function placeOf(mesh: Mesh, source: ModelExport['source']): ExportItem['place']
   const root = fromImages(mesh);
   const mask = useCase.getState().segmentations.find((s) => s.id === root?.segmentation_id);
   const series = findSeries(mask?.series_id ?? null);
+  if (root?.outdated && !mask) return 'changed'; // its series was moved, and no segmentation stands behind it any more
   if (!root || !series) return 'unknown';
   if (series.warnings.some((warning) => warning.code === 'unregistered')) return 'unaligned';
   if (source === 'step' && !beganWithPresent(root)) return 'earlier';
@@ -322,6 +323,7 @@ export const REPORT_SECTIONS: { key: string; label: string }[] = [
 
 export async function exportReport(spec: ReportSpec, onProgress: (fraction: number) => void): Promise<void> {
   const planId = await ensureStored();
+  const { revision } = usePlan.getState().meta;
   const { stages } = planData();
   const chosen = stages.filter((s) => spec.stageIds.includes(s.id));
   // The same line as on an exported picture: these can be copied out of the report, too. All are of the moment of the steps.
@@ -350,7 +352,7 @@ export async function exportReport(spec: ReportSpec, onProgress: (fraction: numb
       images.push({ stage_id: null, caption: `${kind[0].toUpperCase()}${kind.slice(1)} slice through the crosshair${outlines}`, png: await base64(await toBlob(canvas)) });
     }
   }
-  const request: ReportRequest = { images, sections: [...spec.sections, 'notes', 'limitations'], notes: spec.notes.trim() || undefined };
+  const request: ReportRequest = { revision, images, sections: [...spec.sections, 'notes', 'limitations'], notes: spec.notes.trim() || undefined };
   saveFile(await (spec.format === 'pdf' ? api.plans.report(planId, request) : api.plans.presentation(planId, request)));
 }
 /** Names the outlines on a slice that are not a plain reconstruction of the images below them. */

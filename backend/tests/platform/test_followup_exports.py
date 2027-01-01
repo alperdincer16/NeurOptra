@@ -549,8 +549,9 @@ def test_the_list_of_models_says_what_is_outdated_or_no_longer_known(registered)
         ["Tumor_simulated_v2_outdated.stl"],
         ["Piece_simulated_v1_outdated.stl"],
     ]
-    assert (gone["aligned"], gone["outdated"]) == (None, None)
-    assert "was deleted" in gone["coordinates"] and gone["files"] == ["Edema.stl"]
+    # It still names its series and where that lay. Only what its voxels are now is not known
+    assert (gone["aligned"], gone["outdated"]) == (True, None)
+    assert "coordinates" not in gone and gone["files"] == ["Edema.stl"]
 
     joined = export(browser, case, chosen[0], chosen[3], combined=True)
     assert file_name_of(joined) == "C-1 models_partly_outdated.stl"

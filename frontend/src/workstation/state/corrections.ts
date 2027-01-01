@@ -8,7 +8,7 @@ import { api, ApiError } from '@/lib/api/client';
 import type { Mesh } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
 import { session } from '../session';
-import { caseId, findMesh, putMesh, useCase, withSurface } from './case';
+import { caseId, findMesh, isJustBuilt, isReserved, OWNER_ONLY, putMesh, useCase, withSurface } from './case';
 import { finalId, noteFinalIds, remapIds } from './ids';
 import { applyIds, caseVersion, localVersions, onFinalIds, replaced, usePlan, type HistoryEntry, type PlanDocument, type VersionInfo } from './plan';
 import { adoptMeshes, referencedIds } from './plan-data';
@@ -17,6 +17,8 @@ import { adoptMeshes, referencedIds } from './plan-data';
 
 /** The plan or the case is no longer as it was when storing began. It starts anew with the plan as it is now. */
 export class Again extends Error {}
+/** The owner of the case keeps a structure for themselves that was corrected here. */
+class Reserved extends Again {}
 /** The server no longer knows a structure. */
 export class Missing extends Error {
   readonly meshId: string;
@@ -27,6 +29,16 @@ export class Missing extends Error {
 }
 /** Whether it is open what became of a request: the server could not be reached, or did not say. */
 export const noAnswer = (error: unknown): boolean => error instanceof ApiError && (error.status === 0 || error.status >= 500);
+/** A change of a surface has failed that is no new shape. After a lost answer the surface is read again, because the case may have the change. */
+export async function sayUnsaved(mesh: Mesh, error: unknown, what: string, isStored: (now: Mesh) => boolean): Promise<void> {
+  if (noAnswer(error)) {
+    const now = await api.meshes.get(mesh.id).catch(() => null);
+    if (!now) return void toast.warn('The server did not answer', { description: `It is not known whether ${what.toLowerCase()} of “${mesh.name}” was saved. What you see here is from before.` });
+    putMesh(now);
+    if (isStored(now)) return;
+  }
+  toast.error(`${what} was not saved`, error);
+}
 
 // ---------------------------------------------------- what the case has now
 
@@ -133,15 +145,12 @@ async function change<R>(mesh: Mesh, request: (base: string) => Promise<R>, mark
       throw error;
     }
     unsure.delete(mesh.id);
-    if (error instanceof ApiError && error.code === 'version_conflict') {
+    const code = error instanceof ApiError ? error.code : null;
+    if (code === 'version_conflict' || code === 'owner_only') {
       await look(mesh.id);
-      throw new Again();
+      throw code === 'owner_only' ? new Reserved() : new Again();
     }
-    const reserved = error instanceof ApiError && error.code === 'owner_only';
-    // When the owner has kept the surface to themselves, the tools know it from here on.
-    if (reserved || withheld.has(mesh.id)) await look(mesh.id).catch(() => undefined);
-    // The server names neither the surface nor a way to store the rest of the plan.
-    if (reserved) throw new ApiError(403, 'owner_only', `“${mesh.name}” cannot be saved as you corrected it. Only the owner of the case may change this surface now. Undo the correction, or use the earlier version in the list of versions.`);
+    if (withheld.has(mesh.id)) await look(mesh.id).catch(() => undefined);
     throw error;
   }
 }
@@ -287,19 +296,19 @@ export async function withdraw(meshId: string, gone: () => boolean): Promise<boo
  */
 async function bring(mesh: Mesh, versionId: string, gone: () => boolean): Promise<void> {
   try {
-    await makeCurrent(mesh, versionId, gone);
+    if (!isReserved(mesh)) return await makeCurrent(mesh, versionId, gone);
   } catch (error) {
-    if (!(error instanceof ApiError && error.code === 'owner_only') || gone()) throw error;
+    if (!(error instanceof Reserved) || gone()) throw error;
     // The owner has changed the surface as well, and the plan has followed that.
     if (findMesh(mesh.id)?.current_version.id !== mesh.current_version.id) throw new Again();
-    const own = isOwn(mesh.id);
-    replaced.delete(mesh.id);
-    followEverywhere((state) => (state.corrected[mesh.id] === versionId ? { ...state, corrected: Object.fromEntries(Object.entries(state.corrected).filter(([id]) => id !== mesh.id)) } : state));
-    toast.warn(`The case keeps ${own ? 'your correction' : 'the earlier surface'} of “${mesh.name}”`, {
-      description: `Only the owner of the case may change this surface now. This plan goes on showing ${own ? 'the surface from before it' : 'your correction'}.`, durationMs: 15_000,
-    });
-    throw new Again();
   }
+  const own = isOwn(mesh.id);
+  replaced.delete(mesh.id);
+  followEverywhere((state) => (state.corrected[mesh.id] === versionId ? { ...state, corrected: Object.fromEntries(Object.entries(state.corrected).filter(([id]) => id !== mesh.id)) } : state));
+  toast.warn(`The case keeps ${own ? 'your correction' : 'the earlier surface'} of “${mesh.name}”`, {
+    description: `${OWNER_ONLY} ${own ? 'You had undone the correction after it was stored. The plan shows the surface as it was before.' : 'The plan goes on showing your correction.'}`, durationMs: 15_000,
+  });
+  throw new Again();
 }
 
 /** The version that a structure has with the plan as it is stored, when the case has got another one from here since */
@@ -328,7 +337,7 @@ export async function takeBack(): Promise<void> {
       if (target) await makeCurrent(findMesh(meshId)!, target, () => false);
     } catch (error) {
       // Somebody else has changed the structure or deleted it: then nothing of it is left to take back.
-      if (!(error instanceof Again || error instanceof Missing)) left.push(`“${findMesh(meshId)?.name}”`);
+      if (error instanceof Reserved || !(error instanceof Again || error instanceof Missing)) left.push(`“${findMesh(meshId)?.name}”`);
     }
   }
   if (left.length) toast.warn(`The case keeps your correction of ${left.join(', ')}`, { description: 'It was stored before the changes were discarded and could not be taken back now. The earlier surface is still in the list of versions.', durationMs: 15_000 });
@@ -343,9 +352,13 @@ export async function takeBack(): Promise<void> {
 const disputed = new Map<string, Set<string>>();
 onFinalIds((map) => disputed.forEach((own, id) => disputed.set(id, new Set([...own].map((version) => map.get(version) ?? version)))));
 const isDisputed = (meshId: string, versionId: string | undefined): boolean => [...lineOf(versionId)].some((id) => disputed.get(meshId)?.has(id));
+/** Whether a correction cannot become the reconstruction just like that: somebody else has changed the structure since, or only the owner may change it now. For a shape that is stored already, see `bring`. */
+function isOpen(meshId: string, versionId: string | undefined): boolean {
+  const mesh = findMesh(meshId);
+  return !!mesh && !!versionId && mesh.current_version.id !== versionId && (isDisputed(meshId, versionId) || (isReserved(mesh) && localVersions.has(versionId)));
+}
 /** A structure whose reconstruction the user has to decide about before this state of the plan can be stored. */
-export const disputedIn = ({ corrected }: PlanDocument): string | null =>
-  Object.keys(corrected).find((id) => isDisputed(id, corrected[id]) && findMesh(id) && findMesh(id)!.current_version.id !== corrected[id]) ?? null;
+export const disputedIn = ({ corrected }: PlanDocument): string | null => Object.keys(corrected).find((id) => isOpen(id, corrected[id])) ?? null;
 
 /**
  * One state of the plan after structures changed in the case. `yields` says for a structure that
@@ -425,14 +438,20 @@ function sayReplaced(was: Mesh, mesh: Mesh): void {
   if (person && person.id === useAuth.getState().auth?.user?.id) return;
   const by = person ? ` by ${person.full_name}` : '';
   // The same mask gives the same surface, so a job can lead back to an earlier one.
-  const built = useCase.getState().jobs.some(({ kind, result }) => kind === 'mesh' && result?.mesh_version_id === id);
-  toast.warn(`“${mesh.name}” was ${built ? `built again${by}` : `changed${by || ' elsewhere'}`}`, { description: 'The plan shows that surface now. Your correction is still in the list of versions of the structure.', durationMs: 15_000 });
+  toast.warn(`“${mesh.name}” was ${isJustBuilt(id) ? `built again${by}` : `changed${by || ' elsewhere'}`}`, { description: 'The plan shows that surface now. Your correction is still in the list of versions of the structure.', durationMs: 15_000 });
 }
 
-/** The user has decided about a structure that was corrected here and changed by somebody else: `mine` replaces theirs with the next save. */
-export function decideCorrection(meshId: string, mine: boolean): void {
+/**
+ * The user has decided about a structure that was corrected here and changed by somebody else: `mine` replaces theirs
+ * with the next save. 'here' leaves the surface of the case as it is: the plan shows the correction as something that it has changed itself.
+ */
+export function decideCorrection(meshId: string, mine: boolean | 'here'): void {
   const { meshes } = useCase.getState();
-  if (!mine) followEverywhere((state) => followed(state, meshes, meshes, new Map([[meshId, (own) => isDisputed(meshId, own)]])));
+  if (!mine) followEverywhere((state) => followed(state, meshes, meshes, new Map([[meshId, (own) => isOpen(meshId, own)]])));
+  if (mine === 'here') {
+    followEverywhere((state) => (isOpen(meshId, state.corrected[meshId]) ? { ...state, corrected: Object.fromEntries(Object.entries(state.corrected).filter(([id]) => id !== meshId)) } : state));
+    for (const [id, info] of localVersions) if (info.mesh_id === meshId) localVersions.set(id, { ...info, kind: 'simulated' });
+  }
   disputed.delete(meshId);
 }
 

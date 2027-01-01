@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MenuItem } from '@/components/ui';
 import { useToasts } from '@/components/ui/feedback';
+import { api } from '@/lib/api/client';
 import type { Case, Mesh, Operation, Plan } from '@/lib/api/types';
 import { measureMesh } from '@/lib/geometry/measure';
 import { mergeMeshes } from '@/lib/geometry/parts';
@@ -14,6 +15,9 @@ import { initialPlanData, insertStage, updateStage } from '../state/plan-data';
 import { FIGURES } from '../state/plans';
 import { Plans, Row } from './plans';
 
+/** Rendering to text runs no effects. They are kept, to run them as a browser does. */
+const effects = vi.hoisted(() => [] as (() => unknown)[]);
+vi.mock('react', async (original) => ({ ...(await original<typeof import('react')>()), useEffect: (run: () => unknown) => void effects.push(run) }));
 /** The menus of the rows: a page that is only text has nothing to click on. */
 const menus = vi.hoisted(() => [] as MenuItem[][]);
 vi.mock('@/components/ui', async (original) => ({
@@ -123,6 +127,26 @@ describe('the plans of a case in one table', () => {
     row('tumor-v1', { changes: [{ mesh_id: 'tumor', before_version_id: 'tumor-v1', after_version_id: 'rest' }] });
     changeData('Scale', (data) => updateStage(data, data.stages[1].id, (s) => ({ ...s, objects: s.objects.map((o) => ({ ...o, transform: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1] })) })));
     expect(cells()).toMatchObject({ 'Extent of resection': { text: '92%', sign: 'Tumor resized by hand' }, 'Residual tumor': { text: '1.50 mL', sign: 'Tumor resized by hand' } });
+  });
+
+  it('shows what others have stored or deleted since: when it opens, and when the window comes to the front', async () => {
+    row('tumor-v1');
+    const [mine] = useCase.getState().plans;
+    const other = { ...mine, id: 'other', name: 'Right approach', stage_count: 1 };
+    useCase.setState({ plans: [mine, other] });
+    const listed = vi.spyOn(api.plans, 'list').mockResolvedValueOnce([mine, { ...other, revision: 2, stage_count: 3 }]).mockResolvedValueOnce([mine]);
+    vi.spyOn(api.plans, 'get').mockRejectedValue(new Error('Its figures do not matter here.'));
+    const heard: Record<string, () => void> = {};
+    vi.stubGlobal('window', { addEventListener: (name: string, run: () => void) => void (heard[name] = run) });
+    effects.length = 0;
+    markupOf(createElement(Plans));
+    for (const run of effects) run();
+    await vi.waitFor(() => expect(useCase.getState().plans.map((plan) => [plan.name, plan.stage_count])).toEqual([['Left approach', 2], ['Right approach', 3]]));
+    heard.focus();
+    await vi.waitFor(() => expect(useCase.getState().plans.map((plan) => plan.name)).toEqual(['Left approach']));
+    expect(listed).toHaveBeenCalledTimes(2);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('says why another plan was not opened', async () => {

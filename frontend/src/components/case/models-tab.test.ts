@@ -120,7 +120,28 @@ describe('what the details of a model say about the people behind it', () => {
   });
 
   it('names both reasons for which a model is out of date', () => {
-    expect(detailsOf(modelOf('Dura', { outdated: true }))).toMatch(/The segmentation was changed, or its series was moved, after this model was built\./);
+    expect(detailsOf(modelOf('Dura', { outdated: true, segmentation_id: 's1' }))).toMatch(/The segmentation was changed, or its series was moved, after this model was built\./);
+  });
+
+  it('does not ask to build a model again that has no segmentation', () => {
+    const imported = detailsOf(modelOf('Dura', { outdated: true, origin: 'imported', segmentation_id: null }));
+    expect(imported).toMatch(/Its series was moved after this model was imported, so it lies where the series lay before\. Import it again\./);
+    const left = detailsOf(modelOf('Dura', { outdated: true, segmentation_id: null }));
+    expect(left).toMatch(/Its series was moved after this model was built, so it lies where the series lay before\. Its segmentation was deleted\./);
+    for (const text of [imported, left]) expect(text).not.toMatch(/Segmentation tab/);
+  });
+});
+
+describe('the list of tractograms', () => {
+  it('says which ones were left behind when their series was moved', async () => {
+    await rowsOf([]);
+    const tract = { id: 't1', name: 'CST', source_format: 'trk', color: '#ffffff', streamline_count: 5, length_mm: { min: 1, mean: 2, max: 3 }, outdated: false };
+    const shown = async (outdated: boolean) => {
+      await loadResource({ key: '/cases/c1/tractograms', load: async () => [{ ...tract, outdated }] });
+      return textOf(createElement(ModelsTab, { item: caseOf({ permission: 'owner' }), mayEdit: true, isOwner: true }));
+    };
+    expect(await shown(true)).toMatch(/CST .*Its series was moved after the import, so it lies where the series lay before\. Import it again\./);
+    expect(await shown(false)).not.toMatch(/was moved/);
   });
 });
 

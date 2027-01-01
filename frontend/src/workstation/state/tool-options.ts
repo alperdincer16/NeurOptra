@@ -112,5 +112,5 @@ export const valueRange = (series: Pick<Series, 'id' | 'intensity'>): { low: num
 /** How far the values of a region may lie from the one that was clicked. A CT has the same scale in every image, so there it is given in HU. */
 export const growTolerance = ({ unit, intensity }: Pick<Series, 'unit' | 'intensity'>): number =>
   unit === 'HU' ? options().grow.toleranceHu : (intensity.p99 - intensity.p01) * options().grow.tolerance;
-/** The decimals that the values of an image need to be told apart */
-export const valueDecimals = ({ intensity: { min, max } }: Pick<Series, 'intensity'>): number => (max - min <= 20 ? 2 : max - min <= 200 ? 1 : 0);
+/** The decimals that the values of an image need to be told apart: to a part in 200 of their range, or finer */
+export const valueDecimals = ({ intensity: { min, max } }: Pick<Series, 'intensity'>): number => Math.max(0, Math.floor(Math.log10(200 / (max - min || 20))) + 1);

@@ -226,7 +226,7 @@ def _label(models: Sequence[_Model]) -> str:
 def _marks(models: Sequence[_Model], fmt: str = "") -> dict[str, str]:
     """What the header of a file says about its surfaces, the most important first."""
     marks: dict[str, str] = {}
-    sources = {model.source for model in models} | {"edited" for model in models if model.drawn}
+    sources = {model.source for model in models}
     for key, order, found in (
         ("KIND", (*VERSION_KIND,), {model.kind for model in models}),
         ("SOURCE", (*METHOD, "simulation"), sources),
@@ -243,6 +243,8 @@ def _marks(models: Sequence[_Model], fmt: str = "") -> dict[str, str]:
     for key, answer, holds in (
         ("ALIGNED", "no", [model.provenance.aligned is False for model in models]),
         ("OUTDATED", "yes", [model.provenance.outdated is True for model in models]),
+        # Not a second word of SOURCE, which has one for each of several surfaces
+        ("EDITED", "yes", [model.drawn for model in models]),
     ):
         if any(holds):
             marks[key] = answer if all(holds) else "partly"
@@ -428,6 +430,7 @@ def segmentations(ctx: CaseContext, wanted: SegmentationExportIn) -> Download:
         for series_id, rows in groups.items()
     }
     reference, aligned = ctx.case.reference_series_id, Placement(ctx.db, ctx.case).aligned()
+    started = masks.began(ctx.db, wanted.segmentation_ids)
     ctx.db.commit()
     files: list[tuple[str, bytes]] = []
     entries = []
@@ -438,7 +441,7 @@ def segmentations(ctx: CaseContext, wanted: SegmentationExportIn) -> Download:
         made = _masks_of_series(ctx, series, rows, originals[series_id], wanted)
         files += [(folder + name, content) for name, content in made]
         names = [folder + name for name, _ in made]
-        listed = [_mask_entry(item, version, series) for item, version, _, _ in rows]
+        listed = [_mask_entry(item, version, series, started.get(item.id)) for item, version, _, _ in rows]
         entries.append(_series_entry(series, names, series.id in aligned) | {"segmentations": listed})
         moved = moved or not same_matrix(series.to_world, IDENTITY)
     ctx.audit(
@@ -486,10 +489,12 @@ def _series_entry(series: Series, files: list[str], aligned: bool) -> dict[str, 
     }
 
 
-def _mask_entry(item: Segmentation, version: SegmentationVersion, series: Series) -> dict[str, Any]:
+def _mask_entry(
+    item: Segmentation, version: SegmentationVersion, series: Series, started: str | None
+) -> dict[str, Any]:
     """A mask with the figures that the application shows. Its voxels lie in the scan itself."""
     note = masks.size_note(version.voxel_count, series)
-    said = masks.account(item, version.edited_fraction).limitations
+    said = masks.account(item, version.edited_fraction, started).limitations
     return {
         "name": item.name,
         "structure": item.structure,

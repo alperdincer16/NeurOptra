@@ -56,7 +56,7 @@ export const account: HelpTopic = {
       body: (
         <>
           <p>NeurOptra signs you out after a period without activity, 30 minutes unless your institution chose another value. Two minutes before, it asks whether you are still there. Running jobs do not count as activity, but they are not lost: they run on the server. An upload counts as activity as long as it sends data; one that was interrupted continues after you sign in again.</p>
-          <p>A session ends after 12 hours in any case. After signing in again you return to the page you were on.</p>
+          <p>A session ends after 12 hours in any case. After signing in again you return to the page you were on. If something in the workstation is not stored yet when a session ends, the page is covered and waits: sign in again in a new tab, then come back to it.</p>
           <p>Settings, Security lists where you are signed in. End every session that you do not recognize, and change your password.</p>
         </>
       ),

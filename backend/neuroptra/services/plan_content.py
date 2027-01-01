@@ -451,7 +451,7 @@ def _since(item: Data, stage: Data) -> tuple[bool | None, str]:
             return False, "the path was deleted"
         if not _has_shape(path, item.get("trajectory_shape")):
             return False, "the path has changed"
-    if _list(item.get("mesh_version_ids")) and not _objects(stage.get("objects")):
+    if _list(item.get("mesh_version_ids")) and not isinstance(stage.get("objects"), list):
         return None, ""  # a plan from elsewhere that does not list what the step shows
     several, cover = len(_list(item.get("mesh_version_ids"))) > 1, item.get("in_the_way")
     for what, taken in (

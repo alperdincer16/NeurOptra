@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from neuroptra import engine
@@ -46,10 +48,14 @@ def build(
 
 
 def describe(
-    stored: StoredGeometry, segmentation: Segmentation, version: SegmentationVersion, series: Series
+    stored: StoredGeometry,
+    segmentation: Segmentation,
+    version: SegmentationVersion,
+    series: Series,
+    **known: Any,
 ) -> None:
-    """Keeps what a surface was built from. ``series`` as it was when that was done."""
-    stored.built_from = builds.record(segmentation, version, series)
+    """Keeps what a surface was built from, see ``builds.record``."""
+    stored.built_from = builds.record(segmentation, version, series, **known)
     if builds.is_simulated(segmentation):  # what is said about the mask goes wherever its surface goes
         stored.notes = (*segmentation.limitations, *stored.notes)
 
@@ -60,9 +66,10 @@ def mesh_of(
     version: SegmentationVersion,
     series: Series,
     author: str | None,
+    **known: Any,
 ) -> NewMesh:
     """The first mesh of a segmentation. ``series`` as it was when the surface was built."""
-    describe(stored, segmentation, version, series)
+    describe(stored, segmentation, version, series, **known)
     simulated = builds.is_simulated(segmentation)
     mesh = surfaces.create(
         stored,

@@ -10,6 +10,7 @@ from pydantic import Field, StringConstraints
 from neuroptra.schemas.common import (
     MAX_INT,
     CleanText,
+    Id,
     LongText,
     Model,
     Name,
@@ -41,6 +42,7 @@ class PlanIn(Model):
     description: LongText | None = None
     approach: ShortLine | None = None
     data: dict[str, Any]
+    reference_series_id: Id | None = None  # the one that its positions are relative to
 
 
 class PlanUpdate(Model):
@@ -79,6 +81,7 @@ class ReportImage(Model):
 
 
 class ReportRequest(Model):
+    revision: Annotated[int, Field(ge=1, le=MAX_INT)] | None = None  # the one that the pictures show
     images: list[ReportImage] = Field(default_factory=list, max_length=40)
     sections: list[Annotated[str, StringConstraints(max_length=50)]] = Field(
         default_factory=list, max_length=30

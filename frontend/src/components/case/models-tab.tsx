@@ -182,7 +182,9 @@ export function Details({ mesh, mayEdit }: { mesh: Mesh; mayEdit: boolean }) {
         <p className="mt-2 text-[13px] text-dim">
           {mesh.origin === 'imaging' && mesh.source_method ? sourceLabel[mesh.source_method] : originLabel[mesh.origin]}. {original.deviation && `The original was compared with the edge of the segmented voxels, allowing ${formatMm(original.deviation.tolerance_mm)}. `}
           {changed && (current.deviation ? 'The current version was compared with the original.' : 'How far the current version is from the original was not measured.')}
-          {mesh.outdated && ' The segmentation was changed, or its series was moved, after this model was built. Build it again on the Segmentation tab.'}
+          {mesh.outdated && (mesh.segmentation_id
+            ? ' The segmentation was changed, or its series was moved, after this model was built. Build it again on the Segmentation tab.'
+            : ` Its series was moved after this model was ${mesh.origin === 'imported' ? 'imported' : 'built'}, so it lies where the series lay before.${mesh.origin === 'imported' ? ' Import it again.' : ' Its segmentation was deleted.'}`)}
         </p>
         <Origin mesh={mesh} />
         <Findings version={current} />
@@ -301,6 +303,7 @@ function Tractograms({ item, mayEdit, list }: CaseTabProps & { list: Tractogram[
             <div className="min-w-0 flex-1 sm:grid sm:grid-cols-2 sm:items-center sm:gap-6">
               <p className="truncate font-medium">{tract.name}</p>
               <p className="num text-xs text-dim">{formatCount(tract.streamline_count)} streamlines, {tract.length_mm.min.toFixed(0)} to {tract.length_mm.max.toFixed(0)} mm, {tract.source_format.toUpperCase()}</p>
+              {tract.outdated && <p className="text-[13px] text-warn">Its series was moved after the import, so it lies where the series lay before. Import it again.</p>}
             </div>
             <Menu
               align="end"

@@ -110,7 +110,7 @@ def test_a_file_says_that_a_person_has_edited_its_mask(registered, method):
     opened = browser.mesh_version(
         original, cuboid((0, 0, 0), (3, 3, 2)), kind="simulated", plan_id=plan, parent_version_id=again["id"]
     )
-    word, source = ("_estimated", "estimated+edited") if method == "estimated" else ("", "edited")
+    word, source = ("_estimated", "estimated") if method == "estimated" else ("", "edited")
     for version, name, kind in (
         (original["original_version"], f"C-1 Tumor{word}_edited", "original"),
         (again, f"C-1 Tumor{word}_edited_v2", "edited"),
@@ -119,11 +119,12 @@ def test_a_file_says_that_a_person_has_edited_its_mask(registered, method):
         item = {"mesh_version_id": version["id"]}
         alone = export(browser, case, item, format="ply")
         assert file_name_of(alone) == f"{name}.ply"
-        assert f"comment KIND={kind}; SOURCE={source}".encode() in alone.content[:400]
+        header = alone.content[:400]
+        assert f"comment KIND={kind}; SOURCE={source}".encode() in header and b"; EDITED=yes\n" in header
+        assert b"+edited" not in header  # which would stand for another surface
         stl = export(browser, case, item)
         assert file_name_of(stl) == f"{name}.stl"
-        short = "estimated+" if method == "estimated" else "edited"
-        assert f"; KIND={kind}; SOURCE={short}" in stl_header(stl.content)
+        assert f"; KIND={kind}; SOURCE={source}" in stl_header(stl.content)
         [entry] = entries_of(browser, case, version)
         assert entry["source_edited_fraction"] == share
         assert entry["source_method"] == ("estimated" if method == "estimated" else "edited")

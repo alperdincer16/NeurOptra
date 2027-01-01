@@ -362,6 +362,8 @@ export interface Tractogram {
   streamline_count: number;
   point_count: number;
   length_mm: { min: number; mean: number; max: number };
+  /** The series that was named for it was moved after the import, so it lies where the series lay before. */
+  outdated: boolean;
   created_at: string;
 }
 
@@ -544,6 +546,8 @@ export interface Plan {
 }
 export interface PlanVersion { revision: number; created_at: string; created_by: PersonRef | null; stage_count: number }
 export interface ReportRequest {
+  /** The one that the pictures show. Refused (409 revision_conflict) when the plan was saved since. */
+  revision?: number;
   images: { stage_id: string | null; caption: string; png: string }[];
   sections: string[];
   notes?: string;

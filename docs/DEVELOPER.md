@@ -93,7 +93,8 @@ and shares the types in `imaging/types.py` with it. The platform tests replace t
   the browser and `check_document` in `services/plans.py` on the server: change both together.
 - **Nothing leaves the workstation unsaved.** The link back and the Back button go through the same question
   (`state/workspace.ts`). `lib/history-steps.ts` has to hear of a step in the history before the router does, so
-  the root layout loads it.
+  the root layout loads it. `lib/leaving.ts` knows which page has to be asked before it is left, for links in
+  messages too. When the session ends while that page has work that is not stored, it is covered and not closed.
 - **Heavy geometry never runs on the main thread.** Use the worker client in `lib/geometry`. Arguments are
   copied and results are moved, so a function in the worker must not keep arrays that it has returned. A call
   ends after 10 minutes at the latest (`rpc.ts`). Run it in `busy()` (`workstation/state/operations.ts`),

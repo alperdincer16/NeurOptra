@@ -248,10 +248,14 @@ reference_series_id?: string, mesh_space: "auto"|"RAS"|"LPS" = "auto", mesh_unit
 * Limits: 413 `too_many_files`, `file_too_large`, `upload_too_large`, and `quota_exceeded` for the storage of
   the owner of the case. Only empty files: 422 `empty_upload`.
 * `deidentify` is always true if the institution of the owner demands it.
-* `reference_series_id` gives surfaces, fiber tracts and activation maps the place of that series. A map moves along
-  with the series from then on, unless the frames of reference of the two contradict each other. A deformed copy
+* `reference_series_id` gives surfaces, fiber tracts and, with the kind `activation`, activation maps the place of that
+  series. A map moves along with the series from then on, unless the frames of reference of the two contradict each
+  other. Surfaces and tracts are placed once: when the series is moved later, they are `outdated`. A deformed copy
   that nobody has accepted cannot be chosen (409 `registration_unreviewed`). The import fails with the reason if
   the series was deleted in the meantime, or moved, when there are surfaces or tracts.
+* The warning `map_grid` is about a map with the voxels of another series of the case than the one that was named. As
+  `info` it says that the map was not placed like the reference series for that reason; as `warning`, that it was
+  nevertheless placed like the series that was named.
 * A full disk or a lack of memory during the import is not the fault of a file: the job fails, and the uploaded
   files are kept for another try.
 
@@ -453,7 +457,8 @@ quality: object, deviation: {max_mm, mean_mm, tolerance_mm}|null, created_at, cr
   is null for what a plan has made, which is meant to differ, for the `original` version of an imported surface,
   and for a version that could not be compared within 60 seconds; `quality.notes` says so then.
 * `outdated`: `current_version` shows other voxels than its segmentation has now, or the place where their series
-  lay before.
+  lay before. The place is also told after the segmentation was deleted, and for an imported surface for which a series
+  was named with the upload: `quality.placed_with = {series_id, to_world}` keeps where that series lay then.
 * The geometry must have triangles (422 `empty_mesh`) and may have up to 512 MB (`NEUROPTRA_MAX_GEOMETRY_MB`).
 * A new mesh, a new version and a mask made from a mesh need free storage (413 `quota_exceeded`).
 * A model built from a series that an affine registration has resized says so in `quality.notes`, like the mask,
@@ -462,9 +467,10 @@ quality: object, deviation: {max_mm, mean_mm, tolerance_mm}|null, created_at, cr
 **What a version was built from.** Every version that was built from a segmentation has `quality.built_from`:
 
 `{segmentation_version: int, mask_sha256: string, method: Segmentation.method, series_id: string,
-to_world: number[4][4], simulated?: true}`
+to_world: number[4][4], aligned?: bool, edited_fraction?: number, began?: string, simulated?: true}`
 
-It names the voxels that the version shows, how they were found, and where their series lay at that time. When a
+It names the voxels that the version shows, how they were found, where their series lay at that time, and whether it was
+aligned with the reference series. If a person had changed the mask, it also keeps how much, and what the mask began as. When a
 surface is built that is there already, that version becomes current and gets the new entry. Corrections and surgical
 steps have none: they rest on the version that their `parent_version_id` leads to. Versions that were stored before
 this was recorded lack it. Where nothing else tells what such a version was built from, `outdated` is true, and
@@ -473,7 +479,7 @@ this was recorded lack it. Where nothing else tells what such a version was buil
 * `source_method`, `source_edited_fraction`, `outdated` and the review hold for `current_version`, not for what was
   built last: an earlier version that was restored is out of date when it shows earlier voxels.
 * `source_edited_fraction` is the `edited_fraction` of the mask that `current_version` was built from: null if nobody
-  has changed that mask, or if it was deleted. An `original` version can have one: it is the first surface, and its
+  has changed that mask, or if nothing tells. An `original` version can have one: it is the first surface, and its
   mask can have been changed before.
 * A surface that is built from the mask of a simulated surface stays simulated: the mesh has `origin: "simulation"`
   without a `plan_id`, its versions are of the kind `simulated`, `built_from.simulated` is true, and `quality.notes`
@@ -483,11 +489,13 @@ this was recorded lack it. Where nothing else tells what such a version was buil
 `unreviewed` while the model is `outdated`. A surface that a person has corrected needs a review of its own. Until then
 it is `unreviewed`, with `changed_since_review: true` if the segmentation was reviewed. Once `current_version` was
 approved it is `approved`, with `reviewed_by` and `reviewed_at`, which are null for a review of the segmentation.
-Another `structure` withdraws the approval. A model without a segmentation has `review_status: null`.
+Another `structure` withdraws the approval. The approval of a segmentation counts for its model only while both have the
+same structure; otherwise the model is `unreviewed`, and a review of it is 422. A model without a segmentation has
+`review_status: null`.
 
 **Models that are reserved for the owner.** While `owner_only` is true, only the owner of the case may change, correct,
-restore, build again or delete the model, or switch this off: 403 `owner_only`. Everybody with edit access can still use
-it in plans, make masks from it and review it.
+restore, build again or delete the model, delete its segmentation, or switch this off: 403 `owner_only`. Everybody with
+edit access can still use it in plans, make masks from it and review it.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -498,12 +506,14 @@ it in plans, make masks from it and review it.
 | POST | /meshes/{id}/versions | multipart: `meta` = JSON `{kind: "edited"\|"simulated", label, plan_id?, parent_version_id, base_version_id?}`, `geometry` → 201 `MeshVersion`. `simulated` needs a `plan_id` (422 `plan_required`); `edited` ignores it, because corrections belong to the case. A geometry that the mesh already has returns the existing version with 200, for `edited` never a surgical step; with `edited` that version becomes current. `base_version_id` is the current version that the client knows: if another one is current by now, an `edited` version is refused with 409 `version_conflict` and `current_version_id`, and nothing is stored |
 | POST | /meshes/{id}/restore | `{version_id, base_version_id?}` → `Mesh`. Makes a version current that is no surgical step; 409 `simulated_version` for those, and `version_conflict` as above |
 | GET | /mesh-versions/{id}/geometry?lod=0\|1 | NPMG bytes. `lod=1` is a preview of at most 20 000 triangles for progressive loading; never use it for measurement or editing |
-| POST | /meshes/{id}/voxelize | `{series_id, version_id?, name}` → 201 `Segmentation` (mesh → mask), from the current version by default. The surface must be closed (422 `mesh_not_closed`) and enclose a voxel (422 `empty_mask`). The mask must lie where the surface does: 409 `not_aligned` for a series that is not aligned with the images that the surface was built from, or with the reference series if it was not built from any; 409 `series_moved` if those images were moved since; 409 `registration_unreviewed` for a deformed copy that nobody has accepted. `limitations` says so if it is not known whether they were moved, and repeats those of the segmentation behind the surface. `method` is how that one was made (`imported` for an imported surface), or `edited` after a correction by hand; an estimate stays `estimated`, with `edited_fraction` for what was changed in it. A mask of a simulated surface is `manual`, or `estimated` if there is an estimate behind it, and `limitations` says that it is simulated |
+| POST | /meshes/{id}/voxelize | `{series_id, version_id?, name}` → 201 `Segmentation` (mesh → mask), from the current version by default. The surface must be closed (422 `mesh_not_closed`) and enclose a voxel (422 `empty_mask`). The mask must lie where the surface does: 409 `not_aligned` for a series that is not aligned with the images that the surface was built from, or with the reference series if it was not built from any; 409 `series_moved` if those images, or the series that was named for an imported surface, were moved since; 409 `registration_unreviewed` for a deformed copy that nobody has accepted. `limitations` says so if it is not known whether they were moved, and repeats those of the segmentation behind the surface. `method` is how that one was made (`imported` for an imported surface), or `edited` after a correction by hand; an estimate stays `estimated`, with `edited_fraction` for what was changed in it. A mask of a simulated surface is `manual`, or `estimated` if there is an estimate behind it, and `limitations` says that it is simulated |
 
 ## 10. Tractograms
 
 `Tractogram = {id, case_id, name, source_format: "trk"|"tck", color, streamline_count, point_count,
-length_mm: {min, mean, max}, created_at}`
+length_mm: {min, mean, max}, outdated: bool, created_at}`
+
+`outdated`: the series that was named with the upload has been moved since, so the tract lies where that series lay before.
 
 | GET | /cases/{id}/tractograms | `Tractogram[]` |
 |---|---|---|
@@ -541,7 +551,7 @@ All revisions of the plans in the cases of one account together may be as large 
 | Method | Path | Notes |
 |---|---|---|
 | GET | /cases/{id}/plans | `Plan[]` with `data: null` |
-| POST | /cases/{id}/plans | `{name, description?, approach?, data}` → 201 `Plan` |
+| POST | /cases/{id}/plans | `{name, description?, approach?, data, reference_series_id?}` → 201 `Plan`. `reference_series_id` is the reference series that the positions in the plan belong to: 409 `reference_changed` if the case has another one by now, and nothing is stored |
 | GET | /plans/{id} | `Plan` with data |
 | PUT | /plans/{id} | `{revision, name?, description?, approach?, is_preferred?, data?}` → `Plan` with `data: null`, because the caller has just sent it. 409 `revision_conflict` with `current_revision` when `revision` is stale. At most one plan of a case is preferred |
 | POST | /plans/{id}/branch | `{name, from_stage_id?}` → 201 `Plan` (stages up to and including `from_stage_id`; 422 `unknown_stage` if there is none) |
@@ -553,8 +563,10 @@ All revisions of the plans in the cases of one account together may be as large 
 | POST | /plans/{id}/presentation | `ReportRequest` → PPTX |
 
 `ReportRequest = {images: [{stage_id: string|null, caption, png: base64}], sections: string[], notes?:
-string}` — at most 40 images, 40 MB in total (413 `payload_too_large`); PNG, JPEG or WebP of at most 50
-megapixels each, with or without a `data:` prefix (422 `bad_picture`). `sections` chooses from `summary`,
+string, revision?: number}` — at most 40 images, 40 MB in total (413 `payload_too_large`); PNG, JPEG or WebP of at
+most 50 megapixels each, with or without a `data:` prefix (422 `bad_picture`). `revision` is the one of the plan
+that the pictures show: 409 `revision_conflict` with `current_revision` when the plan was saved since. Without it
+the plan is taken as it is. `sections` chooses from `summary`,
 `stages`, `trajectories`, `measurements`, `structures`, `imaging`, `notes` and `limitations`. An empty list
 means all. The limitations are always included, and so is the list “Before you rely on this plan” right after
 the opening, unless there is nothing to name in it. A picture with a `stage_id` gets the words “Simulated
@@ -568,8 +580,9 @@ and volume of a structure are those of the version that the plan shows, and `Not
 that were made from a surface that has been replaced since, structures of which the plan shows another
 reconstruction than the case has now, those of which nothing says how they were made or whether they were
 reviewed, and, in a case that has no images any more, those whose images have been deleted. It also names
-measurements that no longer fit, critical structures that are not part of the model, surfaces whose series was
-moved, and surfaces whose overlap could not be measured. Of the margins of a path, a report has only those
+measurements that no longer fit, critical structures that are not part of the model, tumors of which nothing tells in
+which size they were operated on, surfaces and fiber tracts whose series was moved, surfaces made from images that are
+not aligned with the reference series, and surfaces whose overlap could not be measured. Of the margins of a path, a report has only those
 that somebody kept in a step. They stand below their path in the table of trajectories, which says for a path
 without any that no margin to a critical structure was kept, and for one whose margins are all out of date
 that there is no up-to-date one. A value measured on the model whose path or structure has changed or was
@@ -592,7 +605,7 @@ prescribes otherwise.
 |---|---|---|
 | POST | /cases/{id}/exports/models | `{items: [{mesh_version_id, name?, color?, opacity?: 0 to 1, transform?: number[16] column-major}], format: "stl"\|"obj"\|"ply"\|"glb", space: "RAS"\|"LPS", combined: bool}` → one file, or a ZIP with `manifest.json`. Too many triangles for one export: 422 `export_too_large` |
 | POST | /cases/{id}/exports/segmentations | `{segmentation_ids, format: "nifti"\|"nrrd"\|"dicom-seg", combined: bool}` → file or ZIP. `dicom-seg` needs a series that was imported from DICOM (422 `no_dicom_source`) |
-| GET | /plans/{id}/measurements.csv | CSV. The first column has the identifier of the case, and another one tells original from simulated anatomy. Besides measurements and results it has rows of the kinds `Path` (length, angles), `Resection` (volume at the start, volume left, extent) and `Surface` (volume, area). `Still fits` is `Yes`, `No` or `Not known`, and empty for values on images, for results and for the rows of these three kinds |
+| GET | /plans/{id}/measurements.csv | CSV. The first column has the identifier of the case, and another one tells original from simulated anatomy. Besides measurements and results it has rows of the kinds `Path` (length, angles), `Resection` (volume at the start, volume left, extent) and `Surface` (volume, area). The volume at the start is that of the images, and `Simulated` if a step had already cut or moved the tumor; a size that was set by hand is left out of all three. `Still fits` is `Yes`, `No` or `Not known`, and empty for values on images, for results and for the rows of these three kinds |
 | POST | /cases/{id}/exports/log | `{kind: "screenshot"\|"video", detail?}` → 204, audits exports produced in the browser. Of `detail` it keeps `format`, `view`, `content` (`3d`, `panes`, `turn` or `plan`), the numbers `width`, `height`, `seconds`, `frames`, `count`, `steps` and `step` (the position of the step, from 1), and `plan_id` and `stage_id`. For a picture with a second step beside the first, `compared_plan_id`, `compared_stage_id` and `compared_step` name that one. Everything else is dropped, free text above all |
 
 **Models** lie in case world, the coordinates of the reference series. Those of a series that is not aligned lie
@@ -601,16 +614,16 @@ format requires, with a root node transform from RAS millimetres. It keeps `opac
 `d` in the MTL file, and a joined PLY the color of each part. STL, OBJ and PLY say in their header or
 comment `NeurOptra, research only; SPACE=RAS; UNIT=mm; KIND=…; SOURCE=…`, with `SPACE=RAS` or `SPACE=LPS`.
 `KIND` is `original`, `edited` or `simulated`, and `SOURCE` how the structure was found; a file with several
-structures joins the words with `+`, and so does a structure whose mask a person has edited: `SOURCE=estimated+edited`. Where they apply, more marks follow: `VERSION=n` for an edited or simulated
-surface, `MOVED=yes`, `ALIGNED=no` and `OUTDATED=yes` (the last two say `partly` in a joined file if they hold for some of
-its surfaces). `STATE=nnnnnn` is a number that differs for every state and place of the surfaces; a moved surface has it, and
+structures joins the words with `+`. Where they apply, more marks follow: `EDITED=yes` if a person has edited the mask
+behind the surface, `VERSION=n` for an edited or simulated surface, `MOVED=yes`, `ALIGNED=no` and `OUTDATED=yes`
+(`EDITED`, `ALIGNED` and `OUTDATED` say `partly` in a joined file if they hold for some of its surfaces). `STATE=nnnnnn` is a number that differs for every state and place of the surfaces; a moved surface has it, and
 a joined file that is not all original. `SOURCE=unknown` means that nothing tells how a surface was made.
 The header of an STL file has 80 bytes and holds as many of these marks as fit, and never `STATE`. Of several sources that
 do not fit it names one with a plus sign, an estimate before all others: `SOURCE=estimated+`. After several kinds there is no
 room for a source, and only the name tells it. In a GLB file the marks are in the `extras` of each node.
 
 The name of a model that is not a plain reconstruction says so at its end, in the name of the file and inside it:
-`, estimated`, `, source unknown`, `, edited` (the mask behind it), `, edited v2` (the surface), `, simulated v3`, `, moved 483920`, `, not aligned`, `, outdated`, or `, partly …`
+`, estimated`, `, source unknown`, `, edited` (the mask behind it, also after the one before: `, estimated, edited`), `, edited v2` (the surface), `, simulated v3`, `, moved 483920`, `, not aligned`, `, outdated`, or `, partly …`
 for a joined file, which ends with the number of its state. A long case identifier is shortened in the middle, never this end.
 
 In `manifest.json`, `kind` is what the file shows and `stored_kind` that of the stored version: a
@@ -672,7 +685,7 @@ configured, and one that works in the background also not while no worker is run
 | 403 | The case: `owner_only`, `view_only`, `read_only_role`, `case_archived` (nothing in it can be changed until its owner makes it active again), `not_the_author`, `external_sharing_disabled`. The account: `account_disabled`, `invitation_required`, `admin_only`, `mfa_required_by_institution`. The request: `csrf_failed` |
 | 404 | `not_found`, `invalid_invitation`, `no_such_user` |
 | 405 | `method_not_allowed` |
-| 409 | Somebody else was faster: `revision_conflict`, `version_conflict`, `conflict` (what the request refers to was changed or deleted at the same moment). The case: `jobs_running` (it cannot be archived while something is still being imported or calculated in it). Images: `in_use`, `reference_in_use`, `reference_series`, `registration_failed`, `registration_unreviewed`, `registration_cycle`, `result_deleted`, `no_original`. Models: `simulated_version`; no mask of a surface where it would lie at the wrong place: `not_aligned`, `series_moved`. Uploads: `incomplete_upload`, `upload_closed`. Accounts: `account_exists`, `already_member`, `other_institution`, `last_admin`, `own_account`, `member_active`, `mfa_already_enabled`, `mfa_not_enabled`, `no_pending_setup`, `no_code_needed` |
+| 409 | Somebody else was faster: `revision_conflict`, `version_conflict`, `conflict` (what the request refers to was changed or deleted at the same moment). The case: `jobs_running` (it cannot be archived while something is still being imported or calculated in it). Images: `in_use`, `reference_in_use`, `reference_changed`, `reference_series`, `registration_failed`, `registration_unreviewed`, `registration_cycle`, `result_deleted`, `no_original`. Models: `simulated_version`; no mask of a surface where it would lie at the wrong place: `not_aligned`, `series_moved`. Uploads: `incomplete_upload`, `upload_closed`. Accounts: `account_exists`, `already_member`, `other_institution`, `last_admin`, `own_account`, `member_active`, `mfa_already_enabled`, `mfa_not_enabled`, `no_pending_setup`, `no_code_needed` |
 | 410 | `upload_expired` |
 | 413 | `payload_too_large`, `plan_too_large`, `too_many_files`, `file_too_large`, `upload_too_large`, `quota_exceeded` |
 | 415 | `unsupported_encoding` (a request body that is compressed with anything but gzip) |

@@ -10,7 +10,7 @@ import { formatMeasure } from '@/lib/format';
 import { seriesName } from '@/lib/series';
 import { pathLength } from '@/lib/vec';
 import { useImages, useMeshes } from '../hooks';
-import { alignmentWarning, placeNote } from '../state/alignment';
+import { alignmentWarning, LEFT_BEHIND, placeNote } from '../state/alignment';
 import { SEE_THROUGH, tissueOf } from '../state/anatomy';
 import { fromImages, isReserved, OWNER_ONLY, useCase, whyNotDelete } from '../state/case';
 import { isEstimated } from '../state/kept';
@@ -401,6 +401,7 @@ function TractRow({ tract }: { tract: Tractogram }) {
         { label: 'Color by direction', checked: state.directional, onSelect: () => setTractView(tract.id, { directional: !state.directional }) },
         { label: 'Show through solid structures', checked: state.xray, onSelect: () => setTractView(tract.id, { xray: !state.xray }) },
       ]} />
+      {tract.outdated && <Tooltip title="Not in the right place" description={`${LEFT_BEHIND} Import it again.`}><AlertCircle size={13} className="shrink-0 text-warn" aria-label="Out of date" /></Tooltip>}
       {error && <LoadAgain name={tract.name} title="Tract not loaded" reason={error} onClick={() => loadTract(tract)} />}
     </Row>
   );

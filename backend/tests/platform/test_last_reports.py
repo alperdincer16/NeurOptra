@@ -98,14 +98,14 @@ def test_an_operation_on_a_structure_that_was_moved_does_not_put_it_back(planned
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_the_volume_at_the_start_is_not_called_the_original_one(planned, kind):
-    """It is that of the surface in the first step, which a person can have corrected before."""
+def test_the_volume_as_reconstructed_is_not_called_the_original_one(planned, kind):
+    """It is that of the surface the plan is built on, which a person can have corrected before."""
     corrected = planned.browser.mesh_version(planned.skull, cuboid((0, 0, 0), (50, 60, 50)), kind="edited")
     for stage in planned.data["stages"]:
         stage["objects"][1]["version_id"] = corrected["id"]
     planned.data["stages"][1]["operations"] = []
     text = text_of(planned, kind, "structures")
-    assert "Volume at the start" in text and "Original volume" not in text and "150.0 mL" in text
+    assert "Volume as reconstructed" in text and "Original volume" not in text and "150.0 mL" in text
 
 
 # ------------------------------------------------------------------- structures the model does not have

@@ -14,6 +14,7 @@ from neuroptra.models import Case, Series
 from neuroptra.services import building, images, masks
 from neuroptra.services.companions import WAITING, Companions
 from neuroptra.services.masks import NewSegmentation
+from neuroptra.services.placement import Placement
 from neuroptra.services.surfaces import NewMesh
 
 SERIES_GONE = "The series was deleted in the meantime."
@@ -26,6 +27,7 @@ def run(context: JobContext) -> Finish:
         if series is None or case is None:
             raise JobFailed(SERIES_GONE)
         others = Companions(db, case, series)
+        aligned = series.id in Placement(db, case).aligned()
         room.check(rt, db, case)
     companions = []
     for other, affine in others.used:
@@ -74,7 +76,12 @@ def run(context: JobContext) -> Finish:
                 skipped.append({"structure": mask.structure, "reason": reason})
             else:
                 mesh = building.mesh_of(
-                    geometry, segmentation.row, segmentation.version, series, context.user_id
+                    geometry,
+                    segmentation.row,
+                    segmentation.version,
+                    series,
+                    context.user_id,
+                    aligned=aligned,
                 )
         results.append((segmentation, mesh))
 

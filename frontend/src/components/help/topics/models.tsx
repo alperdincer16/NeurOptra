@@ -15,7 +15,7 @@ export const models: HelpTopic = {
           <p>The first surface built from a segmentation is the <strong>original</strong>. It can never be overwritten.</p>
           <p>An <strong>edited</strong> version is the reconstruction after a person changed it, for example to remove a spike or close a hole, or after it was built again from the segmentation. The newest one is the current version, which new plans start from. You can restore the original or an earlier version on the Models tab.</p>
           <p>A <strong>simulated</strong> version is the result of a surgical step, such as a skull after a craniotomy. It belongs to its plan and never replaces the anatomy.</p>
-          <p>The owner of a case can keep a surface as it is: select it in the workstation and turn on <strong>Only the owner may change this surface</strong>. Others can still use it in their plans. If somebody corrects the surface at that moment, the correction is not stored, and <strong>Not saved</strong> says why. A correction that is stored already stays in the case, even when it is undone.</p>
+          <p>The owner of a case can keep a surface as it is: select it in the workstation and turn on <strong>Only the owner may change this surface</strong>. Others can still use it in their plans. If somebody corrects the surface at that moment, the correction cannot be stored in the case: it can be kept in the plan only, where it counts as simulated, or discarded. A correction that is stored already stays in the case, even when it is undone.</p>
         </>
       ),
     },

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from functools import partial
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -25,7 +26,7 @@ from neuroptra.deps import (
 )
 from neuroptra.errors import conflict, invalid, not_found
 from neuroptra.imaging.types import MeshGeometry
-from neuroptra.models import Blob, Mesh, MeshVersion, Plan, Tractogram
+from neuroptra.models import Blob, Mesh, MeshVersion, Plan, Segmentation, Tractogram
 from neuroptra.schemas.imaging import (
     MeshMeta,
     MeshOut,
@@ -173,6 +174,8 @@ def _refuse_review(ctx: ItemContext[Mesh], review: str, seen: str | None) -> Non
         reason = "This surface was not made from a segmentation, so there is nothing to compare it with."
     elif builds.is_build(mesh, ctx.db.get_one(MeshVersion, mesh.current_version_id)):
         reason = "This surface is the one built from its segmentation. Review the segmentation instead."
+        if ctx.db.get_one(Segmentation, mesh.segmentation_id).structure != mesh.structure:
+            reason += " First give both the same structure."
     elif review == "approved" and _present(ctx).outdated:
         reason = (
             "This surface is out of date: its segmentation was changed, or the images were moved. Build it "
@@ -256,7 +259,7 @@ def create_version(
         raise invalid("This mesh has no such version.", field="parent_version_id")
     original = db.get_one(MeshVersion, ctx.item.original_version_id)
     original_blob = db.get_one(Blob, original.geometry_blob_id)
-    notes = surfaces.size_notes(db, parent) if meta.kind == "edited" else ()
+    notes = surfaces.size_notes(parent, partial(db.get, MeshVersion)) if meta.kind == "edited" else ()
     db.commit()
 
     raw, geometry = _geometry_form(form, ctx)
@@ -357,7 +360,7 @@ def voxelize(body: VoxelizeIn, ctx: MeshEdit) -> SegmentationOut:
 def list_tractograms(ctx: CaseView) -> list[TractogramOut]:
     query = select(Tractogram).where(Tractogram.case_id == ctx.case.id)
     found = ctx.db.scalars(query.order_by(Tractogram.created_at, Tractogram.id))
-    return [tracts.present(row) for row in found]
+    return tracts.present(ctx.db, ctx.case.id, found)
 
 
 @router.get("/tractograms/{tractogram_id}/geometry", tags=["Tractograms"])
@@ -389,7 +392,7 @@ def update_tractogram(body: TractogramPatch, ctx: TractogramEdit) -> TractogramO
             setattr(row, name, values[name])
         ctx.audit("tractogram.updated", "tractogram", row.id, {"fields": fields})
         ctx.touch()
-    return tracts.present(row)
+    return tracts.present(ctx.db, ctx.case.id, [row])[0]
 
 
 @router.delete("/tractograms/{tractogram_id}", status_code=204, tags=["Tractograms"])

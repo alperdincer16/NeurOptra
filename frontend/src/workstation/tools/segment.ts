@@ -256,18 +256,18 @@ registerTool({
     // The voxel of the slice in view under the pointer, the same one the brush would take.
     const seed = voxelOnSlice(grid, p.world, plane.normal);
     if (seed.some((v, a) => v < 0 || v >= grid.dims[a])) return;
-    // The value of a small neighborhood is steadier than that of one noisy voxel.
+    const range = growTolerance(series);
+    const at = ([i, j, k]: number[]) => data[i + grid.dims[0] * (j + grid.dims[1] * k)];
+    const clicked = at(seed);
+    // The value of a small neighborhood is steadier than that of one noisy voxel. Voxels beyond the tolerance belong to something else: around a thin vessel, these are most of them.
     const near: number[] = [];
     for (let k = -1; k <= 1; k++) for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
       const q = [seed[0] + i, seed[1] + j, seed[2] + k];
-      if (q.every((v, a) => v >= 0 && v < grid.dims[a])) near.push(data[q[0] + grid.dims[0] * (q[1] + grid.dims[1] * q[2])]);
+      if (q.every((v, a) => v >= 0 && v < grid.dims[a]) && Math.abs(at(q) - clicked) <= range) near.push(at(q));
     }
     const value = near.sort((a, b) => a - b)[near.length >> 1];
     const { radiusMm, flat } = options().grow;
-    const range = growTolerance(series);
-    const index = seed[0] + grid.dims[0] * (seed[1] + grid.dims[1] * seed[2]);
-    const low = Math.min(value, data[index]) - range;
-    const high = Math.max(value, data[index]) + range;
+    const [low, high] = [value - range, value + range];
     // "Only this slice" stays in the layer of voxels that lies most nearly in the slice in view.
     const { mask, count } = growRegion(data, grid.dims, grid.spacing, seed, { low, high, radiusMm, axis: flat ? layerAxis(grid.worldFromVoxel, plane.normal) : null });
     if (!count) return;

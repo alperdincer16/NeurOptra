@@ -26,12 +26,13 @@ from sqlalchemy import select
 
 from neuroptra.db import Session, new_id
 from neuroptra.errors import conflict
-from neuroptra.imaging.types import ORIGINAL_FRAME, Affine
+from neuroptra.imaging.types import ORIGINAL_FRAME, Affine, DataWarning
 from neuroptra.models import Case, Job, Mesh, Plan, Registration, Series, Tractogram
 from neuroptra.schemas.common import Warning_
 from neuroptra.schemas.imaging import SeriesOut
-from neuroptra.services import images
+from neuroptra.services import images, tracts
 from neuroptra.services.values import IDENTITY, matrix, rows, same_matrix
+from neuroptra.services.wording import SEQUENCE
 
 Relation = Callable[[Series, Series], bool]
 
@@ -41,9 +42,20 @@ _UPLOAD = "upload"
 # And under this one the series in whose space a map was made, if a person named it with the upload
 _SPACE = "space_of"
 # What of the details is not shown to anybody
-_INTERNAL = {_UPLOAD, _SPACE, ORIGINAL_FRAME}
+_INTERNAL = {_UPLOAD, _SPACE, tracts.PLACED, ORIGINAL_FRAME}
 # How far the registration of images that already lay right may move a corner of them
 _ACCURACY_MM = 3.0
+# What is said of a map with the voxels of other images than those that were named for it. First that the
+# reference series was not followed for this reason, then that another series was nevertheless
+_BY_ITS_GRID = (
+    "The activation map has the voxels of another series of this case ({}), not those of the reference "
+    "series that was chosen for it. So it was not placed like the reference series. Check the overlay."
+)
+_AGAINST_ITS_GRID = (
+    "This activation map was placed like the series that was chosen for it ({}), but it has the voxels of "
+    "another one ({}). If it was resampled into the space of that one, delete it and add it again with that "
+    "series."
+)
 
 # Why deformed images are only there to be looked at: what they are listed with, and what is answered to
 # whoever wants to build something on them
@@ -72,6 +84,11 @@ def _frames(series: Series) -> set[str]:
     it if they were not de-identified."""
     known = (series.frame_of_reference_uid, series.details.get(ORIGINAL_FRAME))
     return {uid for uid in known if uid is not None}
+
+
+def is_map(series: Series) -> bool:
+    """Whether these are the statistics of a functional study, not images that somebody has acquired."""
+    return series.details.get("role") == "activation"
 
 
 def _same_frame(a: Series, b: Series) -> bool:
@@ -427,15 +444,39 @@ class Placement:
 
     # -------------------------------------------------------------------------- changes
 
-    def follow(self, new: Series, series: Series) -> None:
+    def follow(self, new: Series, series: Series, together: Iterable[Series] = ()) -> DataWarning | None:
         """Places a new map like the series in whose space a person says it was made. They move together.
 
         If the scanner says that the patient lay differently in the two, that person is wrong or has only left
-        what the page suggests.
+        what the page suggests. The voxels can speak against it as well, if they are those of other images,
+        also of ones that came ``together`` with the map. They outweigh the reference series, which is named
+        most easily without a reason. Otherwise the person decides, and the note that is returned says so.
         """
-        if not _other_frame(new, series):
-            new.details = {**new.details, _SPACE: series.id}
-            new.to_world = series.to_world
+        if _other_frame(new, series):
+            return None
+        other = self._other_grid(new, series, together)
+        if other is not None and series is self.reference:
+            return DataWarning("map_grid", "info", _BY_ITS_GRID.format(SEQUENCE[other.sequence]))
+        new.details = {**new.details, _SPACE: series.id}
+        new.to_world = series.to_world
+        if other is None:
+            return None
+        words = _AGAINST_ITS_GRID.format(SEQUENCE[series.sequence], SEQUENCE[other.sequence])
+        note = DataWarning("map_grid", "warning", words)
+        new.warnings = [*new.warnings, images.warning_json(note)]
+        return note
+
+    def _other_grid(self, new: Series, named: Series, together: Iterable[Series]) -> Series | None:
+        """Images with the voxels of a map that the series named for it does not have, and that are not known
+        to lie where that one lies."""
+        if _same_grid(new, named):
+            return None
+        known = self.known_from(named)
+        for item in (*self.series.values(), *together):
+            there = item.id in known and _same_place(item, named)
+            if not (there or is_map(item) or self.is_copy(item)) and _same_grid(item, new):
+                return item
+        return None
 
     def place_new(self, new: Iterable[Series]) -> None:
         """Gives series that were just added with one upload the place of the examination they belong to."""
@@ -534,11 +575,13 @@ class Placement:
         # whose place is not known has not been moved either, but nothing says where it lies
         moved = not same_matrix(series.to_world, IDENTITY)
         if (moved or series.id not in self.aligned()) and self._has_geometry():
+            advice = "Duplicate the case without plans, or delete them first."
+            if self._has_geometry(with_plans=False):  # which a copy of the case has as well
+                advice = "Delete them first, or duplicate the case and delete them in the copy."
             raise conflict(
                 "reference_in_use",
                 "Models, tracts or plans of this case are positioned relative to the current reference "
-                "series. Another reference series would displace them. Duplicate the case without "
-                "plans, or delete them first.",
+                f"series. Another reference series would displace them. {advice}",
             )
         if moved:
             change = np.linalg.inv(matrix(series.to_world))
@@ -564,13 +607,14 @@ class Placement:
         if chain:
             reference.registration_id = None
 
-    def _has_geometry(self) -> bool:
+    def _has_geometry(self, *, with_plans: bool = True) -> bool:
         case_id = self._case.id
-        queries = (
+        queries = [
             select(Mesh.id).where(Mesh.case_id == case_id, Mesh.deleted_at.is_(None)),
             select(Tractogram.id).where(Tractogram.case_id == case_id),
-            select(Plan.id).where(Plan.case_id == case_id),
-        )
+        ]
+        if with_plans:
+            queries.append(select(Plan.id).where(Plan.case_id == case_id))
         return any(self._db.scalars(query.limit(1)).first() is not None for query in queries)
 
     # ------------------------------------------------------------------------- deletion

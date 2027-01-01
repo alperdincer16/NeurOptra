@@ -20,6 +20,15 @@ it('takes a message away when what it says no longer holds', () => {
   expect(titles()).toEqual(['Something else']);
 });
 
+it('takes an error away as well, which would stay otherwise', () => {
+  const over = new AbortController();
+  toast.error('Your changes are no longer saved', 'This case is archived.', { signal: over.signal });
+  vi.advanceTimersByTime(600_000);
+  expect(useToasts.getState().items).toMatchObject([{ title: 'Your changes are no longer saved', description: 'This case is archived.' }]);
+  over.abort();
+  expect(titles()).toEqual([]);
+});
+
 it('does not show a message that no longer holds', () => {
   toast.warn('Too late', { signal: AbortSignal.abort() });
   expect(titles()).toEqual([]);

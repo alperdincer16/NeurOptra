@@ -8,6 +8,7 @@ import { toast } from '@/components/ui';
 import type { Case } from '@/lib/api/types';
 import { formatPercent } from '@/lib/format';
 import { needsAttention } from '@/lib/import-report';
+import { leaveFor } from '@/lib/leaving';
 import { queries } from '@/lib/queries';
 import { peekResource } from '@/lib/resource';
 import { useUploads, type UploadState, type UploadView } from '@/lib/uploads';
@@ -61,7 +62,7 @@ export function UploadNotices() {
   const router = useRouter();
   const report = useEffectEvent((view: UploadView) => {
     if (window.location.pathname === casePath(view)) return;
-    const action = { label: 'Open case', run: () => router.push(casePath(view)) };
+    const action = { label: 'Open case', run: () => void leaveFor(() => router.push(casePath(view))) };
     const name = peekResource<Case>(queries.case(view.caseId).key)?.name;
     const where = name ? ` for ${name}` : '';
     if (view.state === 'done') {

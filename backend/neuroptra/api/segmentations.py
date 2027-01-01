@@ -30,12 +30,13 @@ from neuroptra.schemas.imaging import (
     SegmentationPatch,
     SegmentationVersionOut,
 )
-from neuroptra.services import masks, removal
+from neuroptra.services import masks, removal, surfaces
 from neuroptra.services.masks import StoredMask
 from neuroptra.services.placement import Placement
 from neuroptra.services.plans import clone
 from neuroptra.services.quota import require_room
 from neuroptra.services.values import one_line
+from neuroptra.storage.backends import BlobMissingError
 from neuroptra.storage.vault import CaseVault
 
 router = APIRouter(tags=["Segmentations"])
@@ -101,6 +102,8 @@ def _origin(ctx: CaseEdit, origin_id: str, series: Series) -> _Origin:
     if (entry := ctx.db.scalars(query.limit(1)).first()) is None:
         raise invalid("This case has no such segmentation.", field="origin_id")
     detail = json.loads(entry)
+    if detail.get("series_id", series.id) != series.id:  # older entries do not name it
+        raise invalid("That segmentation belongs to another series.", field="origin_id")
     # Older entries do not say how it was made. Then it counts as the least that it can have been
     method, made = detail.get("method", "estimated"), detail.get("made", {})
     if (said := masks.CONTINUED.get(method)) is not None:
@@ -120,11 +123,19 @@ def create_segmentation(body: SegmentationIn, ctx: CaseEdit) -> SegmentationOut:
     untouched = ctx.db.get_one(Blob, first.blob_id) if first else None
     ctx.db.commit()
     vault = ctx.storing()
+    stored = None
     if first is not None and untouched is not None:
-        blob = _copied(vault, untouched)
-        stored = StoredMask(blob, first.sha256, first.voxel_count, first.volume_ml, first.quality)
-    else:
-        stored = masks.store_empty(vault, series)
+        try:
+            blob = _copied(vault, untouched)
+            stored = StoredMask(blob, first.sha256, first.voxel_count, first.volume_ml, first.quality)
+        except BlobMissingError:
+            # Somebody has just deleted the other one. Then the audit trail knows it. If not, the file is lost
+            ctx.db.expire_all()
+            if ctx.db.get(Segmentation, body.origin_id) is not None:
+                raise
+            origin = _origin(ctx, str(body.origin_id), series)
+            ctx.db.commit()
+    stored = stored or masks.store_empty(vault, series)
     made = masks.create(
         stored,
         series,
@@ -198,10 +209,15 @@ def delete_segmentation(
     segmentation = ctx.lock()
     if version is not None:
         _refuse_stale(segmentation.version, version, "Look at their version before you delete it.")
+    # Its surface would lose the review of its voxels, and nobody could build it again
+    surfaces.require_right_to_build(ctx.db, ctx.case, segmentation.id, ctx.user.id)
     # Somebody can have edits of it that are not stored yet. What is made of them has to say where they began
-    began = _baseline(ctx.db, segmentation) or masks.version_of(ctx.db, segmentation)
+    last = masks.version_of(ctx.db, segmentation)
+    began, made = _baseline(ctx.db, segmentation) or last, _made(segmentation)
+    if last.edited_fraction == 1.0:  # the edits can rest on a version of which something is left, so
+        made = {"limitations": made.get("limitations", [])}  # what is said about that one stays
     detail = {"structure": segmentation.structure, "versions": segmentation.version, "method": began.method}
-    detail |= {"made": _made(segmentation)}
+    detail |= {"made": made, "series_id": segmentation.series_id}
     removal.segmentation(ctx.db, ctx.vault, segmentation)
     ctx.audit("segmentation.deleted", "segmentation", segmentation.id, detail)
     ctx.touch()
@@ -432,6 +448,7 @@ def build_mesh(body: MeshOptions, ctx: SegmentationEdit) -> JobOut:
             "This segmentation is empty. Draw something before you build a model.", code="empty_mask"
         )
     Placement(ctx.db, ctx.case).require_reviewed(ctx.db.get_one(Series, ctx.item.series_id))
+    surfaces.require_right_to_build(ctx.db, ctx.case, ctx.item.id, ctx.user.id)
     job = ctx.rt.runner.submit(
         ctx.db,
         case_id=ctx.case.id,

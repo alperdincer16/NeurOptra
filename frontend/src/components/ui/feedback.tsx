@@ -139,7 +139,7 @@ export const toast = {
   info: (title: string, options?: ToastOptions) => show('info', title, options),
   success: (title: string, options?: ToastOptions) => show('ok', title, options),
   warn: (title: string, options?: ToastOptions) => show('warn', title, options),
-  error: (title: string, cause?: unknown) => show('danger', title, { description: cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : undefined }),
+  error: (title: string, cause?: unknown, options?: Pick<ToastOptions, 'signal'>) => show('danger', title, { ...options, description: cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : undefined }),
 };
 
 function Toast({ item }: { item: ToastItem }) {

@@ -877,6 +877,36 @@ def test_a_joined_file_still_says_what_it_holds(tmp_path: Path, fmt: str, said: 
         assert mesh.name == f"Skull, {said}" and not mesh.warnings
 
 
+@pytest.mark.parametrize("fmt", ["stl", "ply", "obj", "glb"])
+def test_an_estimate_that_a_person_has_edited_comes_back_as_an_estimate(tmp_path: Path, fmt: str) -> None:
+    """It was "partly estimated", as if the rest of it came from the images."""
+    from neuroptra.services import exports
+    from neuroptra.services.provenance import Edited, Provenance
+    from neuroptra.services.values import IDENTITY
+
+    model = exports._Model(
+        name="Dura mater",
+        color="#ffffff",
+        transform=IDENTITY,
+        mesh=SimpleNamespace(origin="imaging"),  # type: ignore[arg-type]
+        version=SimpleNamespace(kind="original", number=1, sha256="1"),  # type: ignore[arg-type]
+        blob=None,  # type: ignore[arg-type]
+        provenance=Provenance("estimated", aligned=True, outdated=False, edited=Edited("estimated", 0.39)),
+    )
+    ball = _ball()
+    geometry = MeshGeometry(ball.vertices.astype(np.float32), ball.faces.astype(np.uint32))
+    item = (f"Dura mater{exports._label([model])}", geometry, "#ffffff", exports._marks([model]))
+    files = export_mesh([item], fmt, "RAS")  # type: ignore[list-item,arg-type]
+    for name, content in files:
+        (tmp_path / name).write_bytes(content)
+    path = tmp_path / next(name for name, _ in files if name.endswith(fmt))
+    assert [mesh.name for mesh in ingest([path], tmp_path / "a").meshes] == ["Dura mater, estimated, edited"]
+    # Under another name, the header still says that it is an estimate
+    path = path.rename(tmp_path / f"model.{fmt}")
+    [mesh] = ingest([path], tmp_path / "b").meshes
+    assert ", estimated" in mesh.name and "partly" not in mesh.name
+
+
 def test_words_of_a_name_are_not_taken_for_more_than_they_say(tmp_path: Path) -> None:
     ball = _ball(detail=1)
     names = ["unedited skull", "Skull, not estimated", "Skull_ESTIMATED", "Skull"]

@@ -7,7 +7,7 @@ import { Button, IconButton, Menu, Tooltip, type MenuItem } from '@/components/u
 import type { Plan } from '@/lib/api/types';
 import { formatRelative } from '@/lib/format';
 import { EditableName } from '../panels/anatomy';
-import { useCase } from '../state/case';
+import { refreshPlans, useCase } from '../state/case';
 import { isInexact, measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, RESIZED_NOTICE, sizeOf, useMeasures } from '../state/measures';
 import { usePlan, useStage } from '../state/plan';
 import { branchFrom, deletePlan, describePlan, duplicatePlan, figureCell, FIGURES, goToPlan, newPlan, openFigures, storedFigures, tumorVersions, type Figures } from '../state/plans';
@@ -23,6 +23,13 @@ export function Plans() {
   // A plan that has never been stored is not in the list of the server yet.
   const rows: { plan: Plan | null; id: string }[] = [...plans.map((plan) => ({ plan, id: plan.id })), ...(meta.id ? [] : [{ plan: null, id: 'new' }])];
   const [figures, setFigures] = useState<Record<string, Figures | 'failed'>>({});
+  // Others may have changed or deleted plans since the list was read.
+  useEffect(() => {
+    const look = () => void refreshPlans().catch(() => undefined);
+    look();
+    window.addEventListener('focus', look);
+    return () => window.removeEventListener('focus', look);
+  }, []);
   useEffect(() => {
     let open = true;
     for (const plan of plans) {

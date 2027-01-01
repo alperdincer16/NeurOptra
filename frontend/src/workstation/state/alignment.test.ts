@@ -30,6 +30,18 @@ describe('the place of a structure', () => {
   it('says nothing about a surface without images behind it', () => {
     for (const id of [null, 'gone', 'lost']) expect(note(surface(id))).toBeNull();
   });
+  it('is looked up in the series that the surface names itself, when no segmentation stands behind it', () => {
+    const built = (series_id: string, outdated = false) => ({ ...surface(null, outdated), current_version: { quality: { built_from: { series_id } } } }) as never;
+    const imported = (series_id: string, outdated = false) => ({ ...surface(null, outdated), original_version: { quality: { placed_with: { series_id } } } }) as never;
+    for (const make of [built, imported]) {
+      expect(placeNote({ id: 'x' }, make('t1'), segmentations, series)).toBeNull();
+      expect(placeNote({ id: 'x' }, make('ct'), segmentations, series)!.label).toBe('Not aligned');
+      // Nothing can be made again in Segment, so this is not said
+      expect(placeNote({ id: 'null-mesh' }, make('t1', true), segmentations, series)).toEqual({ label: 'Out of date', title: 'Not in the right place', description: 'Its series was moved after it was made or imported, so it lies where the series lay before.' });
+      expect(placeNote({ id: 'x' }, make('t1', true), segmentations, series)!.description).toMatch(/This comes from “Skull”\.$/);
+    }
+    expect(placeNote({ id: 'x' }, imported('ct'), segmentations, series)!.description).toMatch(/^The structure belongs to a series that is not aligned\./);
+  });
   it('takes no other remark about a series for one about its place', () => {
     expect(series.map(alignmentWarning)).toEqual([null, apart, unknown]);
   });

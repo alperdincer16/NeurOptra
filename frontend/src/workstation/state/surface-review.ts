@@ -6,6 +6,7 @@ import { toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Mesh, MeshVersion, PersonRef, ReviewStatus, Segmentation } from '@/lib/api/types';
 import { isBuilt, putMesh, withSurface } from './case';
+import { sayUnsaved } from './corrections';
 
 export interface SurfaceReview {
   status: ReviewStatus;
@@ -40,7 +41,9 @@ export function reviewOf(mesh: Mesh, mask: Segmentation | undefined, { base, sim
   const approved = status === 'approved';
   return {
     status, by, at, withMask,
-    words: record.changed_since_review ? `Changed since it was ${mask?.review_status === 'rejected' ? 'rejected' : 'approved'}` : WORDS[status],
+    words: record.changed_since_review ? `Changed since it was ${mask?.review_status === 'rejected' ? 'rejected' : 'approved'}`
+      : withMask && status === 'unreviewed' && !mesh.outdated && mask?.review_status === 'approved' && mask.structure !== mesh.structure ? 'Approved as another structure'
+      : WORDS[status],
     why: simulated ? 'This step shows the structure changed or moved, not as it was reconstructed.'
       : another ? 'This step shows another surface than the case has now.'
       : storing ? 'The last change of this surface is not stored yet.'
@@ -55,7 +58,7 @@ export async function reviewSurface(mesh: Mesh, versionId: string, review_status
   try {
     putMesh(await api.meshes.update(mesh.id, { review_status, reviewed_version_id: versionId }));
   } catch (error) {
-    if (!(error instanceof ApiError && error.code === 'version_conflict')) return void toast.error('The review was not saved', error);
+    if (!(error instanceof ApiError && error.code === 'version_conflict')) return sayUnsaved(mesh, error, 'The review', (now) => now.review_status === review_status);
     await api.meshes.get(mesh.id).then(putMesh, () => undefined);
     toast.error('The review was not saved', `Somebody has changed “${mesh.name}” in the meantime. Compare the surface that the case has now with the images.`);
   }

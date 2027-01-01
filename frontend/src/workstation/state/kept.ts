@@ -112,7 +112,7 @@ const shapeText = ({ points, corridor, implant }: Shape): string => JSON.stringi
 /**
  * What a step shows otherwise by now than when a number was measured in it, or null while that is
  * the same, whatever the figure would be by now. This is the rule by which reports and tables mark
- * a distance as out of date (`_changed_since` and `_doubt` in plan_content.py).
+ * a distance as out of date (`_since` and `_doubt` in plan_content.py).
  */
 export function changedSince(m: Kept, step: Step): Since | null {
   if (m.trajectory_id) {

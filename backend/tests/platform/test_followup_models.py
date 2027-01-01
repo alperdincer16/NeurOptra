@@ -100,7 +100,7 @@ def test_every_built_version_keeps_what_it_was_built_from(alice, tumor):
     def source(version: int, voxels: Any) -> dict[str, Any]:
         digest = hashlib.sha256(np.asarray(voxels).tobytes(order="F")).hexdigest()
         described = {"segmentation_version": version, "mask_sha256": digest, "method": "manual"}
-        return described | {"series_id": series, "to_world": IDENTITY}
+        return described | {"series_id": series, "to_world": IDENTITY, "aligned": True}
 
     assert mesh["current_version"]["quality"]["built_from"] == source(2, box())
     other = alice.draw(segmentation, LARGE).json()
@@ -219,11 +219,11 @@ def test_a_model_says_how_much_of_its_mask_was_changed(alice, estimate):
     # Every change is taken back
     alice.draw(less, box())
     assert built(alice, segmentation)["source_edited_fraction"] is None
-    # And without the mask, nothing says it
+    # And without the mask, the version still says it
     assert restore(alice, mesh, first)["source_edited_fraction"] == pytest.approx(0.55)
     alice.delete(f"/segmentations/{segmentation['id']}")
     mesh = model(alice, mesh)
-    assert (mesh["source_method"], mesh["source_edited_fraction"]) == ("estimated", None)
+    assert (mesh["source_method"], mesh["source_edited_fraction"]) == ("estimated", pytest.approx(0.55))
 
 
 # ------------------------------------------------------------------ which versions are reconstructions

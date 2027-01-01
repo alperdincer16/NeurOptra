@@ -43,6 +43,17 @@ describe('the list of structures', () => {
   });
 });
 
+describe('the list of fiber tracts', () => {
+  it('marks a tract that was left behind when its series was moved', () => {
+    const tract = { id: 'cst', name: 'CST', color: '#ffffff', streamline_count: 5 };
+    const marked = (outdated: boolean) => {
+      useCase.setState({ tractograms: [{ ...tract, outdated }] as never });
+      return markupOf(createElement(AnatomyPanel)).includes('aria-label="Out of date"');
+    };
+    expect([marked(false), marked(true)]).toEqual([false, true]);
+  });
+});
+
 describe('the marks of a structure', () => {
   const apart = { code: 'unregistered', severity: 'warning', message: 'Another frame of reference.' };
   const at = (list: Mesh[], ...warnings: object[]) => {

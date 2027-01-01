@@ -5,6 +5,7 @@ import type { Mesh, StageObject, Trajectory } from '@/lib/api/types';
 import { session } from '../session';
 import { shownScene } from '../views/panes';
 import { findMesh, isReserved, OWNER_ONLY, putMesh, useCase, whyNotDelete } from './case';
+import { sayUnsaved } from './corrections';
 import { sayLocked } from './edit';
 import { finalId } from './ids';
 import { changeObject, changeStage, currentStage, planData, stageObjectOf } from './plan';
@@ -55,7 +56,7 @@ export async function renameMesh(mesh: Mesh, name: string): Promise<void> {
     putMesh(await api.meshes.update(mesh.id, { name: text }));
   } catch (error) {
     putMesh(mesh);
-    toast.error('The name was not saved', error);
+    await sayUnsaved(mesh, error, 'The name', (now) => now.name === text);
   }
 }
 export async function regroupMesh(mesh: Mesh, group: string): Promise<void> {
@@ -66,7 +67,7 @@ export async function regroupMesh(mesh: Mesh, group: string): Promise<void> {
     putMesh(await api.meshes.update(mesh.id, { group }));
   } catch (error) {
     putMesh(mesh);
-    toast.error('The group was not saved', error);
+    await sayUnsaved(mesh, error, 'The group', (now) => now.group === group);
   }
 }
 /** Keeps a surface for the owner of the case, or lets everybody change it who may edit the case. It is shown as soon as the server has stored it. */
@@ -74,7 +75,7 @@ export async function reserveMesh(mesh: Mesh, owner_only: boolean): Promise<void
   try {
     putMesh(await api.meshes.update(mesh.id, { owner_only }));
   } catch (error) {
-    toast.error('The change was not saved', error);
+    await sayUnsaved(mesh, error, 'The change', (now) => !!now.owner_only === owner_only);
   }
 }
 

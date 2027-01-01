@@ -68,6 +68,7 @@ describe('what the export dialog says about the files', () => {
     const remarks: [Partial<Mesh>, string][] = [
       [{ segmentation_id: 'edema' }, 'tumor is not aligned with the reference series.'],
       [{ outdated: true }, 'tumor was built before the segmentation or the place of the series changed.'],
+      [{ outdated: true, segmentation_id: null }, 'tumor was built before the segmentation or the place of the series changed.'],
       [{ segmentation_id: 'deleted' }, 'Nothing says whether tumor fits the images.'],
       [{ origin: 'imported', segmentation_id: null }, 'Nothing says whether tumor fits the images.'],
     ];

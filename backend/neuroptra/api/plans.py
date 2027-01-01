@@ -68,6 +68,14 @@ async def _new_plan(request: Request, ctx: CaseEdit) -> bytes:
 def create_plan(ctx: CaseEdit, raw: Annotated[bytes, Depends(_new_plan)], request: Request) -> Response:
     body = bodies.parse(PlanIn, raw)
     ctx.lock_case()
+    if body.reference_series_id not in (None, ctx.case.reference_series_id):
+        # Nobody can choose another one while the case has a plan. This one is not stored yet, or was deleted
+        raise conflict(
+            "reference_changed",
+            "Another reference series was chosen for this case after this plan was opened. It would displace "
+            "what the plan has positioned. Choose the earlier reference series again, or open the case again "
+            "and start a new plan.",
+        )
     plan = plans.create(
         ctx.db,
         case_id=ctx.case.id,
@@ -221,6 +229,13 @@ def _document(ctx: ItemContext[Plan], raw: bytes, kind: str) -> Response:
     from neuroptra.reports import create  # loads fonts and layout libraries
 
     body = bodies.parse(ReportRequest, raw)
+    if body.revision is not None and body.revision != ctx.item.revision:
+        raise conflict(
+            "revision_conflict",
+            "This plan was saved again while its pictures were being made. Look at the plan as it is now, "
+            "then make the document again.",
+            current_revision=ctx.item.revision,
+        )
     file = create(ctx, body, kind)
     action = "export.report" if kind == "pdf" else "export.presentation"
     detail = {"revision": ctx.item.revision, "images": len(body.images)}

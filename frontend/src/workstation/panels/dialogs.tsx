@@ -4,14 +4,13 @@ import { useEffect, useState } from 'react';
 import { Button, Dialog, Kbd, Segmented, TextArea, TextField, toast } from '@/components/ui';
 import type { Vec3 } from '@/lib/api/types';
 import { formatRelative } from '@/lib/format';
-import { useCase } from '../state/case';
-import { changeStage, usePlan } from '../state/plan';
+import { isReserved, OWNER_ONLY, useCase } from '../state/case';
+import { changeStage, freeName, usePlan } from '../state/plan';
 import { newId, now } from '../state/plan-data';
-import { freeName } from '../state/plans';
+import { leaveDeleted } from '../state/plans';
 import { chooseCorrection, hasUnsaved, reloadPlan, saveAsBranch } from '../state/sync';
 import { useUi } from '../state/ui';
 import { useView, type Mode } from '../state/view';
-import { switchPlan } from '../state/workspace';
 import { SHORTCUTS } from '../shortcuts';
 import { noteRequest } from '../tools/basic';
 import { GROUP_ORDER, useTools, type ToolInfo } from '../tools/catalog';
@@ -118,9 +117,9 @@ function useChoice<Which extends string>(failed: string, onClose: () => void) {
 function PlanConflict({ deleted, onClose }: { deleted: boolean; onClose: () => void }) {
   const name = usePlan((s) => s.meta.name);
   // A plan that was deleted leaves its name free.
-  const [own, setOwn] = useState(() => (deleted && !useCase.getState().plans.some((p) => p.name === name) ? name : freeName(`${name}, my version`)));
+  const [own, setOwn] = useState(() => (deleted && !useCase.getState().plans.some((p) => p.name === name) ? name : freeName(name, ', my version')));
   const { busy, choose } = useChoice<'keep' | 'drop'>('That did not work. Your changes are still here', onClose);
-  const drop = () => (deleted ? choose('drop', () => switchPlan(useCase.getState().plans.at(-1)?.id ?? null, undefined, { discard: true }), 'Your changes were discarded') : choose('drop', reloadPlan, 'The stored version is open'));
+  const drop = () => (deleted ? choose('drop', leaveDeleted, 'Your changes were discarded') : choose('drop', reloadPlan, 'The stored version is open'));
   return (
     <Dialog
       open
@@ -146,22 +145,23 @@ function CorrectionConflict({ meshId, onClose }: { meshId: string; onClose: () =
   const { busy, choose } = useChoice<'mine' | 'theirs'>('That did not work. Your correction is still here', onClose);
   if (!mesh) return null;
   const { number, label, created_by: by, created_at: at } = mesh.current_version;
+  const reserved = isReserved(mesh);
   return (
     <Dialog
       open
       size="md"
-      title={`“${mesh.name}” was also changed elsewhere`}
-      description="You corrected this structure here, and the case has got another surface of it in the meantime. All plans of the case share one reconstruction: choose which of the two it is."
+      title={reserved ? `Your correction of “${mesh.name}” cannot be stored in the case` : `“${mesh.name}” was also changed elsewhere`}
+      description={reserved ? `${OWNER_ONLY} That was decided after you had opened the case. Everything else in your plan is stored as soon as you have chosen.` : 'You corrected this structure here, and the case has got another surface of it in the meantime. All plans of the case share one reconstruction: choose which of the two it is.'}
       onOpenChange={(open) => !open && !busy && onClose()}
       footer={
         <>
-          <Button loading={busy === 'theirs'} disabled={!!busy} onClick={() => void choose('theirs', () => chooseCorrection(false), `The plan shows the other version of “${mesh.name}”`)}>Discard mine, use the other</Button>
-          <Button variant="primary" loading={busy === 'mine'} disabled={!!busy} onClick={() => void choose('mine', () => chooseCorrection(true), `Your correction of “${mesh.name}” is stored`)}>Replace it with mine</Button>
+          <Button loading={busy === 'theirs'} disabled={!!busy} onClick={() => void choose('theirs', () => chooseCorrection(false), `The plan shows the ${reserved ? 'surface of the case for' : 'other version of'} “${mesh.name}”`)}>{reserved ? 'Discard my correction' : 'Discard mine, use the other'}</Button>
+          <Button variant="primary" loading={busy === 'mine'} disabled={!!busy} onClick={() => void choose('mine', () => chooseCorrection(reserved ? 'here' : true), reserved ? `“${mesh.name}” has your shape in this plan only` : `Your correction of “${mesh.name}” is stored`)}>{reserved ? 'Keep it in this plan only' : 'Replace it with mine'}</Button>
         </>
       }
     >
       <p className="text-[13px]">The case has version {number} now{label && `, “${label}”`}{by && ` by ${by.full_name}`}, stored {formatRelative(at)}.</p>
-      <p className="mt-2 text-[13px] text-dim">When you replace it, it stays in the list of versions of the structure.</p>
+      <p className="mt-2 text-[13px] text-dim">{reserved ? 'In this plan, your shape does not count as the reconstruction. Other plans do not get it.' : 'When you replace it, it stays in the list of versions of the structure.'}</p>
     </Dialog>
   );
 }

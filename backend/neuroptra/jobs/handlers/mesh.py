@@ -15,6 +15,7 @@ from neuroptra.jobs.execution import Finish, JobContext, JobFailed
 from neuroptra.jobs.handlers import room
 from neuroptra.models import Blob, Case, Mesh, MeshVersion, Segmentation, Series
 from neuroptra.services import building, builds, masks, surfaces
+from neuroptra.services.placement import Placement
 
 SEGMENTATION_GONE = "The segmentation was deleted in the meantime."
 CORRECTION_LEFT_OUT = (
@@ -49,6 +50,10 @@ def run(context: JobContext) -> Finish:
         original = db.get_one(MeshVersion, mesh.original_version_id) if mesh else None
         original_blob = db.get_one(Blob, original.geometry_blob_id) if original else None
         owned_by = db.get_one(Case, segmentation.case_id)
+        known = {
+            "aligned": series.id in Placement(db, owned_by).aligned(),
+            "began": masks.began(db, [segmentation.id], version.version).get(segmentation.id),
+        }
         _require_right(context, db, owned_by)
         room.check(rt, db, owned_by)
     if version.voxel_count == 0:
@@ -79,7 +84,7 @@ def run(context: JobContext) -> Finish:
         _require_right(context, db, case)
         replaced_correction = None
         if mesh is None:
-            made = building.mesh_of(stored, current, version, series, context.user_id)
+            made = building.mesh_of(stored, current, version, series, context.user_id, **known)
             made.insert(db)
             mesh_id, version_id, action = made.row.id, made.version.id, "mesh.created"
         else:
@@ -96,7 +101,7 @@ def run(context: JobContext) -> Finish:
                 if replaced_correction is not None:
                     left_out = CORRECTION_LEFT_OUT.format(number=replaced_correction)
                     correction.notes = (*correction.notes, left_out)
-                building.describe(correction, current, version, series)
+                building.describe(correction, current, version, series, **known)
                 existing = surfaces.add_version(
                     db,
                     mesh,
@@ -108,7 +113,7 @@ def run(context: JobContext) -> Finish:
                 )
             else:
                 # The files just written are the same as the ones that are there. The voxels are not always
-                kept = builds.record(current, version, series)
+                kept = builds.record(current, version, series, **known)
                 existing.quality = {**existing.quality, builds.BUILT_FROM: kept}
                 mesh.current_version_id, mesh.updated_at = existing.id, clock.utcnow()
                 db.add_all(stored.blobs)

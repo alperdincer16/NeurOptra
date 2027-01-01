@@ -115,6 +115,91 @@ def test_a_map_whose_series_was_deleted_says_that_nothing_places_it(registered, 
         assert place(registered, shown) == place(registered, registered.moved) == (IDENTITY, True)
 
 
+def add_functional_images(registered: Registered, status: str = "") -> str:
+    """Images that have a place of their own once a registration of them is accepted."""
+    images = {"bold.npz": image_file("FMRI", seed=3, affine=COARSE)}
+    series = registered.browser.upload(registered.case, images)["result"]["series_ids"][0]
+    if status:
+        register(registered, series, status)
+    return series
+
+
+def register(registered: Registered, series: str, status: str = "accepted") -> None:
+    body = {"fixed_series_id": registered.reference, "mode": "rigid"}
+    job = registered.browser.job(registered.browser.post(f"/series/{series}/register", body, 202).json())
+    review(registered, {"id": job["result"]["registration_id"]}, status)
+
+
+def notes_of(registered: Registered, series: str) -> list[str]:
+    shown = registered.browser.get(f"/series/{series}").json()["warnings"]
+    return [item["message"] for item in shown if item["code"] == "map_grid"]
+
+
+def upload_map(registered: Registered, series: str | None, affine: Any = COARSE) -> tuple[str, list[str]]:
+    """A map, and what the import says about its voxels."""
+    options = {"reference_series_id": series} if series else {}
+    files = {"zmap.npz": image_file("FMRI", seed=7, affine=affine)}
+    done = registered.browser.upload(registered.case, files, kind="activation", **options)["result"]
+    said = [item["message"] for item in done["warnings"] if item["code"] == "map_grid"]
+    return done["series_ids"][0], said
+
+
+def test_the_reference_series_does_not_outweigh_the_voxels_of_a_map(registered):
+    """The map was calculated from functional images, and the reference series was named by mistake."""
+    images = add_functional_images(registered, "accepted")
+    there, known = place(registered, images)
+    assert known and there != IDENTITY
+    shown, [said] = upload_map(registered, registered.reference)
+    assert place(registered, shown) == (there, True)
+    assert "the voxels of another series of this case (Functional MRI)" in said
+    assert "not placed like the reference series" in said
+    # Whoever names the right images, or none, is told nothing
+    for named in (images, None):
+        shown, said = upload_map(registered, named)
+        assert place(registered, shown) == (there, True) and said == []
+
+
+def test_a_map_is_not_called_aligned_before_its_images_are(registered):
+    images = add_functional_images(registered)
+    assert place(registered, images) == (IDENTITY, False)
+    shown, said = upload_map(registered, registered.reference)
+    assert place(registered, shown) == (IDENTITY, False) and len(said) == 1
+    register(registered, images)  # the map was added later, so it stays where it is and says so
+    assert place(registered, images)[1] and not place(registered, shown)[1]
+
+
+def test_a_map_with_other_voxels_than_the_series_named_for_it_says_so(registered):
+    """It may have been resampled into the space of the reference series. Then it lies in the wrong place."""
+    there, _ = place(registered, registered.moved)
+    shown, said = upload_map(registered, registered.moved, AFFINE)
+    assert place(registered, shown) == (there, True)
+    [note] = notes_of(registered, shown)
+    assert said == [note] and "placed like the series that was chosen for it (T2)" in note
+    assert "it has the voxels of another one (T1 with contrast)" in note
+    # Nothing speaks against a map with voxels of its own, or with those of images in the same place
+    registered.browser.series(registered.case, "FLAIR", seed=3, frame="2.2", affine=np.diag([3.0, 3, 3, 1]))
+    for affine in (COARSE, np.diag([3.0, 3, 3, 1])):
+        shown, said = upload_map(registered, registered.moved, affine)
+        assert place(registered, shown) == (there, True)
+        assert notes_of(registered, shown) == said == []
+
+
+def test_a_map_that_came_with_a_tract_and_its_images_stays_with_the_images(registered):
+    """The series was asked for because of the tract. The map and its images are recognized without a word."""
+    files = {
+        "a.npz": tract_file(),
+        "b.npz": image_file("FMRI", seed=3, affine=COARSE),
+        "c.npz": image_file("FMRI", seed=7, affine=COARSE, metadata={"role": "activation"}),
+    }
+    browser, named = registered.browser, registered.reference
+    done = browser.upload(registered.case, files, reference_series_id=named)["result"]
+    images, shown = done["series_ids"]
+    assert place(registered, shown) == place(registered, images) == (IDENTITY, False)
+    register(registered, images)
+    there, known = place(registered, images)
+    assert known and there != IDENTITY and place(registered, shown) == (there, True)
+
+
 def test_what_was_imported_with_a_series_is_only_a_map_if_it_says_so(registered):
     """A tract and an image came with one upload. The series was asked for because of the tract."""
     files = {"a.npz": tract_file(), "b.npz": image_file("DTI", seed=4, affine=COARSE)}

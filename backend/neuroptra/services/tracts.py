@@ -3,22 +3,27 @@
 from __future__ import annotations
 
 import struct
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+from sqlalchemy import select
 
 from neuroptra import engine
 from neuroptra.db import Session, new_id
 from neuroptra.imaging.types import ImportedTractogram
-from neuroptra.models import Blob, Tractogram
+from neuroptra.models import Blob, Series, Tractogram
 from neuroptra.schemas.imaging import TractogramOut
-from neuroptra.services.values import one_line
+from neuroptra.services.values import one_line, same_matrix
 from neuroptra.storage.crypto import CorruptBlobError
 from neuroptra.storage.vault import CaseVault
 
 COLORS = ("#4f9ddb", "#d9774f", "#5fb87a", "#b57edc", "#d9b44a", "#4fc3c7")
+# Series.details holds under this key the tracts that were imported in the space of a series, with the place
+# that it had then. It is not shown to anybody
+PLACED = "tracts"
 _HEADER = struct.Struct("<4sIII")
 
 
@@ -102,6 +107,29 @@ def thinned(
     return new_offsets.astype(np.uint32), points[index]
 
 
-def present(row: Tractogram) -> TractogramOut:
-    values: dict[str, Any] = {name: getattr(row, name) for name in TractogramOut.model_fields}
-    return TractogramOut(**values)
+def keep_place(rows: Iterable[Tractogram], series: Series) -> None:
+    """Notes where a series lies when tracts are imported that a person says were made in its space."""
+    lay = [{"tractogram_id": row.id, "to_world": series.to_world} for row in rows]
+    if lay:
+        series.details = {**series.details, PLACED: [*series.details.get(PLACED, ()), *lay]}
+
+
+def left_behind(db: Session, case_id: str) -> set[str]:
+    """The tracts whose series was placed anew since they were imported. They lie where it lay before."""
+    query = select(Series.details, Series.to_world).where(Series.case_id == case_id)
+    return {
+        item["tractogram_id"]
+        for details, now in db.execute(query)
+        for item in details.get(PLACED, ())
+        if not same_matrix(item["to_world"], now)
+    }
+
+
+def present(db: Session, case_id: str, tractograms: Iterable[Tractogram]) -> list[TractogramOut]:
+    behind = left_behind(db, case_id)
+    columns = [name for name in TractogramOut.model_fields if name != "outdated"]
+    result = []
+    for row in tractograms:
+        values: dict[str, Any] = {name: getattr(row, name) for name in columns}
+        result.append(TractogramOut(**values, outdated=row.id in behind))
+    return result

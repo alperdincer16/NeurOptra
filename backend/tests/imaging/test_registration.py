@@ -203,6 +203,14 @@ def test_an_affine_stage_that_runs_away_is_repeated_with_smaller_steps(
     assert len(tried) == 3 and tried[1] > 10 and tried[2] < 0.5
 
 
+def test_an_affine_stage_that_runs_away_twice_changes_nothing() -> None:
+    """Both climbs left the right position. The second one ended 11.6 mm away, at a size that is less absurd
+    than after the first, so a registration that was refused before could be accepted."""
+    truth = movement((-5, 6, -4), (-3, 5, -5))
+    fixed, moving = registration._prepare(scan("T2", truth), 2.0), registration._prepare(scan("CT"), 2.0)
+    assert registration._refine(fixed, moving, truth, False, lambda done: None) is truth
+
+
 @pytest.mark.parametrize("lost", [False, True])
 def test_searches_that_disagree_are_repeated_thoroughly(monkeypatch: pytest.MonkeyPatch, lost: bool) -> None:
     """The mirror image gets the same search. Otherwise it would look worse than it is."""

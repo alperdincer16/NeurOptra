@@ -19,6 +19,8 @@ from neuroptra.models import Mesh, MeshVersion, Segmentation, SegmentationVersio
 from neuroptra.services.values import same_matrix
 
 BUILT_FROM = "built_from"  # in MeshVersion.quality
+# Also there, in the first version of a surface that was imported: where the series lay that was named for it
+PLACED_WITH = "placed_with"
 # In the limitations of a mask that was made from a simulated surface, which is how such a mask is recognized,
 # and in the notes of a surface that was built from one
 SIMULATED = (
@@ -31,16 +33,36 @@ def is_simulated(segmentation: Segmentation) -> bool:
     return SIMULATED in segmentation.limitations
 
 
-def record(segmentation: Segmentation, version: SegmentationVersion, series: Series) -> dict[str, Any]:
-    """What a version keeps about the voxels it was built from. ``series`` as it was then."""
+def record(
+    segmentation: Segmentation,
+    version: SegmentationVersion,
+    series: Series,
+    *,
+    aligned: bool | None = None,
+    began: str | None = None,
+) -> dict[str, Any]:
+    """What a version keeps about the voxels it was built from. ``series`` as it was then.
+
+    The segmentation can be deleted, and the series with it. So this also says whether the series was
+    ``aligned`` with the reference series and, of a mask that a person has changed, how it ``began``.
+    """
     kept: dict[str, Any] = {
         "segmentation_version": version.version,
         "mask_sha256": version.sha256,
         "method": version.method,
-        "series_id": series.id,  # the segmentation, which names it as well, can be deleted
+        "series_id": series.id,
         "to_world": series.to_world,
     }
+    if aligned is not None:
+        kept["aligned"] = aligned
+    if version.edited_fraction is not None:
+        kept |= {"edited_fraction": version.edited_fraction, "began": began}
     return kept | {"simulated": True} if is_simulated(segmentation) else kept
+
+
+def was_built(mesh: Mesh) -> bool:
+    """Whether a surface was made from voxels, also from those of a mask that shows a simulated surface."""
+    return mesh.origin == "imaging" or mesh.source_mask_sha256 is not None
 
 
 def is_build(mesh: Mesh, version: MeshVersion) -> bool:
@@ -66,6 +88,9 @@ class Source:
     mask_sha256: str | None = None
     to_world: list[list[float]] | None = None  # where their series lay
     series_id: str | None = None
+    aligned: bool | None = None  # whether that place was known then
+    edited_fraction: float | None = None  # how much of them a person had changed
+    began: str | None = None  # how the mask was made that this person has changed
 
     def differs_from(self, version: SegmentationVersion, series: Series) -> bool:
         """Whether the segmentation shows something else by now, or elsewhere. Also when nothing tells."""
@@ -74,7 +99,8 @@ class Source:
 
 def _kept(build: MeshVersion) -> Source:
     kept = build.quality[BUILT_FROM]
-    return Source(kept["method"], kept["mask_sha256"], kept["to_world"], kept.get("series_id"))
+    more = (kept.get(name) for name in ("series_id", "aligned", "edited_fraction", "began"))
+    return Source(kept["method"], kept["mask_sha256"], kept["to_world"], *more)
 
 
 class Versions:
@@ -136,6 +162,11 @@ class Versions:
         # An earlier mask of the same segmentation. If a later one is an estimate, so was this one
         estimated = any(source.method == "estimated" for source in (*known, last))
         return Source("estimated" if estimated else None)
+
+    def series_of(self, mesh: Mesh) -> str:
+        """The series whose voxels a surface shows, by what its builds have kept. Empty if nothing tells."""
+        kept = (build.quality.get(BUILT_FROM) or {} for build in self.builds(mesh))
+        return next((found["series_id"] for found in kept if found.get("series_id")), "")
 
     def sources(self, mesh: Mesh) -> list[Source]:
         """The voxels behind all builds of a surface. A piece of it does not say from which one it was cut."""

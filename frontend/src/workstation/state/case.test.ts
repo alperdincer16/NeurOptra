@@ -1,8 +1,8 @@
 /** What this window knows of the case: the person's access to it, and lists that arrive while people work on it. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/lib/api/client';
-import type { Case, Mesh, Segmentation } from '@/lib/api/types';
-import { checkAccess, isReserved, loadCase, onlyView, putMesh, putPlan, putSegmentation, refreshImagery, refreshPlans, takeRefusal, useCase } from './case';
+import type { Case, Job, Mesh, Segmentation } from '@/lib/api/types';
+import { checkAccess, isReserved, loadCase, onlyView, putMesh, putPlan, putSegmentation, refreshImagery, refreshPlans, takeRefusal, track, useCase } from './case';
 import { closeWindow, networkDown, openWindow } from './saving.fixtures';
 import { said, server, THEM, they } from './stand-in.fixtures';
 
@@ -128,14 +128,20 @@ describe('the review of a mask', () => {
     server.anatomy('skull', 'Skull');
     await loadCase('case', 'surgeon');
     putMesh({ ...server.mesh('skull'), id: 'tumor-mesh', segmentation_id: 'tumor', outdated: false, review_status: 'unreviewed' });
-    const mask = { id: 'tumor', mesh_id: 'tumor-mesh', mesh_outdated: false, review_status: 'approved' } as unknown as Segmentation;
+    const mask = { id: 'tumor', case_id: 'case', mesh_id: 'tumor-mesh', mesh_outdated: false, version: 1, review_status: 'approved' } as unknown as Segmentation;
     putSegmentation(mask);
     expect(surface()).toEqual({ outdated: false, review_status: 'approved' });
+    // Approved as another structure than the one that the surface is called. A rejection still tells something
+    putSegmentation({ ...mask, structure: 'arteries' });
+    expect(surface()).toEqual({ outdated: false, review_status: 'unreviewed' });
+    putSegmentation({ ...mask, structure: 'arteries', review_status: 'rejected' });
+    expect(surface()).toEqual({ outdated: false, review_status: 'rejected' });
+    putSegmentation(mask);
     // Changed since: what was approved is no longer what the surface shows.
-    putSegmentation({ ...mask, mesh_outdated: true });
+    putSegmentation({ ...mask, version: 2, mesh_outdated: true });
     expect(surface()).toEqual({ outdated: true, review_status: 'unreviewed' });
     const { meshes } = useCase.getState();
-    putSegmentation({ ...mask, mesh_outdated: true, name: 'Glioma' });
+    putSegmentation({ ...mask, version: 2, mesh_outdated: true, name: 'Glioma' });
     expect(useCase.getState().meshes).toBe(meshes);
   });
 
@@ -144,7 +150,7 @@ describe('the review of a mask', () => {
     server.anatomy('skull', 'Skull');
     await loadCase('case', 'surgeon');
     putMesh({ ...server.mesh('skull'), id: 'tumor-mesh', segmentation_id: 'tumor', review_status: 'unreviewed', changed_since_review: false, reviewed_by: null, reviewed_at: null, ...mesh });
-    const mask = { id: 'tumor', mesh_id: 'tumor-mesh', mesh_outdated: false, version: 1, review_status: 'unreviewed', ...before } as unknown as Segmentation;
+    const mask = { id: 'tumor', case_id: 'case', mesh_id: 'tumor-mesh', mesh_outdated: false, version: 1, review_status: 'unreviewed', ...before } as unknown as Segmentation;
     useCase.setState({ segmentations: [mask] });
     putSegmentation({ ...mask, ...answer });
     const { outdated, review_status, changed_since_review, reviewed_by } = useCase.getState().meshes.find(({ id }) => id === 'tumor-mesh')!;
@@ -219,5 +225,104 @@ describe('plans that are listed again', () => {
     answer.release();
     await refreshing;
     expect(planNames()).toEqual(['Left side, prone', 'Midline']);
+  });
+});
+
+it('takes over no record of a case that is not open, also while none is', async () => {
+  server.anatomy('skull', 'Skull of patient A');
+  const records = () => {
+    const { meshes, segmentations, plans } = useCase.getState();
+    return [meshes, segmentations, plans].map((list) => list.map(({ name }) => name));
+  };
+  const [mesh, plan] = [server.mesh('skull'), they.createPlan('Plan of A', EMPTY)];
+  const mask = { id: 'tumor', case_id: 'case', name: 'Tumor of patient A', mesh_id: null, version: 1 } as unknown as Segmentation;
+  const put = () => [() => putMesh(mesh), () => putSegmentation(mask), () => putPlan({ ...plan, is_preferred: true })].forEach((take) => take());
+  put();
+  expect(records()).toEqual([[], [], []]);
+  server.reset();
+  server.state.caseId = 'other';
+  server.anatomy('brain', 'Brain of patient B');
+  they.prefer(they.createPlan('Plan of B', EMPTY).id);
+  await loadCase('other', 'surgeon');
+  put();
+  expect(records()).toEqual([['Brain of patient B'], [], ['Plan of B']]);
+  expect(useCase.getState().plans[0].is_preferred).toBe(true);
+});
+
+describe('following a job', () => {
+  const job = (change: Partial<Job> = {}): Job => ({ id: 'job', case_id: 'case', kind: 'mesh', status: 'running', progress: 0.2, stage: 'Building', result: null, error: null, created_at: '', updated_at: '', ...change });
+  const rows = () => useCase.getState().jobs.map(({ status }) => status);
+  /** The job ends on the server, and has made a new surface when it is done. */
+  const end = (change: Partial<Job>): void => {
+    server.jobs.set('job', job(change));
+    if (change.status === 'done') they.correct('skull', 'built');
+  };
+  const surface = () => server.versions.get(useCase.getState().meshes[0].current_version.id)?.shape;
+  async function started(): Promise<{ done: Promise<Job>; isOver: () => boolean }> {
+    server.anatomy('skull', 'Skull');
+    await loadCase('case', 'surgeon');
+    server.jobs.set('job', job());
+    let over = false;
+    const done = track(job()).finally(() => (over = true));
+    done.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(rows()).toEqual(['running']);
+    return { done, isOver: () => over };
+  }
+
+  it('goes on after an interruption, until the server says how it ended', async () => {
+    const { done, isOver } = await started();
+    server.state.before = (request) => (request.startsWith('GET') ? networkDown() : undefined);
+    end({ status: 'done' });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect([isOver(), rows(), surface()]).toEqual([false, ['running'], 'skull']);
+    server.state.before = null;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await done).toMatchObject({ status: 'done' });
+    expect([rows(), surface(), said]).toEqual([[], 'built', []]);
+  });
+
+  it('is over when the job has ended, also while the lists cannot be read, and says that once', async () => {
+    const { done, isOver } = await started();
+    server.state.before = (request) => (request === 'GET /meshes' ? networkDown() : undefined);
+    end({ status: 'done' });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect([isOver(), rows(), surface()]).toEqual([false, [], 'skull']);
+    expect(said).toEqual(['warn: The latest results are not shown yet (The server cannot be reached. Check the connection. They are loaded as soon as the server answers.)']);
+    server.state.before = null;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await done).toMatchObject({ status: 'done' });
+    expect([surface(), said.length]).toEqual(['built', 1]);
+  });
+
+  it.each<[Job['status'], string[]]>([['done', []], ['cancelled', []], ['failed', ['failed']]])('that ends as %s leaves these rows: %j', async (status, left) => {
+    const { done } = await started();
+    end({ status });
+    await vi.advanceTimersByTimeAsync(5000);
+    await done;
+    expect(rows()).toEqual(left);
+  });
+
+  it('that the server does not know any more ends with the reason, and leaves no row', async () => {
+    const { done } = await started();
+    server.jobs.clear();
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(done).rejects.toThrow('This job does not exist');
+    expect(rows()).toEqual([]);
+  });
+
+  it('puts nothing into another case that was opened meanwhile', async () => {
+    const { done } = await started();
+    server.reset();
+    server.state.caseId = 'other';
+    server.anatomy('brain', 'Brain of patient B');
+    await loadCase('other', 'surgeon');
+    server.state.requests.length = 0;
+    server.jobs.set('job', job({ progress: 0.6 }));
+    await vi.advanceTimersByTimeAsync(2000);
+    server.jobs.set('job', job({ status: 'done' }));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await done).case_id).toBe('case');
+    expect([rows(), meshIds(), server.state.requests.filter((request) => request !== 'GET /jobs/job'), said]).toEqual([[], ['brain'], [], []]);
   });
 });

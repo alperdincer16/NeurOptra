@@ -392,7 +392,8 @@ export const api = {
 
   plans: {
     list: (caseId: string) => json<T.Plan[]>(`/cases/${caseId}/plans`),
-    create: (caseId: string, body: { name: string; description?: string; approach?: string; data: T.PlanData }) =>
+    /** `reference_series_id` is the one that the positions of the plan are relative to: 409 `reference_changed` if the case has another one by now. */
+    create: (caseId: string, body: { name: string; description?: string; approach?: string; data: T.PlanData; reference_series_id?: string }) =>
       post<T.Plan>(`/cases/${caseId}/plans`, body),
     get: (id: string) => json<T.Plan>(`/plans/${id}`),
     save: (

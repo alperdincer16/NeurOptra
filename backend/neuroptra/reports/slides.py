@@ -373,13 +373,19 @@ def _structures(deck: Deck, report: Report) -> None:
     anatomy = [item for item in report.structures if not item.created]
     made = [item for item in report.structures if item.created]
     if anatomy:
-        heads = ("Structure", "Source", "Review", "Volume at the start", "In this plan")
+        heads = ("Structure", "Source", "Review", "Volume as reconstructed", "In this plan")
         rows = [_structure(item) for item in anatomy]
         deck.tables("Structures", report.title, heads, rows, (300, 164, 110, 110, 180), right=(3,))
     if made:
-        heads = ("Structure", "Volume", "In this plan")
-        rows = [[cells[0], cells[3], cells[4]] for cells in map(_structure, made)]
-        deck.tables("Created by the simulation", report.title, heads, rows, (464, 160, 240), right=(1,))
+        heads, widths, kept = ("Structure", "Volume", "In this plan"), (464, 160, 240), (0, 3, 4)
+        if any(item.review for item in made):  # a model that was built from the mask of a simulated surface
+            heads, widths, kept = (
+                ("Structure", "Review", "Volume", "In this plan"),
+                (354, 110, 160, 240),
+                (0, 2, 3, 4),
+            )
+        rows = [[cells[column] for column in kept] for cells in map(_structure, made)]
+        deck.tables("Created by the simulation", report.title, heads, rows, widths, right=(len(heads) - 2,))
 
 
 def _structure(item: Structure) -> list[Cell]:

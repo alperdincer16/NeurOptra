@@ -178,15 +178,18 @@ def test_measurements_tell_original_from_simulated(alice):
         "label": "Resection",
         "metrics": [{"key": "removed", "label": "Removed", "value": 4.2, "unit": "mL", "basis": "simulated"}],
     }
+    shown = {"objects": [{"mesh_id": mesh["id"], "version_id": mesh["original_version"]["id"]}]}
     stages = [
-        {"id": "s1", "name": "Initial", "kind": "initial", "measurements": [distance]},
-        {"id": "s2", "name": "+Step", "kind": "resection", "measurements": [distance, angle]}
+        shown | {"id": "s1", "name": "Initial", "kind": "initial", "measurements": [distance]},
+        shown
+        | {"id": "s2", "name": "+Step", "kind": "resection", "measurements": [distance, angle]}
         | {"operations": [operation]},
     ]
     plan = alice.plan(case, plan_with(*stages), name="-Plan")
     response = alice.get(f"/plans/{plan['id']}/measurements.csv")
     assert response.headers["content-type"].startswith("text/csv")
-    rows = list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
+    table = csv.DictReader(io.StringIO(response.content.decode("utf-8-sig")))
+    rows = [row for row in table if row["Kind"] != "Surface"]
     assert [row["Anatomy"] for row in rows] == ["Original", "Simulated", "Simulated"]
     first, second, third = rows
     assert first["Label"] == '\'=HYPERLINK("https://evil")' and second["Label"] == "'@angle"

@@ -7,7 +7,7 @@ import { addMesh, addVersion, changeData, changeStage, currentStage, isSimulated
 import { adoptMeshes, initialPlanData, insertStage, referencedIds } from './plan-data';
 import { closeWindow, craniotomy, names, networkDown, note, open, otherPlan, planId, shown, startWorking, status, storedData } from './saving.fixtures';
 import { asked, server, shape, they } from './stand-in.fixtures';
-import { leavePlan, reloadPlan, save, saveAsBranch } from './sync';
+import { chooseCorrection, leavePlan, reloadPlan, save, saveAsBranch } from './sync';
 import { useUi } from './ui';
 import { switchPlan } from './workspace';
 
@@ -319,6 +319,28 @@ describe('the first version of a new plan', () => {
     they.removePlan(made);
     await save();
     expect([status(), created(), storedData().stages.map((stage) => stage.name), server.plans.get(planId())!.revision]).toEqual(['saved', [[begin, 'Opening'], [begin]], [begin, 'Opening'], 2]);
+  });
+
+  it('stays the one that is known when a colleague marks the plan before the rest of it has arrived', async () => {
+    await craniotomy();
+    server.state.before = (request) => (request.startsWith('PUT ') ? networkDown() : undefined);
+    await save();
+    they.prefer(planId());
+    server.state.before = null;
+    await save();
+    expect([status(), usePlan.getState().meta.preferred, storedData().stages.length, server.plans.get(planId())!.revision]).toEqual(['saved', true, 1, 3]);
+  });
+
+  it('stays the one that is known when a colleague marks the plan while a question about a correction is open', async () => {
+    note('An hour of work');
+    await commitCorrection('skull', shape('mine'), 'Smooth');
+    they.correct('skull', 'theirs');
+    await save();
+    expect(usePlan.getState().conflict).toEqual({ kind: 'correction', meshId: 'skull' });
+    they.prefer(planId());
+    await chooseCorrection(true);
+    await save();
+    expect([status(), usePlan.getState().meta.preferred, storedData().stages[0].notes, server.current('skull')]).toEqual(['saved', true, 'An hour of work', 'mine']);
   });
 
   it('is not taken for a plan that the same person has begun elsewhere under the same name', async () => {
