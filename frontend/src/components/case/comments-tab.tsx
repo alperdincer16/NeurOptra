@@ -119,7 +119,7 @@ function Entry({ comment, item, plans, mine, mayResolve, mayDelete }: { comment:
         {plans && anchor?.plan_id && !plan && <p className="mt-1 text-[13px] text-faint">About a plan that was deleted</p>}
         {(plan || anchor?.point) && (
           <Link href={workstationPath(item.id, plan?.id, comment.id)} className="mt-1 inline-flex items-center gap-1 text-[13px] text-accent hover:underline">
-            <MapPin size={13} aria-hidden />{plan ? `In the plan ${plan.name}` : 'In the anatomy'}, open in the workstation
+            <MapPin size={13} aria-hidden />{plan ? `In the plan “${plan.name}”` : 'In the anatomy'}, open in the workstation
           </Link>
         )}
         {draft === null && (

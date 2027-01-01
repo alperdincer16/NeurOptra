@@ -165,7 +165,7 @@ test('plans are branched, preferred, restored, exported and deleted', async ({ p
   const question = await call('POST', `${address}/comments`, { data: { body: 'Could the opening be smaller?', anchor: { plan_id: plan.id, stage_id: 's2' } } });
   await page.goto(`${address}?tab=comments`);
   const comment = page.getByRole('listitem').filter({ hasText: 'Could the opening be smaller?' });
-  await expect(comment.getByRole('link', { name: 'In the plan Pterional, open in the workstation' })).toHaveAttribute('href', `${address}/workstation?plan=${plan.id}&comment=${question.id}`);
+  await expect(comment.getByRole('link', { name: 'In the plan “Pterional”, open in the workstation' })).toHaveAttribute('href', `${address}/workstation?plan=${plan.id}&comment=${question.id}`);
   await page.getByRole('tab', { name: 'Plans' }).click();
 
   // The first save had one step. Restoring it makes another version.

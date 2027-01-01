@@ -81,6 +81,9 @@ images, DICOM series before they are decoded;
 its default of 2048 is more than the default `WORKER_MEMORY` of 16 GB can process. Set it to the memory of
 the workers, divided by twelve times the number of worker processes: 680 for 16 GB and two processes. A
 job that needs more than there is gets stopped, is tried once more, and then fails with an explanation.
+One calculation runs in the API and not in a worker: a mask from a surface takes about two bytes for every
+voxel of the image, and about four if the surface came from an estimated mask. For the CT above, that is 0.3
+to 0.6 GB.
 
 **Disk.** NeurOptra keeps the uploaded files and the converted images, both compressed. Together they
 needed 330 MB for the CT above, about as much as the uncompressed image. The demonstration case with 13
