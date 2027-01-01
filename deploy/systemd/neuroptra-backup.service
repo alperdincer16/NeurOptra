@@ -1,0 +1,8 @@
+[Unit]
+Description=Back up NeurOptra
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/neuroptra backup
+TimeoutStartSec=6h

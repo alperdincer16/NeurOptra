@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up NeurOptra every night
+
+[Timer]
+OnCalendar=02:15
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -50,16 +50,23 @@ services:
       api: { condition: service_healthy }
       web: { condition: service_healthy }
     # The master process reads the private key as root, the processes that talk to the network do not
-    # run as root.
-    cap_add: [CHOWN, SETGID, SETUID]
+    # run as root. They store the certificate that they have asked for, so the master process has to be able
+    # to read files that are not its own: otherwise every start asks for a new one, and Let's Encrypt gives
+    # no more than five in a week.
+    cap_add: [CHOWN, DAC_READ_SEARCH, SETGID, SETUID]
+    # The module is only used with CERTIFICATE=automatic
+    command: [nginx, -g, "load_module modules/ngx_http_acme_module.so; daemon off;"]
     environment:
       SERVER_NAME: ${SERVER_NAME}
       PUBLIC_URL: *public-url
+      ACME_DIRECTORY: ${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}
       NGINX_ENTRYPOINT_LOCAL_RESOLVERS: "1"
     volumes:
       - ./nginx/neuroptra.conf.template:/etc/nginx/templates/neuroptra.conf.template:ro
       - ./nginx/upstreams.conf.template:/etc/nginx/templates/upstreams.conf.template:ro
+      - ./nginx/certificate-${CERTIFICATE:-own}:/etc/nginx/templates/certificate:ro
       - ${TLS_DIRECTORY:-./tls}:/etc/nginx/tls:ro
+      - certificate:/var/lib/nginx/acme
     tmpfs: [/etc/nginx/conf.d, /var/cache/nginx, /run, /tmp]
     # Only IPv4: without IPv6 in this network, all IPv6 visitors would seem to have one and the same
     # address, and their failed sign-ins would count together.
@@ -222,6 +229,7 @@ networks:
     internal: true
 
 volumes:
+  certificate:
   database:
   database-socket:
   files:

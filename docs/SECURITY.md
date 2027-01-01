@@ -291,7 +291,14 @@ NeurOptra cannot do these things itself. `docs/DEPLOYMENT.md` has the details an
 - **Backups** that are tried, kept for a limited time, and copied to where the server cannot delete them.
 - **A network** in which only the people who need it reach the server, and nobody reaches the database,
   the queue or the API directly.
-- **Updates** of the operating system and the images, and somebody who watches for them.
+- **Updates** of the operating system and the images, and somebody who watches for them. A server that was set up
+  with `deploy/install.sh` builds the images again every week, and takes new versions of NeurOptra by itself.
+- **Protection of the place that updates come from.** With these automatic updates, whoever can write to the branch on
+  GitHub can run any program on the server and read all data of its patients. Protect every account that may do that
+  with a second factor. Protect the branch with a rule (at GitHub: Settings, Rules) that forbids force pushes and
+  demands that the tests have passed. Remove access that nobody needs, also of other services that are connected to
+  the repository. If that is not enough for your institution, switch the automatic updates off and read the changes
+  before you run `neuroptra update`.
 - **Monitoring** of the state, the logs and `neuroptra verify-audit`, with a person who gets the messages.
 - **Rules**: who becomes an administrator, second factor for everybody, sharing, retention, what happens
   when somebody leaves or a device is lost.

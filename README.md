@@ -106,7 +106,7 @@ The browser tests in [frontend/e2e](frontend/e2e) drive the whole application ag
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, repository layout, rules that hold everywhere |
 | [docs/API.md](docs/API.md) | HTTP interface, coordinate systems, binary formats |
 | [docs/DEVELOPER.md](docs/DEVELOPER.md) | Setup, structure of the code, tests, how to add a structure, a tool or a model |
-| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Configuration, production setup, backups, upgrades |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | [A server in one command](docs/DEPLOYMENT.md#a-server-in-one-command), configuration, production setup, backups, upgrades |
 | [docs/SECURITY.md](docs/SECURITY.md) | Threat model, controls, security tests, what a deployment must add |
 | [docs/AI_MODELS.md](docs/AI_MODELS.md) | Installing trained segmentation models |
 | [docs/VALIDATION.md](docs/VALIDATION.md) | What was verified and how, limits, validation status |

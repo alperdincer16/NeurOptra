@@ -1,0 +1,10 @@
+[Unit]
+Description=Install a new version of NeurOptra
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/neuroptra update --automatic
+# Building takes minutes, and jobs that are running may finish first
+TimeoutStartSec=2h

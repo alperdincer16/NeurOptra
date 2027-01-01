@@ -5,7 +5,7 @@
 # container starts, and upstreams.conf.template says where the two servers are. docs/DEPLOYMENT.md
 # tells how to use it with an nginx that runs without containers.
 #
-# The certificate and its private key are expected in /etc/nginx/tls (see below).
+# Where the certificate comes from is in certificate-own or certificate-automatic.
 
 # ---- Log
 # Addresses are logged without what follows the question mark. A search can contain the name of a
@@ -33,6 +33,10 @@ map $request_method $neuroptra_sender {
 limit_req_zone $neuroptra_sender zone=neuroptra_sign_in:10m rate=60r/m;
 limit_req_zone $neuroptra_sender zone=neuroptra_email:10m rate=10r/m;
 limit_req_status 429;
+
+# ---- Certificate
+# The file is only there if nginx fetches the certificate itself
+include /etc/nginx/conf.d/certificate/http*.conf;
 
 # ---- Unencrypted requests are sent to the encrypted address
 # The line on server_tokens is in every server. The nginx.conf of a distribution often has one for all of
@@ -66,9 +70,7 @@ server {
     server_tokens off;
     access_log /dev/stdout neuroptra;
 
-    # The certificate with all intermediate certificates, and the key that belongs to it
-    ssl_certificate     /etc/nginx/tls/fullchain.pem;
-    ssl_certificate_key /etc/nginx/tls/privkey.pem;
+    include /etc/nginx/conf.d/certificate/server.conf;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
     ssl_prefer_server_ciphers off;

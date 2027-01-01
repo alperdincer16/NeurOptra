@@ -1,0 +1,10 @@
+[Unit]
+Description=Take the corrections of the systems below NeurOptra once a week
+
+[Timer]
+OnCalendar=Sun 03:30
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

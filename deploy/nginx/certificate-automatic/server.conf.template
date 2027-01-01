@@ -1,0 +1,6 @@
+# CERTIFICATE=automatic: nginx fetches the certificate itself, see http.conf.template. Until it has one,
+# encrypted connections fail.
+acme_certificate neuroptra;
+ssl_certificate       $acme_certificate;
+ssl_certificate_key   $acme_certificate_key;
+ssl_certificate_cache max=2;

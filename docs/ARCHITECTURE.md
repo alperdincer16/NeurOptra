@@ -26,7 +26,7 @@ single `uvicorn` process is a complete backend.
 | `frontend/src/lib/geometry` | mesh algorithms, run in a Web Worker |
 | `frontend/src/lib/surgery` | surgical geometry: flaps, bone flaps, corridors, drilling, resection, screw check |
 | `frontend/src/workstation` | the clinical workspace |
-| `deploy/` | Dockerfiles, compose, nginx |
+| `deploy/` | Dockerfiles, compose, nginx, and the script that sets up a server with updates and backups |
 
 ## Data model
 

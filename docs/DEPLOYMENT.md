@@ -1,7 +1,7 @@
 # Deployment
 
-How to run NeurOptra for other people: on one server with Docker Compose, or with a PostgreSQL, Redis and
-reverse proxy of your own. `docs/DEVELOPER.md` is about working on the code. `docs/SECURITY.md` says what
+How to run NeurOptra for other people: on a server of its own with one command, step by step with Docker
+Compose, or with a PostgreSQL, Redis and reverse proxy of your own. `docs/DEVELOPER.md` is about working on the code. `docs/SECURITY.md` says what
 NeurOptra protects, what it does not, and what you have to add.
 
 > NeurOptra is for research and education. It is not a medical device and has not been clinically
@@ -15,6 +15,7 @@ NeurOptra protects, what it does not, and what you have to add.
 - [Requirements and size](#requirements-and-size)
 - [Environments](#environments)
 - [Development](#development)
+- [A server in one command](#a-server-in-one-command)
 - [Production with Docker Compose](#production-with-docker-compose)
 - [Production without containers](#production-without-containers)
 - [Settings](#settings)
@@ -152,6 +153,103 @@ and start the worker in a third terminal, in `backend/`, with `pip install -e ".
 python3 -m celery -A neuroptra.jobs.worker worker --concurrency 2
 ```
 
+## A server in one command
+
+`deploy/install.sh` turns an empty server into an installation: it installs Docker, builds and starts NeurOptra,
+gets a certificate, creates the first administrator, and sets up updates and a backup every night. It uses the same
+files as the next section, which explains them step by step.
+
+**You need**
+
+- A server of its own with Ubuntu 22.04 or 24.04 or Debian 12 or 13 and access as root: 4 or more processor
+  cores, 16 GB of memory (8 are enough for smaller images), 100 GB of disk. Take the plain system, without a
+  panel such as cPanel or Plesk and without a prepared website, because these use the ports 80 and 443. Ordinary
+  web hosting cannot run NeurOptra, and neither can a server that is itself a container (OpenVZ, LXC).
+- A name in your DNS, such as `neuroptra.example.org`: an A record with the IPv4 address of the server, and no
+  AAAA record.
+- The ports 80 and 443 open in the firewall of the provider.
+- For invitations and forgotten passwords a mail server. The one for the mailboxes of your domain is enough. It can
+  be added later.
+
+**Install.** On the server:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/alperdincer16/NeurOptra/main/deploy/install.sh
+sudo bash install.sh
+```
+
+It asks for the name, the first administrator and the mail server, and then works for 10 to 20 minutes. Run it again
+if it was interrupted, or to add the mail server later. Keys, settings and data that are there stay as they are.
+
+The certificate comes from Let's Encrypt and is renewed by itself. A server that cannot be reached from the internet
+needs one of your own: add `--certificate DIRECTORY` to the command, with the directory that holds `fullchain.pem` and
+`privkey.pem`. Run the script again with this option when you have a newer one.
+
+**Then save the two keys.** Without `NEUROPTRA_MASTER_KEY` no image can ever be read again, not even from a backup.
+This shows them; keep them outside of the server, for example in a password manager:
+
+```bash
+sudo grep _KEY= /opt/neuroptra/deploy/.env
+```
+
+Sign in, and go through [Before people use it](#before-people-use-it).
+
+**Looking after it.** The command `neuroptra` belongs to the server:
+
+| Command | What it does |
+|---|---|
+| `sudo neuroptra` | Shows the version, whether everything works, the certificate, the last update and the last backup. It ends with status 1 if something is wrong |
+| `sudo neuroptra update` | Installs the newest version now |
+| `sudo neuroptra backup` | Makes a backup now |
+| `sudo neuroptra restart` | Takes over a change in `/opt/neuroptra/deploy/.env` |
+| `sudo neuroptra certificate` | Tries again to get a certificate, and says why it does not work |
+| `sudo neuroptra logs api` | What a service has written: `api`, `worker`, `web`, `nginx`, `db` or `redis` |
+| `sudo neuroptra check-config` and so on | Everything else goes to the command line of NeurOptra, as `docker compose exec api neuroptra` does |
+
+**Updates come by themselves.** Every ten minutes the server looks at the branch `main` on GitHub (`UPDATE_BRANCH`).
+A new version is installed once its tests on GitHub have passed, or after 15 minutes if GitHub runs none. It is
+built while the earlier one goes on running; then the services change, which people notice for about half a minute.
+What they have not saved yet stays in the window and is saved afterwards. If the version changes the tables of the
+database, a backup is made first. If it cannot be built or does not start, the earlier one runs again, with the data
+as they were, and the new one is not tried a second time. In the night to Sunday the images are built again with
+the corrections of the systems below them.
+
+**So whoever can write to that branch decides what runs on your server.** Protect your account on GitHub with a
+second factor, and the branch with a rule, see [docs/SECURITY.md](SECURITY.md#what-a-deployment-must-add). To
+install updates only by hand, or at another time:
+
+```bash
+sudo systemctl disable --now neuroptra-update.timer
+sudo systemctl edit neuroptra-update.timer           # for another time: [Timer], OnCalendar=, OnCalendar=04:00
+```
+
+**Backups** are made every night at about 2:15, go to `/var/backups/neuroptra` and are kept for 14 days. They lie on
+the same server, so copy them to another place as well. `BACKUP_DIRECTORY`, `BACKUP_KEEP_DAYS` and `BACKUP_RECIPIENT`
+in `.env` change this, see [Making backups](#making-backups).
+
+**When something does not work**
+
+| What you see | What to do |
+|---|---|
+| The browser says that the connection is not secure, or refuses it | `sudo neuroptra certificate` names the reason. Mostly the name does not lead to this server yet, or the firewall of the provider does not let port 80 through. Let's Encrypt allows five failed attempts per hour; the server tries every 20 minutes. It also gives no more than five certificates in a week for the same name, which matters only if you set up the server again and again |
+| `another program uses the ports 80 or 443` | The server came with a web server or a panel. Take one with the plain system |
+| A new version does not arrive | `sudo neuroptra` and `sudo neuroptra update` say why. `sudo journalctl -u neuroptra-update` has the details |
+| An import stops, and the message speaks of memory | The image is too large for this server, see [Requirements and size](#requirements-and-size) |
+| No mail arrives | `sudo neuroptra test-email you@example.org`. Some providers block the port 25 or all mail; ask for 587 |
+
+**If the repository is private**, the server needs a key that can only read it. Nobody can ask GitHub for the tests
+of a private repository without an account, so new versions are then installed without waiting for them.
+
+```bash
+sudo ssh-keygen -t ed25519 -N "" -f /root/.ssh/id_ed25519
+sudo cat /root/.ssh/id_ed25519.pub                    # add it at GitHub: Settings, Deploy keys, without write access
+sudo git -C /opt/neuroptra remote set-url origin git@github.com:alperdincer16/NeurOptra.git
+sudo git -C /opt/neuroptra fetch                      # asks once whether you trust the address
+```
+
+To install from a private repository, copy `install.sh` to the server, set up the key in the same way, and add
+`--repository git@github.com:alperdincer16/NeurOptra.git`.
+
 ## Production with Docker Compose
 
 `deploy/` has everything for one server: the two images, PostgreSQL, Redis and nginx. Work in that
@@ -171,9 +269,14 @@ Enter these, the name of the server and the mail server into `.env`. The comment
 every line. **Copy the two keys to a safe place that is neither this server nor its backup** (see
 [Keys](#keys)).
 
-**2. Add the certificate** for the name in a directory `deploy/tls`: `fullchain.pem` (with the
-intermediate certificates) and `privkey.pem`. `TLS_DIRECTORY` names another directory. If you use Let's
-Encrypt, prove the name through DNS; the proxy does not answer challenges on port 80.
+**2. Choose the certificate.** One of these:
+
+- `CERTIFICATE=automatic` in `.env`: nginx gets one from Let's Encrypt and renews it by itself. The name has to lead
+  to this server, and port 80 has to be reachable from the internet, because Let's Encrypt asks there. With it you
+  accept the terms of Let's Encrypt, and the name becomes part of public lists. `ACME_DIRECTORY` names another
+  service that speaks the same protocol (ACME), for example one in your network.
+- Your own: `fullchain.pem` (with the intermediate certificates) and `privkey.pem` in a directory `deploy/tls`.
+  `TLS_DIRECTORY` names another one.
 
 **3. Build and start.**
 
@@ -207,7 +310,8 @@ Good to know:
 - Decrypted images are only kept in memory (`WORK_SIZE`). They count toward `WORKER_MEMORY`.
 - The program may read and write rows of the database, but not change its tables. Only the short-lived
   service `migrate` can do that. So the API cannot switch off the protection of the audit trail.
-- A new certificate is used after `docker compose exec nginx nginx -s reload`.
+- A new certificate of your own is used after `docker compose exec nginx nginx -s reload`. An automatic one needs
+  nothing.
 - A change in `.env` needs `docker compose up -d`, which replaces only what is affected.
 - More capacity on the same server: `WORKER_PROCESSES`, or
   `docker compose up -d --scale worker=2 --scale api=2`.
@@ -345,8 +449,19 @@ upstream neuroptra_api { server 127.0.0.1:8000; keepalive 32; }
 upstream neuroptra_web { server 127.0.0.1:3000; keepalive 32; }
 ```
 
-Put the certificate into `/etc/nginx/tls`. For visitors with IPv6, repeat every `listen` line with `[::]:`
-in front of the port. Remove the server that nginx has set up for port 80 itself.
+The template takes two files from a directory of its own: where the certificate comes from, and what that needs.
+For your own certificate in `/etc/nginx/tls`:
+
+```bash
+install -d /etc/nginx/conf.d/certificate
+cp deploy/nginx/certificate-own/server.conf.template /etc/nginx/conf.d/certificate/server.conf
+```
+
+For an automatic one, use `deploy/nginx/certificate-automatic` in the same way with both of its files. That needs
+the ACME module of nginx (`load_module modules/ngx_http_acme_module.so;`), and `${ACME_DIRECTORY}` has to be replaced.
+
+For visitors with IPv6, repeat every `listen` line with `[::]:` in front of the port. Remove the server that nginx
+has set up for port 80 itself.
 
 ## Settings
 
@@ -663,7 +778,7 @@ cd deploy
 ./backup.sh /srv/backup
 ```
 
-Every run makes a directory such as `/srv/backup/2026-12-28T032257Z`. People can go on working. Files that
+With `install.sh`, this runs every night. Every run makes a directory such as `/srv/backup/2026-12-28T032257Z`. People can go on working. Files that
 the previous backup had as well take no more space. The script ends with an error if a file is missing
 that the database knows about, so check its result:
 
@@ -748,6 +863,9 @@ versions of plans are thinned out: every save of the last 24 hours stays, then t
 after 30 days the last one of each day. `neuroptra cleanup` does it at once, for up to 200 models each time.
 
 ## Upgrades
+
+A server that was set up with `install.sh` does this by itself, see
+[A server in one command](#a-server-in-one-command). By hand:
 
 ```bash
 cd deploy
@@ -846,7 +964,8 @@ all authorities you need and name it in `SSL_CERT_FILE` (mail) and `AWS_CA_BUNDL
 - [ ] The disks are encrypted, and swapping is off or encrypted
 - [ ] Only the ports 80 and 443 can be reached, from the networks that need them
 - [ ] A backup runs every night, is copied to another machine, and has been restored once
-- [ ] Somebody gets a message if the server, a backup or `verify-audit` fails
+- [ ] Somebody gets a message if the server, an update, a backup or `verify-audit` fails
+- [ ] If updates come by themselves: a second factor at GitHub, and nobody else can write to the branch
 - [ ] Two-factor authentication is mandatory for the institution
 - [ ] Retention, automatic sign-out and sharing are set as your institution demands
 - [ ] Your institution has decided which data may be stored, and on which legal basis
@@ -858,6 +977,11 @@ all authorities you need and name it in `SSL_CERT_FILE` (mail) and `AWS_CA_BUNDL
 
 With the files in `deploy/`, on one machine with 4 cores and 16 GB:
 
+- The installation with one command on an empty server with Ubuntu 24.04 (a container with systemd that stands for
+  one): the questions, Docker, the certificate, the administrator, the timers. Then updates: one that works, one that
+  cannot be built, one that does not start, one that changes the tables and does not start, one on a full disk. In
+  each of these cases the earlier version ran again with its data. The certificate came from a test authority that
+  speaks the language of Let's Encrypt, not from Let's Encrypt itself.
 - Building both images and starting everything from nothing. Accounts with a second factor, uploads of up
   to 315 MB, imports, segmentation, registration, plans, reports and exports, through HTTPS and partly in
   a real browser.
@@ -877,5 +1001,6 @@ Not tested:
 - Trained models with a GPU, and real published models.
 - ARM64 processors, Podman, Kubernetes, network file systems, other reverse proxies than nginx.
 - PostgreSQL in other versions than 16, Python in other versions than 3.13.
-- An upgrade from an earlier version: this is the first one.
-- The service files for systemd were only checked for mistakes in their syntax.
+- An upgrade from an earlier release: this is the first one. Updates were tried with changed copies of it.
+- The service files for an installation without containers were only checked for mistakes in their syntax.
+- The installation with one command on Debian and on Ubuntu 22.04.

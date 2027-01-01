@@ -1,0 +1,4 @@
+# CERTIFICATE=own: fullchain.pem is the certificate with all intermediate certificates, privkey.pem the
+# key that belongs to it. Both are in TLS_DIRECTORY.
+ssl_certificate     /etc/nginx/tls/fullchain.pem;
+ssl_certificate_key /etc/nginx/tls/privkey.pem;

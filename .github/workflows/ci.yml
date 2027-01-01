@@ -117,6 +117,58 @@ jobs:
       - name: Build
         run: npm run build
 
+  # Servers that were set up with deploy/install.sh take every new version of the branch by themselves, once these
+  # tests have passed. So this installs the version as such a server would, and then a change of it.
+  server:
+    name: Installation on a server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      SITE: plan.example.org
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Scripts
+        run: shellcheck deploy/*.sh deploy/neuroptra deploy/postgres/*.sh
+      - name: Make a certificate that this machine trusts
+        run: |
+          mkdir "$RUNNER_TEMP/tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$SITE" -addext "subjectAltName=DNS:$SITE" \
+            -keyout "$RUNNER_TEMP/tls/privkey.pem" -out "$RUNNER_TEMP/tls/fullchain.pem"
+          sudo cp "$RUNNER_TEMP/tls/fullchain.pem" /usr/local/share/ca-certificates/trial.crt
+          sudo update-ca-certificates
+      - name: Install
+        run: |
+          git clone --quiet --bare . "$RUNNER_TEMP/neuroptra.git"
+          git -C "$RUNNER_TEMP/neuroptra.git" branch --force trial "$(git rev-parse HEAD)"
+          # The answers: name, go on although the DNS does not know it, person, address, institution, password twice, no mail
+          password=$(openssl rand -hex 12)
+          printf '%s\n' "$SITE" y "Clara Chief" clara@example.org "Example Hospital" "$password" "$password" "" \
+            | sudo script --quiet --return --log-out /dev/null --command "bash deploy/install.sh \
+                --repository $RUNNER_TEMP/neuroptra.git --branch trial --certificate $RUNNER_TEMP/tls"
+      - name: Is everything running?
+        run: |
+          sudo neuroptra
+          sudo neuroptra check-config
+      - name: Back up
+        run: sudo neuroptra backup
+      - name: Update
+        run: |
+          git clone --quiet --branch trial "$RUNNER_TEMP/neuroptra.git" "$RUNNER_TEMP/next"
+          cd "$RUNNER_TEMP/next"
+          echo "# A change" >> backend/neuroptra/__init__.py
+          git -c user.name=CI -c user.email=ci@example.org commit --quiet --all --message "A change"
+          git push --quiet
+          sudo neuroptra update
+          test "$(sudo git -C /opt/neuroptra rev-parse HEAD)" = "$(git rev-parse HEAD)"
+          sudo neuroptra
+      - name: What the services have written
+        if: failure()
+        run: |
+          sudo neuroptra logs || true
+          sudo tail -n 60 /var/lib/neuroptra/build.log || true
+
   # Only on request, because it takes long: Actions > CI > Run workflow
   browser:
     name: Browser tests

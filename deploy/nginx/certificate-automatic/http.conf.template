@@ -1,0 +1,9 @@
+# CERTIFICATE=automatic: nginx asks Let's Encrypt (or another service that speaks ACME) for a certificate
+# when it starts, and for a new one long before the old one ends. The service checks that SERVER_NAME
+# leads here with a request to port 80. Whoever sets this accepts the terms of the service.
+acme_issuer neuroptra {
+    uri ${ACME_DIRECTORY};
+    # The key of the account and the certificate with its key. A restart continues with them.
+    state_path /var/lib/nginx/acme;
+    accept_terms_of_service;
+}

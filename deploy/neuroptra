@@ -1,0 +1,452 @@
+#!/usr/bin/env bash
+# Looks after an installation that install.sh has made. As root:
+#
+#   neuroptra                   how it is: version, address, certificate, services, updates, backups
+#   neuroptra update            installs the newest version from GitHub, if its tests have passed there
+#   neuroptra backup            makes a backup
+#   neuroptra restart           takes over changes in deploy/.env and starts what does not run
+#   neuroptra certificate       tries again at once to get a certificate, and says why it does not work
+#   neuroptra logs [SERVICE]    what the services have written: api, worker, web, nginx, db, redis
+#
+# Everything else goes to the command line of NeurOptra itself, for example:
+#
+#   neuroptra test-email chief@example.org
+#   neuroptra create-admin --email chief@example.org --name "Clara Chief" --institution "Example Hospital"
+#   neuroptra --help
+#
+# Options of "update", mostly for the timers in deploy/systemd:
+#
+#   --automatic    says nothing if there is nothing to do, and does not try a version again that failed
+#   --unchecked    does not ask GitHub for the result of the tests
+#   --refresh      keeps the version, but builds it again with the corrections of the operating system,
+#                  Python and Node.js, and takes those of nginx, PostgreSQL and Redis
+set -euo pipefail
+umask 022 # the containers read files of this directory as other users
+export LC_ALL=C
+
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+root=$(dirname "$here")
+state=/var/lib/neuroptra
+
+say() { echo "neuroptra: $*"; }
+fail() {
+    echo "neuroptra: $*" >&2
+    exit 1
+}
+compose() { (cd "$here" && docker compose --progress quiet "$@"); }
+repository() { git -C "$root" "$@"; }
+short() { echo "${1:0:7}"; }
+
+# NAME DEFAULT: a simple value from deploy/.env
+setting() {
+    local value
+    value=$(sed -n "s/^$1=//p" "$here/.env" | tail -n 1)
+    value=${value#[\"\']}
+    value=${value%[\"\']}
+    echo "${value:-$2}"
+}
+
+# Only one update or backup at a time
+lock() {
+    exec 9> /run/neuroptra.lock
+    flock --nonblock 9 && return
+    [ "${1:-}" = or-leave ] && exit 0
+    say "Waiting for an update or a backup that is running ..."
+    flock 9
+}
+
+# ---------------------------------------------------------------------------------------------- update
+
+# FROM TO: gives the two images that are built here another name as well
+tag_images() {
+    local image
+    for image in neuroptra-api neuroptra-web; do
+        if docker image inspect "$image:$1" > /dev/null 2>&1; then docker tag "$image:$1" "$image:$2"; fi
+    done
+}
+
+# What the tests on GitHub say about a version: passed, failed, waiting, none or unknown. Nobody can be
+# asked about a repository that is not public or not there.
+tests_of() {
+    local address
+    address=$(repository remote get-url origin)
+    [[ $address =~ ^https://github\.com/([^/]+/[^/]+)$ ]] || { echo nobody && return; }
+    curl --silent --show-error --fail --max-time 30 --header 'Accept: application/vnd.github+json' \
+        "https://api.github.com/repos/${BASH_REMATCH[1]%.git}/commits/$1/check-runs?per_page=100" \
+        | python3 -I -c '
+import json, sys
+runs = [run for run in json.load(sys.stdin)["check_runs"] if run["app"]["slug"] == "github-actions"]
+if not runs:
+    print("none")
+elif any(run["status"] != "completed" for run in runs):
+    print("waiting")
+elif all(run["conclusion"] in ("success", "neutral", "skipped") for run in runs):
+    print("passed")
+else:
+    print("failed")
+' 2> /dev/null || echo unknown
+}
+
+# Whether the tests allow to install a version. If not, it says why.
+may_install() {
+    local result seen=- when=0 about
+    about="There is a new version, $(short "$1")."
+    result=$(tests_of "$1")
+    case $result in
+        passed | nobody) return 0 ;;
+        none)
+            # GitHub needs a moment to start the tests. After a while there are none to wait for.
+            if [ -s "$state/seen" ]; then read -r seen when < "$state/seen"; fi
+            if [ "$seen" != "$1" ]; then
+                when=$(date +%s)
+                echo "$1 $when" > "$state/seen"
+            fi
+            [ $(($(date +%s) - when)) -lt 900 ] || return 0
+            say "$about GitHub has not begun to test it. If it does not within 15 minutes, it is installed without."
+            ;;
+        waiting) say "$about Its tests on GitHub have not finished yet." ;;
+        failed) say "$about It is not installed, because its tests on GitHub have failed." ;;
+        *) say "$about GitHub does not tell the result of its tests right now." ;;
+    esac
+    return 1
+}
+
+# How often Docker had to start each container again because it had ended
+restarts() { compose ps --all --quiet | xargs --no-run-if-empty docker inspect --format '{{.Id}} {{.RestartCount}}'; }
+
+# Starts everything and waits until it works. Docker alone would wait ten minutes for a service that
+# ends again and again.
+start() {
+    local before waiting
+    before=$(restarts)
+    (cd "$here" && exec docker compose --progress quiet up --detach --wait --wait-timeout 600 --remove-orphans) &
+    waiting=$!
+    while kill -0 "$waiting" 2> /dev/null; do
+        sleep 2
+        if restarts | awk 'NR == FNR { known[$1] = $2; next } $2 - known[$1] >= 3 { found = 1 } END { exit !found }' \
+            <(echo "$before") -; then
+            kill "$waiting" 2> /dev/null || true
+            wait "$waiting" 2> /dev/null || true
+            say "A service ends again and again."
+            return 1
+        fi
+    done
+    wait "$waiting"
+}
+
+# Whether the pages and the API answer. Asked from nginx, so that a missing certificate does not matter.
+answers() {
+    compose exec -T nginx wget -q -T 20 -O /dev/null http://api:8000/api/health/ready < /dev/null \
+        && compose exec -T nginx wget -q -T 20 -O /dev/null http://web:3000/login < /dev/null
+}
+
+# VERSION: what it brings that only a new container or a backup can deal with
+changes() { repository diff --name-only "$1" -- "$2" 2> /dev/null || echo unknown; }
+
+# The database must never run out of space
+has_space() {
+    local free
+    free=$(df --output=avail --block-size=1G "$(docker info --format '{{.DockerRootDir}}')" | tail -n 1 | tr -dc 0-9)
+    [ "$free" -ge 6 ] || fail "Only $free GB are free, and building a version needs 6 GB. Nothing was installed."
+}
+
+# Nothing has changed until here for the people who work with it
+build() {
+    if ! docker compose --file "$here/docker-compose.yml" --project-directory "$here" --progress plain build --pull \
+        > "$state/build.log" 2>&1; then
+        tail -n 40 "$state/build.log"
+        return 1
+    fi
+    compose pull --quiet --ignore-buildable
+}
+
+# OLD: stops the version that runs and starts the one that was built
+replace() {
+    local directory made
+    compose stop web api worker || return 1 # jobs that are running may finish
+    if [ -n "$(changes "$1" backend/neuroptra/migrations)" ] && [ -z "$backup" ]; then
+        # The new version changes the tables of the database, and only a backup leads back
+        directory=$(setting BACKUP_DIRECTORY /var/backups/neuroptra)
+        install -d -m 0700 "$directory"
+        made=$("$here/backup.sh" "$directory" | sed -n 's/^Finished: //p')
+        backup=${made% (*}
+        [ -n "$backup" ] || return 1
+        echo "$1 $backup" > "$state/unfinished"
+    fi
+    start || return 1
+    if [ -n "$(changes "$1" deploy/nginx)" ]; then
+        compose up --detach --wait --no-deps --force-recreate nginx || return 1
+    fi
+    answers
+}
+
+# OLD: the version before, with the data as they were
+go_back() {
+    compose logs --tail 25 migrate api worker web nginx || true
+    say "Going back to $(short "$1") ..."
+    repository checkout --quiet --detach "$1"
+    tag_images previous "$(setting NEUROPTRA_VERSION 1.0.0)"
+    if [ -n "$backup" ]; then
+        "$here/restore.sh" --yes "$backup"
+    else
+        start
+    fi
+    if [ -n "$(changes "$2" deploy/nginx)" ]; then compose up --detach --wait --no-deps --force-recreate nginx; fi
+}
+
+update() {
+    local automatic=no unchecked=no refresh=no option old new backup=''
+    for option; do
+        case $option in
+            --automatic) automatic=yes ;;
+            --unchecked) unchecked=yes ;;
+            --refresh) refresh=yes ;;
+            *) fail "There is no option $option." ;;
+        esac
+    done
+    if [ "$automatic" = yes ]; then lock or-leave; else lock; fi
+    mkdir -p "$state"
+    if [ "$automatic" = yes ]; then retry_certificate; fi
+
+    old=$(repository rev-parse HEAD)
+    new=$old
+    if [ -s "$state/unfinished" ]; then
+        # The server was switched off during an update. "previous" is still the version before it.
+        read -r old backup < "$state/unfinished"
+        say "The last update was interrupted. It is done again."
+    elif [ "$refresh" = yes ]; then
+        say "Building the version $(short "$new") again, with all corrections of the systems below it ..."
+    else
+        repository fetch --quiet origin "$(setting UPDATE_BRANCH main)" \
+            || fail "The newest version could not be fetched from $(repository remote get-url origin)."
+        new=$(repository rev-parse FETCH_HEAD)
+        date -u '+%Y-%m-%d %H:%M UTC' > "$state/looked"
+        if [ "$new" = "$old" ]; then
+            [ "$automatic" = yes ] || say "NeurOptra is up to date ($(short "$old"))."
+            return
+        fi
+        if [ "$automatic" = yes ] && [ "$new" = "$(cat "$state/failed" 2> /dev/null)" ]; then return; fi
+        if [ "$unchecked" = no ]; then may_install "$new" || return 0; fi
+        say "Installing the version $(short "$new"). Until now it is $(short "$old"). This takes a few minutes ..."
+    fi
+
+    has_space
+    if [ ! -s "$state/unfinished" ]; then
+        tag_images "$(setting NEUROPTRA_VERSION 1.0.0)" previous
+        echo "$old" > "$state/unfinished"
+    fi
+    if ! repository checkout --quiet --detach "$new"; then
+        rm "$state/unfinished"
+        fail "Files of the program were changed on this server, see above. Nothing was installed."
+    fi
+    if ! build; then
+        repository checkout --quiet --detach "$old"
+        tag_images previous "$(setting NEUROPTRA_VERSION 1.0.0)"
+        if [ "$new" != "$old" ]; then echo "$new" > "$state/failed"; fi
+        rm "$state/unfinished"
+        fail "The version $(short "$new") could not be built, see above. $(short "$old") goes on running."
+    fi
+    if ! replace "$old"; then
+        say "The version $(short "$new") does not work here. The last lines of its services:"
+        go_back "$old" "$new"
+        if [ "$new" != "$old" ]; then echo "$new" > "$state/failed"; fi
+        rm "$state/unfinished"
+        fail "The version $(short "$new") was not installed. $(short "$old") is running again."
+    fi
+    rm -f "$state/unfinished" "$state/failed"
+    "$here/neuroptra" set-up
+    # Images that have no name any more, and most of what building has left
+    docker image prune --force > /dev/null || true
+    docker builder prune --force --max-used-space 6GB > /dev/null 2>&1 || true
+    say "The version $(short "$new") is running."
+}
+
+# What belongs to this version outside of its directory: the command and the timers
+set_up() {
+    local unit changed=no
+    mkdir -p "$state"
+    ln -sfn "$here/neuroptra" /usr/local/bin/neuroptra
+    for unit in "$here"/systemd/*; do
+        cmp --quiet "$unit" "/etc/systemd/system/${unit##*/}" && continue
+        install -m 0644 "$unit" /etc/systemd/system/
+        changed=yes
+    done
+    if [ "$changed" = yes ]; then systemctl daemon-reload; fi
+    for unit in "$here"/systemd/*.timer; do
+        # A timer that somebody has switched off stays off
+        [ -e "$state/${unit##*/}" ] && continue
+        systemctl --quiet enable --now "${unit##*/}"
+        touch "$state/${unit##*/}"
+    done
+}
+
+# ---------------------------------------------------------------------------------------------- backup
+
+backup() {
+    local directory
+    directory=$(setting BACKUP_DIRECTORY /var/backups/neuroptra)
+    lock
+    install -d -m 0700 "$directory"
+    BACKUP_KEEP_DAYS=$(setting BACKUP_KEEP_DAYS 14)
+    BACKUP_RECIPIENT=$(setting BACKUP_RECIPIENT '')
+    export BACKUP_KEEP_DAYS BACKUP_RECIPIENT
+    "$here/backup.sh" "$directory"
+}
+
+# ----------------------------------------------------------------------------------------- certificate
+
+# The last day of the certificate that visitors get, or nothing if there is none
+certificate_until() {
+    timeout 10 openssl s_client -connect "127.0.0.1:$(setting HTTPS_PORT 443)" \
+        -servername "$(setting SERVER_NAME '')" < /dev/null 2> /dev/null \
+        | openssl x509 -noout -enddate 2> /dev/null | sed 's/^notAfter=//' || true
+}
+
+# SINCE: why nginx did not get a certificate, in the words of the service that it asked
+certificate_problem() {
+    compose logs --no-log-prefix --since "$1" nginx 2> /dev/null \
+        | sed -n 's/^.*\[[a-z]*\] [0-9#]*: \(.*\) while updating certificate.*$/\1/p' | tail -n 1
+}
+
+certificate() {
+    local name since started until problem=
+    name=$(setting SERVER_NAME '')
+    touch "$state/certificate"
+    [ "$(setting CERTIFICATE own)" = automatic ] \
+        || fail "The certificate comes from your own files, see CERTIFICATE in $here/.env."
+    since=$(date +%s)
+    until=$(certificate_until)
+    if [ -z "$until" ]; then
+        # After an attempt that failed, nginx waits long until the next one. After a new start it tries at once.
+        # One that has just started is still busy with its first attempt.
+        started=$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps --quiet nginx)")
+        if [ "$(date -d "$started" +%s)" -lt $((since - 180)) ] || [ -n "$(certificate_problem "$started")" ]; then
+            compose restart nginx
+        fi
+    fi
+    for _ in $(seq 40); do
+        until=$(certificate_until)
+        if [ -n "$until" ]; then
+            say "https://$name has a certificate until $(date -u -d "$until" +%Y-%m-%d). It is renewed by itself."
+            return
+        fi
+        problem=$(certificate_problem "$since")
+        [ -z "$problem" ] || break
+        sleep 3
+    done
+    cat >&2 << EOT
+neuroptra: There is no certificate for $name yet, so the browser cannot open it.
+  The service says: ${problem:-nothing so far}
+  In the DNS, $name leads to: $(getent ahostsv4 "$name" | awk '{ print $1 }' | sort -u | xargs || true)
+  This server has the address: $(ip -4 -oneline address show scope global | grep -v ': docker\|: br-\|: veth' | awk '{ split($4, a, "/"); print a[1] }' | xargs)
+  Both must be the same, and the firewall of your provider must let the ports 80 and 443 through.
+  It is tried again every 20 minutes. To try at once: neuroptra certificate
+EOT
+    return 1
+}
+
+# For the timer: Let's Encrypt allows five attempts per hour that fail
+retry_certificate() {
+    if [ "$(setting CERTIFICATE own)" = automatic ] \
+        && [ -z "$(find "$state/certificate" -mmin -19 2> /dev/null)" ] && [ -z "$(certificate_until)" ]; then
+        certificate || true
+    fi
+}
+
+# ---------------------------------------------------------------------------------------------- status
+
+row() { printf '%-13s%s\n' "$1" "$2"; }
+
+status() {
+    local well=yes name port until problem service rows line last directory
+    name=$(setting SERVER_NAME '')
+    port=$(setting HTTPS_PORT 443)
+    row Version "$(short "$(repository rev-parse HEAD)") of $(repository log -1 --format=%cd --date=format:'%Y-%m-%d %H:%M')"
+
+    rows=$(compose ps --all --format '{{.Service}} {{.State}} {{.Health}}')
+    line=
+    for service in nginx web api worker db redis; do
+        grep --quiet "^$service running healthy" <<< "$rows" || line+="${line:+, }$service does not work"
+    done
+    row Services "${line:-all running}"
+    [ -z "$line" ] || well=no
+
+    if curl --silent --fail --output /dev/null --max-time 20 --noproxy '*' \
+        --resolve "$name:$port:127.0.0.1" "https://$name:$port/api/health/ready"; then
+        row Address "https://$name answers on this server"
+    else
+        row Address "https://$name does not answer"
+        well=no
+    fi
+    until=$(certificate_until)
+    if [ -n "$until" ]; then
+        row Certificate "valid until $(date -u -d "$until" +%Y-%m-%d)"
+        if [ "$(date -d "$until" +%s)" -lt $(($(date +%s) + 7 * 86400)) ]; then well=no; fi
+    else
+        problem=$(certificate_problem 24h)
+        row Certificate "none yet. ${problem:-Ask for the reason with: neuroptra certificate}"
+        well=no
+    fi
+
+    if systemctl --quiet is-enabled neuroptra-update.timer 2> /dev/null; then
+        line=$(cat "$state/looked" 2> /dev/null || echo never)
+        row Updates "every ten minutes from the branch $(setting UPDATE_BRANCH main), last look: $line"
+        if [ -n "$(find "$state/looked" -mmin +60 2> /dev/null)" ]; then
+            row '' "Looking for a new version does not work. See: journalctl -u neuroptra-update"
+            well=no
+        fi
+    else
+        row Updates "only by hand, with: neuroptra update"
+    fi
+    if [ -s "$state/failed" ]; then
+        row '' "The version $(short "$(cat "$state/failed")") did not work here and was taken back. See: journalctl -u neuroptra-update"
+        well=no
+    fi
+    if [ -s "$state/unfinished" ]; then row '' "An update is running, or it was interrupted."; fi
+
+    directory=$(setting BACKUP_DIRECTORY /var/backups/neuroptra)
+    last=$(find "$directory" -mindepth 1 -maxdepth 1 -type d -name '????-??-??T??????Z' 2> /dev/null | sort | tail -n 1 || true)
+    if [ -z "$last" ]; then
+        row Backup "none yet in $directory"
+    elif [ -n "$(find "$last" -maxdepth 0 -mmin +2880)" ]; then
+        row Backup "the last one is from ${last##*/}. See: journalctl -u neuroptra-backup"
+        well=no
+    else
+        row Backup "$last"
+    fi
+    if [ -z "$(setting NEUROPTRA_SMTP_HOST '')" ]; then
+        row Email "no mail server, so nobody can be invited or choose a new password"
+    fi
+    row Disk "$(df --human-readable --output=avail,size "$root" | tail -n 1 | awk '{ print $1 " of " $2 " free" }')"
+    if [ "$(df --output=pcent "$root" | tail -n 1 | tr -dc 0-9)" -ge 90 ]; then
+        row '' "It is nearly full. Without space, nothing can be stored any more."
+        well=no
+    fi
+    [ "$well" = yes ]
+}
+
+# ------------------------------------------------------------------------------------------------ start
+
+main() {
+    [ "$(id -u)" = 0 ] || fail "Use sudo: sudo neuroptra $*"
+    [ -f "$here/.env" ] || fail "There is no $here/.env. Is NeurOptra installed? See docs/DEPLOYMENT.md."
+    case ${1:-status} in
+        status) status ;;
+        update) update "${@:2}" ;;
+        backup) backup ;;
+        restart) start ;;
+        certificate) certificate ;;
+        logs) compose logs --tail 200 "${@:2}" ;;
+        set-up) set_up ;;
+        *)
+            local terminal=(-T)
+            if [ -t 0 ] && [ -t 1 ]; then terminal=(); fi
+            cd "$here"
+            exec docker compose --progress quiet exec "${terminal[@]}" api neuroptra "$@"
+            ;;
+    esac
+}
+
+# Read completely before it starts, because an update replaces this file
+main "$@"
+exit
