@@ -52,7 +52,22 @@ export interface SolidCheck {
   problem: string | null;
 }
 
-export interface MeshQuality {
+/** The space inside a surface. Estimates where parts of it overlap, see overlap.ts */
+export interface EnclosedSpace {
+  /** What solid parts share counts once, and what cavities share is taken off once. Null when the surface is not closed */
+  volumeMm3: number | null;
+  /**
+   * What is still wrong in `volumeMm3`: taken off it gives the space inside. 0 unless parts are inside out, which
+   * subtract from the volume, and less than 0 then. In a surface that is so as a whole nothing is wrong.
+   */
+  overlapMm3: number;
+  /** What solid parts share, or have inside them once more. What two of them share counts once here, what three share twice */
+  sharedMm3: number;
+  /** What cavities share, or have outside of the solid around them */
+  sharedCavityMm3: number;
+}
+
+export interface MeshQuality extends EnclosedSpace {
   vertices: number;
   triangles: number;
   components: number;
@@ -73,10 +88,6 @@ export interface MeshQuality {
   /** Parts whose triangles face inwards although they are no cavity: their volume is subtracted */
   insideOutParts: number;
   areaMm2: number;
-  /** Sum over all parts, cavities subtracted, so what overlapping parts share counts more than once. Null when the surface is not closed */
-  volumeMm3: number | null;
-  /** About how much `volumeMm3` counts wrongly because parts or cavities overlap or cavities reach out (overlap.ts). Null when not checked or without a volume */
-  overlapMm3: number | null;
   edgeLengthMm: { min: number; mean: number; max: number };
   /** Smallest triangle angle over the mesh, and the share of triangles below 15 degrees */
   minAngleDeg: number;
@@ -126,13 +137,15 @@ export interface RepairReport {
   resolvedNonManifoldVertices: number;
   filledHoles: number;
   removedComponents: number;
+  /** The surface was a solid and would not have been one any more, so nothing was changed */
+  leftAsItWas?: true;
 }
 
 export interface GeometryApi {
   // ---- solids: all of them throw GeometryError('not_solid') for open or non-manifold input, and when a part of it is inside out
   checkSolid(mesh: MeshData): Promise<SolidCheck>;
   boolean(a: MeshData, b: MeshData, operation: 'union' | 'subtract' | 'intersect'): Promise<MeshData>;
-  /** target minus the union of the tools. Where parts of the target overlap, `removedMm3` counts what they share more than once, as its volume does */
+  /** target minus the union of the tools */
   subtractTools(target: MeshData, tools: ToolSolid[]): Promise<{ mesh: MeshData; removedMm3: number }>;
   /** Cuts without kerf: both parts share the identical cut surface and add up to the target */
   splitBySolid(target: MeshData, cutter: MeshData): Promise<{ inside: MeshData; outside: MeshData }>;
@@ -148,13 +161,9 @@ export interface GeometryApi {
   carveEnd(session: number): Promise<void>;
 
   // ---- analysis
-  /**
-   * The volume is the sum over all parts, cavities subtracted. `overlapMm3` is about how much larger that is than the
-   * space inside the surface: 0 for sound ones, positive where parts overlap, negative where cavities do and with
-   * `insideOut`, when parts are inside out and subtract from the volume. One that is so as a whole has the right volume.
-   */
-  measure(mesh: MeshData): Promise<{ areaMm2: number; volumeMm3: number | null; overlapMm3: number; insideOut: boolean }>;
-  /** `selfIntersections` also checks the surface against itself: crossing triangles and overlapping volume */
+  /** `insideOut`: some parts are, so that `overlapMm3` is not 0 */
+  measure(mesh: MeshData): Promise<EnclosedSpace & { areaMm2: number; insideOut: boolean }>;
+  /** `selfIntersections` also looks for triangles that cross each other */
   quality(mesh: MeshData, options?: { selfIntersections?: boolean }): Promise<MeshQuality>;
   deviation(mesh: MeshData, reference: MeshData): Promise<Deviation>;
   clearance(a: MeshData, b: MeshData): Promise<ClosestPair>;

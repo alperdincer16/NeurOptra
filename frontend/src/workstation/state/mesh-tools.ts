@@ -135,15 +135,19 @@ const describe = (r: RepairReport): string => {
 export const repairMesh = (options: { holesMm: number; fragmentsMm3: number }): Promise<void> =>
   change('Repair', 'Repairing', async (data) => {
     const { mesh, report } = await session().geometry.repair(data, { fillHolesUpToPerimeterMm: options.holesMm, removeComponentsBelowMm3: options.fragmentsMm3 });
+    if (report.leftAsItWas) return { mesh: data, note: 'The surface is closed and has a volume as it is. The repair would have opened it, so nothing was changed.' };
     const { boundaryLoops, boundaryEdges } = await session().geometry.quality(mesh);
-    const open = boundaryLoops || boundaryEdges ? `${plural(Math.max(1, boundaryLoops), 'hole')} with a rim longer than ${formatMm(options.holesMm)} ${boundaryLoops > 1 ? 'are' : 'is'} still open. Raise the limit or use “Fill holes”.` : '';
+    const open = boundaryLoops || boundaryEdges ? `${plural(Math.max(1, boundaryLoops), 'opening')} ${boundaryLoops > 1 ? 'are' : 'is'} left: a hole with a rim longer than ${formatMm(options.holesMm)}, or the outline of a sheet. Raise the limit or use “Fill holes”.` : '';
     const note = describe(report);
     return note ? { mesh, note: [note, open].filter(Boolean).join(' ') } : { mesh: data, note: open ? `No other defects. ${open}` : 'No defects found.' };
   }, { compare: true });
 export const fillMeshHoles = (): Promise<void> =>
   change('Fill holes', 'Filling holes', async (data, nearFaces) => {
     const { mesh, filled } = await session().geometry.fillHoles(data, { nearFaces });
-    return filled ? { mesh, note: `${plural(filled, 'hole')} closed. The new area is interpolated, not anatomy.` } : { mesh: data, note: 'There are no holes.' };
+    if (filled) return { mesh, note: `${plural(filled, 'hole')} closed. The new area is interpolated, not anatomy.` };
+    const open = (await session().geometry.measure(data)).volumeMm3 === null && (await session().geometry.quality(data)).boundaryEdges > 0;
+    if (open && nearFaces) return { mesh: data, note: 'There is nothing to close at the selected triangles. A flat sheet encloses nothing; Thicken gives it a volume.' };
+    return { mesh: data, note: open ? 'There are no holes. What is open is the outline of a sheet, which encloses nothing. Select triangles at the outline to close it, or use Thicken to give it a volume.' : 'There are no holes.' };
   }, { region: true });
 /**
  * The corners of a rebuilt surface lie where the lines of its grid pass through the old one, or
@@ -270,7 +274,7 @@ const formatShared = (mm3: number): string => (mm3 < 10 ? `${mm3.toFixed(1)} mm�
 async function sharedVolume(a: MeshData, b: MeshData): Promise<number | null> {
   const { geometry } = session();
   try {
-    // An open surface has no volume, and one that is inside out is a cavity: nothing can count twice.
+    // An open surface has no volume, and one that is inside out is a cavity: there is nothing to share.
     for (const mesh of [a, b]) if (!(await geometry.checkSolid(mesh)).solid) return 0;
     return (await geometry.measure(await geometry.boolean(a, b, 'intersect'))).volumeMm3;
   } catch (error) {
@@ -280,9 +284,8 @@ async function sharedVolume(a: MeshData, b: MeshData): Promise<number | null> {
   }
 }
 /**
- * One structure with the triangles of both, without joining them. The volume of such a structure
- * is the sum of its parts, so solids that overlap are not merged: they would count what they
- * share twice. Uniting them is offered instead.
+ * One structure with the triangles of both, without joining them. Solids that overlap are not
+ * merged: each would keep its surface inside the other. Uniting them is offered instead.
  */
 export async function mergeMeshes(otherId: string): Promise<void> {
   const target = editable();
@@ -308,12 +311,12 @@ export async function mergeMeshes(otherId: string): Promise<void> {
         await join(`Unite ${b.name} with ${a.name}`, await session().geometry.boolean(parts[0], parts[1], 'union'));
       });
       return void toast.warn(`${b.name} and ${a.name} overlap`, {
-        description: `They share ${formatShared(shared)}. Merged, that part would count twice in the volume. Unite them instead.`,
+        description: `They share ${formatShared(shared)}. Merged, each would keep its surface inside the other. Unite them instead.`,
         action: { label: 'Unite', run: () => void unite() }, durationMs: 12_000,
       });
     }
     await join(`Merge ${b.name} into ${a.name}`, await session().geometry.merge(parts));
-    if (shared === null) toast.warn('Check the volume', { description: `It could not be told whether ${b.name} and ${a.name} overlap. If they do, the volume counts what they share twice.`, durationMs: 12_000 });
+    if (shared === null) toast.warn('Check the surface', { description: `It could not be told whether ${b.name} and ${a.name} overlap. If they do, each keeps its surface inside the other. Undo and unite them instead.`, durationMs: 12_000 });
   });
 }
 
@@ -393,8 +396,12 @@ export function findings(q: MeshQuality): { tone: 'ok' | 'warn' | 'danger'; text
   if (q.boundaryLoops) list.push({ tone: 'danger', text: `${plural(q.boundaryLoops, 'open edge loop')}: no volume, no Boolean cuts` });
   if (q.nonManifoldEdges || q.nonManifoldVertices) list.push({ tone: 'danger', text: `${plural(q.nonManifoldEdges + q.nonManifoldVertices, 'non-manifold spot')}` });
   if (q.misorientedEdges) list.push({ tone: 'danger', text: `${plural(q.misorientedEdges, 'edge')} with turned triangles` });
-  if (q.insideOutParts) list.push({ tone: 'danger', text: `${plural(q.insideOutParts, 'part')} inside out` });
-  if (q.overlapMm3 && q.overlapMm3 > SHARED_MM3) list.push({ tone: 'warn', text: `Overlapping parts: about ${formatShared(q.overlapMm3)} counts more than once in the volume` });
+  // What these do to the volume decides which of them comes first.
+  const space: [number, (typeof list)[number]][] = [];
+  if (q.insideOutParts) space.push([-q.overlapMm3, { tone: 'danger', text: `${plural(q.insideOutParts, 'part')} inside out. Repair turns ${q.insideOutParts === 1 ? 'it' : 'them'} the right way.` }]);
+  if (q.sharedMm3 > SHARED_MM3) space.push([q.sharedMm3, { tone: 'warn', text: `Parts overlap by about ${formatShared(q.sharedMm3)}. The volume counts this space once.` }]);
+  if (q.sharedCavityMm3 > SHARED_MM3) space.push([q.sharedCavityMm3, { tone: 'warn', text: `Cavities overlap or reach out of the surface by about ${formatShared(q.sharedCavityMm3)}. The volume takes this into account.` }]);
+  list.push(...space.sort(([a], [b]) => b - a).map(([, finding]) => finding));
   if (q.selfIntersections) list.push({ tone: 'warn', text: `${plural(q.selfIntersections, 'self-intersection')}` });
   if (q.degenerateTriangles) list.push({ tone: 'warn', text: plural(q.degenerateTriangles, 'degenerate triangle') });
   if (q.duplicateVertices) list.push({ tone: 'warn', text: plural(q.duplicateVertices, 'duplicate vertex', 'duplicate vertices') });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { signedVolume } from './audit';
+import { checkSolidity, signedVolume } from './audit';
 import type { RepairReport } from './contract';
 import { emptyMesh, type MeshData } from './mesh';
 import { measureParts } from './outward';
@@ -8,6 +8,7 @@ import { repairMesh } from './repair';
 import { demonstrationHead } from './testing/head';
 import { inspect, solidProblems } from './testing/inspect';
 import { box, brainlike, flipped, icosphere, randomizer, sheet, soup, torus, translated, tube, withoutFaces } from './testing/shapes';
+import { weldExact } from './weld';
 
 const nothing: RepairReport = {
   weldedVertices: 0, removedDegenerate: 0, removedDuplicateTriangles: 0, flippedTriangles: 0,
@@ -113,6 +114,39 @@ describe('repairMesh', () => {
     expect(report.removedDegenerate).toBeGreaterThan(0);
     expect(report.removedComponents).toBeGreaterThan(0);
     expect(() => repairMesh(ball, { removeComponentsBelowMm3: 1e6 })).toThrow('part');
+  });
+  it('keeps a solid closed where two triangles lie back to back beside it', () => {
+    const ball = icosphere(10, 8);
+    // a pair that stands alone, as simplifying a thin place leaves it
+    const pair = { positions: Float32Array.of(20, 0, 0, 22, 0, 0, 20, 1, 0), indices: Uint32Array.of(0, 1, 2, 0, 2, 1) };
+    const panel = { fillHolesUpToPerimeterMm: 60, removeComponentsBelowMm3: 0 };
+    const beside = mergeMeshes([ball, pair]);
+    expect(repairMesh(beside, panel)).toEqual({ mesh: beside, report: nothing });
+    // also when the surface has a hole, which is closed
+    const holed = repairMesh(mergeMeshes([withoutFaces(ball, (t) => t === 0), pair]), panel);
+    expect(holed.report).toEqual({ ...nothing, filledHoles: 1 });
+    expect(checkSolidity(holed.mesh)).toEqual({ solid: true, problem: null });
+    // in a surface that stays open one side is enough
+    const open = repairMesh(mergeMeshes([tube(5, 20, 24, 20), pair]));
+    expect(open.report).toEqual({ ...nothing, removedDuplicateTriangles: 1 });
+  });
+  it('keeps the surfaces of the demonstration closed, with their volume, and finds nothing the second time', () => {
+    for (const [name, mesh] of demonstrationHead()) {
+      const { mesh: repaired, report } = repairMesh(mesh, { fillHolesUpToPerimeterMm: 60, removeComponentsBelowMm3: 0 });
+      expect(report.leftAsItWas, name).toBeUndefined();
+      expect(checkSolidity(repaired), name).toEqual({ solid: true, problem: null });
+      expect(signedVolume(repaired), name).toBeCloseTo(signedVolume(mesh), 0);
+      expect(repairMesh(repaired, { fillHolesUpToPerimeterMm: 60 }).report, name).toEqual(nothing);
+    }
+  });
+  it('leaves a solid as it was that it would open, and says so', () => {
+    const cube = weldExact(box([10, 10, 10]));
+    // two such pairs on corners of the cube, one of them in its face
+    const mesh = append(cube, [], [0, 1, 3, 0, 3, 1, 0, 1, 2, 0, 2, 1]);
+    expect(checkSolidity(mesh).solid).toBe(true);
+    const { mesh: repaired, report } = repairMesh(mesh, { fillHolesUpToPerimeterMm: 60 });
+    expect(repaired).toBe(mesh);
+    expect(report).toEqual({ ...nothing, leftAsItWas: true });
   });
   it('closes holes up to a perimeter', () => {
     const open = tube(5, 20, 24, 20);

@@ -1,5 +1,5 @@
 /** Turning broken surfaces into clean ones without changing their shape. */
-import { isClosed } from './audit';
+import { checkSolidity, closedForm, isClosed } from './audit';
 import { buildEdgeTable, isCollapsed, NONE, nextCorner, previousCorner, type EdgeTable } from './connectivity';
 import { GeometryError, type RepairOptions, type RepairReport } from './contract';
 import { separateFans } from './cutting';
@@ -23,19 +23,41 @@ import { assertMesh } from './validate';
  *
  * Points move by no more than the weld tolerance. The report compares the result with the input
  * and not with steps in between, so repairing a repaired surface again reports nothing.
+ *
+ * A solid stays a solid. Should these steps open one, it is returned as it was, and the report says so.
  */
 export function repairMesh(mesh: MeshData, options: RepairOptions = {}): { mesh: MeshData; report: RepairReport } {
   assertMesh(mesh);
+  const walls = { keepAlone: false, alone: 0 };
+  const repaired = runRepair(mesh, options, walls);
+  if (isSolid(repaired.mesh)) return repaired;
+  // One side of a wall without thickness that stands alone is an open piece, which no patch can close.
+  if (walls.alone > 0) {
+    const withWalls = runRepair(mesh, options, { keepAlone: true, alone: 0 });
+    if (isSolid(withWalls.mesh)) return withWalls;
+  }
+  return isSolid(mesh) ? { mesh, report: { ...UNCHANGED, leftAsItWas: true } } : repaired;
+}
+
+/** An open surface needs no account of its openings here */
+const isSolid = (mesh: MeshData): boolean => closedForm(mesh) !== null && checkSolidity(mesh).solid;
+
+const UNCHANGED: RepairReport = {
+  weldedVertices: 0, removedDegenerate: 0, removedDuplicateTriangles: 0, flippedTriangles: 0,
+  resolvedNonManifoldEdges: 0, resolvedNonManifoldVertices: 0, filledHoles: 0, removedComponents: 0,
+};
+
+/** Walls without thickness that stand alone: whether both of their sides stay, and how many triangles they have */
+interface Walls { keepAlone: boolean; alone: number }
+
+function runRepair(mesh: MeshData, options: RepairOptions, walls: Walls): { mesh: MeshData; report: RepairReport } {
   const tolerance = limitOf(options.weldToleranceMm ?? 1e-4, 'The weld tolerance');
   const perimeter = limitOf(options.fillHolesUpToPerimeterMm ?? 0, 'The perimeter of holes to fill');
   const smallest = limitOf(options.removeComponentsBelowMm3 ?? 0, 'The size of parts to remove');
   const { removeDegenerate = true, fixOrientation = true, splitNonManifold = true } = options;
-  const report: RepairReport = {
-    weldedVertices: 0, removedDegenerate: 0, removedDuplicateTriangles: 0, flippedTriangles: 0,
-    resolvedNonManifoldEdges: 0, resolvedNonManifoldVertices: 0, filledHoles: 0, removedComponents: 0,
-  };
+  const report: RepairReport = { ...UNCHANGED };
 
-  let result = repairConnections(mesh, tolerance, fixOrientation, splitNonManifold, report);
+  let result = repairConnections(mesh, tolerance, fixOrientation, splitNonManifold, walls, report);
   if (removeDegenerate) {
     const cleaned = removeDegenerates(result, tolerance);
     result = cleaned.mesh;
@@ -63,7 +85,7 @@ function limitOf(value: number, name: string): number {
 /** Separating surfaces can leave open edges that fit together, hence the rounds */
 const MAX_ROUNDS = 6;
 
-function repairConnections(mesh: MeshData, tolerance: number, fixOrientation: boolean, splitNonManifold: boolean, report: RepairReport): MeshData {
+function repairConnections(mesh: MeshData, tolerance: number, fixOrientation: boolean, splitNonManifold: boolean, walls: Walls, report: RepairReport): MeshData {
   let state: Triangles = {
     positions: mesh.positions,
     indices: mesh.indices,
@@ -77,7 +99,8 @@ function repairConnections(mesh: MeshData, tolerance: number, fixOrientation: bo
     state = keepTriangles(state, (t) => !isCollapsed(joined, 3 * t));
     report.removedDegenerate += (joined.length - state.indices.length) / 3;
     if (round === 0 && fixOrientation && isClosed(state)) state = turnOutwards(state);
-    const duplicates = findDuplicates(state.indices, vertexCount(state));
+    const duplicates = findDuplicates(state.indices, vertexCount(state), walls.keepAlone);
+    walls.alone += duplicates.alone;
     if (duplicates.count > 0) {
       report.removedDuplicateTriangles += duplicates.count;
       state = keepTriangles(state, (t) => !duplicates.remove[t]);

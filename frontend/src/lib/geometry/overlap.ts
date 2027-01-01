@@ -5,7 +5,7 @@ import { findInsideOut } from './outward';
 import { turnTriangles } from './parts';
 import { windingOnGrid } from './winding';
 
-/** What a volume counts wrongly. The space inside the surface is the volume less the first and plus the others. */
+/** What the sum over the parts of a surface counts wrongly. The space inside is that sum less the first and plus the others. */
 export interface Miscount {
   /** Counts more than once: what solids share, or have inside them once more. What two of them share counts once, what three share twice. */
   readonly doubleMm3: number;
@@ -21,7 +21,7 @@ const POINTS = 160;
 const [COS, SIN] = [Math.cos(0.6), Math.sin(0.6)];
 
 /**
- * What the volume of a closed surface, the sum over its parts, counts wrongly. Cavities within a
+ * What the sum over the parts of a closed surface counts wrongly as its volume. Cavities within a
  * solid, folds and parts that only touch count rightly.
  *
  * Overlaps are found by counting points of a grid, so they are estimates: less than 1 % off where

@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { checkSolidity } from '@/lib/geometry/audit';
 import type { ToolSolid } from '@/lib/geometry/contract';
+import { booleanMeshes } from '@/lib/geometry/cut';
 import { measureMesh } from '@/lib/geometry/measure';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
+import { mergeMeshes } from '@/lib/geometry/parts';
+import { box as boxOf, flipped, icosphere, tube, warped } from '@/lib/geometry/testing/shapes';
 import { sphereMesh } from '@/workstation/engine/shapes';
 import { carver } from './carver';
 import { areaOn } from './removal';
@@ -104,6 +107,82 @@ describe('drill and aspirator', () => {
     const { removed, volumeMm3 } = await carver.carverCommit(gone.id, [ball([0, 0, 0], 5)], true);
     expect(volumeMm3).toBe(0);
     expect(volume(removed!)).toBeCloseTo(gone.volumeMm3, 3);
+  });
+
+  describe('on a structure whose own parts share space', () => {
+    /** 12,000 mm³, of which the two share 4,000 between x = 0 and x = 10 */
+    const halfway = mergeMeshes([boxOf([20, 20, 20]), boxOf([20, 20, 20], 1, [10, 0, 0])]);
+    const halfBall = (radius: number) => (2 / 3) * Math.PI * radius ** 3;
+
+    it('removes the space once, and gives it as a solid', async () => {
+      // A pass of the drill across the top, and a pit, both where the two share space and beside it
+      const pass: ToolSolid = { kind: 'capsule', a: [-6, 0, 10], b: [16, 0, 10], radius: 2 };
+      for (const [tool, mm3] of [[pass, (Math.PI * 4 * 22) / 2 + halfBall(2)], [ball([5, 0, 10], 3), halfBall(3)], [ball([0, 0, 10], 3), halfBall(3)]] as const) {
+        const { id, volumeMm3 } = await start(halfway);
+        expect(volumeMm3).toBeCloseTo(12_000, 2);
+        const left = await carver.carverCommit(id, [tool], true);
+        expect((volumeMm3 - left.volumeMm3) / mm3).toBeCloseTo(1, 1);
+        expect(volume(left.removed!)).toBeCloseTo(volumeMm3 - left.volumeMm3, 1);
+        expect(checkSolidity(left.removed!)).toEqual({ solid: true, problem: null });
+        expect(checkSolidity(left.mesh)).toEqual({ solid: true, problem: null });
+      }
+    });
+
+    it('takes its surface once as well, and not the walls inside', async () => {
+      const { id } = await start(halfway);
+      const { removed } = await carver.carverCommit(id, [ball([5, 0, 10], 4)], true);
+      const onTop = ([, , z]: Vec3) => z > 10 - 1e-3;
+      expect(areaOn(removed!, onTop) / (Math.PI * 16)).toBeCloseTo(1, 1);
+      const inside = ([x, , z]: Vec3) => z < 10 - 1e-3 && (Math.abs(x) < 1e-3 || Math.abs(x - 10) < 1e-3);
+      expect(areaOn(removed!, inside)).toBe(0);
+    });
+
+    it('removes a solid that lies in another one together with it', async () => {
+      // A tumor left in the surface of the brain around it, without a cavity for it
+      const { id, volumeMm3 } = await start(mergeMeshes([icosphere(25, 16), icosphere(8, 10, [10, 0, 0])]));
+      expect(volumeMm3).toBeCloseTo(volume(icosphere(25, 16)), 0);
+      for (const tool of [ball([10, 0, 0], 4), ball([17, 0, 0], 4)]) {
+        const { volumeMm3: left, mesh, removed } = await carver.carverCommit(id, [tool], true);
+        expect(volume(removed!)).toBeCloseTo(volumeMm3 - left, 1);
+        expect(checkSolidity(removed!)).toEqual({ solid: true, problem: null });
+        expect(checkSolidity(mesh)).toEqual({ solid: true, problem: null });
+      }
+    });
+
+    it('loses no stroke where skull and skull base share a place', async () => {
+      // A vault of 6 mm and a plate that reaches into it, each with the corners of its own
+      const vault = [icosphere(60, 24), flipped(icosphere(54, 22))];
+      const plate = boxOf([104, 30, 8], 6, [0, 0, -20]);
+      const head = mergeMeshes([...vault, plate]);
+      const united = await booleanMeshes(mergeMeshes(vault), plate, 'union');
+      const { id, volumeMm3 } = await start(head);
+      expect(volumeMm3 / volume(united)).toBeCloseTo(1, 4);
+      const strokes = [ball([-54, 0, -20], 5), ball([-50, 6, -18], 4), ball([30, 0, -16], 3), ball([0, 0, 60], 5), ball([53, -8, -22], 4)];
+      let before = volumeMm3;
+      for (const stroke of strokes) {
+        const { volumeMm3: left, removed } = await carver.carverCommit(id, [stroke], true);
+        expect(left).toBeLessThan(before - 20);
+        before = left;
+        expect(volume(removed!)).toBeCloseTo(volumeMm3 - left, 0);
+        expect(checkSolidity(removed!)).toEqual({ solid: true, problem: null });
+      }
+    });
+  });
+
+  it('loses no stroke where a single part runs into itself', async () => {
+    // A vessel of 3 mm along a circle of 10 mm, 400 degrees long: the last 40 are in the first ones
+    const degrees = Math.PI / 180;
+    const loop = warped(tube(3, 4000 * degrees, 48, 200, true), (x, y, z) => [(10 + x) * Math.cos(z / 10), (10 + x) * Math.sin(z / 10), -y]);
+    const on = (angle: number): ToolSolid => ball([10 * Math.cos(angle * degrees), 10 * Math.sin(angle * degrees), 3], 2.5);
+    const { id } = await start(loop);
+    const once = (await carver.carverCommit(id, [on(180)], true)).removed!;
+    for (const angle of [20, 350, 0]) {
+      const { removed } = await carver.carverCommit(id, [on(angle)], true);
+      expect(checkSolidity(removed!)).toEqual({ solid: true, problem: null });
+    }
+    const again = await start(loop);
+    const { removed } = await carver.carverCommit(again.id, [on(20)], true);
+    expect(volume(removed!) / volume(once)).toBeCloseTo(1, 1);
   });
 
   it('refuses open surfaces and tools that were put away', async () => {

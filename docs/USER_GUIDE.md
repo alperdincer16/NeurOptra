@@ -813,9 +813,10 @@ you scaled.
   Loading, saving and work of the server, such as making a mask, cannot be stopped. After 10 minutes
   without an answer the geometry engine is started again, and the tool says so.
 * **Merge** puts two structures into one without joining their surfaces. Solids that overlap are not
-  merged, because the volume would count the shared part twice. The message then offers **Unite**, which
-  leaves one structure. The button **Unite** in the panel keeps the second structure. A locked structure
-  is not merged.
+  merged, because each would keep its surface inside the other. The message then offers **Unite**, which
+  leaves one structure. The button **Unite** in the panel keeps the second structure. A structure with a part that
+  is inside out has to be repaired first.
+* **Repair** never opens a closed surface. Where it would have to, it leaves the surface as it is and says so.
 * **Make watertight** says how far the new surface over an opening lies from the old one, when that is
   0.05 mm or more. That surface is interpolated; it is not anatomy. Separate parts that enclose no volume, that
   are smaller than the grid or that lie inside another part are left out. The message counts them, and the
@@ -842,12 +843,13 @@ color, its versions and the surface itself stay as they are. The lock in the lis
 else: it keeps the tools from changing a structure in the plan, for everybody.
 
 Volume is only defined for a closed surface. If a surface has holes, NeurOptra shows no volume
-instead of a wrong one. **Fill holes** closes them. Lines below the figures say what limits them, for example
+instead of a wrong one. **Fill holes** closes them. The outline of a flat sheet is no hole: **Thicken** gives a
+sheet a volume. Lines below the figures say what limits them, for example
 how far an edited surface lies from the original, or that parts overlap.
 
-**Check surface** also names parts that overlap, whose volume counts the shared space more than once,
-cavities that overlap, which make the volume too small, and parts that are inside out. **Rebuild closed** makes one solid of overlapping parts, and **Repair**
-turns parts that are inside out.
+The volume is the space inside the surface, so what several of its parts share counts once. **Check surface**
+names parts and cavities that overlap, and parts that are inside out. Those subtract from the volume until
+**Repair** turns them. **Rebuild closed** makes one solid of overlapping parts.
 
 ## Simulate a cranial operation
 

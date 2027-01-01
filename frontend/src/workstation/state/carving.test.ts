@@ -6,6 +6,7 @@ import type { ToolSolid } from '@/lib/geometry/contract';
 import { createGeometryEngine } from '@/lib/geometry/engine';
 import { enclosedVolume } from '@/lib/geometry/measure';
 import type { MeshData } from '@/lib/geometry/mesh';
+import { mergeMeshes } from '@/lib/geometry/parts';
 import { solidProblems } from '@/lib/geometry/testing/inspect';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
 import { burrDepth } from '@/lib/surgery/depth';
@@ -155,6 +156,22 @@ describe('drilling bone', () => {
     const again = currentStage().operations;
     expect(again.map((o) => o.id)).not.toEqual(operations.map((o) => o.id));
     again.forEach((o, i) => o.metrics.forEach((m, k) => expect(m.value).toBeCloseTo(operations[i].metrics[k].value, 2)));
+  });
+
+  it('counts bone once that two parts of one structure share, in volume and surface', async () => {
+    // Two blocks that are 40 mm wide each and share 20 mm
+    await open({ skull: mergeMeshes([bone, box([40, 40, 20], 1, [20, 0, 0])]) });
+    await strokes(['skull'], 'Drill', 'skull_base_drilling', ball([10, 0, 10], 4));
+    const [drilled] = currentStage().operations;
+    expect(value(drilled, 'removed')! * 1000 / ((2 / 3) * Math.PI * 64)).toBeCloseTo(1, 1);
+    expect(value(drilled, 'removed_area')! / disc).toBeCloseTo(1, 1);
+    // And after a pause, where one of them ends inside the other
+    await strokes(['skull'], 'Drill', 'skull_base_drilling', ball([0, 12, 10], 4));
+    const [, second] = currentStage().operations;
+    expect(value(second, 'removed')! * 1000 / ((2 / 3) * Math.PI * 64)).toBeCloseTo(1, 1);
+    expect(value(second, 'removed_area')! / disc).toBeCloseTo(1, 1);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
   });
 
   it('adds up what bones beside each other lose', async () => {

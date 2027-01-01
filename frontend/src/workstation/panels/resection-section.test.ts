@@ -2,11 +2,11 @@ import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
 import { mergeMeshes } from '@/lib/geometry/parts';
-import { icosphere } from '@/lib/geometry/testing/shapes';
+import { box, flipped, icosphere } from '@/lib/geometry/testing/shapes';
 import { session } from '../session';
 import { openBench, resetBench } from '../state/analysis.fixtures';
 import { useCase } from '../state/case';
-import { measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, resetMeasures } from '../state/measures';
+import { measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, resections, resetMeasures, useMeasures } from '../state/measures';
 import { takeCurrentSurface } from '../state/objects';
 import { runOperation, updateFollowing } from '../state/operations';
 import { currentStage, planData } from '../state/plan';
@@ -35,13 +35,29 @@ beforeEach(() => {
   for (const kind of ['info', 'success', 'warn', 'error'] as const) vi.spyOn(toast, kind).mockImplementation(() => undefined);
 });
 
-describe('extent of resection of a tumor whose parts overlap', () => {
-  it('says that its volumes are not exact', async () => {
-    await openBench({ tumor: icosphere(10, 5) });
-    expect(await said()).not.toContain(OVERLAP_NOTICE);
-    await openBench({ tumor: mergeMeshes([icosphere(10, 5), icosphere(10, 5, [6, 0, 0])]) });
-    resetMeasures();
-    expect(await said()).toContain(OVERLAP_NOTICE);
+describe('extent of resection of a tumor in parts', () => {
+  it('says that its volumes are not exact when one of them is inside out, and not when they overlap', async () => {
+    const other = icosphere(10, 5, [6, 0, 0]);
+    for (const [exact, parts] of [[true, []], [true, [other]], [false, [flipped(icosphere(10, 5, [30, 0, 0]))]]] as const) {
+      await openBench({ tumor: mergeMeshes([icosphere(10, 5), ...parts]) });
+      resetMeasures();
+      expect((await said()).includes(OVERLAP_NOTICE)).toBe(!exact);
+    }
+  });
+});
+
+describe('extent of resection of a tumor whose parts share space', () => {
+  it('grows with what is removed, and the residual is what is left', async () => {
+    // 12 mL, of which the two share 4. A cylinder of 2 mm radius takes 0.25 mL out of both.
+    await openBench({ tumor: mergeMeshes([box([20, 20, 20]), box([20, 20, 20], 1, [10, 0, 0])]) });
+    expect(await said()).toContain('0% Original 12.0 mL Residual 12.0 mL');
+    await runOperation(resect, { meshId: 'tumor', method: 'exposed', rimMm: 0, corridor: { path: [[5, 0, 60], [5, 0, 0]], entryRadiusMm: 2, targetRadiusMm: 2 }, around: [] }, 'Resecting');
+    const after = await said();
+    expect(after).toContain('2% Original 12.0 mL Residual 11.7 mL');
+    expect(after).not.toContain(OVERLAP_NOTICE);
+    const { sizes } = useMeasures.getState();
+    const [row] = resections(planData(), currentStage(), sizes).rows;
+    expect(row.extent! / ((Math.PI * 4 * 20) / 12_000)).toBeCloseTo(1, 1);
   });
 });
 

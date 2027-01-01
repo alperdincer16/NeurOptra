@@ -8,7 +8,7 @@ import type { Plan } from '@/lib/api/types';
 import { formatRelative } from '@/lib/format';
 import { EditableName } from '../panels/anatomy';
 import { useCase } from '../state/case';
-import { measureObject, OVERLAP_NOTICE, overlapNote, REPLACED_NOTICE, sizeOf, useMeasures } from '../state/measures';
+import { isInexact, measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, sizeOf, useMeasures } from '../state/measures';
 import { usePlan, useStage } from '../state/plan';
 import { branchFrom, deletePlan, describePlan, duplicatePlan, figureCell, FIGURES, goToPlan, newPlan, openFigures, storedFigures, tumorVersions, type Figures } from '../state/plans';
 import { useView } from '../state/view';
@@ -133,7 +133,7 @@ function useLiveFigures(): Figures {
     }, (object) => {
       const size = sizeOf(object, sizes);
       if (size?.volumeMm3 != null && size.overlapMm3 === undefined) missing.push(object);
-      return size && overlapNote(size) ? OVERLAP_NOTICE : null;
+      return size && isInexact(size) ? OVERLAP_NOTICE : null;
     });
     return { figures: result, unknown: missing };
   }, [document, meshes, sizes]);

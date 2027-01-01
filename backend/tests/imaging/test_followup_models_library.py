@@ -66,6 +66,51 @@ def test_what_parts_of_a_surface_share_counts_once(solids):
         assert metrics.volume_mm3 == pytest.approx(inside, rel=1e-4)
 
 
+def cube(side: float, x: float = 0.0, inward: bool = False) -> MeshGeometry:
+    geometry = surface(Solid.cube((side, side, side), True).translate((x, 0, 0)))
+    return MeshGeometry(geometry.vertices, geometry.faces[:, ::-1]) if inward else geometry
+
+
+def together(*parts: MeshGeometry) -> MeshGeometry:
+    before = np.cumsum([0, *(len(part.vertices) for part in parts)])
+    faces = [part.faces.astype(np.int64) + offset for part, offset in zip(parts, before, strict=False)]
+    return topology.as_geometry(np.concatenate([part.vertices for part in parts]), np.concatenate(faces))
+
+
+# frontend/src/lib/geometry/overlap.test.ts has the same shapes and figures: both count in one way
+SPACE = {
+    "solids that overlap by half": (12_000, [cube(20), cube(20, 10)]),
+    "a solid in a solid": (8000, [cube(20), cube(10)]),
+    "cavities that overlap": (6500, [cube(20), cube(10, -2, True), cube(10, 3, True)]),
+    "a cavity that reaches out": (7200, [cube(20), cube(10, 7, True)]),
+    "solids that overlap beside cavities that do": (
+        18_500,
+        [cube(20), cube(20, 10), cube(20, 60), cube(10, 58, True), cube(10, 63, True)],
+    ),
+}
+
+
+@pytest.mark.parametrize(("space", "parts"), SPACE.values(), ids=SPACE)
+def test_the_volume_is_the_space_inside_the_surface(space, parts):
+    geometry = together(*parts)
+    for faces in (geometry.faces, geometry.faces[:, ::-1]):
+        metrics = mesh_metrics(MeshGeometry(geometry.vertices, faces))
+        assert metrics.volume_mm3 == pytest.approx(space, rel=1e-3)
+        total = topology.measure(geometry).volume_mm3
+        assert metrics.extra["overlap_mm3"] == pytest.approx(total - space, rel=5e-3)
+
+
+def test_what_a_part_that_is_inside_out_takes_off_is_not_added_again():
+    """The browser says so next to the volume, and Repair turns the part. No cavity is made up from it."""
+    turned = together(cube(20), cube(20, 60), cube(20, 30, True))
+    metrics = mesh_metrics(turned)
+    assert metrics.volume_mm3 == pytest.approx(8000) and not metrics.extra.get("overlap_mm3")
+    # What the others share is found all the same
+    metrics = mesh_metrics(together(cube(20), cube(20, 10), cube(10, 40, True)))
+    assert metrics.extra["overlap_mm3"] == pytest.approx(4000, rel=1e-3)
+    assert metrics.volume_mm3 == pytest.approx(11_000, rel=1e-3)
+
+
 APART = {
     "one part": (ball(10),),
     "apart": (ball(10), ball(5, 40, 0, 0), ball(5, 40, 30, 0)),

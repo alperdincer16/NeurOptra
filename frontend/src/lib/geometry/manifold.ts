@@ -12,6 +12,7 @@ import Module, { type Manifold, type ManifoldToplevel } from 'manifold-3d';
 import { requireSolid } from './audit';
 import { GeometryError, type ToolSolid } from './contract';
 import type { MeshData } from './mesh';
+import { turned, withoutSharedSpace } from './own-parts';
 import { buildToolMesh } from './tools';
 
 export type { Manifold, ManifoldToplevel } from 'manifold-3d';
@@ -114,20 +115,28 @@ function fromStatus(code: string, what = 'This surface'): GeometryError {
   }
 }
 
+/** Parts that share a thinner layer than this only touch: their corners are rounded. The server has the same limit (overlap.py) */
+const TOUCHING_MM = 1e-3;
+
+const spaces = new WeakMap<MeshData, MeshData>();
+
 /**
  * Solid enclosed by a mesh. The caller deletes it. Every input triangle is a face of its own, so
  * the kernel never merges triangles of flat areas: the surface away from a cut stays as it is.
+ *
+ * The kernel counts space that parts of a surface share as often as they do, in volumes and in
+ * results. So what they share is taken out first, see own-parts.ts.
  */
 export function toManifold(wasm: ManifoldToplevel, mesh: MeshData, what = 'This surface'): Manifold {
-  const closed = requireSolid(mesh, what);
-  const triangles = closed.indices.length / 3;
-  const faceID = new Uint32Array(triangles);
-  for (let t = 0; t < triangles; t++) faceID[t] = t;
   let manifold: Manifold;
   try {
-    manifold = new wasm.Manifold(
-      new wasm.Mesh({ numProp: 3, vertProperties: closed.positions, triVerts: closed.indices, faceID }),
-    );
+    let space = spaces.get(mesh);
+    if (!space) {
+      const { closed, parts } = requireSolid(mesh, what);
+      space = withoutSharedSpace(closed, parts, (...meeting) => spaceOf(wasm, ...meeting));
+      spaces.set(mesh, space);
+    }
+    manifold = asManifold(wasm, space);
   } catch (error) {
     if (error instanceof wasm.ManifoldError) throw fromStatus(error.code, what);
     throw error;
@@ -137,6 +146,58 @@ export function toManifold(wasm: ManifoldToplevel, mesh: MeshData, what = 'This 
     throw new GeometryError('not_solid', `${what} encloses no volume.`);
   }
   return manifold;
+}
+
+function asManifold(wasm: ManifoldToplevel, { positions, indices }: MeshData): Manifold {
+  const faceID = new Uint32Array(indices.length / 3);
+  for (let t = 0; t < faceID.length; t++) faceID[t] = t;
+  return new wasm.Manifold(new wasm.Mesh({ numProp: 3, vertProperties: positions, triVerts: indices, faceID }));
+}
+
+/** See `SpaceOf` in own-parts.ts */
+function spaceOf(wasm: ManifoldToplevel, solids: MeshData[], cavities: MeshData[], around: number): MeshData | null {
+  const kept: Manifold[] = [];
+  const keep = (solid: Manifold): Manifold => {
+    kept.push(solid);
+    return solid;
+  };
+  /** Where at least one, two, three ... of them are */
+  const depthsOf = (meshes: MeshData[]): Manifold[] => {
+    const depths: Manifold[] = [];
+    for (const mesh of meshes) {
+      let next = keep(asManifold(wasm, mesh));
+      for (let k = 0; !next.isEmpty(); k++) {
+        if (k === depths.length) {
+          depths.push(next);
+          break;
+        }
+        const both = keep(depths[k].intersect(next));
+        depths[k] = keep(depths[k].add(next));
+        next = both;
+      }
+    }
+    return depths;
+  };
+  /** Where at least `more` more of the first are than of the others */
+  const excess = (first: Manifold[], others: Manifold[], more: number): Manifold =>
+    keep(wasm.Manifold.union(first.slice(more - 1, more + others.length).map((depth, k) => (k < others.length ? keep(depth.subtract(others[k])) : depth))));
+  const onlyTouches = (solid: Manifold): boolean => 2 * solid.volume() <= TOUCHING_MM * solid.surfaceArea();
+  const clear = (): void => {
+    for (const solid of kept) solid.delete();
+  };
+  try {
+    const within = depthsOf(solids);
+    const hollow = depthsOf(cavities);
+    // Nothing is counted twice, and no cavity is where nothing is
+    const sound = around < 2 && onlyTouches(excess(within, hollow, 2 - around)) && onlyTouches(excess(hollow, within, 1 + around));
+    const space = sound ? null : around > 0 ? turned(fromManifold(excess(hollow, within, around))) : fromManifold(excess(within, hollow, 1));
+    clear();
+    return space;
+  } catch (error) {
+    // After a crash the kernel is abandoned as a whole, see withManifold
+    if (error instanceof wasm.ManifoldError) clear();
+    throw error;
+  }
 }
 
 /** Solid of a parametric tool. The caller deletes it. */

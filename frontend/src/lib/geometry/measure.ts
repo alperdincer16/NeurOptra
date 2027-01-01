@@ -1,5 +1,6 @@
 /** Area and volume of triangle meshes. */
 import { closedForm, signedVolume } from './audit';
+import type { EnclosedSpace } from './contract';
 import type { MeshData } from './mesh';
 import { miscountedVolume } from './overlap';
 
@@ -24,15 +25,16 @@ export function surfaceArea(mesh: MeshData): number {
   return doubled / 2;
 }
 
-/** Volume enclosed by a closed surface, cavities subtracted; null when the surface is open, 0 when it is empty */
-export function enclosedVolume(mesh: MeshData, closed = closedForm(mesh)): number | null {
-  if (mesh.indices.length === 0) return 0;
-  return closed && Math.abs(signedVolume(closed));
+/** The space inside a surface. An empty one encloses nothing. */
+export function enclosedSpace(mesh: MeshData, closed = closedForm(mesh)): EnclosedSpace {
+  if (!closed) return { volumeMm3: mesh.indices.length === 0 ? 0 : null, overlapMm3: 0, sharedMm3: 0, sharedCavityMm3: 0 };
+  const { doubleMm3, missingMm3, insideOutMm3 } = miscountedVolume(closed);
+  return { volumeMm3: Math.abs(signedVolume(closed)) - doubleMm3 + missingMm3, overlapMm3: 0 - insideOutMm3, sharedMm3: doubleMm3, sharedCavityMm3: missingMm3 };
 }
 
-/** `overlapMm3` is how much larger the volume is than the space inside the surface, see contract.ts and overlap.ts */
-export function measureMesh(mesh: MeshData): { areaMm2: number; volumeMm3: number | null; overlapMm3: number; insideOut: boolean } {
-  const closed = closedForm(mesh);
-  const { doubleMm3, missingMm3, insideOutMm3 } = closed ? miscountedVolume(closed) : { doubleMm3: 0, missingMm3: 0, insideOutMm3: 0 };
-  return { areaMm2: surfaceArea(mesh), volumeMm3: enclosedVolume(mesh, closed), overlapMm3: doubleMm3 - missingMm3 - insideOutMm3, insideOut: insideOutMm3 > 0 };
+export const enclosedVolume = (mesh: MeshData): number | null => enclosedSpace(mesh).volumeMm3;
+
+export function measureMesh(mesh: MeshData): EnclosedSpace & { areaMm2: number; insideOut: boolean } {
+  const space = enclosedSpace(mesh);
+  return { areaMm2: surfaceArea(mesh), ...space, insideOut: space.overlapMm3 < 0 };
 }

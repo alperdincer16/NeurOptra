@@ -106,18 +106,20 @@ export function checkSolidity(mesh: MeshData, what = 'This surface'): SolidCheck
   return { solid: problem === null, problem };
 }
 
-/** The closed form of a mesh that passes this check, or a GeometryError with the reason */
-export function requireSolid(mesh: MeshData, what = 'This surface'): MeshData {
-  const { closed, problem } = examine(mesh, what);
-  if (problem === null) return closed;
-  throw new GeometryError('not_solid', problem);
+/** The closed form of a mesh that passes this check and its parts, or a GeometryError with the reason */
+export function requireSolid(mesh: MeshData, what = 'This surface'): { closed: MeshData; parts: PartSizes } {
+  const examined = examine(mesh, what);
+  if (examined.problem === null) return examined;
+  throw new GeometryError('not_solid', examined.problem);
 }
 
-function examine(mesh: MeshData, what: string): { closed: MeshData; problem: null } | { closed: MeshData | null; problem: string } {
-  if (mesh.indices.length === 0) return { closed: null, problem: `${what} is empty.` };
+function examine(mesh: MeshData, what: string): { closed: MeshData; parts: PartSizes; problem: null } | { problem: string } {
+  if (mesh.indices.length === 0) return { problem: `${what} is empty.` };
   const closed = closeUp(mesh);
-  if (!closed) return { closed, problem: describeOpenings(mesh, what) };
-  return { closed: closed.mesh, problem: describeVolume(closed.mesh, measureParts(closed.mesh, closed.table), what) };
+  if (!closed) return { problem: describeOpenings(mesh, what) };
+  const parts = measureParts(closed.mesh, closed.table);
+  const problem = describeVolume(closed.mesh, parts, what);
+  return problem === null ? { closed: closed.mesh, parts, problem } : { problem };
 }
 
 /** Volume that no figure shows. Smoothing and rounding leave specks this small in reconstructed surfaces. */

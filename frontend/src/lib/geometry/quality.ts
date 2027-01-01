@@ -1,13 +1,13 @@
 /** Quality report of a mesh: connectivity defects, triangle shapes, area and volume. */
-import { auditEdges, closedForm, signedVolume } from './audit';
+import { auditEdges, closedForm } from './audit';
 import { treeOf } from './bvh';
 import { buildEdgeTable, DisjointSets, findComponents, isCollapsed, nextCorner, type EdgeTable } from './connectivity';
 import type { MeshQuality } from './contract';
 import { countSelfIntersections } from './intersections';
 import { findBoundaryLoops } from './loops';
+import { enclosedSpace } from './measure';
 import { vertexCount, type MeshData } from './mesh';
 import { measureParts, partsInsideOut } from './outward';
-import { miscountedVolume } from './overlap';
 import { buildTopology } from './topology';
 import { degenerateFlags, squaredLength } from './triangles';
 import { mergeEqualVertices } from './weld';
@@ -53,7 +53,6 @@ export function meshQuality(mesh: MeshData, againstItself = false): MeshQuality 
   const shape = triangleShapes(mesh);
   const closed = audit.unbalanced === 0 && triangles > 0 ? mesh : closedForm(mesh);
   const surface = closed ?? mesh;
-  const miscount = againstItself && closed ? miscountedVolume(closed) : null;
   return {
     vertices,
     triangles,
@@ -71,8 +70,7 @@ export function meshQuality(mesh: MeshData, againstItself = false): MeshQuality 
     selfIntersections: againstItself ? countSelfIntersections(treeOf(mesh)) : null,
     insideOutParts: partsInsideOut(surface, surface === mesh ? measureParts(mesh, table) : undefined)?.reduce((sum, turned) => sum + turned, 0) ?? 0,
     areaMm2: shape.area,
-    volumeMm3: closed ? Math.abs(signedVolume(closed)) : null,
-    overlapMm3: miscount && miscount.doubleMm3 + miscount.missingMm3,
+    ...enclosedSpace(mesh, closed),
     edgeLengthMm: edgeLengths(mesh, table),
     minAngleDeg: shape.minAngle,
     sliverFraction: shape.slivers,

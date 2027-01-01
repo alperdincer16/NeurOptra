@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MenuItem } from '@/components/ui';
 import { useToasts } from '@/components/ui/feedback';
 import type { Case, Mesh, Operation, Plan } from '@/lib/api/types';
+import { measureMesh } from '@/lib/geometry/measure';
+import { mergeMeshes } from '@/lib/geometry/parts';
+import { box } from '@/lib/geometry/testing/shapes';
 import { markupOf, wordsOf } from '../panels/panel.fixtures';
 import { useCase } from '../state/case';
 import { resetMeasures, useMeasures, type Size } from '../state/measures';
@@ -110,6 +113,10 @@ describe('the plans of a case in one table', () => {
     expect(cells()).toMatchObject({ 'Extent of resection': { text: '92%', inexact: true }, 'Residual tumor': { text: '1.50 mL', inexact: true } });
     useMeasures.setState({ sizes: { 'tumor-v1': { ...size(19_800), overlapMm3: 0 }, rest: { ...size(1500), overlapMm3: 0 } } });
     expect(cells()).toMatchObject({ 'Extent of resection': { text: '92%', sign: null }, 'Residual tumor': { text: '1.50 mL', sign: null } });
+    // Parts overlap, and what they share counts once: both figures are right.
+    const halfway = (mm: number): Size => measureMesh(mergeMeshes([box([mm, mm, mm]), box([mm, mm, mm], 1, [mm / 2, 0, 0])]));
+    useMeasures.setState({ sizes: { 'tumor-v1': halfway(20), rest: halfway(10) } });
+    expect(cells()).toMatchObject({ 'Extent of resection': { text: '88%', sign: null }, 'Residual tumor': { text: '1.50 mL', sign: null } });
   });
 
   it('says why another plan was not opened', async () => {

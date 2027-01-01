@@ -10,18 +10,44 @@ import { box, brainlike, flipped, gyroid, icosphere, sheet, soup, torus, transla
 
 const cube = box([20, 20, 20]);
 const halfway = mergeMeshes([cube, translated(cube, [10, 0, 0])]);
-const twice = (mesh: MeshData): number => measureMesh(mesh).overlapMm3;
+const twice = (mesh: MeshData): number => measureMesh(mesh).sharedMm3;
 
-describe('volume that counts more than once', () => {
-  it('is what overlapping parts share, whichever way they face', () => {
-    expect(measureMesh(halfway).volumeMm3).toBeCloseTo(16_000, 3);
+describe('the volume of a surface', () => {
+  const cavity = (x: number): MeshData => flipped(box([10, 10, 10], 1, [x, 0, 0]));
+
+  // backend/tests/imaging/test_followup_models_library.py has the same shapes and figures: both count in one way
+  it.each<[string, number, MeshData]>([
+    ['solids that overlap by half', 12_000, halfway],
+    ['a solid in a solid', 8000, mergeMeshes([cube, box([10, 10, 10])])],
+    ['cavities that overlap', 6500, mergeMeshes([cube, cavity(-2), cavity(3)])],
+    ['a cavity that reaches out', 7200, mergeMeshes([cube, cavity(7)])],
+    ['solids that overlap beside cavities that do', 18_500, mergeMeshes([halfway, translated(mergeMeshes([cube, cavity(-2), cavity(3)]), [60, 0, 0])])],
+  ])('is the space inside: %s', (_name, space, mesh) => {
+    for (const surface of [mesh, flipped(mesh), soup(mesh)]) {
+      const measured = measureMesh(surface);
+      expect(measured.volumeMm3! / space).toBeCloseTo(1, 3);
+      expect(measured).toMatchObject({ overlapMm3: 0, insideOut: false });
+      expect(meshQuality(surface)).toMatchObject({ volumeMm3: measured.volumeMm3, overlapMm3: 0 });
+    }
+  });
+
+  it('lacks a part that is inside out twice, and says so', () => {
+    const turned = mergeMeshes([cube, translated(cube, [60, 0, 0]), flipped(translated(cube, [30, 0, 0]))]);
+    const wrong = { volumeMm3: expect.closeTo(8000, 6) as number, overlapMm3: expect.closeTo(-16_000, 6) as number };
+    expect(measureMesh(turned)).toMatchObject({ ...wrong, insideOut: true });
+    expect(meshQuality(turned)).toMatchObject({ ...wrong, insideOutParts: 1 });
+  });
+});
+
+describe('space that parts of a surface share', () => {
+  it('is known, whichever way the parts face', () => {
     expect(twice(halfway) / 4000).toBeCloseTo(1, 3);
     // both inside out, as after Flip normals
     expect(twice(flipped(halfway)) / 4000).toBeCloseTo(1, 3);
     expect(twice(soup(halfway)) / 4000).toBeCloseTo(1, 3);
     // turned against the grid, and far from the origin
     const tilted = warped(halfway, (x, y, z) => [0.8 * x - 0.6 * y + 200, 0.48 * x + 0.64 * y - 0.6 * z - 90, 0.36 * x + 0.48 * y + 0.8 * z + 60]);
-    expect(measureMesh(tilted).volumeMm3).toBeCloseTo(16_000, 0);
+    expect(measureMesh(tilted).volumeMm3! / 12_000).toBeCloseTo(1, 3);
     expect(twice(tilted) / 4000).toBeCloseTo(1, 3);
   });
 
@@ -47,7 +73,7 @@ describe('volume that counts more than once', () => {
     expect(twice(loop) / (Math.PI * 9 * 400 * degrees)).toBeCloseTo(1, 2);
   });
 
-  it('is negative where cavities overlap or reach out of the surface, because the volume is too small then', async () => {
+  it('is told apart from what cavities share or have outside of the surface', async () => {
     const cavity = (x: number): MeshData => box([10, 10, 10], 1, [x, 0, 0]);
     // a thin wall whose sides were smoothed apart from each other
     const rough = warped(icosphere(19.7, 24), (x, y, z) => {
@@ -57,19 +83,20 @@ describe('volume that counts more than once', () => {
     const cases: [number, number, MeshData, ...MeshData[]][] = [[6000, 6500, cube, cavity(-2), cavity(3)], [7000, 7200, cube, cavity(7)], [1430, 1695, icosphere(20, 24), rough]];
     for (const [counted, there, solid, ...cavities] of cases) {
       const mesh = mergeMeshes([solid, ...cavities.map(flipped)]);
-      const { volumeMm3, overlapMm3 } = measureMesh(mesh);
-      expect(volumeMm3! / counted).toBeCloseTo(1, 1);
+      const { volumeMm3, sharedMm3, sharedCavityMm3 } = measureMesh(mesh);
+      expect(Math.abs(signedVolume(mesh)) / counted).toBeCloseTo(1, 1);
       let space = solid;
       for (const shape of cavities) space = await booleanMeshes(space, shape, 'subtract');
       expect(signedVolume(space) / there).toBeCloseTo(1, 1);
-      expect(Math.abs(volumeMm3! - overlapMm3 - signedVolume(space))).toBeLessThan(0.02 * (there - counted));
-      expect(measureMesh(flipped(mesh)).overlapMm3).toBeCloseTo(overlapMm3, 6);
-      // the quality report has the amount
-      expect(meshQuality(mesh, true).overlapMm3).toBeCloseTo(-overlapMm3, 6);
+      expect(Math.abs(volumeMm3! - signedVolume(space))).toBeLessThan(0.02 * (there - counted));
+      expect(Math.abs(volumeMm3! - signedVolume(mesh) - sharedCavityMm3)).toBeLessThan(0.001);
+      expect(sharedMm3).toBe(0);
+      expect(measureMesh(flipped(mesh)).sharedCavityMm3).toBeCloseTo(sharedCavityMm3, 6);
+      expect(meshQuality(mesh).sharedCavityMm3).toBe(sharedCavityMm3);
     }
-    // what is there twice does not hide what is missing
-    const both = mergeMeshes([halfway, ...[-2, 3].map((x) => flipped(translated(cavity(x), [-60, 0, 0]))), translated(cube, [-60, 0, 0])]);
-    expect([twice(both) / 3500, meshQuality(both, true).overlapMm3! / 4500].map((ratio) => Math.round(100 * ratio))).toEqual([100, 100]);
+    // neither hides the other
+    const { sharedMm3, sharedCavityMm3 } = measureMesh(mergeMeshes([halfway, ...[-2, 3].map((x) => flipped(translated(cavity(x), [-60, 0, 0]))), translated(cube, [-60, 0, 0])]));
+    expect([sharedMm3 / 4000, sharedCavityMm3 / 500].map((ratio) => Math.round(100 * ratio))).toEqual([100, 100]);
   });
 
   it('is told apart from what parts that are inside out subtract', () => {
@@ -85,9 +112,11 @@ describe('volume that counts more than once', () => {
       const [was, is] = [measureMesh(right), measureMesh(wrong)];
       expect([was.insideOut, is.insideOut]).toEqual([false, true]);
       expect(is.volumeMm3!).toBeLessThan(was.volumeMm3! - 900);
-      // without either defect both enclose the same
-      expect(is.volumeMm3! - is.overlapMm3).toBeCloseTo(was.volumeMm3! - was.overlapMm3, 3);
-      expect(meshQuality(wrong, true)).toMatchObject({ insideOutParts: 1, overlapMm3: meshQuality(right, true).overlapMm3 });
+      // what is still wrong, taken off, leaves the space inside
+      expect(was.overlapMm3).toBe(0);
+      expect(is.volumeMm3! - is.overlapMm3).toBeCloseTo(was.volumeMm3!, 3);
+      expect([is.sharedMm3, is.sharedCavityMm3]).toEqual([expect.closeTo(was.sharedMm3, 3), 0]);
+      expect(meshQuality(wrong)).toMatchObject({ insideOutParts: 1, overlapMm3: is.overlapMm3, sharedMm3: is.sharedMm3 });
       // turned as a whole, the volume is right
       expect(measureMesh(flipped(right))).toEqual(was);
     }
@@ -109,22 +138,15 @@ describe('volume that counts more than once', () => {
       'flat surface': { positions: Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0), indices: Uint32Array.of(0, 1, 2, 0, 2, 1) },
       nothing: emptyMesh(),
     };
-    for (const [name, mesh] of Object.entries(none)) expect(twice(mesh), name).toBe(0);
+    for (const [name, mesh] of Object.entries(none)) expect(measureMesh(mesh), name).toMatchObject({ overlapMm3: 0, sharedMm3: 0, sharedCavityMm3: 0 });
   });
 
   it('is nothing in the surfaces of the demonstration head, which are all solids', () => {
     const head = demonstrationHead();
     expect([...head.keys()]).toEqual(expect.arrayContaining(['skull', 'brain', 'arteries', 'tumor']));
     for (const [key, surface] of head) {
-      expect(twice(surface), key).toBe(0);
+      expect(measureMesh(surface), key).toMatchObject({ overlapMm3: 0, sharedMm3: 0, sharedCavityMm3: 0 });
       expect(checkSolidity(surface), key).toEqual({ solid: true, problem: null });
     }
-  });
-
-  it('is part of the quality report when the surface is checked against itself', () => {
-    expect(meshQuality(halfway, true).overlapMm3! / 4000).toBeCloseTo(1, 3);
-    expect(meshQuality(cube, true).overlapMm3).toBe(0);
-    expect(meshQuality(halfway).overlapMm3).toBeNull();
-    expect(meshQuality(sheet(10, 10, 4, 4), true).overlapMm3).toBeNull();
   });
 });

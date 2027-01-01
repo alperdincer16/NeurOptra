@@ -7,13 +7,15 @@ import { mergeEqualVertices } from './weld';
  * Flags the triangles that must go so that no three points are joined twice. Of equal triangles
  * the first stays. Two triangles back to back are a wall without thickness: where it separates
  * two parts that touch, or hangs on a closed surface as a fin, both sides go, which joins the
- * parts; where it stands alone or continues an open surface, one side stays.
+ * parts; where it stands alone or continues an open surface, one side stays. `alone` counts the
+ * triangles standing alone of which one side is an open piece. With `keepAlone` both sides of them stay.
  */
-export function findDuplicates(indices: Uint32Array, vertices: number): { remove: Uint8Array; count: number } {
+export function findDuplicates(indices: Uint32Array, vertices: number, keepAlone = false): { remove: Uint8Array; count: number; alone: number } {
   const triangles = indices.length / 3;
   const remove = new Uint8Array(triangles);
   const groups = groupBySameVertices(indices);
   let count = 0;
+  let alone = 0;
   const drop = (t: number): void => {
     remove[t] = 1;
     count++;
@@ -33,7 +35,7 @@ export function findDuplicates(indices: Uint32Array, vertices: number): { remove
     back[opposite] = t;
     paired.push(t);
   }
-  if (paired.length === 0) return { remove, count };
+  if (paired.length === 0) return { remove, count, alone };
 
   // Walls: pairs connected through edges where nothing else is attached
   const { cornerEdges, edgeUse } = buildEdgeTable(indices, vertices);
@@ -44,29 +46,37 @@ export function findDuplicates(indices: Uint32Array, vertices: number): { remove
   }
   const walls = new DisjointSets(paired.length);
   const pairAt = new Uint32Array(edgeUse.length).fill(NONE);
+  const pairsAt = new Uint32Array(edgeUse.length);
   paired.forEach((t, i) => {
     for (let c = 3 * t; c < 3 * t + 3; c++) {
       const edge = cornerEdges[c];
       if (others[edge] > 0) continue;
+      pairsAt[edge]++;
       if (pairAt[edge] === NONE) pairAt[edge] = i;
       else walls.union(pairAt[edge], i);
     }
   });
   const touches = new Uint8Array(paired.length);
   const continues = new Uint8Array(paired.length);
+  const ends = new Uint8Array(paired.length);
   paired.forEach((t, i) => {
     for (let c = 3 * t; c < 3 * t + 3; c++) {
       const attached = others[cornerEdges[c]];
       if (attached % 2 === 1) continues[walls.find(i)] = 1;
       else if (attached > 0) touches[walls.find(i)] = 1;
+      else if (pairsAt[cornerEdges[c]] % 2 === 1) ends[walls.find(i)] = 1;
     }
   });
   paired.forEach((t, i) => {
-    drop(back[t]);
     const wall = walls.find(i);
+    if (ends[wall] && !touches[wall] && !continues[wall]) {
+      alone++;
+      if (keepAlone) return;
+    }
+    drop(back[t]);
     if (touches[wall] && !continues[wall]) drop(t);
   });
-  return { remove, count };
+  return { remove, count, alone };
 }
 
 /** Flags the triangles of parts that are exact copies of an earlier part at the same place; null when there are none */

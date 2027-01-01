@@ -213,9 +213,9 @@ describe('opening a layer', () => {
     });
 
     it('opens the inner surface where the bone is thin enough, and only there', async () => {
-      // Bone of 6 mm on one side of the outline and 14 mm on the other.
+      // Bone of 7 mm on one side of the outline and 13 mm on the other. It is nowhere thinner than 1 mm.
       const across = normalize(cross([0, 0, 1], side));
-      const middle = scale(across, 12);
+      const middle = scale(across, 9);
       const cavity = flipped(icosphere(75, 40));
       const uneven = mergeMeshes([icosphere(85, 40), { positions: cavity.positions.map((v, i) => v + middle[i % 3]), indices: cavity.indices }]);
       const within = (radius: number) => radius < 75.05;
@@ -489,6 +489,18 @@ describe('opening a layer', () => {
     const { rest, pieces, hollowed, lostMm3, thicknessMm } = await openLayer(sac, cut);
     expect(hollowed).toBe(true);
     closed(rest);
+    // Loose pieces as an automatic segmentation leaves them: two are thinner than two walls and stay as they are, a third is hollow
+    const beside = (size: Vec3, across: number): MeshData => {
+      const at: Vec3 = [0, 0, 0];
+      at[x] = across;
+      at[axis] = 60;
+      return box(size, 4, at);
+    };
+    const thin = [beside([3.2, 3.2, 0.4], 12), beside([0.3, 3.6, 1.8], -12)];
+    const loose = await openLayer(mergeMeshes([sac, ...thin, beside([3, 3, 3], 20)]), cut);
+    closed(loose.rest);
+    expect(loose.pieces.map((piece) => piece.volumeMm3)).toEqual(pieces.map((piece) => expect.closeTo(piece.volumeMm3, 2)));
+    expect(enclosedVolume(loose.rest)! - enclosedVolume(rest)!).toBeCloseTo(3.2 * 3.2 * 0.4 + 0.3 * 3.6 * 1.8 + 27 - 8, 1);
     expect(thicknessMm).toBeCloseTo(0.5, 1);
     // What is left is the wall: that of the side and of both ends
     const wall = Math.PI * (49 - 6.5 ** 2) * 119 + 2 * Math.PI * 49 * 0.5;
@@ -599,6 +611,16 @@ describe('resection', () => {
     expect(Math.max(...radii)).toBeLessThan(16.3);
     expect(Math.min(...radii)).toBeGreaterThan(15.7);
     await expect(debulk(icosphere(3, 6), 4)).rejects.toThrow(/thicker/);
+  });
+
+  it('measures the rim from the outside where parts of the structure overlap', async () => {
+    // 30 x 20 x 20 mm in two parts that share 10 mm of its length: within a rim of 3 mm lie 24 x 14 x 14 mm
+    const halves = mergeMeshes([box([20, 20, 20]), box([20, 20, 20], 1, [10, 0, 0])]);
+    const { mesh, removedMm3, core } = await debulk(halves, 3);
+    closed(mesh);
+    expect(removedMm3 / (24 * 14 * 14)).toBeCloseTo(1, 1);
+    expect(removedMm3).toBeCloseTo(enclosedVolume(core)!, 1);
+    expect(removedMm3 + enclosedVolume(mesh)!).toBeCloseTo(12_000, 1);
   });
 });
 

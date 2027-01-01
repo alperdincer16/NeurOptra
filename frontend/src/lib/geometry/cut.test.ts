@@ -343,7 +343,10 @@ describe('checkSolid', () => {
       const mesh = mergeMeshes([solid, ...cavities.map(flipped)]);
       const expected = cavities.reduce((sum, cavity) => sum - volume(cavity), volume(solid));
       expect(await engine.checkSolid(mesh)).toEqual({ solid: true, problem: null });
-      expect(volume(await engine.boolean(mesh, far, 'union')) - expected).toBeCloseTo(64, 0);
+      // A cut counts what two cavities share once, and nothing for what lies outside of the solid
+      let rest = solid;
+      for (const cavity of cavities) rest = await engine.boolean(rest, cavity, 'subtract');
+      expect(volume(await engine.boolean(mesh, far, 'union')) - volume(rest)).toBeCloseTo(64, 0);
       const repaired = await engine.repair(mesh);
       expect(repaired.report.flippedTriangles).toBe(0);
       expect(volume(repaired.mesh)).toBeCloseTo(expected, 0);
@@ -353,6 +356,29 @@ describe('checkSolid', () => {
     }
     // half of it outside is too much for a cavity
     expect((await engine.checkSolid(mergeMeshes([box([20, 20, 20]), flipped(box([10, 10, 10], 1, [10, 0, 0]))]))).problem).toMatch(/has a part that is inside out/);
+  });
+
+  it('accepts flat cavities flush with a side of the surface, or just outside it, on all six sides', async () => {
+    const block = box([40, 40, 40], 2);
+    for (const axis of [0, 1, 2]) for (const side of [-1, 1]) for (const depth of [0.2, 0.5, 2, 4, 8]) for (const outside of [0, 0.01, 0.05]) {
+      const size: Vec3 = [20, 20, 20];
+      const at: Vec3 = [0, 0, 0];
+      size[axis] = depth;
+      at[axis] = side * (20 - depth / 2 + outside);
+      const recessed = mergeMeshes([block, flipped(box(size, 1, at))]);
+      const name = `${'xyz'[axis]} ${side} ${depth} mm deep, ${outside} mm outside`;
+      expect(await engine.checkSolid(recessed), name).toEqual({ solid: true, problem: null });
+      const { mesh, report } = await engine.repair(recessed);
+      expect(report.flippedTriangles, name).toBe(0);
+      expect((await engine.measure(mesh)).volumeMm3! / (64_000 - 400 * (depth - outside)), name).toBeCloseTo(1, 3);
+      // and as a whole they are turned as a whole
+      expect((await engine.checkSolid(flipped(recessed))).problem, name).toMatch(/^This surface is inside out/);
+    }
+    const slab = box([20, 20, 2], 1, [0, 0, 19]);
+    // A part that is inside out is still found where its sides lie in those of others
+    for (const wrong of [mergeMeshes([block, flipped(translated(slab, [0, 0, 2]))]), mergeMeshes([block, flipped(slab), flipped(translated(slab, [0, 0, 20]))])]) {
+      expect((await engine.checkSolid(wrong)).problem).toBe('This surface has a part that is inside out. Use Repair to turn it the right way.');
+    }
   });
 
   it('recognizes triangles that face the wrong way', async () => {

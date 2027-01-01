@@ -20,12 +20,19 @@ import { useView, view } from './view';
 export interface Size {
   areaMm2: number;
   volumeMm3: number | null;
-  /** Estimate of how much larger the volume is than the space inside the surface, because parts overlap; negative where cavities do or parts are inside out. Missing until it was looked for */
+  /**
+   * What is wrong in the volume: taken off it gives the space inside the surface. Not 0 when parts are inside out, and
+   * when the server has counted more than once what parts share. Missing until it was looked for
+   */
   overlapMm3?: number;
   /** Parts are inside out and subtract from the volume */
   insideOut?: boolean;
-  /** What the server has taken off the volume already, because parts share it */
+  /** What parts of the surface share, where the volume counts it once. An estimate */
   sharedMm3?: number;
+  /** What cavities share or have outside of the surface, where the volume allows for it. An estimate */
+  sharedCavityMm3?: number;
+  /** What the server has taken off the volume because of both */
+  takenOffMm3?: number;
 }
 export interface DeviationResult { versionId: string; referenceId: string; maxMm: number; meanMm: number; p95Mm: number; perVertex: Float32Array }
 interface MeasureState {
@@ -68,13 +75,13 @@ export function sizeOf(object: Placed, sizes = useMeasures.getState().sizes): Si
 }
 export function fromVersion({ area_cm2, volume_ml, quality }: Pick<MeshVersion, 'area_cm2' | 'volume_ml' | 'quality'>): Size {
   const shared = quality?.overlap_mm3;
-  return { areaMm2: area_cm2 * 100, volumeMm3: volume_ml === null ? null : volume_ml * 1000, ...(typeof shared === 'number' && { sharedMm3: shared }) };
+  return { areaMm2: area_cm2 * 100, volumeMm3: volume_ml === null ? null : volume_ml * 1000, ...(typeof shared === 'number' && { takenOffMm3: shared }) };
 }
 /** An open surface has no volume that could be wrong. */
 const isComplete = (size: Size | null): boolean => size !== null && (size.volumeMm3 === null || size.overlapMm3 !== undefined);
 
-/** What is still wrong in a volume that parts share `takenOff` of. Both are estimates, so a small difference between them is none. */
-const stillCounted = (overlap: number, takenOff = 0): number => (Math.abs(overlap - takenOff) < 0.1 * takenOff ? 0 : overlap - takenOff);
+/** What is still wrong in a volume of the server that had to lose `shared` and has lost `takenOff`. Both are estimates, so a small difference between them is none. */
+const stillCounted = (shared: number, takenOff = 0): number => (Math.abs(shared - takenOff) < 0.1 * Math.abs(takenOff) ? 0 : shared - takenOff);
 
 /** Computes what is not known yet about the size of an object. */
 export async function measureObject(object: Placed): Promise<Size | null> {
@@ -87,8 +94,10 @@ export async function measureObject(object: Placed): Promise<Size | null> {
     // Versions of other steps may not be in memory.
     const data = meshes.exact(object.version_id) ?? (await meshes.load({ id: object.version_id, triangle_count: 0 }, 2));
     const measured = await background.measure(scaled(object.transform) ? transformMesh(data, object.transform) : data);
-    // The figures of the server stay. It does not look for cavities that overlap or for parts that are inside out.
-    const size = known ? { ...known, overlapMm3: stillCounted(measured.overlapMm3, known.sharedMm3), insideOut: measured.insideOut } : measured;
+    // The figures of the server stay. They count what parts share once as well, unless the server could not tell.
+    const { overlapMm3, insideOut, sharedMm3, sharedCavityMm3 } = measured;
+    const wrong = known ? stillCounted(sharedMm3 - sharedCavityMm3, known.takenOffMm3) : 0;
+    const size = known ? { ...known, overlapMm3: overlapMm3 + wrong, insideOut, ...(!wrong && { sharedMm3, sharedCavityMm3 }) } : measured;
     useMeasures.setState((s) => ({ sizes: { ...s.sizes, [key]: size } }));
     return size;
   } catch {
@@ -108,15 +117,23 @@ export function useSize(object: Placed | null): Size | null {
   return size;
 }
 
-/** What to say next to a volume that is not the space inside the surface, as far as the figure would be another one otherwise. */
-export function overlapNote({ volumeMm3, overlapMm3 = 0, insideOut }: Size): string | null {
-  if (volumeMm3 === null || formatVolume(volumeMm3) === formatVolume(volumeMm3 - overlapMm3)) return null;
-  if (insideOut) return 'Parts of this surface are inside out and subtract from the volume. Use Repair to turn them the right way.';
-  const amount = Math.abs(overlapMm3);
-  const about = `about ${amount < 10 ? `${amount.toFixed(1)} mm³` : formatVolume(amount)}`;
-  return overlapMm3 > 0
-    ? `Parts of this surface overlap: ${about} counts more than once in the volume.`
-    : `Cavities of this surface overlap or reach out of it: the volume is ${about} too small.`;
+/** Whether a volume would be another figure with so much more or less. */
+const isSeen = (volumeMm3: number | null, mm3: number): boolean => volumeMm3 !== null && formatVolume(volumeMm3) !== formatVolume(volumeMm3 - mm3);
+/** Whether the volume is another figure than the space inside the surface. */
+export const isInexact = ({ volumeMm3, overlapMm3 = 0 }: Size): boolean => isSeen(volumeMm3, overlapMm3);
+
+/** What to say next to a volume about parts that overlap or are inside out, as far as that changes the figure: what changes it most comes first. Only with `isInexact` something is wrong. */
+export function overlapNote({ volumeMm3, overlapMm3 = 0, insideOut, sharedMm3 = 0, sharedCavityMm3 = 0 }: Size): string | null {
+  const about = (mm3: number): string => `about ${Math.abs(mm3) < 10 ? `${Math.abs(mm3).toFixed(1)} mm³` : formatVolume(Math.abs(mm3))}`;
+  const wrong = insideOut ? 'Parts of this surface are inside out and subtract from the volume. Use Repair to turn them the right way.'
+    : overlapMm3 > 0 ? `Parts of this surface overlap: ${about(overlapMm3)} counts more than once in the volume.`
+    : `Cavities of this surface overlap or reach out of it: the volume is ${about(overlapMm3)} too small.`;
+  const notes: [number, string][] = [
+    [Math.abs(overlapMm3), wrong],
+    [sharedMm3, `Parts of this surface overlap by ${about(sharedMm3)}. This space is counted once.`],
+    [sharedCavityMm3, `Cavities of this surface overlap or reach out of it by ${about(sharedCavityMm3)}. The volume takes this into account.`],
+  ];
+  return notes.filter(([mm3]) => isSeen(volumeMm3, mm3)).sort(([a], [b]) => b - a).map(([, text]) => text).join(' ') || null;
 }
 
 // ---------------------------------------------------------- extent of resection
@@ -132,7 +149,7 @@ export interface Resection {
   extent: number | null;
   /** The first step shows another surface of the tumor than the case has now, so the original is not the current reconstruction */
   replaced: boolean;
-  /** Parts of the tumor overlap or are inside out, so that original or residual is not the space inside it */
+  /** Parts of the tumor are inside out, or overlap and count more than once, so that original or residual is not the space inside it */
   overlapping: boolean;
 }
 /** Said with original and extent of a tumor that is marked as `replaced`, and with the figures of such a plan in the comparison. */
@@ -169,7 +186,7 @@ export function resections(data: PlanData, stage: PlanStage, sizes: Record<strin
     const current = baseVersion(mesh.id);
     return [{
       meshId: mesh.id, name: mesh.name, color: first.color, originalMm3, residualMm3, extent,
-      replaced: current !== null && finalId(current) !== finalId(first.version_id), overlapping: [original, ...left].some((size) => size && overlapNote(size)),
+      replaced: current !== null && finalId(current) !== finalId(first.version_id), overlapping: [original, ...left].some((size) => size && isInexact(size)),
     }];
   });
   return { rows, needed };

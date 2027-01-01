@@ -13,7 +13,8 @@ export async function debulk(mesh: MeshData, rimMm: number, gridMm?: number): Pr
   const { min, max } = boundsOf(mesh);
   const size = Math.cbrt(Math.max(1, (max[0] - min[0]) * (max[1] - min[1]) * (max[2] - min[2])));
   const step = Math.max(0.4, gridMm ?? size / 45);
-  const tree = new TriangleTree(mesh);
+  // The walls of parts that reach into others are not the outside of the structure
+  const tree = new TriangleTree(await withManifold(({ solid }) => fromManifold(solid(mesh))));
   const sides = new SurfaceSides(tree);
   const near = new NearestPoint();
   let hint = -1;

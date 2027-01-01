@@ -88,6 +88,28 @@ describe('resection of what the corridor reaches', () => {
   });
 });
 
+describe('resection of a tumor whose own parts share space', () => {
+  /** 12,000 mm³, of which the two share 4,000 */
+  const tumor = mergeMeshes([box([20, 20, 20]), box([20, 20, 20], 1, [10, 0, 0])]);
+  const resected = (more: Partial<ResectParams>) => resect.run(step({ tumor: { structure: 'tumor', mesh: tumor } }), { meshId: 'tumor', method: 'complete', rimMm: 0, corridor: null, around: [], ...more });
+
+  it('counts that space once, in what is removed and in the cavity', async () => {
+    const complete = await resected({});
+    expect(value(complete, 'resected')).toBeCloseTo(12, 2);
+    expect(volume(complete.created![0].mesh) / 12_000).toBeCloseTo(1, 3);
+
+    // A cylinder of 2 mm through both of them
+    const corridor = { path: [[5, 0, 60], [5, 0, 0]] as Vec3[], entryRadiusMm: 2, targetRadiusMm: 2 };
+    const exposed = await resected({ method: 'exposed', corridor });
+    expect(value(exposed, 'resected')! * 1000).toBeCloseTo(Math.PI * 4 * 20, 0);
+    expect(volume(exposed.changes![0].mesh) + value(exposed, 'resected')! * 1000).toBeCloseTo(12_000, 0);
+
+    const debulked = await resected({ method: 'debulk', rimMm: 3 });
+    expect(value(debulked, 'resected')! * 1000).toBeCloseTo(volume(debulked.created![0].mesh), 0);
+    expect(volume(debulked.changes![0].mesh) + value(debulked, 'resected')! * 1000).toBeCloseTo(12_000, 0);
+  });
+});
+
 describe('corridor through structures that overlap', () => {
   const corridor = { path: [[0, 0, 60], [0, 0, 0]] as Vec3[], entryRadiusMm: 5, targetRadiusMm: 5, method: 'corticectomy' as const, channelMm: 0, influence: 0, follow: [] };
   /** Volume a cylinder of 5 mm radius around the z axis has in common with solids of revolution of these heights. */

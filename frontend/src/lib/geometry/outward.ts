@@ -167,8 +167,10 @@ class Pieces {
     let cavity = 0;
     let outside = 0;
     for (let s = 0; s < POINTS && larger.length > 0; s++) {
-      if (s === FEW && (solid === s || outside === s)) break;
-      const [x, y, z] = this.pointIn(part, areas, s);
+      if (solid + cavity + outside === FEW && (solid === FEW || outside === FEW)) break;
+      const point = this.pointIn(part, areas, s);
+      if (!point) continue;
+      const [x, y, z] = point;
       let winding = 0;
       let isOutside = true;
       larger.forEach((other, i) => {
@@ -202,15 +204,23 @@ class Pieces {
     return rows;
   }
 
-  /** For each triangle of a part the area up to its end */
+  /**
+   * For each triangle of a part the area up to its end: of a closed part as rows along x see it. A side
+   * that runs along them has none. Its points would all lie in that side, where it can be flush with another part.
+   */
   private sumsOfAreas(part: number): Float64Array {
     const { positions: p, indices } = this.meshes[part];
+    const closed = this.parts.closed[part];
     let sum = 0;
-    return Float64Array.from({ length: indices.length / 3 }, (_, t) => (sum += doubleArea(p, 3 * indices[3 * t], p, 3 * indices[3 * t + 1], p, 3 * indices[3 * t + 2])));
+    return Float64Array.from({ length: indices.length / 3 }, (_, t) => {
+      const [a, b, c] = [3 * indices[3 * t], 3 * indices[3 * t + 1], 3 * indices[3 * t + 2]];
+      const seen = (p[b + 1] - p[a + 1]) * (p[c + 2] - p[a + 2]) - (p[b + 2] - p[a + 2]) * (p[c + 1] - p[a + 1]);
+      return (sum += closed ? Math.abs(seen) : doubleArea(p, a, p, b, p, c));
+    });
   }
 
-  /** Point number s in the space that a closed part encloses, on the surface of an open one. Together they spread over all of it. */
-  private pointIn(part: number, areas: Float64Array, s: number): Vec3 {
+  /** Point number s in the space that a closed part encloses, on the surface of an open one. Together they spread over all of it. Null where rounding takes the row past the part. */
+  private pointIn(part: number, areas: Float64Array, s: number): Vec3 | null {
     const { positions: p, indices } = this.meshes[part];
     const [where, u, v, depth] = STEPS.map((step) => ((s + 0.5) * step) % 1);
     let [low, high] = [0, areas.length - 1];
@@ -222,6 +232,8 @@ class Pieces {
     const [a, b, c] = [3 * indices[3 * low], 3 * indices[3 * low + 1], 3 * indices[3 * low + 2]];
     const [g, h] = u + v > 1 ? [1 - u, 1 - v] : [u, v];
     const [x, y, z] = [0, 1, 2].map((k) => p[a + k] + g * (p[b + k] - p[a + k]) + h * (p[c + k] - p[a + k]));
-    return [(this.parts.closed[part] ? this.rowsOf(part).within(y, z, depth) : null) ?? x, y, z];
+    if (!this.parts.closed[part]) return [x, y, z];
+    const within = this.rowsOf(part).within(y, z, depth);
+    return within === null ? null : [within, y, z];
   }
 }

@@ -701,16 +701,18 @@ def mesh_from_mask(
 
 
 def mesh_metrics(geometry: MeshGeometry) -> MeshMetrics:
-    """All metrics of a surface whose parts can overlap. What they share counts once in its volume.
+    """All metrics of a surface whose parts can overlap. Its volume is the space inside: what parts share
+    counts once, and what cavities share is taken off once.
 
-    ``extra["overlap_mm3"]`` tells how much was taken off for that. It is None when that could not be
-    measured, so that the volume may count something more than once, and missing when nothing was found.
+    ``extra["overlap_mm3"]`` tells how much was taken off for that, less than 0 when something was added for
+    the cavities. It is None when that could not be measured, so that the volume may count something more
+    than once, and missing when nothing was found.
     """
     metrics = topology.measure(geometry)
     if metrics.volume_mm3 is None or metrics.components < 2:
         return metrics
     shared = shared_volume(geometry)
-    if shared is None or shared > 0:
+    if shared is None or shared != 0:
         metrics.extra["overlap_mm3"] = shared
         metrics.volume_mm3 -= shared or 0.0
     return metrics

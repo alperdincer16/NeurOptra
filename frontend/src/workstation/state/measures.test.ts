@@ -4,10 +4,12 @@ import type { Mesh, PlanData } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, flipped, icosphere, translated, warped } from '@/lib/geometry/testing/shapes';
+import { formatVolume } from '@/lib/format';
 import { openBench, resetBench, serveSurface } from './analysis.fixtures';
 import { useCase } from './case';
 import { clearLive, live } from '../engine/live';
-import { compareWith, measureObject, overlapNote, resections, REPLACED_NOTICE, resetMeasures, showHeat, sizeOf, useMeasures, type Size } from './measures';
+import { compareWith, isInexact, measureObject, overlapNote, resections, REPLACED_NOTICE, resetMeasures, showHeat, sizeOf, useMeasures, type Size } from './measures';
+import { subdivideMesh } from './mesh-tools';
 import { applyIds, changeData, changeObject, currentStage, planData, resetPlan, undo, usePlan } from './plan';
 import { initialPlanData, insertStage, updateStage } from './plan-data';
 import { resetView, setView } from './view';
@@ -73,6 +75,8 @@ describe('extent of resection in a step', () => {
     expect(row({ 'tumor-v1': size(20, 3) })).toMatchObject({ originalMm3: 20000, extent: 0.8, overlapping: true });
     expect(row({ 'tumor-resected': size(4, 1) })).toMatchObject({ residualMm3: 4000, extent: 0.8, overlapping: true });
     expect(row({ brain: size(1400, 5) }).overlapping).toBe(false);
+    // What they share counts once: both volumes are right.
+    expect(row({ 'tumor-v1': { ...size(20), sharedMm3: 3000 }, 'tumor-resected': { ...size(4), sharedMm3: 1000 } }).overlapping).toBe(false);
   });
 
   it('asks whether parts overlap in the surfaces the server has measured, and shows their figures meanwhile', () => {
@@ -85,7 +89,7 @@ describe('extent of resection in a step', () => {
   });
 });
 
-describe('a volume that counts what parts of a surface share more than once', () => {
+describe('the volume of a surface whose parts overlap or are inside out', () => {
   /** 20 mm wide, half of it in the other one */
   const cubes = mergeMeshes([box([20, 20, 20]), translated(box([20, 20, 20]), [10, 0, 0])]);
   const open = async (tumor: MeshData, version = {}) => {
@@ -95,25 +99,46 @@ describe('a volume that counts what parts of a surface share more than once', ()
     return currentStage().objects[0];
   };
 
-  it('comes with a note, also in another size', async () => {
+  it('counts once what they share, and the note says how much that is, also in another size', async () => {
     const object = await open(cubes);
     expect(sizeOf(object)).toBeNull();
     const measured = (await measureObject(object))!;
-    expect(measured.volumeMm3).toBeCloseTo(16_000, 0);
-    expect(overlapNote(measured)).toBe('Parts of this surface overlap: about 4.00 mL counts more than once in the volume.');
+    expect(measured.volumeMm3! / 12_000).toBeCloseTo(1, 3);
+    expect(overlapNote(measured)).toBe('Parts of this surface overlap by about 4.00 mL. This space is counted once.');
+    expect(isInexact(measured)).toBe(false);
     expect(sizeOf(object)).toBe(measured);
-    expect(resections(planData(), currentStage(), useMeasures.getState().sizes)).toMatchObject({ rows: [{ overlapping: true }], needed: [] });
+    expect(resections(planData(), currentStage(), useMeasures.getState().sizes)).toMatchObject({ rows: [{ overlapping: false }], needed: [] });
     const half = await measureObject({ ...object, transform: [0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1] });
-    expect(overlapNote(half!)).toBe('Parts of this surface overlap: about 0.50 mL counts more than once in the volume.');
+    expect(overlapNote(half!)).toBe('Parts of this surface overlap by about 0.50 mL. This space is counted once.');
   });
 
-  it('is too small where cavities overlap, and the note says so', async () => {
+  it('stays the same when a tool does not change the shape', async () => {
+    const object = await open(cubes, { sha256: 'a', area_cm2: 48, volume_ml: 12, quality: { overlap_mm3: 4000 } });
+    expect(formatVolume((await measureObject(object))!.volumeMm3!)).toBe('12.0 mL');
+    setView({ selectedMesh: 'tumor' });
+    const said = vi.spyOn(toast, 'success').mockImplementation(() => undefined);
+    await subdivideMesh('midpoint');
+    expect(said).toHaveBeenCalledWith('Subdivide finished', { description: '96 triangles. The shape did not change.' });
+    const [after] = currentStage().objects;
+    expect(after.version_id).not.toBe(object.version_id);
+    expect(formatVolume((await measureObject(after))!.volumeMm3!)).toBe('12.0 mL');
+  });
+
+  it('takes off once what cavities share, and the note says so', async () => {
     const cavity = flipped(box([10, 10, 10]));
-    const measured = (await measureObject(await open(mergeMeshes([box([20, 20, 20]), translated(cavity, [-2, 0, 0]), translated(cavity, [3, 0, 0])]))))!;
-    // 8 mL without the 1.5 mL that the two enclose
-    expect(measured.volumeMm3).toBeCloseTo(6000, 0);
-    expect(overlapNote(measured)).toBe('Cavities of this surface overlap or reach out of it: the volume is about 0.50 mL too small.');
-    expect(resections(planData(), currentStage(), useMeasures.getState().sizes).rows[0].overlapping).toBe(true);
+    const cavities = mergeMeshes([box([20, 20, 20]), translated(cavity, [-2, 0, 0]), translated(cavity, [3, 0, 0])]);
+    const note = 'Cavities of this surface overlap or reach out of it by about 0.50 mL. The volume takes this into account.';
+    for (const stored of [{}, { sha256: 'a', area_cm2: 36, volume_ml: 6.5, quality: { overlap_mm3: -502 } }]) {
+      const measured = (await measureObject(await open(cavities, stored)))!;
+      // 8 mL without the 1.5 mL that the two enclose
+      expect(measured.volumeMm3! / 6500).toBeCloseTo(1, 3);
+      expect(overlapNote(measured)).toBe(note);
+      expect(resections(planData(), currentStage(), useMeasures.getState().sizes).rows[0].overlapping).toBe(false);
+    }
+    // A figure of the server from before it looked for cavities
+    const old = (await measureObject(await open(cavities, { sha256: 'a', area_cm2: 36, volume_ml: 6 })))!;
+    expect(overlapNote(old)).toBe('Cavities of this surface overlap or reach out of it: the volume is about 0.50 mL too small.');
+    expect(isInexact(old)).toBe(true);
     expect(overlapNote({ areaMm2: 0, volumeMm3: 48, overlapMm3: -9.2 })).toBe('Cavities of this surface overlap or reach out of it: the volume is about 9.2 mm³ too small.');
     expect(overlapNote({ areaMm2: 0, volumeMm3: 1_465_373.6, overlapMm3: -1.4 })).toBeNull();
   });
@@ -129,6 +154,17 @@ describe('a volume that counts what parts of a surface share more than once', ()
     expect(overlapNote((await measureObject(await open(flipped(mergeMeshes([solid, other])))))!)).toBeNull();
   });
 
+  it('comes with the note first on what changes it most', async () => {
+    const shares = 'Parts of this surface overlap by about 4.00 mL. This space is counted once.';
+    const turned = 'Parts of this surface are inside out and subtract from the volume. Use Repair to turn them the right way.';
+    const beside = async (side: number) => (await measureObject(await open(mergeMeshes([cubes, flipped(box([side, side, side], 1, [60, 0, 0]))]))))!;
+    const speck = await beside(0.8);
+    expect([overlapNote(speck), isInexact(speck)]).toEqual([shares, false]);
+    const small = await beside(8);
+    expect([overlapNote(small), isInexact(small)]).toEqual([`${shares} ${turned}`, true]);
+    expect(overlapNote(await beside(14))).toBe(`${turned} ${shares}`);
+  });
+
   it('is told from the solid parts, cavities and open surfaces of others', async () => {
     const solid = box([20, 20, 20]);
     for (const other of [solid, mergeMeshes([solid, flipped(icosphere(5, 4))]), mergeMeshes([solid, translated(solid, [20, 0, 0])]), { ...cubes, indices: cubes.indices.slice(3) }]) {
@@ -138,13 +174,15 @@ describe('a volume that counts what parts of a surface share more than once', ()
     }
   });
 
-  it('is found in surfaces the server has measured, whose figures stay', async () => {
+  it('is not exact where the server counted more than once what they share, and its figures stay', async () => {
     const object = await open(cubes, { sha256: 'a', area_cm2: 48.1, volume_ml: 16.01 });
     const known = sizeOf(object)!;
     expect(known.volumeMm3).toBeCloseTo(16_010, 6);
     const measured = await measureObject(object);
     expect(measured).toMatchObject(known);
     expect(measured!.overlapMm3! / 4000).toBeCloseTo(1, 3);
+    expect(overlapNote(measured!)).toBe('Parts of this surface overlap: about 4.00 mL counts more than once in the volume.');
+    expect(resections(planData(), currentStage(), useMeasures.getState().sizes).rows[0].overlapping).toBe(true);
     expect(sizeOf(object)).toBe(measured);
   });
 
@@ -152,11 +190,8 @@ describe('a volume that counts what parts of a surface share more than once', ()
     const object = await open(cubes, { sha256: 'a', area_cm2: 48, volume_ml: 12.02, quality: { overlap_mm3: 3980 } });
     const measured = (await measureObject(object))!;
     expect(measured.volumeMm3).toBeCloseTo(12_020, 6);
-    expect(overlapNote(measured)).toBeNull();
+    expect(overlapNote(measured)).toBe('Parts of this surface overlap by about 4.00 mL. This space is counted once.');
     expect(resections(planData(), currentStage(), useMeasures.getState().sizes).rows[0].overlapping).toBe(false);
-    // In another size it is measured here, and counts twice.
-    const half = await measureObject({ ...object, transform: [0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1] });
-    expect(overlapNote(half!)).toContain('about 0.50 mL counts more than once');
     // The server could not measure it: the volume counts it twice.
     expect(overlapNote((await measureObject(await open(cubes, { sha256: 'a', area_cm2: 48, volume_ml: 16, quality: { overlap_mm3: null } })))!)).toContain('about 4.00 mL counts more than once');
   });
@@ -164,6 +199,7 @@ describe('a volume that counts what parts of a surface share more than once', ()
   it('gets no note when the figure would be the same without it', () => {
     expect(overlapNote({ areaMm2: 0, volumeMm3: 1_465_373.6, overlapMm3: 1.4 })).toBeNull();
     expect(overlapNote({ areaMm2: 0, volumeMm3: 48, overlapMm3: 6.25 })).toBe('Parts of this surface overlap: about 6.3 mm³ counts more than once in the volume.');
+    expect(overlapNote({ areaMm2: 0, volumeMm3: 1_465_373.6, overlapMm3: 0, sharedMm3: 1.4 })).toBeNull();
     expect(overlapNote({ areaMm2: 0, volumeMm3: 48 })).toBeNull();
     expect(overlapNote({ areaMm2: 0, volumeMm3: null, overlapMm3: 0 })).toBeNull();
   });

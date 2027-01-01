@@ -28,6 +28,9 @@ describe('what stands beside the volume', () => {
     expect(sizeNotes({ ...SIZE, overlapMm3: 4000 }, undefined)).toEqual([{ text: note, warn: true }]);
     expect(sizeNotes({ ...SIZE, overlapMm3: 4000 }, version('original', 0.3))).toEqual([{ text: note, warn: true }]);
   });
+  it('is how much parts share, without a warning, because the volume counts it once', () => {
+    expect(sizeNotes({ ...SIZE, sharedMm3: 4000 }, undefined)).toEqual([{ text: 'Parts of this surface overlap by about 4.00 mL. This space is counted once.' }]);
+  });
   it('is each note of the server once, after the others', () => {
     expect(sizeNotes({ ...SIZE, overlapMm3: 4000 }, version('edited', 4.96, [RESIZED, BUILT_AGAIN, RESIZED]))).toEqual([
       { text: 'Up to 5.0 mm from the original, more than 1 mm. Compare it with the images.', warn: true },

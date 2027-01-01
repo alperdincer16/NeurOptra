@@ -15,6 +15,8 @@ interface Work {
   opened: Manifold;
   /** Where tools have worked on the whole structure; 'everywhere' when a tool has no simple bounds */
   reach: Box | 'everywhere' | null;
+  /** All of those tools */
+  tools: ToolSolid[];
   block: Manifold | null;
   generation: number;
 }
@@ -31,6 +33,7 @@ function get(id: number): Work {
   if (!work || work.generation !== manifoldGeneration()) throw new GeometryError('internal', 'The tool lost its connection to the structure. Start the stroke again.');
   return work;
 }
+const volumeOf = (solid: Manifold): number => (solid.isEmpty() ? 0 : solid.volume());
 const surface = (solid: Manifold): CarvedSurface => {
   const mesh = fromManifold(solid);
   return { mesh, prepared: prepareMesh(mesh) };
@@ -48,6 +51,7 @@ const discard = (work: Work, solid: Manifold): void => {
   if (solid !== work.opened) solid.delete();
 };
 function reached(work: Work, tools: ToolSolid[]): void {
+  work.tools.push(...tools);
   for (const t of tools) {
     if (work.reach === 'everywhere') return;
     if (t.kind !== 'capsule' && t.kind !== 'matchhead' && t.kind !== 'frustum') {
@@ -71,13 +75,20 @@ function reached(work: Work, tools: ToolSolid[]): void {
  * takes seconds, because nearly all of their surfaces coincide.
  */
 const removedFrom = (work: Work): Promise<MeshData | null> =>
-  withManifold(({ wasm, keep }) => {
+  withManifold(({ wasm, tool, keep }) => {
     const { reach } = work;
     if (!reach || work.whole === work.opened) return null;
     const near = reach === 'everywhere'
       ? work.opened
       : keep(work.opened.intersect(keep(keep(wasm.Manifold.cube([reach.max[0] - reach.min[0], reach.max[1] - reach.min[1], reach.max[2] - reach.min[2]])).translate(reach.min))));
-    const gone = keep(near.subtract(work.whole));
+    let gone = keep(near.subtract(work.whole));
+    // A part that runs into itself has that space twice (own-parts.ts). The difference leaves pieces there that
+    // face inwards, and what lies inside the tools does not. Uniting some hundred of them takes a second.
+    const lost = volumeOf(work.opened) - volumeOf(work.whole);
+    if (Math.abs(volumeOf(gone) - lost) > Math.min(1, lost / 100)) {
+      const solids = work.tools.map((t) => tool(t, TOLERANCE_MM));
+      gone = keep(work.opened.intersect(solids.length === 1 ? solids[0] : keep(wasm.Manifold.union(solids))));
+    }
     return gone.isEmpty() ? null : fromManifold(gone);
   });
 
@@ -85,7 +96,7 @@ export const carver = {
   async carverOpen(mesh: MeshData, name?: string): Promise<{ id: number; volumeMm3: number }> {
     const wasm = await loadManifold();
     const whole = toManifold(wasm, mesh, name);
-    works.set(++last, { whole, opened: whole, reach: null, block: null, generation: manifoldGeneration() });
+    works.set(++last, { whole, opened: whole, reach: null, tools: [], block: null, generation: manifoldGeneration() });
     return { id: last, volumeMm3: whole.volume() };
   },
   /** Takes the part inside a box; `carverStep` works on it until the next focus or commit. */
@@ -125,7 +136,7 @@ export const carver = {
       work.whole = next;
       reached(work, tools);
     }
-    return { mesh: fromManifold(work.whole), volumeMm3: work.whole.isEmpty() ? 0 : work.whole.volume(), removed: removed ? await removedFrom(work) : null };
+    return { mesh: fromManifold(work.whole), volumeMm3: volumeOf(work.whole), removed: removed ? await removedFrom(work) : null };
   },
   async carverClose(id: number): Promise<void> {
     const work = works.get(id);

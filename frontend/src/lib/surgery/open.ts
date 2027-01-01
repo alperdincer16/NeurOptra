@@ -1,8 +1,10 @@
 /** Opening a tissue layer along lines drawn on it: incisions, flaps, bone flaps and burr holes. */
+import { componentVolumes } from '@/lib/geometry/audit';
 import { GeometryError } from '@/lib/geometry/contract';
 import { fromManifold, withManifold, type Manifold, type ManifoldScope } from '@/lib/geometry/manifold';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
-import { mergeMeshes } from '@/lib/geometry/parts';
+import { measureParts } from '@/lib/geometry/outward';
+import { mergeMeshes, subsetMesh } from '@/lib/geometry/parts';
 import { add, along, centroid, cross, dist, dot, lerp, norm, normalize, perpendicular, scale, sub } from '@/lib/vec';
 import { chartFor, fromChart, measureLayer, openingArea, sampleLayer, solidIntervals, toChart, type Covered, type LayerMap, type Point2, type Side } from './chart';
 import { flatten, getsThrough, layerCutter, region, track, UNDER_MM } from './cutter';
@@ -202,7 +204,10 @@ function holesAreas(mesh: MeshData, cut: LayerCut, bits: Bit[]): Areas {
   return sum;
 }
 
-/** The surface moved inwards by a small distance, with corners kept sharp. */
+/**
+ * The surface moved inwards by a small distance, with corners kept sharp. Pieces that are too thin
+ * to have a hollow inside turn inside out on the way and are left out.
+ */
 function inwards(mesh: MeshData, mm: number): MeshData {
   const { positions: p, indices: t } = mesh;
   const sum = new Float64Array(p.length);
@@ -225,7 +230,10 @@ function inwards(mesh: MeshData, mm: number): MeshData {
     const far = mm / Math.max(0.5, length / areas[v]) / length;
     for (let x = 0; x < 3; x++) positions[v * 3 + x] -= sum[v * 3 + x] * far;
   }
-  return { positions, indices: t };
+  const moved = { positions, indices: t };
+  const { count, ofTriangle, volume } = measureParts(mesh);
+  const hollow = componentVolumes(moved, ofTriangle, count);
+  return subsetMesh(moved, Uint8Array.from(ofTriangle, (part) => Number(volume[part] * hollow[part] > 0)), 1);
 }
 
 function bitFor(mesh: MeshData, hole: Hole, limits: Pick<LayerCut, 'gapMm' | 'maxDepthMm'>): Bit {

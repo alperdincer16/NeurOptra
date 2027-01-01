@@ -10,6 +10,7 @@ import { CallStopped } from '@/lib/geometry/rpc';
 import { mergeMeshes as joined } from '@/lib/geometry/parts';
 import { sampledDistance } from '@/lib/geometry/testing/inspect';
 import { box, flipped, icosphere, sheet, soup, torus, tube, withoutFaces } from '@/lib/geometry/testing/shapes';
+import { weldExact } from '@/lib/geometry/weld';
 import { formatMm } from '@/lib/format';
 import { IDENTITY, translation } from '@/lib/vec';
 import { session } from '../session';
@@ -18,7 +19,7 @@ import { cancelCut, previewCut, useCut } from './cut';
 import { editable, setSelection, useEdit } from './edit';
 import { addStep, openBench, place, shownIn, showStep } from './edit.fixtures';
 import { useMeasures } from './measures';
-import { checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, findings, mergeMeshes, repairMesh, smoothMesh, surfaceToMask, thickenMesh } from './mesh-tools';
+import { checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, mergeMeshes, repairMesh, smoothMesh, surfaceToMask, thickenMesh } from './mesh-tools';
 import { changeObject, changeStage, currentStage, undo, usePlan } from './plan';
 import { setView } from './view';
 
@@ -93,6 +94,47 @@ describe('panel tools on a structure that was scaled by hand', () => {
     expect(moved).toBeLessThan(2);
     expect(toast.warn).toHaveBeenCalledWith('Smooth: check the result', expect.objectContaining({ description: `The surface moved by up to ${formatMm(moved)}. That is more than 1 mm. Compare it with the images or undo.` }));
     expect(toast.success).not.toHaveBeenCalled();
+  });
+});
+
+describe('closing a surface', () => {
+  const ball = icosphere(10, 8);
+  /** Two triangles back to back, which enclose nothing */
+  const pair = { positions: Float32Array.of(20, 0, 0, 22, 0, 0, 20, 1, 0), indices: Uint32Array.of(0, 1, 2, 0, 2, 1) };
+  const repair = () => repairMesh({ holesMm: 60, fragmentsMm3: 0 });
+  const said = () => vi.mocked(toast.info).mock.calls.map(([text]) => text);
+
+  it('never opens one that is closed by repairing it', async () => {
+    const cube = weldExact(box([10, 10, 10]));
+    const odd = { positions: cube.positions, indices: Uint32Array.of(...cube.indices, 0, 1, 3, 0, 3, 1, 0, 1, 2, 0, 2, 1) };
+    for (const bone of [joined([ball, pair]), odd]) {
+      await openBench({ bone });
+      await repair();
+      expect(shownIn(currentStage().id, 'bone')!.version_id).toBe('bone-v1');
+    }
+    expect(said()).toEqual(['No defects found.', 'The surface is closed and has a volume as it is. The repair would have opened it, so nothing was changed.']);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('says what is open when that is no hole', async () => {
+    await openBench({ tumor: ball });
+    await fillMeshHoles();
+    const withSheet = joined([ball, sheet(6, 6, 6, 6)]);
+    await openBench({ tumor: withSheet });
+    // The check sends the user to Fill holes.
+    expect((await session().geometry.checkSolid(withSheet)).problem).toBe('This surface has 1 hole. Use Repair > Fill holes first.');
+    await fillMeshHoles();
+    await repair();
+    const object = shownIn(currentStage().id, 'tumor')!;
+    setSelection(object, { mode: 'face', elements: Uint32Array.of(ball.indices.length / 3) });
+    await fillMeshHoles();
+    expect(said()).toEqual([
+      'There are no holes.',
+      'There are no holes. What is open is the outline of a sheet, which encloses nothing. Select triangles at the outline to close it, or use Thicken to give it a volume.',
+      'No other defects. 1 opening is left: a hole with a rim longer than 60.0 mm, or the outline of a sheet. Raise the limit or use “Fill holes”.',
+      'There is nothing to close at the selected triangles. A flat sheet encloses nothing; Thicken gives it a volume.',
+    ]);
+    expect(shownIn(currentStage().id, 'tumor')!.version_id).toBe(object.version_id);
   });
 });
 
@@ -282,20 +324,31 @@ describe('checking a surface', () => {
     expect(checkKey({ ...scaled, transform: translation([8, 0, 0]) })).toBe('tumor-v1');
   });
 
-  it('does not call a surface sound whose volume is wrong', async () => {
-    const parts = { turned: joined([tumor, flipped(icosphere(4, 8, [30, 0, 0]))]), doubled: joined([tumor, icosphere(10, 8, [10, 0, 0])]), tumor };
+  it('says which parts overlap or are inside out, and first what changes the volume most', async () => {
+    const speck = (side: number): MeshData => flipped(box([side, side, side], 1, [40, 0, 0]));
+    const doubled = joined([tumor, icosphere(10, 8, [10, 0, 0])]);
+    const parts = {
+      turned: joined([tumor, flipped(icosphere(4, 8, [30, 0, 0]))]), doubled, tumor,
+      specked: joined([doubled, speck(0.8)]), mixed: joined([doubled, speck(12), flipped(icosphere(4, 8, [60, 0, 0]))]),
+      cavities: joined([tumor, flipped(box([6, 6, 6], 1, [-1, 0, 0])), flipped(box([6, 6, 6], 1, [2, 0, 0]))]),
+    };
     await openBench(parts);
     const said: string[][] = [];
     for (const object of currentStage().objects) {
       await checkSurface(object);
       said.push(findings(useMeasures.getState().quality[object.version_id]).map((f) => f.text));
     }
-    expect(said).toEqual([
-      ['1 part inside out'],
-      // Two balls of 10 mm, 10 mm apart, share 1.3 mL.
-      expect.arrayContaining([expect.stringMatching(/^Overlapping parts: about 1\.[23]\d? mL counts more than once in the volume$/)]),
+    // Two balls of 10 mm, 10 mm apart, share 1.3 mL.
+    const shared = expect.stringMatching(/^Parts overlap by about 1\.[23]\d mL\. The volume counts this space once\.$/) as string;
+    expect(said.slice(0, 3)).toEqual([
+      ['1 part inside out. Repair turns it the right way.'],
+      expect.arrayContaining([shared]),
       ['Closed, manifold, no defects'],
     ]);
+    expect(said[3].slice(0, 2)).toEqual([shared, '1 part inside out. Repair turns it the right way.']);
+    expect(said[4].slice(0, 2)).toEqual(['2 parts inside out. Repair turns them the right way.', shared]);
+    // The two share half of 6 x 6 x 6 mm.
+    expect(said[5][0]).toMatch(/^Cavities overlap or reach out of the surface by about 0\.11 mL\. The volume takes this into account\.$/);
   });
 
   it('can be stopped like every other calculation', async () => {
@@ -356,14 +409,14 @@ describe('combining with a structure that is hidden and was never loaded', () =>
 describe('merging two structures into one', () => {
   const tumor = icosphere(10, 12);
 
-  it('is refused for solids that overlap, because their volume would count what they share twice', async () => {
+  it('is refused for solids that overlap, because each would keep its surface inside the other', async () => {
     const core = icosphere(5, 12, [2, 0, 0]);
     await openBench({ tumor, core });
     const stage = currentStage();
     await mergeMeshes('core');
 
     expect(toast.warn).toHaveBeenCalledWith('Core and Tumor overlap', expect.objectContaining({
-      description: expect.stringMatching(/^They share 0\.5\d mL\. Merged, that part would count twice in the volume\. Unite them instead\.$/) as string,
+      description: expect.stringMatching(/^They share 0\.5\d mL\. Merged, each would keep its surface inside the other\. Unite them instead\.$/) as string,
       action: expect.objectContaining({ label: 'Unite' }) as object,
     }));
     // Nothing was changed.
@@ -485,7 +538,7 @@ describe('merging two structures into one', () => {
     vi.spyOn(session().geometry, 'boolean').mockRejectedValue(new GeometryError('not_solid', 'The surface is not a closed solid.'));
     await mergeMeshes('nodule');
     expect(shownIn(stage.id, 'nodule')).toBeUndefined();
-    expect(toast.warn).toHaveBeenCalledWith('Check the volume', expect.objectContaining({ description: 'It could not be told whether Nodule and Tumor overlap. If they do, the volume counts what they share twice.' }));
+    expect(toast.warn).toHaveBeenCalledWith('Check the surface', expect.objectContaining({ description: 'It could not be told whether Nodule and Tumor overlap. If they do, each keeps its surface inside the other. Undo and unite them instead.' }));
   });
 
   it.each(['too_large', 'internal'] as const)('merges with that warning as well when the calculation of the overlap fails (%s)', async (code) => {
@@ -494,7 +547,7 @@ describe('merging two structures into one', () => {
     await mergeMeshes('nodule');
     expect(toast.error).not.toHaveBeenCalled();
     expect(currentStage().objects.map((o) => o.mesh_id)).toEqual(['tumor']);
-    expect(toast.warn).toHaveBeenCalledWith('Check the volume', expect.anything());
+    expect(toast.warn).toHaveBeenCalledWith('Check the surface', expect.anything());
   });
 
   it('merges nothing when the calculation of the overlap was stopped', async () => {
