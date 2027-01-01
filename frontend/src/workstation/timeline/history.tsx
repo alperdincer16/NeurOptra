@@ -34,7 +34,7 @@ function Session() {
   };
   return (
     <section className="flex min-h-0 flex-col" aria-label="Changes since the plan was opened">
-      <h3 className="px-3 pb-1 pt-2 text-[13px] font-medium">Since you opened the plan</h3>
+      <h2 className="px-3 pb-1 pt-2 text-[13px] font-medium">Since you opened the plan</h2>
       <ol className="scroll-slim min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
         {states.map((state, i) => ({ state, i })).reverse().map(({ state, i }) => (
           <li key={state.id}>
@@ -63,7 +63,7 @@ function Versions() {
   const versions = useResource<PlanVersion[]>(id ? { key: `/plans/${id}/versions@${revision}`, load: () => api.plans.versions(id) } : null);
   return (
     <section className="flex min-h-0 flex-col" aria-label="Saved versions of the plan">
-      <h3 className="flex items-center gap-2 px-3 pb-1 pt-2 text-[13px] font-medium">Saved versions {versions.loading && <Spinner size={12} label="Loading" />}</h3>
+      <h2 className="flex items-center gap-2 px-3 pb-1 pt-2 text-[13px] font-medium">Saved versions {versions.loading && <Spinner size={12} label="Loading" />}</h2>
       {!id && <p className="px-3 text-[13px] text-dim">The plan is saved for the first time when you change something.</p>}
       {versions.error && <p className="px-3 text-[13px] text-danger">The versions could not be loaded. {versions.error.message}</p>}
       <ol className="scroll-slim min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">

@@ -17,16 +17,18 @@ export function Section({ title, children, defaultOpen = true, actions, id }: { 
   return (
     <section className="border-b border-line">
       <div className="flex h-9 items-center gap-1 pl-1.5 pr-2">
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls={bodyId}
-          className="flex h-full min-w-0 flex-1 items-center gap-1 text-left text-[13px] font-semibold text-text"
-          onClick={() => useSections.setState({ [key]: !open })}
-        >
-          <ChevronRight size={14} aria-hidden className={clsx('shrink-0 text-faint transition-transform duration-100', open && 'rotate-90')} />
-          <span className="truncate">{title}</span>
-        </button>
+        <h2 className="h-full min-w-0 flex-1">
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={bodyId}
+            className="flex size-full items-center gap-1 text-left text-[13px] font-semibold text-text"
+            onClick={() => useSections.setState({ [key]: !open })}
+          >
+            <ChevronRight size={14} aria-hidden className={clsx('shrink-0 text-faint transition-transform duration-100', open && 'rotate-90')} />
+            <span className="truncate">{title}</span>
+          </button>
+        </h2>
         {actions}
       </div>
       {open && <div id={bodyId} className="px-3 pb-3">{children}</div>}
