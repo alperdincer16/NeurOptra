@@ -6,6 +6,7 @@ import type { CameraState, Mesh, PlanData, PlanStage, StageObject } from '@/lib/
 import { add, rotate, sub } from '@/lib/vec';
 import { findMesh, useCase } from '../state/case';
 import { withFinalIds } from '../state/ids';
+import { methodBehind } from '../state/kept';
 import { isSimulated, planData } from '../state/plan';
 import { trajectoryParts } from '../views/marks';
 import { drawText, SANS } from '../views/pane';
@@ -102,12 +103,12 @@ export interface Shown {
 /** What kinds of surfaces these are, which all can be seen. */
 export function surfacesIn(objects: StageObject[]): Pick<Shown, 'simulated' | 'reconstructed' | 'estimated' | 'imported'> {
   // The plan can be stored while a picture is made, and what was made here gets other ids then.
-  const meshes = withFinalIds(objects).map((object) => (isSimulated(object) ? undefined : findMesh(object.mesh_id)));
-  const count = (is: (mesh: Mesh) => boolean): number => meshes.filter((mesh) => mesh && is(mesh)).length;
+  const shown = withFinalIds(objects).map((object) => ({ object, mesh: isSimulated(object) ? undefined : findMesh(object.mesh_id) }));
+  const count = (is: (mesh: Mesh, object: StageObject) => boolean): number => shown.filter(({ mesh, object }) => mesh && is(mesh, object)).length;
   return {
-    simulated: meshes.filter((mesh) => !mesh).length,
+    simulated: shown.filter(({ mesh }) => !mesh).length,
     reconstructed: count((mesh) => mesh.origin === 'imaging'),
-    estimated: count((mesh) => mesh.source_method === 'estimated'),
+    estimated: count((mesh, object) => methodBehind(mesh, object) === 'estimated'),
     imported: count((mesh) => mesh.origin === 'imported'),
   };
 }

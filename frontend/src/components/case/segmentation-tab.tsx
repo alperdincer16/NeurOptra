@@ -7,7 +7,7 @@ import { Badge, Button, Checkbox, confirm, Dialog, EmptyState, IconButton, Menu,
 import { api, ApiError } from '@/lib/api/client';
 import type { Job, ReviewStatus, Segmentation, Series } from '@/lib/api/types';
 import { formatDateTime, formatMeasure, formatPercent, formatRelative, plural } from '@/lib/format';
-import { algorithmKindLabel, replacedCorrection } from '@/lib/labels';
+import { algorithmKindLabel, OWNER_ONLY, replacedCorrection } from '@/lib/labels';
 import { queries } from '@/lib/queries';
 import { loadResource, refreshResources, setResource, useResource, type Query } from '@/lib/resource';
 import { describeSeries } from '@/lib/series';
@@ -20,9 +20,10 @@ import { Block, Fact, GroupedList, Loaded, PhiReminder, Swatch, type CaseTabProp
 const replace = (saved: Segmentation) => setResource<Segmentation[]>(queries.segmentations(saved.case_id).key, (list) => list.map((entry) => (entry.id === saved.id ? saved : entry)));
 
 export function SegmentationTab(props: CaseTabProps) {
-  const { item, mayEdit } = props;
+  const { item, mayEdit, isOwner } = props;
   const series = useResource(queries.series(item.id));
   const segmentations = useResource(queries.segmentations(item.id));
+  const { data: models } = useResource(queries.meshes(item.id));
   const [report, setReport] = useState<Job | null>(null);
   const active = useCaseJobs(item.id, {
     onFinished: (job) => {
@@ -68,6 +69,7 @@ export function SegmentationTab(props: CaseTabProps) {
                   segmentation={entry}
                   series={seriesOf(entry)}
                   mayEdit={mayEdit}
+                  keptModel={!isOwner && !!models?.find((model) => model.id === entry.mesh_id)?.owner_only}
                   selected={selected.has(entry.id)}
                   onSelect={(on) => setSelected((current) => { const next = new Set(current); if (on) next.add(entry.id); else next.delete(entry.id); return next; })}
                   onExport={() => setExporting([entry])}
@@ -88,7 +90,7 @@ export function SegmentationTab(props: CaseTabProps) {
   );
 }
 
-function Row({ segmentation, series, mayEdit, selected, onSelect, onExport }: { segmentation: Segmentation; series: Series | undefined; mayEdit: boolean; selected: boolean; onSelect: (on: boolean) => void; onExport: () => void }) {
+function Row({ segmentation, series, mayEdit, keptModel, selected, onSelect, onExport }: { segmentation: Segmentation; series: Series | undefined; mayEdit: boolean; /** Only the owner of the case may change the model that was built from it */ keptModel: boolean; selected: boolean; onSelect: (on: boolean) => void; onExport: () => void }) {
   const { label } = useStructures();
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -143,7 +145,7 @@ function Row({ segmentation, series, mayEdit, selected, onSelect, onExport }: { 
     { label: 'Export', icon: <Download size={15} aria-hidden />, onSelect: onExport },
     { label: 'Rename', icon: <Pencil size={15} aria-hidden />, disabled: !mayEdit, onSelect: () => setRenaming(true) },
     { label: 'Duplicate', icon: <Copy size={15} aria-hidden />, disabled: !mayEdit, onSelect: () => void duplicate() },
-    { label: segmentation.mesh_id ? 'Rebuild 3D model' : 'Build 3D model', icon: <Box size={15} aria-hidden />, disabled: !mayEdit || !segmentation.voxel_count, onSelect: () => void buildModel() },
+    { label: segmentation.mesh_id ? 'Rebuild 3D model' : 'Build 3D model', icon: <Box size={15} aria-hidden />, disabled: !mayEdit || !segmentation.voxel_count || keptModel, description: mayEdit && keptModel ? OWNER_ONLY : undefined, onSelect: () => void buildModel() },
     ...(segmentation.review_status === 'unreviewed' ? [] : [{ label: 'Withdraw the review', disabled: !mayEdit, onSelect: () => void review('unreviewed') }]),
     { kind: 'separator' },
     { label: 'Delete segmentation', icon: <Trash2 size={15} aria-hidden />, danger: true, disabled: !mayEdit, onSelect: () => void remove() },
@@ -180,7 +182,7 @@ function Row({ segmentation, series, mayEdit, selected, onSelect, onExport }: { 
         </div>
         <Menu align="end" trigger={<IconButton label={`Actions for ${segmentation.name}`}><MoreVertical size={16} aria-hidden /></IconButton>} items={items} />
       </div>
-      {open && <Details segmentation={segmentation} series={series} mayEdit={mayEdit} onRebuild={segmentation.mesh_outdated && mayEdit ? () => void buildModel() : undefined} />}
+      {open && <Details segmentation={segmentation} series={series} mayEdit={mayEdit} onRebuild={segmentation.mesh_outdated && mayEdit && !keptModel ? () => void buildModel() : undefined} />}
       <NameDialog
         open={renaming}
         onOpenChange={setRenaming}
@@ -199,7 +201,7 @@ function Details({ segmentation, series, mayEdit, onRebuild }: { segmentation: S
       <div className="space-y-3">
         {onRebuild && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
-            <p>The 3D model was built from an earlier version.</p>
+            <p>The 3D model was built before the segmentation was changed, or before its series was moved.</p>
             <Button size="sm" icon={<Box size={14} aria-hidden />} onClick={onRebuild}>Rebuild 3D model</Button>
           </div>
         )}

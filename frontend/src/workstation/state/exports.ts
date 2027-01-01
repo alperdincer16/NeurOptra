@@ -15,6 +15,7 @@ import type { SlicePane } from '../views/slice-pane';
 import { releaseStills, stillCanvas } from '../views/still';
 import { caseId, findMesh, findSeries, fromImages, useCase } from './case';
 import { complete, imagesInScene, listed, masksOnTheirWay, tractsInView, type Parts } from './complete';
+import { beganWith, isEstimated } from './kept';
 import { baseVersion } from './operations';
 import { currentStage, isSimulated, localVersions, planData, usePlan } from './plan';
 import { loadPlan } from './show-plan';
@@ -44,11 +45,9 @@ function placeOf(mesh: Mesh, source: ModelExport['source']): ExportItem['place']
  * Whether the plan began with a structure as it was built last: with its current version, or with the one that a person
  * has corrected into it. A model that was built again since can have been moved with its series in between.
  */
-function beganWithPresent({ id, current_version: current }: Mesh): boolean {
-  const [first] = planData().stages;
-  const cut = first.operations.flatMap((operation) => operation.changes).find((change) => change.mesh_id === id);
-  let version = cut?.before_version_id ?? first.objects.find((o) => o.mesh_id === id)?.version_id ?? current.id;
-  for (let local = localVersions.get(version); local; local = localVersions.get(version)) version = local.parent ?? current.id;
+function beganWithPresent(mesh: Mesh): boolean {
+  const { current_version: current } = mesh;
+  const version = beganWith(mesh);
   return version === current.id || (version === current.parent_version_id && !('algorithm' in (current.quality ?? {})));
 }
 /**
@@ -61,7 +60,7 @@ function exportItem(source: ModelExport['source'], object: StageObject): ExportI
   if (!mesh || (source === 'original' && mesh.origin === 'simulation')) return null;
   const version = source === 'step' ? object.version_id : (baseVersion(mesh.id) ?? mesh.current_version.id);
   const kind = source === 'step' && isSimulated(object) ? 'simulated' : version === mesh.original_version.id ? 'original' : 'edited';
-  return { id: mesh.id, name: mesh.name, color: object.color, visible: object.visible, version, kind, estimated: fromImages(mesh)?.source_method === 'estimated', place: placeOf(mesh, source) };
+  return { id: mesh.id, name: mesh.name, color: object.color, visible: object.visible, version, kind, estimated: isEstimated(mesh.id, source === 'step' ? object : { ...object, version_id: version }), place: placeOf(mesh, source) };
 }
 /** What a step has. As reconstructed there is more: also what this step no longer has, because it was taken out. */
 const objectsFor = (source: ModelExport['source'], stage: PlanStage): StageObject[] =>

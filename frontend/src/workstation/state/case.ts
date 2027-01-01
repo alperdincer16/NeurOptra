@@ -51,7 +51,7 @@ export function fromImages(mesh: Mesh): Mesh | undefined {
 }
 export const findSeries = (id: string | null): Series | undefined => useCase.getState().series.find((series) => series.id === id);
 
-export const OWNER_ONLY = 'Only the owner of the case may change this surface.';
+export { OWNER_ONLY } from '@/lib/labels';
 /** Whether the owner of the case has kept a surface to themselves, and this person is somebody else. */
 export const isReserved = (mesh: Mesh): boolean => mesh.owner_only && useCase.getState().case?.permission !== 'owner';
 

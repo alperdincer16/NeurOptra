@@ -1,12 +1,44 @@
 /** What a distance says of itself once it is kept in a step, and whether the step still shows what it was taken on. */
-import type { Measurement, PlanStage } from '@/lib/api/types';
+import type { Measurement, Mesh, MeshVersion, PlanStage, SegmentationMethod, StageObject } from '@/lib/api/types';
 import { formatCount } from '@/lib/format';
 import { IDENTITY } from '@/lib/vec';
-import { findMesh, useCase } from './case';
-import { localVersions, planData } from './plan';
+import { findMesh, fromImages, useCase } from './case';
+import { isSimulated, localVersions, planData } from './plan';
 
+/**
+ * The stored reconstruction that the open plan began with: what its first step shows of a structure, or showed of it
+ * before it was cut. The case can have another one by now.
+ */
+export function beganWith({ id, current_version: current }: Mesh): string {
+  const first = planData().stages.at(0);
+  const cut = first?.operations.flatMap((operation) => operation.changes).find((change) => change.mesh_id === id);
+  let version = cut?.before_version_id ?? first?.objects.find((o) => o.mesh_id === id)?.version_id ?? current.id;
+  for (let local = localVersions.get(version); local; local = localVersions.get(version)) version = local.parent ?? current.id;
+  return version;
+}
+
+const builtBy = (version: MeshVersion): SegmentationMethod | undefined => (version.quality?.built_from as { method?: SegmentationMethod } | undefined)?.method;
+/** How the voxels behind a reconstruction were found. What the case says of a structure holds for its current surface, and an estimate that was corrected by hand and built again is none any more. */
+function methodOf(mesh: Mesh, version: string): SegmentationMethod | null {
+  const { original_version: first, current_version: current, source_method: last } = mesh;
+  if (version === current.id) return last;
+  if (version === first.id) return builtBy(first) ?? last;
+  // One in between. As long as nothing tells more, it is called an estimate where one of the two that are known is one.
+  return builtBy(first) === 'estimated' ? 'estimated' : last;
+}
+/**
+ * How the voxels were found that a structure goes back to, as it is shown: `object`, or else what the open plan works with.
+ * What a step has made goes back to the structure it was cut from. Null for an imported model.
+ */
+export function methodBehind(mesh: Mesh, object?: StageObject): SegmentationMethod | null {
+  const root = fromImages(mesh);
+  return root ? methodOf(root, object && root === mesh && !isSimulated(object) ? object.version_id : beganWith(root)) : null;
+}
 /** Inferred from an atlas or a geometric rule, not seen in the images */
-export const isEstimated = (meshId: string): boolean => findMesh(meshId)?.source_method === 'estimated';
+export function isEstimated(meshId: string, object?: StageObject): boolean {
+  const mesh = findMesh(meshId);
+  return !!mesh && methodBehind(mesh, object) === 'estimated';
+}
 
 /** Reports and exports show no more of a label. */
 const LABEL_LENGTH = 200;

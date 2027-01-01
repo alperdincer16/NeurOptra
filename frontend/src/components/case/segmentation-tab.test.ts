@@ -1,10 +1,10 @@
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast, type MenuItem } from '@/components/ui';
-import type { Job, Segmentation } from '@/lib/api/types';
+import type { Job, Mesh, Segmentation } from '@/lib/api/types';
 import { replacedCorrection } from '@/lib/labels';
 import { loadResource, peekResource } from '@/lib/resource';
-import { caseOf, entriesOf, signIn, textOf } from '../page.fixtures';
+import { caseOf, entriesOf, modelOf, signIn, textOf } from '../page.fixtures';
 import { SegmentationTab } from './segmentation-tab';
 
 const menus = vi.hoisted((): MenuItem[][] => []);
@@ -22,9 +22,10 @@ const mask = (more: Partial<Segmentation> = {}): Segmentation => ({
   quality: null, edited_fraction: null, reviewed_by: null, reviewed_at: null, mesh_id: null, mesh_outdated: false, created_at: '2026-01-05T08:00:00Z', updated_at: '2026-01-05T08:00:00Z', ...more,
 });
 /** The page with a mask, and what the server does with a review of it. */
-async function open(shown: Segmentation, server: { status?: number; stored: Segmentation }) {
+async function open(shown: Segmentation, server: { status?: number; stored: Segmentation }, { models = [] as Mesh[], isOwner = true } = {}) {
   const key = '/cases/c1/segmentations';
   for (const other of ['series', 'jobs', 'jobs?active=true']) await loadResource({ key: `/cases/c1/${other}`, load: async () => [] });
+  await loadResource({ key: '/cases/c1/meshes', load: async () => models });
   await loadResource({ key, load: async () => [shown] });
   const sent: unknown[] = [];
   vi.stubGlobal('fetch', vi.fn(async (_: string, init: RequestInit = {}) => {
@@ -33,7 +34,7 @@ async function open(shown: Segmentation, server: { status?: number; stored: Segm
     return Response.json(server.status ? { detail: 'This segmentation was changed in the meantime.', code: 'version_conflict', current_version: server.stored.version } : server.stored, { status: server.status ?? 200 });
   }));
   menus.length = 0;
-  textOf(createElement(SegmentationTab, { item: caseOf(), mayEdit: true, isOwner: true }));
+  textOf(createElement(SegmentationTab, { item: caseOf(), mayEdit: true, isOwner }));
   return { sent, menu: entriesOf(menus[0]), list: () => peekResource<Segmentation[]>(key) };
 }
 
@@ -42,6 +43,15 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 afterEach(() => vi.unstubAllGlobals());
+
+describe('building the model of a segmentation again', () => {
+  it('is for the owner alone when they keep the model', async () => {
+    const shown = mask({ mesh_id: 'tumor' });
+    const entry = async (owner_only: boolean, isOwner: boolean) => (await open(shown, { stored: shown }, { models: [modelOf('Tumor', { owner_only })], isOwner })).menu['Rebuild 3D model'];
+    expect(await entry(true, false)).toMatchObject({ disabled: true, description: 'Only the owner of the case may change this surface.' });
+    for (const [owner_only, isOwner] of [[true, true], [false, false]]) expect(await entry(owner_only, isOwner)).toMatchObject({ disabled: false, description: undefined });
+  });
+});
 
 describe('reviewing a segmentation on the page of the case', () => {
   it('says what the reviewer had on the screen, with every review', async () => {

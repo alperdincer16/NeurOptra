@@ -37,7 +37,7 @@ export const models: HelpTopic = {
     {
       id: 'outdated',
       title: 'Outdated models',
-      body: <p>When a segmentation changes, its model no longer matches. It is marked as outdated until you choose <strong>Rebuild 3D model</strong> on the Segmentation tab. Existing plans keep the surface they were made with. A model that is built again contains nothing that was corrected by hand on the one before. NeurOptra says so when it takes the place of such a version, and the corrected version stays in the list of versions.</p>,
+      body: <p>When a segmentation changes, or its series is moved, the model no longer matches. It is marked as outdated until you choose <strong>Rebuild 3D model</strong> on the Segmentation tab. Existing plans keep the surface they were made with. A model that is built again contains nothing that was corrected by hand on the one before. NeurOptra says so when it takes the place of such a version, and the corrected version stays in the list of versions.</p>,
     },
     {
       id: 'import',

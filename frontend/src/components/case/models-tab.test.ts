@@ -18,11 +18,11 @@ vi.mock('@/components/ui', async (original) => ({
 }));
 
 /** The rows of the list by the names of the models, as they are read, and their menus. */
-async function rowsOf(models: Mesh[]) {
+async function rowsOf(models: Mesh[], { isOwner = true } = {}) {
   for (const key of ['tractograms', 'segmentations', 'series']) await loadResource({ key: `/cases/c1/${key}`, load: async () => [] });
   await loadResource({ key: '/cases/c1/meshes', load: async () => models });
   menus.length = 0;
-  const text = textOf(createElement(ModelsTab, { item: caseOf(), mayEdit: true, isOwner: true }));
+  const text = textOf(createElement(ModelsTab, { item: caseOf({ permission: isOwner ? 'owner' : 'edit' }), mayEdit: true, isOwner }));
   return Object.fromEntries(text.split(/ Select (?=[A-Z])/).slice(1).map((row, index) => [models[index].name, { row, menu: entriesOf(menus[index]) }]));
 }
 /** What a row shows once it is opened. */
@@ -87,6 +87,36 @@ describe('how far a changed model is from the original', () => {
     expect(unknown).toMatch(/How far the current version is from the original was not measured\./);
     expect(unknown).not.toMatch(/was compared with the original/);
     expect(detailsOf(modelOf('Skull'))).not.toMatch(/current version/);
+  });
+});
+
+describe('a model that its owner keeps', () => {
+  const kept = modelOf('Skull', { owner_only: true });
+  const plate = modelOf('Plate', { owner_only: true, origin: 'imported', source_method: null });
+
+  it('is marked for everybody, and changed by the owner alone', async () => {
+    const own = await rowsOf([kept]);
+    for (const entry of ['Rename', 'Delete model']) expect(own.Skull.menu[entry]).toMatchObject({ disabled: false });
+    const others = await rowsOf([kept, plate, modelOf('Tumor', { origin: 'imported', source_method: null })], { isOwner: false });
+    for (const name of ['Skull', 'Plate']) for (const entry of ['Rename', 'Delete model']) expect(others[name].menu[entry]).toMatchObject({ disabled: true, description: 'Only the owner of the case may change this surface.' });
+    for (const entry of ['Rename', 'Delete model']) expect(others.Tumor.menu[entry]).toMatchObject({ disabled: false, description: undefined });
+    expect(others.Skull.menu.Export?.disabled).toBeFalsy();
+    expect(detailsOf(kept)).toMatch(/Only the owner of the case may change this surface\. Others can still use it in their plans\./);
+    expect(detailsOf(modelOf('Skull'))).not.toMatch(/Only the owner/);
+  });
+});
+
+describe('what the details of a model say about the people behind it', () => {
+  it('is how much was changed by hand, and whether the review still holds', () => {
+    expect(detailsOf(modelOf('Dura', { source_method: 'estimated', source_edited_fraction: 0.124 }))).toMatch(/Of the voxels it was built from, 12% were changed by hand\./);
+    expect(detailsOf(modelOf('Dura', { source_method: 'estimated', source_edited_fraction: 0.002 }))).toMatch(/less than 1% were changed by hand\./);
+    expect(detailsOf(modelOf('Dura', { changed_since_review: true }))).toMatch(/corrected after its segmentation had been reviewed\./);
+    expect(detailsOf(modelOf('Dura', { review_status: 'approved', reviewed_by: { id: 'u2', full_name: 'Petra Lang' }, reviewed_at: '2026-01-05T08:00:00Z' }))).toMatch(/Approved in this version by Petra Lang, /);
+    expect(detailsOf(modelOf('Dura'))).not.toMatch(/by hand|reviewed|Approved/);
+  });
+
+  it('names both reasons for which a model is out of date', () => {
+    expect(detailsOf(modelOf('Dura', { outdated: true }))).toMatch(/The segmentation was changed, or its series was moved, after this model was built\./);
   });
 });
 

@@ -13,6 +13,7 @@ import { useImages, useMeshes } from '../hooks';
 import { alignmentWarning, placeNote } from '../state/alignment';
 import { SEE_THROUGH, tissueOf } from '../state/anatomy';
 import { fromImages, isReserved, OWNER_ONLY, useCase } from '../state/case';
+import { isEstimated } from '../state/kept';
 import { changeData, changeStage, isSimulated, usePlan, useStage } from '../state/plan';
 import {
   deleteFromCase, duplicateObject, focusOn, regroupMesh, removeObject, removeTrajectory, renameMesh, selectMesh, setObject, setVisible, toggleIsolate, updateTrajectory,
@@ -337,7 +338,7 @@ function StructureRow({ mesh, object }: { mesh: Mesh; object: StageObject }) {
       </span>
       <RowMenu label={`Actions for ${mesh.name}`} items={items} />
       {simulated && <Tooltip title="Simulated" description="Changed or created by a surgical step. This is not the patient’s anatomy."><span className="size-1.5 shrink-0 rounded-full bg-sim" aria-label="Simulated" /></Tooltip>}
-      {source?.source_method === 'estimated' && <Tooltip title="Estimated" description={`${source.id === mesh.id ? 'Inferred' : `Made from “${source.name}”, which was inferred`} from an atlas or a geometric rule, not directly seen in the images.`}><span className="shrink-0 text-[11px] text-warn">est.</span></Tooltip>}
+      {source && isEstimated(mesh.id, object) && <Tooltip title="Estimated" description={`${source.id === mesh.id ? 'Inferred' : `Made from “${source.name}”, which was inferred`} from an atlas or a geometric rule, not directly seen in the images.`}><span className="shrink-0 text-[11px] text-warn">est.</span></Tooltip>}
       {place && <Tooltip title={place.title} description={place.description}><AlertCircle size={13} className="shrink-0 text-warn" aria-label={place.label} /></Tooltip>}
       {failed ? (
         <LoadAgain name={mesh.name} title="Surface not loaded" reason={failed} onClick={() => requestSurface(object, true)} />

@@ -91,6 +91,9 @@ export const sourceLabel: Record<SegmentationMethod, string> = {
   imported: 'From an imported segmentation',
 };
 
+/** What the server says as well when it refuses a change of such a surface */
+export const OWNER_ONLY = 'Only the owner of the case may change this surface.';
+
 /** "left_putamen" → "Left putamen", for structures missing from the catalogue. */
 export const humanize = (key: string): string => {
   const text = key.replace(/[_.]+/g, ' ').trim();

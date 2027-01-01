@@ -2,19 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Plan, Trajectory, Vec3 } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { icosphere, withoutFaces } from '@/lib/geometry/testing/shapes';
+import { IDENTITY, translation } from '@/lib/vec';
 import { ViewProjection } from '../engine/camera';
 import { withCorridor } from '../state/access';
 import { analyzeTrajectory, useAnalysis, type TrajectoryAnalysis } from '../state/analysis';
 import { fiber, markCritical, openBench, resetBench, showAs, streamlines } from '../state/analysis.fixtures';
 import { useCase } from '../state/case';
 import { addTrajectory, updateTrajectory } from '../state/objects';
-import { changeData, currentStage, openPlan, planData } from '../state/plan';
+import { changeData, changeStage, currentStage, openPlan, planData } from '../state/plan';
 import { insertStage } from '../state/plan-data';
 import { setOptions } from '../state/tool-options';
 import { resetView, setView, view } from '../state/view';
 import { queueAnalysis } from '../state/workspace';
 import { HOLD_SECONDS, MOVE_SECONDS, player } from '../timeline/player';
 import { frameAt, type VideoSpec } from '../timeline/recorder';
+import { takenOn } from '../tools/measured';
 import { ScenePane, type SceneSource } from './scene-pane';
 
 vi.mock('../session', async (original) => {
@@ -182,6 +184,37 @@ describe('distances to critical structures', () => {
     expect(said(picture(currentStage()))).toEqual([]);
     setView({ tool: 'navigate' });
     expect(said()).toEqual([]);
+  });
+});
+
+describe('the figure of a measurement', () => {
+  const measured = (surfaces: string[]) =>
+    changeStage('Measure', (stage) => ({
+      ...stage,
+      measurements: [{ id: 'm1', created_at: '', type: 'distance', label: 'Skin to artery', value: 75.5, unit: 'mm', points: [[-100, 0, 40], ARTERY], basis: 'original', source: 'model', ...takenOn(stage.objects.filter((o) => surfaces.includes(o.mesh_id))) }],
+    }));
+  const labelled = (source: SceneSource | null = null) => drawn(source).labels.map((label) => label.text).filter((text) => text.startsWith('Skin to artery'));
+
+  it('stands alone while the step shows what it was taken on, and says so when it does not', () => {
+    measured(['skin', 'arteries']);
+    expect(labelled()).toEqual(['Skin to artery: 75.5 mm']);
+    const before = currentStage();
+    showAs('arteries', { transform: translation([-10, 0, 0]) });
+    expect(labelled()).toEqual(['Skin to artery: 75.5 mm (out of date)']);
+    expect(labelled(picture(currentStage()))).toEqual(['Skin to artery: 75.5 mm (out of date)']);
+    // Beside it, a step that still shows the artery where it was
+    expect(labelled(picture(before))).toEqual(['Skin to artery: 75.5 mm']);
+    showAs('arteries', { transform: IDENTITY });
+    expect(labelled()).toEqual(['Skin to artery: 75.5 mm']);
+    showAs('arteries', { version_id: 'arteries-v2' });
+    expect(labelled()).toEqual(['Skin to artery: 75.5 mm (out of date)']);
+  });
+
+  it('is only in doubt when nothing tells whether a structure was moved before or after', () => {
+    measured(['arteries']);
+    changeStage('As stored earlier', (stage) => ({ ...stage, measurements: stage.measurements.map(({ mesh_transforms: _, ...m }) => ({ ...m, basis: 'simulated' as const })) }));
+    showAs('arteries', { transform: translation([-10, 0, 0]) });
+    expect(labelled()).toEqual(['Skin to artery: 75.5 mm (may be out of date)']);
   });
 });
 

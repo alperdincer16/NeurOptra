@@ -1,13 +1,13 @@
 'use client';
 import clsx from 'clsx';
-import { Box, ChevronRight, Download, MoreVertical, Pencil, Trash2 } from 'lucide-react';
+import { Box, ChevronRight, Download, Lock, MoreVertical, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { archivedReason } from '@/components/cases/case-parts';
-import { Badge, Button, Checkbox, confirm, Dialog, EmptyState, IconButton, KindBadge, Menu, MethodBadge, ReviewBadge, Segmented, SelectField, Switch, toast, type MenuItem } from '@/components/ui';
+import { Badge, Button, Checkbox, confirm, Dialog, EmptyState, IconButton, KindBadge, Menu, MethodBadge, ReviewBadge, Segmented, SelectField, Switch, toast, Tooltip, type MenuItem } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Mesh, MeshVersion, Tractogram } from '@/lib/api/types';
-import { formatCount, formatMeasure, formatMm, formatRelative, plural } from '@/lib/format';
-import { originLabel, sourceLabel } from '@/lib/labels';
+import { formatCount, formatMeasure, formatMm, formatPercent, formatRelative, plural } from '@/lib/format';
+import { originLabel, OWNER_ONLY, sourceLabel } from '@/lib/labels';
 import { queries } from '@/lib/queries';
 import { loadResource, refreshResources, setResource, useResource, type Query } from '@/lib/resource';
 import { describeSeries } from '@/lib/series';
@@ -82,7 +82,8 @@ function Row({ item, mesh, mayEdit, isOwner, selected, onSelect, onExport }: Cas
   const [renaming, setRenaming] = useState(false);
   const current = mesh.current_version;
   // In an active case. What was reconstructed from the images can be deleted by the owner alone.
-  const couldDelete = isOwner || (item.permission !== 'view' && mesh.origin !== 'imaging');
+  const reserved = mesh.owner_only && !isOwner;
+  const couldDelete = isOwner || (item.permission !== 'view' && mesh.origin !== 'imaging' && !reserved);
   const structure = label(mesh.structure);
 
   const remove = async () => {
@@ -104,9 +105,9 @@ function Row({ item, mesh, mayEdit, isOwner, selected, onSelect, onExport }: Cas
   };
   const items: MenuItem[] = [
     { label: 'Export', icon: <Download size={15} aria-hidden />, onSelect: onExport },
-    { label: 'Rename', icon: <Pencil size={15} aria-hidden />, disabled: !mayEdit, onSelect: () => setRenaming(true) },
+    { label: 'Rename', icon: <Pencil size={15} aria-hidden />, disabled: !mayEdit || reserved, description: mayEdit && reserved ? OWNER_ONLY : undefined, onSelect: () => setRenaming(true) },
     { kind: 'separator' },
-    { label: 'Delete model', icon: <Trash2 size={15} aria-hidden />, danger: true, disabled: !mayEdit || !couldDelete, description: couldDelete ? archivedReason(item) : undefined, onSelect: () => void remove() },
+    { label: 'Delete model', icon: <Trash2 size={15} aria-hidden />, danger: true, disabled: !mayEdit || !couldDelete, description: couldDelete ? archivedReason(item) : mayEdit && reserved ? OWNER_ONLY : undefined, onSelect: () => void remove() },
   ];
 
   return (
@@ -119,6 +120,7 @@ function Row({ item, mesh, mayEdit, isOwner, selected, onSelect, onExport }: Cas
             <button type="button" aria-expanded={open} className="flex max-w-full items-center gap-1 text-left font-medium hover:underline" onClick={() => setOpen(!open)}>
               <ChevronRight size={14} aria-hidden className={clsx('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
               <span className="truncate">{mesh.name}</span>
+              {mesh.owner_only && <Tooltip title="Kept by the owner" description={OWNER_ONLY}><Lock size={12} className="shrink-0 text-faint" aria-label={OWNER_ONLY} /></Tooltip>}
             </button>
             <p className="truncate pl-[18px] text-[13px] text-dim">{structure !== mesh.name && structure !== mesh.group && `${structure}, `}{mesh.group}</p>
           </div>
@@ -134,7 +136,7 @@ function Row({ item, mesh, mayEdit, isOwner, selected, onSelect, onExport }: Cas
         </div>
         <Menu align="end" trigger={<IconButton label={`Actions for ${mesh.name}`}><MoreVertical size={16} aria-hidden /></IconButton>} items={items} />
       </div>
-      {open && <Details mesh={mesh} mayEdit={mayEdit} />}
+      {open && <Details mesh={mesh} mayEdit={mayEdit && !reserved} />}
       <NameDialog open={renaming} onOpenChange={setRenaming} title="Rename model" name={mesh.name} onSave={async (name) => replace(await api.meshes.update(mesh.id, { name }))} />
     </li>
   );
@@ -180,13 +182,26 @@ export function Details({ mesh, mayEdit }: { mesh: Mesh; mayEdit: boolean }) {
         <p className="mt-2 text-[13px] text-dim">
           {mesh.origin === 'imaging' && mesh.source_method ? sourceLabel[mesh.source_method] : originLabel[mesh.origin]}. {original.deviation && `The original was compared with the edge of the segmented voxels, allowing ${formatMm(original.deviation.tolerance_mm)}. `}
           {changed && (current.deviation ? 'The current version was compared with the original.' : 'How far the current version is from the original was not measured.')}
-          {mesh.outdated && ' The segmentation has changed since this model was built; rebuild it on the Segmentation tab.'}
+          {mesh.outdated && ' The segmentation was changed, or its series was moved, after this model was built. Build it again on the Segmentation tab.'}
         </p>
+        <Origin mesh={mesh} />
         <Findings version={current} />
       </div>
       <Versions mesh={mesh} mayEdit={mayEdit} />
     </div>
   );
+}
+
+/** How much of the voxels a person has set, who may change the model, and what its review holds for. */
+function Origin({ mesh }: { mesh: Mesh }) {
+  const { source_edited_fraction: share, changed_since_review: changed, reviewed_by: by, reviewed_at: at, owner_only } = mesh;
+  const lines = [
+    share !== null && `Of the voxels it was built from, ${share < 0.01 ? 'less than 1%' : formatPercent(share)} were changed by hand.`,
+    changed && 'It was corrected after its segmentation had been reviewed. Compare it with the images in the workstation and approve it there.',
+    at && `Approved in this version${by ? ` by ${by.full_name}` : ''}, ${formatRelative(at)}.`,
+    owner_only && `${OWNER_ONLY} Others can still use it in their plans.`,
+  ].filter(Boolean);
+  return lines.length > 0 && <p className="mt-2 text-[13px] text-dim">{lines.join(' ')}</p>;
 }
 
 const numberIn = (version: MeshVersion, key: string, format: (value: number) => string): string => {

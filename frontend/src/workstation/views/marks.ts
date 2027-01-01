@@ -13,7 +13,7 @@ import { withCorridor } from '../state/access';
 import { meetsLine, openSurface, type Clearance } from '../state/analysis';
 import { useCase } from '../state/case';
 import { currentAnalysis } from '../state/current-analysis';
-import { isEstimated, keptLabel } from '../state/kept';
+import { changedSince, isEstimated, keptLabel } from '../state/kept';
 import { marginTone } from '../state/margins';
 import { currentStage } from '../state/plan';
 import { markedAcPc } from '../state/stereotaxy';
@@ -119,7 +119,7 @@ export function drawSliceMarks(ctx: CanvasRenderingContext2D, pane: SlicePane, p
     drawPolyline(ctx, pane, plane, measurement.points, markColor(measurement), measurement.type === 'surface_area' || measurement.type === 'image_area', measurement.id === view().selectedMeasurement);
     const anchor = labelAnchor(measurement);
     const p = at(anchor);
-    if (Math.abs(p.depth) < NEAR_MM * 2) labels.push(measureLabel(measurement, p));
+    if (Math.abs(p.depth) < NEAR_MM * 2) labels.push(measureLabel(measurement, p, stage));
   }
   for (const note of stage.annotations) {
     const p = at(note.point);
@@ -142,7 +142,12 @@ function drawAcPc(ctx: CanvasRenderingContext2D, pane: SlicePane, plane: SlicePl
 }
 
 type Spot = { x: number; y: number };
-const measureLabel = (m: Measurement, at: Spot): Label => ({ text: `${m.label ? `${m.label}: ` : ''}${formatMeasure(m.value, m.unit)}`, color: markColor(m), strong: m.id === view().selectedMeasurement, x: at.x, y: at.y - 14, at });
+const measureLabel = (m: Measurement, at: Spot, step: PlanStage): Label => ({ text: `${m.label ? `${m.label}: ` : ''}${formatMeasure(m.value, m.unit)}${doubt(m, step)}`, color: markColor(m), strong: m.id === view().selectedMeasurement, x: at.x, y: at.y - 14, at });
+/** A picture has no panel beside it that says that the step shows something else by now than what was measured. */
+function doubt(m: Measurement, step: PlanStage): string {
+  const since = changedSince(m, step);
+  return !since ? '' : since.how === 'moved?' ? ' (may be out of date)' : ' (out of date)';
+}
 
 function labelAnchor(m: Measurement): Vec3 {
   if (m.type === 'angle') return m.points[1];
@@ -245,7 +250,7 @@ export function drawSceneMarks(ctx: CanvasRenderingContext2D, pane: ScenePane, p
     if (points.length <= 12) for (const p of points) drawDot(ctx, p.x, p.y, color, 3);
     if (state.labels) {
       const p = at(labelAnchor(measurement));
-      labels.push(measureLabel(measurement, p));
+      labels.push(measureLabel(measurement, p, stage));
     }
   }
   if (state.labels) {

@@ -86,6 +86,8 @@ const groups: Record<string, { label: string; actions: Record<string, string> }>
       rebuilt: 'Model rebuilt',
       updated: 'Model details changed',
       edited: 'Model edited',
+      approved: 'Model approved',
+      review_withdrawn: 'Model review withdrawn',
       restored: 'Model version restored',
       deleted: 'Model deleted',
     },

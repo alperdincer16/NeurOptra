@@ -8,7 +8,8 @@ import { transformPoint } from '@/lib/vec';
 import type { ViewProjection } from '../engine/camera';
 import { raycast, type SceneItem, type VolumeRendering } from '../engine/scene-renderer';
 import { veilAlong } from '../engine/transfer';
-import { findMesh, fromImages } from '../state/case';
+import { findMesh } from '../state/case';
+import { isEstimated } from '../state/kept';
 import { isSimulated } from '../state/plan';
 import { view } from '../state/view';
 import { SANS, type Label } from './pane';
@@ -32,7 +33,7 @@ export interface NamedPane {
 export function nameOf(id: string, shown?: StageObject): string | null {
   const mesh = findMesh(id);
   if (!mesh) return null;
-  return [mesh.name, fromImages(mesh)?.source_method === 'estimated' && 'estimated', shown && isSimulated(shown) && 'simulated'].filter(Boolean).join(', ');
+  return [mesh.name, isEstimated(id, shown) && 'estimated', shown && isSimulated(shown) && 'simulated'].filter(Boolean).join(', ');
 }
 
 // ----------------------------------------------------------------- places
