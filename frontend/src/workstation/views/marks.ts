@@ -211,9 +211,19 @@ function drawTrajectory(ctx: CanvasRenderingContext2D, pane: SlicePane, plane: S
     const end = projected[projected.length - 1];
     drawDot(ctx, projected[0].x, projected[0].y, color, 5, Math.abs(projected[0].depth) < NEAR_MM);
     drawDot(ctx, end.x, end.y, '#ffffff', 5, Math.abs(end.depth) < NEAR_MM);
-    drawText(ctx, 'Entry', projected[0].x + 9, projected[0].y + 4, { font: `500 11px ${SANS}`, color });
-    drawText(ctx, 'Target', end.x + 9, end.y + 4, { font: `500 11px ${SANS}`, color });
+    const name = (text: string, at: Spot, side: 'left' | 'right') => drawText(ctx, text, at.x + (side === 'left' ? -9 : 9), at.y + 4, { font: `500 11px ${SANS}`, color, align: side === 'left' ? 'right' : 'left' });
+    const [entry, target] = sidesOfNames(projected, pane.width);
+    name('Entry', projected[0], entry);
+    name('Target', end, target);
   }
+}
+
+/** The names of entry and target stand where the path does not go on, each on its own side: together they would be unreadable where the path comes toward the viewer. */
+export function sidesOfNames(path: Spot[], width: number): ['left' | 'right', 'left' | 'right'] {
+  const [entry, target] = [path[0], path[path.length - 1]];
+  const LONGEST = 50;
+  const side = (at: Spot, left: boolean) => ((left ? at.x > LONGEST : at.x > width - LONGEST) ? 'left' : 'right');
+  return [side(entry, path[1].x >= entry.x), side(target, path[path.length - 2].x > target.x)];
 }
 
 function drawTracts(ctx: CanvasRenderingContext2D, pane: SlicePane, plane: SlicePlane): void {

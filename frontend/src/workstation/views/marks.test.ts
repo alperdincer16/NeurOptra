@@ -17,6 +17,7 @@ import { queueAnalysis } from '../state/workspace';
 import { HOLD_SECONDS, MOVE_SECONDS, player } from '../timeline/player';
 import { frameAt, type VideoSpec } from '../timeline/recorder';
 import { takenOn } from '../tools/measured';
+import { sidesOfNames } from './marks';
 import { ScenePane, type SceneSource } from './scene-pane';
 
 vi.mock('../session', async (original) => {
@@ -215,6 +216,25 @@ describe('the figure of a measurement', () => {
     changeStage('As stored earlier', (stage) => ({ ...stage, measurements: stage.measurements.map(({ mesh_transforms: _, ...m }) => ({ ...m, basis: 'simulated' as const })) }));
     showAs('arteries', { transform: translation([-10, 0, 0]) });
     expect(labelled()).toEqual(['Skin to artery: 75.5 mm (may be out of date)']);
+  });
+});
+
+describe('the names of entry and target on a slice', () => {
+  const at = (...xs: number[]) => xs.map((x) => ({ x, y: 100 }));
+
+  it('stand on opposite sides, away from the path', () => {
+    expect(sidesOfNames(at(100, 160), 500)).toEqual(['left', 'right']);
+    expect(sidesOfNames(at(160, 100), 500)).toEqual(['right', 'left']);
+    // Straight toward the viewer, or straight down: both ends are in one place, or above each other.
+    expect(sidesOfNames(at(100, 100), 500)).toEqual(['left', 'right']);
+  });
+
+  it('follow the first and the last part of a path with a bend', () => {
+    expect(sidesOfNames(at(100, 60, 200), 500)).toEqual(['right', 'right']);
+  });
+
+  it('change sides at the edge of the view', () => {
+    expect(sidesOfNames(at(20, 480), 500)).toEqual(['right', 'left']);
   });
 });
 
