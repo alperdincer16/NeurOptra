@@ -41,14 +41,13 @@ export async function booleanMeshes(a: MeshData, b: MeshData, operation: Boolean
 export async function subtractTools(target: MeshData, tools: ToolSolid[]): Promise<{ mesh: MeshData; removedMm3: number }> {
   assertMesh(target);
   if (tools.length === 0) throw new GeometryError('no_selection', 'No tool was placed.');
-  return withManifold(({ wasm, solid, tool, keep }) => {
-    const before = solid(target);
+  return withManifold(({ wasm, solid, space, tool, keep }) => {
     const solids = tools.map((shape) => tool(shape));
     const removed = solids.length === 1 ? solids[0] : keep(wasm.Manifold.union(solids));
-    const overlap = keep(before.intersect(removed));
+    const overlap = keep(space(target).intersect(removed));
     const removedMm3 = overlap.isEmpty() ? 0 : overlap.volume();
     if (removedMm3 < NOISE_MM3) throw new GeometryError('empty_result', 'The tool does not touch this object, so nothing was removed.');
-    const after = keep(before.subtract(removed));
+    const after = keep(solid(target).subtract(removed));
     if (after.isEmpty()) throw new GeometryError('empty_result', NOTHING_LEFT);
     return { mesh: fromManifold(after), removedMm3 };
   });

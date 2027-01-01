@@ -28,17 +28,16 @@ export interface Removals {
 export async function removeTools(targets: MeshData[], tools: ToolSolid[]): Promise<Removals> {
   if (tools.length === 0) throw new GeometryError('no_selection', 'No tool was placed.');
   for (const target of targets) assertMesh(target);
-  return withManifold(({ wasm, solid, tool, keep }) => {
+  return withManifold(({ wasm, solid, space, tool, keep }) => {
     const solids = tools.map((shape) => tool(shape));
     const cutter = solids.length === 1 ? solids[0] : keep(wasm.Manifold.union(solids));
     const taken: Manifold[] = [];
     const parts = targets.map((target): Removals['parts'][number] => {
-      const before = solid(target);
-      const overlap = keep(before.intersect(cutter));
+      const overlap = keep(space(target).intersect(cutter));
       // Measured on the overlap itself: the difference of the volumes before and after is noise for a small cut in a large structure.
       const removedMm3 = overlap.isEmpty() ? 0 : overlap.volume();
       if (removedMm3 < NOISE_MM3) return 'untouched';
-      const after = keep(before.subtract(cutter));
+      const after = keep(solid(target).subtract(cutter));
       if (after.isEmpty()) return 'nothing-left';
       taken.push(overlap);
       return { mesh: fromManifold(after), removed: fromManifold(overlap), removedMm3 };

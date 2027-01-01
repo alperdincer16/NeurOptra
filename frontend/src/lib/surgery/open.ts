@@ -76,26 +76,29 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     // A wall opened before has far less volume for its surface than a filled body.
     const hollowed = !!cut.wallMm && filled.volume() / filled.surfaceArea() > cut.wallMm * 1.5;
     const target = hollowed ? keep(filled.subtract(scope.solid(inwards(mesh, cut.wallMm!), name))) : filled;
+    // Walls that parts have inside of each other are no end of the layer
+    const surface = hollowed ? fromManifold(target) : scope.surface(mesh, name);
+    const volumeOf = (part: Manifold): number => scope.volumeIn(part, mesh);
     const chart = chartFor(cut.points, cut.normals);
-    const layer = measureLayer(hollowed ? fromManifold(target) : mesh, chart, cut.points, {
+    const layer = measureLayer(surface, chart, cut.points, {
       ...cut, beside: cut.burrHoles.flatMap((hole) => rimOf(hole)), base: cut.panels.flatMap((panel) => panel.closing ?? []),
     });
     if (layer.coverage < 0.05) throw new GeometryError('empty_result', `The line does not lie on ${name}.`);
-    const before = target.volume();
+    const before = volumeOf(target);
 
     const slits = cut.slits.filter((slit) => !isOpenAlong(layer, slit));
     const tracks = slits.map((slit) => track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm));
     const blades: Manifold[] = tracks.map((path) => layerCutter(scope, layer, path));
-    const bits = cut.burrHoles.map((hole) => bitFor(mesh, hole, cut));
+    const bits = cut.burrHoles.map((hole) => bitFor(surface, hole, cut));
     for (const { center, normal, radiusMm, endMm } of bits) blades.push(scope.tool({ kind: 'frustum', a: along(center, normal, 5), b: along(center, normal, -endMm), radiusA: radiusMm, radiusB: radiusMm }));
     let rest = blades.length ? keep(target.subtract(blades.length > 1 ? keep(wasm.Manifold.union(blades)) : blades[0])) : target;
-    if (blades.length && before - rest.volume() < 1e-3) {
+    if (blades.length && before - volumeOf(rest) < 1e-3) {
       // A blade that runs in a cut made before finds nothing to remove, and the pieces along it come free all the same.
       // The layer is then right beside its path; where it is not, the blade has not reached it.
       const beside = cut.panels.length ? slits.map((slit) => layerCutter(scope, layer, track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm * 2))) : [];
       if (!beside.some((wide) => keep(target.intersect(wide)).volume() > 1e-3)) throw new GeometryError('empty_result', `The cut does not reach ${name}.`);
     }
-    let lostMm3 = before - rest.volume();
+    let lostMm3 = before - volumeOf(rest);
 
     const regions = cut.panels.map((panel) => region(scope, flatten(chart, [...panel.line, ...(panel.closing ?? [])])));
     const pieces: LayerOpening['pieces'] = [];
@@ -106,7 +109,7 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
       const tidy = withoutCrumbs(inside, Math.max(cut.crumbMm3 ?? 20, inside.volume() * 0.01));
       crumbs += tidy.count;
       lostMm3 += tidy.mm3;
-      pieces.push({ mesh: tidy.mesh, volumeMm3: inside.volume() - tidy.mm3, fold: panel.hinged ? hingeOf(layer, panel.line, panel.closing ?? []) : null });
+      pieces.push({ mesh: tidy.mesh, volumeMm3: volumeOf(inside) - tidy.mm3, fold: panel.hinged ? hingeOf(layer, panel.line, panel.closing ?? []) : null });
       rest = outside;
     }
     if (rest.isEmpty()) throw new GeometryError('empty_result', `Nothing would be left of ${name}.`);
@@ -120,7 +123,7 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
       ...[...regions, ...tracks].map((shape): Covered => (on === 'outer' ? { shape } : { shape, reaches: (u, v) => getsThrough(layer, u, v) })),
       ...bits.map((bit) => openedByBit(layer, bit, on)),
     ];
-    const areas = regions.length || tracks.length ? areasOf(layer, opened) : holesAreas(mesh, cut, bits);
+    const areas = regions.length || tracks.length ? areasOf(layer, opened) : holesAreas(surface, cut, bits);
     return {
       rest: cut.heldOpenMm ? slits.reduce((held, slit) => spreadWound(held, chart, slit, cut.heldOpenMm!, cut.floor), tidy.mesh) : tidy.mesh, pieces, lostMm3, crumbs, hollowed, slits: slits.length, ...areas, panelAreaMm2: openingArea(layer, regions.map((shape) => ({ shape }))),
       ...extent(opened('outer').flatMap(({ shape }) => shape.flat())), thicknessMm: meanThickness(layer, regions.length ? regions : tracks, Math.max(cut.maxDepthMm, THICKNESS_TO_MM)),
@@ -403,7 +406,7 @@ export async function detachAbove(mesh: MeshData, cut: AcrossCut, name = 'This s
     if (rest.isEmpty()) throw new GeometryError('empty_result', `The line would detach ${name} completely. Move it further up.`);
     const { mesh: result, mm3 } = withoutCrumbs(flap, flap.volume() * 0.01);
     return {
-      rest: fromManifold(rest), flap: result, volumeMm3: flap.volume() - mm3,
+      rest: fromManifold(rest), flap: result, volumeMm3: scope.volumeIn(flap, mesh) - mm3,
       fold: { hinge: cut.hinge, outward: normalize(sub(cut.outward, scale(direction, dot(cut.outward, direction)))), towards: along(lerp(cut.hinge[0], cut.hinge[1], 0.5), normal, 30), minBendMm: 3 },
     };
   });

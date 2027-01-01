@@ -228,6 +228,16 @@ describe('the volume of a surface whose parts overlap or are inside out', () => 
     expect(overlapNote((await measureObject(await open(cubes, { sha256: 'a', area_cm2: 48, volume_ml: 16, quality: { overlap_mm3: null } })))!)).toContain('about 4.00 mL counts more than once');
   });
 
+  it('is exact where the grid here misses the little that the server took off', async () => {
+    const apart = mergeMeshes([box([20, 20, 20]), translated(box([20, 20, 20]), [30, 0, 0])]);
+    // 1.8 mm³ more would be another figure: 16.1 mL
+    const measured = (await measureObject(await open(apart, { sha256: 'a', area_cm2: 48, volume_ml: 16.0491, quality: { overlap_mm3: 1.8 } })))!;
+    expect([isInexact(measured), overlapNote(measured)]).toEqual([false, null]);
+    // What is marked as not exact always says why
+    const less = { areaMm2: 0, volumeMm3: 16_049.1, overlapMm3: -1.8 };
+    expect([isInexact(less), overlapNote(less)]).toEqual([true, 'Cavities of this surface overlap or reach out of it: the volume is about 1.8 mm³ too small.']);
+  });
+
   it('gets no note when the figure would be the same without it', () => {
     expect(overlapNote({ areaMm2: 0, volumeMm3: 1_465_373.6, overlapMm3: 1.4 })).toBeNull();
     expect(overlapNote({ areaMm2: 0, volumeMm3: 48, overlapMm3: 6.25 })).toBe('Parts of this surface overlap: about 6.3 mm³ counts more than once in the volume.');

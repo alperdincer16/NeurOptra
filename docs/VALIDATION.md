@@ -84,13 +84,13 @@ Time for a surface of 200,000 triangles on one core of a shared computer, in mil
 | Remesh | Costs thin vessels 4 to 11 % of their volume. |
 | Make watertight | Rounds edges and can lose walls thinner than one voxel of its grid. Openings are closed with interpolated surface; the tool names its distance from the old one from 0.05 mm on and warns above 1 mm. |
 | Fill holes | Closes an opening with a patch that continues the slope of the surface around it. At the cut end of a vessel it is flat. On a sphere of 40 mm the patch is 0.04 mm off for an opening of 20°, 0.7 mm for 40° and 5.5 mm for 60°. |
-| Repair | Finds self-intersections but does not remove them. A closed surface stays closed: where a repair would open it, nothing is changed. Of 1,232 random solids none was opened. It turns parts that are inside out. A part that faces inwards is taken for a cavity, and left as it is, while at least two thirds of it lie in the solid around it; what lies in another cavity is left out of this count. |
+| Repair | Finds self-intersections but does not remove them. A closed surface stays closed and keeps the space inside: where a repair would open it, nothing is changed. Of 1,232 random solids none was opened. Loose pieces with a rim of their own are removed if they make up at most 1 % of the area. Parts that overlap and have edges in common are left as they are when nothing tells them apart; the message then names **Rebuild closed**. It turns parts that are inside out. A part that faces inwards is taken for a cavity, and left as it is, while at least two thirds of it lie in the solid around it; what lies in another cavity is left out of this count. |
 | Simplify | May keep more triangles than asked when fewer would change the shape. |
 | Extrude | Can cross itself in hollows. |
 | Thicken | Becomes thinner in tight grooves without saying so. |
 | Mask from a surface | Within 6 % of the volume for thin vessels at 1 mm voxels. The mask of a structure that was moved lies where the step shows it. |
 | Merge | Does not join surfaces. Solids that share more than 1 mm³ are refused, because each would keep its surface inside the other, and so is a structure with a part that is inside out. Unite is offered instead. If the overlap cannot be calculated, the structures are merged with a warning to check the surface. |
-| Volume | The space inside a closed surface, in the browser and on the server. What several parts share counts once, and what cavities share or have outside of the solid is taken off once. How much that is, is an estimate on a grid: in a structure as large as a head, an overlap of a few cubic millimeters can be missed. Parts that are inside out subtract from the volume until **Repair** turns them; a surface that is inside out as a whole has the right volume. The panel says beside the volume when one of this is the case. Cuts, Boolean operations and the drill take such a surface for the space inside it as well, so what two parts share is removed and counted once. A single part that runs into itself is not looked for, and counts that space twice. |
+| Volume | The space inside a closed surface, in the browser and on the server. What several parts share counts once, and what cavities share or have outside of the solid is taken off once. How much that is, is an estimate on a grid: in a structure as large as a head, an overlap of a few cubic millimeters can be missed. Parts that are inside out subtract from the volume until **Repair** turns them; a surface that is inside out as a whole has the right volume. The panel says beside the volume when one of this is the case. Cuts, Boolean operations and the drill take such a surface for the space inside it as well, so what two parts share is removed and counted once. Where a cavity reaches out of the solid, tools leave that place as it is and count only what is inside. The area includes the walls that parts have inside of each other. A single part that runs into itself is not looked for, and counts that space twice. |
 
 Smoothing, remeshing, making watertight, repairing, simplifying and subdividing say how far the surface moved.
 Where that is no more than 1 mm, they also name the change of the volume when it is more than 5 %. Filling
@@ -134,7 +134,9 @@ Tests compare these figures with shapes for which they can be calculated by hand
 * Unless it is set to the selected structure, the drill removes bone only. The tumor tools remove tumor, and
   with it the brain and edema in the same place, if these are shown and not locked. Other tissue behind a tool
   is not touched and not warned about.
-* The depth limit of the drill counts along the line of sight in the 3D view. On slices there is none.
+* The depth limit of the drill counts along the line of sight in the 3D view. Parts of the bone that overlap
+  count as one bone. After a new press through an opening it counts from the surface behind it that was pressed.
+  On slices there is none.
 * Muscle and scalp flaps are single layers. Fascial planes are not modeled: the superficial layer of the
   interfascial technique has a constant thickness that the user sets, and is not a plane found in the images.
 * Where a surface curves much more across an incision than along it, as on the neck, the skin beside a wound that

@@ -185,6 +185,26 @@ describe('drill and aspirator', () => {
     expect(volume(removed!) / volume(once)).toBeCloseTo(1, 1);
   });
 
+  it('counts only what was inside where a cavity reaches out of the structure', async () => {
+    const [outer, inner] = [icosphere(40, 20), icosphere(33, 20, [7.3, 0, 0])];
+    const reaching = mergeMeshes([outer, flipped(inner)]);
+    const inside = volume(await booleanMeshes(outer, inner, 'subtract'));
+    const { id, volumeMm3 } = await start(reaching);
+    expect(volumeMm3 / inside).toBeCloseTo(1, 5);
+    // In front, and then through the thin place on the other side
+    const front = ball([-40, 0, 0], 5);
+    const first = await carver.carverCommit(id, [front], true);
+    const alone = volume(reaching) - volume(first.mesh);
+    expect((volumeMm3 - first.volumeMm3) / volume(first.removed!)).toBeCloseTo(1, 5);
+    expect(alone / volume(first.removed!)).toBeCloseTo(1, 1);
+    expect(checkSolidity(first.mesh).solid).toBe(true);
+    const back = ball([40, 0, 0], 12);
+    const second = await carver.carverCommit(id, [back], true);
+    const wall = await booleanMeshes(await booleanMeshes(outer, inner, 'subtract'), sphereMesh([40, 0, 0], 12, 16), 'intersect');
+    expect((first.volumeMm3 - second.volumeMm3) / volume(wall)).toBeCloseTo(1, 1);
+    expect((volumeMm3 - second.volumeMm3) / volume(second.removed!)).toBeCloseTo(1, 5);
+  });
+
   it('refuses open surfaces and tools that were put away', async () => {
     const box = cube();
     await expect(carver.carverOpen({ positions: box.positions, indices: box.indices.slice(3) }, 'Skull')).rejects.toThrow(/Skull/);

@@ -3,7 +3,7 @@ import { toast } from '@/components/ui';
 import type { Vec3 } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
-import { icosphere } from '@/lib/geometry/testing/shapes';
+import { box, icosphere } from '@/lib/geometry/testing/shapes';
 import { solidIntervals } from '@/lib/surgery/chart';
 import { normalize, scale } from '@/lib/vec';
 import { session } from '../session';
@@ -103,6 +103,79 @@ describe('the depth limit of the drill', () => {
     setView({ hint: null });
     expect(await hold()).toBeCloseTo(first, 2);
     expect(currentStage().operations).toHaveLength(1);
+  });
+});
+
+describe('a drill that is held until it is through', () => {
+  const away = 'There is no bone here at the depth of the drill. To drill the bone behind, release and press again.';
+  const intervals = () => solidIntervals(shown(), [0, 0, 200], [0, 0, -1]).map((ends) => ends.map((d) => 200 - d));
+  const at = (height: number): ToolPointer => scenePane([0, 0, 420], [0, 0, 0]).at([0, 0, height]);
+  const press = async (p: ToolPointer, bites = 30): Promise<void> => {
+    setView({ hint: null });
+    drill.down!(p);
+    for (let i = 0; i < bites && !/^(Depth limit|There is no bone)/.test(view().hint ?? ''); i++) {
+      await new Promise((done) => setTimeout(done));
+      drill.move!(p, 0, 0);
+    }
+    drill.up!(p);
+    await finish();
+  };
+  async function openWith(skull: MeshData, depthMm: number): Promise<void> {
+    await openBench({ skull });
+    setOptions('drill', { burr: 'round', diameterMm: BURR_MM, depthMm, targets: 'bone', step: '' });
+    setView({ tool: 'drill', hint: null });
+    drill = toolById('drill')!;
+    drill.activate!();
+  }
+
+  it('stops there, says so, and leaves the other side of the head alone until it is pressed again', async () => {
+    // Without a limit, and with one that is deeper than the bone
+    for (const depthMm of [0, 9]) {
+      await openWith(SKULL, depthMm);
+      const whole = intervals();
+      expect(whole).toHaveLength(2);
+      await press(at(85));
+      expect(view().hint).toBe(away);
+      expect(intervals()).toEqual([whole[1]]);
+      // What lies behind is there to be drilled all the same
+      await press(at(-78), 2);
+      expect(intervals()[0][0]).toBeLessThan(whole[1][0] - 1);
+      drill.deactivate!();
+    }
+  });
+
+  it('does not leave the bone it was put on for what is seen through an opening', async () => {
+    const plate = box([80, 80, 6], 1, [0, 0, 82]);
+    const { mesh: open } = await session().geometry.subtractTools(plate, [{ kind: 'frustum', a: [0, 0, 100], b: [0, 0, 60], radiusA: 8, radiusB: 8 }]);
+    await openWith(mergeMeshes([open, box([80, 80, 6], 1, [0, 0, -82])]), 0);
+    const pane = scenePane([0, 0, 420], [0, 0, 0]);
+    drill.down!(pane.at([-12, 0, 85]));
+    for (let x = -11; x <= 12; x++) drill.move!(pane.at([x, 0, 85]), 0, 0);
+    drill.up!(pane.at([12, 0, 85]));
+    await finish();
+    const top = (x: number) => solidIntervals(shown(), [x, 0, 200], [0, 0, -1]).map(([from]) => 200 - from)[0];
+    expect(top(-10)).toBeLessThan(84.5);
+    expect(top(0)).toBeCloseTo(-79, 3);
+    expect(top(10)).toBeLessThan(84.5);
+  });
+
+  it('ends at the depth limit in bone whose parts overlap, and goes through both without one', async () => {
+    // 10 mm of bone in two plates, and the other side of the head
+    const plates = mergeMeshes([box([40, 40, 6], 4, [0, 0, 78]), box([30, 30, 6], 4, [0, 0, 82]), box([40, 40, 6], 4, [0, 0, -82])]);
+    for (const depthMm of [3, 5, 7]) {
+      await openWith(plates, depthMm);
+      await press(at(85));
+      expect(view().hint).toMatch(/^Depth limit reached/);
+      const depth = 85 - intervals()[0][0];
+      expect(depth).toBeGreaterThan(depthMm - 0.2);
+      expect(depth).toBeLessThan(depthMm + 0.05);
+      expect(intervals().at(-1)!.map(Math.round)).toEqual([-79, -85]);
+      drill.deactivate!();
+    }
+    await openWith(plates, 0);
+    await press(at(85), 40);
+    expect(view().hint).toBe(away);
+    expect(intervals().map((ends) => ends.map(Math.round))).toEqual([[-79, -85]]);
   });
 });
 

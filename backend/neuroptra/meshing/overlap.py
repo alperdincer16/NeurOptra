@@ -100,13 +100,12 @@ def _search(
 
 def _where_boxes_meet(points: Points, faces: npt.NDArray[Any]) -> tuple[Points, Points] | None:
     """Two corners of the box in which parts can share space, or None when the boxes around them are apart."""
-    _, labels = topology.component_labels(len(points), faces)
-    used = np.zeros(len(points), dtype=bool)
-    used[faces.reshape(-1)] = True
-    of_parts = np.flatnonzero(used)
-    of_parts = of_parts[np.argsort(labels[of_parts], kind="stable")]
-    first = np.flatnonzero(np.diff(labels[of_parts], prepend=-1))
-    low, high = (find.reduceat(points[of_parts], first) for find in (np.minimum, np.maximum))
+    labels = topology.part_labels(len(points), faces)
+    order = np.argsort(labels, kind="stable")
+    first = np.flatnonzero(np.diff(labels[order], prepend=-1))
+    corners = points[faces]
+    low = np.minimum.reduceat(corners.min(axis=1)[order], first)
+    high = np.maximum.reduceat(corners.max(axis=1)[order], first)
     if len(first) > _PARTS:
         return low.min(axis=0), high.max(axis=0)
     a, b = np.triu_indices(len(first), 1)

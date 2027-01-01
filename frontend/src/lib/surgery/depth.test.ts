@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { ToolSolid } from '@/lib/geometry/contract';
 import { createGeometryEngine } from '@/lib/geometry/engine';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
-import { box } from '@/lib/geometry/testing/shapes';
+import { mergeMeshes } from '@/lib/geometry/parts';
+import { box, flipped, icosphere } from '@/lib/geometry/testing/shapes';
 import { along, normalize } from '@/lib/vec';
+import { solidIntervals } from './chart';
 import { burrDepth, depthFrom, leadingPoints, limitedBite } from './depth';
 
 /** Bone of 7 mm between z = -3.5 and z = 3.5, drilled from above. */
@@ -38,7 +40,51 @@ describe('depth of a point from the bone behind it', () => {
   });
 });
 
+describe('stretches of a line inside a surface whose parts overlap', () => {
+  const down = (...parts: MeshData[]): [number, number][] => solidIntervals(mergeMeshes(parts), [0.3, 0.2, 20], DOWN).map(([from, to]) => [Math.round(1000 * (20 - from)) / 1000, Math.round(1000 * (20 - to)) / 1000]);
+  const slab = (low: number, high: number): MeshData => box([40, 40, high - low], 4, [0, 0, (low + high) / 2]);
+
+  it('begin with the first part and end with the last one', () => {
+    expect(down(slab(0, 6), slab(4, 10))).toEqual([[10, 0]]);
+    expect(down(slab(0, 10), slab(4, 6))).toEqual([[10, 0]]);
+    expect(down(slab(0, 6), slab(4, 10), slab(-30, -20))).toEqual([[10, 0], [-20, -30]]);
+    // Walls in one place, of one part or the other
+    expect(down(slab(0, 10), slab(4, 10))).toEqual([[10, 0]]);
+    expect(down(slab(0, 10), slab(0, 4))).toEqual([[10, 0]]);
+    expect(down(slab(0, 10), slab(0, 10))).toEqual([[10, 0]]);
+  });
+
+  it('leave out cavities, also where these overlap or reach out', () => {
+    expect(down(slab(0, 10), flipped(slab(4, 6)))).toEqual([[10, 6], [4, 0]]);
+    expect(down(slab(0, 10), flipped(slab(4, 7)), flipped(slab(3, 5)))).toEqual([[10, 7], [3, 0]]);
+    expect(down(slab(0, 10), flipped(slab(-1, 5)))).toEqual([[10, 5]]);
+    // One that lies in two parts takes off only one of them
+    expect(down(slab(0, 10), slab(2, 8), flipped(slab(4, 6)))).toEqual([[10, 0]]);
+  });
+
+  it('are found from a point inside of both, and across corners', () => {
+    const both = mergeMeshes([slab(0, 6), slab(4, 10)]);
+    expect(solidIntervals(both, [0.3, 0.2, 5], [0, 0, 1])).toEqual([[0, 5]]);
+    expect(solidIntervals(both, [0, 0, 5], [0, 0, 1])).toEqual([[0, 5]]);
+    expect(solidIntervals(mergeMeshes([icosphere(10, 4), icosphere(8, 4, [0, 0, 6])]), [0, 0, 30], DOWN)).toEqual([[16, 40]]);
+  });
+});
+
 describe('depth of a burr below the surface as it was', () => {
+  it('is that of the united bone where two parts overlap', async () => {
+    const [lower, upper] = [box([40, 40, 6], 4, [0, 0, 3]), box([30, 30, 6], 4, [0, 0, 7])];
+    const both = mergeMeshes([lower, upper]);
+    const united = await createGeometryEngine().boolean(lower, upper, 'union');
+    for (const tip of [9, 7, 6, 5, 4, 3, 2, 1]) {
+      const burr = ball([0.3, 0.2, tip + 2], 2);
+      expect(burrDepth(burr, DOWN, [both]), `${tip}`).toBeCloseTo(10 - tip, 3);
+      expect(burrDepth(burr, DOWN, [united]), `${tip}`).toBeCloseTo(10 - tip, 3);
+    }
+    const still = (center: Vec3): ToolSolid => ball(center, 2);
+    expect(limitedBite(still, { center: [0.3, 0.2, 5.5], from: null }, DOWN, 1, 5, [both])).toBeNull();
+    expect(limitedBite(still, { center: [0.3, 0.2, 7.5], from: null }, DOWN, 1, 5, [both])).not.toBeNull();
+  });
+
   it('counts from the surface the drill came through, also where the far surface is nearer', () => {
     // The tip 4.5 mm deep in bone of 7 mm: the inner surface is 2.5 mm away.
     expect(burrDepth(ball([0, 0, 1.5], 2.5), DOWN, [plate])).toBeCloseTo(4.5, 3);

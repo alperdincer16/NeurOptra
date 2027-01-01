@@ -4,7 +4,7 @@ import { enclosedVolume, surfaceArea } from '@/lib/geometry/measure';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, icosphere, tube } from '@/lib/geometry/testing/shapes';
 import { solidProblems } from '@/lib/geometry/testing/inspect';
-import { subtractTools } from '@/lib/geometry/cut';
+import { booleanMeshes, subtractTools } from '@/lib/geometry/cut';
 import { add, along, cross, dist, dot, normalize, scale, sub, translation } from '@/lib/vec';
 import { chartFor, directionAt, fromChart, solidIntervals, toChart } from './chart';
 import { corridorSolids, nearestOnPath, retractTissue } from './corridor';
@@ -141,6 +141,22 @@ describe('opening a layer', () => {
     expect(ratio, what).toBeGreaterThan(0.99);
     expect(ratio, what).toBeLessThan(1.01);
   };
+
+  it('measures bone in two tables that overlap as the one bone they are together', async () => {
+    // 6 mm of bone: an outer table of 3.5 mm and an inner one of 4 mm
+    const tables = mergeMeshes([shell(85, 81.5, 24), shell(83, 79, 24)]);
+    const outline = onSphere(openingOutline('circle', 60, 60), 85, side);
+    const holes = [0, 24].map((i) => ({ center: outline.points[i], normal: outline.normals[i], radiusMm: 6 }));
+    const flap: LayerCut = { ...outline, slits: [{ points: outline.points, closed: true, widthMm: 2 }], panels: [{ line: outline.points, hinged: false }], burrHoles: holes, ...layer };
+    for (const cut of [flap, { ...flap, slits: [], panels: [] }]) {
+      const [one, two] = await Promise.all([shell(85, 79, 24), tables].map((bone) => openLayer(bone, cut)));
+      for (const key of ['lostMm3', 'areaMm2', 'innerAreaMm2', 'panelAreaMm2', 'lengthMm', 'widthMm', 'thicknessMm'] as const) expect(two[key] / (one[key] || 1), key).toBeCloseTo(one[key] ? 1 : 0, 4);
+      expect(two.closedMm2).toBe(0);
+      expect(two.pieces.map(({ volumeMm3 }) => Math.round(volumeMm3))).toEqual(one.pieces.map(({ volumeMm3 }) => Math.round(volumeMm3)));
+      expect(enclosedVolume(two.rest)! / enclosedVolume(one.rest)!).toBeCloseTo(1, 4);
+      closed(two.rest);
+    }
+  });
 
   it('measures burr holes that reach far beyond the outline', async () => {
     for (const [cut, name] of [[sawn(40, 1, side, 4, 20), 'four holes of 20 mm around 40 mm'], [sawn(50, 2, side, 3, 30), 'three holes of 30 mm around 50 mm']] as const) {
@@ -638,6 +654,28 @@ describe('resection', () => {
     expect(removedMm3 / (24 * 14 * 14)).toBeCloseTo(1, 1);
     expect(removedMm3).toBeCloseTo(enclosedVolume(core)!, 1);
     expect(removedMm3 + enclosedVolume(mesh)!).toBeCloseTo(12_000, 1);
+  });
+});
+
+describe('a structure with a cavity that reaches out of it', () => {
+  it('loses as much as one that is open there, and is not opened', async () => {
+    const [outer, inner] = [icosphere(40, 16), icosphere(33, 16, [7.3, 0, 0])];
+    const reaching = mergeMeshes([outer, flipped(inner)]);
+    const open = await booleanMeshes(outer, inner, 'subtract');
+    const at: Vec3 = [-40, 0, 0];
+    const layers = { points: [at], normals: [[-1, 0, 0] as Vec3], slits: [], panels: [], burrHoles: [{ center: at, normal: [-1, 0, 0] as Vec3, radiusMm: 6 }], ...layer };
+    const [hole, holeInOpen] = [await openLayer(reaching, layers), await openLayer(open, layers)];
+    expect(hole.lostMm3 / holeInOpen.lostMm3).toBeCloseTo(1, 2);
+    expect(hole.areaMm2 / holeInOpen.areaMm2).toBeCloseTo(1, 4);
+    const way = { path: [[-45, 0, 0], [0, 0, 0]] as Vec3[], entryRadiusMm: 5, targetRadiusMm: 5, channelMm: 4, influence: 3, cut: true };
+    const [channel, channelInOpen] = [await retractTissue(reaching, way), await retractTissue(open, way)];
+    expect(channel.channelMm3 / channelInOpen.channelMm3).toBeCloseTo(1, 2);
+    const [core, coreOfOpen] = [await debulk(reaching, 2, 3), await debulk(open, 2, 3)];
+    expect(core.removedMm3 / coreOfOpen.removedMm3).toBeCloseTo(1, 2);
+    // The thin place on the other side is as it was
+    const walls = ({ positions, indices }: MeshData) => Array.from({ length: indices.length / 3 }, (_, t) => [0, 1, 2].every((k) => positions[3 * indices[3 * t + k]] > 38)).filter(Boolean).length;
+    for (const { rest } of [{ rest: hole.rest }, { rest: channel.mesh }, { rest: core.mesh }]) expect(walls(rest)).toBe(walls(reaching));
+    expect(walls(hole.rest)).toBeGreaterThan(walls(holeInOpen.rest));
   });
 });
 

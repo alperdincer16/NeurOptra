@@ -111,6 +111,30 @@ def test_what_a_part_that_is_inside_out_takes_off_is_not_added_again():
     assert metrics.volume_mm3 == pytest.approx(11_000, rel=1e-3)
 
 
+def one_point_each(geometry: MeshGeometry) -> MeshGeometry:
+    """Points at the same place become one, as after the import of an STL file."""
+    points, number = np.unique(geometry.vertices, axis=0, return_inverse=True)
+    return topology.as_geometry(points, number.reshape(-1)[geometry.faces])
+
+
+CORNER = (Solid.cube((20, 20, 20)), Solid.cube((10, 10, 30)))
+ONE_POINT = {
+    "from one corner": (9000, CORNER),
+    "with another one far away": (9064, (*CORNER, Solid.cube((4, 4, 4)).translate((60, 0, 0)))),
+    "a core that reaches a corner": (8000, (Solid.cube((20, 20, 20)), Solid.cube((12, 12, 12)))),
+}
+
+
+@pytest.mark.parametrize(("space", "solids"), ONE_POINT.values(), ids=ONE_POINT)
+def test_solids_with_one_point_in_common_are_parts_of_their_own(space, solids):
+    geometry = one_point_each(surface(*solids))
+    assert len(geometry.vertices) == 8 * len(solids) - 1
+    metrics = mesh_metrics(geometry)
+    assert metrics.volume_mm3 == pytest.approx(space, rel=1e-3)
+    total = sum(solid.volume() for solid in solids)
+    assert metrics.extra["overlap_mm3"] == pytest.approx(total - space, rel=5e-3)
+
+
 APART = {
     "one part": (ball(10),),
     "apart": (ball(10), ball(5, 40, 0, 0), ball(5, 40, 30, 0)),

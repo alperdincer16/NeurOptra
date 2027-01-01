@@ -16,6 +16,8 @@ export interface PartSizes {
   /** Signed volume; open parts are closed with cones from the middle of their rims for this */
   readonly volume: Float64Array;
   readonly area: Float64Array;
+  /** 1 for parts that share space with another one at an edge that they have in common */
+  readonly sharing: Uint8Array;
 }
 
 /** Volume a surface of this area can enclose at most, as a sphere */
@@ -27,7 +29,7 @@ export const largestVolume = (area: number): number => area ** 1.5 / (6 * Math.s
  * even where they share vertices, because each of them can face its own way.
  */
 export function measureParts({ positions: p, indices }: MeshData, table = buildEdgeTable(indices, p.length / 3)): PartSizes {
-  const { partner } = resolveSeams(p, indices, table, false);
+  const { partner, sharing: shares } = resolveSeams(p, indices, table, false);
   const sets = new DisjointSets(indices.length / 3);
   for (let c = 0; c < partner.length; c++) if (partner[c] !== NONE && partner[c] > c) sets.union(Math.floor(c / 3), Math.floor(partner[c] / 3));
   const ofTriangle = new Uint32Array(indices.length / 3);
@@ -39,6 +41,7 @@ export function measureParts({ positions: p, indices }: MeshData, table = buildE
   const closed = new Uint8Array(count).fill(1);
   const volume = new Float64Array(count);
   const area = new Float64Array(count);
+  const sharing = new Uint8Array(count);
   // where the volume is measured from: any vertex of a closed part, the middle of the rims otherwise
   const origin = new Float64Array(3 * count);
   const rims = new Uint32Array(count);
@@ -72,8 +75,9 @@ export function measureParts({ positions: p, indices }: MeshData, table = buildE
     const cz = p[c + 2] - origin[o + 2];
     volume[part] += (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6;
     area[part] += doubleArea(p, a, p, b, p, c) / 2;
+    if (shares[t]) sharing[part] = 1;
   }
-  return { count, ofTriangle, closed, volume, area };
+  return { count, ofTriangle, closed, volume, area, sharing };
 }
 
 /** Open parts have an inside only if they are bulky enough for that to mean something */

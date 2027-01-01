@@ -1,6 +1,7 @@
 /** Triangles that occur more than once. */
 import { buildEdgeTable, DisjointSets, findComponents, NONE } from './connectivity';
 import type { MeshData } from './mesh';
+import type { PartSizes } from './outward';
 import { mergeEqualVertices } from './weld';
 
 /**
@@ -9,8 +10,11 @@ import { mergeEqualVertices } from './weld';
  * two parts that touch, or hangs on a closed surface as a fin, both sides go, which joins the
  * parts; where it stands alone or continues an open surface, one side stays. `alone` counts the
  * triangles standing alone of which one side is an open piece. With `keepAlone` both sides of them stay.
+ *
+ * `parts` are those of a surface that is closed. Where two of them share space, each keeps its own
+ * triangles: without them it would be open, or become one surface with the other that runs into itself.
  */
-export function findDuplicates(indices: Uint32Array, vertices: number, keepAlone = false): { remove: Uint8Array; count: number; alone: number } {
+export function findDuplicates(indices: Uint32Array, vertices: number, keepAlone = false, parts: PartSizes | null = null): { remove: Uint8Array; count: number; alone: number } {
   const triangles = indices.length / 3;
   const remove = new Uint8Array(triangles);
   const groups = groupBySameVertices(indices);
@@ -23,10 +27,12 @@ export function findDuplicates(indices: Uint32Array, vertices: number, keepAlone
   /** Triangle on the back of each triangle that has one */
   const back = new Uint32Array(triangles).fill(NONE);
   const paired: number[] = [];
+  const shares = (t: number): boolean => parts?.sharing[parts.ofTriangle[t]] === 1;
   for (let t = 0; t < triangles; t++) {
-    if (groups.first[t] !== t || groups.next[t] === NONE) continue;
+    if (groups.next[t] === NONE || remove[t] || back[t] !== NONE) continue;
     let opposite = NONE;
     for (let s = groups.next[t]; s !== NONE; s = groups.next[s]) {
+      if (remove[s] || back[s] !== NONE || ((shares(t) || shares(s)) && parts!.ofTriangle[t] !== parts!.ofTriangle[s])) continue;
       if (opposite === NONE && !runsAlike(indices, t, s)) opposite = s;
       else drop(s);
     }

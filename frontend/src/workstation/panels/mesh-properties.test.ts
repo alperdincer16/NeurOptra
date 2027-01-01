@@ -230,6 +230,23 @@ describe('what stands beside the size', () => {
     await commitCorrection('tumor', icosphere(11, 8), 'Smooth');
     expect(read()).not.toMatch(/from the original, more than|Distance to the original:/);
   });
+  it('is no change of the area where only one of the two surfaces has walls inside, and why', async () => {
+    const why = (which: string): string => `Where parts overlap, ${which} has walls inside, and its area includes them. So no change of the area is shown.`;
+    const change = (): string => /Surface 12\.5 cm² 8\.00 cm²( −4\.5)?/.exec(read())?.[1] ?? '';
+    const smaller = { area_cm2: 8, volume_ml: 4 };
+    const [walls, none] = [{ quality: { overlap_mm3: 300 } }, { quality: { overlap_mm3: 0 } }];
+    await open({ ...corrected({ ...smaller, ...none }), original_version: { ...VERSION, ...walls } });
+    expect(read()).toContain(why('the original'));
+    expect(change()).toBe('');
+    expect(read()).toContain('Volume 4.10 mL 4.00 mL −0.10');
+    await open({ ...corrected({ ...smaller, ...walls }), original_version: { ...VERSION, ...none } });
+    expect(read()).toContain(why('this surface'));
+    for (const both of [walls, none]) {
+      await open({ ...corrected({ ...smaller, ...both }), original_version: { ...VERSION, ...both } });
+      expect(read()).not.toContain('no change of the area');
+      expect(change()).toBe(' −4.5');
+    }
+  });
 });
 
 describe('a plan that began with an earlier surface', () => {

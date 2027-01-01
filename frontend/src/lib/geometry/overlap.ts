@@ -1,8 +1,8 @@
 /** Where the sum over the parts of a surface is not the space inside it. */
 import { signedVolume } from './audit';
 import { boundsOf, type MeshData, type Vec3 } from './mesh';
-import { findInsideOut } from './outward';
-import { turnTriangles } from './parts';
+import { findInsideOut, type PartSizes } from './outward';
+import { splitByLabel, turnTriangles } from './parts';
 import { windingOnGrid } from './winding';
 
 /** What the sum over the parts of a surface counts wrongly. The space inside is that sum less the first and plus the others. */
@@ -37,6 +37,14 @@ export function miscountedVolume(closed: MeshData): Miscount {
   const turned = { positions: closed.positions, indices: turnTriangles(closed.indices, insideOut) };
   return { ...countPoints(turned), insideOutMm3: Math.abs(signedVolume(turned)) - Math.abs(signedVolume(closed)) };
 }
+
+/**
+ * Whether each part is a solid or a cavity of its own. Parts that share space and edges are told
+ * apart by the order of their triangles. In a file with another order two of them can be taken for
+ * one that runs into itself, and then no volume and no edit would be right.
+ */
+export const areToldApart = (closed: MeshData, parts: PartSizes): boolean =>
+  !parts.sharing.includes(1) || splitByLabel(closed, parts).every((part, i) => !parts.sharing[i] || countPoints(part).doubleMm3 <= Math.abs(parts.volume[i]) / 10_000);
 
 function countPoints(closed: MeshData): Omit<Miscount, 'insideOutMm3'> {
   const { positions: p, indices } = closed;

@@ -24,11 +24,11 @@ export async function debulk(mesh: MeshData, rimMm: number, gridMm?: number): Pr
     const d = Math.sqrt(near.squaredDistance);
     return sides.isBehind(near, x, y, z) ? d : -d;
   };
-  return withManifold(({ wasm, solid, keep }) => {
+  return withManifold(({ wasm, solid, keep, volumeIn }) => {
     const target = solid(mesh);
     const core = keep(wasm.Manifold.levelSet(depth, { min, max }, step, rimMm));
     if (core.isEmpty()) throw new GeometryError('empty_result', `The structure is nowhere thicker than ${(rimMm * 2).toFixed(0)} mm, so no core can be removed. Choose a thinner rim.`);
     const rest = keep(target.subtract(core));
-    return { mesh: fromManifold(rest), removedMm3: target.volume() - rest.volume(), core: fromManifold(core) };
+    return { mesh: fromManifold(rest), removedMm3: volumeIn(target, mesh) - volumeIn(rest, mesh), core: fromManifold(core) };
   });
 }

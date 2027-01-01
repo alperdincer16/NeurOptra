@@ -67,6 +67,18 @@ def component_labels(vertex_count: int, faces: Faces) -> tuple[int, npt.NDArray[
     return int(count), labels
 
 
+def part_labels(vertex_count: int, faces: Faces) -> npt.NDArray[np.int32]:
+    """The part of each triangle of a closed surface. An edge joins two triangles, a common point does not:
+    solids that only share a corner are parts of their own."""
+    f = np.asarray(faces, dtype=np.int64)
+    start, end = f.reshape(-1), f[:, [1, 2, 0]].reshape(-1)
+    order = np.argsort(np.minimum(start, end) * vertex_count + np.maximum(start, end), kind="stable")
+    one, other = (order // 3).reshape(-1, 2).T  # two triangles lie at each edge
+    graph = sparse.coo_matrix((np.ones(len(one), dtype=np.uint8), (one, other)), shape=(len(f), len(f)))
+    labels: npt.NDArray[np.int32] = csgraph.connected_components(graph, directed=False)[1]
+    return labels
+
+
 @dataclass(slots=True)
 class EdgeReport:
     edges: int

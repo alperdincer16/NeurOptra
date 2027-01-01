@@ -346,7 +346,8 @@ describe('checkSolid', () => {
       // A cut counts what two cavities share once, and nothing for what lies outside of the solid
       let rest = solid;
       for (const cavity of cavities) rest = await engine.boolean(rest, cavity, 'subtract');
-      expect(volume(await engine.boolean(mesh, far, 'union')) - volume(rest)).toBeCloseTo(64, 0);
+      const { removedMm3 } = await engine.subtractTools(mergeMeshes([mesh, far]), [{ kind: 'mesh', mesh: box([110, 110, 110]) }]);
+      expect(removedMm3 - volume(rest)).toBeCloseTo(0, 0);
       const repaired = await engine.repair(mesh);
       expect(repaired.report.flippedTriangles).toBe(0);
       expect(volume(repaired.mesh)).toBeCloseTo(expected, 0);

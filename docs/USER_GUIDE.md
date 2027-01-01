@@ -914,13 +914,16 @@ is something else: it belongs to a step of the plan, and holds for everybody.
 
 Volume is only defined for a closed surface. If a surface has holes, NeurOptra shows no volume
 instead of a wrong one. **Fill holes** closes them. The outline of a flat sheet is no hole: **Thicken** gives a
-sheet a volume. Lines below the figures say what limits them, for example
-how far an edited surface lies from the original, or that parts overlap.
+sheet a volume. A small loose piece with a rim of its own beside a closed surface takes away the volume too;
+**Repair** removes it and says so. Lines below the figures say what limits them, for example how far an
+edited surface lies from the original, or that parts overlap.
 
 The volume is the space inside the surface, so what several of its parts share counts once. **Check surface**
 names parts and cavities that overlap, and parts that are inside out. Those subtract from the volume until
-**Repair** turns them. **Rebuild closed** makes one solid of overlapping parts, and it removes places where a
-surface runs through itself, which **Repair** only names.
+**Repair** turns them. **Repair** never opens a closed surface; what it would open stays as it was. **Rebuild
+closed** makes one solid of overlapping parts, and it removes places where a surface runs through itself,
+which **Repair** only names. The area includes the walls that overlapping parts have inside of each other. If
+only the original or only the present surface has such walls, no change of the area is shown.
 
 ## Simulate a cranial operation
 
@@ -1019,13 +1022,16 @@ estimated layer, if its slices are 2 mm or thinner, or by hand.
 
 ### Drill bone
 
-Hold the **Drill** (`B`) on the bone; if you keep still, it goes deeper. The shape of the burr, its
-diameter and a depth limit are on the right. Choose there what you are drilling, for example
+Hold the **Drill** (`B`) on the bone; if you keep still, it goes deeper. It stays on the bone that you
+pressed it on: once it is through, it stops, and the line at the bottom says so. Release and press again to
+drill what lies behind. The shape of the burr, its diameter and a depth limit are on the right. Choose there what you are drilling, for example
 **Sphenoid wing** or **Mastoidectomy**: the name goes into the step and the report, together with
 the removed volume.
 
 The depth limit counts in the 3D view, along your line of sight, from the surface as it was before you
-drilled; 0 means no limit. It does not apply on a slice, where the drill cuts wherever you hold it.
+drilled; 0 means no limit. Parts of the bone that overlap count as one bone. After a new press through an
+opening, the limit counts from the surface behind it that you have pressed on. It does not apply on a slice,
+where the drill cuts wherever you hold it.
 
 With **All bone** the drill cuts nothing else, and it does not warn you about what lies behind the
 bone: watch the slices. With **Selected** it cuts the structure that you have selected, whatever that is; the

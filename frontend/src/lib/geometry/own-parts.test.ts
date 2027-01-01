@@ -1,25 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import { closedForm, signedVolume } from './audit';
+import { checkSolidity, closedForm, signedVolume } from './audit';
 import { treeOf } from './bvh';
+import type { ToolSolid } from './contract';
 import { booleanMeshes, subtractTools } from './cut';
 import { windingNumber } from './intersections';
-import { fromManifold, loadManifold, toManifold } from './manifold';
+import { fromManifold, loadManifold, toManifold, toSpace } from './manifold';
 import { measureMesh } from './measure';
 import type { MeshData, Vec3 } from './mesh';
 import { measureParts } from './outward';
 import { withoutSharedSpace } from './own-parts';
 import { mergeMeshes } from './parts';
+import { repairMesh } from './repair';
 import { demonstrationHead } from './testing/head';
 import { box, flipped, icosphere, randomizer, translated, tube, warped } from './testing/shapes';
+import { makeWatertight } from './watertight';
 import { weldExact } from './weld';
 
 const cube = box([20, 20, 20]);
 /** 12,000 mm³, of which the two share 4,000 */
 const halfway = mergeMeshes([cube, translated(cube, [10, 0, 0])]);
 const far = box([4, 4, 4], 1, [0, 60, 0]);
-/** The surface a mesh becomes a solid with */
-const solidOf = async (mesh: MeshData): Promise<MeshData> => {
-  const solid = toManifold(await loadManifold(), mesh);
+/** The surface a mesh becomes a solid with, or that of the space inside it */
+const solidOf = async (mesh: MeshData, make = toManifold): Promise<MeshData> => {
+  const solid = make(await loadManifold(), mesh);
   try {
     return fromManifold(solid);
   } finally {
@@ -73,8 +76,8 @@ describe('operations on a surface whose parts share space', () => {
     ['overlap in two solids that do', 12_000 - 1200 - 100, [halfway, flipped(box([10, 10, 10], 1, [-3, 0, 0])), flipped(box([10, 10, 10], 1, [-3, 5, 0]))]],
   ])('are exact where cavities %s', async (_which, space, parts) => {
     const surface = mergeMeshes(parts);
-    expect(signedVolume(await solidOf(surface))).toBeCloseTo(space, 1);
-    expect(measureMesh(surface).volumeMm3! / space).toBeCloseTo(1, 2);
+    expect(signedVolume(await solidOf(surface, toSpace))).toBeCloseTo(space, 1);
+    for (const same of [surface, await solidOf(surface)]) expect(measureMesh(same).volumeMm3! / space).toBeCloseTo(1, 2);
   });
 
   it('do without a solid that lies in another one, and keep one in a cavity', async () => {
@@ -89,24 +92,150 @@ describe('operations on a surface whose parts share space', () => {
     const random = randomizer(3);
     const near = (size: number): number => 2 * (random() - 0.5) * size;
     let sharing = 0;
+    let reaching = 0;
     for (let n = 0; n < 60; n++) {
       // In every other case walls and edges coincide
       const at = (x: number, y: number, z: number): Vec3 => [x, y, z].map((v) => (n % 2 ? v : Math.round(v))) as Vec3;
       const shape = (size: number, center: Vec3): MeshData =>
         random() < 0.6 ? box(at(size, size * (0.7 + random()), size), 1 + Math.floor(2 * random()), center) : icosphere(0.6 * size, 4, center);
-      const parts = [shape(20, [0, 0, 0])];
-      if (random() < 0.7) parts.push(shape(20, at(near(14), near(6), near(6))));
-      for (let k = Math.floor(3 * random()); k > 0; k--) parts.push(flipped(shape(6, at(near(5), near(5), near(5)))));
-      if (random() < 0.5) parts.push(shape(4, at(near(9), near(9), near(9))));
-      const surface = mergeMeshes(parts);
+      const solids = [shape(20, [0, 0, 0])];
+      const cavities: MeshData[] = [];
+      if (random() < 0.7) solids.push(shape(20, at(near(14), near(6), near(6))));
+      for (let k = Math.floor(3 * random()); k > 0; k--) cavities.push(flipped(shape(6, at(near(5), near(5), near(5)))));
+      if (n % 3 === 0) cavities.push(flipped(box([6, 6, 6], 1, at(-8.2 + near(0.4), near(4), near(4))))); // reaches out on the left
+      if (random() < 0.5) solids.push(shape(4, at(near(9), near(9), near(9))));
+      const surface = mergeMeshes([...solids, ...cavities]);
+      if (!checkSolidity(surface).solid) continue; // a cavity that is mostly outside is a part that is inside out
       if (share(surface)) sharing++;
-      const [before, after] = [treeOf(surface), treeOf(await solidOf(surface))];
+      const [before, filled, after, space] = [surface, mergeMeshes(solids), await solidOf(surface), await solidOf(surface, toSpace)].map(treeOf);
       for (let i = 0; i < 100; i++) {
-        const point: Vec3 = [near(26), near(20), near(20)];
-        expect(windingNumber(after, ...point), `${n}: ${point.join()}`).toBe(Number(windingNumber(before, ...point) > 0));
+        const point: Vec3 = i % 4 ? [near(26), near(20), near(20)] : [near(2) - 11, near(8), near(8)];
+        const times = windingNumber(before, ...point);
+        const where = `${n}: ${point.join()}`;
+        expect(windingNumber(space, ...point), where).toBe(Number(times > 0));
+        // What a cavity has outside of all solids stays as it is in the surface
+        const outside = times < 0 && windingNumber(filled, ...point) === 0;
+        if (outside) reaching++;
+        expect(windingNumber(after, ...point), where).toBe(outside ? -1 : Number(times > 0));
       }
     }
     expect(sharing).toBeGreaterThan(30);
+    expect(reaching).toBeGreaterThan(5);
+  });
+
+  it('change nothing on the other side of a skull whose inner surface reaches out there, and measure what they remove', async () => {
+    const inner = flipped(icosphere(75, 30, [10.3, 0, 0]));
+    const skull = mergeMeshes([icosphere(85, 30), inner]);
+    const at: Vec3 = [-85, 0, 0];
+    const { mesh, removedMm3 } = await subtractTools(skull, [{ kind: 'capsule', a: at, b: at, radius: 5 }]);
+    const after = new Set(triangles(mesh));
+    const gone = triangles(skull).filter((triangle) => !after.has(triangle));
+    expect(gone.length).toBeGreaterThan(0);
+    for (const corners of gone) expect(corners.split(' ').some((corner) => Math.hypot(...corner.split(',').map((v, k) => Number(v) - at[k])) < 12)).toBe(true);
+    expect((measureMesh(skull).volumeMm3! - measureMesh(mesh).volumeMm3!) / removedMm3).toBeCloseTo(1, 1);
+    // Where it reaches out there is no bone that a tool could remove
+    const there: ToolSolid = { kind: 'capsule', a: [85.15, 0, 0], b: [85.15, 0, 0], radius: 0.1 };
+    await expect(subtractTools(skull, [there])).rejects.toThrow('does not touch this object');
+    const wide = await subtractTools(skull, [{ ...there, radius: 30 }]);
+    const wall = await subtractTools(mergeMeshes([icosphere(85, 30)]), [{ ...there, radius: 30 }]);
+    expect(wide.removedMm3).toBeGreaterThan(0);
+    expect(wide.removedMm3).toBeLessThan(wall.removedMm3);
+  });
+
+  it('open no wall that a cavity lies flush with, also where cavities overlap there', async () => {
+    const block = box([40, 40, 40], 2);
+    const side = (mesh: MeshData): number => triangles(mesh).filter((corners) => corners.split(' ').every((corner) => corner.startsWith('20,'))).length;
+    const front: ToolSolid = { kind: 'capsule', a: [-20, 0, 0], b: [-20, 0, 0], radius: 4 };
+    const taken = (await subtractTools(block, [front])).removedMm3;
+    for (const cavities of [[box([6, 20, 20], 1, [17, 0, 0])], [box([6, 20, 20], 1, [17, -4, 0]), box([6, 20, 20], 1, [17, 4, 0])], [box([6, 20, 20], 1, [17.5, -4, 0]), box([6, 20, 20], 1, [17, 4, 0])]]) {
+      const surface = mergeMeshes([block, ...cavities.map(flipped)]);
+      const { mesh, removedMm3 } = await subtractTools(surface, [front]);
+      expect(removedMm3).toBeCloseTo(taken, 3);
+      const outer = triangles(block).filter((corners) => corners.split(' ').every((corner) => corner.startsWith('20,')));
+      const kept = new Set(triangles(mesh));
+      expect(outer.length).toBeGreaterThan(0);
+      expect(outer.every((corners) => kept.has(corners))).toBe(true);
+      expect(side(mesh)).toBeGreaterThanOrEqual(outer.length);
+    }
+  });
+
+  it('take little longer for a tree of hundreds of tubes than the kernel needs to unite them', async () => {
+    const random = randomizer(5);
+    const tubes = Array.from({ length: 200 }, (_, i) => translated(tube(2 + 2 * random(), 40, 24, 5, true), [(i % 20) * 4, Math.floor(i / 20) * 4, 20 * random()]));
+    const tree = mergeMeshes(tubes);
+    const wasm = await loadManifold();
+    // By processor time: other programs run on the same machine
+    const timed = <T,>(run: () => T): [T, number] => {
+      const began = process.cpuUsage();
+      const result = run();
+      const { user, system } = process.cpuUsage(began);
+      return [result, user + system];
+    };
+    const each = tubes.map((one) => toManifold(wasm, one));
+    const [united, alone] = timed(() => {
+      const all = wasm.Manifold.union(each);
+      all.volume();
+      return all;
+    });
+    const [solid, took] = timed(() => toManifold(wasm, tree));
+    expect(solid.volume() / united.volume()).toBeCloseTo(1, 5);
+    for (const made of [solid, united, ...each]) made.delete();
+    expect(took / alone).toBeLessThan(5);
+  });
+});
+
+describe('solids of one file that share space and edges', () => {
+  /** The surface of cubes of 4 mm on one grid */
+  const onGrid = (...cubes: Vec3[]): MeshData => {
+    const filled = new Set(cubes.map(String));
+    const corners = cubes.flatMap((cube) => [0, 1, 2].flatMap((axis) => [0, 1].flatMap((side) => {
+      if (filled.has(cube.map((v, k) => (k === axis ? v + 2 * side - 1 : v)).join())) return [];
+      const at = (u: number, v: number): Vec3 => [0, 1, 2].map((k) => 4 * (cube[k] + (k === axis ? side : k === (axis + 1) % 3 ? u : v))) as Vec3;
+      return side ? [at(0, 0), at(1, 0), at(1, 1), at(0, 0), at(1, 1), at(0, 1)] : [at(0, 0), at(1, 1), at(1, 0), at(0, 0), at(0, 1), at(1, 1)];
+    })));
+    return weldExact({ positions: Float32Array.from(corners.flat()), indices: Uint32Array.from(corners, (_, i) => i) });
+  };
+  const bar = onGrid(...[0, 1, 2, 3, 4, 5, 6].map((x): Vec3 => [x, 1, 1]));
+  // One leg goes around the bar along lines of the grid. The other one is a little beside them.
+  const legs = warped(onGrid(...[1, 5].flatMap((x) => [0, 1, 2].flatMap((y) => [0, 1, 2].map((z): Vec3 => [x, y, z]))), ...[2, 3, 4].map((x): Vec3 => [x, 0, 3]), [1, 0, 3], [5, 0, 3]), (x, y, z) => (x > 16 ? [x + 0.7, y + 0.4, z + 0.3] : [x, y, z]));
+  const file = weldExact(mergeMeshes([bar, legs]));
+  const space = signedVolume(bar) + signedVolume(legs) - 2 * 64;
+  const inOrderOf = (seed: number): MeshData => {
+    const random = randomizer(seed);
+    const order = Array.from({ length: file.indices.length / 3 }, (_, t) => ({ t, at: random() })).sort((a, b) => a.at - b.at);
+    return { positions: file.positions, indices: Uint32Array.from(order.flatMap(({ t }) => [...file.indices.subarray(3 * t, 3 * t + 3)])) };
+  };
+
+  it('are parts of their own, and what they share counts once', async () => {
+    expect(file.positions.length).toBeLessThan(bar.positions.length + legs.positions.length);
+    const sizes = [...measureParts(file).volume];
+    expect(sizes).toHaveLength(2);
+    expect(sizes[0]).toBeCloseTo(signedVolume(bar), 3);
+    for (const surface of [file, repairMesh(file).mesh]) {
+      expect(signedVolume(await solidOf(surface))).toBeCloseTo(space, 2);
+      const { mesh, removedMm3 } = await subtractTools(surface, [{ kind: 'frustum', a: [-5, 6, 6], b: [35, 6, 6], radiusA: 1, radiusB: 1 }]);
+      expect(removedMm3 / (Math.PI * 28)).toBeCloseTo(1, 1);
+      expect(signedVolume(mesh) + removedMm3).toBeCloseTo(space, 2);
+    }
+  });
+
+  it('are refused where nothing tells which triangles belong together, and never counted twice', async () => {
+    let refused = 0;
+    for (let seed = 1; seed <= 12; seed++) {
+      const surface = inOrderOf(seed);
+      const { mesh, report } = repairMesh(surface);
+      if (!report.notToldApart) {
+        for (const told of [surface, mesh]) expect(signedVolume(await solidOf(told)), String(seed)).toBeCloseTo(space, 2);
+        continue;
+      }
+      refused++;
+      expect(mesh).toBe(surface);
+      await expect(solidOf(surface)).rejects.toThrow('overlap and share edges, and nothing in it tells them apart. Use Rebuild closed');
+      // The way out that the message names
+      if (refused === 1) expect(signedVolume(await solidOf(makeWatertight(surface, { voxelMm: 0.5 }).mesh)) / space).toBeCloseTo(1, 1);
+    }
+    expect(refused).toBeGreaterThan(0);
+    expect(refused).toBeLessThan(12);
   });
 });
 

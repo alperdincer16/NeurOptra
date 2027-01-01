@@ -139,8 +139,12 @@ export function fromVersion({ area_cm2, volume_ml, quality }: Pick<MeshVersion, 
 /** An open surface has no volume that could be wrong. */
 const isComplete = (size: Size | null): boolean => size !== null && (size.volumeMm3 === null || size.overlapMm3 !== undefined);
 
-/** What is still wrong in a volume of the server that had to lose `shared` and has lost `takenOff`. Both are estimates, so a small difference between them is none. */
-const stillCounted = (shared: number, takenOff = 0): number => (Math.abs(shared - takenOff) < 0.1 * Math.abs(takenOff) ? 0 : shared - takenOff);
+/**
+ * What is still wrong in a volume of the server that had to lose `shared` and has lost `takenOff`. Both are estimates,
+ * and the grid here can miss what the server found. So a small difference between them is none.
+ */
+const stillCounted = (shared: number, { volumeMm3, takenOffMm3: takenOff = 0 }: Size): number =>
+  takenOff && Math.abs(shared - takenOff) < Math.max(0.1 * Math.abs(takenOff), (volumeMm3 ?? 0) / 1000) ? 0 : shared - takenOff;
 
 /** Computes what is not known yet about the size of an object. */
 export async function measureObject(object: Placed): Promise<Size | null> {
@@ -155,7 +159,7 @@ export async function measureObject(object: Placed): Promise<Size | null> {
     const measured = await background.measure(scaled(object.transform) ? transformMesh(data, object.transform) : data);
     // The figures of the server stay. They count what parts share once as well, unless the server could not tell.
     const { overlapMm3, insideOut, sharedMm3, sharedCavityMm3 } = measured;
-    const wrong = known ? stillCounted(sharedMm3 - sharedCavityMm3, known.takenOffMm3) : 0;
+    const wrong = known ? stillCounted(sharedMm3 - sharedCavityMm3, known) : 0;
     const size = known ? { ...known, overlapMm3: overlapMm3 + wrong, insideOut, ...(!wrong && { sharedMm3, sharedCavityMm3 }) } : measured;
     useMeasures.setState((s) => ({ sizes: { ...s.sizes, [key]: size } }));
     return size;
@@ -181,6 +185,10 @@ const isSeen = (volumeMm3: number | null, mm3: number): boolean => volumeMm3 !==
 /** Whether the volume is another figure than the space inside the surface. */
 export const isInexact = ({ volumeMm3, overlapMm3 = 0 }: Size): boolean => isSeen(volumeMm3, overlapMm3);
 
+/** Whether the area includes walls that parts have inside of each other. The first cut takes them out. */
+export const hasWallsInside = ({ sharedMm3 = 0, sharedCavityMm3 = 0, takenOffMm3 }: Size): boolean =>
+  takenOffMm3 === undefined ? sharedMm3 > 0 || sharedCavityMm3 > 0 : takenOffMm3 !== 0;
+
 /** What to say next to a volume about parts that overlap or are inside out, as far as that changes the figure: what changes it most comes first. Only with `isInexact` something is wrong. */
 export function overlapNote({ volumeMm3, overlapMm3 = 0, insideOut, sharedMm3 = 0, sharedCavityMm3 = 0 }: Size): string | null {
   const about = (mm3: number): string => `about ${Math.abs(mm3) < 10 ? `${Math.abs(mm3).toFixed(1)} mm³` : formatVolume(Math.abs(mm3))}`;
@@ -188,11 +196,11 @@ export function overlapNote({ volumeMm3, overlapMm3 = 0, insideOut, sharedMm3 = 
     : overlapMm3 > 0 ? `Parts of this surface overlap: ${about(overlapMm3)} counts more than once in the volume.`
     : `Cavities of this surface overlap or reach out of it: the volume is ${about(overlapMm3)} too small.`;
   const notes: [number, string][] = [
-    [Math.abs(overlapMm3), wrong],
+    [overlapMm3, wrong],
     [sharedMm3, `Parts of this surface overlap by ${about(sharedMm3)}. This space is counted once.`],
     [sharedCavityMm3, `Cavities of this surface overlap or reach out of it by ${about(sharedCavityMm3)}. The volume takes this into account.`],
   ];
-  return notes.filter(([mm3]) => isSeen(volumeMm3, mm3)).sort(([a], [b]) => b - a).map(([, text]) => text).join(' ') || null;
+  return notes.filter(([mm3]) => isSeen(volumeMm3, mm3)).sort(([a], [b]) => Math.abs(b) - Math.abs(a)).map(([, text]) => text).join(' ') || null;
 }
 
 // ---------------------------------------------------------- extent of resection

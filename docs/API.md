@@ -446,8 +446,9 @@ quality: object, deviation: {max_mm, mean_mm, tolerance_mm}|null, created_at, cr
 * `volume_ml` is null when the surface is not closed. All metrics are recomputed by the server. Space that parts
   of the surface share counts once, and what cavities share or have outside of the surface is taken off once.
   `quality.overlap_mm3` says how much was taken off for that, below 0 when the cavities make the larger part: an
-  estimate, mostly less than 0.1 % off. Parts that are inside out are not corrected. It is missing when nothing was found, and null when it could not be measured. Then
-  `volume_ml` may count that space more than once, and `quality.notes` says so.
+  estimate, mostly less than 0.1 % off. It is missing when nothing was found, and null when it could not be
+  measured. Then `volume_ml` may count that space more than once, and `quality.notes` says so. Solids that only
+  share a point are parts of their own. Parts that are inside out are not corrected.
 * `deviation` compares an `original` version with the voxel surface and an `edited` one with the original. It
   is null for what a plan has made, which is meant to differ, for the `original` version of an imported surface,
   and for a version that could not be compared within 60 seconds; `quality.notes` says so then.

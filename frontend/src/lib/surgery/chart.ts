@@ -7,6 +7,7 @@
  * map has walls that run towards the apex: perpendicular to a surface that curves around it.
  */
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
+import { measureParts, type PartSizes } from '@/lib/geometry/outward';
 import { bvhOf } from '@/workstation/engine/mesh-prep';
 import { add, along, centroid, cross, dist, dot, normalize, norm, perpendicular, scale, sub } from '@/lib/vec';
 import * as THREE from 'three';
@@ -66,6 +67,10 @@ export const fromChart = (chart: Chart, u: number, v: number, r: number): Vec3 =
 const ray = new THREE.Ray();
 /** A stretch of a ray inside a closed surface, by distance from the origin, with the triangles through which the ray enters it, null when it begins inside, and leaves it */
 export interface Stretch { from: number; to: number; entry: number | null; face: number }
+/**
+ * Parts that overlap have walls inside of each other. They do not end a stretch: it begins where the
+ * line enters the first part and ends where it leaves the last one. A cavity takes one off.
+ */
 export function solidStretches(mesh: MeshData, origin: Vec3, direction: Vec3, limit = Infinity): Stretch[] {
   ray.origin.set(...origin);
   ray.direction.set(...direction);
@@ -73,21 +78,38 @@ export function solidStretches(mesh: MeshData, origin: Vec3, direction: Vec3, li
     .raycast(ray, THREE.DoubleSide)
     .map((h) => ({ t: h.distance, face: h.faceIndex!, enter: normalAt(mesh, h.faceIndex!, direction) < 0 }))
     .sort((a, b) => a.t - b.t);
+  // Where no walls lie inside, the ray enters and leaves in turn. One through an edge meets both triangles.
+  const takesTurns = hits.every(({ t, enter }, i) => !i || enter !== hits[i - 1].enter || t - hits[i - 1].t < 1e-5);
+  const parts = takesTurns ? null : closedParts(mesh);
+  const partOf = (face: number): number => (parts ? parts.ofTriangle[face] : 0);
+  const count = (face: number, isInside: boolean): number => Number(isInside) - Number(!!parts && parts.volume[partOf(face)] < 0);
+  const counts = new Map<number, number>();
+  for (const { face, enter } of hits) if (!counts.has(partOf(face))) counts.set(partOf(face), count(face, !enter));
+  let times = [...counts.values()].reduce((a, b) => a + b, 0);
   const out: Stretch[] = [];
-  let from: { t: number; face: number } | null = null;
-  for (let i = 0; i < hits.length; i++) {
-    const { t, face, enter } = hits[i];
-    // A ray through an edge meets both triangles.
-    if (i && t - hits[i - 1].t < 1e-5 && enter === hits[i - 1].enter) continue;
-    if (enter) from ??= { t, face };
-    else {
-      // Leaving without having entered: the origin lies inside.
-      if (from || !out.length) out.push({ from: from?.t ?? 0, to: t, entry: from?.face ?? null, face });
+  let from: { t: number; face: number | null } | null = times > 0 ? { t: 0, face: null } : null;
+  for (const { t, face, enter } of hits) {
+    const now = count(face, enter);
+    times += now - counts.get(partOf(face))!;
+    counts.set(partOf(face), now);
+    if (times > 0) from ??= { t, face };
+    else if (from) {
+      out.push({ from: from.t, to: t, entry: from.face, face });
       from = null;
     }
     if (t > limit) break;
   }
   return out;
+}
+const partsKnown = new WeakMap<MeshData, PartSizes | null>();
+/** Null where a part is open: it has no inside that could be counted */
+function closedParts(mesh: MeshData): PartSizes | null {
+  let parts = partsKnown.get(mesh);
+  if (parts === undefined) {
+    const sizes = measureParts(mesh);
+    partsKnown.set(mesh, (parts = sizes.closed.includes(0) ? null : sizes));
+  }
+  return parts;
 }
 /** Stretches of a ray inside a closed surface, by distance from the origin. */
 export const solidIntervals = (mesh: MeshData, origin: Vec3, direction: Vec3, limit = Infinity): [number, number][] =>

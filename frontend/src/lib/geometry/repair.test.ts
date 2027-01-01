@@ -139,14 +139,36 @@ describe('repairMesh', () => {
       expect(repairMesh(repaired, { fillHolesUpToPerimeterMm: 60 }).report, name).toEqual(nothing);
     }
   });
-  it('leaves a solid as it was that it would open, and says so', () => {
+  it('opens no solid by taking away a wall on its corners, whichever way it faces', () => {
     const cube = weldExact(box([10, 10, 10]));
-    // two such pairs on corners of the cube, one of them in its face
-    const mesh = append(cube, [], [0, 1, 3, 0, 3, 1, 0, 1, 2, 0, 2, 1]);
-    expect(checkSolidity(mesh).solid).toBe(true);
-    const { mesh: repaired, report } = repairMesh(mesh, { fillHolesUpToPerimeterMm: 60 });
-    expect(repaired).toBe(mesh);
-    expect(report).toEqual({ ...nothing, leftAsItWas: true });
+    for (const solid of [cube, flipped(cube)]) {
+      // two such pairs on corners of the cube, one of them in its face
+      const mesh = append(solid, [], [0, 1, 3, 0, 3, 1, 0, 1, 2, 0, 2, 1]);
+      const { mesh: repaired, report } = repairMesh(mesh, { fillHolesUpToPerimeterMm: 60 });
+      expect(checkSolidity(repaired)).toEqual({ solid: true, problem: null });
+      expect(signedVolume(repaired)).toBeCloseTo(1000, 3);
+      expect(report).toEqual({ ...nothing, removedDuplicateTriangles: 4, flippedTriangles: solid === cube ? 0 : 12 });
+    }
+  });
+  it('removes solids that are there twice and keeps one of each, also with more walls on them', () => {
+    const ball = icosphere(10, 8);
+    const [a, b, c] = ball.indices;
+    const both = mergeMeshes([append(ball, [], [a, b, c, a, c, b]), icosphere(5, 6, [30, 0, 0])]);
+    const { mesh, report } = repairMesh(mergeMeshes([both, both]));
+    expect(report).toEqual({ ...nothing, removedDuplicateTriangles: both.indices.length / 3 + 2 });
+    expect(signedVolume(mesh)).toBeCloseTo(signedVolume(both), 2);
+  });
+  it('leaves a closed surface as it was when it would enclose something else, and says so', () => {
+    const shell = mergeMeshes([icosphere(12, 6), flipped(icosphere(9, 5))]);
+    // Of the two shells at one place only the cavities are equal. Without its own, one of them would fill that of the other.
+    const beside = { positions: shell.positions.map((v, i) => (i < 30 ? v + 0.012 : v)), indices: shell.indices };
+    const twice = mergeMeshes([shell, beside]);
+    expect(repairMesh(twice, { fillHolesUpToPerimeterMm: 60 })).toEqual({ mesh: twice, report: { ...nothing, leftAsItWas: true } });
+    // Only a part that is inside out is turned
+    const small = icosphere(3, 3, [40, 0, 0]);
+    const { mesh, report } = repairMesh(mergeMeshes([twice, flipped(small)]));
+    expect(report).toEqual({ ...nothing, flippedTriangles: small.indices.length / 3, leftAsItWas: true });
+    expect(signedVolume(mesh)).toBeCloseTo(signedVolume(twice) + signedVolume(small), 2);
   });
   it('closes holes up to a perimeter', () => {
     const open = tube(5, 20, 24, 20);

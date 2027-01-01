@@ -1,7 +1,7 @@
 /**
  * Which triangles belong together where more than two meet at an edge, and which way they face.
  */
-import { isCollapsed, NONE, nextCorner, previousCorner, type EdgeTable } from './connectivity';
+import { DisjointSets, isCollapsed, NONE, nextCorner, previousCorner, type EdgeTable } from './connectivity';
 import { doubleArea } from './triangles';
 
 export interface Seams {
@@ -9,6 +9,8 @@ export interface Seams {
   readonly partner: Uint32Array;
   /** 1 for triangles that must be turned over */
   readonly flip: Uint8Array;
+  /** 1 for triangles of solids that share space with another one at an edge that they have in common */
+  readonly sharing: Uint8Array;
 }
 
 /**
@@ -16,7 +18,8 @@ export interface Seams {
  * way, as few as possible by area; with `mayFlip` false they are only paired.
  *
  * Where an even number of triangles meets and they alternately open and close solid wedges, as
- * where two solids touch, each wedge gets its two sides. Elsewhere, as where a membrane is
+ * where two solids touch, each wedge gets its two sides. Where solids share space at an edge that
+ * they have in common, each of them stays closed by itself. Elsewhere, as where a membrane is
  * attached to a surface, those pairs are chosen that continue each other most smoothly along
  * the whole junction line, and the rest ends there with a rim. A one-sided surface such as a
  * Moebius strip is cut open somewhere, since its triangles cannot all face the same way.
@@ -56,6 +59,9 @@ class SeamSolver {
   /** Sets of patches whose orientation depends on each other: parent and whether they face opposite ways */
   private readonly parent: number[] = [];
   private readonly opposite: number[] = [];
+  /** Patches of one solid, as far as the places tell where solids share space */
+  private solids = new DisjointSets(0);
+  private readonly sharing = new Set<number>();
 
   constructor(
     private readonly positions: Float32Array,
@@ -71,16 +77,23 @@ class SeamSolver {
   solve(): Seams {
     this.pairOrdinaryEdges();
     // With no junction and nothing to turn, there is nothing to decide
-    if (!this.mayFlip && !this.table.edgeUse.some((use) => use > 2)) return { partner: this.partner, flip: this.flip };
+    if (!this.mayFlip && !this.table.edgeUse.some((use) => use > 2)) return this.seams();
     this.findPatches();
     const junctions = this.findJunctions();
     if (junctions.length > 0) {
       for (const group of this.groupUnbalanced(junctions)) this.choosePairs(group);
       this.flipPatches();
+      this.solids = new DisjointSets(this.patchArea.length);
+      for (const junction of junctions) this.pairSharing(junction);
       for (const junction of junctions) this.pairAt(junction);
     }
     if (this.mayFlip) this.cutOneSided();
-    return { partner: this.partner, flip: this.flip };
+    return this.seams();
+  }
+
+  private seams(): Seams {
+    const { partner, flip, patch, sharing } = this;
+    return { partner, flip, sharing: Uint8Array.from(patch, (number) => Number(sharing.has(number))) };
   }
 
   private cutOneSided(): void {
@@ -312,17 +325,78 @@ class SeamSolver {
 
   // ---- final pairing --------------------------------------------------------------------
 
+  private directionsAt({ corners }: Junction): number[] {
+    const { indices, flip } = this;
+    return corners.map((c) => (indices[c] === indices[corners[0]] ? 1 : -1) * (flip[Math.floor(c / 3)] ? -1 : 1));
+  }
+
+  /**
+   * With growing angle, -1 enters a solid wedge and +1 leaves it. Where faces coincide, the wedge before them ends first.
+   * Of faces that coincide and face the same way, the first counts as the one farther in, at all edges alike.
+   */
+  private around({ corners, angle }: Junction, direction: number[]): number[] {
+    return corners.map((_, i) => i).sort((i, j) => angle[i] - angle[j] || direction[j] - direction[i] || direction[i] * (i - j));
+  }
+
+  /**
+   * Where wedges lie over each other, the angles do not tell which sides belong to one solid: the
+   * surfaces can cross along the edge. Those of one patch do, and the triangles of a solid follow
+   * each other in a file.
+   */
+  private pairSharing(junction: Junction): void {
+    const { partner, solids } = this;
+    const { corners, patches } = junction;
+    const direction = this.directionsAt(junction);
+    let depth = 0;
+    const depths = this.around(junction, direction).map((i) => (depth -= direction[i]));
+    if (depth !== 0 || Math.max(...depths) - Math.min(...depths) < 2) return;
+    this.pairWithinSolids(junction);
+    for (let i = 0; i < corners.length; i++) {
+      if (partner[corners[i]] !== NONE) continue;
+      const j = corners.findIndex((c, other) => partner[c] === NONE && direction[other] !== direction[i]);
+      this.join(corners[i], corners[j]);
+      solids.union(patches[i], patches[j]);
+    }
+    for (const patch of patches) this.sharing.add(patch);
+  }
+
+  /** Gives each wedge of each solid its two sides */
+  private pairWithinSolids(junction: Junction): void {
+    const direction = this.directionsAt(junction);
+    const solid = junction.patches.map((patch) => this.solids.find(patch));
+    const order = this.around(junction, direction);
+    for (const one of new Set(solid)) {
+      const own = order.filter((i) => solid[i] === one);
+      if (own.reduce((sum, i) => sum + direction[i], 0) === 0) this.pairWedges(junction, direction, own);
+    }
+  }
+
+  private pairWedges({ corners }: Junction, direction: number[], order: number[]): void {
+    const open: number[] = [];
+    for (let round = 0; round < 2; round++) {
+      for (const i of order) {
+        if (this.partner[corners[i]] !== NONE) continue;
+        if (direction[i] > 0) {
+          if (open.length > 0) this.join(corners[i], corners[open.pop()!]);
+        } else if (round === 0) {
+          open.push(i);
+        }
+      }
+    }
+  }
+
+  private join(c: number, d: number): void {
+    this.partner[c] = d;
+    this.partner[d] = c;
+  }
+
   private pairAt(junction: Junction): void {
-    const { indices, partner, flip } = this;
+    const { partner } = this;
     const { corners, angle, group } = junction;
-    const a = indices[corners[0]];
-    const direction = corners.map((c) => (indices[c] === a ? 1 : -1) * (flip[Math.floor(c / 3)] ? -1 : 1));
+    const direction = this.directionsAt(junction);
     const isFree = (i: number, j: number): boolean =>
       partner[corners[i]] === NONE && partner[corners[j]] === NONE && (!this.mayFlip || direction[i] !== direction[j]);
-    const join = (i: number, j: number): void => {
-      partner[corners[i]] = corners[j];
-      partner[corners[j]] = corners[i];
-    };
+    const join = (i: number, j: number): void => this.join(corners[i], corners[j]);
     if (group) {
       for (const [first, second] of group.pairs) {
         const pair = this.smoothest(junction, first, second, isFree);
@@ -344,19 +418,8 @@ class SeamSolver {
         join(best.i, best.j);
       }
     }
-    // With growing angle, -1 enters a solid wedge and +1 leaves it. Where faces coincide, the wedge before them ends first.
-    // Of faces that coincide and face the same way, the first counts as the one farther in, at all edges alike.
-    const order = corners.map((_, i) => i).sort((i, j) => angle[i] - angle[j] || direction[j] - direction[i] || direction[i] * (i - j));
-    const open: number[] = [];
-    for (let round = 0; round < 2; round++) {
-      for (const i of order) {
-        if (partner[corners[i]] !== NONE) continue;
-        if (direction[i] > 0) {
-          if (open.length > 0) join(i, open.pop()!);
-        } else if (round === 0) {
-          open.push(i);
-        }
-      }
-    }
+    // Solids that share space elsewhere can go around the whole edge together, which looks as if they touched
+    if (junction.patches.some((patch) => this.sharing.has(patch))) this.pairWithinSolids(junction);
+    this.pairWedges(junction, direction, this.around(junction, direction));
   }
 }

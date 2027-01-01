@@ -50,7 +50,7 @@ export const surgery: HelpTopic = {
     {
       id: 'drill',
       title: 'Drill bone',
-      body: <p>Hold the <strong>Drill</strong> on the bone; if you keep still, it goes deeper. Burr, diameter and a depth limit are on the right. Choose there what you are drilling, for example the sphenoid wing: the name goes into the step and the report together with the removed volume. The depth limit counts in 3D, along your line of sight; it does not apply on slices. With <strong>All bone</strong> the drill cuts nothing else, so watch the slices for what lies behind the bone. With <strong>Selected</strong> it cuts the structure that you have selected, whatever that is, and the step and the report name that structure.</p>,
+      body: <p>Hold the <strong>Drill</strong> on the bone; if you keep still, it goes deeper. Once it is through, it stops: release and press again to drill what lies behind. Burr, diameter and a depth limit are on the right. Choose there what you are drilling, for example the sphenoid wing: the name goes into the step and the report together with the removed volume. The depth limit counts in 3D, along your line of sight, and parts of the bone that overlap count as one. It does not apply on slices. With <strong>All bone</strong> the drill cuts nothing else, so watch the slices for what lies behind the bone. With <strong>Selected</strong> it cuts the structure that you have selected, whatever that is, and the step and the report name that structure.</p>,
     },
     {
       id: 'resection',

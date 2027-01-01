@@ -3,10 +3,10 @@ import { toast } from '@/components/ui';
 import type { StageObject, Vec3 } from '@/lib/api/types';
 import type { ToolSolid } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
-import { limitedBite, type Bite } from '@/lib/surgery/depth';
-import { along, dist, dot, frameMatrix, multiply, normalize, scale, sub, transformPoint } from '@/lib/vec';
+import { BRIDGE_MM, limitedBite, type Bite } from '@/lib/surgery/depth';
+import { along, dist, dot, frameMatrix, multiply, norm, normalize, scale, sub, transformPoint } from '@/lib/vec';
 import { aimAt, live } from '../engine/live';
-import type { Capsule } from '../engine/scene-renderer';
+import type { Capsule, PickHit } from '../engine/scene-renderer';
 import { applyBox, applyCorridor, clearAccess, placeBox, setBox, showCorridor, useSpineBox } from '../state/access';
 import { tissueOf, type Tissue } from '../state/anatomy';
 import { findMesh, useCase } from '../state/case';
@@ -39,7 +39,7 @@ function contact(pane: ScenePane, x: number, y: number, targets: string[]): Cont
     const removed = live.objects.get(meshId)?.carve ?? [];
     for (let i = 0; i < hits.length; i++) {
       if (hits[i].back) continue;
-      const leaves = hits.slice(i + 1).find((h) => h.back)?.distance ?? Infinity;
+      const leaves = leavesAt(hits, i);
       let at = hits[i].distance;
       let normal = hits[i].normal;
       // A line that has left a hole does not enter it again.
@@ -57,6 +57,24 @@ function contact(pane: ScenePane, x: number, y: number, targets: string[]): Cont
     }
   }
   return best;
+}
+/** Where a line that meets a surface comes out of it. Parts that overlap have walls inside of each other. */
+function leavesAt(hits: PickHit[], first: number): number {
+  let inside = 0;
+  for (let i = first; i < hits.length; i++) {
+    const { back, distance } = hits[i];
+    // A line through an edge meets both triangles.
+    if (i > first && back === hits[i - 1].back && distance - hits[i - 1].distance < 1e-5) continue;
+    inside += back ? -1 : 1;
+    if (!inside) return distance;
+  }
+  return Infinity;
+}
+/** Whether a point lies so far behind another one on the line of sight that it is on other bone. The surface may fall away to the side. */
+function isFarBehind(point: Vec3, last: Vec3, sight: Vec3): boolean {
+  const way = sub(point, last);
+  const deeper = dot(way, sight);
+  return deeper > BRIDGE_MM + 2 * norm(along(way, sight, -deeper));
 }
 function onAxis({ a, b }: Capsule, p: Vec3): Vec3 {
   const ab = sub(b, a);
@@ -76,6 +94,8 @@ function leaveCapsule(c: Capsule, origin: Vec3, direction: Vec3, from: number): 
 interface Held {
   p: ToolPointer;
   last: Vec3 | null;
+  /** Where it touched last in 3D */
+  touched: Vec3 | null;
   timer: ReturnType<typeof setInterval>;
 }
 interface Handpiece { id: 'drill' | 'resect'; meant(): StageObject[]; radius(): number; label(meshId: string): string; shape(center: Vec3, last: Vec3 | null, axis: Vec3): ToolSolid; depth(): number; missing: string }
@@ -99,8 +119,9 @@ const named = (meshId: string, verb: string, tissue: Tissue, usual: string): str
 };
 
 const DRILL_HINT = 'Hold on the bone to drill; keep still to go deeper. Drag beside it to turn the view. Shift+wheel changes the size.';
-/** While a depth limit is set: why the drill does not cut where it is held, or that it cuts there without a limit */
+/** Why the drill does not cut where it is held, or that it cuts there without the depth limit that is set */
 const LIMIT_HINTS = {
+  behind: 'There is no bone here at the depth of the drill. To drill the bone behind, release and press again.',
   sight: 'Depth limit reached. The depth is measured along the line of sight, from the surface as it was before drilling.',
   slice: 'The depth limit does not apply on slices. The drill cuts where you hold it.',
   loading: 'Loading the surface from before drilling. The depth limit is measured from it.',
@@ -151,9 +172,15 @@ function bite(tool: Handpiece): void {
   } else {
     const touch = contact(p.pane, p.x, p.y, targets);
     if (!touch) return void (held.last = null);
+    axis = p.pane.projection().rayAt(p.x, p.y).direction;
+    // Held still, the drill would go on through the head once it is through the bone.
+    if (tool.id === 'drill' && held.touched && isFarBehind(touch.point, held.touched, axis)) {
+      held.last = null;
+      return void say('behind');
+    }
+    held.touched = touch.point;
     feed = Math.min(radius * 0.5, 1.4);
     center = along(touch.point, touch.normal, radius - feed);
-    axis = p.pane.projection().rayAt(p.x, p.y).direction;
   }
   let made: Bite | null = { center, from: held.last && dist(held.last, center) < radius * 3 ? held.last : null };
   if (limit > 0) {
@@ -225,7 +252,7 @@ for (const piece of HANDPIECES) {
       if (!works() || useCase.getState().readOnly) return false;
       if (p.on === '3d' && !p.hit) return false;
       if (hasNone(piece)) return;
-      held = { p, last: null, timer: setInterval(() => bite(piece), 110) };
+      held = { p, last: null, touched: null, timer: setInterval(() => bite(piece), 110) };
       bite(piece);
     },
     move(p) {

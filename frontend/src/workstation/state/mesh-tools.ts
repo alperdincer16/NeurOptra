@@ -13,7 +13,7 @@ import { findMesh, findSeries, putSegmentation, useCase } from './case';
 import { commitEdit, correctable, editable, followSelection, inWorld, mustNotCorrect, sayLocked, selectedFaces } from './edit';
 import { finalId } from './ids';
 import { withLids } from './lids';
-import { TOLERANCE_MM, useMeasures } from './measures';
+import { TOLERANCE_MM, useMeasures, type Size } from './measures';
 import { baseVersion, busy, commit, placeInStep, replaceReconstruction } from './operations';
 import { isSimulated, setByHand, stageObjectOf, undo, usePlan } from './plan';
 import { hasUnsaved, save } from './sync';
@@ -142,6 +142,7 @@ const describe = (r: RepairReport): string => {
     r.weldedVertices && plural(r.weldedVertices, 'duplicate vertex', 'duplicate vertices'), r.removedDuplicateTriangles && plural(r.removedDuplicateTriangles, 'double triangle'), r.removedDegenerate && plural(r.removedDegenerate, 'degenerate triangle'),
     r.flippedTriangles && plural(r.flippedTriangles, 'turned triangle'), r.resolvedNonManifoldEdges && plural(r.resolvedNonManifoldEdges, 'non-manifold edge'), r.resolvedNonManifoldVertices && plural(r.resolvedNonManifoldVertices, 'non-manifold vertex', 'non-manifold vertices'),
     r.filledHoles && plural(r.filledHoles, 'hole'), r.removedComponents && plural(r.removedComponents, 'loose fragment'),
+    r.removedLoosePieces && `${plural(r.removedLoosePieces, 'loose piece')} that enclosed nothing`,
   ].filter(Boolean);
   return parts.length ? `Repaired: ${parts.join(', ')}.` : '';
 };
@@ -149,21 +150,34 @@ const describe = (r: RepairReport): string => {
 const crossings = (count: number): string => `${plural(count, 'self-intersection')}. Repair cannot remove ${count === 1 ? 'it' : 'them'}, “Rebuild closed” can.`;
 export const repairMesh = (options: { holesMm: number; fragmentsMm3: number }): Promise<void> =>
   change('Repair', 'Repairing', async (data) => {
-    const { mesh, report } = await session().geometry.repair(data, { fillHolesUpToPerimeterMm: options.holesMm, removeComponentsBelowMm3: options.fragmentsMm3 });
-    if (report.leftAsItWas) return { mesh: data, note: 'The surface is closed and has a volume as it is. The repair would have opened it, so nothing was changed.' };
+    const { mesh, report } = await session().geometry.repair(data, { fillHolesUpToPerimeterMm: options.holesMm, removeComponentsBelowMm3: options.fragmentsMm3, removeLoosePieces: true });
+    if (report.leftAsItWas && report.flippedTriangles) return { mesh, note: `${describe(report)} The other steps would have opened the surface or changed its volume, so they were left out.` };
+    if (report.leftAsItWas) return { mesh: data, note: 'The surface is closed and has a volume as it is. The repair would have opened it or changed its volume, so nothing was changed.' };
+    if (report.notToldApart) return { mesh: data, note: 'Parts of this structure overlap and share edges, and nothing in it tells them apart. Nothing was changed. “Rebuild closed” makes one closed surface of them.' };
     const { boundaryLoops, boundaryEdges, selfIntersections } = await session().geometry.quality(mesh, { selfIntersections: true });
     const open = boundaryLoops || boundaryEdges ? `${plural(Math.max(1, boundaryLoops), 'opening')} ${boundaryLoops > 1 ? 'are' : 'is'} left: a hole with a rim longer than ${formatMm(options.holesMm)}, or the outline of a sheet. Raise the limit or use “Fill holes”.` : '';
     const left = [open, selfIntersections ? crossings(selfIntersections) : ''].filter(Boolean).join(' ');
     const note = describe(report);
     return note ? { mesh, note: [note, left].filter(Boolean).join(' ') } : { mesh: data, note: left ? `No other defects. ${left}` : 'No defects found.' };
   }, { compare: true });
+/** Whether one of the largest pieces of a surface is closed. Thicken would make a hollow shell of it. */
+async function hasClosedPart(mesh: MeshData): Promise<boolean> {
+  const { geometry } = session();
+  for (const part of (await geometry.separate(mesh)).slice(0, MOST_PARTS)) if ((await geometry.checkSolid(part)).solid) return true;
+  return false;
+}
 export const fillMeshHoles = (): Promise<void> =>
   change('Fill holes', 'Filling holes', async (data, nearFaces) => {
-    const { mesh, filled } = await session().geometry.fillHoles(data, { nearFaces });
+    const { geometry } = session();
+    const { mesh, filled } = await geometry.fillHoles(data, { nearFaces });
     if (filled) return { mesh, note: `${plural(filled, 'hole')} closed. The new area is interpolated, not anatomy.` };
-    const open = (await session().geometry.measure(data)).volumeMm3 === null && (await session().geometry.quality(data)).boundaryEdges > 0;
-    if (open && nearFaces) return { mesh: data, note: 'There is nothing to close at the selected triangles. A flat sheet encloses nothing; Thicken gives it a volume.' };
-    return { mesh: data, note: open ? 'There are no holes. What is open is the outline of a sheet, which encloses nothing. Select triangles at the outline to close it, or use Thicken to give it a volume.' : 'There are no holes.' };
+    const { boundaryEdges, nonManifoldEdges } = await geometry.quality(data);
+    if (!boundaryEdges || (await geometry.measure(data)).volumeMm3 !== null) return { mesh: data, note: 'There are no holes.' };
+    const none = nearFaces ? 'There is nothing to close at the selected triangles.' : 'There are no holes.';
+    if (nearFaces && (await geometry.fillHoles(data)).filled) return { mesh: data, note: `${none} The holes are elsewhere. Clear the selection to close them.` };
+    if (nonManifoldEdges) return { mesh: data, note: `${none} More than two triangles meet at some edges. Use Repair first.` };
+    if (await hasClosedPart(data)) return { mesh: data, note: `${none} What is open is a sheet beside a closed part, and this structure has no volume while it is there. “Split into loose parts” makes a structure of its own of it.` };
+    return { mesh: data, note: nearFaces ? `${none} A flat sheet encloses nothing; Thicken gives it a volume.` : `${none} What is open is the outline of a sheet, which encloses nothing. Select triangles at the outline to close it, or use Thicken to give it a volume.` };
   }, { region: true });
 /**
  * The corners of a rebuilt surface lie where the lines of its grid pass through the old one, or
@@ -438,8 +452,9 @@ export async function checkSurface(object: StageObject): Promise<void> {
     useMeasures.setState((s) => ({ quality: { ...s.quality, [checkKey({ ...object, version_id: finalId(object.version_id) })]: quality } }));
   });
 }
-/** What is wrong with a surface, in words, worst first. */
-export function findings(q: MeshQuality): { tone: 'ok' | 'warn' | 'danger'; text: string }[] {
+/** What is wrong with a surface, in words, worst first. `size` is what is shown as its size: its volume can still count what parts share more than once, or be missing. */
+export function findings(q: MeshQuality, size: Size | null): { tone: 'ok' | 'warn' | 'danger'; text: string }[] {
+  const allowed = (text: string): string => (size && size.volumeMm3 !== null && size.sharedMm3 !== undefined ? ` ${text}` : '');
   const list: { tone: 'ok' | 'warn' | 'danger'; text: string }[] = [];
   if (q.boundaryLoops) list.push({ tone: 'danger', text: `${plural(q.boundaryLoops, 'open edge loop')}: no volume, no Boolean cuts` });
   if (q.nonManifoldEdges || q.nonManifoldVertices) list.push({ tone: 'danger', text: `${plural(q.nonManifoldEdges + q.nonManifoldVertices, 'non-manifold spot')}` });
@@ -447,8 +462,8 @@ export function findings(q: MeshQuality): { tone: 'ok' | 'warn' | 'danger'; text
   // What these do to the volume decides which of them comes first.
   const space: [number, (typeof list)[number]][] = [];
   if (q.insideOutParts) space.push([-q.overlapMm3, { tone: 'danger', text: `${plural(q.insideOutParts, 'part')} inside out. Repair turns ${q.insideOutParts === 1 ? 'it' : 'them'} the right way.` }]);
-  if (q.sharedMm3 > SHARED_MM3) space.push([q.sharedMm3, { tone: 'warn', text: `Parts overlap by about ${formatShared(q.sharedMm3)}. The volume counts this space once.` }]);
-  if (q.sharedCavityMm3 > SHARED_MM3) space.push([q.sharedCavityMm3, { tone: 'warn', text: `Cavities overlap or reach out of the surface by about ${formatShared(q.sharedCavityMm3)}. The volume takes this into account.` }]);
+  if (q.sharedMm3 > SHARED_MM3) space.push([q.sharedMm3, { tone: 'warn', text: `Parts overlap by about ${formatShared(q.sharedMm3)}.${allowed('The volume counts this space once.')}` }]);
+  if (q.sharedCavityMm3 > SHARED_MM3) space.push([q.sharedCavityMm3, { tone: 'warn', text: `Cavities overlap or reach out of the surface by about ${formatShared(q.sharedCavityMm3)}.${allowed('The volume takes this into account.')}` }]);
   list.push(...space.sort(([a], [b]) => b - a).map(([, finding]) => finding));
   if (q.selfIntersections) list.push({ tone: 'warn', text: crossings(q.selfIntersections) });
   if (q.degenerateTriangles) list.push({ tone: 'warn', text: plural(q.degenerateTriangles, 'degenerate triangle') });

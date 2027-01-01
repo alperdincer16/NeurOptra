@@ -127,6 +127,8 @@ export interface RepairOptions {
   splitNonManifold?: boolean;     // default true
   fillHolesUpToPerimeterMm?: number; // default 0 = leave holes alone
   removeComponentsBelowMm3?: number; // default 0 = keep all
+  /** Removes small open pieces that lie beside a closed surface and enclose nothing. Default false */
+  removeLoosePieces?: boolean;
 }
 export interface RepairReport {
   weldedVertices: number;
@@ -137,8 +139,12 @@ export interface RepairReport {
   resolvedNonManifoldVertices: number;
   filledHoles: number;
   removedComponents: number;
-  /** The surface was a solid and would not have been one any more, so nothing was changed */
+  /** Open pieces that enclosed nothing beside a closed surface */
+  removedLoosePieces?: number;
+  /** The surface was closed and would have been open, or enclosed something else. At most parts that were inside out were turned. */
   leftAsItWas?: true;
+  /** Parts overlap and share edges, and nothing tells them apart: the surface was returned as it was */
+  notToldApart?: true;
 }
 
 export interface GeometryApi {

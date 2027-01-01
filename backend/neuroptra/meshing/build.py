@@ -709,7 +709,7 @@ def mesh_metrics(geometry: MeshGeometry) -> MeshMetrics:
     than once, and missing when nothing was found.
     """
     metrics = topology.measure(geometry)
-    if metrics.volume_mm3 is None or metrics.components < 2:
+    if metrics.volume_mm3 is None:
         return metrics
     shared = shared_volume(geometry)
     if shared is None or shared != 0:

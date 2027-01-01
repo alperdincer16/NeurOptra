@@ -3,7 +3,7 @@
  * computed and shown; the whole structure follows when the hand rests.
  */
 import { GeometryError, type ToolSolid } from '@/lib/geometry/contract';
-import { fromManifold, loadManifold, manifoldGeneration, toManifold, withManifold, type Manifold } from '@/lib/geometry/manifold';
+import { fromManifold, isSpace, loadManifold, manifoldGeneration, toManifold, toSpace, withManifold, type Manifold, type ManifoldScope } from '@/lib/geometry/manifold';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { prepareMesh, type PreparedMesh } from '@/workstation/engine/mesh-prep';
 
@@ -13,6 +13,8 @@ interface Work {
   whole: Manifold;
   /** The structure as it was opened; `whole` is the same object until the first tool has worked on it */
   opened: Manifold;
+  /** The space inside of it, where that is not the same: a cavity reaches out of the structure */
+  space: Manifold | null;
   /** Where tools have worked on the whole structure; 'everywhere' when a tool has no simple bounds */
   reach: Box | 'everywhere' | null;
   /** All of those tools */
@@ -69,26 +71,32 @@ function reached(work: Work, tools: ToolSolid[]): void {
     work.reach = box;
   }
 }
+/** What all tools have taken of the space inside. Uniting some hundred of them takes a second */
+function takenOf(work: Work, { wasm, tool, keep }: ManifoldScope): Manifold {
+  const solids = work.tools.map((t) => tool(t, TOLERANCE_MM));
+  return keep((work.space ?? work.opened).intersect(solids.length === 1 ? solids[0] : keep(wasm.Manifold.union(solids))));
+}
+/** How much is left inside of the structure. The kernel would subtract what a cavity has outside of it. */
+const volumeLeft = (work: Work): Promise<number> =>
+  withManifold((scope) => (work.space ? volumeOf(work.space) - (work.tools.length ? volumeOf(takenOf(work, scope)) : 0) : volumeOf(work.whole)));
 /**
  * What the tools have removed since the structure was opened, as one solid. Only the part of the
  * structure near the tools is compared: taking a large structure from its former self as a whole
  * takes seconds, because nearly all of their surfaces coincide.
  */
 const removedFrom = (work: Work): Promise<MeshData | null> =>
-  withManifold(({ wasm, tool, keep }) => {
+  withManifold((scope) => {
+    const { wasm, keep } = scope;
     const { reach } = work;
     if (!reach || work.whole === work.opened) return null;
     const near = reach === 'everywhere'
       ? work.opened
       : keep(work.opened.intersect(keep(keep(wasm.Manifold.cube([reach.max[0] - reach.min[0], reach.max[1] - reach.min[1], reach.max[2] - reach.min[2]])).translate(reach.min))));
-    let gone = keep(near.subtract(work.whole));
+    let gone = work.space ? takenOf(work, scope) : keep(near.subtract(work.whole));
     // A part that runs into itself has that space twice (own-parts.ts). The difference leaves pieces there that
-    // face inwards, and what lies inside the tools does not. Uniting some hundred of them takes a second.
+    // face inwards, and what lies inside the tools does not.
     const lost = volumeOf(work.opened) - volumeOf(work.whole);
-    if (Math.abs(volumeOf(gone) - lost) > Math.min(1, lost / 100)) {
-      const solids = work.tools.map((t) => tool(t, TOLERANCE_MM));
-      gone = keep(work.opened.intersect(solids.length === 1 ? solids[0] : keep(wasm.Manifold.union(solids))));
-    }
+    if (!work.space && Math.abs(volumeOf(gone) - lost) > Math.min(1, lost / 100)) gone = takenOf(work, scope);
     return gone.isEmpty() ? null : fromManifold(gone);
   });
 
@@ -96,8 +104,9 @@ export const carver = {
   async carverOpen(mesh: MeshData, name?: string): Promise<{ id: number; volumeMm3: number }> {
     const wasm = await loadManifold();
     const whole = toManifold(wasm, mesh, name);
-    works.set(++last, { whole, opened: whole, reach: null, tools: [], block: null, generation: manifoldGeneration() });
-    return { id: last, volumeMm3: whole.volume() };
+    const work: Work = { whole, opened: whole, space: isSpace(wasm, mesh, name) ? null : toSpace(wasm, mesh, name), reach: null, tools: [], block: null, generation: manifoldGeneration() };
+    works.set(++last, work);
+    return { id: last, volumeMm3: await volumeLeft(work) };
   },
   /** Takes the part inside a box; `carverStep` works on it until the next focus or commit. */
   async carverFocus(id: number, min: Vec3, max: Vec3): Promise<CarvedSurface> {
@@ -136,7 +145,7 @@ export const carver = {
       work.whole = next;
       reached(work, tools);
     }
-    return { mesh: fromManifold(work.whole), volumeMm3: volumeOf(work.whole), removed: removed ? await removedFrom(work) : null };
+    return { mesh: fromManifold(work.whole), volumeMm3: await volumeLeft(work), removed: removed ? await removedFrom(work) : null };
   },
   async carverClose(id: number): Promise<void> {
     const work = works.get(id);
@@ -144,6 +153,7 @@ export const carver = {
     if (!work || work.generation !== manifoldGeneration()) return;
     work.block?.delete();
     discard(work, work.whole);
+    work.space?.delete();
     work.opened.delete();
   },
 };

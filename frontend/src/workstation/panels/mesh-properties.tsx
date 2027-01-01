@@ -14,7 +14,7 @@ import { isReserved, OWNER_ONLY, putMesh, useCase } from '../state/case';
 import { useEdit } from '../state/edit';
 import { commitFold, previewFold, whyNotTurn } from '../state/flaps';
 import { methodBehind } from '../state/kept';
-import { beforeFolding, compareWith, fromVersion, heatScale, showHeat, TOLERANCE_MM, useMeasures, useSize, type Size } from '../state/measures';
+import { beforeFolding, compareWith, fromVersion, hasWallsInside, heatScale, showHeat, TOLERANCE_MM, useMeasures, useSize, type Size } from '../state/measures';
 import {
   checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, flipNormals, mergeMeshes, remeshMesh, repairMesh, resetToReconstruction, restoreVersion, separateParts, separateRegion, simplifyMesh,
   smoothMesh, subdivideMesh, surfaceToMask, thickenMesh, VOLUME_TOLERANCE, type BooleanKind,
@@ -157,24 +157,28 @@ function OwnerOnly({ mesh, readOnly }: { mesh: Mesh; readOnly: boolean }) {
 }
 /** Original and current values stay in separate columns. */
 function SizeTable({ now, original, simulated, state }: { now: Size | null; original: Size | null; simulated: boolean; state: string }) {
-  const row = (label: string, a: number | null | undefined, b: number | null | undefined, format: (v: number | null) => string, unit: number, digits: number) => (
+  const comparable = !original || !now || original.areaMm2 === now.areaMm2 || hasWallsInside(original) === hasWallsInside(now);
+  const row = (label: string, a: number | null | undefined, b: number | null | undefined, format: (v: number | null) => string, unit: number, digits: number, hasChange = true) => (
     <tr className="border-t border-line">
       <th scope="row" className="py-1 text-left font-normal text-dim">{label}</th>
       {original && <td className="num py-1 text-right text-xs">{a === undefined ? '–' : format(a)}</td>}
       <td className="num py-1 text-right text-xs">{b === undefined ? <span className="text-faint">…</span> : format(b)}</td>
-      {original && <td className="num py-1 pl-2 text-right text-xs text-dim">{typeof a === 'number' && typeof b === 'number' && Math.abs(b - a) / unit >= 0.5 * 10 ** -digits ? signed((b - a) / unit, digits) : ''}</td>}
+      {original && <td className="num py-1 pl-2 text-right text-xs text-dim">{hasChange && typeof a === 'number' && typeof b === 'number' && Math.abs(b - a) / unit >= 0.5 * 10 ** -digits ? signed((b - a) / unit, digits) : ''}</td>}
     </tr>
   );
   return (
+    <>
     <table className="w-full text-[13px]">
       <thead className="text-xs text-dim">
         <tr><td />{original && <th className="pb-1 text-right font-normal">Original</th>}<th className={clsx('pb-1 text-right font-normal', simulated && 'text-sim')}>{simulated ? 'Simulated' : 'Now'}</th>{original && <th className="pb-1 text-right font-normal">Change</th>}</tr>
       </thead>
       <tbody>
         {row(`Volume${state}`, original?.volumeMm3, now?.volumeMm3, formatVolume, 1000, 2)}
-        {row(`Surface${state}`, original?.areaMm2, now?.areaMm2, (v) => (v === null ? '–' : formatArea(v)), 100, 1)}
+        {row(`Surface${state}`, original?.areaMm2, now?.areaMm2, (v) => (v === null ? '–' : formatArea(v)), 100, 1, comparable)}
       </tbody>
     </table>
+    {!comparable && <p className="mt-1 text-xs text-dim">Where parts overlap, {hasWallsInside(now) ? 'this surface' : 'the original'} has walls inside, and its area includes them. So no change of the area is shown.</p>}
+    </>
   );
 }
 
@@ -231,6 +235,7 @@ function RegionTools({ why }: { why: string | null }) {
 
 function RepairTools({ object, why }: { object: StageObject; why: string | null }) {
   const quality = useMeasures((s) => s.quality[checkKey(object)]);
+  const size = useSize(object);
   const triangles = useMeshes().exact(object.version_id)?.indices.length ?? 0;
   const working = useBusy((s) => !!s.label);
   const [smooth, setSmooth] = useState({ method: 'taubin' as 'taubin' | 'laplacian', iterations: 10, strength: 0.5 });
@@ -252,7 +257,7 @@ function RepairTools({ object, why }: { object: StageObject; why: string | null 
           </div>
           {quality && (
             <ul className="mt-2 space-y-1 text-[13px]">
-              {findings(quality).map((f) => <li key={f.text} className="flex items-center gap-2"><Badge tone={f.tone}>{f.tone === 'ok' ? 'Good' : f.tone === 'warn' ? 'Note' : 'Defect'}</Badge>{f.text}</li>)}
+              {findings(quality, size).map((f) => <li key={f.text} className="flex items-center gap-2"><Badge tone={f.tone}>{f.tone === 'ok' ? 'Good' : f.tone === 'warn' ? 'Note' : 'Defect'}</Badge>{f.text}</li>)}
               <li className="text-xs text-dim">{quality.components} {quality.components === 1 ? 'part' : 'parts'}, mean edge {quality.edgeLengthMm.mean.toFixed(2)} mm, smallest angle {quality.minAngleDeg.toFixed(0)}°</li>
             </ul>
           )}

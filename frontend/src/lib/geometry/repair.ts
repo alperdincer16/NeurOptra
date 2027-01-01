@@ -7,8 +7,10 @@ import { removeDegenerates } from './degenerate';
 import { findDuplicates, findRepeatedParts } from './duplicates';
 import { closeLoops, findHoles } from './fill';
 import { resolveSeams, type Seams } from './junctions';
+import { enclosedSpace, enclosedVolume } from './measure';
 import { vertexCount, type MeshData } from './mesh';
 import { findInsideOut, largestVolume, measureParts } from './outward';
+import { areToldApart } from './overlap';
 import { compactMesh, subsetMesh, turnTriangles } from './parts';
 import { joinOpenVertices } from './seams';
 import { topologyOf } from './topology';
@@ -24,19 +26,42 @@ import { assertMesh } from './validate';
  * Points move by no more than the weld tolerance. The report compares the result with the input
  * and not with steps in between, so repairing a repaired surface again reports nothing.
  *
- * A solid stays a solid. Should these steps open one, it is returned as it was, and the report says so.
+ * A closed surface stays closed and encloses what it did. Should these steps change that, only its
+ * parts that are inside out are turned, and the report says so. One with parts that nothing tells
+ * apart is returned as it was: they would become one that runs into itself.
  */
 export function repairMesh(mesh: MeshData, options: RepairOptions = {}): { mesh: MeshData; report: RepairReport } {
   assertMesh(mesh);
+  const closed = closedForm(mesh);
+  if (closed && !areToldApart(closed, measureParts(closed))) return { mesh, report: { ...UNCHANGED, notToldApart: true } };
   const walls = { keepAlone: false, alone: 0 };
   const repaired = runRepair(mesh, options, walls);
-  if (isSolid(repaired.mesh)) return repaired;
+  if (!closed && options.removeLoosePieces) repaired.mesh = dropLoosePieces(repaired.mesh, repaired.report);
+  if (isSound(closed, repaired, options)) return repaired;
   // One side of a wall without thickness that stands alone is an open piece, which no patch can close.
   if (walls.alone > 0) {
     const withWalls = runRepair(mesh, options, { keepAlone: true, alone: 0 });
-    if (isSolid(withWalls.mesh)) return withWalls;
+    if (isSound(closed, withWalls, options)) return withWalls;
   }
-  return isSolid(mesh) ? { mesh, report: { ...UNCHANGED, leftAsItWas: true } } : repaired;
+  if (!closed) return repaired;
+  const insideOut = options.fixOrientation === false ? null : findInsideOut(closed);
+  const upright = insideOut ? { positions: mesh.positions, indices: turnTriangles(mesh.indices, insideOut) } : mesh;
+  if (!isSolid(upright)) return repaired;
+  return { mesh: upright, report: { ...UNCHANGED, flippedTriangles: insideOut?.reduce((sum, turned) => sum + turned, 0) ?? 0, leftAsItWas: true } };
+}
+
+/**
+ * Whether the repaired surface is a solid that encloses what the closed one did, except for small
+ * parts that were to go. Only triangles that were taken away can change that.
+ */
+function isSound(closed: MeshData | null, { mesh, report }: { mesh: MeshData; report: RepairReport }, { removeComponentsBelowMm3: smallest = 0 }: RepairOptions): boolean {
+  if (!isSolid(mesh)) return false;
+  if (!closed || report.removedDuplicateTriangles === 0) return true;
+  const insideOut = findInsideOut(closed);
+  const before = enclosedSpace(insideOut ? { positions: closed.positions, indices: turnTriangles(closed.indices, insideOut) } : closed);
+  const change = Math.abs(enclosedVolume(mesh)! - before.volumeMm3!);
+  // What parts share is an estimate, less than 1 % off
+  return change <= report.removedComponents * smallest + before.volumeMm3! / 1000 + (before.sharedMm3 + before.sharedCavityMm3) / 50;
 }
 
 /** An open surface needs no account of its openings here */
@@ -98,8 +123,9 @@ function repairConnections(mesh: MeshData, tolerance: number, fixOrientation: bo
     state = { ...before, indices: joined };
     state = keepTriangles(state, (t) => !isCollapsed(joined, 3 * t));
     report.removedDegenerate += (joined.length - state.indices.length) / 3;
-    if (round === 0 && fixOrientation && isClosed(state)) state = turnOutwards(state);
-    const duplicates = findDuplicates(state.indices, vertexCount(state), walls.keepAlone);
+    const isWhole = isClosed(state);
+    if (round === 0 && fixOrientation && isWhole) state = turnOutwards(state);
+    const duplicates = findDuplicates(state.indices, vertexCount(state), walls.keepAlone, isWhole ? measureParts(state) : null);
     walls.alone += duplicates.alone;
     if (duplicates.count > 0) {
       report.removedDuplicateTriangles += duplicates.count;
@@ -288,6 +314,20 @@ function compareVertices(before: Uint32Array, after: Uint32Array, vertices: numb
     pairs++;
   }
   return { merged: pairs - seenAfter.size, separated: extra.size };
+}
+
+/** The largest share of the area of a closed surface that a piece beside it can have to be a loose one */
+const LOOSE = 0.01;
+
+/** Removes open pieces that enclose nothing beside a closed surface, which has no volume because of them. Larger ones can be there on purpose. */
+function dropLoosePieces(mesh: MeshData, report: RepairReport): MeshData {
+  const { count, ofTriangle, closed, volume, area } = measureParts(mesh);
+  const whole = area.reduce((sum, size, part) => (closed[part] && Math.abs(volume[part]) > largestVolume(size) / 1000 ? sum + size : sum), 0);
+  const isLoose = Uint8Array.from({ length: count }, (_, part) => (!closed[part] && area[part] < LOOSE * whole && Math.abs(volume[part]) < largestVolume(area[part]) / 10 ? 1 : 0));
+  const loose = isLoose.reduce((sum, flag) => sum + flag, 0);
+  if (loose === 0) return mesh;
+  report.removedLoosePieces = loose;
+  return subsetMesh(mesh, Uint8Array.from(ofTriangle, (part) => isLoose[part]), 0);
 }
 
 /** Removes parts below a volume; open ones are judged by the largest volume their area could enclose */
