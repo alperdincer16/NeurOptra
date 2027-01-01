@@ -5,8 +5,8 @@ automated tests, and tried in a browser. It never means clinically validated; `d
 says what was checked, how, and on which data.
 
 Work on the spine is on hold: the cranial workflow comes first. What exists for the spine was built
-and tried on the computed sample case only, and it did not take part in the independent review of the
-cranial workflow.
+and tried on the computed sample case only, and it did not take part in the reviews of the cranial
+workflow that `docs/VALIDATION.md` describes.
 
 ## Phase 1: Infrastructure and imaging
 

@@ -26,7 +26,7 @@ Every surface stays tied to the images it came from, and no step overwrites the 
 | Segmentation | Automatic methods where the images support them (see below), brush, eraser, contours, region growing, thresholds, morphology, Boolean operations, review states |
 | Surfaces | Masks to closed surfaces in patient coordinates, versions, deviation from the original |
 | Mesh editing | Selection, sculpting, cutting, Booleans, extrusion, hole filling, remeshing, simplification, repair, transforms, all as real geometry; the long calculations run in a Web Worker |
-| Surgery | Skin incisions and flaps, muscle, craniotomy with burr holes, drilling, dural opening, corridors, resection with extent of resection, trajectories and electrodes with distances to critical structures. Spinal steps (laminectomy, pedicle screws with a breach check) exist, but work on the spine is on hold: they were tried on the computed sample case only and were not part of the independent review |
+| Surgery | Skin incisions and flaps, muscle, craniotomy with burr holes, drilling, dural opening, corridors, resection with extent of resection, trajectories and electrodes with distances to critical structures. Spinal steps (laminectomy, pedicle screws with a breach check) exist, but work on the spine is on hold: they were tried on the computed sample case only and did not take part in the reviews of the cranial workflow |
 | Plans | A timeline of steps that never overwrites earlier ones, branches, comparison, playback |
 | Output | Surfaces (STL, OBJ, PLY, glTF), masks (NIfTI, NRRD, DICOM SEG), screenshots, video, PDF report, PowerPoint, CSV |
 | Collaboration | Sharing with view or edit rights and an expiry date, comments, version history, audit trail |

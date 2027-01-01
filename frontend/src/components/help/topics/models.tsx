@@ -15,6 +15,17 @@ export const models: HelpTopic = {
           <p>The first surface built from a segmentation is the <strong>original</strong>. It can never be overwritten.</p>
           <p>An <strong>edited</strong> version is the reconstruction after a person changed it, for example to remove a spike or close a hole. The newest one is the current version, which new plans start from. You can restore the original or an earlier version on the Models tab.</p>
           <p>A <strong>simulated</strong> version is the result of a surgical step, such as a skull after a craniotomy. It belongs to its plan and never replaces the anatomy.</p>
+          <p>The owner of a case can keep a surface as it is: select it in the workstation and turn on <strong>Only the owner may change this surface</strong>. Others can still use it in their plans.</p>
+        </>
+      ),
+    },
+    {
+      id: 'review',
+      title: 'Review of a surface',
+      body: (
+        <>
+          <p>A surface is reviewed together with the segmentation it was built from. If somebody corrects the surface itself after that, it counts as changed since it was approved, and lists and reports say that nobody has reviewed it.</p>
+          <p>Compare it with the images again: select it in the workstation, set <strong>Outlines of surfaces</strong> to All, go through the slices, and choose <strong>Approve this surface</strong>. A surface that is out of date, or that the step shows changed or moved, cannot be approved.</p>
         </>
       ),
     },

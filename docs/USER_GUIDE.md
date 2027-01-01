@@ -364,6 +364,9 @@ Not every series was measured by the scanner. A line such as “Reformat of”, 
 series that was acquired. If the scanner stored several scans as one series, NeurOptra separates them, and
 the name says which is which, for example “(acquisition 2)”, “(kernel H70h)” or “(echo time 20 ms)”.
 
+A series is called what its file calls it: the description of the series, or the name of the protocol if there
+is no description. When identifying fields are removed, only words that describe images remain of it.
+
 ### Notes on a series
 
 Errors come first, then warnings. Notes without a warning sign are for information.
@@ -377,7 +380,7 @@ Errors come first, then warnings. Notes without a warning sign are for informati
 | The registration that deformed these images has not been accepted yet | Compare the images with the series they were fitted to, then choose **Accept** or **Reject** under **Registrations**. Until then, you can look at the copy, but it is not used for segmentation or as the reference series. |
 | Projection through thick slabs | Each slice sums up a block of tissue. Do not measure, segment or plan on it. |
 | Missing slices, uneven spacing | Every slice is at its true position, but the gaps are empty or were filled in from the neighboring slices. Do not rely on surfaces and measurements there. Export the study again, completely. A head CT with thicker slices above the base of the skull is complete; only the values between its slices are interpolated. |
-| Volumes or images were left out | Images of a diffusion or dynamic series were missing, or a place was scanned twice. NeurOptra shows only images that belong together. Upload the whole series if you have it. |
+| Volumes or images were left out | Images of a diffusion or dynamic series were missing or there twice, or a place was scanned twice. NeurOptra shows only images that belong together. Upload the whole series if you have it. |
 | Values are not Hounsfield units | Thresholds for bone and soft tissue do not work on this CT. |
 | Compressed with a loss of detail, or perhaps with one | Fine structures and small differences in brightness may be missing or false. Ask for images without lossy compression if they matter. |
 | Voxels without a valid value | They were set to the background. Look where they are before you measure there. |
@@ -768,6 +771,13 @@ Set **Outlines of surfaces** to **All** and scroll through the slices. Where an 
 border that you see in the image, the surface is wrong. Correct the mask and update the surface, or
 correct the surface itself.
 
+A surface is reviewed together with the mask that it was built from. If somebody corrects the surface itself
+after that, it counts as **Changed since it was approved**, and the lists and reports say that nobody has
+reviewed it. Compare it with the images again and choose **Approve this surface** under **Review** on the
+right. This approves the version on your screen; if somebody has changed the surface in the meantime, the
+approval is refused. **Withdraw approval** takes it back. A surface that is out of date cannot be approved, and
+neither can one that the step shows changed or moved.
+
 ### Correct a surface
 
 The mode **Edit model** changes the surface directly:
@@ -807,7 +817,9 @@ you scaled.
   leaves one structure. The button **Unite** in the panel keeps the second structure. A locked structure
   is not merged.
 * **Make watertight** says how far the new surface over an opening lies from the old one, when that is
-  0.05 mm or more. That surface is interpolated; it is not anatomy.
+  0.05 mm or more. That surface is interpolated; it is not anatomy. Separate parts that enclose no volume, that
+  are smaller than the grid or that lie inside another part are left out. The message counts them, and the
+  distance does not include them.
 * A mask made from a structure that you moved lies where the step shows the structure. It is marked as
   made from a simulated surface.
 
@@ -824,8 +836,14 @@ look like that.
 Under **Versions**, **Compare** shows in colors where two versions differ, and **Use** makes an
 earlier one the current one.
 
+The owner of a case can keep a surface as it is: **Only the owner may change this surface** on the right. Others
+who may edit the case can still use it in their plans, and simulated steps can change it there. Its name, its
+color, its versions and the surface itself stay as they are. The lock in the list of structures is something
+else: it keeps the tools from changing a structure in the plan, for everybody.
+
 Volume is only defined for a closed surface. If a surface has holes, NeurOptra shows no volume
-instead of a wrong one. **Fill holes** closes them.
+instead of a wrong one. **Fill holes** closes them. Lines below the figures say what limits them, for example
+how far an edited surface lies from the original, or that parts overlap.
 
 **Check surface** also names parts that overlap, whose volume counts the shared space more than once,
 cavities that overlap, which make the volume too small, and parts that are inside out. **Rebuild closed** makes one solid of overlapping parts, and **Repair**
@@ -997,11 +1015,14 @@ critical from the start; you can change this in the menu of each structure. Crit
 fiber tracts are compared also while they are hidden, and **open surface** and **Estimated** mean the
 same as above. For a tract, the list says how many of its fibers pass through the corridor. Of a
 large tract at most 20,000 fibers are analyzed, and the panel says so. What could not be compared is
-named under **Not checked**: the margins then say nothing about it.
+named under **Not checked**: the margins then say nothing about it. **Not part of the model** names important
+structures that the case does not have at all. While the path is being measured again, the figures of before
+stay in the list and are dimmed.
 
 **Keep in this step** adds a margin to the measurements, and so to the report and to the table of
 measurements. If the path or the anatomy changes later, or a structure is moved, the panel says that a kept
-margin is out of date, and **Update** gives it the present figure; a name that you gave it stays. The report and
+margin is out of date, and **Update** gives it the present figure; a name that you gave it stays. If only the path
+or the structure was renamed, the panel says so, and **Update** puts the new name into the margin. The report and
 the table of measurements say it as well. A margin to a structure that is hidden or no longer in the step
 cannot be updated. The panel names it: show the structure, or delete the measurement.
 A report has only the margins that were kept, and names every path without one.
@@ -1164,7 +1185,9 @@ A measurement belongs to the step in which you take it, and it is listed on the 
 **Measurements and notes**. Click it to see on the right whether it was taken on the **original** or
 on the **simulated** anatomy, and whether the structure has changed since. A measurement between two
 structures names both, and counts as simulated as soon as one of them was changed by a step. If a
-structure changes while you are setting the points, nothing is measured; set them again. The volume of
+structure changes while you are setting the points, nothing is measured; set them again. When a structure was
+changed or moved after the measurement, its label in the views and in pictures ends with “(out of date)”, or with
+“(may be out of date)” if this cannot be told for certain. The volume of
 a tumor before a resection is an original value; the residual volume is a simulated one. Reports and
 tables keep the two apart, and you should too when you quote them.
 
@@ -1473,7 +1496,7 @@ at once.
 | `O` | Masks on or off |
 | `U` | Outlines of surfaces: off, selected, all |
 | `.` | Crosshair on or off |
-| `Q` | Show only the selected structure |
+| `Q` | Show only the selected structure, or the others again |
 | `Y` | Hide or show the selected structure |
 | `J` | Make the selected structure solid or translucent |
 | `Delete` | Delete the selected trajectory or measurement |
@@ -1540,7 +1563,8 @@ adult measures. Muscles and organs appear in the images only.
   sequence is wrong in the details of the series, or the slices are too thick.
 * *A structure shows no volume.* Its surface has a hole. Close it with **Fill holes** in the mode
   **Edit model**, or build the surface again.
-* *A surface is marked as outdated.* Its mask has changed since. Choose **Update surface**.
+* *A surface is marked as outdated.* Its mask was changed, or its series was moved, after it was made. Choose
+  **Update surface**.
 
 ### Workstation
 

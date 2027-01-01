@@ -126,7 +126,9 @@ swapped axis, a mirrored image or a shift by one voxel makes them fail.
 | Many slices missing (more than a fifth), or uneven distances between slices | Resampled to even distances, with a warning |
 | Thin slices through the base of the skull and thicker ones above, up to 10 mm | One volume over the whole length, resampled to the thin distance, with a warning. A slice that is missing besides is named, and its place stays empty |
 | A diffusion or dynamic series that lacks an image | The volume it belongs to is left out, with a warning. If the header does not tell the volumes apart, one volume is kept and the warning says so |
+| An image of a diffusion or dynamic series that is there twice | The second copy is left out, with a warning |
 | A table position of a CT that was scanned twice | One volume; the second images are left out, with a warning |
+| A CT that comes back to a region, or scans it again with contrast agent, in one series | A series of its own for each scan |
 | Tilted gantry (−20°, 8°, 15°) | Resampled to an upright grid, with a warning. A DICOM segmentation that was drawn on the tilted slices moves with them, at the nearest voxel |
 | A segmentation whose examination is not in the case | Kept on its own grid, with a warning; it is not laid onto a scan of another examination |
 | A segmentation whose series is missing, and nothing in the files tells whether it was drawn on another one | Placed by its coordinates, with a warning |
@@ -187,11 +189,14 @@ sequence name may get lost.
 * An image without orientation is imported with an error message. Its left and right are unknown. A mask
   without orientation is refused, unless it is clear which image of the same kind it belongs to voxel by voxel:
   the series that the user named, or the only image without orientation in the same upload.
-* A CT is labeled CT angiography by its name (CTA, angio). Without a contrast agent in the header the label is
-  marked as a guess.
+* A CT is labeled CT angiography by the name of the series (CTA, angio). The name of the protocol counts only if
+  the series has no name of its own or the header names a contrast agent. The label is marked as a guess if the
+  header names no contrast agent, or if only the protocol speaks for it.
 * Resampled series (tilted gantry, uneven distances) contain interpolated values.
-* A slice that is missing exactly where the thickness of the slices changes is bridged by interpolation without
-  being named. If every second slice of a stretch is missing, NeurOptra only says that the distances are uneven.
+* A slice that is missing exactly where the thickness of the slices changes can be bridged by interpolation without
+  being named, or be counted one too many or too few. If the header has neither usable image numbers nor a slice
+  thickness that fits, nobody can tell lost slices from a part that was scanned with wider distances. The volume
+  then keeps all its slices, and the warning says that this is open.
 * A wrong voxel size or position in the header cannot be noticed.
 
 ## Registration

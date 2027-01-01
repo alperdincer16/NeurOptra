@@ -108,7 +108,7 @@ export const imaging: HelpTopic = {
               ['The registration that deformed these images has not been accepted yet', 'Compare the images with the series they were fitted to, then accept or reject the registration. Until then, you can look at the copy, but it is not used for segmentation or as the reference series.'],
               ['Projection through thick slabs', 'Each slice sums up a block of tissue. Do not measure, segment or plan on it.'],
               ['Missing slices, uneven spacing', 'Every slice is at its true position, but the gaps are empty or were filled in from the neighboring slices. Do not rely on surfaces and measurements there. Export the study again, completely. A head CT with thicker slices above the base of the skull is complete; only the values between its slices are interpolated.'],
-              ['Volumes or images were left out', 'Images of a diffusion or dynamic series were missing, or a place was scanned twice. NeurOptra shows only images that belong together. Upload the whole series if you have it.'],
+              ['Volumes or images were left out', 'Images of a diffusion or dynamic series were missing or there twice, or a place was scanned twice. NeurOptra shows only images that belong together. Upload the whole series if you have it.'],
               ['Values are not Hounsfield units', 'Thresholds for bone and soft tissue do not work on this CT.'],
               ['Compressed with a loss of detail, or perhaps with one', 'Fine structures and small differences in brightness may be missing or false. Ask for images without lossy compression if they matter.'],
               ['Voxels without a valid value', 'They were set to the background. Look where they are before you measure there.'],
