@@ -14,12 +14,6 @@ export interface Box { min: Vec3; max: Vec3 }
 
 export const boxSize = (box: Box): Vec3 => [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
 export const boxVoxels = (box: Box): number => boxSize(box).reduce((n, s) => n * Math.max(0, s), 1);
-export function clampBox(box: Box, dims: Vec3): Box {
-  return {
-    min: box.min.map((v) => Math.max(0, Math.floor(v))) as Vec3,
-    max: box.max.map((v, axis) => Math.min(dims[axis], Math.ceil(v))) as Vec3,
-  };
-}
 export function unionBox(a: Box | null, b: Box): Box {
   if (!a) return b;
   return { min: a.min.map((v, i) => Math.min(v, b.min[i])) as Vec3, max: a.max.map((v, i) => Math.max(v, b.max[i])) as Vec3 };

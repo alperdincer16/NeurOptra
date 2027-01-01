@@ -3,7 +3,7 @@ import type { ClipPlane, Vec3 } from '@/lib/api/types';
 import { dot, negate, normalize, scale } from '@/lib/vec';
 import { cameraAxes } from '../engine/camera';
 import { shownScene } from '../views/panes';
-import { changeStage, currentStage } from './plan';
+import { changeStage } from './plan';
 import { newId } from './plan-data';
 import { sliceAxes, view, type SliceKind } from './view';
 
@@ -33,4 +33,3 @@ export function clipRange(clip: ClipPlane): [number, number] {
   const middle = dot(sphere.center, clip.normal);
   return [middle - sphere.radius, middle + sphere.radius];
 }
-export const clipCount = (): number => currentStage().clips.length;

@@ -1,7 +1,7 @@
 /** Cameras derived from the plan: along a trajectory, through a microscope or an endoscope. */
 import type { CameraState, Trajectory, Vec3 } from '@/lib/api/types';
 import { distinctPoints } from '@/lib/surgery/corridor';
-import { along, dist, dot, normalize, perpendicular, pointAlong, sub } from '@/lib/vec';
+import { along, dot, normalize, perpendicular, pointAlong, sub } from '@/lib/vec';
 import { shownScene } from './panes';
 import { view } from '../state/view';
 
@@ -44,5 +44,3 @@ export function endoscope(trajectory: Trajectory, options: { depthMm: number; an
   const looking = normalize([0, 1, 2].map((i) => direction[i] * Math.cos(tilt) + lateral[i] * Math.sin(tilt)) as Vec3);
   fly({ position: point, target: along(point, looking, 25), up: perpendicular(looking, lateral), fov: options.fovDeg, orthographic: false, orthoHeight: 40 });
 }
-
-export const cameraDistance = (camera: CameraState): number => dist(camera.position, camera.target);
