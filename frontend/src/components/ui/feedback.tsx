@@ -91,10 +91,33 @@ export function EmptyState({ icon, title, children, action }: { icon?: ReactNode
 
 // ---------------------------------------------------------------- toasts
 
-interface ToastItem { id: number; tone: 'info' | 'ok' | 'warn' | 'danger'; title: string; description?: string; action?: { label: string; run: () => void } }
+interface ToastItem {
+  id: number;
+  tone: 'info' | 'ok' | 'warn' | 'danger';
+  title: string;
+  description?: string;
+  action?: { label: string; run: () => void };
+  /** 0 when it stays until it is dismissed */
+  durationMs: number;
+}
 export const useToasts = create<{ items: ToastItem[] }>(() => ({ items: [] }));
 let toastId = 0;
-const dismiss = (id: number) => useToasts.setState((s) => ({ items: s.items.filter((item) => item.id !== id) }));
+const clocks = new Map<number, ReturnType<typeof setTimeout>>();
+/** Keeps a message while somebody points at it or has the focus in it: it may hold a button. */
+export function holdToast(id: number) {
+  clearTimeout(clocks.get(id));
+  clocks.delete(id);
+}
+/** Lets a message go after its time, counted from now. */
+export function releaseToast(id: number) {
+  const item = useToasts.getState().items.find((each) => each.id === id);
+  holdToast(id);
+  if (item?.durationMs) clocks.set(id, setTimeout(() => dismiss(id), item.durationMs));
+}
+function dismiss(id: number) {
+  holdToast(id);
+  useToasts.setState((s) => ({ items: s.items.filter((item) => item.id !== id) }));
+}
 
 interface ToastOptions {
   description?: string;
@@ -106,10 +129,10 @@ interface ToastOptions {
 function show(tone: ToastItem['tone'], title: string, options: ToastOptions = {}) {
   if (options.signal?.aborted) return;
   const id = ++toastId;
-  useToasts.setState((s) => ({ items: [...s.items.slice(-3), { id, tone, title, description: options.description, action: options.action }] }));
   // Errors stay until dismissed: they usually need to be read twice.
-  const duration = options.durationMs ?? (tone === 'danger' ? 0 : 5000);
-  if (duration > 0) setTimeout(() => dismiss(id), duration);
+  const durationMs = options.durationMs ?? (tone === 'danger' ? 0 : 5000);
+  useToasts.setState((s) => ({ items: [...s.items.slice(-3), { id, tone, title, description: options.description, action: options.action, durationMs }] }));
+  releaseToast(id);
   options.signal?.addEventListener('abort', () => dismiss(id), { once: true });
 }
 export const toast = {
@@ -119,30 +142,39 @@ export const toast = {
   error: (title: string, cause?: unknown) => show('danger', title, { description: cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : undefined }),
 };
 
+function Toast({ item }: { item: ToastItem }) {
+  const Icon = bannerIcon[item.tone];
+  return (
+    <div
+      role={item.tone === 'danger' ? 'alert' : 'status'}
+      onPointerEnter={() => holdToast(item.id)}
+      onPointerLeave={(event) => { if (!event.currentTarget.contains(document.activeElement)) releaseToast(item.id); }}
+      onFocus={() => holdToast(item.id)}
+      onBlur={(event) => { if (!event.currentTarget.matches(':hover')) releaseToast(item.id); }}
+      className="pointer-events-auto flex animate-[np-rise_140ms_ease-out] items-start gap-2.5 rounded-lg border border-line-strong bg-raised px-3 py-2.5 text-sm shadow-popover"
+    >
+      <Icon size={16} aria-hidden className={clsx('mt-0.5 shrink-0', { info: 'text-accent', ok: 'text-ok', warn: 'text-warn', danger: 'text-danger' }[item.tone])} />
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">{item.title}</p>
+        {item.description && <p className="mt-0.5 break-words text-dim">{item.description}</p>}
+        {item.action && (
+          <button type="button" className="mt-1 font-medium text-accent hover:underline" onClick={() => { item.action?.run(); dismiss(item.id); }}>
+            {item.action.label}
+          </button>
+        )}
+      </div>
+      <button type="button" aria-label="Dismiss" className="rounded-sm text-faint hover:text-text" onClick={() => dismiss(item.id)}>
+        <X size={14} aria-hidden />
+      </button>
+    </div>
+  );
+}
+
 export function Toaster() {
   const items = useToasts((s) => s.items);
   return (
     <div aria-live="polite" className="pointer-events-none fixed bottom-4 right-4 z-[90] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2">
-      {items.map((item) => {
-        const Icon = bannerIcon[item.tone];
-        return (
-          <div key={item.id} role={item.tone === 'danger' ? 'alert' : 'status'} className="pointer-events-auto flex animate-[np-rise_140ms_ease-out] items-start gap-2.5 rounded-lg border border-line-strong bg-raised px-3 py-2.5 text-sm shadow-popover">
-            <Icon size={16} aria-hidden className={clsx('mt-0.5 shrink-0', { info: 'text-accent', ok: 'text-ok', warn: 'text-warn', danger: 'text-danger' }[item.tone])} />
-            <div className="min-w-0 flex-1">
-              <p className="font-medium">{item.title}</p>
-              {item.description && <p className="mt-0.5 break-words text-dim">{item.description}</p>}
-              {item.action && (
-                <button type="button" className="mt-1 font-medium text-accent hover:underline" onClick={() => { item.action?.run(); dismiss(item.id); }}>
-                  {item.action.label}
-                </button>
-              )}
-            </div>
-            <button type="button" aria-label="Dismiss" className="rounded-sm text-faint hover:text-text" onClick={() => dismiss(item.id)}>
-              <X size={14} aria-hidden />
-            </button>
-          </div>
-        );
-      })}
+      {items.map((item) => <Toast key={item.id} item={item} />)}
     </div>
   );
 }
