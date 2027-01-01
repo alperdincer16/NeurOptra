@@ -37,14 +37,15 @@ NeurOptra says in the interface when a function is not available. In short:
 
 | Function | What it needs |
 |---|---|
-| Tumor, edema, vessels, nerves and other structures without a classical method | A trained model that you install yourself. NeurOptra ships no weights. `docs/AI_MODELS.md` describes the adapter for nnU-Net and MONAI models and how a model is declared. A GPU worker is advisable. |
+| Tumor, edema, vessels, nerves and other structures without a classical method | A trained model that you install yourself. NeurOptra ships no weights. [docs/AI_MODELS.md](docs/AI_MODELS.md) describes the adapter for nnU-Net and MONAI models and how a model is declared. A GPU worker is advisable. |
 | Structures that the images cannot show (for example bone in MR) | Other images. Where a method can only estimate, the result is labeled *Estimated*. Nothing is invented. |
 | Fiber tracts and activation maps | Import of a tractography or an fMRI result computed elsewhere; NeurOptra does not compute them from raw DTI or fMRI. It measures how far fibers are from a planned path, the tumor and the cavity. An activation map is shown on the images; a threshold turns it into a mask and a surface, which is measured like any other structure. |
 | Tissue behavior (brain shift, retraction forces, bleeding) | Not simulated. Retraction and flaps are geometric. A biomechanical model would be new work. |
-| Production operation | PostgreSQL, Redis and Celery workers, object storage, a reverse proxy with TLS, mail, backups: `docs/DEPLOYMENT.md`. |
+| Production operation | PostgreSQL, Redis and Celery workers, object storage, a reverse proxy with TLS, mail, backups: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). |
 | Use with patients | Clinical validation, a quality system and regulatory work that have not been done. |
 
-`docs/VALIDATION.md` lists what was measured, on which data, and the known limits of each algorithm.
+[docs/VALIDATION.md](docs/VALIDATION.md) lists what was measured, on which data, and the known limits
+of each algorithm.
 
 ## Try it on your machine
 
@@ -94,22 +95,22 @@ cd frontend
 npm run typecheck && npm run lint && npm test
 ```
 
-The browser tests in `frontend/e2e` drive the whole application against a running backend;
-`docs/DEVELOPER.md` says how to run them.
+The browser tests in [frontend/e2e](frontend/e2e) drive the whole application against a running backend;
+[docs/DEVELOPER.md](docs/DEVELOPER.md) says how to run them.
 
 ## Documentation
 
 | Document | Content |
 |---|---|
-| `docs/USER_GUIDE.md` | Working with the application, from the first case to the report |
-| `docs/ARCHITECTURE.md` | Components, repository layout, rules that hold everywhere |
-| `docs/API.md` | HTTP interface, coordinate systems, binary formats |
-| `docs/DEVELOPER.md` | Setup, structure of the code, tests, how to add a structure, a tool or a model |
-| `docs/DEPLOYMENT.md` | Configuration, production setup, backups, upgrades |
-| `docs/SECURITY.md` | Threat model, controls, security tests, what a deployment must add |
-| `docs/AI_MODELS.md` | Installing trained segmentation models |
-| `docs/VALIDATION.md` | What was verified and how, limits, validation status |
-| `docs/ROADMAP.md` | State of each phase and what comes next |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | Working with the application, from the first case to the report |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, repository layout, rules that hold everywhere |
+| [docs/API.md](docs/API.md) | HTTP interface, coordinate systems, binary formats |
+| [docs/DEVELOPER.md](docs/DEVELOPER.md) | Setup, structure of the code, tests, how to add a structure, a tool or a model |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Configuration, production setup, backups, upgrades |
+| [docs/SECURITY.md](docs/SECURITY.md) | Threat model, controls, security tests, what a deployment must add |
+| [docs/AI_MODELS.md](docs/AI_MODELS.md) | Installing trained segmentation models |
+| [docs/VALIDATION.md](docs/VALIDATION.md) | What was verified and how, limits, validation status |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | State of each phase and what comes next |
 
 ## Data and privacy
 
