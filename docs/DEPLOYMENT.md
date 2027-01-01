@@ -57,7 +57,8 @@ site that set it.
   7 or 8, and nginx 1.25.1 or newer.
 - A name in your DNS, a certificate for it, and a mail server.
 - Encrypted disks. Files of cases are encrypted by NeurOptra, but the database holds the names and notes
-  of cases as readable text. Turn swapping off, or encrypt the swap space as well.
+  of cases as readable text. Turn swapping off (`sudo swapoff --all`, and a `#` in front of the line with `swap` in
+  `/etc/fstab`), or encrypt the swap space as well.
 - A correct clock (NTP). The codes of authenticator apps depend on it.
 
 **Processors.** One job uses one to several cores for seconds to minutes. Give the workers as many cores
@@ -166,12 +167,15 @@ files as the next section, which explains them step by step.
   panel such as cPanel or Plesk and without a prepared website, because these use the ports 80 and 443. Ordinary
   web hosting cannot run NeurOptra, and neither can a server that is itself a container (OpenVZ, LXC).
 - A name in your DNS, such as `neuroptra.example.org`: an A record with the IPv4 address of the server, and no
-  AAAA record.
+  AAAA record. If your DNS provider offers a proxy of its own (at Cloudflare the orange cloud), switch it off for
+  this name ("DNS only"): it would read everything, and all visitors would seem to have one address.
 - The ports 80 and 443 open in the firewall of the provider.
 - For invitations and forgotten passwords a mail server. The one for the mailboxes of your domain is enough. It can
   be added later.
 
-**Install.** On the server:
+**Install.** Open a terminal on your computer (Windows: PowerShell, macOS: Terminal) and sign in on the server with
+`ssh root@203.0.113.5`, with the address, the user name and the password or key from your provider. The password stays
+invisible while you type it. On Debian, first enter `apt update && apt install -y curl sudo`. Then:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/alperdincer16/NeurOptra/main/deploy/install.sh
@@ -183,7 +187,8 @@ if it was interrupted, or to add the mail server later. Keys, settings and data 
 
 The certificate comes from Let's Encrypt and is renewed by itself. A server that cannot be reached from the internet
 needs one of your own: add `--certificate DIRECTORY` to the command, with the directory that holds `fullchain.pem` and
-`privkey.pem`. Run the script again with this option when you have a newer one.
+`privkey.pem`. When you have a newer one, run the script again with this option, or put the two files into
+`/opt/neuroptra/deploy/tls` and enter `sudo neuroptra restart`.
 
 **Then save the two keys.** Without `NEUROPTRA_MASTER_KEY` no image can ever be read again, not even from a backup.
 This shows them; keep them outside of the server, for example in a password manager:
@@ -199,43 +204,64 @@ Sign in, and go through [Before people use it](#before-people-use-it).
 | Command | What it does |
 |---|---|
 | `sudo neuroptra` | Shows the version, whether everything works, the certificate, the last update and the last backup. It ends with status 1 if something is wrong |
-| `sudo neuroptra update` | Installs the newest version now |
+| `sudo neuroptra update` | Installs the newest version now, if its tests on GitHub have passed |
 | `sudo neuroptra backup` | Makes a backup now |
-| `sudo neuroptra restart` | Takes over a change in `/opt/neuroptra/deploy/.env` |
+| `sudo neuroptra restore DIRECTORY` | Replaces all data by those of a backup, see [Restoring](#restoring) |
+| `sudo neuroptra restart` | Takes over a change in `/opt/neuroptra/deploy/.env`, or a new certificate of your own in `/opt/neuroptra/deploy/tls`, and starts what does not run |
 | `sudo neuroptra certificate` | Tries again to get a certificate, and says why it does not work |
-| `sudo neuroptra logs api` | What a service has written: `api`, `worker`, `web`, `nginx`, `db` or `redis` |
+| `sudo neuroptra logs api` | What a service has written: `api`, `worker`, `web`, `nginx`, `db`, `redis` or `migrate` |
 | `sudo neuroptra check-config` and so on | Everything else goes to the command line of NeurOptra, as `docker compose exec api neuroptra` does |
 
 **Updates come by themselves.** Every ten minutes the server looks at the branch `main` on GitHub (`UPDATE_BRANCH`).
 A new version is installed once its tests on GitHub have passed, or after 15 minutes if GitHub runs none. It is
 built while the earlier one goes on running; then the services change, which people notice for about half a minute.
 What they have not saved yet stays in the window and is saved afterwards. If the version changes the tables of the
-database, a backup is made first. If it cannot be built or does not start, the earlier one runs again, with the data
-as they were, and the new one is not tried a second time. In the night to Sunday the images are built again with
+database, a backup is made first. If it does not start, the earlier one runs again, with the data as they were, and
+the new one is not tried a second time. One that cannot be built is tried again after six hours, because a server
+that did not answer can be the reason. In the night to Sunday Docker is updated, and the images are built again with
 the corrections of the systems below them.
 
 **So whoever can write to that branch decides what runs on your server.** Protect your account on GitHub with a
 second factor, and the branch with a rule, see [docs/SECURITY.md](SECURITY.md#what-a-deployment-must-add). To
-install updates only by hand, or at another time:
+install updates only by hand:
 
 ```bash
 sudo systemctl disable --now neuroptra-update.timer
-sudo systemctl edit neuroptra-update.timer           # for another time: [Timer], OnCalendar=, OnCalendar=04:00
 ```
 
+Do this only when the certificate is there, because the same timer repeats the attempts to get it.
+
+To install them at another time, such as four in the morning, enter the three lines `[Timer]`, `OnCalendar=` and
+`OnCalendar=04:00` in the editor that this command opens, between the two comments at the top. The time is the one of
+the server, mostly UTC; `sudo timedatectl set-timezone America/New_York` changes that, also for the backup:
+
+```bash
+sudo systemctl edit neuroptra-update.timer
+```
+
+**The operating system** is not part of this. Ubuntu installs its security corrections by itself; on Debian, install
+the package `unattended-upgrades`. Some of them need a restart of the server. `sudo neuroptra` says so, and everything
+starts again by itself after `sudo reboot`.
+
 **Backups** are made every night at about 2:15, go to `/var/backups/neuroptra` and are kept for 14 days. They lie on
-the same server, so copy them to another place as well. `BACKUP_DIRECTORY`, `BACKUP_KEEP_DAYS` and `BACKUP_RECIPIENT`
-in `.env` change this, see [Making backups](#making-backups).
+the same server, so copy them to another place as well, on your computer with
+`scp -r root@203.0.113.5:/var/backups/neuroptra/2026-12-28T032257Z .`. Each of these directories is complete by itself.
+`BACKUP_DIRECTORY`, `BACKUP_KEEP_DAYS` and `BACKUP_RECIPIENT`
+in `.env` change this, see [Making backups](#making-backups). `sudo journalctl -u neuroptra-backup` shows what the
+last ones did.
 
 **When something does not work**
 
 | What you see | What to do |
 |---|---|
-| The browser says that the connection is not secure, or refuses it | `sudo neuroptra certificate` names the reason. Mostly the name does not lead to this server yet, or the firewall of the provider does not let port 80 through. Let's Encrypt allows five failed attempts per hour; the server tries every 20 minutes. It also gives no more than five certificates in a week for the same name, which matters only if you set up the server again and again |
+| `sudo neuroptra` says that a service does not work | `sudo neuroptra restart` starts what does not run, or shows the reason |
+| The browser says that the connection is not secure, or refuses it | `sudo neuroptra certificate` names the reason. Mostly the name does not lead to this server yet, or the firewall of the provider does not let port 80 through. Let's Encrypt allows five failed attempts per hour; the server tries every 20 minutes. It also gives no more than five certificates in a week for the same name, which matters only if you set up the server again and again. If the command finds nothing wrong, the firewall of the provider blocks the port 443. If the browser speaks of too many redirects, a proxy of the DNS provider stands in front; switch it off |
+| The name was wrong, or you want another one | The new name needs an A record of its own first. `sudo nano /opt/neuroptra/deploy/.env` opens the settings. Change `SERVER_NAME`, save with Ctrl+O and Enter, leave with Ctrl+X. Then `sudo neuroptra restart` and `sudo neuroptra certificate` |
 | `another program uses the ports 80 or 443` | The server came with a web server or a panel. Take one with the plain system |
 | A new version does not arrive | `sudo neuroptra` and `sudo neuroptra update` say why. `sudo journalctl -u neuroptra-update` has the details |
 | An import stops, and the message speaks of memory | The image is too large for this server, see [Requirements and size](#requirements-and-size) |
-| No mail arrives | `sudo neuroptra test-email you@example.org`. Some providers block the port 25 or all mail; ask for 587 |
+| No mail arrives | `sudo neuroptra test-email you@example.org` says why. Some providers block the port 25 or all mail; ask for 587 |
+| Somebody has forgotten the password | With a mail server: **Forgot password?** on the sign-in page. Without one: `sudo neuroptra reset-password person@example.org` |
 
 **If the repository is private**, the server needs a key that can only read it. Nobody can ask GitHub for the tests
 of a private repository without an account, so new versions are then installed without waiting for them.
@@ -662,6 +688,8 @@ institution, retention and the automatic sign-out.
   any case, or have the reverse proxy ask for something first (VPN, client certificates).
 - An institution is joined by invitation only. A registration with the name of an institution creates a
   new one. An institution sends at most three invitations per hour to one address, and at most 50 in all.
+- A forgotten password on a server without mail: `docker compose exec api neuroptra reset-password person@example.org`
+  asks for a new one, signs the person out everywhere and leaves the second factor as it is.
 - Lost phone and lost recovery codes: `docker compose exec api neuroptra reset-mfa person@example.org`.
   Make sure first that the person who asks is the owner of the account. An administrator can do the same
   for the members of the institution on the page **Administration**, in the menu of the member (**Remove
@@ -791,8 +819,11 @@ BACKUP_RECIPIENT=age1...
 ```
 
 - **The database holds names, notes and email addresses as readable text.** Encrypt it: `BACKUP_RECIPIENT`
-  is a public key of [age](https://age-encryption.org) (`age-keygen` makes a pair). Keep the private key
-  where the master key is.
+  is a public key of [age](https://age-encryption.org). Install this program on the server
+  (`apt-get install age`), but make the pair of keys with `age-keygen` somewhere else. Keep the private key
+  where the master key is. Backups from before stay readable, so delete them as soon as there is an encrypted
+  one; its files stay, because they are hard links. While `neuroptra update` installs a version that changes the tables, it keeps a
+  readable copy in `/var/lib/neuroptra`, because the server could not go back with the encrypted one.
 - **Copy the directory to another machine**, in another building if possible. Copies that the server
   itself cannot change or delete also help against extortion. `rsync --archive --hard-links` keeps the
   saved space.
@@ -814,6 +845,10 @@ cd deploy
 BACKUP_IDENTITY=/path/to/age-key.txt ./restore.sh /srv/backup/2026-12-28T032257Z
 ```
 
+With `install.sh`, it is `sudo neuroptra restore /var/backups/neuroptra/2026-12-28T032257Z`. If the backup is
+encrypted, the private key has to be on the server for this moment:
+`sudo BACKUP_IDENTITY=/root/age-key.txt neuroptra restore ...`. Delete it there afterwards.
+
 The script checks the backup and the keys before it changes anything, asks for confirmation, replaces all
 data, and verifies the audit trail. Everybody is signed out. **Everything is as it was at the time of the
 backup, also what protects data**: deleted cases are back, ended shares work again, disabled accounts are
@@ -825,8 +860,21 @@ For files in a bucket, bring the bucket to the same time first, and then run the
 
 ### If a server is lost
 
+**With `install.sh`** you need a backup and the two keys:
+
+1. Run `install.sh` on the new server as before. The administrator that you enter is replaced by the backup.
+2. Put the two saved keys in the place of the new ones: `sudo nano /opt/neuroptra/deploy/.env`.
+3. Copy the backup there, on your computer with `scp -r 2026-12-28T032257Z root@203.0.113.5:`, and enter on the
+   server `sudo neuroptra restore /root/2026-12-28T032257Z`. For an encrypted one, first enter
+   `sudo apt-get install age`, and see [Restoring](#restoring).
+4. Let the name in the DNS point to the new server, then `sudo neuroptra certificate`.
+5. Sign in with an account of the backup, open a case, look at an image. Updates and the backup every night run
+   already.
+
+**By hand:**
+
 1. Set up a new server up to step 2 of [Production with Docker Compose](#production-with-docker-compose),
-   with the same version of NeurOptra (`manifest.txt` names it) and the saved `.env`.
+   with the same or a newer version of NeurOptra and the saved `.env`.
 2. `docker compose build --pull`, then `restore.sh`. An empty installation needs no first start.
 3. `docker compose exec api neuroptra check-config`, sign in, open a case, look at an image.
 4. Let the name in the DNS point to the new server.
@@ -962,7 +1010,8 @@ all authorities you need and name it in `SSL_CERT_FILE` (mail) and `AWS_CA_BUNDL
 - [ ] `NEUROPTRA_ENV` is `production`, and `check-config` reports no problem and no warning
 - [ ] The two keys are in a safe place, and somebody besides you can get them
 - [ ] The disks are encrypted, and swapping is off or encrypted
-- [ ] Only the ports 80 and 443 can be reached, from the networks that need them
+- [ ] Only the ports 80 and 443 can be reached, from the networks that need them, and the port 22 (SSH) from where you
+  look after the server
 - [ ] A backup runs every night, is copied to another machine, and has been restored once
 - [ ] Somebody gets a message if the server, an update, a backup or `verify-audit` fails
 - [ ] If updates come by themselves: a second factor at GitHub, and nobody else can write to the branch

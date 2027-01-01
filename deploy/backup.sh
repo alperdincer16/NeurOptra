@@ -12,6 +12,9 @@
 #                   what the backup before had as well is a hard link and takes no space.
 #   manifest.txt    version, time, checksum, and which keys are needed to read it
 #
+# READABLE_COPY=FILE also writes the database to this file without encrypting it. "neuroptra update" needs
+# it to go back to the version before, and deletes it at the end.
+#
 # The keys themselves (.env) are not in it: whoever has both can read everything. Keep them elsewhere.
 #
 # BACKUP_KEEP_DAYS=30 deletes older backups at the end, if this one is complete. A case that was deleted
@@ -30,7 +33,13 @@ fail() {
 here=$(cd "$(dirname "$0")" && pwd)
 [ $# -eq 1 ] || fail "Name the directory for the backups: $0 DIRECTORY"
 target=$(cd "$1" 2>/dev/null && pwd) || fail "There is no directory $1"
+# deploy/.env can name the key as well. What is set here, even to nothing, comes first.
+[ -n "${BACKUP_RECIPIENT+set}" ] \
+    || BACKUP_RECIPIENT=$(sed -n 's/^BACKUP_RECIPIENT=//p' "$here/.env" | tail -n 1 | tr -d "\"'")
 [[ ${BACKUP_KEEP_DAYS:-1} =~ ^[1-9][0-9]*$ ]] || fail "BACKUP_KEEP_DAYS must be a number of days."
+
+[ -z "$BACKUP_RECIPIENT" ] || command -v age > /dev/null \
+    || fail "BACKUP_RECIPIENT needs the program age. To install it: apt-get install age"
 
 compose() { (cd "$here" && docker compose --progress quiet "$@"); }
 query() { compose exec -T db psql --username postgres --dbname neuroptra --no-align --tuples-only --command "$1" < /dev/null; }
@@ -51,9 +60,9 @@ expected="SELECT 'cases/' || case_id || '/' || id || ' ' || stored_size FROM blo
 query "$expected" | sort > "$lists/expected"
 dump=database.dump
 dump_database() { compose exec -T db pg_dump --username postgres --format custom neuroptra < /dev/null; }
-if [ -n "${BACKUP_RECIPIENT:-}" ]; then
+if [ -n "$BACKUP_RECIPIENT" ]; then
     dump=database.dump.age
-    dump_database | age --recipient "$BACKUP_RECIPIENT" > "$draft/$dump"
+    dump_database | tee "${READABLE_COPY:-/dev/null}" | age --recipient "$BACKUP_RECIPIENT" > "$draft/$dump"
 else
     dump_database > "$draft/$dump"
 fi

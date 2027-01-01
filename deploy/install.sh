@@ -19,7 +19,7 @@ set -euo pipefail
 umask 022
 export LC_ALL=C
 
-repository=https://github.com/alperdincer16/NeurOptra.git
+repository= # empty: the one of the first start, or else the public one, see get_program
 branch=main
 directory=/opt/neuroptra
 certificate=
@@ -38,8 +38,19 @@ fail() {
 }
 
 compose() { (cd "$directory/deploy" && docker compose "$@"); }
-# A new server often updates itself in the background, and only one program can install at a time
-packages() { DEBIAN_FRONTEND=noninteractive apt-get -qq -o DPkg::Lock::Timeout=600 "$@" > /dev/null; }
+# A new server often updates itself in the background, and only one program can do that at a time. apt-get waits for
+# its turn to install, but not for its turn to read the lists.
+packages() {
+    local said _
+    for _ in $(seq 40); do
+        if said=$(DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
+            apt-get -qq -o DPkg::Lock::Timeout=600 "$@" 2>&1 > /dev/null < /dev/null); then return; fi
+        [[ $said == *"Could not get lock"* ]] || break
+        sleep 15
+    done
+    printf '%s\n' "$said" >&2
+    fail "the packages of the system could not be installed, see above. Run this script again when the reason is gone."
+}
 
 # --------------------------------------------------------------------------------------------- questions
 
@@ -128,56 +139,101 @@ check_machine() {
 
     local users
     users=$(ss -Hltnp '( sport = :80 or sport = :443 )' | grep -v docker-proxy | grep -o '"[^"]*"' | sort -u | xargs || true)
+    # Behind docker-proxy is NeurOptra itself, or the panel of a provider that runs in Docker as well
+    [ -n "$users" ] || users=$(docker ps --format '{{.Names}} {{.Ports}}' 2> /dev/null | grep -E ':(80|443)->' \
+        | grep -v '^neuroptra-' | cut -d ' ' -f 1 | xargs || true)
     [ -z "$users" ] || fail "another program uses the ports 80 or 443: $users.
 NeurOptra needs them. Remove that program, or take a server without one."
 }
 
+# NAME 4|6: its addresses in the DNS. Many servers find their own name in /etc/hosts, which says nothing about the DNS.
+addresses() {
+    {
+        if systemctl --quiet is-active systemd-resolved; then
+            resolvectl query "-$2" --synthesize=no --cache=no --legend=no "$1" | sed 's/ -- .*//'
+        else
+            getent -s dns "ahostsv$2" "$1" | awk '$1 !~ /^::ffff:/ { print $1 }'
+        fi
+    } 2> /dev/null | grep -oE '([0-9]+\.){3}[0-9]+|[0-9a-f]*:[0-9a-f]*:[0-9a-f:]*' | sort -u | xargs || true
+}
+
+# The address that the DNS has to name. Some providers only give the server a private one, and pass on what reaches
+# another. In a closed network, where the certificate is one of your own, the private one is right.
+own_address() {
+    local all public
+    all=$(ip -4 -oneline address show scope global | grep -v ': docker\|: br-\|: veth' | awk '{ split($4, a, "/"); print a[1] }' || true)
+    public=$(grep -vE '^(10|127|169\.254|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.' <<< "$all" || true)
+    if [ -z "$public" ] && [ -n "$certificate" ]; then public=$all; fi
+    xargs <<< "$public"
+}
+
 # NAME: whether the DNS leads to this server. If not, it says what is wrong.
 leads_here() {
-    local found six own
-    found=$(getent ahostsv4 "$1" | awk '{ print $1 }' | sort -u | xargs || true)
-    six=$(getent ahostsv6 "$1" | awk '$1 !~ /^::ffff:/ { print $1 }' | sort -u | xargs || true)
-    own=$(ip -4 -oneline address show scope global | grep -v ': docker\|: br-\|: veth' | awk '{ split($4, a, "/"); print a[1] }' | xargs)
-    if [ -n "$six" ]; then
-        note "The DNS also has an IPv6 address for $1 (AAAA record, $six)."
-        note "NeurOptra listens on IPv4 only. Remove that record."
-        return 1
-    fi
+    local found six own right=yes
+    found=$(addresses "$1" 4)
+    six=$(addresses "$1" 6)
+    own=$(own_address)
     if [ -z "$found" ]; then
-        note "The DNS does not know $1 yet. Add an A record with the address $own."
-        return 1
+        note "The DNS does not know $1 yet. Add an A record with"
+        note "${own:-the public IPv4 address that your provider shows for this server}."
+        right=no
+    elif [ -z "$own" ]; then
+        note "In the DNS, $1 leads to $found. That is right if your provider shows this address for this server."
+        right=no
+    elif [[ " $own " != *" $found "* ]]; then
+        note "In the DNS, $1 leads to $found, but this server has the address $own."
+        note "Change the A record. If it has this address already, your DNS provider has put a proxy in front of it"
+        note "(Cloudflare: the orange cloud). Switch it off for this name (\"DNS only\")."
+        right=no
     fi
-    if [[ " $own " == *" $found "* ]]; then return 0; fi
-    note "In the DNS, $1 leads to $found, but this server has the address $own."
-    note "That is only right if your provider passes on an address of its own."
-    return 1
+    if [ -n "$six" ]; then
+        note "The DNS also has an IPv6 address for $1 ($six), and NeurOptra listens on IPv4 only."
+        note "Remove the AAAA record. If there is none, it comes from a proxy of your DNS provider (Cloudflare: the orange"
+        note "cloud), which has to be switched off for this name."
+        right=no
+    fi
+    [ "$right" = yes ]
 }
 
 # ---------------------------------------------------------------------------------------------- settings
 
 # NAME VALUE: sets a line of the settings, also one that is commented out
 put() {
-    NAME=$1 VALUE=$2 awk '
+    local text
+    text=$(NAME=$1 VALUE=$2 awk '
         !done && index($0, ENVIRON["NAME"] "=") == 1 || !done && index($0, "#" ENVIRON["NAME"] "=") == 1 {
             print ENVIRON["NAME"] "=" ENVIRON["VALUE"]
             done = 1
             next
         }
         { print }
-        END { if (!done) print ENVIRON["NAME"] "=" ENVIRON["VALUE"] }' "$draft" > "$draft.part"
-    cat "$draft.part" > "$draft"
-    rm "$draft.part"
+        END { if (!done) print ENVIRON["NAME"] "=" ENVIRON["VALUE"] }' "$draft")
+    printf '%s\n' "$text" > "$draft"
 }
 
-# TEXT: between single quotes, as Docker Compose reads it
-quoted() { printf "'%s'" "${1//\'/\\\'}"; }
+# TEXT: as Docker Compose reads it. Between single quotes everything stands for itself, except that a backslash
+# can protect the quote, so a text with a backslash is written between double quotes.
+quoted() {
+    local text=$1
+    if [[ $text == *\\* ]]; then
+        text=${text//\\/\\\\}
+        text=${text//\"/\\\"}
+        printf '"%s"' "${text//\$/\\\$}"
+    else
+        printf "'%s'" "${text//\'/\\\'}"
+    fi
+}
 
 ask_mail() {
     note "NeurOptra sends mail to invite people and to let them choose a new password. Most web"
     note "hosts have a mail server for the mailboxes of your domain. You can also add it later."
     ask smtp_host "Name of the mail server, such as smtp.example.org (empty: later)" -
     [ -n "$smtp_host" ] || return 0
-    ask smtp_port "Port" 587
+    while :; do
+        ask smtp_port "Port" 587
+        if [[ $smtp_port =~ ^[1-9][0-9]{0,4}$ ]]; then break; fi
+        note "Only the number, mostly 587 or 465."
+    done
     ask smtp_user "User name, mostly the complete address of the mailbox"
     ask_secret smtp_password "Password of the mailbox"
     if is_email "$smtp_user"; then
@@ -201,10 +257,13 @@ ask_all() {
     step "Where people will find NeurOptra"
     while :; do
         ask domain "Name, such as neuroptra.example.org"
+        domain=$(tr '[:upper:]' '[:lower:]' <<< "$domain")
         domain=${domain#http*://}
-        domain=$(tr '[:upper:]' '[:lower:]' <<< "${domain%%/*}")
+        domain=${domain%%/*}
+        domain=${domain%.}
         if [[ $domain =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])$ ]]; then break; fi
-        note "That is not the name of a server."
+        note "That is not the name of a server. It has a point and only the letters a to z, digits and hyphens. One with"
+        note "other letters, such as ü, has a second form that begins with xn--. Your domain provider shows it."
     done
     if leads_here "$domain"; then
         note "The DNS leads to this server."
@@ -231,6 +290,8 @@ ask_all() {
 
 write_settings() {
     local cores memory workers
+    [ ! -e "$directory/deploy/.env" ] \
+        || fail "another start of this script has made an installation here in the meantime. Run it once more."
     cores=$(nproc)
     memory=$(awk '$1 == "MemTotal:" { print int($2 / 1024 / 1024 + 0.5) }' /proc/meminfo)
     draft=$directory/deploy/.env.draft
@@ -295,18 +356,41 @@ take_certificate() {
     install -d -m 0755 "$directory/deploy/tls"
     install -m 0644 "$certificate/fullchain.pem" "$directory/deploy/tls/"
     install -m 0600 "$certificate/privkey.pem" "$directory/deploy/tls/"
+    draft=$directory/deploy/.env.draft
+    (umask 077 && cp "$directory/deploy/.env" "$draft" && chmod 600 "$draft")
+    put CERTIFICATE own
+    mv "$draft" "$directory/deploy/.env"
 }
 
 get_program() {
-    if [ ! -d "$directory/.git" ]; then
-        git clone --quiet --branch "$branch" "$repository" "$directory"
-        git -C "$directory" checkout --quiet --detach
-    elif [ ! -e /var/lib/neuroptra/installed ]; then
-        # An installation that was not finished takes the newest version
-        git -C "$directory" fetch --quiet origin "$branch"
+    local address
+    if [ ! -d "$directory/.git" ] || [ ! -e /var/lib/neuroptra/installed ]; then
+        # An installation that was not finished takes the newest version. "git clone" would refuse a directory
+        # that has a saved deploy/.env already.
+        [ -d "$directory/.git" ] || git init --quiet "$directory"
+        # The address of the first start stays, unless the option --repository names another one
+        address=$(git -C "$directory" remote get-url origin 2> /dev/null || true)
+        address=${repository:-${address:-https://github.com/alperdincer16/NeurOptra.git}}
+        git -C "$directory" remote remove origin 2> /dev/null || true
+        git -C "$directory" remote add origin "$address"
+        GIT_TERMINAL_PROMPT=0 git -C "$directory" fetch --quiet origin "$branch" \
+            || fail "NeurOptra could not be fetched from $address, see above. Run this script again. If the repository
+is private, see \"If the repository is private\" in docs/DEPLOYMENT.md."
         git -C "$directory" checkout --quiet --detach FETCH_HEAD
     fi
     note "NeurOptra, version $(git -C "$directory" rev-parse --short HEAD), is in $directory."
+}
+
+# No update may run at the same time, and no other start of this script
+take_turn() {
+    (umask 077 && : >> /run/neuroptra.lock)
+    chmod 600 /run/neuroptra.lock
+    exec 9> /run/neuroptra.lock
+    if ! flock --nonblock 9; then
+        note "Waiting for an update, a backup or another start of this script ..."
+        flock 9
+    fi
+    export NEUROPTRA_LOCKED=yes
 }
 
 # ------------------------------------------------------------------------------------------------- start
@@ -316,10 +400,7 @@ start() {
     compose build --pull || fail "NeurOptra could not be built, see above. Run this script again to repeat it."
     compose pull --ignore-buildable || fail "a part of NeurOptra could not be downloaded, see above. Run this script again."
     note "Starting ..."
-    "$directory/deploy/neuroptra" restart || {
-        compose logs --tail 20
-        fail "a part of NeurOptra does not start, see above. Run this script again when the reason is gone."
-    }
+    "$directory/deploy/neuroptra" restart || fail "run this script again when the reason above is gone."
     mkdir -p /var/lib/neuroptra
     touch /var/lib/neuroptra/installed
     "$directory/deploy/neuroptra" set-up
@@ -351,14 +432,11 @@ create_administrator() {
 }
 
 add_mail() {
-    step "Mail"
-    ask_mail
     [ -n "$smtp_host" ] || return 0
     draft=$directory/deploy/.env.draft
     (umask 077 && cp "$directory/deploy/.env" "$draft" && chmod 600 "$draft")
     put_mail
     mv "$draft" "$directory/deploy/.env"
-    "$directory/deploy/neuroptra" restart
 }
 
 try_mail() {
@@ -367,7 +445,8 @@ try_mail() {
     [ -n "$address" ] || ask_email address "Address for a test message"
     step "Sending a test message to $address"
     compose exec -T api neuroptra test-email "$address" \
-        || note "Correct the settings NEUROPTRA_SMTP_... in $directory/deploy/.env, then: sudo neuroptra restart"
+        || note "Correct the settings NEUROPTRA_SMTP_... with: sudo nano $directory/deploy/.env
+  Then: sudo neuroptra restart"
 }
 
 finish() {
@@ -412,20 +491,29 @@ main() {
     fi
     if [ -f "$directory/deploy/.env" ]; then
         note "There is an installation in $directory. Its keys, settings and data stay as they are."
+        if ! grep --quiet '^NEUROPTRA_SMTP_HOST=.' "$directory/deploy/.env"; then
+            step "Mail"
+            ask_mail
+        fi
         install_programs
+        take_turn
         get_program
         take_certificate
+        add_mail
         start
         create_administrator
-        if ! grep --quiet '^NEUROPTRA_SMTP_HOST=.' "$directory/deploy/.env"; then add_mail; fi
     else
         if docker volume inspect neuroptra_database > /dev/null 2>&1; then
             fail "there is data of an earlier installation on this server, but its keys and passwords in
-$directory/deploy/.env are gone. Put that file back. Only if you do not need the data any more, delete it:
-docker volume ls --quiet --filter name=neuroptra_"
+$directory/deploy/.env are gone. Put that file back. Only if nobody needs the data any more, these two lines
+delete it for ever:
+
+sudo docker ps --all --quiet --filter label=com.docker.compose.project=neuroptra | sudo xargs --no-run-if-empty docker rm --force
+sudo docker volume ls --quiet --filter label=com.docker.compose.project=neuroptra | sudo xargs --no-run-if-empty docker volume rm"
         fi
         ask_all
         install_programs
+        take_turn
         get_program
         write_settings
         take_certificate

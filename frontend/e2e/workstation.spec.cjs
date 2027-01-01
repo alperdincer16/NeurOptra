@@ -155,7 +155,7 @@ test.describe('a planning session', () => {
       await clickIn('3D', 0.5, 0.45);
       await expect(page.getByRole('button', { name: 'Apply', exact: false }).or(page.getByText(/Enter/)).first()).toBeVisible();
       await page.keyboard.press('Enter');
-      await expect(steps().nth(index + 1)).toHaveAccessibleName(`Step ${index + 2}: ${name}`, { timeout: 120_000 });
+      await expect(steps().nth(index + 1)).toHaveAccessibleName(`Step ${index + 2}: ${name}, 1 operation`, { timeout: 120_000 });
       await saved();
     }
     await chooseTool('Resect');

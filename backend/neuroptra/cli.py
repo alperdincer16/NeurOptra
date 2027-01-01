@@ -11,6 +11,8 @@ from __future__ import annotations
 import argparse
 import getpass
 import smtplib
+import socket
+import ssl
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -205,7 +207,7 @@ def _test_email(arguments: argparse.Namespace) -> int:
         try:
             rt.mailer.send_now(rt.messages.test(address))
         except (OSError, smtplib.SMTPException) as exc:
-            raise CommandError(f"The mail server did not take the message: {_reason(exc)}") from None
+            raise CommandError(_why_no_mail(rt.settings, exc)) from None
     print(f"The mail server accepted a message to {address}.")
     return 0
 
@@ -252,6 +254,16 @@ def _reset_mfa(arguments: argparse.Namespace) -> int:
         print(f"Two-factor authentication of {email} is turned off and all devices are signed out.")
     else:
         print(f"Two-factor authentication of {email} was not turned on. Nothing was changed.")
+    return 0
+
+
+def _reset_password(arguments: argparse.Namespace) -> int:
+    email = _checked(Email, arguments.email, "Email")
+    with _runtime() as rt:
+        password = _new_password(from_stdin=arguments.password_stdin)
+        with rt.db.write() as db:
+            accounts.replace_password(rt, db, email, password)
+    print(f"{email} has a new password. All devices are signed out.")
     return 0
 
 
@@ -338,6 +350,9 @@ def _parser() -> argparse.ArgumentParser:
     admin.add_argument("--password-stdin", action="store_true", help="read the password from the input")
     reset = add("reset-mfa", _reset_mfa, "Turn off the second factor of somebody who lost it")
     reset.add_argument("email")
+    forgotten = add("reset-password", _reset_password, "Give a new password to somebody who forgot it")
+    forgotten.add_argument("email")
+    forgotten.add_argument("--password-stdin", action="store_true", help="read the password from the input")
 
     add("rotate-master-key", _rotate_master_key, "Move all case keys to the current master key")
     retention = add("retention", _retention, "Delete archived cases past their retention period")
@@ -345,6 +360,25 @@ def _parser() -> argparse.ArgumentParser:
     add("verify-audit", _verify_audit, "Check that nobody changed the audit trail")
     add("cleanup", _cleanup, "Remove what has expired now instead of within the next hour")
     return parser
+
+
+def _why_no_mail(settings: Settings, error: Exception) -> str:
+    """Why a test message was not taken, and which setting to look at."""
+    host, port = settings.smtp_host, settings.smtp_port
+    ways = "Port 587 needs NEUROPTRA_SMTP_SECURITY=starttls, port 465 needs tls."
+    if isinstance(error, socket.gaierror):
+        return f"No server with the name {host} was found."
+    if isinstance(error, smtplib.SMTPAuthenticationError):
+        return f"{host} does not accept the user name or the password: {_reason(error)}"
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return f"The certificate of {host} is not valid for this name: {error.verify_message}"
+    if isinstance(error, ssl.SSLError | smtplib.SMTPNotSupportedError):
+        return f"{host} does not encrypt in the expected way on port {port}. {ways}"
+    if isinstance(error, smtplib.SMTPServerDisconnected):
+        return f"{host} ended the connection on port {port}. {ways}"
+    if isinstance(error, smtplib.SMTPException):
+        return f"The mail server did not take the message: {_reason(error)}"
+    return f"{host} does not answer on port {port}. {ways} Some providers block the ports for mail."
 
 
 def _reason(error: BaseException) -> str:

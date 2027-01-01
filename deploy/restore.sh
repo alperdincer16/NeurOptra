@@ -8,6 +8,8 @@
 #
 #   BACKUP_IDENTITY=/path/to/key.txt ./restore.sh DIRECTORY/2026-01-31T020000Z
 #
+# or, as READABLE_COPY, the file that backup.sh has written at the same time.
+#
 # --yes skips the question whether the current data may be replaced.
 set -euo pipefail
 umask 077
@@ -35,11 +37,19 @@ echo "Checking the backup ..."
 dump=$backup/database.dump
 if [ -f "$dump.age" ]; then
     dump=$dump.age
-    [ -n "${BACKUP_IDENTITY:-}" ] || fail "The database is encrypted. Set BACKUP_IDENTITY to the file with the private key."
+    [ -n "${BACKUP_IDENTITY:-}${READABLE_COPY:-}" ] \
+        || fail "The database is encrypted. Name the file with the private key in front of the command, after sudo:
+sudo BACKUP_IDENTITY=/path/to/age-key.txt neuroptra restore $backup"
 fi
 echo "$(from_manifest sha256)  $dump" | sha256sum --check --status || fail "$dump is damaged: its checksum is wrong."
 read_dump() {
-    if [[ $dump == *.age ]]; then age --decrypt --identity "$BACKUP_IDENTITY" "$dump"; else cat "$dump"; fi
+    if [[ $dump != *.age ]]; then
+        cat "$dump"
+    elif [ -n "${READABLE_COPY:-}" ]; then
+        cat "$READABLE_COPY"
+    else
+        age --decrypt --identity "$BACKUP_IDENTITY" "$dump"
+    fi
 }
 
 # Without the right keys nothing could be read afterwards, so this comes before anything is changed
@@ -56,6 +66,9 @@ for kind in master secret; do
 Add it as NEUROPTRA_${kind^^}_KEY_PREVIOUS, or as NEUROPTRA_${kind^^}_KEY if it is the current one."
     done
 done
+
+read_dump > /dev/null || fail "The database of this backup cannot be read, see above. Nothing was changed.
+An encrypted one needs the right private key and the program age. To install it: apt-get install age"
 
 echo "Backup of $(from_manifest made), $(from_manifest version), $(from_manifest files) files."
 if [ "$confirmed" = no ]; then

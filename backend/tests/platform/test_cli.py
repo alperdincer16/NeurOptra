@@ -10,14 +10,14 @@ import sys
 from datetime import timedelta
 
 import pytest
-from fake_smtp import mail_server
+from fake_smtp import certificate, mail_server
 from sqlalchemy import text
 from support import PASSWORD, SECRETS, Browser, code_of, tamper, test_settings, turn_on_mfa
 
 from neuroptra import audit, cli, clock, engine
 from neuroptra.config import BACKEND_DIR, generate_master_key
 from neuroptra.jobs.runner import InlineBackend
-from neuroptra.models import Institution, User
+from neuroptra.models import AuditEntry, Institution, User
 from neuroptra.runtime import Runtime
 
 
@@ -102,6 +102,32 @@ def test_somebody_who_lost_the_second_factor(run, world, alice, app):
     run("reset-mfa", "alice@example.org")
     assert "not turned on" in run("reset-mfa", "alice@example.org")[1]
     assert run("reset-mfa", "nobody@example.org")[0] == 1
+
+
+def test_somebody_who_forgot_the_password(run, rt, world, alice, app):
+    """On a server without mail there is no other way."""
+
+    def new(email: str, password: str) -> tuple[int, str, str]:
+        return run("reset-password", email, "--password-stdin", given=f"{password}\n")
+
+    turn_on_mfa(alice)
+    for _ in range(12):  # many wrong attempts lock the account
+        Browser(app).post("/auth/login", {"email": "alice@example.org", "password": "wrong password"})
+    status, output, _ = new("Alice@Example.org", "the lamp is on the left")
+    assert status == 0 and "alice@example.org has a new password" in output
+    alice.get("/cases", 401)  # every device is signed out
+    again = {"email": "alice@example.org", "password": "the lamp is on the left"}
+    assert Browser(app).post("/auth/login", again, 200).json()["status"] == "mfa_required"
+    Browser(app).post("/auth/login", again | {"password": PASSWORD}, 401)
+    assert "password" in world.outbox()[0].subject.lower()
+    with rt.db.read() as db:
+        entry = db.query(AuditEntry).filter_by(action="auth.password_reset").one()
+        assert "command line" in entry.detail and "lamp" not in entry.detail
+
+    assert "too common" in new("alice@example.org", "password1234")[2]
+    assert "no account with this address" in new("nobody@example.org", "the lamp is on the left")[2]
+    Browser(app).post("/auth/login", again, 200)  # both changed nothing
+    assert "--password-stdin" in run("reset-password", "alice@example.org")[2]
 
 
 # ------------------------------------------------------------------------------ patient data
@@ -276,6 +302,31 @@ def test_a_test_message(run):
         status, _, problem = run("test-email", "nobody@example.org", **mail)
         assert status == 1 and "no such mailbox" in problem
     assert [message["To"] for message in server.messages] == ["ada@example.org"]
+
+
+def test_why_a_test_message_was_not_taken(run, tmp_path):
+    """Each says which setting to look at. Whoever reads it mostly sees such a message for the first time."""
+
+    def tried(**mail: object) -> str:
+        status, _, problem = run("test-email", "ada@example.org", **{"smtp_host": "localhost", **mail})
+        assert status == 1 and "Traceback" not in problem and "Errno" not in problem
+        return problem
+
+    unknown = tried(smtp_host="mail.example.invalid", smtp_port=587, smtp_security="starttls")
+    assert "No server with the name mail.example.invalid was found." in unknown
+    with mail_server() as server:
+        port = server.port
+        problem = tried(smtp_port=port, smtp_security="starttls")
+        assert f"localhost does not encrypt in the expected way on port {port}. Port 587 needs" in problem
+        server.refuse_login = b"535 5.7.8 wrong"
+        login = {"smtp_username": "ada@example.org", "smtp_password": "a wrong password"}
+        problem = tried(smtp_port=port, smtp_security="none", **login)
+        assert "localhost does not accept the user name or the password: 535 5.7.8 wrong" in problem
+        assert "a wrong password" not in problem
+    assert f"localhost does not answer on port {port}." in tried(smtp_port=port, smtp_security="none")
+    with mail_server(certificate(tmp_path)) as server:
+        problem = tried(smtp_port=server.port, smtp_security="starttls")
+        assert "The certificate of localhost is not valid for this name: self-signed certificate" in problem
 
 
 def test_with_nothing_but_environment_variables(tmp_path):

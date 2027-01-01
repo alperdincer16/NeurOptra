@@ -1548,18 +1548,20 @@ invitation:
 
 ### When somebody is locked out
 
-A forgotten password can be replaced from the sign-in page. For a member who lost both the phone and the
-recovery codes, choose **Remove second factor** in the menu of the member on the tab **Members**. The
-person is signed out everywhere, and the old recovery codes stop working. From then on the password alone
-is enough until a new second factor is set up. Make sure first that the request really comes from the
-owner of the account.
+A forgotten password can be replaced from the sign-in page, if the server can send mail. For a member who
+lost both the phone and the recovery codes, choose **Remove second factor** in the menu of the member on
+the tab **Members**. The person is signed out everywhere, and the old recovery codes stop working. From
+then on the password alone is enough until a new second factor is set up. Make sure first that the request
+really comes from the owner of the account.
 
 You cannot do this for yourself; another administrator can. For accounts without an institution, and when
-there is no other administrator, the person who runs the server uses this command;
-[Deployment](DEPLOYMENT.md#people-and-institutions) shows how:
+there is no other administrator, the person who runs the server uses a command;
+[Deployment](DEPLOYMENT.md#people-and-institutions) shows how. The second one is for a forgotten password
+on a server that cannot send mail:
 
 ```bash
 neuroptra reset-mfa person@example.org
+neuroptra reset-password person@example.org
 ```
 
 ### Policy

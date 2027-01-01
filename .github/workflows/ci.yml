@@ -134,7 +134,7 @@ jobs:
       - name: Make a certificate that this machine trusts
         run: |
           mkdir "$RUNNER_TEMP/tls"
-          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$SITE" -addext "subjectAltName=DNS:$SITE" \
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=$SITE" -addext "subjectAltName=DNS:$SITE" \
             -keyout "$RUNNER_TEMP/tls/privkey.pem" -out "$RUNNER_TEMP/tls/fullchain.pem"
           sudo cp "$RUNNER_TEMP/tls/fullchain.pem" /usr/local/share/ca-certificates/trial.crt
           sudo update-ca-certificates
@@ -144,6 +144,7 @@ jobs:
           git -C "$RUNNER_TEMP/neuroptra.git" branch --force trial "$(git rev-parse HEAD)"
           # The answers: name, go on although the DNS does not know it, person, address, institution, password twice, no mail
           password=$(openssl rand -hex 12)
+          echo "::add-mask::$password"
           printf '%s\n' "$SITE" y "Clara Chief" clara@example.org "Example Hospital" "$password" "$password" "" \
             | sudo script --quiet --return --log-out /dev/null --command "bash deploy/install.sh \
                 --repository $RUNNER_TEMP/neuroptra.git --branch trial --certificate $RUNNER_TEMP/tls"
@@ -162,6 +163,10 @@ jobs:
           git push --quiet
           sudo neuroptra update
           test "$(sudo git -C /opt/neuroptra rev-parse HEAD)" = "$(git rev-parse HEAD)"
+          sudo neuroptra
+      - name: Restore
+        run: |
+          echo REPLACE | sudo neuroptra restore "$(sudo find /var/backups/neuroptra -name '20*' | sort | tail -n 1)"
           sudo neuroptra
       - name: What the services have written
         if: failure()

@@ -794,6 +794,21 @@ def reset_second_factor(rt: Runtime, db: Session, email: str) -> bool:
     return True
 
 
+def replace_password(rt: Runtime, db: Session, email: str, password: str) -> None:
+    """For somebody who forgot it on a server that cannot send mail. The second factor stays."""
+    check_new_password(password, email)
+    password_hash = rt.passwords.hash(password)
+    user = find(db, email, lock=True)
+    if user is None or user.email_verified_at is None:
+        raise ApiError(404, "not_found", "There is no account with this address.")
+    user.password_hash = password_hash
+    _forget_links(db, user.id, "reset")
+    ended = rt.sessions.end_all(db, user.id)
+    rt.lockout.succeed(db, user.email)
+    _audit_operator(rt, db, "auth.password_reset", user, ("user", user.id), sessions_ended=ended)
+    rt.send_after_commit(db, rt.messages.password_changed(user.email))
+
+
 # --------------------------------------------------------------------------------- cleanup
 
 

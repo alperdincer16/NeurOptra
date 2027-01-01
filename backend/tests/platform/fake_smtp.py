@@ -51,6 +51,7 @@ class MailServer(socketserver.ThreadingTCPServer):
         self.messages: list[EmailMessage] = []
         self.encrypted: list[bool] = []
         self.refuse: bytes | None = None  # the answer to every recipient, if it is a refusal
+        self.refuse_login: bytes | None = None  # with it, the server asks for a password and accepts none
         self.tls: ssl.SSLContext | None = None
         if identity is not None:
             self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -67,6 +68,7 @@ class _Conversation(socketserver.StreamRequestHandler):
             command = line.split()[0].upper() if line.split() else b""
             if command == b"EHLO":
                 offers = b"250-STARTTLS\r\n" if self.server.tls and not secure else b""
+                offers += b"250-AUTH PLAIN\r\n" if self.server.refuse_login else b""
                 self.wfile.write(b"250-localhost\r\n" + offers + b"250 8BITMIME\r\n")
             elif command == b"STARTTLS" and self.server.tls:
                 self.wfile.write(b"220 go ahead\r\n")
@@ -76,6 +78,8 @@ class _Conversation(socketserver.StreamRequestHandler):
                     return  # the client does not trust the certificate
                 self.setup()
                 secure = True
+            elif command == b"AUTH" and self.server.refuse_login:
+                self.wfile.write(self.server.refuse_login + b"\r\n")
             elif command == b"RCPT" and self.server.refuse:
                 self.wfile.write(self.server.refuse + b"\r\n")
             elif command == b"DATA":
