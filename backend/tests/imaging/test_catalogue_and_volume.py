@@ -48,6 +48,7 @@ REQUIRED = [
     "cerebellum",
     "brainstem",
     "ventricles",
+    "functional_area",
     "tumor",
     "edema",
     "arteries",

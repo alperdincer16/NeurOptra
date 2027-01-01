@@ -213,7 +213,13 @@ class Duplicate:
         # Rows of one table that refer to each other are linked once all of them exist
         links: tuple[str, ...] = ("originals_blob_id", "thumbnail_blob_id")
         series = {
-            item.id: self._again(item, *links, derived_from=None, registration_id=self._registration(item))
+            item.id: self._again(
+                item,
+                *links,
+                derived_from=None,
+                registration_id=self._registration(item),
+                details=plans.remap(item.details, self._ids),  # a map names the series it was made from
+            )
             for item in self._series
         }
         self._add(db, series.values())

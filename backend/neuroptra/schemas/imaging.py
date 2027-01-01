@@ -187,6 +187,7 @@ class SegmentationIn(Model):
     name: Name
     structure: Slug
     color: Color | None = None
+    origin_id: Id | None = None  # the segmentation whose edits it takes, which can be deleted by now
 
 
 class SegmentationPatch(Model):

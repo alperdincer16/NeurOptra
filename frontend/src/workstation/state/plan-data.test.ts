@@ -6,6 +6,7 @@ import { activeStage, adoptMeshes, clearAdjusted, duplicateStage, exchangeVersio
 const mesh = (id: string, structure: string, version = `${id}-v1`): Mesh =>
   ({ id, structure, plan_id: null, color: '#ffffff', opacity: 1, current_version: { id: version }, original_version: { id: `${id}-v1` } }) as unknown as Mesh;
 const meshes = [mesh('skull', 'skull'), mesh('brain', 'brain'), mesh('lobe', 'frontal_lobe_left'), mesh('art', 'arteries')];
+const area = mesh('hand', 'functional_area');
 const operation = (changes: Operation['changes']): Operation => ({ id: 'op', type: 'craniotomy', label: '', at: '', params: {}, changes, metrics: [] });
 
 describe('plan data', () => {
@@ -13,6 +14,7 @@ describe('plan data', () => {
     const data = initialPlanData(meshes);
     expect(activeStage(data).objects.map((o) => o.visible)).toEqual([true, true, false, true]);
     expect(data.critical_mesh_ids).toEqual(['art']);
+    expect(initialPlanData([...meshes, area]).critical_mesh_ids).toEqual(['art', 'hand']);
   });
 
   it('adds, copies, moves and removes stages without touching the first', () => {

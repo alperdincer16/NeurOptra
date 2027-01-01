@@ -188,7 +188,7 @@ def test_images_without_a_head():
     ids=["few slices", "small part", "zeros", "only the brain"],
 )
 def test_images_that_cannot_be_segmented(change, word):
-    dims, affine = grid((2.5, 2.5, 2.5), np.eye(3), (180, 220, 200))
+    dims, affine = grid((2, 2, 2), np.eye(3), (180, 220, 200))  # thicker slices are refused for the dura
     tissue = change(head(world(dims, affine)))
     volume = scan(tissue, affine, noise=0.0 if not tissue.any() else 5.0)
     outcome = run(volume, LAYERS)

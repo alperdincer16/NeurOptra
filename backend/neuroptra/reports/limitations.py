@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Sequence
+
+from neuroptra.services.plan_content import Value
 
 USE = (
     "NeurOptra is not a medical device. It has no regulatory clearance and no clinical validation. "
@@ -24,10 +26,10 @@ REGISTRATION = (
     "scans the brain shifts, tumors grow and the spine bends."
 )
 SIMULATION = (
-    "The simulation changes geometry. Tissue does not deform when it is touched, retracted or relieved. "
-    "Brain shift, swelling, bleeding, perfusion and function are not simulated. A path that is free in "
-    "the model is not known to be safe in the patient: structures that were not segmented are not taken "
-    "into account."
+    "The simulation changes geometry. Tissue does not deform when it is touched or relieved. Retraction "
+    "moves tissue aside by a geometric rule. It knows nothing of stiffness, swelling or brain shift. "
+    "Bleeding, perfusion and function are not simulated. A path that is free in the model is not known to "
+    "be safe in the patient: structures that were not segmented are not taken into account."
 )
 IMPLANTS = "Implants are simplified shapes. Bone quality and screw hold are not assessed."
 MEASUREMENTS = (
@@ -41,21 +43,19 @@ PRIVACY = (
 )
 
 
-def of_trajectories(chapters: Collection[str]) -> str:
-    """Stands at the table of trajectories, which people could take for the result of a check."""
-    if "measurements" not in chapters:
-        return "How close a path comes to critical structures is not in this report."
-    return (
-        "How close a path comes to critical structures is not in this table. Only margins that were kept in "
-        "a step are reported, among the measurements."
-    )
+# Stands at the table of trajectories, which people could take for the result of a check
+OF_TRAJECTORIES = (
+    "Below a path are only the margins that were kept in a step. It can come closer to other structures."
+)
 
 
-def of_path(margin_kept: bool, chapters: Collection[str]) -> str:
-    """Stands at a path of which the report has no margin. It would look better than one with a conflict."""
-    if margin_kept or "measurements" not in chapters:
+def of_path(margins: Sequence[Value]) -> str:
+    """Stands at a path without a margin to a critical structure, which would look better than one with it."""
+    critical = [margin.fits for margin in margins if margin.critical]
+    if any(fits is not False for fits in critical):
         return ""
-    return "No margin to a critical structure was kept"
+    up_to_date = "up-to-date " if critical else ""
+    return f"No {up_to_date}margin to a critical structure was kept"
 
 
 def listed(*, coarsest_mm: float | None, registered: bool, implants: bool) -> list[tuple[str, str]]:

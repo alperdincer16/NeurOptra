@@ -340,7 +340,8 @@ export const api = {
     /** With `reviewed_version` and `reviewed_structure`, what the reviewer looked at, a review is refused (409) when one of them was changed since. */
     update: (id: string, body: { name?: string; structure?: string; color?: string; review_status?: T.ReviewStatus; reviewed_version?: number; reviewed_structure?: string }) =>
       patch<T.Segmentation>(`/segmentations/${id}`, body),
-    remove: (id: string) => del(`/segmentations/${id}`),
+    /** With `version`, the deletion is refused (409) when somebody has stored something since. */
+    remove: (id: string, version?: number) => del(`/segmentations/${id}${query({ version })}`),
     mask: async (id: string, version?: number, signal?: AbortSignal): Promise<Uint8Array> =>
       new Uint8Array(await (await request(`/segmentations/${id}/mask${query({ version })}`, { signal })).arrayBuffer()),
     saveMask: async (id: string, mask: Uint8Array, baseVersion: number, note?: string) =>
@@ -413,7 +414,7 @@ export const api = {
     models: (
       caseId: string,
       body: {
-        items: { mesh_version_id: string; name?: string; color?: string; transform?: number[] }[];
+        items: { mesh_version_id: string; name?: string; color?: string; opacity?: number; transform?: number[] }[];
         format: 'stl' | 'obj' | 'ply' | 'glb';
         space: 'RAS' | 'LPS';
         combined: boolean;

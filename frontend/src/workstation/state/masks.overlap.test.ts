@@ -686,6 +686,19 @@ describe('“Keep as new segmentation”', () => {
     expect(edits()).toMatchObject({ unsaved: {}, conflicts: {}, error: null });
   });
 
+  it('leaves a copy alone in which somebody draws at the moment of its removal', async () => {
+    const copy = await leftCopy();
+    server.way = (call, back) => {
+      if (call === 'remove' && !back) server.store(copy, filled(THEIRS, C));
+    };
+    await discardMaskEdits('tumor');
+    expect(useCase.getState().segmentations.map((s) => s.id)).toEqual(['tumor', copy]);
+    expect(same(server.current(copy), filled(THEIRS, C))).toBe(true);
+    expect(same(shown('tumor'), filled(THEIRS))).toBe(true);
+    expect(edits()).toMatchObject({ unsaved: {}, conflicts: {}, error: null });
+    expect(said('error')).toEqual([]);
+  });
+
   it('puts the edits into another copy when somebody worked in the one that was left, also on closing', async () => {
     const first = await leftCopy();
     setView({ selectedSegmentation: first });

@@ -25,9 +25,10 @@ from neuroptra.meshing.topology import face_normals, vertex_normals
 
 Format = Literal["stl", "obj", "ply", "glb"]
 Space = Literal["RAS", "LPS"]
-Item = tuple[str, MeshGeometry, str]  # name, geometry, #rrggbb
+Color = str | Sequence[tuple[str, int]]  # #rrggbb, or #rrggbbaa with the opacity (see _ply for several)
+Item = tuple[str, MeshGeometry, Color]  # name, geometry, color
 Marks = dict[str, str]  # what a file says about a surface, the most important first
-Described = tuple[str, MeshGeometry, str, Marks]  # an item that brings marks: {"KIND": "simulated"}
+Described = tuple[str, MeshGeometry, Color, Marks]  # an item that brings marks: {"KIND": "simulated"}
 
 USE = "research only"
 
@@ -91,10 +92,14 @@ def _unique(names: list[str]) -> list[str]:
     return found
 
 
-def _rgb(color: str) -> tuple[int, int, int]:
-    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
-        raise ImagingError("bad_option", "Colors must be given as #rrggbb.")
+def _rgb(color: Color) -> tuple[int, int, int]:
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?", color):
+        raise ImagingError("bad_option", "Colors must be given as #rrggbb or #rrggbbaa.")
     return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+
+
+def _opacity(color: Color) -> float:
+    return round(int(color[7:9], 16) / 255, 3) if isinstance(color, str) and color[7:] else 1.0
 
 
 def _points(geometry: MeshGeometry, space: Space) -> npt.NDArray[np.float32]:
@@ -128,13 +133,14 @@ def _stl(geometry: MeshGeometry, space: Space, marks: Marks) -> bytes:
     return header.encode("ascii").ljust(80, b" ") + struct.pack("<I", len(record)) + record.tobytes()
 
 
-def _ply(geometry: MeshGeometry, color: str, space: Space, marks: Marks) -> bytes:
-    red, green, blue = _rgb(color)
+def _ply(geometry: MeshGeometry, color: Color, space: Space, marks: Marks) -> bytes:
+    """A surface that was joined from several has the color of each part, with the number of its vertices."""
+    parts = [(color, len(geometry.vertices))] if isinstance(color, str) else color
     vertices = np.zeros(len(geometry.vertices), dtype=[("p", "<f4", 3), ("n", "<f4", 3), ("c", "u1", 3)])
     points = _points(geometry, space)
     vertices["p"] = points
     vertices["n"] = vertex_normals(points, geometry.faces)
-    vertices["c"] = (red, green, blue)
+    vertices["c"] = np.repeat([_rgb(part) for part, _ in parts], [count for _, count in parts], axis=0)
     faces = np.zeros(len(geometry.faces), dtype=[("n", "u1"), ("v", "<i4", 3)])
     faces["n"], faces["v"] = 3, geometry.faces
     lines = [
@@ -169,7 +175,13 @@ def _obj(items: list[Item], marks: list[Marks], stem: str, space: Space) -> list
         lines = []
         offset += len(points)
         red, green, blue = (value / 255 for value in _rgb(color))
-        materials += [f"newmtl {label}", f"Kd {red:.4f} {green:.4f} {blue:.4f}", "Ka 0 0 0", "d 1", ""]
+        materials += [
+            f"newmtl {label}",
+            f"Kd {red:.4f} {green:.4f} {blue:.4f}",
+            "Ka 0 0 0",
+            f"d {_opacity(color):g}",
+            "",
+        ]
     return [
         (f"{stem}.obj", ("\n".join(chunks) + "\n").encode("ascii")),
         (f"{stem}.mtl", ("\n".join(materials) + "\n").encode("ascii")),
@@ -212,15 +224,17 @@ def _glb(items: list[Item], marks: list[Marks]) -> bytes:
         normal = add(vertex_normals(points, geometry.faces).astype("<f4"), "VEC3", 5126, 34962)
         index = add(geometry.faces.astype("<u4").reshape(-1), "SCALAR", 5125, 34963)
         red, green, blue = (_linear(value) for value in _rgb(color))
+        opacity = _opacity(color)
         materials.append(
             {
                 "name": name,
                 "pbrMetallicRoughness": {
-                    "baseColorFactor": [round(red, 5), round(green, 5), round(blue, 5), 1.0],
+                    "baseColorFactor": [round(red, 5), round(green, 5), round(blue, 5), opacity],
                     "metallicFactor": 0.0,
                     "roughnessFactor": 0.7,
                 },
             }
+            | ({"alphaMode": "BLEND"} if opacity < 1 else {})
         )
         primitive = {
             "attributes": {"POSITION": position, "NORMAL": normal},

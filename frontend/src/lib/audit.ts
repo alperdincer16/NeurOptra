@@ -194,6 +194,7 @@ const phrases: Record<string, (value: unknown, text: string, all: AuditEntry['de
   from_user_id: (_, text) => `from ${text}`,
   height: (_, __, all) => (isNumber(all.width) ? false : null),
   images: counted('picture', 'pictures'),
+  made: () => false, // what the deleted segmentation said about itself, for edits of it that are stored later
   meshes: counted('model', 'models'),
   method: (value, text) => (value === 'app' ? 'authenticator app' : text),
   mode: (_, text) => text,

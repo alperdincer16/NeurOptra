@@ -765,8 +765,8 @@ def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
             ],
         )
     if collector.open("dura"):
-        if thick > 2.0:
-            collector.skip("dura", f"Slices of {thick:.1f} mm are too thick for a layer of one millimeter.")
+        if (coarse := too_thick_for_dura(thick)) is not None:
+            collector.skip("dura", coarse)
         else:
             collector.add(
                 "dura",
@@ -796,6 +796,16 @@ def _vessels(layers: Layers) -> tuple[list[str], dict[str, Any]]:
         said = WITH_CONTRAST + (f" {LEFT_OUT.format(amount)}" if volume >= 0.1 else "")
         return [said, NOT_TOLD_APART], {"left_out_as_vessels_ml": round(volume, 1)}
     return ([MAY_BE_VESSELS.format(amount)] if volume >= NOTABLE_ML else []), {}
+
+
+DURA_SLICES_MM = 2.0
+
+
+def too_thick_for_dura(spacing_mm: float) -> str | None:
+    """Why the dura cannot be drawn on slices this far apart, or None. Known before anything is computed."""
+    if spacing_mm <= DURA_SLICES_MM + 1e-3:
+        return None
+    return f"Slices of {spacing_mm:.1f} mm are too thick for a layer of one millimeter."
 
 
 def _notes(head: Head, thick: float) -> list[str]:

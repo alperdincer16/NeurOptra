@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import io
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from contextvars import ContextVar
 from datetime import datetime
 from functools import lru_cache
@@ -39,7 +39,7 @@ from reportlab.platypus import (
 
 from neuroptra import __version__
 from neuroptra.reports.content import NOT_KNOWN, Report, Resection, StepReport, Structure, Trajectory
-from neuroptra.reports.limitations import of_trajectories
+from neuroptra.reports.limitations import OF_TRAJECTORIES
 from neuroptra.reports.pictures import Picture
 from neuroptra.services.plan_content import Operation, Value, Vec3
 from neuroptra.services.wording import NOTICE, amount, day, plural, position
@@ -313,8 +313,18 @@ class _Rows(Table):
         return float(whole if whole <= self.SMALL else sum(self._rowHeights[: self.repeatRows + 2]))
 
 
-def _table(rows: list[list[Any]], widths: Sequence[float], *extra: Any, head: HexColor = DIM) -> Table:
-    """Rows separated by hairlines, with a heading that is repeated on every page."""
+def _table(
+    rows: list[list[Any]],
+    widths: Sequence[float],
+    *extra: Any,
+    head: HexColor = DIM,
+    below: Collection[int] = (),
+) -> Table:
+    """Rows separated by hairlines, with a heading that is repeated on every page.
+
+    The rows in ``below`` belong to the one above them, and are as wide as the table.
+    """
+    lines = (row for row in range(1, len(rows)) if row + 1 not in below)
     style = [
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("VALIGN", (0, 0), (-1, 0), "BOTTOM"),
@@ -324,7 +334,10 @@ def _table(rows: list[list[Any]], widths: Sequence[float], *extra: Any, head: He
         ("TOPPADDING", (0, 0), (-1, -1), 5),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
         ("LINEBELOW", (0, 0), (-1, 0), 0.9, head),
-        ("LINEBELOW", (0, 1), (-1, -1), 0.4, LINE),
+        *(("LINEBELOW", (0, row), (-1, row), 0.4, LINE) for row in lines),
+        *(("SPAN", (0, row), (-1, row)) for row in below),
+        *(("NOSPLIT", (0, row - 1), (-1, row)) for row in below if row - 1 not in below),
+        *(("TOPPADDING", (0, row), (-1, row), 0) for row in below),
         *extra,
     ]
     return _Rows(rows, widths, repeatRows=1, style=TableStyle(style), hAlign="LEFT")
@@ -554,7 +567,7 @@ def _summary(report: Report, draft: bool) -> list[Any]:
             name = f"<b>{text(step.name)}</b>"
             if step.doubt:
                 name += f"  {tinted('Out of date', WARN)}"
-            labels = ", ".join(operation.label for operation in step.operations) or "–"
+            labels = ", ".join([*(operation.label for operation in step.operations), *entry.placed]) or "–"
             number = Paragraph(tinted(str(step.number), DIM), CELL)
             rows.append([number, Paragraph(name, CELL), Paragraph(text(labels), CELL)])
         story += [_Section("Steps at a glance", H3, 1), _table(rows, (22, 210, INNER - 232))]
@@ -637,8 +650,11 @@ def _steps(report: Report, draft: bool) -> list[Any]:
         story += [Paragraph(f"{marked} {text(note)}", BODY) for note in step.annotations]
         if step.operations:
             story += [_operations(step.operations, report), Spacer(0, 6)]
+        if entry.placed:
+            placed = tinted(f"{text(', '.join(entry.placed))}, simulated.", SIMULATED)
+            story.append(Paragraph(f"By hand: {placed}", BODY))
         story += [_change(item) for item in entry.resections]
-        if not (step.operations or step.notes or step.annotations or entry.pictures):
+        if not (step.operations or step.notes or step.annotations or entry.pictures or entry.placed):
             words = "The reconstruction before any surgical step."
             story.append(Paragraph(words if step.number == 1 else "No operations in this step.", NOTHING))
     return story
@@ -683,14 +699,23 @@ def _trajectories(report: Report) -> list[Any]:
         return [*story, Paragraph("No trajectories were planned.", BODY)]
     labels = ("Trajectory", "Entry", "Target", "Length", "Angle to plane", "Corridor or implant")
     rows: list[list[Any]] = [_heads(*labels)]
-    rows += [_trajectory(item) for item in report.trajectories]
+    below: list[int] = []
+    for item in report.trajectories:
+        rows.append(_trajectory(item))
+        for start in range(0, len(item.margins), 8):  # no row is higher than a page
+            margins = (
+                tinted(f"<b>{text(words)}</b>", DANGER) if conflict else text(words)
+                for words, conflict in item.margins[start : start + 8]
+            )
+            below.append(len(rows))
+            rows.append([Paragraph("<br/>".join(margins), CELL), *[""] * (len(labels) - 1)])
     legend = (
         "Positions in millimeters in the coordinates of the reference images: R/L right/left, A/P "
         "anterior/posterior, S/I superior/inferior. Angles are those of the straight line from entry to "
-        f"target. {of_trajectories(report.chapters)}"
+        f"target. {OF_TRAJECTORIES}"
     )
     story += [
-        _table(rows, (134, 62, 62, 52, 82, INNER - 392)),
+        _table(rows, (134, 62, 62, 52, 82, INNER - 392), below=below),
         Spacer(0, 5),
         Paragraph(legend, SMALL),
     ]
@@ -807,7 +832,7 @@ def _structures(report: Report) -> list[Any]:
         if not items:
             continue
         created = items[0].created
-        labels = ("", "Structure", "Source", "Review", "Original volume", "In this plan")
+        labels = ("", "Structure", "Source", "Review", "Volume at the start", "In this plan")
         if created:
             labels = ("", "Structure", "", "", "Volume", "In this plan")
         rows = [_heads(*labels, right=(4,)), *map(_structure, items)]
@@ -848,7 +873,7 @@ def _imaging(report: Report) -> list[Any]:
         if len(item.remarks) > 3:
             name += f"<br/>{dim(f'{len(item.remarks) - 3} more remarks in the application')}"
         place = text(item.position)
-        if item.position == "Not aligned":
+        if item.unplaced:
             place = f"<b>{tinted(place, WARN)}</b>"
         cells = (name, text(item.sequence), text(item.resolution), text(item.matrix), place)
         rows.append([Paragraph(cell, CELL) for cell in cells])

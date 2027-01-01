@@ -21,6 +21,7 @@ from neuroptra.imaging.types import Mask, MaskArray, from_wire
 from neuroptra.models import Blob, Mesh, Segmentation, SegmentationVersion, Series, User
 from neuroptra.schemas.common import PersonRef
 from neuroptra.schemas.imaging import SegmentationOut
+from neuroptra.services import builds
 from neuroptra.services.images import voxel_volume_mm3
 from neuroptra.services.values import matrix, one_line, plain_json, same_matrix
 from neuroptra.services.wording import amount
@@ -31,6 +32,16 @@ UNEDITED = ("automated", "estimated", "imported")
 FALLBACK_COLOR = "#8fb8de"
 # Volumes of a series may differ by this share between the case and the scan before a note says so
 RESIZED = 0.005
+# In the limitations of a mask that holds the edits of one that was deleted, by how that one was made. Such a
+# mask is recognized by it: there is nothing left to compare it with
+CONTINUED = {
+    method: f"It began as {what} that was deleted. A person has changed it, and nothing tells how much."
+    for method, what in (
+        ("automated", "an automatic result"),
+        ("estimated", "an estimate"),
+        ("imported", "an imported mask"),
+    )
+}
 
 
 @dataclass(slots=True)
@@ -208,6 +219,32 @@ def add_version(
     return version
 
 
+@dataclass(frozen=True, slots=True)
+class Account:
+    """How a version of a segmentation was made, in the words of whatever has made it."""
+
+    algorithm: dict[str, Any] | None
+    confidence: dict[str, Any] | None
+    limitations: list[str]
+
+
+def account(segmentation: Segmentation, share: float | None) -> Account:
+    """What holds for a version of which a person has changed this share of the voxels.
+
+    What an algorithm says about its result describes nothing any more once every voxel is another one.
+    """
+    if share != 1.0:
+        return Account(segmentation.algorithm, segmentation.confidence, segmentation.limitations)
+    began = "an automatic result" if segmentation.algorithm else "an imported mask"
+    kept = [text for text in segmentation.limitations if text == builds.SIMULATED]
+    return Account(None, None, [*kept, f"It began as {began}. Nothing of that is left."])
+
+
+def is_continued(segmentation: Segmentation) -> bool:
+    """Whether a mask holds the edits of one that was deleted before they were stored."""
+    return not set(segmentation.limitations).isdisjoint(CONTINUED.values())
+
+
 def reset_review(segmentation: Segmentation) -> None:
     segmentation.review_status = "unreviewed"
     segmentation.reviewer = segmentation.reviewed_at = None
@@ -294,7 +331,7 @@ def present(db: Session, segmentations: Sequence[Segmentation]) -> list[Segmenta
     result = []
     for item in segmentations:
         version, surface, series = versions[item.id], meshes.get(item.id), places[item.series_id]
-        note = size_note(version.voxel_count, series)
+        note, said = size_note(version.voxel_count, series), account(item, version.edited_fraction)
         result.append(
             SegmentationOut(
                 id=item.id,
@@ -308,9 +345,9 @@ def present(db: Session, segmentations: Sequence[Segmentation]) -> list[Segmenta
                 version=item.version,
                 voxel_count=version.voxel_count,
                 volume_ml=world_volume_ml(version.voxel_count, series),
-                algorithm=item.algorithm,  # type: ignore[arg-type]
-                confidence=item.confidence,  # type: ignore[arg-type]
-                limitations=[*item.limitations, note] if note else item.limitations,
+                algorithm=said.algorithm,  # type: ignore[arg-type]
+                confidence=said.confidence,  # type: ignore[arg-type]
+                limitations=[*said.limitations, note] if note else said.limitations,
                 quality=version.quality,  # type: ignore[arg-type]
                 edited_fraction=version.edited_fraction,
                 reviewed_by=person(item.reviewer),

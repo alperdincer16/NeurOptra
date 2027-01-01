@@ -66,6 +66,7 @@ METHOD = {
     "edited": "Edited",
     "imported": "Imported",
 }
+NOT_KNOWN = "Not known"
 REVIEW = {"unreviewed": "Unreviewed", "approved": "Approved", "rejected": "Rejected"}
 VERSION_KIND = {"original": "Original", "edited": "Edited", "simulated": "Simulated"}
 ANATOMY = {False: "Original", True: "Simulated"}
@@ -94,6 +95,8 @@ def amount(value: float | None, unit: str) -> str:
     """Decimals that reflect what imaging can support, not what a float can hold."""
     if value is None or not math.isfinite(value):
         return "–"
+    if unit == "mL" and 0 < value < 0.005:
+        return "less than 0.01 mL"  # not 0.00, as if nothing were there
     decimals = 1
     if unit in ("cm²", "mL") and abs(value) < 10:
         decimals = 2

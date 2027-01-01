@@ -1,9 +1,9 @@
 """What is stored about the images behind a surface (docs/API.md section 12).
 
-A surface that was built from a segmentation shows its voxels where the series lay at that time. A mesh
-stores both only for the last time it was built. An earlier version can come from other voxels: its label
-says from which or, for the first one, what was there before it. It can also come from another place, and
-nothing tells where that was.
+A surface that was built from a segmentation shows its voxels where the series lay at that time. Every
+version keeps both (services/builds.py). For one from before versions did that, the mesh stores them only if
+it was the last to be built. An earlier one can come from other voxels: its label says from which or, for the
+first one, what was there before it. It can also come from another place, and nothing tells where that was.
 """
 
 from __future__ import annotations
@@ -18,9 +18,11 @@ from sqlalchemy import select
 
 from neuroptra.db import Session
 from neuroptra.models import Case, Job, Mesh, MeshVersion, Segmentation, SegmentationVersion, Series
-from neuroptra.services import surfaces
+from neuroptra.services import builds
+from neuroptra.services.masks import UNEDITED
 from neuroptra.services.placement import Placement
 from neuroptra.services.values import IDENTITY, same_matrix
+from neuroptra.services.wording import METHOD, NOT_KNOWN
 
 _IMPORTED = (
     "The coordinates of the imported file. Nothing says whether they are those of the images of this case."
@@ -42,6 +44,14 @@ _REBUILT = re.compile(r"Rebuilt from segmentation version (\d+)")
 
 
 @dataclass(frozen=True, slots=True)
+class Edited:
+    """What a person has changed of a mask that was found, estimated or imported."""
+
+    started: str | None  # how that one was made
+    share: float  # of the voxels
+
+
+@dataclass(frozen=True, slots=True)
 class Provenance:
     """What is known about the images behind a surface. None stands for what nothing tells."""
 
@@ -49,6 +59,28 @@ class Provenance:
     aligned: bool | None = None  # whether the place of its series in the case is known
     outdated: bool | None = None  # whether its segmentation shows something else by now, or elsewhere
     coordinates: str = ""  # where it lies, if that is not simply the case world
+    changed: bool | None = None  # why it is outdated: its segmentation has other voxels by now
+    moved: bool | None = None  # or its series was placed anew
+    edited: Edited | None = None  # also None if nobody has edited its segmentation
+    corrected: bool = False  # the surface itself was changed since it was built, by a person or a plan
+
+
+def _of_the_voxels(share: float) -> str:
+    """Rounded, but never to none of them or to all."""
+    percent = round(share * 100)
+    words = "less than 1%" if percent == 0 else "more than 99%" if percent == 100 else f"{percent}%"
+    return f"{words} of the voxels"
+
+
+def source_of(known: Provenance, kind: str) -> str:
+    """Where a version of a structure comes from, in words. That a plan has made it is said elsewhere."""
+    source, edited = METHOD.get(known.method or "", NOT_KNOWN), known.edited
+    if edited is not None and edited.started and edited.share < 1:  # of which something is left
+        source = f"{METHOD[edited.started]}, then edited ({_of_the_voxels(edited.share)})"
+    # A surface that was built again counts as edited, too, but no person has changed it
+    if kind == "edited" and known.corrected and source != "Edited":
+        return f"{source}, model edited"
+    return source
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +92,11 @@ class Version:
     kind: str
     volume_ml: float | None
     parent_version_id: str | None
+    bounds: list[list[float]]
+
+    @property
+    def center(self) -> tuple[float, ...]:
+        return tuple((low + high) / 2 for low, high in zip(*self.bounds, strict=True))
 
 
 def versions_of(db: Session, case_id: str) -> dict[str, Version]:
@@ -70,6 +107,7 @@ def versions_of(db: Session, case_id: str) -> dict[str, Version]:
         MeshVersion.kind,
         MeshVersion.volume_ml,
         MeshVersion.parent_version_id,
+        MeshVersion.bounds,
     )
     return {row.id: Version(*row) for row in db.execute(columns.where(MeshVersion.case_id == case_id))}
 
@@ -82,26 +120,30 @@ class _Source:
     """The voxels behind a version, as far as anything tells about them."""
 
     method: str | None
-    outdated: bool | None
-    there: bool | None  # whether their series still lies where it lay
+    changed: bool | None  # whether the segmentation has others by now
+    moved: bool | None  # whether their series no longer lies where it lay
+    edited: Edited | None
 
-
-def _builds(db: Session, mesh_ids: Collection[str]) -> dict[str, list[Any]]:
-    """The versions of each surface that were built from a mask, not those that a person has corrected."""
-    of = MeshVersion
-    query = select(of.mesh_id, of.id, of.kind, of.label, of.quality, of.created_at)
-    found: dict[str, list[Any]] = {}
-    for row in db.execute(query.where(of.mesh_id.in_(mesh_ids), of.kind != "simulated").order_by(of.number)):
-        if row.kind == "original" or "algorithm" in row.quality:  # how the surface was built from the voxels
-            found.setdefault(row.mesh_id, []).append(row)
-    return found
+    @property
+    def outdated(self) -> bool | None:
+        # Other voxels are out of date wherever they lay. The same ones can lie elsewhere by now
+        if self.changed or self.moved:
+            return True
+        return None if self.changed is None or self.moved is None else False
 
 
 def _masks(db: Session, segmentation_ids: Collection[str]) -> dict[str, list[Any]]:
     """The versions of each segmentation, the present one last."""
     of = SegmentationVersion
     query = select(
-        of.segmentation_id, of.version, of.method, of.sha256, of.voxel_count, of.volume_ml, of.created_at
+        of.segmentation_id,
+        of.version,
+        of.method,
+        of.edited_fraction,
+        of.sha256,
+        of.voxel_count,
+        of.volume_ml,
+        of.created_at,
     )
     found: dict[str, list[Any]] = {}
     for row in db.execute(query.where(of.segmentation_id.in_(segmentation_ids)).order_by(of.version)):
@@ -109,8 +151,19 @@ def _masks(db: Session, segmentation_ids: Collection[str]) -> dict[str, list[Any
     return found
 
 
-def _behind(build: Any, masks: Sequence[Any]) -> list[Any]:
-    """The masks that a version can have been built from.
+def _edited(mask: Any, masks: Sequence[Any]) -> Edited | None:
+    """What a person has changed of the last mask before it that nobody had touched."""
+    if mask.edited_fraction is None:
+        return None
+    if mask.method in UNEDITED:  # an estimate that was edited is still called one
+        return Edited(mask.method, mask.edited_fraction)
+    untouched = [item for item in masks if item.method in UNEDITED and item.edited_fraction is None]
+    started = [item.method for item in untouched if item.version < mask.version]
+    return Edited(started[-1] if started else None, mask.edited_fraction)
+
+
+def _behind(build: MeshVersion, masks: Sequence[Any]) -> list[Any]:
+    """The masks that a version can have been built from which does not say so itself.
 
     One that was built again is called after its mask. The first one shows a mask that was there before it,
     and says how much its voxels measured.
@@ -147,30 +200,44 @@ def _last(mesh: Mesh, behind: dict[str, list[Any]], jobs: dict[str, str]) -> str
 
 
 def _sources(
-    db: Session, case: Case, meshes: Sequence[Mesh], series: dict[str, Series | None]
+    db: Session,
+    case: Case,
+    meshes: Sequence[Mesh],
+    series: dict[str, Series | None],
+    versions: builds.Versions,
 ) -> dict[str, dict[str, _Source]]:
     """What is known about each version that was built from a mask, by the mesh and the version."""
-    built = _builds(db, [mesh.id for mesh in meshes])
-    again = [mesh for mesh in meshes if len(built.get(mesh.id, ())) > 1]
-    masks = _masks(db, {mesh.segmentation_id for mesh in again if mesh.segmentation_id})
-    jobs = _last_jobs(db, case) if again else {}
-    outdated = {item.id: item.outdated for item in surfaces.present(db, meshes)}
+    masks = _masks(db, {mesh.segmentation_id for mesh in meshes if mesh.segmentation_id})
+    kept = {
+        mesh.id: [item.id for item in versions.builds(mesh) if builds.BUILT_FROM in item.quality]
+        for mesh in meshes
+    }
+    unclear = any(not kept[mesh.id] and len(versions.builds(mesh)) > 1 for mesh in meshes)
+    jobs = _last_jobs(db, case) if unclear else {}
     found: dict[str, dict[str, _Source]] = {}
     for mesh in meshes:
         own, place = masks.get(mesh.segmentation_id or "", []), series[mesh.id]
-        behind = {build.id: _behind(build, own) for build in built.get(mesh.id, ())}
+        behind = {build.id: _behind(build, own) for build in versions.builds(mesh)}
         found[mesh.id] = {
             key: _Source(
                 _agreed(mask.method for mask in some),
-                # Other voxels are out of date wherever they lay. The same ones can lie elsewhere by now
-                True if some and all(mask.sha256 != own[-1].sha256 for mask in some) else None,
+                _agreed(mask.sha256 != own[-1].sha256 for mask in some),
                 None,
+                _agreed(_edited(mask, own) for mask in some),
             )
             for key, some in behind.items()
         }
-        if (last := _last(mesh, behind, jobs)) is not None:
-            there = place is not None and same_matrix(mesh.source_to_world, place.to_world)
-            found[mesh.id][last] = _Source(mesh.source_method, outdated[mesh.id], there)
+        known = {key: versions.source(mesh, key) for key in kept[mesh.id]}
+        if not known and (last := _last(mesh, behind, jobs)) is not None:
+            known[last] = builds.Source(mesh.source_method, mesh.source_mask_sha256, mesh.source_to_world)
+        for key, source in known.items():
+            mask = next((mask for mask in reversed(own) if mask.sha256 == source.mask_sha256), None)
+            found[mesh.id][key] = _Source(
+                source.method,
+                source.mask_sha256 != own[-1].sha256 if own else None,
+                place is None or not same_matrix(source.to_world, place.to_world),
+                _edited(mask, own) if mask else None,
+            )
     return found
 
 
@@ -196,28 +263,34 @@ def trace(db: Session, case: Case, version_ids: Iterable[str]) -> dict[str, Prov
         mesh.id: placement.series.get(series_ids.get(mesh.segmentation_id or "", ""))
         for mesh in imaged.values()
     }
-    sources = _sources(db, case, list(imaged.values()), series)
+    behind = builds.Versions(db, list(imaged.values()))
+    sources = _sources(db, case, list(imaged.values()), series, behind)
 
     def follow(version: Version, root: Mesh | None) -> Provenance:
         if root is None:
             return Provenance(coordinates=_PLANNED if has_images else "")
         if root.id not in imaged:
-            return Provenance("imported", coordinates=_IMPORTED if has_images else "")
-        built, base = sources[root.id], version
-        while base.id not in built and base.parent_version_id in versions:
-            base = versions[base.parent_version_id]
+            corrected = version.id != root.original_version_id
+            words = _IMPORTED if has_images else ""
+            return Provenance("imported", coordinates=words, corrected=corrected)
         # A piece says what it was cut from, but not which version of it
-        possible = [built[base.id]] if base.id in built else list(built.values())
+        build = behind.build_behind(root, version.id)
+        possible = [sources[root.id][build.id]] if build else list(sources[root.id].values())
+        corrected = build is None or build.id != version.id
         method = _agreed(source.method for source in possible)
+        edited = _agreed(source.edited for source in possible)
         place = series[root.id]
         if place is None:
-            return Provenance(method, coordinates=_DELETED)
-        there = _agreed(source.there for source in possible)
+            return Provenance(method, coordinates=_DELETED, edited=edited, corrected=corrected)
+        moved = _agreed(source.moved for source in possible)
         if place.id not in aligned:
-            words = _OWN if there and same_matrix(place.to_world, IDENTITY) else _NOT_CONFIRMED
+            there = moved is False and same_matrix(place.to_world, IDENTITY)
+            words = _OWN if there else _NOT_CONFIRMED
         else:
-            words = _BUILT_AGAIN if there is None else "" if there else _BEFORE
+            words = _BUILT_AGAIN if moved is None else _BEFORE if moved else ""
         outdated = _agreed(source.outdated for source in possible)
-        return Provenance(method, place.id in aligned, outdated, words)
+        changed = _agreed(source.changed for source in possible)
+        known = place.id in aligned
+        return Provenance(method, known, outdated, words, changed, moved, edited, corrected)
 
     return {key: follow(version, roots[key]) for key, version in shown.items()}

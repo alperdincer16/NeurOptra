@@ -75,6 +75,8 @@ def _cranial() -> list[StructureInfo]:
         StructureInfo("cerebellum", "Cerebellum", _BRAIN, "cranial", "#a08cba", 0.7),
         StructureInfo("brainstem", "Brainstem", _BRAIN, "cranial", "#b8830f", 1.0, critical=True),
         StructureInfo("ventricles", "Ventricles", _BRAIN, "cranial", "#45c4ea", 0.8, critical=True),
+        # What an activation map shows, such as the area of the hand or of speech
+        StructureInfo("functional_area", "Functional area", _BRAIN, "cranial", "#ff4fc3", 0.7, critical=True),
     ]
     for name, left, right in lobes:
         items.append(StructureInfo(f"{name}_lobe_left", f"Left {name} lobe", _LOBES, "cranial", left, 0.6))
@@ -183,6 +185,7 @@ _TISSUES: tuple[tuple[str, str], ...] = (
     (r"transverse process\w*", "transverse_processes"),
     (r"vertebra[el]? bod(y|ies)", "vertebral_bodies"),
     # The head
+    (r"functional areas?", "functional_area"),
     (r"(venous|dural|sagittal|transverse|sigmoid|straight) sinus\w*", "venous_sinuses"),
     (r"arter(y|ies|ial)|circle of willis|carotid|basilar", "arteries"),
     (r"\bveins?\b|venous", "veins"),

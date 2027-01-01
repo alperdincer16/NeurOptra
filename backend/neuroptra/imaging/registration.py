@@ -360,10 +360,36 @@ def _as_matrix(transform: Any) -> Affine:
     return matrix
 
 
+_STEP_MM = 1.5  # the first step of the optimizer, for each time that the image was shrunk
+_SIZES = (0.8, 1.25)  # further than any change of size that is accepted (_SCALE)
+
+
 def _refine(
     fixed: _Scan, moving: _Scan, start: Affine, rigid: bool, report: Callable[[float], None]
 ) -> Affine:
-    """Climbs to the optimum of the mutual information next to ``start``."""
+    """Climbs to the optimum of the mutual information next to ``start``.
+
+    With sizes to change, a first step can leave that optimum behind for good. Smaller ones stay near it.
+    """
+    found = _climb(fixed, moving, start, rigid, _STEP_MM, report)
+    if rigid or not _ran_away(_Judge.of(fixed, moving, 20_000), start, found):
+        return found
+    return _climb(fixed, moving, start, rigid, _STEP_MM / 3, lambda done: report(1.0))
+
+
+def _ran_away(judge: _Judge, start: Affine, found: Affine) -> bool:
+    sizes = np.linalg.svd(found[:3, :3], compute_uv=False)
+    return bool(sizes.max() > _SIZES[1] or sizes.min() < _SIZES[0] or judge(found)[0] < judge(start)[0])
+
+
+def _climb(
+    fixed: _Scan,
+    moving: _Scan,
+    start: Affine,
+    rigid: bool,
+    step_mm: float,
+    report: Callable[[float], None],
+) -> Affine:
     transform = _as_itk(start, fixed.points.mean(axis=0), rigid)
     levels = ((3, 3.0), (2, 1.5), (1, 0.0)) if rigid else ((2, 1.5), (1, 0.0))
     for number, (shrink, sigma) in enumerate(levels):
@@ -373,7 +399,7 @@ def _refine(
         method.SetSmoothingSigmasPerLevel([sigma])
         method.SmoothingSigmasAreSpecifiedInPhysicalUnitsOn()
         method.SetOptimizerAsRegularStepGradientDescent(
-            learningRate=1.5 * shrink,
+            learningRate=step_mm * shrink,
             minStep=0.004 * shrink,
             numberOfIterations=120,
             relaxationFactor=0.6,

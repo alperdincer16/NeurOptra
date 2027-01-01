@@ -5,6 +5,7 @@ That place is known only if something leads from the reference series to the oth
 
 * They are images of one examination, see ``_Examinations``, and they lie in the same place. What they have
   in common says nothing once one of them was moved away.
+* A person has said that one, which is a map, was made in the space of the other.
 * A registration of one to the other was accepted.
 
 When a series moves, the rest of its examination and whatever was placed relative to it move along. Where
@@ -37,7 +38,10 @@ Relation = Callable[[Series, Series], bool]
 # Series.details holds under this key which series came with one upload. It is not shown to anybody. The
 # uploads themselves are not enough: they stay with the original when a case is duplicated.
 _UPLOAD = "upload"
-_INTERNAL = {_UPLOAD, ORIGINAL_FRAME}
+# And under this one the series in whose space a map was made, if a person named it with the upload
+_SPACE = "space_of"
+# What of the details is not shown to anybody
+_INTERNAL = {_UPLOAD, _SPACE, ORIGINAL_FRAME}
 # How far the registration of images that already lay right may move a corner of them
 _ACCURACY_MM = 3.0
 
@@ -72,6 +76,11 @@ def _frames(series: Series) -> set[str]:
 
 def _same_frame(a: Series, b: Series) -> bool:
     return not _frames(a).isdisjoint(_frames(b))
+
+
+def _same_space(a: Series, b: Series) -> bool:
+    """Whether the scanner says that the two have one coordinate system, or a person does, see ``follow``."""
+    return _same_frame(a, b) or a.details.get(_SPACE) == b.id or b.details.get(_SPACE) == a.id
 
 
 def _other_frame(a: Series, b: Series) -> bool:
@@ -114,15 +123,20 @@ class _Examinations:
       belong to it.
     * A series on it came with others that all had to be registered to a place elsewhere, and it did not.
 
+    Of a map, a person can have named the series. Then that is known, and its grid tells nothing more.
+
     ``unplaced`` are new series whose place has yet to be found.
     """
 
     def __init__(self, placement: Placement, unplaced: Iterable[Series] = ()) -> None:
         self._placement = placement
         waiting = {item.id for item in unplaced}
+        self._told = {
+            item.id for item in placement.series.values() if item.details.get(_SPACE) in placement.series
+        }
         grids: dict[int, list[Series]] = {}
         for item in placement.series.values():
-            if not placement.is_copy(item):
+            if not placement.is_copy(item) and item.id not in self._told:
                 grids.setdefault(placement.grid_of(item), []).append(item)
         named = {grid: [item for item in group if _frames(item)] for grid, group in grids.items()}
         self._disputed = {
@@ -156,15 +170,17 @@ class _Examinations:
         return False
 
     def possible(self, a: Series, b: Series) -> bool:
-        """Whether the frame or the grid speaks for it."""
-        if _same_frame(a, b):
+        """Whether the frame, a person or the grid speaks for it."""
+        if _same_space(a, b):
             return True
+        if not self._told.isdisjoint((a.id, b.id)):
+            return False
         grid = self._placement.grid_of(a)
         return grid == self._placement.grid_of(b) and grid not in self._disputed
 
     def certain(self, a: Series, b: Series) -> bool:
         """Whether it is sure enough to move one with the other. An upload has to confirm what a grid says."""
-        if _same_frame(a, b):
+        if _same_space(a, b):
             return True
         placement, reference = self._placement, self._placement.reference
         if not self.possible(a, b) or not placement.came_together(a, b):
@@ -373,7 +389,7 @@ class Placement:
             item.id
             for item in self.series.values()
             if item is not moving
-            and (item.id in alone or any(item is other or _same_frame(item, other) for other in anchors))
+            and (item.id in alone or any(item is other or _same_space(item, other) for other in anchors))
         }
         staying |= self._reach(anchors, lambda a, b: b is not moving and examinations.certain(a, b))
         # A series that a registration has moved lent its place to whatever was added on its grid later
@@ -402,6 +418,16 @@ class Placement:
         return min(found, key=lambda item: (item is not self.reference, item.id in corrected), default=None)
 
     # -------------------------------------------------------------------------- changes
+
+    def follow(self, new: Series, series: Series) -> None:
+        """Places a new map like the series in whose space a person says it was made. They move together.
+
+        If the scanner says that the patient lay differently in the two, that person is wrong or has only left
+        what the page suggests.
+        """
+        if not _other_frame(new, series):
+            new.details = {**new.details, _SPACE: series.id}
+            new.to_world = series.to_world
 
     def place_new(self, new: Iterable[Series]) -> None:
         """Gives series that were just added with one upload the place of the examination they belong to."""

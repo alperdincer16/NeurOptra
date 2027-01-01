@@ -109,12 +109,15 @@ async function makeCopy(source: Segmentation, copy: Copy): Promise<Segmentation>
 export async function removeCopy(copy: Copy): Promise<string | null> {
   if (!copy.row || (copy.holds && !copy.unknown)) return null;
   const { id } = copy.row;
-  const state = await lookAt(copy);
+  let state = await lookAt(copy);
   if (state === 'ours') {
     if (copy.holds) return null;
-    await api.segmentations.remove(id).catch(async (error: unknown) => {
+    await api.segmentations.remove(id, copy.row.version).catch(async (error: unknown) => {
+      const why = refusal(error);
+      // Somebody has stored something in it since it was looked at.
+      if (typeof why === 'number') state = 'used';
       // Without an answer it can have worked all the same.
-      if (refusal(error) !== 'deleted' && (!unsure(error) || (await lookAt(copy)) !== 'gone')) throw error;
+      else if (why !== 'deleted' && (!unsure(error) || (await lookAt(copy)) !== 'gone')) throw error;
     });
   }
   forget(copy);

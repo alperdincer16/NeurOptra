@@ -73,15 +73,15 @@ def describe(db: Session, case: Case, mesh: Mesh, version: MeshVersion, series: 
 
     simulated = version.kind == "simulated" or mesh.origin == "simulation"
     by_hand = surfaces.by_hand(mesh, version)
+    share, before = _edits(db, segmentation, sources[0]) if sources else (None, None)
     said = [builds.SIMULATED] if simulated else []
-    said += segmentation.limitations if segmentation else []
+    said += masks.account(segmentation, share).limitations if segmentation else []
     surface = db.get_one(Blob, version.geometry_blob_id)
     shown = Shown(mesh, version, surface, "manual", [*dict.fromkeys(said), *doubts])
     if any(source.method == "estimated" for source in sources):
         # Whatever was made of it since, the rest of it was still not seen in the images
         shown.method = "estimated"
         if not simulated:
-            share, before = _edits(db, segmentation, sources[0])
             if share is None:  # so far, only the surface can have been changed
                 build = versions.build_behind(mesh, version.id) if by_hand else None
                 before = build.geometry_blob_id if build else None

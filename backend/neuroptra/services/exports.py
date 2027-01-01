@@ -28,7 +28,7 @@ from neuroptra.errors import conflict, invalid, not_found
 from neuroptra.imaging.types import MaskOrigin, MeshGeometry
 from neuroptra.models import Blob, Case, Mesh, MeshVersion, Plan, Segmentation, SegmentationVersion, Series
 from neuroptra.schemas.cases import ModelExportIn, SegmentationExportIn
-from neuroptra.services import builds, images, masks, plan_content, plans, surfaces
+from neuroptra.services import builds, figures, images, masks, plan_content, plans, surfaces
 from neuroptra.services.placement import Placement
 from neuroptra.services.provenance import Provenance, trace
 from neuroptra.services.tables import csv_stream
@@ -140,7 +140,7 @@ _UNKNOWN = "unknown"
 @dataclass(slots=True)
 class _Model:
     name: str
-    color: str
+    color: str  # with the opacity as a fourth pair of digits
     transform: list[list[float]]
     mesh: Mesh
     version: MeshVersion
@@ -164,6 +164,13 @@ class _Model:
         if self.mesh.origin == "simulation":
             return "simulation"
         return self.provenance.method or _UNKNOWN
+
+    @property
+    def drawn(self) -> bool:
+        """Whether a person has edited the segmentation behind it: an estimate is still called one then."""
+        return self.source == "edited" or (
+            self.mesh.origin != "simulation" and self.provenance.edited is not None
+        )
 
 
 def _which(word: str, holds: Sequence[bool]) -> list[str]:
@@ -190,14 +197,15 @@ def _state(models: Sequence[_Model]) -> str:
 def _label(models: Sequence[_Model]) -> str:
     """What a name says of surfaces that are not plain reconstructions: ", estimated, simulated v3".
 
+    "Edited" stands for the segmentation or for the surface itself, then with its version: ", edited v2".
     The number of its version tells one state of a model from another. A model that was moved and a joined
     file have the number of ``_state`` as well. After the kind stands what keeps a model from fitting the
     images: ", not aligned" and ", outdated".
     """
     words = _which("estimated", [model.source == "estimated" for model in models])
     words += _which(f"source {_UNKNOWN}", [model.source == _UNKNOWN for model in models])
-    for kind in ("edited", "simulated"):
-        words += _which(kind, [model.kind == kind for model in models])
+    words += _which("edited", [model.drawn or model.kind == "edited" for model in models])
+    words += _which("simulated", [model.kind == "simulated" for model in models])
     if len(models) == 1 and models[0].kind != "original":
         words[-1] += f" v{models[0].version.number}"
         if models[0].moved:  # the version does not say where the plan has put it
@@ -215,12 +223,13 @@ def _label(models: Sequence[_Model]) -> str:
     return "".join(f", {word}" for word in words)
 
 
-def _marks(models: Sequence[_Model]) -> dict[str, str]:
+def _marks(models: Sequence[_Model], fmt: str = "") -> dict[str, str]:
     """What the header of a file says about its surfaces, the most important first."""
     marks: dict[str, str] = {}
+    sources = {model.source for model in models} | {"edited" for model in models if model.drawn}
     for key, order, found in (
         ("KIND", (*VERSION_KIND,), {model.kind for model in models}),
-        ("SOURCE", (*METHOD, "simulation"), {model.source for model in models}),
+        ("SOURCE", (*METHOD, "simulation"), sources),
     ):
         known = [word for word in order if word in found]
         marks[key] = "+".join([*known, *sorted(found.difference(order))])
@@ -228,7 +237,8 @@ def _marks(models: Sequence[_Model]) -> dict[str, str]:
         marks["VERSION"] = str(models[0].version.number)
         if models[0].moved:
             marks["MOVED"] = "yes"
-    if state := _state(models):
+    # That of an STL file has no room for it beside what matters more
+    if fmt != "stl" and (state := _state(models)):
         marks["STATE"] = state
     for key, answer, holds in (
         ("ALIGNED", "no", [model.provenance.aligned is False for model in models]),
@@ -262,6 +272,8 @@ def _models(ctx: CaseContext, wanted: ModelExportIn) -> list[_Model]:
             if abs(np.linalg.det(matrix(transform)[:3, :3])) < 1e-12:
                 raise invalid("A transform must not flatten the model.")
         name, color = item.name or mesh.name, item.color or mesh.color
+        if item.opacity < 1:
+            color += f"{round(255 * item.opacity):02x}"
         models.append(_Model(name, color, transform, mesh, version, blob, traced[version.id]))
     triangles = sum(model.version.triangle_count for model in models)
     vertices = sum(model.version.vertex_count for model in models)
@@ -294,7 +306,7 @@ def _merged(geometries: Sequence[MeshGeometry]) -> MeshGeometry:
 
 
 def _model_entry(model: _Model, geometry: MeshGeometry, files: list[str]) -> dict[str, Any]:
-    version, moved = model.version, model.moved
+    version, moved, edited = model.version, model.moved, model.provenance.edited
     metrics = engine.mesh_metrics(geometry) if moved else None
     volume = version.volume_ml
     if metrics is not None:
@@ -311,6 +323,8 @@ def _model_entry(model: _Model, geometry: MeshGeometry, files: list[str]) -> dic
         "version_label": version.label,
         # Null for what no image shows
         "source_method": model.source if model.mesh.origin == "imaging" else None,
+        # How much of the voxels a person has changed. Null if nobody has, or if nothing tells
+        "source_edited_fraction": edited.share if edited and model.mesh.origin == "imaging" else None,
         "volume_ml": volume,
         "area_cm2": metrics.area_mm2 / 100 if metrics else version.area_cm2,
         "vertices": version.vertex_count,
@@ -337,17 +351,20 @@ def models(ctx: CaseContext, wanted: ModelExportIn) -> Download:
     names = _distinct((model.name, _label([model])) for model in chosen)
     geometries = [_placed(surfaces.read_geometry(ctx.vault, model.blob), model.transform) for model in chosen]
     # Name, surface, color and, as the fourth member, what the header of the file says about it
+    fmt, space = wanted.format, "RAS" if wanted.format == "glb" else wanted.space
     items: list[Any] = [
-        (name, geometry, model.color, _marks([model]))
+        (name, geometry, model.color, _marks([model], fmt))
         for name, geometry, model in zip(names, geometries, chosen, strict=True)
     ]
-    fmt, space = wanted.format, "RAS" if wanted.format == "glb" else wanted.space
     files: list[tuple[str, bytes]] = []
     belonging: list[list[str]] = []
     if wanted.combined and len(items) > 1:
         whole = f"{_JOINED}{_label(chosen)}"
         if fmt in ("stl", "ply"):  # these formats hold one surface
-            items = [(whole, _merged(geometries), chosen[0].color, _marks(chosen))]
+            colors = [
+                (model.color, len(part.vertices)) for model, part in zip(chosen, geometries, strict=True)
+            ]
+            items = [(whole, _merged(geometries), colors, _marks(chosen, fmt))]
         files = engine.export_mesh(items, fmt, space)
         if fmt == "glb":  # one file without a list of contents, like the joined ones above
             files = [(f"{_stem(whole)}.glb", content) for _, content in files]
@@ -472,6 +489,7 @@ def _series_entry(series: Series, files: list[str], aligned: bool) -> dict[str, 
 def _mask_entry(item: Segmentation, version: SegmentationVersion, series: Series) -> dict[str, Any]:
     """A mask with the figures that the application shows. Its voxels lie in the scan itself."""
     note = masks.size_note(version.voxel_count, series)
+    said = masks.account(item, version.edited_fraction).limitations
     return {
         "name": item.name,
         "structure": item.structure,
@@ -483,7 +501,7 @@ def _mask_entry(item: Segmentation, version: SegmentationVersion, series: Series
         "volume_ml": masks.world_volume_ml(version.voxel_count, series),
         "volume_in_scan_ml": version.volume_ml,
         "edited_fraction": version.edited_fraction,
-        "limitations": [*item.limitations, note] if note else item.limitations,
+        "limitations": [*said, note] if note else said,
     }
 
 
@@ -589,7 +607,17 @@ _COLUMNS = (
     "Structures",
     "Points (x y z in mm; x right, y anterior, z superior)",
     "Time (UTC)",
+    # Whether the step still shows what a value on the model was taken on. New columns come last
+    "Still fits",
+    "Path",
+    "Surface",
+    "Source",
 )
+_FITS = {True: "Yes", False: "No", None: "Not known"}
+
+
+def _written(points: Iterable[plan_content.Vec3]) -> str:
+    return "; ".join(" ".join(f"{part:.2f}" for part in point) for point in points)
 
 
 def mesh_names(db: Session, case_id: str) -> dict[str, str]:
@@ -598,7 +626,8 @@ def mesh_names(db: Session, case_id: str) -> dict[str, str]:
 
 
 def measurements_csv(db: Session, case: Case, plan: Plan) -> Download:
-    """One row for each measurement and result. The table names its case, in the file and in every row."""
+    """One row for each measurement and result, and for the figures of the paths, the surfaces and the
+    resection. The table names its case, in the file and in every row."""
     names = mesh_names(db, plan.case_id)
     content = plan_content.read(plans.unpack(plans.current(db, plan).data))
     wanted = {version_id for value in content.measurements for version_id in value.mesh_version_ids}
@@ -608,6 +637,7 @@ def measurements_csv(db: Session, case: Case, plan: Plan) -> Download:
             MeshVersion.case_id == plan.case_id, MeshVersion.id.in_(sorted(wanted)[:5000])
         )
         owners = {row[0]: names.get(row[1], "") for row in db.execute(query)}
+    more = figures.of_plan(db, case, content)
 
     def rows() -> Iterator[tuple[Any, ...]]:
         for value in (*content.measurements, *content.results):
@@ -626,8 +656,34 @@ def measurements_csv(db: Session, case: Case, plan: Plan) -> Download:
                 ANATOMY[value.simulated],
                 value.source,
                 ", ".join(dict.fromkeys(filter(None, map(owners.get, value.mesh_version_ids)))),
-                "; ".join(" ".join(f"{part:.2f}" for part in point) for point in value.points),
+                _written(value.points),
                 value.created_at,
+                "" if result or value.source == "Images" else _FITS[value.fits],
+                value.path,
+                "",
+                "",
+            )
+        for figure in more:
+            yield (
+                case.case_identifier,
+                plan.name,
+                plan.revision,
+                figure.step.number,
+                figure.step.name,
+                figure.kind,
+                figure.label,
+                figure.type,
+                None if figure.value is None else round(figure.value, 4),
+                figure.unit,
+                figure.anatomy,
+                "" if figure.path else "Model",
+                figure.structure,
+                _written(figure.points),
+                "",
+                "",
+                figure.path,
+                figure.surface,
+                figure.source,
             )
 
     name = file_name(case.case_identifier, plan.name, "measurements", extension="csv")

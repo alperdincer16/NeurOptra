@@ -1,0 +1,228 @@
+"""The figures of a plan besides its measurements: paths, surfaces and how much of each tumor is left.
+
+The report and the table (services/exports.py) take the resections from here, so that both say the same.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection, Iterator, Sequence
+from dataclasses import dataclass
+
+from sqlalchemy import select
+
+from neuroptra.db import Session
+from neuroptra.models import Case, Mesh, MeshVersion
+from neuroptra.services import surfaces
+from neuroptra.services.plan_content import Placed, PlanContent, Step, Vec3
+from neuroptra.services.provenance import source_of, trace
+from neuroptra.services.wording import ANATOMY, VERSION_KIND, amount
+
+TWICE = "can count parts of it twice"  # said of a volume
+_PLANES = ("sagittal", "coronal", "axial")
+_IN_SCAN = re.compile(r"[\d.]+% (?:larger|smaller) than in the scan")  # from the words of masks.size_note
+
+
+def about_sizes(db: Session, case: Case, ids: Collection[str]) -> tuple[dict[str, str], set[str]]:
+    """What the volumes of these versions do not tell: how much a registration has changed the size of the
+    series behind a version, and the surfaces whose parts share a space that could not be measured."""
+    wanted = MeshVersion.id.in_(sorted(ids)[:5000])
+    resized, doubled = {}, set()
+    for version in db.scalars(select(MeshVersion).where(MeshVersion.case_id == case.id, wanted)):
+        if said := _IN_SCAN.search(" ".join(surfaces.size_notes(db, version))):
+            resized[version.id] = said.group(0)
+        if version.quality.get("overlap_mm3", 0.0) is None:
+            doubled.add(version.mesh_id)
+    return resized, doubled
+
+
+@dataclass(frozen=True, slots=True)
+class Resection:
+    """How much of a tumor is left. The original comes from the images, the rest is simulated."""
+
+    name: str
+    original_ml: float
+    residual_ml: float
+    doubled: bool = False  # whether these can count parts of it twice
+
+    @property
+    def extent(self) -> str:
+        """Rounded, but "100%" only when nothing is left and "0%" only when nothing is gone."""
+        share = min(1.0, max(0.0, 1 - self.residual_ml / self.original_ml))
+        percent = round(share * 100)
+        if percent == 100 and self.residual_ml > 0:
+            return "> 99%"
+        if percent == 0 and share > 0:
+            return "< 1%"
+        return f"{percent}%"
+
+    @property
+    def percent(self) -> float:
+        """The same as a number. It is not 100, either, while something is left."""
+        share = 100 * min(1.0, max(0.0, 1 - self.residual_ml / self.original_ml))
+        return min(share, 99.9999) if self.residual_ml > 0 else share
+
+    @property
+    def volumes(self) -> str:
+        said = f", {TWICE}" if self.doubled else ""
+        return f"{amount(self.original_ml, 'mL')} originally, {amount(self.residual_ml, 'mL')} left{said}"
+
+
+def _is_tumor(mesh: Mesh) -> bool:
+    return "tumor" in mesh.structure
+
+
+def _families(meshes: Sequence[Mesh]) -> dict[str, set[str]]:
+    """Every reconstructed tumor with the parts that the simulation separated from it."""
+    families = {mesh.id: {mesh.id} for mesh in meshes if _is_tumor(mesh) and mesh.origin != "simulation"}
+    for mesh in meshes:  # parts are younger than what they come from
+        if mesh.origin == "simulation" and _is_tumor(mesh):
+            for members in families.values():
+                if mesh.parent_mesh_id in members:
+                    members.add(mesh.id)
+    return families
+
+
+def _resized_before(first: Placed, shown: Placed) -> float:
+    """By how much a volume that a step shows is another one because of the first step, and not of surgery."""
+    return 1.0 if shown.version_id == first.version_id and shown.scale == 1.0 else first.scale
+
+
+def resections(
+    content: PlanContent,
+    meshes: Sequence[Mesh],
+    volumes: dict[str, float | None],
+    doubled: Collection[str],
+) -> list[list[Resection]]:
+    """What is left of each tumor after each step. A part counts until it is taken out.
+
+    All volumes are in the size that was reconstructed: the first step keeps the anatomy, but an older
+    plan can have a tumor resized there, which everything that surgery made of it has as well.
+    """
+    if not content.steps:
+        return []
+    names = {mesh.id: mesh.name for mesh in meshes}
+    families = _families(meshes)
+    result: list[list[Resection]] = [[] for _ in content.steps]
+    for first in content.steps[0].objects:
+        original = volumes.get(first.version_id)
+        if first.mesh_id not in families or not original:
+            continue
+        family = families[first.mesh_id]
+        for index, step in enumerate(content.steps):
+            parts = [
+                (volumes.get(item.version_id), item.scale / _resized_before(first, item))
+                for item in step.objects
+                if item.mesh_id in family and (item.visible or item.mesh_id == first.mesh_id)
+            ]
+            if any(volume is None for volume, _ in parts):
+                continue  # an open surface has no volume
+            residual = sum((volume or 0.0) * scale for volume, scale in parts)
+            twice = not family.isdisjoint(doubled)
+            result[index].append(Resection(names[first.mesh_id], original, residual, twice))
+    return result
+
+
+def changed(now: list[Resection], before: list[Resection]) -> list[Resection]:
+    known = {item.name: item.residual_ml for item in before}
+    return [item for item in now if abs(item.residual_ml - known.get(item.name, item.original_ml)) > 5e-4]
+
+
+@dataclass(frozen=True, slots=True)
+class Figure:
+    """A row of the table, as far as it has a column for it."""
+
+    step: Step
+    kind: str
+    label: str
+    type: str
+    value: float | None
+    unit: str
+    anatomy: str = ""
+    structure: str = ""
+    points: Sequence[Vec3] = ()
+    path: str = ""
+    surface: str = ""
+    source: str = ""
+
+
+def of_plan(db: Session, case: Case, content: PlanContent) -> list[Figure]:
+    query = select(Mesh).where(Mesh.case_id == case.id).order_by(Mesh.created_at, Mesh.id)
+    meshes = list(db.scalars(query))
+    shown = {item.version_id for step in content.steps for item in step.objects}
+    resized, doubled = about_sizes(db, case, shown)
+    return [
+        *_of_paths(content),
+        *_of_resections(db, case, content, meshes, doubled),
+        *_of_surfaces(db, case, content, {mesh.id: mesh for mesh in meshes}, resized, doubled),
+    ]
+
+
+def _of_paths(content: PlanContent) -> Iterator[Figure]:
+    for step in content.steps:
+        for path in step.trajectories:
+            name, length = path.name, path.length_mm
+            yield Figure(
+                step, "Path", f"{name}: Length", "Length", length, "mm", points=path.points, path=name
+            )
+            for plane, angle in zip(_PLANES, path.angles or (), strict=False):
+                label = f"{name}: Angle to the {plane} plane"
+                yield Figure(step, "Path", label, "Angle", angle, "°", path=name)
+
+
+def _of_resections(
+    db: Session, case: Case, content: PlanContent, meshes: Sequence[Mesh], doubled: Collection[str]
+) -> Iterator[Figure]:
+    """What is left of each tumor after a step that takes something of it."""
+    query = select(MeshVersion.id, MeshVersion.volume_ml).where(MeshVersion.case_id == case.id)
+    after = resections(content, meshes, {row[0]: row[1] for row in db.execute(query)}, doubled)
+    for step, now, before in zip(content.steps, after, [[], *after], strict=False):
+        for item in changed(now, before):
+            for words, type_, value, unit, simulated in (
+                ("Volume at the start", "Volume", item.original_ml, "mL", False),
+                ("Volume left", "Volume", item.residual_ml, "mL", True),
+                ("Extent of resection", "", item.percent, "%", True),
+            ):
+                label, anatomy = f"{item.name}: {words}", ANATOMY[simulated]
+                label += f" ({TWICE})" if item.doubled else ""
+                yield Figure(step, "Resection", label, type_, value, unit, anatomy, item.name)
+
+
+def _of_surfaces(
+    db: Session,
+    case: Case,
+    content: PlanContent,
+    meshes: dict[str, Mesh],
+    resized: dict[str, str],
+    doubled: Collection[str],
+) -> Iterator[Figure]:
+    """Each surface in the step that first shows it, and wherever a step shows another one or moves it."""
+    shown = {item.version_id for step in content.steps for item in step.objects}
+    of = MeshVersion
+    query = select(of.id, of.kind, of.volume_ml, of.area_cm2).where(of.case_id == case.id)
+    versions = {row.id: row for row in db.execute(query) if row.id in shown}
+    known = trace(db, case, shown)
+    before: dict[str, tuple[str, float, bool]] = {}
+    for step in content.steps:
+        for item in step.objects:
+            now = item.version_id, item.scale, item.moved
+            version, mesh = versions.get(item.version_id), meshes.get(item.mesh_id)
+            if version is None or mesh is None or before.get(mesh.id) == now:
+                continue
+            before[mesh.id] = now
+            simulated = item.moved or version.kind == "simulated"
+            kind = VERSION_KIND["simulated" if simulated else version.kind]
+            created = mesh.origin == "simulation"
+            source = "Simulation" if created else source_of(known[version.id], version.kind)
+            volume = None if version.volume_ml is None else version.volume_ml * item.scale
+            area = None if item.area_scale is None else version.area_cm2 * item.area_scale
+            sizes = [resized.get(version.id, ""), TWICE if mesh.id in doubled else ""]
+            about_volume = "open surface" if volume is None else ", ".join(filter(None, sizes))
+            about_area = "stretched, not known" if area is None else ""
+            for type_, value, unit, remark in (
+                ("Volume", volume, "mL", about_volume),
+                ("Surface area", area, "cm²", about_area),
+            ):
+                label = f"{mesh.name}: {type_}{f' ({remark})' if remark else ''}"
+                about = (label, type_, value, unit, ANATOMY[simulated], mesh.name)
+                yield Figure(step, "Surface", *about, surface=kind, source=source)

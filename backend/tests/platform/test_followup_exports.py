@@ -33,7 +33,7 @@ from test_review_geo_backend import GRID, LARGER, SCALE, ball, register, review,
 
 from neuroptra import engine
 from neuroptra.imaging.types import Mask, SegmentationOutcome
-from neuroptra.models import Mesh
+from neuroptra.models import Mesh, MeshVersion
 from neuroptra.services import plan_content
 from neuroptra.services.wording import METHOD
 
@@ -318,9 +318,8 @@ def test_a_joined_file_keeps_every_word_that_its_name_needs(registered, rt):
     changed = registered.mask(registered.reference, "Tumor")
     outdated, lies_apart = built(browser, changed), built(browser, registered.mask(apart, "Clot"))
     with rt.db.write() as db:
-        row = db.get(Mesh, lies_apart["id"])
-        assert row is not None
-        row.source_method = "estimated"
+        row = db.get_one(MeshVersion, lies_apart["current_version"]["id"])
+        row.quality = {"built_from": row.quality["built_from"] | {"method": "estimated"}}
     browser.draw(changed, box(stop=(5, 5, 4)))
     plate = browser.mesh(case, name="Plate")
     edited = browser.mesh_version(plate, cuboid((0, 0, 0), (3, 3, 3)))
@@ -417,6 +416,16 @@ def current(mesh: dict[str, Any]) -> dict[str, Any]:
     return {"mesh_version_id": mesh["current_version"]["id"]}
 
 
+def forget(rt: Any, *versions: dict[str, Any]) -> None:
+    """As if they had been stored before versions kept what they were built from."""
+    with rt.db.write() as db:
+        for version in versions:
+            row = db.get_one(MeshVersion, version["id"])
+            how = {"name": "Surface", "version": "1"}  # they said that much, except the test's own surfaces
+            kept = {name: value for name, value in row.quality.items() if name != "built_from"}
+            row.quality = kept | {"algorithm": how}
+
+
 def middle(points: np.ndarray) -> np.ndarray:
     return (points.min(axis=0) + points.max(axis=0)) / 2
 
@@ -489,7 +498,7 @@ def test_the_list_of_models_says_which_of_them_lie_elsewhere(registered):
     assert (edema["aligned"], edema["outdated"]) == (True, False) and "coordinates" not in edema
 
 
-def test_a_model_from_before_its_series_was_registered_says_so(alice):
+def test_a_model_from_before_its_series_was_registered_says_so(alice, rt):
     del engine.overrides["meshing.build:mesh_from_mask"]  # the real surfaces say how they were built
     case = alice.case()
     reference = alice.series(case, "T1C", frame="1.1")["id"]
@@ -510,7 +519,11 @@ def test_a_model_from_before_its_series_was_registered_says_so(alice):
     first = {"mesh_version_id": after["original_version"]["id"]}
     now, then = manifest_of(export(alice, case, current(after), first))["models"]
     assert (now["aligned"], now["outdated"]) == (True, False) and "coordinates" not in now
-    # What is stored about the source of a model is that of the last time it was built
+    assert (then["aligned"], then["outdated"]) == (True, True)
+    assert "lay when it was built" in then["coordinates"]
+    # A model only stores where its series lay for the last time it was built. Older versions do not say it
+    forget(rt, after["original_version"])
+    [then, _] = manifest_of(export(alice, case, first, current(after)))["models"]
     assert (then["aligned"], then["outdated"]) == (True, None)
     assert "Nothing says where its series lay" in then["coordinates"]
 
@@ -609,7 +622,8 @@ def copied(browser: Any, case: str, name: str) -> tuple[str, list[dict[str, Any]
     return copy, browser.get(f"/meshes/{mesh['id']}/versions").json()[::-1]
 
 
-def test_a_surface_that_is_built_again_as_it_was_is_the_last_one(registered):
+@pytest.mark.parametrize("older", [False, True])
+def test_a_surface_that_is_built_again_as_it_was_is_the_last_one(registered, rt, older):
     """The mask is drawn as it was at first, and the model takes its first version again.
 
     The second one shows other voxels. Whoever goes back to it must not get it as one that fits.
@@ -623,7 +637,9 @@ def test_a_surface_that_is_built_again_as_it_was_is_the_last_one(registered):
     browser.draw(other, box())
     mesh = built(browser, segmentation)
     assert mesh["current_version"]["id"] == first["id"] != second["id"]
-    fits, does_not = (True, False, False), (True, True, True)
+    if older:  # nothing tells where the series lay when the second one was built
+        forget(rt, first, second)
+    fits, does_not = (True, False, False), (True, True, older)
     assert told(entries_of(browser, case, first, second)) == [fits, does_not]
     browser.post(f"/meshes/{mesh['id']}/restore", {"version_id": second["id"]}, 200)
     assert told(entries_of(browser, case, first, second)) == [fits, does_not]
@@ -632,8 +648,9 @@ def test_a_surface_that_is_built_again_as_it_was_is_the_last_one(registered):
     assert told(entries_of(browser, copy, *versions)) == [fits, does_not]
 
 
-def test_a_surface_from_a_registration_that_was_taken_back_is_not_said_to_fit(registered):
-    """The same voxels, built with the registration, without it and with it again: nothing stores where."""
+@pytest.mark.parametrize("older", [False, True])
+def test_a_surface_from_a_registration_that_was_taken_back_is_not_said_to_fit(registered, rt, older):
+    """The same voxels, built with the registration, without it and with it again. Older ones do not tell."""
     del engine.overrides["meshing.build:mesh_from_mask"]
     browser, case = registered.browser, registered.case
     segmentation = registered.mask(registered.moved, "Edema")
@@ -644,13 +661,16 @@ def test_a_surface_from_a_registration_that_was_taken_back_is_not_said_to_fit(re
     review(browser, registration, "accepted")
     mesh = built(browser, segmentation)
     assert mesh["current_version"]["id"] == first["id"] != second["id"]
-    fits, unknown = (True, False, False), (True, None, True)
-    assert told(entries_of(browser, case, first, second)) == [fits, unknown]
+    fits, elsewhere, unknown = (True, False, False), (True, True, False), (True, None, True)
+    if older:
+        forget(rt, first, second)
+    does_not = unknown if older else elsewhere
+    assert told(entries_of(browser, case, first, second)) == [fits, does_not]
     browser.post(f"/meshes/{mesh['id']}/restore", {"version_id": second["id"]}, 200)
-    assert told(entries_of(browser, case, first, second)) == [fits, unknown]
-    # In a copy of the case nothing says any more which of the two was built last
+    assert told(entries_of(browser, case, first, second)) == [fits, does_not]
+    # In a copy of the case nothing says of older ones which of the two was built last
     copy, versions = copied(browser, case, "Edema")
-    assert told(entries_of(browser, copy, *versions)) == [unknown, unknown]
+    assert told(entries_of(browser, copy, *versions)) == [unknown if older else fits, does_not]
 
 
 def segmented(browser: Any, case: str, series: str, method: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -693,7 +713,7 @@ def test_a_file_tells_how_its_own_version_was_made(registered, method):
     assert stl_header(stl.content).endswith(f"; KIND=original; SOURCE={method}")
 
 
-def test_a_file_says_when_nothing_tells_how_its_version_was_made(registered):
+def test_a_file_says_when_nothing_tells_how_its_version_was_made(registered, rt):
     """The masks are gone with their segmentation. What the mesh remembers is that of the last one."""
     del engine.overrides["meshing.build:mesh_from_mask"]
     browser, case = registered.browser, registered.case
@@ -701,6 +721,9 @@ def test_a_file_says_when_nothing_tells_how_its_version_was_made(registered):
     browser.draw(segmentation, OTHER_VOXELS)
     first, second = mesh["current_version"], built(browser, segmentation)["current_version"]
     browser.delete(f"/segmentations/{segmentation['id']}")
+    entries = entries_of(browser, case, first, second)
+    assert [entry["source_method"] for entry in entries] == ["estimated", "edited"]
+    forget(rt, first, second)
     entries = entries_of(browser, case, first, second)
     assert [entry["source_method"] for entry in entries] == ["unknown", "edited"]
     alone = export(browser, case, {"mesh_version_id": first["id"]})
@@ -711,7 +734,8 @@ def test_a_file_says_when_nothing_tells_how_its_version_was_made(registered):
     assert name.startswith("C-1 models_partly_source_unknown_partly_edited_")
 
 
-def test_a_piece_of_a_surface_that_was_built_twice_does_not_say_from_which(registered):
+@pytest.mark.parametrize("older", [False, True])
+def test_a_piece_of_a_surface_that_was_built_twice_does_not_say_from_which(registered, rt, older):
     """It is stored with the mesh that it was cut from, not with the version."""
     del engine.overrides["meshing.build:mesh_from_mask"]
     browser, case = registered.browser, registered.case
@@ -721,10 +745,13 @@ def test_a_piece_of_a_surface_that_was_built_twice_does_not_say_from_which(regis
     piece = browser.mesh(case, name="Piece", **made)["current_version"]
     assert told(entries_of(browser, case, piece)) == [(True, False, False)]
     drawn = browser.draw(segmentation, box(stop=(5, 5, 4))).json()
-    built(browser, segmentation)
-    assert told(entries_of(browser, case, piece)) == [(True, None, True)]
+    again = built(browser, segmentation)
+    if older:
+        forget(rt, again["original_version"], again["current_version"])
+    # Both surfaces lie where the series does, as far as they tell
+    assert told(entries_of(browser, case, piece)) == [(True, None, older)]
     browser.draw(drawn, OTHER_VOXELS)  # neither of the two shows these
-    assert told(entries_of(browser, case, piece)) == [(True, True, True)]
+    assert told(entries_of(browser, case, piece)) == [(True, True, older)]
 
 
 def test_a_correction_by_hand_leaves_the_reconstruction_where_it_was(registered):
@@ -877,11 +904,13 @@ def test_a_report_tells_how_the_surface_in_the_plan_was_made(registered, kind, m
     browser.patch(f"/segmentations/{segmentation['id']}", approval)
 
     text, partly = report_of(earlier, kind), ", partly estimated" if method == "estimated" else ""
-    assert f"Tumor {METHOD[method]} Unreviewed {mesh['current_version']['volume_ml']:.2f} mL" in text
+    assert f"Tumor {METHOD[method]} Not known {mesh['current_version']['volume_ml']:.2f} mL" in text
     assert f"Reconstruction from medical images{partly}. picture of it" in text
     assert f"{ANOTHER}Tumor. {OF_THE_PLAN}" in text
-    assert "Nobody has reviewed 1 structure: Tumor." in text and CHANGED in text
-    assert (ESTIMATED in text) is (method == "estimated") and "Nothing says" not in text
+    # It can have had a review, which was taken back when the voxels were changed
+    unknown = "Nothing says whether the reconstruction in the plan was reviewed: Tumor."
+    assert unknown in text and "Nobody has reviewed" not in text and CHANGED in text
+    assert (ESTIMATED in text) is (method == "estimated") and "Nothing says how" not in text
 
     text = report_of(showing(browser, case, now), kind)
     assert f"Tumor Edited Approved {now['volume_ml']:.2f} mL" in text
@@ -891,7 +920,7 @@ def test_a_report_tells_how_the_surface_in_the_plan_was_made(registered, kind, m
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_report_says_what_nothing_tells_about_the_surface_in_the_plan(registered, kind):
+def test_a_report_says_what_nothing_tells_about_the_surface_in_the_plan(registered, rt, kind):
     del engine.overrides["meshing.build:mesh_from_mask"]
     browser, case = registered.browser, registered.case
     segmentation, mesh = segmented(browser, case, registered.reference, "estimated")
@@ -899,10 +928,13 @@ def test_a_report_says_what_nothing_tells_about_the_surface_in_the_plan(register
     browser.patch(f"/segmentations/{segmentation['id']}", {"review_status": "approved"})
     assert "Tumor Estimated Approved" in report_of(earlier, kind)
 
-    # The same voxels, built in another way. Where the first surface was built, nothing stores: the approval
-    # holds for a place as well
+    # The same voxels, built in another way. Older versions do not say where the series lay when they were
+    # built: the approval holds for a place as well
     settings = {"smoothing": "none"}
     browser.job(browser.post(f"/segmentations/{segmentation['id']}/mesh", settings, 202).json())
+    again = browser.get(f"/meshes/{mesh['id']}").json()
+    assert "Tumor Estimated Approved" in report_of(earlier, kind)
+    forget(rt, again["original_version"], again["current_version"])
     text = report_of(earlier, kind)
     assert "Tumor Estimated Not known" in text and ESTIMATED in text
     assert "Nothing says whether the reconstruction in the plan was reviewed: Tumor." in text
@@ -1009,10 +1041,10 @@ def test_the_server_finds_the_steps_that_the_workstation_marks_when_it_opens_a_p
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_table_of_trajectories_is_not_taken_for_a_check_of_the_paths(planned, kind):
-    words = "How close a path comes to critical structures is not in this"
-    assert f"{words} report." in written(planned, kind, "trajectories")
-    where = "Only margins that were kept in a step are reported, among the measurements."
-    assert f"{words} table. {where}" in written(planned, kind, "trajectories", "measurements")
+    where = "Below a path are only the margins that were kept in a step."
+    words = f"{where} It can come closer to other structures."
+    for chapters in (["trajectories"], ["trajectories", "measurements"]):
+        assert words in written(planned, kind, *chapters)
 
 
 def kept_margin(label: str, value: float, way: dict[str, Any], *versions: str) -> dict[str, Any]:
@@ -1046,7 +1078,7 @@ def test_a_margin_that_was_kept_says_when_it_is_that_of_an_earlier_path(planned,
         assert f"{marked} 2 Bone work" in text and f",{marked},Clearance," in table
 
 
-UNKEPT = "No margin to a critical structure was kept"
+UNKEPT = "margin to a critical structure was kept"
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -1083,8 +1115,8 @@ def test_the_table_of_trajectories_names_the_paths_without_a_kept_margin(planned
     assert without_margin() == ["Lateral path", "Lateral path"]
     third["measurements"].append(kept_margin("New margin", 5.0, third["trajectories"][1]))
     assert without_margin() == ["Lateral path"]
-    # A report without the margins says once that it has none
-    assert UNKEPT not in written(planned, kind, "trajectories")
+    # Also in a report without the table of measurements
+    assert written(planned, kind, "trajectories").count(UNKEPT) == 1
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -1126,8 +1158,10 @@ def test_a_distance_that_was_kept_is_compared_with_what_its_step_shows():
     assert mark("v2", mesh_version_ids=[]) == ""
     between = {"trajectory_id": None, "trajectory_shape": None, "mesh_version_ids": ["v1", "w1"]}
     assert mark(**between) == "" and mark("v2", **between) == " (out of date: a structure has changed since)"
-    # A size that somebody has measured is that of the anatomy, whatever a step makes of it
-    assert mark("v2", **between, type="distance") == ""
+    # Whatever was measured on the model: the workstation marks them all
+    for kind in ("distance", "angle", "path", "surface_area", "volume", "derived"):
+        assert mark("v2", **between, type=kind) == " (out of date: a structure has changed since)"
+    assert mark("v2", **between, type="distance", source="image") == ""
 
 
 def test_a_distance_that_was_kept_is_compared_with_where_its_structures_lie():

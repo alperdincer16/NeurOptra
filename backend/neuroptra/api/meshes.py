@@ -45,7 +45,7 @@ router = APIRouter()
 
 
 def _present(ctx: ItemContext[Mesh]) -> MeshOut:
-    return surfaces.present(ctx.db, [ctx.item], last_build=False)[0]
+    return surfaces.present(ctx.db, [ctx.item])[0]
 
 
 def _plan_of_case(ctx: CaseContext, plan_id: str) -> Plan:
@@ -73,7 +73,7 @@ def list_meshes(ctx: CaseView, plan_id: Annotated[str | None, Query(max_length=6
         plan = ctx.db.get(Plan, plan_id)
         if plan is None or plan.case_id != ctx.case.id:
             raise not_found("plan")
-    return surfaces.present(ctx.db, surfaces.list_of(ctx.db, ctx.case.id, plan_id), last_build=False)
+    return surfaces.present(ctx.db, surfaces.list_of(ctx.db, ctx.case.id, plan_id))
 
 
 async def _new_mesh(request: Request, ctx: CaseEdit) -> tuple[str, bytes]:
@@ -113,7 +113,7 @@ def create_mesh(ctx: CaseEdit, form: Annotated[tuple[str, bytes], Depends(_new_m
     if meta.origin == "imported":  # simulated objects appear in the trail with their plan
         ctx.audit("mesh.created", "mesh", mesh.id, {"origin": "imported"})
     ctx.touch()
-    return surfaces.present(ctx.db, [mesh], last_build=False)[0]
+    return surfaces.present(ctx.db, [mesh])[0]
 
 
 @router.get("/meshes/{mesh_id}", tags=["Meshes"])

@@ -12,11 +12,11 @@ from datetime import datetime
 
 from sqlalchemy import select
 
-from neuroptra import clock
+from neuroptra import clock, engine
 from neuroptra.db import Session
 from neuroptra.deps import ItemContext
 from neuroptra.errors import invalid
-from neuroptra.models import Case, Mesh, Plan, Registration
+from neuroptra.models import Case, Mesh, Plan, Registration, Segmentation, Tractogram
 from neuroptra.reports import limitations
 from neuroptra.reports.pictures import (
     IMPORTED_MODELS,
@@ -27,12 +27,13 @@ from neuroptra.reports.pictures import (
     Picture,
 )
 from neuroptra.schemas.imaging import MeshOut, MeshVersionOut
-from neuroptra.services import plan_content, plans, surfaces
+from neuroptra.services import figures, plan_content, plans, surfaces
 from neuroptra.services.exports import mesh_names
+from neuroptra.services.figures import Resection, changed
 from neuroptra.services.placement import Placement
-from neuroptra.services.plan_content import Path, Placed, PlanContent, Step, Value
-from neuroptra.services.provenance import Provenance, Version, trace, versions_of
-from neuroptra.services.wording import METHOD, REGION, REVIEW, SEQUENCE, amount, plural, structure
+from neuroptra.services.plan_content import Path, PlanContent, Step, Value
+from neuroptra.services.provenance import Provenance, Version, source_of, trace, versions_of
+from neuroptra.services.wording import NOT_KNOWN, REGION, REVIEW, SEQUENCE, amount, plural, structure
 
 SECTIONS = (
     "summary",
@@ -44,31 +45,6 @@ SECTIONS = (
     "notes",
     "limitations",
 )
-NOT_KNOWN = "Not known"  # said of what is stored nowhere
-
-
-@dataclass(frozen=True, slots=True)
-class Resection:
-    """How much of a tumor is left. The original comes from the images, the rest is simulated."""
-
-    name: str
-    original_ml: float
-    residual_ml: float
-
-    @property
-    def extent(self) -> str:
-        """Rounded, but "100%" only when nothing is left and "0%" only when nothing is gone."""
-        share = min(1.0, max(0.0, 1 - self.residual_ml / self.original_ml))
-        percent = round(share * 100)
-        if percent == 100 and self.residual_ml > 0:
-            return "> 99%"
-        if percent == 0 and share > 0:
-            return "< 1%"
-        return f"{percent}%"
-
-    @property
-    def volumes(self) -> str:
-        return f"{amount(self.original_ml, 'mL')} originally, {amount(self.residual_ml, 'mL')} left"
 
 
 @dataclass(slots=True)
@@ -76,6 +52,7 @@ class StepReport:
     step: Step
     pictures: list[Picture]
     resections: list[Resection]  # only when the step changed them
+    placed: list[str]  # the structures that the step moves or resizes, without an operation
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,12 +78,18 @@ class ImageSeries:
     position: str
     remarks: tuple[str, ...]
 
+    @property
+    def unplaced(self) -> bool:
+        """Nobody has settled how it lies to the reference images."""
+        return self.position in ("Not aligned", "Registration not accepted")
+
 
 @dataclass(frozen=True, slots=True)
 class Trajectory:
     path: Path
     entry_acpc: plan_content.Vec3 | None
     target_acpc: plan_content.Vec3 | None
+    margins: tuple[tuple[str, bool], ...]  # those that were kept of it, and whether each is a conflict
     remark: str  # what the report does not tell about it
 
 
@@ -148,7 +131,13 @@ class Report:
     @property
     def is_empty(self) -> bool:
         return not any(
-            (entry.step.operations, entry.step.measurements, entry.step.trajectories, entry.step.notes)
+            (
+                entry.step.operations,
+                entry.step.measurements,
+                entry.step.trajectories,
+                entry.step.notes,
+                entry.placed,
+            )
             for entry in self.steps
         )
 
@@ -160,65 +149,6 @@ def chapters(wanted: Sequence[str]) -> frozenset[str]:
             f"A report has no section “{unknown[0]}”. Choose from: {', '.join(SECTIONS)}.", field="sections"
         )
     return frozenset(wanted or SECTIONS) | {"limitations"}
-
-
-# ----------------------------------------------------------------------------------- tumors
-
-
-def _is_tumor(mesh: Mesh) -> bool:
-    return "tumor" in mesh.structure
-
-
-def _families(meshes: Sequence[Mesh]) -> dict[str, set[str]]:
-    """Every reconstructed tumor with the parts that the simulation separated from it."""
-    families = {mesh.id: {mesh.id} for mesh in meshes if _is_tumor(mesh) and mesh.origin != "simulation"}
-    for mesh in meshes:  # parts are younger than what they come from
-        if mesh.origin == "simulation" and _is_tumor(mesh):
-            for members in families.values():
-                if mesh.parent_mesh_id in members:
-                    members.add(mesh.id)
-    return families
-
-
-def _resized_before(first: Placed, shown: Placed) -> float:
-    """By how much a volume that a step shows is another one because of the first step, and not of surgery."""
-    return 1.0 if shown.version_id == first.version_id and shown.scale == 1.0 else first.scale
-
-
-def _resections(
-    content: PlanContent, meshes: Sequence[Mesh], volumes: dict[str, float | None]
-) -> list[list[Resection]]:
-    """What is left of each tumor after each step. A part counts until it is taken out.
-
-    All volumes are in the size that was reconstructed: the first step keeps the anatomy, but an older
-    plan can have a tumor resized there, which everything that surgery made of it has as well.
-    """
-    if not content.steps:
-        return []
-    names = {mesh.id: mesh.name for mesh in meshes}
-    families = _families(meshes)
-    result: list[list[Resection]] = [[] for _ in content.steps]
-    for first in content.steps[0].objects:
-        original = volumes.get(first.version_id)
-        if first.mesh_id not in families or not original:
-            continue
-        family = families[first.mesh_id]
-        for index, step in enumerate(content.steps):
-            parts = [
-                (volumes.get(item.version_id), item.scale / _resized_before(first, item))
-                for item in step.objects
-                if item.mesh_id in family and (item.visible or item.mesh_id == first.mesh_id)
-            ]
-            if any(volume is None for volume, _ in parts):
-                continue  # an open surface has no volume
-            residual = sum((volume or 0.0) * scale for volume, scale in parts)
-            result[index].append(Resection(names[first.mesh_id], original, residual))
-    return result
-
-
-def _changed(now: list[Resection], before: list[Resection]) -> list[Resection]:
-    known = {item.name: item.residual_ml for item in before}
-    return [item for item in now if abs(item.residual_ml - known.get(item.name, item.original_ml)) > 5e-4]
 
 
 # ------------------------------------------------------------------------------- structures
@@ -252,7 +182,8 @@ def _numbers(steps: Iterable[int]) -> str:
     return f"steps {', '.join(listed[:-1])} and {listed[-1]}"
 
 
-def _state(mesh: MeshOut, content: PlanContent) -> str:
+def _state(mesh: MeshOut, content: PlanContent, placed: dict[int, str]) -> str:
+    """``placed`` has the steps that move or resize the structure, which is not an operation."""
     created, changed, removed = (
         [
             step.number
@@ -269,9 +200,11 @@ def _state(mesh: MeshOut, content: PlanContent) -> str:
         parts.append(f"changed in {_numbers(changed)}")
     if removed:
         parts.append(f"taken out in {_numbers(removed)}")
+    for words in dict.fromkeys(placed.values()):
+        parts.append(f"{words} in {_numbers([step for step, done in placed.items() if done == words])}")
     if not parts:
-        placed = [item for step in content.steps for item in step.objects if item.mesh_id == mesh.id]
-        parts.append("hidden" if placed and not any(item.visible for item in placed) else "unchanged")
+        shown = [item for step in content.steps for item in step.objects if item.mesh_id == mesh.id]
+        parts.append("hidden" if shown and not any(item.visible for item in shown) else "unchanged")
     return _capital(", ".join(parts))
 
 
@@ -285,6 +218,16 @@ class _Basis:
     mesh: MeshOut
     version: Version | MeshVersionOut
     known: Provenance
+    review: str
+    resized: str  # how an affine registration has changed the size of its series
+    doubled: bool  # whether the volume of what the plan shows of it can count parts of it twice
+
+    @property
+    def volume(self) -> str:
+        if self.version.volume_ml is None:
+            return "Open surface"
+        remarks = [self.resized, figures.TWICE if self.doubled else ""]
+        return ", ".join([amount(self.version.volume_ml, "mL"), *filter(None, remarks)])
 
     @property
     def created(self) -> bool:
@@ -293,26 +236,30 @@ class _Basis:
     @property
     def source(self) -> str:
         """Where the structure comes from."""
-        if self.created:
-            return "Simulation"
-        source = METHOD.get(self.known.method or "", NOT_KNOWN)
-        if self.version.kind == "edited" and source != "Edited":
-            return f"{source}, model edited"
-        return source
-
-    @property
-    def review(self) -> str:
-        """That of its segmentation, whose present state is the one that somebody has reviewed."""
-        if self.created:
-            return ""
-        if self.mesh.review_status is None:
-            return "Not applicable"
-        if self.known.outdated is None:
-            return NOT_KNOWN
-        return REVIEW["unreviewed" if self.known.outdated else self.mesh.review_status]
+        return "Simulation" if self.created else source_of(self.known, self.version.kind)
 
 
-def _structures(bases: Sequence[_Basis], content: PlanContent) -> list[Structure]:
+def _review(mesh: Mesh, version_id: str, known: Provenance, masks: dict[str, str]) -> str:
+    """What a review says about a surface. ``masks`` has the reviews of the segmentations by their ids.
+
+    It holds for the voxels that somebody has looked at or, once the surface was corrected, for that
+    surface. A segmentation loses it when its voxels change, so nothing tells whether an earlier state
+    of it ever had one.
+    """
+    if mesh.origin == "simulation":
+        return ""
+    if (status := masks.get(mesh.segmentation_id or "")) is None:
+        return "Not applicable"
+    if known.outdated is not False:
+        return NOT_KNOWN
+    if known.corrected:
+        status = "approved" if mesh.reviewed_version_id == version_id else "unreviewed"
+    return REVIEW[status]
+
+
+def _structures(
+    bases: Sequence[_Basis], content: PlanContent, placed: dict[str, dict[int, str]]
+) -> list[Structure]:
     return [
         Structure(
             name=item.mesh.name,
@@ -320,8 +267,8 @@ def _structures(bases: Sequence[_Basis], content: PlanContent) -> list[Structure
             color=item.mesh.color,
             source=item.source,
             review=item.review,
-            volume="Open surface" if (volume := item.version.volume_ml) is None else amount(volume, "mL"),
-            state=_state(item.mesh, content),
+            volume=item.volume,
+            state=_state(item.mesh, content, placed[item.mesh.id]),
             critical=item.mesh.id in content.critical,
             created=item.created,
         )
@@ -345,6 +292,8 @@ def _series(db: Session, case: Case) -> list[ImageSeries]:
             position = "Reference"
         elif registration is not None:
             position = f"Registered ({registration.mode})"
+        elif placement.is_unreviewed_copy(item):
+            position = "Registration not accepted"
         else:
             position = "Aligned" if item.id in aligned else "Not aligned"
         result.append(
@@ -388,8 +337,26 @@ def _out_of_date(steps: Sequence[Step]) -> list[str]:
     return [f"{words} The {result} may no longer fit."]
 
 
+def _not_in_model(db: Session, case: Case, bases: Sequence[_Basis]) -> list[str]:
+    """The structures whose distance matters for every path in this part of the body, as far as the plan has
+    none of them. The page that compares a path with the model says so as well (``notInModel``)."""
+    region = "spinal" if (case.region or "").startswith("spine") else "cranial"
+    present = {item.mesh.structure for item in bases}
+    if db.scalars(select(Tractogram.id).where(Tractogram.case_id == case.id).limit(1)).first() is not None:
+        present.add("white_matter_tracts")
+    return [
+        item.label.lower()
+        for item in engine.structures()
+        if item.critical and item.region == region and item.key not in present
+    ]
+
+
 def _checks(
-    content: PlanContent, bases: Sequence[_Basis], series: Sequence[ImageSeries], case: Case
+    content: PlanContent,
+    bases: Sequence[_Basis],
+    series: Sequence[ImageSeries],
+    case: Case,
+    absent: Sequence[str],
 ) -> list[str]:
     """What has to be settled before anybody relies on this plan."""
     found = _out_of_date(content.steps)
@@ -412,8 +379,16 @@ def _checks(
         found.append(f"Nobody has reviewed {plural(len(open_), 'structure')}: {_listed(open_)}.")
     if unsure := reviews.get(NOT_KNOWN):
         found.append(f"Nothing says whether the reconstruction in the plan was reviewed: {_listed(unsure)}.")
-    if old := [item.mesh.name for item in anatomy if item.known.outdated]:
-        found.append(f"The segmentation was changed after the model was built: {_listed(old)}.")
+    changed = [item for item in anatomy if item.known.changed]
+    moved = [item for item in anatomy if item.known.moved]
+    either = [item for item in anatomy if item.known.outdated and item not in (*changed, *moved)]
+    for words, old in (
+        ("The segmentation was changed after the model was built", changed),
+        ("The series was moved after the model was built, so the model lies at the earlier place", moved),
+        ("The segmentation was changed, or its series was moved, after the model was built", either),
+    ):
+        if old:
+            found.append(f"{words}: {_listed([item.mesh.name for item in old])}.")
     if estimated := [item.mesh.name for item in anatomy if item.known.method == "estimated"]:
         found.append(
             f"Estimated from an average anatomy, not seen in the images: {_listed(estimated)}. "
@@ -424,7 +399,23 @@ def _checks(
             f"Nothing says how the reconstruction in the plan was made: {_listed(unknown)}. "
             "It may have been estimated from an average anatomy."
         )
-    if away := [item.name for item in series if item.position == "Not aligned"]:
+    if twice := [item.mesh.name for item in bases if item.doubled]:
+        found.append(
+            "Parts of these surfaces overlap. How much they share could not be measured, so their volumes "
+            f"and what is resected of them can count that more than once: {_listed(twice)}."
+        )
+    for words, fits in (
+        ("These measurements are out of date, because what they were taken on has changed since", False),
+        ("These measurements may be out of date, because a structure was moved", None),
+    ):
+        doubted = (value for value in content.measurements if value.label != value.name)
+        if doubtful := list(dict.fromkeys(value.name for value in doubted if value.fits is fits)):
+            found.append(f"{words}: {_listed(doubtful)}.")
+    if absent and bases:
+        found.append(
+            f"Not part of the model: {_listed(absent)}. Distances and conflicts say nothing about them."
+        )
+    if away := [item.name for item in series if item.unplaced]:
         found.append(f"Not aligned with the reference images: {_listed(away)}.")
     if case.reference_series_id is None and not series:
         lost = [item.mesh.name for item in anatomy if item.mesh.origin == "imaging"]
@@ -436,6 +427,12 @@ def _checks(
 
 
 # --------------------------------------------------------------------------------- assembly
+
+
+def _margin(value: Value) -> tuple[str, bool]:
+    """A margin as it stands below its path. The name that a person gave it need not tell of a conflict."""
+    said = f" ({value.kept_label})" if value.conflict and value.kept_label else ""
+    return f"{value.label}{said}: {value.formatted}, step {value.step_number}", value.conflict
 
 
 def _facts(case: Case, plan: Plan, content: PlanContent) -> list[tuple[str, str]]:
@@ -533,8 +530,19 @@ def gather(
     presented = surfaces.present(db, used)
     based = {mesh.id: started.get(mesh.id, mesh.current_version) for mesh in presented}
     shown = {item.version_id for step in content.steps for item in step.objects}
-    known = trace(db, case, shown | {version.id for version in based.values()})
-    bases = [_Basis(mesh, based[mesh.id], known[based[mesh.id].id]) for mesh in presented]
+    used_versions = shown | {version.id for version in based.values()}
+    known = trace(db, case, used_versions)
+    resized, doubled = figures.about_sizes(db, case, used_versions)
+    masks = select(Segmentation.id, Segmentation.review_status).where(Segmentation.case_id == case.id)
+    reviews = {row[0]: row[1] for row in db.execute(masks)}
+    bases = []
+    for mesh, present in zip(used, presented, strict=True):
+        version, about = based[mesh.id], known[based[mesh.id].id]
+        review = _review(mesh, version.id, about, reviews)
+        bases.append(_Basis(present, version, about, review, resized.get(version.id, ""), mesh.id in doubled))
+
+    centers = {row.id: row.center for row in versions.values()}
+    placements = {mesh.id: plan_content.placements(content.steps, mesh.id, centers) for mesh in used}
 
     step_ids = {step.id for step in content.steps}
     by_step: dict[str, list[Picture]] = {}
@@ -545,7 +553,7 @@ def gather(
         else:
             general.append(picture)
 
-    resections = _resections(content, meshes, volumes)
+    resections = figures.resections(content, meshes, volumes, doubled)
     origins = {mesh.id: mesh.origin for mesh in meshes}
     steps = [
         StepReport(
@@ -554,7 +562,8 @@ def gather(
                 replace(picture, shows=_shown(step, content, origins, simulated, known))
                 for picture in by_step.get(step.id, [])
             ],
-            _changed(now, before),
+            changed(now, before),
+            [f"{mesh.name} {words}" for mesh in used if (words := placements[mesh.id].get(step.number))],
         )
         for step, now, before in zip(content.steps, resections, [[], *resections], strict=False)
     ]
@@ -564,7 +573,8 @@ def gather(
             path,
             plan_content.from_midcommissural_point(path.points[0], commissures) if commissures else None,
             plan_content.from_midcommissural_point(path.points[-1], commissures) if commissures else None,
-            limitations.of_path(path.margin_kept, wanted),
+            tuple(_margin(margin) for margin in path.present_margins),
+            limitations.of_path(path.margins),
         )
         for path in content.trajectories
     ]
@@ -592,9 +602,9 @@ def gather(
         trajectories=trajectories,
         original=[value for value in content.measurements if not value.simulated],
         simulated=[value for value in content.measurements if value.simulated],
-        structures=_structures(bases, content),
+        structures=_structures(bases, content, placements),
         series=series,
-        checks=_checks(content, bases, series, case),
+        checks=_checks(content, bases, series, case, _not_in_model(db, case, bases)),
         limitations=limitations.listed(
             coarsest_mm=max((item.coarsest_mm for item in series), default=None),
             registered=any(item.position.startswith("Registered") for item in series),

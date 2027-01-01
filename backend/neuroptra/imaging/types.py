@@ -371,6 +371,7 @@ def from_wire(raw: bytes, dims: Sequence[int], dtype: str) -> npt.NDArray[Any]:
 #   mask_from_mesh(geometry: MeshGeometry, dims, affine) -> MaskArray
 #   mesh_metrics(geometry: MeshGeometry) -> MeshMetrics
 #   mesh_deviation(a: MeshGeometry, b: MeshGeometry, tolerance_mm: float) -> Deviation
+#       Raises ImagingError "comparison_too_long" when it does not end in time.
 #
 # neuroptra.meshing.codec
 #   encode_npmg(geometry) -> bytes ; decode_npmg(raw: bytes) -> MeshGeometry
@@ -379,6 +380,8 @@ def from_wire(raw: bytes, dims: Sequence[int], dtype: str) -> npt.NDArray[Any]:
 # neuroptra.meshing.exporters
 #   export_mesh(items: Sequence[tuple[str, MeshGeometry, str]], fmt: "stl" | "obj" | "ply" | "glb",
 #               space: "RAS" | "LPS") -> list[tuple[str, bytes]]     # one combined scene for glb and obj
+#       The third member is the color: #rrggbb, or #rrggbbaa with the opacity, which GLB and OBJ keep. That
+#       of a surface joined from several can be a list of their colors with the numbers of their vertices.
 #       An item may bring a fourth member, marks for the header of the file such as
 #       {"KIND": "simulated", "SOURCE": "automated"}: written as KEY=value after SPACE and UNIT.
 #

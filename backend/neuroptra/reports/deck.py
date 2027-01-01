@@ -229,13 +229,15 @@ class Deck:
             if sum(heights) <= room:
                 break
         groups: list[list[Sequence[Cell]]] = [[]]
-        used = 0.0
+        used = before = 0.0
         for row, height in zip(rows, heights, strict=True):
-            if used + height > room and groups[-1]:
-                groups.append([])
-                used = 0.0
+            if used + height > room and (page := groups[-1]):
+                # A wide row says more about the one above it, which comes with it
+                together = row[0].wide and not page[-1][0].wide and len(page) > 1
+                groups.append([page.pop()] if together else [])
+                used = before if together else 0.0
             groups[-1].append(row)
-            used += height
+            used, before = used + height, height
         for index, group in enumerate(groups):
             count = f" ({index + 1} of {len(groups)})" if len(groups) > 1 else ""
             slide = self.slide(f"{title}{count}", above)

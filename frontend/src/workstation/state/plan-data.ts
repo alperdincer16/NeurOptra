@@ -44,7 +44,7 @@ export function initialPlanData(meshes: Mesh[]): PlanData {
   const stage = createStage(STAGE_KINDS.initial.label, 'initial', null, meshes.map((mesh) => stageObject(mesh, meshes)));
   return { schema: 1, stages: [stage], active_stage_id: stage.id, viewpoints: [], critical_mesh_ids: meshes.filter(isCriticalByDefault).map((mesh) => mesh.id), acpc: null };
 }
-const CRITICAL = /^(brainstem|ventricles|arteries|veins|venous_sinuses|cranial_nerves|white_matter_tracts|spinal_canal|spinal_cord|nerve_roots|spinal_vessels)$/;
+const CRITICAL = /^(brainstem|ventricles|functional_area|arteries|veins|venous_sinuses|cranial_nerves|white_matter_tracts|spinal_canal|spinal_cord|nerve_roots|spinal_vessels)$/;
 export const isCriticalByDefault = (mesh: Mesh): boolean => CRITICAL.test(mesh.structure);
 
 export const activeStage = (data: PlanData): PlanStage => data.stages.find((stage) => stage.id === data.active_stage_id) ?? data.stages[0];

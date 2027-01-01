@@ -62,6 +62,8 @@ describe('details that belong to another entry', () => {
     expect(details).toBe('from Plan 1');
     expect(describeDetail(entry('institution.settings_changed', { idle_minutes: 30 })).details).toBe('Idle minutes: 30');
     expect(describeAction('share.refused')).toBe('Sharing refused');
+    const made = { limitations: ['Only the bright part.'], edited_fraction: 0.2 };
+    expect(describeDetail(entry('segmentation.deleted', { structure: 'tumor', versions: 2, method: 'estimated', made })).details).not.toMatch(/made|bright|object/i);
     expect(describeDetail(entry('share.refused', { reason: 'no_such_user' })).details).toBe('Reason: no such user');
   });
 });

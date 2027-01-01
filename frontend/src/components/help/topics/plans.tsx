@@ -53,7 +53,7 @@ export const plans: HelpTopic = {
           rows={[
             ['Report (PDF)', 'What to settle before you rely on the plan, case details, structures with their origin and review state, steps, measurements and trajectories', 'Plans tab, or the workstation, which adds images of the steps'],
             ['Presentation (PPTX)', 'The same as slides that you can edit', 'Plans tab, or the workstation'],
-            ['Measurements (CSV)', 'One row per measurement and per result of a step, with the case and with a column that tells original from simulated anatomy', 'Plans tab, or the workstation'],
+            ['Measurements (CSV)', 'One row per measurement and per result of a step, and the paths, the surfaces and the extent of resection. Columns tell original from simulated anatomy, and whether a value still fits the step', 'Plans tab, or the workstation'],
             ['Picture (PNG)', 'The 3D view or all views as arranged, with a line that says what it shows: a reconstruction, imported models or a simulated plan', 'Workstation'],
             ['Video (MP4 or WebM)', 'All steps of a plan, or one turn around the model', 'Workstation'],
           ]}

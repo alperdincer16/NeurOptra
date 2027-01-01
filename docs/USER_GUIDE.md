@@ -297,7 +297,7 @@ approval or with the consent of the patient.
    | **Remove identifying header fields** | It is on. Turn it off only if you are allowed to store identifying data and need them. Your institution may not allow it. |
    | **Read as** | A NIfTI or NRRD file is a segmentation mask or an activation map, and you want to be sure that it is taken for one. **Segmentation mask** also lets you name the series of a DICOM segmentation that the import could not match. |
    | **Drawn on series** | Appears with a mask: the series that it belongs to. Upload that series first. |
-   | **Belongs to series** | Appears with surfaces, fiber tracts and activation maps, because their files do not say to which images they belong: the series in whose space they were made. If that series was aligned with the reference series, they are moved with it. |
+   | **Belongs to series** | Appears with surfaces, fiber tracts and activation maps, because their files do not say to which images they belong: the series in whose space they were made. If that series was aligned with the reference series, they are moved with it. An activation map also moves along when the series is registered later; surfaces and fiber tracts are placed once, at the import. |
    | **Sequence** | The files do not say what they show, as with most NIfTI files, and you know it. |
    | **Surface coordinates**, **Surface unit** | Appear with a surface file; see [Import a surface](#import-a-surface). |
 
@@ -633,6 +633,8 @@ additional models it offers this:
 | MRI of the head, T1 with or without contrast | Brain, ventricles; scalp if the slices are 3 mm or thinner | Hemispheres, lobes, cerebellum, brainstem; skull without its base if the slices are 3 mm or thinner |
 | MRI of the head, T2 or FLAIR | Brain, ventricles | Hemispheres, lobes, cerebellum, brainstem |
 
+The dura is only estimated from a CT with slices of 2 mm or thinner.
+
 MRI does not show bone. The skull that is estimated from a T1 is the dark layer between the scalp
 and the brain, and its thickness is uncertain. Use a CT for any work on the bone.
 
@@ -659,6 +661,10 @@ nothing is made from that series.
 Tumor, edema, vessels, cranial nerves and all structures of the spine have to be drawn or imported,
 and fiber tracts imported. The person who runs your server can add trained models that find more;
 NeurOptra comes without any.
+
+A **Functional area**, for speech or movement, comes from an activation map: show the map on the left, make a new
+segmentation with this structure, and choose **Threshold**. Then build the surface. It is critical from the start,
+so paths are compared with it. NeurOptra does not calculate activation maps.
 
 Nothing can be found automatically on a series with fewer than 10 slices, with slices more than 7 mm
 apart, or with several images over time. A CT needs Hounsfield units.
@@ -727,8 +733,8 @@ Masks are saved by themselves, and every saved change is a new version. Open **V
 If somebody else changed the same mask while you edited it, or you did so in another window, your
 edits are not stored over that version. They stay in the window until you decide:
 
-* **Keep as new segmentation** makes a copy whose newest version is yours. The other version stays
-  where it is.
+* **Keep as new segmentation** makes a copy whose newest version is yours. It keeps the method and the limits
+  of the first one, also when that was deleted. The other version stays where it is.
 * **Discard edits** drops yours and loads the stored version.
 
 You get the same choice when the segmentation was deleted elsewhere or is no longer shared with you.
@@ -753,7 +759,7 @@ and **Standard** round them off. With every setting the surface stays within 0.6
 edge: 0.6 mm for voxels of 1 mm, 1.8 mm for slices of 3 mm. If that is not possible, the model says so
 on the page of the case, on the tab **Models** under **Know before you use it**.
 
-When a mask changes, its surface no longer matches and is marked as outdated. **Update surface** in
+When a mask changes or its series is moved, its surface no longer matches and is marked as outdated. **Update surface** in
 the workstation, or **Rebuild 3D model** on the page of the case, builds it again. For a surface that still
 matches, the button in the workstation is called **Build again**, for example to try another smoothing. Existing plans
 keep the surface they were made with. A surface that is built again contains nothing that was corrected
@@ -948,7 +954,7 @@ The shapes are starting points to adjust, not recommendations. To turn a flap fa
 close it again, select it and change **Turned back by** on the right.
 
 Routine images do not show the dura, so it has to be created first: automatically from a CT as an
-estimated layer, or by hand.
+estimated layer, if its slices are 2 mm or thinner, or by hand.
 
 ### Drill bone
 
@@ -1028,8 +1034,8 @@ would block a microscope or a straight instrument. Only what the step shows coun
 **Nearby structures** lists the smallest distance between the wall of the corridor and each surface, and
 which structures the path crosses. The corridor starts in front of the entry, as **Open corridor** opens it: 1.5 times its radius there, but at least 6 mm.
 What it meets there counts as well. The list warns when the path cuts into a critical structure.
-Vessels, ventricles, fiber tracts, the brainstem, nerves, and the spinal cord and canal are marked as
-critical from the start; you can change this in the menu of each structure. Critical structures and
+Vessels, ventricles, fiber tracts, the brainstem, nerves, functional areas, and the spinal cord and canal are
+marked as critical from the start; you can change this in the menu of each structure. Critical structures and
 fiber tracts are compared also while they are hidden, and **open surface** and **Estimated** mean the
 same as above. For a tract, the list says how many of its fibers pass through the corridor. Of a
 large tract at most 20,000 fibers are analyzed, and the panel says so. What could not be compared is
@@ -1043,7 +1049,8 @@ margin is out of date, and **Update** gives it the present figure; a name that y
 or the structure was renamed, the panel says so, and **Update** puts the new name into the margin. The report and
 the table of measurements say it as well. A margin to a structure that is hidden or no longer in the step
 cannot be updated. The panel names it: show the structure, or delete the measurement.
-A report has only the margins that were kept, and names every path without one.
+A report has only the margins that were kept. They stand below their path, with a cut or a crossing as a warning,
+and a path without an up-to-date margin is named.
 
 The 3D view draws the smallest margins of the selected path to critical structures as dashed lines,
 from the wall of the corridor or implant to the structure, in the colors of the list. A label also says what
@@ -1208,7 +1215,7 @@ on the **simulated** anatomy, and whether the structure has changed since. A mea
 structures names both, and counts as simulated as soon as one of them was changed by a step. If a
 structure changes while you are setting the points, nothing is measured; set them again. When a structure was
 changed or moved after the measurement, its label in the views and in pictures ends with “(out of date)”, or with
-“(may be out of date)” if this cannot be told for certain. The volume of
+“(may be out of date)” if this cannot be told for certain. Reports and tables say it as well. The volume of
 a tumor before a resection is an original value; the residual volume is a simulated one. Reports and
 tables keep the two apart, and you should too when you quote them.
 
@@ -1250,7 +1257,9 @@ Everything that leaves the application starts with **Export** at the top of the 
 | **Video** | All steps of the plan, or one turn around the model as you see it | Speed or duration, size, with or without measurements, notes and planned paths. It is made in your browser; nothing is uploaded. |
 
 **Measurements (CSV)**, on the tab **Report**, saves a table with one row for each measurement and
-each result of a step. Every row names the case, and a column tells original from simulated anatomy.
+each result of a step, and with the length and angles of each path, the volume and area of each surface and the
+extent of resection. Every row names the case. Columns tell original from simulated anatomy, and say whether the
+step still shows what a value was taken on.
 
 Every picture, every frame of a video and every picture of a step in a report carries a line that says
 what it shows: a **reconstruction from medical images**, **imported models** or a **simulated surgical
@@ -1270,8 +1279,11 @@ Every report and every presentation has a chapter **Before you rely on this plan
 choose. It names structures that nobody reviewed or that were rejected, estimates, series that are not
 aligned, every step from the first one that is out of date, and structures of which the plan shows another
 reconstruction than the case has now. It also names structures of which nothing says how they were made or
-whether they were reviewed, and says so when the images behind them have been deleted. Source and review in
-a report are those of the reconstruction that the plan shows.
+whether they were reviewed, and says so when the images behind them have been deleted. Measurements that no longer
+fit are named there, too, and so are the critical structures that the model does not have: distances and conflicts
+say nothing about them. Source and review in a report are those of the reconstruction that the plan shows. How much
+of a mask a person has edited stands beside its source, and a note beside the volume says when a registration
+has changed the size. The report also says in which step a structure was moved or resized by hand.
 
 You can also export without opening the workstation: masks on the tab **Segmentation** of the case,
 surfaces on the tab **Models**, and reports in the menu of a plan on the tab **Plans**. Reports made
@@ -1283,8 +1295,8 @@ exported on the tab **Models** as well.
 | Format | Use it for |
 |---|---|
 | STL | 3D printing and engineering software. It has no colors. |
-| OBJ, PLY | General 3D software; mesh processing |
-| GLB | Presentations, and viewers on the web or on a phone |
+| OBJ, PLY | General 3D software; mesh processing. Both keep the colors, and OBJ the opacity as well. |
+| GLB | Presentations, and viewers on the web or on a phone. It keeps colors and opacity. |
 | NIfTI | Research tools |
 | NRRD | Research tools that read names and colors from the file, such as 3D Slicer |
 | DICOM SEG | Systems that expect masks as DICOM objects. It needs a series that was uploaded as DICOM. |
@@ -1296,7 +1308,8 @@ is not taken over.
 
 For surfaces, choose the coordinates **RAS** for research software and **LPS** for software that
 follows DICOM. The file states the choice, and 3D Slicer reads it. The header also says that the surface is for
-research only. Name and header say when a surface was edited, simulated or estimated and which version it is,
+research only. Name and header say when a surface or its mask was edited, when it was simulated or estimated, and
+which version of a changed surface it is,
 whether the plan has moved it, and whether it is outdated. **source unknown** means that nothing tells how the
 surface was made; it may be an estimate. The name of a surface that the plan has moved ends with a six-digit
 number that differs for every position, and so does that of a file with several surfaces if one of them was

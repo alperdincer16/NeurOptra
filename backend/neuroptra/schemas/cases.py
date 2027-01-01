@@ -249,6 +249,7 @@ class ExportItem(Model):
     mesh_version_id: Id
     name: Name | None = None
     color: Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")] | None = None
+    opacity: Annotated[float, Field(ge=0, le=1)] = 1
     transform: (
         Annotated[list[Annotated[float, Field(allow_inf_nan=False)]], Field(min_length=16, max_length=16)]
         | None

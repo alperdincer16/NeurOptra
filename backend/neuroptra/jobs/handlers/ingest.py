@@ -357,6 +357,10 @@ class _Import:
         if placement.reference is None and rows:
             candidates = rows[: len(self.images)] or rows
             case.reference_series_id = images.choose_reference(candidates).id
+        if (named := placement.series.get(self.options.reference_series_id or "")) is not None:
+            for series in rows:
+                if self.options.kind == "activation" or series.details.get("role") == "activation":
+                    placement.follow(series, named)
         placement.place_new(rows)
         for item in (*self.masks, *self.meshes, *self.tractograms):
             item.insert(db)

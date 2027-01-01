@@ -177,6 +177,32 @@ def test_affine_mode_finds_a_change_of_size_and_reports_it() -> None:
     assert result.quality == "failed" and "Size" in failures(result)
 
 
+@pytest.mark.parametrize("step", [12.0, 24.0], ids=["it fits worse than before", "sizes run away"])
+def test_an_affine_stage_that_runs_away_is_repeated_with_smaller_steps(
+    monkeypatch: pytest.MonkeyPatch, step: float
+) -> None:
+    """Seen with two MR images at the usual step: from 2.8 to 73 mm in one of the two directions, so a result
+    that was right within 0.1 mm was refused. With this pair it takes a longer step."""
+    turn = movement((4, 3, -5), (5, 5, -5))
+    truth = np.linalg.inv(turn @ np.diag([1.04, 0.97, 1.03, 1]))
+    fixed = registration._prepare(scan("T1"), 3.0)
+    moving = registration._prepare(scan("T2", np.linalg.inv(truth)), 3.0)
+    climb, tried = registration._climb, []
+
+    def watched(*given: object) -> np.ndarray:
+        found = climb(*given)  # type: ignore[arg-type]
+        apart = apply_affine(found, fixed.points) - apply_affine(truth, fixed.points)
+        tried.append(float(np.linalg.norm(apart, axis=1).mean()))
+        return found
+
+    monkeypatch.setattr(registration, "_climb", watched)
+    registration._refine(fixed, moving, np.linalg.inv(turn), False, lambda done: None)
+    assert len(tried) == 1 and tried[0] < 0.5  # which takes no longer than before
+    monkeypatch.setattr(registration, "_STEP_MM", step)
+    registration._refine(fixed, moving, np.linalg.inv(turn), False, lambda done: None)
+    assert len(tried) == 3 and tried[1] > 10 and tried[2] < 0.5
+
+
 @pytest.mark.parametrize("lost", [False, True])
 def test_searches_that_disagree_are_repeated_thoroughly(monkeypatch: pytest.MonkeyPatch, lost: bool) -> None:
     """The mirror image gets the same search. Otherwise it would look worse than it is."""

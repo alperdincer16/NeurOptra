@@ -233,7 +233,7 @@ def encode_npst(offsets: npt.NDArray[np.uint32], points: npt.NDArray[np.float32]
 
 
 def export_mesh(
-    items: Sequence[tuple[str, MeshGeometry, str] | tuple[str, MeshGeometry, str, dict[str, str]]],
+    items: Sequence[tuple[str, MeshGeometry, Any] | tuple[str, MeshGeometry, Any, dict[str, str]]],
     fmt: str,
     space: str,
 ) -> list[tuple[str, bytes]]:

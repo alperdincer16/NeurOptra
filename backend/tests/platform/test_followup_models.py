@@ -16,7 +16,7 @@ import pytest
 from fake_imaging import AFFINE, box, cuboid
 from sqlalchemy import event
 from support import empty_mask
-from test_followup_exports import built, current, manifest_of, report_of, showing
+from test_followup_exports import built, current, forget, manifest_of, report_of, showing
 from test_followup_plans import limit_storage, used_by
 from test_review_exports_reports import export, file_name_of
 from test_review_geo_backend import register, review
@@ -24,7 +24,7 @@ from test_review_seg_backend import LIMITS, estimate, mask_of, read, share
 
 from neuroptra import engine
 from neuroptra.meshing import overlap
-from neuroptra.models import Mesh, MeshVersion
+from neuroptra.models import Mesh
 
 __all__ = ["estimate"]  # a fixture
 
@@ -163,16 +163,6 @@ def test_an_earlier_version_can_have_another_method(alice, estimate):
     mesh = restore(alice, mesh, built(alice, segmentation)["current_version"])
     assert voxelize(alice, mesh, segmentation["series_id"], first)["method"] == "estimated"
     assert voxelize(alice, mesh, segmentation["series_id"])["method"] == "edited"
-
-
-def forget(rt: Any, *versions: dict[str, Any]) -> None:
-    """As if they had been stored before versions kept what they were built from."""
-    with rt.db.write() as db:
-        for version in versions:
-            row = db.get_one(MeshVersion, version["id"])
-            how = {"name": "Surface", "version": "1"}  # they said that much, except the test's own surfaces
-            kept = {name: value for name, value in row.quality.items() if name != "built_from"}
-            row.quality = kept | {"algorithm": how}
 
 
 def test_a_surface_from_before_versions_kept_it_says_what_is_known(alice, estimate, rt):

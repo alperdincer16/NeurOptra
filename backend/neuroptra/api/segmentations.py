@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
-from typing import Annotated
+import json
+from dataclasses import dataclass, field
+from typing import Annotated, Any
 from urllib.parse import unquote
 
 import numpy as np
@@ -18,7 +19,7 @@ from neuroptra.api.series import series_of_case
 from neuroptra.db import Session, new_id
 from neuroptra.deps import CaseEdit, CaseView, ItemContext, SegmentationEdit, SegmentationView
 from neuroptra.errors import conflict, invalid
-from neuroptra.models import Blob, Segmentation, SegmentationVersion, Series
+from neuroptra.models import AuditEntry, Blob, Segmentation, SegmentationVersion, Series
 from neuroptra.schemas.cases import JobOut
 from neuroptra.schemas.imaging import (
     AutoSegmentIn,
@@ -35,6 +36,7 @@ from neuroptra.services.placement import Placement
 from neuroptra.services.plans import clone
 from neuroptra.services.quota import require_room
 from neuroptra.services.values import one_line
+from neuroptra.storage.vault import CaseVault
 
 router = APIRouter(tags=["Segmentations"])
 
@@ -66,21 +68,75 @@ def segment_automatically(body: AutoSegmentIn, ctx: CaseEdit) -> JobOut:
     return JobOut.model_validate(job)
 
 
+@dataclass(slots=True)
+class _Origin:
+    """What a new segmentation begins as."""
+
+    method: str = "manual"
+    edited_fraction: float | None = None
+    made: dict[str, Any] = field(default_factory=dict)  # see ``_made``
+    baseline: SegmentationVersion | None = None  # what its edits will be compared with
+
+
+def _made(segmentation: Segmentation) -> dict[str, Any]:
+    """What a segmentation says about how it was made."""
+    values = {name: getattr(segmentation, name) for name in ("algorithm", "confidence", "limitations")}
+    return {name: value for name, value in values.items() if value}
+
+
+def _origin(ctx: CaseEdit, origin_id: str, series: Series) -> _Origin:
+    """What holds for the edits of another segmentation. The audit trail knows one that was deleted."""
+    source = ctx.db.get(Segmentation, origin_id)
+    if source is not None and source.case_id == ctx.case.id:
+        if source.series_id != series.id:
+            raise invalid("That segmentation belongs to another series.", field="origin_id")
+        baseline = _baseline(ctx.db, source)
+        version = baseline or masks.version_of(ctx.db, source)
+        return _Origin(version.method, version.edited_fraction, _made(source), baseline)
+    query = select(AuditEntry.detail).where(
+        AuditEntry.case_id == ctx.case.id,
+        AuditEntry.action == "segmentation.deleted",
+        AuditEntry.resource_id == origin_id,
+    )
+    if (entry := ctx.db.scalars(query.limit(1)).first()) is None:
+        raise invalid("This case has no such segmentation.", field="origin_id")
+    detail = json.loads(entry)
+    # Older entries do not say how it was made. Then it counts as the least that it can have been
+    method, made = detail.get("method", "estimated"), detail.get("made", {})
+    if (said := masks.CONTINUED.get(method)) is not None:
+        made["limitations"] = list(dict.fromkeys([*made.get("limitations", []), said]))
+        method = "estimated" if method == "estimated" else "edited"
+    return _Origin(method, None, made)
+
+
 @router.post("/cases/{case_id}/segmentations", status_code=201)
 def create_segmentation(body: SegmentationIn, ctx: CaseEdit) -> SegmentationOut:
-    """An empty mask to draw in."""
+    """An empty mask to draw in. If it takes the edits of another segmentation, it says what that one says,
+    and starts with the version of it that nobody has edited."""
     series = series_of_case(ctx, body.series_id)
     Placement(ctx.db, ctx.case).require_reviewed(series)
+    origin = _origin(ctx, body.origin_id, series) if body.origin_id else _Origin()
+    first = origin.baseline
+    untouched = ctx.db.get_one(Blob, first.blob_id) if first else None
     ctx.db.commit()
+    vault = ctx.storing()
+    if first is not None and untouched is not None:
+        blob = _copied(vault, untouched)
+        stored = StoredMask(blob, first.sha256, first.voxel_count, first.volume_ml, first.quality)
+    else:
+        stored = masks.store_empty(vault, series)
     made = masks.create(
-        masks.store_empty(ctx.storing(), series),
+        stored,
         series,
         name=body.name,
         structure=body.structure,
-        method="manual",
+        method=origin.method,
         author=ctx.user.id,
         color=body.color,
     )
+    made.version.edited_fraction = origin.edited_fraction
+    for name, value in origin.made.items():
+        setattr(made.row, name, value)
     ctx.lock_case()
     segmentation = made.insert(ctx.db)
     require_room(ctx.db, ctx.rt.settings, ctx.case.owner_id)
@@ -135,9 +191,17 @@ def update_segmentation(body: SegmentationPatch, ctx: SegmentationEdit) -> Segme
 
 
 @router.delete("/segmentations/{segmentation_id}", status_code=204)
-def delete_segmentation(ctx: SegmentationEdit) -> None:
+def delete_segmentation(
+    ctx: SegmentationEdit, version: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None
+) -> None:
+    """``version`` is what the person who deletes it has seen. Nothing stored since then goes with it."""
     segmentation = ctx.lock()
-    detail = {"structure": segmentation.structure, "versions": segmentation.version}
+    if version is not None:
+        _refuse_stale(segmentation.version, version, "Look at their version before you delete it.")
+    # Somebody can have edits of it that are not stored yet. What is made of them has to say where they began
+    began = _baseline(ctx.db, segmentation) or masks.version_of(ctx.db, segmentation)
+    detail = {"structure": segmentation.structure, "versions": segmentation.version, "method": began.method}
+    detail |= {"made": _made(segmentation)}
     removal.segmentation(ctx.db, ctx.vault, segmentation)
     ctx.audit("segmentation.deleted", "segmentation", segmentation.id, detail)
     ctx.touch()
@@ -166,24 +230,29 @@ class _Canvas:
     baseline_blob: Blob | None
 
 
-def _refuse_stale(current: int, base: int) -> None:
+def _refuse_stale(
+    current: int,
+    base: int,
+    advice: str = "Load their version before you save yours, or keep yours as a new segmentation.",
+) -> None:
     if current != base:
         raise conflict(
             "version_conflict",
-            "Somebody else changed this segmentation in the meantime. Load their version before you save "
-            "yours, or keep yours as a new segmentation.",
+            f"Somebody else changed this segmentation in the meantime. {advice}",
             current_version=current,
         )
 
 
-def _baseline(db: Session, segmentation_id: str) -> SegmentationVersion | None:
+def _baseline(db: Session, segmentation: Segmentation) -> SegmentationVersion | None:
     """The last version no person has touched. Edits are measured against it.
 
     The method alone does not tell which one that is: an estimate that a person corrects is still
     called an estimate (see :func:`_provenance`). Only an untouched version has no edited share.
     """
+    if masks.is_continued(segmentation):
+        return None  # that one was deleted
     query = select(SegmentationVersion).where(
-        SegmentationVersion.segmentation_id == segmentation_id,
+        SegmentationVersion.segmentation_id == segmentation.id,
         SegmentationVersion.method.in_(masks.UNEDITED),
         SegmentationVersion.edited_fraction.is_(None),
     )
@@ -194,7 +263,7 @@ def _canvas(ctx: SegmentationEdit) -> _Canvas:
     db = ctx.db
     series = db.get_one(Series, ctx.item.series_id)
     current = masks.version_of(db, ctx.item)
-    baseline = _baseline(db, ctx.item.id)
+    baseline = _baseline(db, ctx.item)
     blob = db.get(Blob, baseline.blob_id) if baseline else None
     db.commit()
     return _Canvas(series, current, baseline, blob)
@@ -313,20 +382,23 @@ def revert(body: RevertIn, ctx: SegmentationEdit) -> SegmentationOut:
     return _present(ctx)
 
 
+def _copied(vault: CaseVault, blob: Blob) -> Blob:
+    copy = vault.write(blob.kind, vault.open(blob.id))
+    copy.encoding = blob.encoding
+    return copy
+
+
 @router.post("/segmentations/{segmentation_id}/duplicate", status_code=201)
 def duplicate(ctx: SegmentationEdit) -> SegmentationOut:
     """An independent copy of the current state. When a person has edited it, the copy starts with
     the unedited version, so that it still says how much of it was changed."""
     db, source = ctx.db, ctx.item
-    current, baseline = masks.version_of(db, source), _baseline(db, source.id)
+    current, baseline = masks.version_of(db, source), _baseline(db, source)
     kept = [current] if baseline is None or baseline.version == current.version else [baseline, current]
     originals = [db.get_one(Blob, version.blob_id) for version in kept]
     db.commit()
-    vault, copies = ctx.storing(), []
-    for blob in originals:
-        copy = vault.write(blob.kind, vault.open(blob.id))
-        copy.encoding = blob.encoding
-        copies.append(copy)
+    vault = ctx.storing()
+    copies = [_copied(vault, blob) for blob in originals]
     ctx.lock_case()
     now = clock.utcnow()
     segmentation = clone(

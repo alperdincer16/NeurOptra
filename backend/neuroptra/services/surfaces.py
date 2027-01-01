@@ -22,7 +22,7 @@ from neuroptra.imaging.types import Deviation, ImagingError, MeshGeometry, MeshM
 from neuroptra.models import Blob, Case, Mesh, MeshVersion, Segmentation, SegmentationVersion, Series
 from neuroptra.schemas.imaging import MeshOut, MeshVersionOut
 from neuroptra.services import builds
-from neuroptra.services.masks import is_outdated, person
+from neuroptra.services.masks import person
 from neuroptra.services.values import finite, one_line, plain_json
 from neuroptra.storage.vault import CaseVault
 
@@ -407,12 +407,8 @@ def _review_of(mesh: Mesh, current: MeshVersion, mask: _Mask | None, outdated: b
     return _Review("unreviewed", changed=mask.review_status != "unreviewed")
 
 
-def present(db: Session, meshes: Sequence[Mesh], *, last_build: bool = True) -> list[MeshOut]:
-    """Everything holds for the current version, which need not be the one that was built last.
-
-    Only ``outdated`` does so with ``last_build=False``, which is what the API answers. By default it is
-    that of the last build: services/provenance.py puts it together with what the mesh keeps about that one.
-    """
+def present(db: Session, meshes: Sequence[Mesh]) -> list[MeshOut]:
+    """Everything holds for the current version, which need not be the one that was built last."""
     if not meshes:
         return []
     versions, masks = builds.Versions(db, meshes), _masks(db, meshes)
@@ -429,8 +425,6 @@ def present(db: Session, meshes: Sequence[Mesh], *, last_build: bool = True) -> 
         mask = masks.get(mesh.segmentation_id or "")
         outdated = bool(mask and source and source.differs_from(mask.version, mask.series))
         review = _review_of(mesh, current, mask, outdated)
-        if last_build:
-            outdated = bool(mask and is_outdated(mesh, mask.version, mask.series))
         result.append(
             MeshOut(
                 id=mesh.id,

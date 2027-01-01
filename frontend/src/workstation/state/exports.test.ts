@@ -79,6 +79,14 @@ describe('models as reconstructed', () => {
     expect(sent()).toEqual({ items: [{ mesh_version_id: 'tumor-resected', name: 'Tumor', color: '#ffffff' }], format: 'glb', space: 'RAS', combined: true });
     expect(saveFile).toHaveBeenCalledTimes(1);
   });
+
+  it('have the opacity of the step only when the step is what is asked for', async () => {
+    changeStage('Opacity', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === 'skull' ? { ...o, opacity: 0.4 } : o)) }));
+    await exportModels({ source: 'step', meshIds: ['skull', 'tumor'], format: 'glb', space: 'RAS', combined: true });
+    expect(sent().items.map((item) => item.opacity)).toEqual([0.4, undefined]);
+    await exportModels({ source: 'original', meshIds: ['skull'], format: 'glb', space: 'RAS', combined: true });
+    expect(sent().items.map((item) => item.opacity)).toEqual([undefined]);
+  });
 });
 
 describe('the audit entry of a picture or a video', () => {

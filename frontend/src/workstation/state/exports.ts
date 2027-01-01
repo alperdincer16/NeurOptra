@@ -82,6 +82,7 @@ export async function exportModels(spec: ModelExport): Promise<void> {
     if (!item) return [];
     return [{
       mesh_version_id: item.version, name: item.name, color: item.color,
+      ...(spec.source === 'step' && object.opacity < 1 ? { opacity: object.opacity } : {}),
       ...(spec.source === 'step' && !isIdentity(object.transform) ? { transform: object.transform } : {}),
     }];
   });

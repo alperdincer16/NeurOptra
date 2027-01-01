@@ -101,6 +101,10 @@ class Versions:
     def count(self, mesh: Mesh) -> int:
         return len(self._listed[mesh.id])
 
+    def builds(self, mesh: Mesh) -> list[MeshVersion]:
+        """The versions that were made from voxels, oldest first."""
+        return list(self._builds[mesh.id].values())
+
     def reconstructions(self, mesh: Mesh) -> list[str]:
         """The original and its corrections, oldest first. Whatever else there is, is simulated."""
         return [row.id for row in self._listed[mesh.id] if row.kind != "simulated"]

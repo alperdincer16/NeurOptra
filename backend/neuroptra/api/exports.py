@@ -20,7 +20,8 @@ _WORDS = {
     # What it shows: the 3D view or all panes for a picture, one turn or the whole plan for a video
     "content": ("3d", "panes", "turn", "plan"),
 }
-_NUMBERS = ("width", "height", "seconds", "frames", "count", "steps")
+_NUMBERS = ("width", "height", "seconds", "frames", "count", "steps", "step", "compared_step")
+_IDS = ("plan_id", "stage_id", "compared_plan_id", "compared_stage_id")
 
 
 @router.post("/cases/{case_id}/exports/models", response_class=Response)
@@ -48,7 +49,7 @@ def _known(detail: dict[str, Any] | None) -> dict[str, Any]:
             kept[name] = round(value, 1)
         elif value in _WORDS.get(name, ()):
             kept[name] = value
-        elif name in ("plan_id", "stage_id") and isinstance(value, str) and value.isalnum():
+        elif name in _IDS and isinstance(value, str) and value.isalnum():
             kept[name] = value[:64]
     return kept
 

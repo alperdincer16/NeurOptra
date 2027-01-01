@@ -34,7 +34,7 @@ from neuroptra.reports.deck import (
     row_heights,
     shortened,
 )
-from neuroptra.reports.limitations import of_trajectories
+from neuroptra.reports.limitations import OF_TRAJECTORIES
 from neuroptra.reports.pictures import Picture
 from neuroptra.services.plan_content import Operation, Value, Vec3
 from neuroptra.services.wording import amount, day, plural, position
@@ -163,7 +163,8 @@ def _overview(slide: Slide, report: Report, x: float, width: float) -> None:
         name = [Run(step.name, bold=True)]
         if step.doubt:
             name.append(Run("  Out of date", WARN))
-        labels = ", ".join(dict.fromkeys(operation.label for operation in step.operations))
+        operated = (operation.label for operation in step.operations)
+        labels = ", ".join(dict.fromkeys([*operated, *entry.placed]))
         shown = shortened(labels, 12, width - 40, 30) if labels else ""
         rows.append(
             [_cell(Run(str(step.number), DIM)), _cell(name, Run(shown, DIM, scale=0.88) if shown else "")]
@@ -210,7 +211,7 @@ def _fitting(rows: Sequence[Sequence[Cell]], widths: Sequence[float], size: floa
 def _step(deck: Deck, report: Report, entry: StepReport) -> None:
     step = entry.step
     marks = [f"Marked in the model: {text}" for text in step.annotations]
-    written = step.operations or step.notes or marks or step.doubt
+    written = step.operations or step.notes or marks or step.doubt or entry.placed
     if not (written or entry.pictures):
         return  # the summary lists it; an empty slide would say nothing more
     above = f"Step {step.number} of {len(report.steps)}"
@@ -236,6 +237,9 @@ def _step(deck: Deck, report: Report, entry: StepReport) -> None:
         write(_paragraphs(shortened(step.notes, size, width, 90 if pictured else 120, 4)), gap=4)
     for text in marks[:3]:
         write([[Run(shortened(text, size, width, 30), DIM)]])
+    if entry.placed:
+        words = shortened(", ".join(entry.placed), size, width, 30)
+        write([[Run("By hand: "), Run(f"{words}, simulated", SIMULATED)]])
     for item in entry.resections[:2]:
         words = f"{item.name}: {item.volumes}"
         write([[Run(f"{item.extent} resected, simulated", SIMULATED, bold=True, scale=1.4)], [Run(words)]])
@@ -282,7 +286,7 @@ def _trajectories(deck: Deck, report: Report) -> None:
     words = (
         "Positions in millimeters in the coordinates of the reference images: R/L right/left, "
         "A/P anterior/posterior, S/I superior/inferior. Angles are those of the straight line from entry "
-        f"to target. {of_trajectories(report.chapters)}"
+        f"to target. {OF_TRAJECTORIES}"
     )
     heads = ["Trajectory", "Entry", "Target", "Length", "Angle to plane", "Corridor or implant"]
     widths = [244.0, 96.0, 96.0, 82.0, 130.0, 216.0]
@@ -291,7 +295,15 @@ def _trajectories(deck: Deck, report: Report) -> None:
         words += " MCP: relative to the middle between the anterior and posterior commissure."
         heads[3:3] = ["Entry, MCP", "Target, MCP"]
         widths = [190.0, 84.0, 84.0, 84.0, 84.0, 78.0, 116.0, 144.0]
-    rows = [_trajectory(item, stereotactic) for item in report.trajectories]
+    rows: list[list[Cell]] = []
+    for item in report.trajectories:
+        rows.append(_trajectory(item, stereotactic))
+        for start in range(0, len(item.margins), 8):  # no row is higher than a slide
+            margins = [
+                [Run(words, DANGER, bold=True) if conflict else Run(words)]
+                for words, conflict in item.margins[start : start + 8]
+            ]
+            rows.append([Cell(margins, wide=True), *[_cell("")] * (len(heads) - 1)])
     deck.tables("Trajectories", report.title, heads, rows, widths, note=[[Run(words, DIM)]])
 
 
@@ -361,7 +373,7 @@ def _structures(deck: Deck, report: Report) -> None:
     anatomy = [item for item in report.structures if not item.created]
     made = [item for item in report.structures if item.created]
     if anatomy:
-        heads = ("Structure", "Source", "Review", "Original volume", "In this plan")
+        heads = ("Structure", "Source", "Review", "Volume at the start", "In this plan")
         rows = [_structure(item) for item in anatomy]
         deck.tables("Structures", report.title, heads, rows, (300, 164, 110, 110, 180), right=(3,))
     if made:
@@ -393,7 +405,7 @@ def _imaging(deck: Deck, report: Report) -> None:
             _cell(item.sequence),
             _cell(item.resolution),
             _cell(item.matrix),
-            _cell(Run(item.position, *((WARN, True) if item.position == "Not aligned" else ()))),
+            _cell(Run(item.position, *((WARN, True) if item.unplaced else ()))),
         ]
         for item in report.series
     ]

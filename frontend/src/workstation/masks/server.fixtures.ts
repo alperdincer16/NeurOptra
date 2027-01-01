@@ -8,6 +8,7 @@ import { voxelVolumeMl } from '@/lib/masks/measure';
 import type { Box } from '../engine/mask-volume';
 
 export const network = (): ApiError => new ApiError(0, 'network_error', 'The server cannot be reached. Check the connection.');
+const stale = ({ version }: Segmentation): ApiError => new ApiError(409, 'version_conflict', 'Somebody else changed this segmentation in the meantime.', [], { detail: '', code: 'version_conflict', current_version: version });
 const missing = (): ApiError => new ApiError(404, 'not_found', 'This segmentation does not exist, or you do not have access to it.');
 export const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 export const count = (mask: Uint8Array): number => mask.reduce((n, v) => n + v, 0);
@@ -100,7 +101,7 @@ export class MaskServer {
       this.uploads.push({ id, base, voxels: count(mask) });
       if (!Number.isInteger(base) || base < 1) throw new ApiError(422, 'validation_error', 'Input should be greater than or equal to 1');
       const row = this.row(id);
-      if (row.version !== base) throw new ApiError(409, 'version_conflict', 'Somebody else changed this segmentation in the meantime.', [], { detail: '', code: 'version_conflict', current_version: row.version });
+      if (row.version !== base) throw stale(row);
       return same(mask, this.current(id)) ? row : this.store(id, mask, note);
     }),
     create: (_caseId: string, { origin_id, ...body }: { series_id: string; name: string; structure: string; color?: string; origin_id?: string }) => this.pass('create', '', () => {
@@ -117,8 +118,9 @@ export class MaskServer {
       this.history.set(copy.id, kept.map(({ mask }) => ({ mask, note: null })));
       return this.put(copy, kept.at(-1)!.mask);
     }),
-    remove: (id: string) => this.pass('remove', id, () => {
-      this.row(id);
+    remove: (id: string, version?: number) => this.pass('remove', id, () => {
+      const row = this.row(id);
+      if (version !== undefined && version !== row.version) throw stale(row);
       this.drop(id);
       this.kept.delete(id);
       this.removed.add(id);

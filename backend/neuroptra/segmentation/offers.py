@@ -125,12 +125,21 @@ _ALWAYS_BY_HAND: dict[str, Refusal] = {
     "white_matter_tracts": Refusal(
         "This image does not show the direction of fibers. Import a tractography.", ("tractography",)
     ),
+    "functional_area": Refusal(
+        "No image of the anatomy shows it. Use the threshold of an activation map, or draw it by hand."
+    ),
     "spinal_cord": Refusal(f"There is no automatic method for the cord yet. {BY_HAND}"),
     "nerve_roots": Refusal(f"They are too thin for a reliable automatic method. {BY_HAND}"),
     "spinal_tumor": Refusal(f"There is no automatic method for tumors of the spine. {BY_HAND}"),
     "spinal_vessels": Refusal(f"There is no automatic method for them. {BY_HAND}"),
     "custom": Refusal("A structure of your own can only be drawn or imported."),
 }
+
+
+# A series of several images can have been taken in many directions, which is where somebody looks for fibers
+_TRACTS_BY_IMPORT = Refusal(
+    "NeurOptra does not compute fibers from diffusion images. Import a tractography.", ("tractography",)
+)
 
 
 def _head_ct(volume: Volume) -> dict[str, Offer | Refusal]:
@@ -151,7 +160,9 @@ def _head_ct(volume: Volume) -> dict[str, Offer | Refusal]:
         ),
         "dura": Offer(
             "classical", "estimated", "CT does not show the dura. Drawn as a layer of 1 mm inside the skull."
-        ),
+        )
+        if (coarse := ct.too_thick_for_dura(float(spacing_of(volume.affine).max()))) is None
+        else Refusal(coarse, (f"CT with slices of {ct.DURA_SLICES_MM:.0f} mm or less",)),
         "tumor": Refusal("CT does not show the border of a tumor well enough.", ("T1 with contrast agent",)),
         "edema": Refusal("CT does not show the border of an edema well enough.", ("FLAIR",)),
         # The label tells an angiogram only if a header or the description names it
@@ -213,7 +224,8 @@ def _head_mr(volume: Volume) -> dict[str, Offer | Refusal]:
 def _rules(volume: Volume, others: Sequence[Volume]) -> dict[str, Offer | Refusal]:
     problem = unusable(volume)
     if problem is not None:
-        return {item.key: Refusal(problem) for item in STRUCTURES}
+        several = {"white_matter_tracts": _TRACTS_BY_IMPORT} if volume.frames > 1 else {}
+        return {item.key: Refusal(problem) for item in STRUCTURES} | several
     rules: dict[str, Offer | Refusal] = {}
     cranial = [item.key for item in STRUCTURES if item.region == "cranial"]
     spinal = [item.key for item in STRUCTURES if item.region == "spinal"]
