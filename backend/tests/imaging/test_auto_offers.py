@@ -19,22 +19,23 @@ def answers(modality: str, sequence: str, slices: float = 1.0, frames: int = 1) 
     return {item.structure: item for item in capabilities(header)}
 
 
-@pytest.mark.parametrize(("modality", "sequence"), [("CT", "CTA"), ("MR", "MRA")])
-def test_an_angiogram_is_not_told_to_be_missing(modality, sequence):
-    arteries = answers(modality, sequence)["arteries"]
+def test_an_angiogram_is_not_told_to_be_missing():
+    """The label tells an angiogram only if a header or the description names it."""
+    arteries = answers("CT", "CT")["arteries"]
     assert not arteries.supported and not arteries.requires
-    assert "without an installed AI model" in arteries.reason
-    assert "threshold and region growing" in arteries.reason
+    assert "filled with contrast agent" in arteries.reason
+    assert "set its sequence to CT angiography" in arteries.reason
 
 
 def test_arteries_on_an_image_that_does_not_show_them():
     arteries = answers("MR", "T2")["arteries"]
-    assert not arteries.supported and "On an angiogram" in arteries.reason
+    assert not arteries.supported and arteries.reason == "This image does not show the arteries clearly."
+    assert arteries.requires == ["an MR or CT angiogram"]
 
 
 def test_every_structure_has_its_own_reason_on_other_mr_images():
     found = answers("MR", "MRA")
-    assert not any(item.supported for item in found.values())
+    assert [key for key, item in found.items() if item.supported] == ["arteries"]
     about_the_brain = {key for key, item in found.items() if "T1, T2 and FLAIR" in item.reason}
     assert {"brain", "ventricles", "cerebellum", "frontal_lobe_left"} <= about_the_brain
     assert not {"arteries", "tumor", "skull", "scalp", "dura"} & about_the_brain

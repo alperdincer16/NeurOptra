@@ -4,7 +4,7 @@ This document covers the masks that NeurOptra makes by itself from an MR or CT o
 made, how well they agree with independent references, and where they fail. Import, registration and
 surfaces have a document of their own, `imaging.md`.
 
-**This is engineering evidence, not a clinical validation.** It rests on public scans of 20 persons and on
+**This is engineering evidence, not a clinical validation.** It rests on public scans of 33 persons and on
 images computed by the tests. It does not show how often something goes wrong in a hospital, and no
 physician has judged the outlines. Every mask has to be checked on the slices before it is used. NeurOptra
 must not be the only basis of a surgical decision.
@@ -21,7 +21,10 @@ must not be the only basis of a surgical decision.
 | Vault of the skull | T1, slices up to 3 mm | estimated | **Accuracy not measured** for these slices. With slices of 5 to 6.6 mm: 0.8 to 1.6 mm off, up to 25 % too small |
 | Skull, scalp, fat, temporalis, brain, ventricles | CT | automated | **No reference.** Looked at on slices only |
 | Skull base, dura | CT | estimated | **No reference.** Looked at on slices only |
-| Tumor, edema, arteries | | not offered | See [What is not offered](#what-is-not-offered) |
+| Arteries | MR angiogram, slices up to 2 mm | automated | **No reference for the arteries.** Of three aneurysms outlined by experts, the mask holds 94, 77 and 20 % |
+| Arteries and veins, one mask | CT with contrast agent, slices up to 1.5 mm | automated | **Measured on one head.** 98 % of the mask takes up contrast agent. Vessels in bone and beside it are missing |
+| Large venous sinuses | T1 with contrast agent, slices up to 2 mm | automated | **No reference.** Looked at on pictures; found along 90 to 95 % of their usual course |
+| Tumor, edema | | not offered | See [What is not offered](#what-is-not-offered) |
 
 What a person has to check, because the software cannot:
 
@@ -50,6 +53,10 @@ short name.
 | `head-ct` | 5 mm axial with two kernels, coronal reformat | CPTAC-AML, patient C3L-05387 [5] | CC BY 4.0 | CT |
 | Head CT with contrast agent | 0.8 mm | CPTAC-CM, patient C3L-05554 [6] | CC BY 4.0 | CT |
 | Head CT with a gap in the skull | 1.2 mm, bone kernel | EAY131, patient EAY131-368292 [7] | CC BY 4.0 | CT |
+| Six MR angiograms | 0.3 to 0.5 mm, slices of 0.4 to 0.9 mm | Royal Brisbane database of aneurysms, subjects 000, 004, 011, 013, 022, 027 [10] | CC0 | Arteries; 000, 011 and 013 with an outline of the aneurysm |
+| Two MR angiograms | 0.4 mm, slices of 0.6 and 1 mm | Lausanne cohort of aneurysms, subjects 074, 299 [11] | CC0 | Arteries, without reference |
+| Head CT with and without contrast agent | 0.3 mm | CPTAC-CM, patient C3L-06715 [6] | CC BY 4.0 | Arteries and veins |
+| Four heads with brain tumors | T1 with contrast agent, about 1 mm | ReMIND, patients 009, 024, 048, 062 [2] | CC BY 4.0 | Venous sinuses, without reference |
 
 The average head is the ICBM 152 2009c template [8, 9]. The tests also compute heads whose layers are
 known at every position. **One clinical 3 T examination supplied for testing, not included**, was used as
@@ -84,6 +91,22 @@ brain.
 **CT.** Bone, fat, muscle and brain are told apart by their density. The average head says where the skull
 base begins, where the neck is cut off, and where to look for the ventricles. The dura is drawn as a layer
 of 1 mm along the inside of the skull, because CT does not show it.
+
+**Vessels.** All three methods look for lines that are brighter than the tissue around them, from thin to
+wide, and divide them into pieces. Clear, long pieces count, and weaker ones only where they hang on them.
+The border lies halfway between the brightness of the blood and of the tissue.
+
+* *Arteries from an MR angiogram*: Brightness counts relative to the tissue within some centimeters. Fat,
+  marrow, and vessels close under the skin are left out.
+* *Arteries and veins from a CT*: Dense bone is cut away first. The density from which something is bone
+  follows from the density of the vessels in the same scan. Wide parts that are clearly less dense than the
+  blood are left out, because they are more likely a tumor.
+* *Venous sinuses from a T1*: Only what lies along the usual course of the large sinuses on the average head
+  counts. A mask is only made if a sinus was found along at least half of that course. This share is its
+  confidence.
+
+What was measured decides, not only the label of the series. An image whose brightest tissue does not lie in
+vessels gets a reason instead of a mask, and so does a CT without filled vessels.
 
 The same input gives the same mask every time, voxel by voxel. Tests check this for MR and CT.
 
@@ -210,6 +233,68 @@ volumes in ml, measured at commit 927ef2d.
 * In the coronal reformat of `head-ct`, the ventricles were refused as too narrow, although the axial
   images of the same scan show 37 ml. The cause is not known.
 
+## Vessels
+
+**The methods were developed with the scans of this section.** On scans they have never seen, they may do worse.
+
+### Arteries from MR angiograms
+
+Three scans come with an outline of an aneurysm that experts made. There is no reference for the arteries.
+
+| Scan | Voxels (mm) | Mask (ml) | Aneurysm (ml) | Of it in the mask | Within one voxel of it | Time |
+|---|---|---|---|---|---|---|
+| Brisbane 000 | 0.31 x 0.31 x 0.45 | 5.4 | 0.36 | 77 % | 99 % | 9 s |
+| Brisbane 004 | 0.39 x 0.39 x 0.6 | 6.5 | | | | 17 s |
+| Brisbane 011 | 0.52 x 0.52 x 0.8 | 8.4 | 3.85 | **20 %** | **29 %** | 8 s |
+| Brisbane 013 | 0.39 x 0.39 x 0.4 | 10.6 | 0.38 | 94 % | 100 % | 20 s |
+| Brisbane 022 | 0.39 x 0.39 x 0.9 | 5.4 | | | | 8 s |
+| Brisbane 027 | 0.39 x 0.39 x 0.7 | 3.2 | | | | 4 s |
+| Lausanne 074 | 0.39 x 0.39 x 1 | 3.6 | | | | 6 s |
+| Lausanne 299 | 0.41 x 0.41 x 0.55 | 7.5 | | | | 10 s |
+
+* **Most of the large aneurysm in 011 is missing.** Its blood flows slowly or has clotted, and is nearly as gray
+  as brain. The first limit of every such mask says that this can happen.
+* In the other two, the outline lies 0 to 0.3 mm (median) from the border of the mask, 95 % of it within 0.4
+  and 0.6 mm. The volume around the aneurysm is 0.99 and 1.13 times that of the outline.
+* Slices of about 2 mm, computed from the thin ones of four scans, showed 82 to 90 % of their vessels within
+  one voxel, and slices of 3 mm only 65 to 78 %. Above 2 mm the program therefore refuses.
+* Arteries of 1 mm look about 1.5 mm wide.
+
+### Arteries and veins from CT with contrast agent
+
+Only one head was at hand that was scanned with and without contrast agent (C3L-06715). Its vessels are filled
+weakly, 113 HU above the brain. **No angiogram in the arterial phase was tried.**
+
+* The mask holds 16.4 ml. 98 % of it is more than 15 HU denser than in the scan without contrast agent.
+* Of everything in the skull that gains more than 50 HU, the mask holds 85 %, and 92 % lies within one voxel of it.
+  From 30 HU on it is 56 and 80 %: small vessels are missing.
+* In the scan without contrast agent, 0.05 % of the inside of the skull looks like vessels. The program refuses
+  below 0.2 %.
+* Masses added by calculation were left out when they were 40 HU denser than brain. At 80 HU, up to 8.0 of 14.1 ml
+  were marked in this weakly filled scan. Of 81 ml of blood added around the arteries, 0.3 ml were marked
+  at 60 HU and 3.2 ml at 80 HU.
+* Of the vessels that 0.3 mm shows, slices of 0.9 mm showed 91 %, 1.5 mm 79 %, 2.1 mm 63 % and 3 mm 51 %. Above
+  1.5 mm the program refuses.
+
+### Large venous sinuses from T1 with contrast agent
+
+There is no reference. The masks were looked at on pictures: none holds a tumor or the lining of the nose. In 048
+a small false part remained at the carotid canal, and in 009 a strip of the tentorium.
+
+| Scan | Mask (ml) | Share of the usual course | Time |
+|---|---|---|---|
+| ReMIND-009 | 16.8 | 92 % | 32 s |
+| ReMIND-024 | 21.9 | 94 % | 63 s |
+| ReMIND-048 | 18.3 | 95 % | 38 s |
+| ReMIND-062 | 12.6 | 90 % | 46 s |
+
+* When the sinuses were painted out, there was a reason instead of a mask. When one side was painted out,
+  nothing was marked there.
+* Tumors as bright as a sinus and touching it were added by calculation. Up to about 15 mm they were marked
+  almost as a whole (at most 1.3 ml), of 24 mm at most 16 %, of 40 mm at most 6 %.
+* With slices of 2 mm, 1 to 10 % of the mask lay beside that of the thin slices, and 1 to 6 % was missing, in one
+  case 23 %. Above 2 mm the program refuses.
+
 ## The clinical examination
 
 One clinical 3 T examination supplied for testing, not included. The 3D T1 with contrast agent (1.0 x 0.75
@@ -236,6 +321,12 @@ On a computer with four cores that other programs used as well. Memory is the ma
 | T2 and FLAIR with slices of 4 to 5 mm (4 series) | 7 to 9 s | 8 to 11 s | 1.2 GB |
 | T1 with slices of 6 to 6.6 mm (4 series, commit 927ef2d) | 16 to 24 s | 13 to 17 s | 1.1 GB |
 | CT, all structures (7 series, commit 927ef2d) | 9 to 34 s | 9 to 27 s | 2.1 GB |
+| MR angiogram, arteries (8 series) | 4 to 20 s | not measured | 1.8 GB |
+| CT with 683 slices of 0.3 mm, arteries and veins | 61 s | not measured | 1.8 GB |
+| T1 with contrast agent, venous sinuses (4 series) | 32 to 103 s | not measured | 2.0 GB |
+
+An MR angiogram of 1024 x 1024 x 280 voxels needed 24 s and 2.7 GB, and 3.5 GB when its values were stored as
+floating-point numbers.
 
 ## What is not offered
 
@@ -248,9 +339,12 @@ On a computer with four cores that other programs used as well. Memory is the ma
   the scans it was tested on. For edema, no outline made by an expert was at hand. Both need a trained
   model that was tested on scans it has never seen; [AI_MODELS.md](../AI_MODELS.md) says how to install
   one.
-* **Arteries.** There is no automatic method, and no CT angiogram among the test data. On an angiogram
-  they can be marked by hand with threshold and region growing.
-* **Veins, venous sinuses, cranial nerves, fiber tracts.** They have to be drawn or imported.
+* **Vessels in an MR venogram.** No real one was at hand to check a method with. They can be marked by hand
+  with threshold and region growing. Some angiograms of arteries are named like venograms. For them, set the
+  sequence to MR angiography.
+* **Veins apart from arteries.** A CT shows both filled at the same time, and nothing at hand could check a
+  separation.
+* **Small veins and sinuses, cranial nerves, fiber tracts.** They have to be drawn or imported.
 * **Spine.** Work on it is on hold, and nothing is offered.
 
 ## Known limits
@@ -282,12 +376,16 @@ On a computer with four cores that other programs used as well. Memory is the ma
   as bone. Dense parts that reach more than 3 mm inside are left out as vessels. The carotid arteries below, in
   and beside the skull base, arteries in front of the brainstem, and venous sinuses on the inner table stay
   in the mask. If the header does not say whether contrast agent was given, the mask says that it is not known.
+* **A vessel that is not in a mask may still be there.** Small vessels, slow blood and clot are missing, and in a CT
+  also what lies in bone or right next to it. The border is halfway between blood and tissue, not the wall of the
+  vessel.
+* Angiograms of the neck, MR angiograms with contrast agent, and heads with clips or coils were not tried.
 * The third ventricle, the temporal horns and the aqueduct are often missing. The confidence of the
   ventricles only judges the noise of the image. It was 100 % on all 26 public series, also where half of
   them was missing.
 * Tumor and edema count as brain. The borders between the lobes do not follow a shift by a tumor.
 * In MR, air directly under the bone counts as bone, and gaps from earlier operations are closed.
-* Twenty persons and one clinical examination are few. Children, metal, motion, and MR of a skull with a
+* Thirty-three persons and one clinical examination are few. Children, metal, motion, and MR of a skull with a
   missing piece of bone were not tested.
 
 ## References
@@ -314,3 +412,9 @@ On a computer with four cores that other programs used as well. Memory is the ma
 9. Fonov VS, Evans AC, McKinstry RC, Almli CR, Collins DL. Unbiased nonlinear average age-appropriate
    brain templates from birth to adulthood. NeuroImage 2009;47:S102.
    https://doi.org/10.1016/S1053-8119(09)70884-5
+10. de Nys CM, Liang ES, Prior M, et al. Time-of-Flight MRA of Intracranial Aneurysms with Interval
+    Surveillance, Clinical Segmentation and Annotations. Scientific Data 2024.
+    https://doi.org/10.1038/s41597-024-03397-8. Data: OpenNeuro, ds005096, version 1.0.3
+11. Di Noto T, Marie G, Tourbier S, et al. Towards Automated Brain Aneurysm Detection in TOF-MRA: Open Data,
+    Weak Labels, and Anatomical Knowledge. Neuroinformatics 2022.
+    https://doi.org/10.1007/s12021-022-09597-0. Data: OpenNeuro, ds003949, version 1.0.0

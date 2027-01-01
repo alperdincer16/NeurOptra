@@ -11,7 +11,7 @@ decision.
 | Part | How | Details |
 |---|---|---|
 | Import, orientation, de-identification, registration, surfaces | Generated files with known content; public scans of ten persons; comparison with independent readers | [validation/imaging.md](validation/imaging.md) |
-| Automatic segmentation | Computed heads with known layers; public scans of 20 persons, of which nine have a reference for the brain and two a CT of the same head | [validation/segmentation.md](validation/segmentation.md) |
+| Automatic segmentation | Computed heads with known layers; public scans of 33 persons, of which nine have a reference for the brain, three for an aneurysm, and two a CT of the same head | [validation/segmentation.md](validation/segmentation.md) |
 | Mesh editing | Unit tests with shapes of known volume and area; damaged surfaces; timing | Below |
 | Surgical simulation and measurements | Unit tests with known geometry; the two demonstration cases in a browser | Below |
 | Accounts, access, encryption, audit, jobs, exports | Tests of the HTTP interface, on SQLite and PostgreSQL | [SECURITY.md](SECURITY.md) and below |

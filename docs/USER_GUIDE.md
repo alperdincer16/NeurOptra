@@ -629,9 +629,10 @@ additional models it offers this:
 
 | Images | Found in the images | Only estimated |
 |---|---|---|
-| CT of the head | Skull, scalp, subcutaneous tissue, temporalis muscle, brain, ventricles | Skull base, dura |
-| MRI of the head, T1 with or without contrast | Brain, ventricles; scalp if the slices are 3 mm or thinner | Hemispheres, lobes, cerebellum, brainstem; skull without its base if the slices are 3 mm or thinner |
+| CT of the head | Skull, scalp, subcutaneous tissue, temporalis muscle, brain, ventricles; with contrast agent and slices of 1.5 mm or thinner also arteries and veins, in one mask | Skull base, dura |
+| MRI of the head, T1 with or without contrast | Brain, ventricles; scalp if the slices are 3 mm or thinner; with contrast agent and slices of 2 mm or thinner also the large venous sinuses | Hemispheres, lobes, cerebellum, brainstem; skull without its base if the slices are 3 mm or thinner |
 | MRI of the head, T2 or FLAIR | Brain, ventricles | Hemispheres, lobes, cerebellum, brainstem |
+| MR angiogram of the head, slices of 2 mm or thinner, at least 3 cm of the head | Arteries | |
 
 The dura is only estimated from a CT with slices of 2 mm or thinner.
 
@@ -640,7 +641,21 @@ and the brain, and its thickness is uncertain. Use a CT for any work on the bone
 
 On a CT with contrast agent, vessels next to the bone count as bone, because they are as dense. If the
 images do not say whether contrast agent was given, the note at the skull tells you. If it was, set the
-**Sequence** of the series to CT angiography and segment again.
+**Sequence** of the series to CT angiography and segment again. Only then are the vessels offered as well.
+
+A vessel that is missing in such a mask may still be there:
+
+* An MR angiogram shows only blood that flows fast. Slow blood and clot are missing, and that can be most of a
+  large aneurysm. Small arteries are missing, too.
+* In a CT, both arteries and veins are filled, and the mask does not tell them apart. Vessels in bone and
+  right next to it are missing, such as the carotid arteries in the skull base. A dense tumor or fresh blood
+  can be included.
+* In a T1 with contrast agent, only the sagittal, straight, transverse and sigmoid sinuses are looked for, where an
+  average head has them. A gap does not mean that a sinus is closed, and a bright tumor that touches a sinus
+  can be included.
+
+The border of these masks is not the wall of the vessel. In an MR angiogram, an artery of 1 mm looks about 1.5 mm
+wide. Do not take a distance to a vessel, or its width, from the mask alone.
 
 In many T1 images with contrast agent the fat under the skin is dark, so that scalp and bone look
 alike. NeurOptra then needs a second T1 of the case with bright fat, from the same examination or
@@ -658,7 +673,7 @@ image are where its markers say. Wrong directions in the headers of an image are
 If the directions are right, outline the parts by hand. If the average head does not fit at all,
 nothing is made from that series.
 
-Tumor, edema, vessels, cranial nerves and all structures of the spine have to be drawn or imported,
+Tumor, edema, veins, cranial nerves and all structures of the spine have to be drawn or imported,
 and fiber tracts imported. The person who runs your server can add trained models that find more;
 NeurOptra comes without any.
 

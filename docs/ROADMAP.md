@@ -35,9 +35,10 @@ workflow that `docs/VALIDATION.md` describes.
 | Automatic segmentation from MR of the head: brain, ventricles; hemispheres, lobes, cerebellum and brainstem as estimates from an average head | Done; see `docs/validation/segmentation.md` |
 | Scalp and an estimated skull (without its base) from a T1 with slices of 3 mm or less | Done; refused on thicker slices and where the bone is not seen on both sides; see `docs/validation/segmentation.md` |
 | Tumor and edema | Manual tools, or a trained model that you install; no classical method yet |
-| Vessels from CTA, MRA and MRV | Thresholds and region growing by hand; no automatic method |
+| Arteries from an MR angiogram; arteries and veins together from a CT with contrast agent; the large venous sinuses from a T1 with contrast agent | Done, for thin slices; tried on few scans; see `docs/validation/segmentation.md` |
+| Vessels from an MR venogram, and veins apart from arteries | Thresholds and region growing by hand; no automatic method |
 | Dura | An estimate from a head CT with thin slices; otherwise by hand or by import |
-| Cranial nerves, dural sinuses | By hand or by import |
+| Cranial nerves, small sinuses | By hand or by import |
 | Spine from CT: vertebrae, levels, canal | On hold. Not automatic; the spinal sample case brings its own masks |
 | Trained models (nnU-Net, MONAI) | Adapter done and tried with real model runs; no weights are shipped |
 
@@ -92,9 +93,10 @@ None of this is done. In an order that seems sensible:
    for patients before that. Smaller steps that need no readers: scalp and skull from MR against a CT
    of the same head on thin slices, which was never measured; the public brain and ventricle outlines
    that `docs/validation/segmentation.md` names as not yet used; CT masks against a reference.
-2. **More automatic methods**: tumor and edema from multi-sequence MR, vessels from angiography,
-   scalp and skull from MR with thick slices, vertebrae and levels from CT. Where a public model with
-   a suitable license exists, an installer instead of new training. For MR, a check of the directions
+2. **More automatic methods**: tumor and edema from multi-sequence MR, vessels from MR venograms,
+   arteries and veins apart in CT, vessels in the skull base, large aneurysms in which the blood flows
+   slowly, scalp and skull from MR with thick slices, vertebrae and levels from CT. Where a public
+   model with a suitable license exists, an installer instead of new training. For MR, a check of the directions
    that the headers of an image state: today an average head that fits only weakly leads to a
    warning or a refusal, but the program does not try the other directions to say which one is
    wrong.

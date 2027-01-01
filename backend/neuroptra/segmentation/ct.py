@@ -600,13 +600,18 @@ NOTABLE_ML = 1.0  # tips of thin bone alone stay below this
 LINED = "Share of the inner surface of the skull where the image shows bone"
 
 
-def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
-    """Fills in what was asked for of :data:`STRUCTURES`."""
+def segment_head(
+    scan: Scan,
+    collector: Collector,
+    progress: Progress,
+    skull: Callable[[], Head | None] | None = None,
+) -> None:
+    """Fills in what was asked for of :data:`STRUCTURES`. ``skull`` gives the head if others need it too."""
     asked = collector.open(*STRUCTURES)
     if not asked:
         return
     progress.report(0.02, "Looking for the skull")
-    head = analyze(scan)
+    head = analyze(scan) if skull is None else skull()
     if head is None:
         for key in asked:
             collector.skip(key, NO_SKULL)

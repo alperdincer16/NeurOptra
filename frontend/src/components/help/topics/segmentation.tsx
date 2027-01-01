@@ -49,18 +49,26 @@ export const segmentation: HelpTopic = {
           <HelpTable
             head={['Images', 'Found in the images', 'Only estimated']}
             rows={[
-              ['CT of the head', 'Skull, scalp, subcutaneous tissue, temporalis muscle, brain, ventricles', 'Skull base, dura'],
-              ['MRI of the head, T1 with or without contrast', 'Brain, ventricles; scalp if the slices are 3 mm or thinner', 'Hemispheres, lobes, cerebellum, brainstem; skull without its base if the slices are 3 mm or thinner'],
+              ['CT of the head', 'Skull, scalp, subcutaneous tissue, temporalis muscle, brain, ventricles; with contrast agent and slices of 1.5 mm or thinner also arteries and veins, in one mask', 'Skull base, dura'],
+              ['MRI of the head, T1 with or without contrast', 'Brain, ventricles; scalp if the slices are 3 mm or thinner; with contrast agent and slices of 2 mm or thinner also the large venous sinuses', 'Hemispheres, lobes, cerebellum, brainstem; skull without its base if the slices are 3 mm or thinner'],
               ['MRI of the head, T2 or FLAIR', 'Brain, ventricles', 'Hemispheres, lobes, cerebellum, brainstem'],
+              ['MR angiogram of the head, slices of 2 mm or thinner, at least 3 cm of the head', 'Arteries', ''],
             ]}
           />
           <p>The dura is only estimated from a CT with slices of 2 mm or thinner.</p>
           <p>MRI does not show bone. The skull that is estimated from a T1 is the dark layer between the scalp and the brain, and its thickness is uncertain. Use a CT for any work on the bone.</p>
-          <p>On a CT with contrast agent, vessels next to the bone count as bone, because they are as dense. If the images do not say whether contrast agent was given, the note at the skull tells you. If it was, set the <strong>Sequence</strong> of the series to CT angiography and segment again.</p>
+          <p>On a CT with contrast agent, vessels next to the bone count as bone, because they are as dense. If the images do not say whether contrast agent was given, the note at the skull tells you. If it was, set the <strong>Sequence</strong> of the series to CT angiography and segment again. Only then are the vessels offered as well.</p>
+          <p>A vessel that is missing in such a mask may still be there:</p>
+          <ul>
+            <li>An MR angiogram shows only blood that flows fast. Slow blood and clot are missing, and that can be most of a large aneurysm. Small arteries are missing, too.</li>
+            <li>In a CT, both arteries and veins are filled, and the mask does not tell them apart. Vessels in bone and right next to it are missing, such as the carotid arteries in the skull base. A dense tumor or fresh blood can be included.</li>
+            <li>In a T1 with contrast agent, only the sagittal, straight, transverse and sigmoid sinuses are looked for, where an average head has them. A gap does not mean that a sinus is closed, and a bright tumor that touches a sinus can be included.</li>
+          </ul>
+          <p>The border of these masks is not the wall of the vessel. In an MR angiogram, an artery of 1 mm looks about 1.5 mm wide. Do not take a distance to a vessel, or its width, from the mask alone.</p>
           <p>In many T1 images with contrast agent the fat under the skin is dark, so that scalp and bone look alike. NeurOptra then needs a second T1 of the case with bright fat, from the same examination or registered to it. If that second T1 has thick slices, one more in another direction may be needed; the refusal says so.</p>
           <p>With slices thicker than 3 mm, scalp, bone and brain run into each other where the slices lie flat on the head. Scalp and skull are then not offered, and the note at the brain says that its top can lie several millimeters off.</p>
           <p>Hemispheres, lobes, cerebellum and brainstem are placed with the help of an average head that is matched with your MRI. If it fits only weakly, these parts are refused, and brain, ventricles, scalp and skull ask you, as the first of their limits, to check that front, back, top and bottom of the image are where its markers say. Wrong directions in the headers of an image are the usual cause. If the directions are right, outline the parts by hand. If the average head does not fit at all, nothing is made from that series.</p>
-          <p>Tumor, edema, vessels, cranial nerves and all structures of the spine have to be drawn or imported, and fiber tracts imported. The operator of your server can add trained models that find more; see <Link href="/help/administration#system">System and AI models</Link>.</p>
+          <p>Tumor, edema, veins, cranial nerves and all structures of the spine have to be drawn or imported, and fiber tracts imported. The operator of your server can add trained models that find more; see <Link href="/help/administration#system">System and AI models</Link>.</p>
           <p>A <strong>Functional area</strong>, for speech or movement, comes from an activation map: show the map in the workstation, make a new segmentation with this structure, choose <strong>Threshold</strong>, and build the surface. It is critical from the start, so paths are compared with it.</p>
           <p>Nothing can be found automatically on a series with fewer than 10 slices, with slices more than 7 mm apart, or with several images over time. A CT needs Hounsfield units.</p>
         </>

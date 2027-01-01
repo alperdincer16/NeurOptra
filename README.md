@@ -37,7 +37,7 @@ NeurOptra says in the interface when a function is not available. In short:
 
 | Function | What it needs |
 |---|---|
-| Tumor, edema, vessels, nerves and other structures without a classical method | A trained model that you install yourself. NeurOptra ships no weights. [docs/AI_MODELS.md](docs/AI_MODELS.md) describes the adapter for nnU-Net and MONAI models and how a model is declared. A GPU worker is advisable. |
+| Tumor, edema, nerves, veins apart from arteries and other structures without a classical method | A trained model that you install yourself. NeurOptra ships no weights. [docs/AI_MODELS.md](docs/AI_MODELS.md) describes the adapter for nnU-Net and MONAI models and how a model is declared. A GPU worker is advisable. |
 | Structures that the images cannot show (for example bone in MR) | Other images. Where a method can only estimate, the result is labeled *Estimated*. Nothing is invented. |
 | Fiber tracts and activation maps | Import of a tractography or an fMRI result computed elsewhere; NeurOptra does not compute them from raw DTI or fMRI. It measures how far fibers are from a planned path, the tumor and the cavity. An activation map is shown on the images; a threshold turns it into a mask and a surface, which is measured like any other structure. |
 | Tissue behavior (brain shift, retraction forces, bleeding) | Not simulated. Retraction and flaps are geometric. A biomechanical model would be new work. |

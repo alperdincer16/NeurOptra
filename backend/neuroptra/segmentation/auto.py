@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -22,7 +23,7 @@ from neuroptra.imaging.types import (
     SegmentationOutcome,
     Volume,
 )
-from neuroptra.segmentation import ct, models, mr
+from neuroptra.segmentation import ct, models, mr, vessels
 from neuroptra.segmentation.collect import Collector
 from neuroptra.segmentation.fields import Scan
 from neuroptra.segmentation.models import model_registry
@@ -123,11 +124,20 @@ def _own(
             collector.skip(key, "The image is empty.")
         return SegmentationOutcome([], refused + collector.outcome().skipped)
 
+    # Finding the head takes longest, and two stages need it
+    skull = cache(lambda: ct.analyze(scan))
+    placed = cache(lambda: mr.analyze(scan, volume.sequence == "T2"))
+
     stages: list[tuple[tuple[str, ...], Callable[[Progress], None]]] = []
     if volume.modality == "CT":
-        stages.append((ct.STRUCTURES, lambda part: ct.segment_head(scan, collector, part)))
+        stages.append((ct.STRUCTURES, lambda part: ct.segment_head(scan, collector, part, skull)))
     else:
-        stages.append((mr.STRUCTURES, lambda part: mr.segment_head(scan, collector, part, companions)))
+        stages.append(
+            (mr.STRUCTURES, lambda part: mr.segment_head(scan, collector, part, companions, placed))
+        )
+    stages.append(
+        (vessels.STRUCTURES, lambda part: vessels.segment_vessels(scan, collector, part, skull, placed))
+    )
     stages = [stage for stage in stages if collector.open(*stage[0])]
     for number, (keys, work) in enumerate(stages):
         part = ScaledProgress(progress, number / len(stages), (number + 1) / len(stages))

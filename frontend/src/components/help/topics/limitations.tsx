@@ -33,6 +33,7 @@ export const limitations: HelpTopic = {
           <li>Estimated structures come from an average anatomy that was fitted to the patient. A mass, edema or large ventricles displace the real structure, but not reliably the estimate.</li>
           <li>MRI does not show bone. A skull that was estimated from an MRI has an uncertain thickness and no base. Plan work on the bone on a CT.</li>
           <li>Cranial nerves, small perforating arteries, and nerve roots are usually not visible in standard sequences. Their absence in a model does not mean that they are absent in the patient.</li>
+          <li>The same holds for vessels. An MR angiogram does not show slow blood and clot, so most of a large aneurysm can be missing in the mask, and a mask from a CT leaves out the vessels in the skull base.</li>
           <li>A visible tumor border is not the border of its infiltration.</li>
           <li>Fiber tracts are computed models of diffusion data. They depend on the software that made them and can miss or invent connections.</li>
         </ul>
