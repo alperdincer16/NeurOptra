@@ -435,9 +435,3 @@ function outwardSamples({ positions: p, indices: t }: MeshData, outward: Vec3): 
 }
 
 export const foldOf = (hinge: Hinge, angleDeg: number, bendMm: number): FlapFold => foldFor(hinge.hinge, hinge.outward, hinge.towards, angleDeg, Math.max(bendMm, hinge.minBendMm));
-
-/** Outline of a layer as seen from outside; used to show what a cut would open. */
-export const chartOf = (points: Vec3[], normals: Vec3[]) => {
-  const chart = chartFor(points, normals);
-  return { chart, flat: points.map((p) => toChart(chart, p)), reach: Math.max(...points.map((p) => dist(p, points[0]))) };
-};

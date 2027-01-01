@@ -11,10 +11,10 @@ import { live, type HeatMap } from '../engine/live';
 import { hasSession, session } from '../session';
 import { redrawScenes } from '../views/panes';
 import { tissueOf } from './anatomy';
-import { findMesh, useCase } from './case';
+import { useCase } from './case';
 import { finalId } from './ids';
 import { baseVersion } from './operations';
-import { onFinalIds, planData, stageObjectOf, usePlan } from './plan';
+import { onFinalIds, stageObjectOf, usePlan } from './plan';
 import { referencedIds } from './plan-data';
 import { useView, view } from './view';
 
@@ -253,8 +253,3 @@ export function showHeat(on = useMeasures.getState().heat): void {
   live.heat = map;
   redrawScenes();
 }
-
-/** Reconstruction a structure is compared with: always the version derived from the images. */
-export const originalVersion = (meshId: string): MeshVersion | null => findMesh(meshId)?.original_version ?? null;
-export const isCurrent = (meshId: string, versionId: string): boolean => baseVersion(meshId) === versionId;
-export const stagesWith = (meshId: string): PlanStage[] => planData().stages.filter((s) => s.objects.some((o) => o.mesh_id === meshId));

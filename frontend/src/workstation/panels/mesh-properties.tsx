@@ -13,6 +13,7 @@ import { materialOf } from '../state/anatomy';
 import { isReserved, OWNER_ONLY, putMesh, useCase } from '../state/case';
 import { useEdit } from '../state/edit';
 import { commitFold, previewFold } from '../state/flaps';
+import { methodBehind } from '../state/kept';
 import { compareWith, fromVersion, heatScale, showHeat, TOLERANCE_MM, useMeasures, useSize, type Size } from '../state/measures';
 import {
   checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, flipNormals, mergeMeshes, remeshMesh, repairMesh, resetToReconstruction, restoreVersion, separateParts, separateRegion, simplifyMesh,
@@ -74,6 +75,7 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
   const review = reviewOf(mesh, mask, { base, simulated, another, loaded: !!meshes.exact(object.version_id) });
   const replaced = usePlan(() => currentSurfaceFor(mesh.id) !== null);
   const edited = another ? null : mesh.source_edited_fraction;
+  const method = mesh.origin === 'simulation' ? null : methodBehind(mesh, object);
   const editing = useView((s) => s.mode === 'edit'); // the reason for a lock stands in place of the tools then
   const set = (change: Partial<StageObject>, label: string) => setObject(mesh.id, change, label);
   return (
@@ -86,7 +88,7 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
     }>
       <div className="mb-2 flex flex-wrap gap-1.5">
         <KindBadge kind={kind} origin={mesh.origin} />
-        {mesh.origin !== 'simulation' && mesh.source_method && <MethodBadge method={mesh.source_method} onSurface />}
+        {method && <MethodBadge method={method} onSurface />}
         {review && !simulated && !another && <ReviewBadge status={review.status} />}
       </div>
       {typeof edited === 'number' && <p className="mb-2 text-xs text-dim">Built from a segmentation that was edited by hand ({edited < 0.01 ? 'less than 1%' : formatPercent(edited)} of the voxels)</p>}

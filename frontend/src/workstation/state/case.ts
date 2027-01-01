@@ -109,13 +109,6 @@ export async function loadCase(id: string, role: string): Promise<void> {
   for (const job of jobs) void track(job);
 }
 
-const listeners = new Set<(job: Job) => void>();
-/** Called once for every job that ends while the workstation is open. */
-export function onJobEnd(listener: (job: Job) => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
 /** Follows a job in the background and refreshes what it produced. */
 export async function track(job: Job): Promise<Job> {
   const put = (next: Job) => useCase.setState((s) => ({ jobs: [next, ...s.jobs.filter((j) => j.id !== next.id)] }));
@@ -125,7 +118,6 @@ export async function track(job: Job): Promise<Job> {
   if (useCase.getState().case?.id !== open) return done;
   await refreshImagery();
   useCase.setState((s) => ({ jobs: s.jobs.filter((j) => isJobActive(j) || j.id === done.id || j.status === 'failed') }));
-  listeners.forEach((listener) => listener(done));
   return done;
 }
 

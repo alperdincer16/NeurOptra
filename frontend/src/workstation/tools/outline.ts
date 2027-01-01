@@ -8,7 +8,7 @@ import { useCase } from '../state/case';
 import { sayLocked } from '../state/edit';
 import { applyOutline, drawOutline, isCruciate, layerObjects, layersAbove, LAYER_OF, lockedLayers, moveControl, outlineDraft, placeShape, setDraft, tissueNames, usesPreset, type OutlineTool } from '../state/outline';
 import { options, setOptions, type ToolOptions } from '../state/tool-options';
-import { setView, view } from '../state/view';
+import { setView } from '../state/view';
 import { drawDot, drawPlate, strokeLine } from '../views/pane';
 import { redrawOverlays } from '../views/panes';
 import type { ScenePane } from '../views/scene-pane';
@@ -221,4 +221,3 @@ function drawDraft(ctx: CanvasRenderingContext2D, pane: ScenePane): void {
 }
 /** Whether the given tool draws outlines. */
 export const isOutlineTool = (id: string): id is OutlineTool => id === 'incision' || id === 'muscle' || id === 'craniotomy' || id === 'dura';
-export const activeOutlineTool = (): OutlineTool | null => { const { tool } = view(); return isOutlineTool(tool) ? tool : null; };

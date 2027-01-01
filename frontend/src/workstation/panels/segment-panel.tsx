@@ -204,7 +204,7 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
   const kept = usePlan(() => (mesh ? whyNotCorrect(mesh) : null)); // building again replaces the reconstruction
   const corrected = usePlan((p) => !!mesh && (mesh.id in p.document.corrected || !isBuilt(mesh)));
   const [surface, builds] = !s.mesh_id ? ['No surface has been made from this mask.', 'Build surface']
-    : s.mesh_outdated || unsaved ? ['The surface was made from an earlier state of this mask.', 'Update surface']
+    : s.mesh_outdated || unsaved ? ['The mask was changed, or its series was moved, after the surface was made.', 'Update surface']
     : corrected ? ['The surface was made from this mask and corrected by hand since.', 'Build again without corrections']
     : ['The surface matches this mask.', 'Build again'];
   const review = async (review_status: Segmentation['review_status']) => {

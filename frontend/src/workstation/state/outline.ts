@@ -310,4 +310,3 @@ export async function reflectLastIncision(): Promise<void> {
   await runOperation(incise, { ...made, layers: made.layers.filter((_, i) => i === 0 || !deeper[i - 1]?.locked) }, 'Reflecting the flap', 'scalp_reflection');
 }
 export const tissueNames: Record<OutlineTool, string> = { incision: 'skin', muscle: 'muscle', craniotomy: 'bone', dura: 'dura' };
-export const isLayer = (tool: OutlineTool, structure: string): boolean => tissueOf(structure) === LAYER_OF[tool];

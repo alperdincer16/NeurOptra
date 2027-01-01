@@ -529,7 +529,6 @@ export async function updateFollowing(fromStageId: string): Promise<{ updated: s
   });
 }
 
-export const visibleObjects = (): StageObject[] => currentStage().objects.filter((o) => o.visible);
 export const meshOptions = (test?: (structure: string) => boolean): { id: string; name: string; structure: string }[] =>
   currentStage().objects.flatMap((o) => {
     const mesh = useCase.getState().meshes.find((m) => m.id === o.mesh_id);

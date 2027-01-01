@@ -104,14 +104,6 @@ class Warning_(Model):
     message: str
 
 
-class ApiErrorBody(Model):
-    """Every error response."""
-
-    detail: str
-    code: str
-    errors: list[dict[str, Any]] | None = None
-
-
 def checked_json(value: Any, *, limit: int, what: str) -> Any:
     """Refuses free-form JSON that is too large or that the database could not store."""
     try:

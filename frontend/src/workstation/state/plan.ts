@@ -132,10 +132,6 @@ export function redo(): string | null {
   usePlan.setState({ document: keepStage(entry.before, document), past: [...past, { ...entry, before: document }], future: future.slice(1), status: next(status) });
   return entry.label;
 }
-/** Goes back to the state before the given entry; everything after it can be redone. */
-export function undoTo(entryId: string): void {
-  while (usePlan.getState().past.some((entry) => entry.id === entryId)) undo();
-}
 
 // ------------------------------------------------------------ new geometry
 

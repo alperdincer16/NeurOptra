@@ -426,7 +426,7 @@ describe('building a surface', () => {
     await open({ tumor: filled(FIRST) });
     const offered = () => {
       const text = read();
-      return [/(The surface [^.]*|No surface [^.]*)\./.exec(text)![1], ['Build surface', 'Update surface', 'Build again', 'Build again without corrections'].filter((label) => buttons(label).length)];
+      return [/(The surface [^.]*|No surface [^.]*|The mask was [^.]*)\./.exec(text)![1], ['Build surface', 'Update surface', 'Build again', 'Build again without corrections'].filter((label) => buttons(label).length)];
     };
     const is = (change: Partial<Segmentation>, current: object = { id: 'v1', quality: {} }): void => useCase.setState((c) => ({
       segmentations: c.segmentations.map((s) => ({ ...s, ...change })),
@@ -445,7 +445,7 @@ describe('building a surface', () => {
     expect(offered()[1]).toEqual(['Build again without corrections']);
     resetPlan();
     is({ mesh_outdated: true }, { id: 'v2', quality: {} });
-    expect(offered()).toEqual(['The surface was made from an earlier state of this mask', ['Update surface']]);
+    expect(offered()).toEqual(['The mask was changed, or its series was moved, after the surface was made', ['Update surface']]);
   });
 
   it('says how the settings differ, and once for all of them how far the surface may lie from the voxels', async () => {

@@ -74,7 +74,7 @@ through `engine.py`. The platform tests replace that door with a small stand-in
 | `lib/masks/` | Voxel operations for manual segmentation. |
 | `workstation/engine/` | WebGL2 renderer: slices, volume, meshes, overlays, one context for all panes. |
 | `workstation/state/` | Stores: the plan document, view, selection, analysis, saving. |
-| `workstation/masks/` | Sending the edits of masks, the server's answers to that, and the list of segmentations after a refresh. The state of what is edited is in `state/masks.ts`, the loaded voxels and their version in `MaskStore` (`workstation/session.ts`). |
+| `workstation/masks/` | Sending the edits of masks, the server's answers to that, the copy that takes edits which the server refuses, and the list of segmentations after a refresh. The state of what is edited is in `state/masks.ts`, the loaded voxels and their version in `MaskStore` (`workstation/session.ts`). |
 | `workstation/tools/` | Pointer tools; `catalog.ts` lists them with their modes and shortcuts. |
 | `workstation/panels/`, `timeline/`, `views/` | The panels around the viewport. |
 

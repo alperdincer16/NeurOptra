@@ -264,10 +264,6 @@ class Placement:
                     queue.append(item.id)
         return found
 
-    def places_others(self, series: Series) -> bool:
-        """Whether accepted registrations place other series relative to this one."""
-        return any(item.fixed_series_id == series.id for item in self._accepted)
-
     def _registered(self, a: Series, b: Series) -> bool:
         """Whether a registration places ``b`` relative to ``a``.
 

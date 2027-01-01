@@ -17,7 +17,6 @@ import numpy.typing as npt
 from neuroptra.imaging.geometry import (
     apply_affine,
     canonicalize,
-    corners,
     grid_distance_mm,
     resample,
     same_grid,
@@ -816,10 +815,3 @@ def _carrier(label_map: LabelMap) -> Volume:
             if item.code in ("no_orientation", "no_position", "gantry_tilt")
         ],
     )
-
-
-def field_of_view(dims: tuple[int, int, int], affine: Affine) -> npt.NDArray[np.float64]:
-    """Edge lengths of the scanned box in mm."""
-    points = apply_affine(affine, corners(dims))
-    span: npt.NDArray[np.float64] = points.max(axis=0) - points.min(axis=0)
-    return span

@@ -195,13 +195,6 @@ function smoothNormals(geometry: THREE.BufferGeometry, angle: number): void {
   geometry.setAttribute('aShade', new THREE.BufferAttribute(shading, 4, true));
 }
 
-export function lineGeometry(points: Vec3[], closed = false): THREE.BufferGeometry {
-  const list = closed && points.length > 2 ? [...points, points[0]] : points;
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(list.flat()), 3));
-  return geometry;
-}
-
 /** Outline of a small mesh on a plane, as segments in world space. */
 export function smallContour(mesh: MeshData, normal: Vec3, offset: number): [Vec3, Vec3][] {
   const out: [Vec3, Vec3][] = [];
