@@ -1,7 +1,7 @@
 /** A cut that is held open: its edges are drawn apart along the surface, widest in the middle of the line and not at all at its ends. */
 import { GeometryError } from '@/lib/geometry/contract';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
-import { dist, dot, sub } from '@/lib/vec';
+import { dist, dot, pathLength, sub } from '@/lib/vec';
 import { directionAt, fromChart, solidIntervals, toChart, type Chart, type Point2 } from './chart';
 import { flatten, UNDER_MM } from './cutter';
 import type { Slit } from './open';
@@ -77,6 +77,9 @@ export function spreadWound({ positions, indices }: MeshData, chart: Chart, { po
   const reach = { inner: Math.min(room, Math.min(...heights)), outer: room };
   // The tissue gives way fastest half way out, by one and a half times the mean.
   const possible = ((1 - LEAST) * (reach.inner - bladeMm / 2)) / 1.5;
+  // No wound is held open wider than it is long: the edges would have to stretch to far more than their length.
+  const lengthMm = Math.round(pathLength(line));
+  if (widthMm > lengthMm && lengthMm < possible * 2) throw new GeometryError('invalid_input', `This line is too short to be held open by ${widthMm} mm. It can be held open by ${lengthMm} mm at most.`);
   if (most > possible) throw new GeometryError('invalid_input', `This line is too tightly curved to be held open by ${widthMm} mm. It can be held open by ${Math.max(0, Math.floor(possible * 2))} mm at most.`);
 
   const long = (last - first) * (heights.reduce((a, b) => a + b, 0) / heights.length);

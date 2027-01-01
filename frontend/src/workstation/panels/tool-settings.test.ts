@@ -129,12 +129,15 @@ describe('the settings of the muscle', () => {
     expect(said('submuscular')).not.toContain('Turned back by');
   });
 
-  it('offer no angle for a layer that turns with the scalp flap of the step', () => {
+  it('say for which layer the angle counts once the step has a scalp flap', () => {
+    const note = 'A layer that lay mostly under a scalp flap turns with that flap, by the same angle. Any other one turns about the line, as set here.';
     expect(said('interfascial')).toContain('Turned back by');
+    expect(said('interfascial')).not.toContain(note);
     changeStage('Flap', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === 'skin' ? { ...o, flap: { rest_version_id: 'skin-v1', hinge: [[-10, 0, 70], [10, 0, 70]], normal: [0, 0, 1], direction: [0, 1, 0], angle_deg: 110, bend_radius_mm: 14 } } : o)) }));
-    expect(said('interfascial')).toContain('The layer turns with the scalp flap that lay over it, by the same angle.');
-    expect(said('interfascial')).not.toContain('Turned back by');
+    expect(said('interfascial')).toContain(note);
+    expect(said('interfascial')).toContain('Turned back by');
     expect(said('submuscular')).toContain('Turned back by');
+    expect(said('submuscular')).not.toContain(note);
   });
 });
 

@@ -28,7 +28,7 @@ from neuroptra.reports.pictures import (
 )
 from neuroptra.schemas.imaging import MeshOut, MeshVersionOut
 from neuroptra.services import builds, figures, plan_content, plans, surfaces, tracts
-from neuroptra.services.exports import mesh_names
+from neuroptra.services.exports import cavities_of, mesh_names
 from neuroptra.services.figures import Resection, changed
 from neuroptra.services.placement import Placement
 from neuroptra.services.plan_content import Path, PlanContent, Step, Value
@@ -542,7 +542,7 @@ def gather(
     db, case, plan = ctx.db, ctx.case, ctx.item
     data = plans.unpack(plans.current(db, plan).data)
     names = mesh_names(db, case.id)
-    content = plan_content.read(data)
+    content = plan_content.read(data, cavities_of(db, case.id))
 
     versions = versions_of(db, case.id)
     volumes: dict[str, float | None] = {row.id: row.volume_ml for row in versions.values()}

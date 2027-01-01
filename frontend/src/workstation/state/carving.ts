@@ -298,6 +298,7 @@ function store(): Promise<void> {
 }
 /** Forgets the strokes that are not stored yet. Those that are being stored cannot be taken back any more. */
 export function drop(): void {
+  if (storing && !held.length) toast.info('The last strokes are still being stored', { description: 'They can be undone in a moment.' });
   forget(() => true);
   const done = job;
   if (!done || storing) return;

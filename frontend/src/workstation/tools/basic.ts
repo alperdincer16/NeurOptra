@@ -129,8 +129,9 @@ function stillUnder(under: Under): StageObject | null {
 /**
  * Points of the measurement being placed. `on` keeps it in the kind of view where it was started,
  * `under` says for every point set in 3D what it lies on, and `mesh` is the structure a path or an outline stays on.
+ * `drawn` counts the points that the pointer has added since the button was pressed.
  */
-let draft: { tool: string; points: Vec3[]; under: Under[]; on: 'slice' | '3d'; mesh: string | null; hover: Vec3 | null } | null = null;
+let draft: { tool: string; points: Vec3[]; under: Under[]; on: 'slice' | '3d'; mesh: string | null; hover: Vec3 | null; drawn: number } | null = null;
 export const cancelDraft = (): boolean => {
   if (!draft) return false;
   draft = null;
@@ -245,7 +246,8 @@ for (const id of ['distance', 'angle', 'path', 'area']) {
         toast.info('This follows the surface of a structure', { description: 'A clip plane has cut through it here. Click on its surface, or measure on the slices.' });
         return true;
       }
-      if (!draft || draft.on !== p.on || draft.tool !== id) draft = { tool: id, points: [], under: [], on: p.on, mesh: p.on === '3d' ? (p.hit?.id ?? null) : null, hover: null };
+      if (!draft || draft.on !== p.on || draft.tool !== id) draft = { tool: id, points: [], under: [], on: p.on, mesh: p.on === '3d' ? (p.hit?.id ?? null) : null, hover: null, drawn: 0 };
+      draft.drawn = 0;
       // Picking the second point on another structure is fine for lines, but a path stays on one surface.
       if (strays(p)) return true;
       if (p.clicks > 1 && NEED[id] === Infinity) return finish();
@@ -260,7 +262,10 @@ for (const id of ['distance', 'angle', 'path', 'area']) {
       // Dragging draws freehand for outlines, and stretches the line for distances.
       if (id === 'area' || id === 'path') {
         const spacing = p.on === 'slice' ? (p.pane.plane()?.mmPerPixel ?? 1) * 4 : p.pane.projection().mmPerPixel(found.at) * 6;
-        if (!strays(p) && dist(found.at, draft.points[draft.points.length - 1]) > spacing) place(found);
+        if (!strays(p) && dist(found.at, draft.points[draft.points.length - 1]) > spacing) {
+          place(found);
+          draft.drawn++;
+        }
       } else draft.hover = found.at;
       redrawOverlays();
     },
@@ -269,7 +274,7 @@ for (const id of ['distance', 'angle', 'path', 'area']) {
       if (draft && id === 'distance' && draft.points.length === 1 && found && draft.hover && dist(found.at, draft.points[0]) > 1) {
         place(found);
         finish();
-      } else if (draft && id === 'area' && draft.points.length > 14) finish();
+      } else if (draft && id === 'area' && draft.drawn > 14) finish(); // drawn in one go; an outline of clicks is closed by the user
     },
     hover(p) {
       if (!draft?.points.length) return;

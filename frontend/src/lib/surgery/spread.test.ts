@@ -100,6 +100,12 @@ describe('a wound that is held open', () => {
     expect(most).toBeGreaterThan(5);
     expect(await message(horseshoe, most)).toBeNull();
     expect(await message(horseshoe, most + 2)).not.toBeNull();
+    // Nor is a short line held open wider than it is long.
+    for (const [key, size, mm] of [['linear', 1 / 4, 20], ['s-shape', 1 / 3, 30]] as const) {
+      const shape = preset(key).map(([u, v]): Point2 => [u * size, v * size]);
+      expect(await message(shape, 60)).toBe(`This line is too short to be held open by 60 mm. It can be held open by ${mm} mm at most.`);
+      expect(await message(shape, mm)).toBeNull();
+    }
     expect(await message([[-40, 0], [20, 0], [20, 12], [-30, 14]], 20)).toMatch(/^This line turns back on itself and cannot be held open/);
     expect(await message(preset('c-shape'), 20, true)).toMatch(/^A closed line cannot be held open/);
   });

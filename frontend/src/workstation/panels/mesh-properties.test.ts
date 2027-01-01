@@ -10,7 +10,7 @@ import { setSelection } from '../state/edit';
 import { addStep, openBench, place, shownIn, structure } from '../state/edit.fixtures';
 import { beforeFolding, measureObject, resetMeasures } from '../state/measures';
 import { checkSurface } from '../state/mesh-tools';
-import { commitCorrection } from '../state/operations';
+import { CHANGED_FLAP, commitCorrection } from '../state/operations';
 import { changeStage, currentStage, planData, undo, usePlan } from '../state/plan';
 import { setView, view } from '../state/view';
 import { MeshProperties } from './mesh-properties';
@@ -394,6 +394,9 @@ it('gives the size of a flap as it was before folding, which changes it', async 
   const said = (): string => wordsOf(markupOf(createElement(MeshProperties, { mesh: findMesh('flap')!, object: shownIn(currentStage().id, 'flap')! })));
   expect(said()).toMatch(/Volume before folding ?9\.60 mL ?Surface before folding ?56\.0 cm²/);
   expect(said()).toContain('The fold stretches its outer side and changes its volume.');
+  const slidersOff = (): number => markupOf(createElement(MeshProperties, { mesh: findMesh('flap')!, object: shownIn(currentStage().id, 'flap')! })).match(/<span(?=[^>]* data-orientation="horizontal")(?=[^>]* aria-disabled="true")/g)?.length ?? 0;
+  expect(said()).not.toContain(CHANGED_FLAP);
+  expect(slidersOff()).toBe(0);
 
   // Of a flap that was cut again after it was folded, only the volume with the fold is known.
   await session().meshes.put('flap-cut', box([30, 40, 4], 4));
@@ -404,8 +407,9 @@ it('gives the size of a flap as it was before folding, which changes it', async 
   expect(beforeFolding(shownIn(currentStage().id, 'flap')!)).toBeNull();
   await measureObject(shownIn(currentStage().id, 'flap')!);
   expect(said()).toMatch(/Volume as folded ?4\.80 mL/);
-  // Folding starts from the shape it was cut with, so it would undo the second cut.
-  expect(said()).toContain('Another tool has changed this flap since it was folded, so it keeps its angle.');
+  // Turned again it would be whole, so it is not.
+  expect(said()).toContain(CHANGED_FLAP);
+  expect(slidersOff()).toBe(2);
 });
 
 describe('a surface that its series has left behind', () => {

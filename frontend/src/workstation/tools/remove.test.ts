@@ -2,13 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
 import type { Vec3 } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
+import type { ToolSolid } from '@/lib/geometry/contract';
+import { createGeometryEngine } from '@/lib/geometry/engine';
+import { enclosedVolume } from '@/lib/geometry/measure';
 import { mergeMeshes } from '@/lib/geometry/parts';
-import { box, icosphere } from '@/lib/geometry/testing/shapes';
+import { box as boxMesh, icosphere } from '@/lib/geometry/testing/shapes';
 import { solidIntervals } from '@/lib/surgery/chart';
 import { normalize, scale } from '@/lib/vec';
 import { session } from '../session';
 import { finish, useCarving } from '../state/carving';
-import { openBench, scenePane } from '../state/edit.fixtures';
+import { addStep, openBench, scenePane, structure } from '../state/edit.fixtures';
 import { changeStage, currentStage, planData } from '../state/plan';
 import { setOptions } from '../state/tool-options';
 import { setView, view } from '../state/view';
@@ -104,16 +107,141 @@ describe('the depth limit of the drill', () => {
     expect(await hold()).toBeCloseTo(first, 2);
     expect(currentStage().operations).toHaveLength(1);
   });
+
+  it('lets the drill work down to it on bone that slopes away, with any burr', async () => {
+    const eye: Vec3 = [0, 0, 420];
+    const limit = 3;
+    for (const [burr, diameterMm, degrees] of [['round', 6, 65], ['matchhead', 10, 65], ['cylinder', 6, 50], ['cylinder', 10, 65]] as const) {
+      const what = `${burr}, ${diameterMm} mm, ${degrees} degrees`;
+      await open(limit);
+      setOptions('drill', { burr, diameterMm });
+      const angle = (degrees * Math.PI) / 180;
+      const at = scenePane(eye, [0, 0, 0]).at([85 * Math.sin(angle), 0, 85 * Math.cos(angle)]);
+      drill.down!(at);
+      for (let i = 0; i < 20 && !view().hint?.startsWith('Depth limit'); i++) {
+        await new Promise((done) => setTimeout(done));
+        drill.move!(at, 0, 0);
+      }
+      drill.up!(at);
+      await finish();
+      expect(view().hint, what).toMatch(/^Depth limit reached/);
+      expect(currentStage().operations, what).toHaveLength(1);
+      // Along the lines of sight around the place: as deep as the limit in the deepest one, and no deeper.
+      let deepest = 0;
+      for (let across = -14; across <= 14; across += 0.5)
+        for (let beside = -6; beside <= 6; beside += 1) {
+          const [x, z] = [85 * Math.sin(angle + across / 85), 85 * Math.cos(angle + across / 85)];
+          const line = normalize([x, beside, z - eye[2]]);
+          const [before, after] = [SKULL, shown()].map((mesh) => solidIntervals(mesh, eye, line)[0]);
+          if (before && after) deepest = Math.max(deepest, after[0] - before[0]);
+        }
+      expect(deepest, what).toBeGreaterThan(limit * 0.75);
+      // The edge of a flat end is followed to 2% of its radius, which is more along a steep slope.
+      expect(deepest, what).toBeLessThan(limit + 0.3);
+      // Pressed again in the same place it finds nothing to remove.
+      expect(await click(at), what).toBeLessThan(0.002);
+    }
+  });
+});
+
+describe('the drill once it is through', () => {
+  const box = (size: Vec3, center: Vec3): MeshData => boxMesh(size, 6, center);
+  const volumeMl = (mesh: MeshData): number => enclosedVolume(mesh)! / 1000;
+  /** Presses the drill on a place, for as many bites */
+  async function press(at: ToolPointer, bites: number): Promise<void> {
+    drill.down!(at);
+    for (let i = 1; i < bites; i++) {
+      await new Promise((done) => setTimeout(done));
+      drill.move!(at, 0, 0);
+    }
+    drill.up!(at);
+    await finish();
+  }
+  /** Where the bone on a vertical line begins and ends, from above */
+  const bone = (x = 0, y = 0): [number, number][] => solidIntervals(shown(), [x, y, 200], [0, 0, -1]).map(([from, to]) => [200 - from, 200 - to]);
+
+  it('leaves the far side of the skull alone, in this press and in the next one', async () => {
+    await open(0);
+    const at = scenePane([0, 0, 420], [0, 0, 0]).at([0, 0, 85]);
+    await press(at, 20);
+    expect(view().hint).toBe('The drill is through here. It does not go on behind a gap. To drill what lies there, add a step first.');
+    expect(bone()).toHaveLength(1);
+    const left = volumeMl(shown());
+    expect(volumeMl(SKULL) - left).toBeLessThan(0.12);
+    await press(at, 20);
+    expect(volumeMl(shown())).toBeCloseTo(left, 6);
+    expect(currentStage().operations).toHaveLength(1);
+    // Beside the hole there is bone to drill, and a step later also behind it.
+    setView({ hint: null });
+    await press(scenePane([0, 0, 420], [0, 0, 0]).at([4, 0, 85]), 2);
+    expect(volumeMl(shown())).toBeLessThan(left - 0.005);
+    expect(view().hint).toMatch(/^Hold on the bone/);
+    addStep('Deeper');
+    await press(at, 2);
+    expect(bone()[0][0]).toBeLessThan(-78.5);
+  });
+
+  it('does not go on in the vertebral body behind the canal, and does not count the depth limit anew there', async () => {
+    const lamina = box([40, 20, 6], [0, 0, 30]);
+    const body = box([40, 30, 25], [0, 0, 0]);
+    await openBench({ skull: mergeMeshes([lamina, body]) });
+    setOptions('drill', { burr: 'round', diameterMm: 5, depthMm: 12, targets: 'bone', step: '' });
+    drill = toolById('drill')!;
+    drill.activate!();
+    await press(scenePane([0, 0, 420], [0, 0, 0]).at([0, 0, 33]), 24);
+    expect(bone()).toHaveLength(1);
+    expect(bone()[0][0]).toBeCloseTo(12.5, 3);
+    expect(view().hint).toMatch(/^The drill is through here/);
+  });
+
+  it('does not slip through an opening of an earlier step while it is moved, and follows bone that slopes away', async () => {
+    const opening: ToolSolid = { kind: 'frustum', a: [0, 0, 120], b: [0, 0, 20], radiusA: 15, radiusB: 15 };
+    await openBench({ skull: (await createGeometryEngine().subtractTools(SKULL, [opening])).mesh });
+    setOptions('drill', { burr: 'round', diameterMm: BURR_MM, depthMm: 0, targets: 'bone', step: '' });
+    drill = toolById('drill')!;
+    drill.activate!();
+    const { at } = scenePane([0, 0, 420], [0, 0, 0]);
+    const far = () => solidIntervals(shown(), [0, 0, 200], [0, 0, -1])[0][0];
+    const before = far();
+    // From the edge of the opening across it, a stop over the far side of the skull, and back to the other edge.
+    drill.down!(at([18, 0, 83]));
+    for (const x of [0, 0, 0]) drill.move!(at([x, 0, 85]), 0, 0);
+    expect(view().hint).toBe('What lies here is behind a gap. Let go and press again to drill it.');
+    drill.move!(at([-18, 0, 83]), 0, 0);
+    expect(view().hint).toMatch(/^Hold on the bone/);
+    // One wide step of the pointer down the side of the head: the bone lies 40 mm deeper there, and is the same.
+    drill.move!(at([-74, 0, 42]), 0, 0);
+    expect(view().hint).toMatch(/^Hold on the bone/);
+    drill.up!(at([-74, 0, 42]));
+    await finish();
+    expect(far()).toBeCloseTo(before, 6);
+    expect(currentStage().operations.at(-1)!.params.strokes).toHaveLength(3 * 8);
+    // A press that begins over the far side is meant for it.
+    await press(at([0, 0, 85]), 2);
+    expect(far()).toBeGreaterThan(before + 0.5);
+  });
+
+  it('works on what a clip plane lays open behind the near side', async () => {
+    await open(0);
+    // Everything above z = 0 is cut away: from above the inside of the skull base is seen.
+    changeStage('Clip', (stage) => ({ ...stage, clips: [{ id: 'plane', name: 'Plane', normal: [0, 0, -1], constant: 0, enabled: true, scope: null }] as typeof stage.clips }));
+    await press(scenePane([0, 0, 420], [0, 0, 0]).at([0, 0, -78]), 3);
+    expect(view().hint).toMatch(/^Hold on the bone/);
+    expect(bone()).toHaveLength(2);
+    expect(bone()[0][1]).toBeCloseTo(78, 3);
+    expect(bone()[1][0]).toBeLessThan(-79);
+  });
 });
 
 describe('a drill that is held until it is through', () => {
-  const away = 'There is no bone here at the depth of the drill. To drill the bone behind, release and press again.';
+  const box = (size: Vec3, cell: number, center: Vec3): MeshData => boxMesh(size, cell, center);
+  const away = /^The drill is through here\./;
   const intervals = () => solidIntervals(shown(), [0, 0, 200], [0, 0, -1]).map((ends) => ends.map((d) => 200 - d));
   const at = (height: number): ToolPointer => scenePane([0, 0, 420], [0, 0, 0]).at([0, 0, height]);
   const press = async (p: ToolPointer, bites = 30): Promise<void> => {
     setView({ hint: null });
     drill.down!(p);
-    for (let i = 0; i < bites && !/^(Depth limit|There is no bone)/.test(view().hint ?? ''); i++) {
+    for (let i = 0; i < bites && !/^(Depth limit|The drill is through)/.test(view().hint ?? ''); i++) {
       await new Promise((done) => setTimeout(done));
       drill.move!(p, 0, 0);
     }
@@ -128,20 +256,13 @@ describe('a drill that is held until it is through', () => {
     drill.activate!();
   }
 
-  it('stops there, says so, and leaves the other side of the head alone until it is pressed again', async () => {
-    // Without a limit, and with one that is deeper than the bone
-    for (const depthMm of [0, 9]) {
-      await openWith(SKULL, depthMm);
-      const whole = intervals();
-      expect(whole).toHaveLength(2);
-      await press(at(85));
-      expect(view().hint).toBe(away);
-      expect(intervals()).toEqual([whole[1]]);
-      // What lies behind is there to be drilled all the same
-      await press(at(-78), 2);
-      expect(intervals()[0][0]).toBeLessThan(whole[1][0] - 1);
-      drill.deactivate!();
-    }
+  it('stops there also with a depth limit that is deeper than the bone', async () => {
+    await openWith(SKULL, 9);
+    const whole = intervals();
+    expect(whole).toHaveLength(2);
+    await press(at(85));
+    expect(view().hint).toMatch(away);
+    expect(intervals()).toEqual([whole[1]]);
   });
 
   it('does not leave the bone it was put on for what is seen through an opening', async () => {
@@ -174,7 +295,7 @@ describe('a drill that is held until it is through', () => {
     }
     await openWith(plates, 0);
     await press(at(85), 40);
-    expect(view().hint).toBe(away);
+    expect(view().hint).toMatch(away);
     expect(intervals().map((ends) => ends.map(Math.round))).toEqual([[-79, -85]]);
   });
 });
@@ -237,6 +358,48 @@ describe('bone that is locked in the step', () => {
     laminectomy.activate!();
     expect(laminectomy.targets!()).toEqual([]);
     expect(said()).toEqual([['“Skull”, “Vertebra_c1” are locked', { description: 'Unlock them in the list on the left to change them.' }]]);
+  });
+});
+
+describe('a surface that is not loaded yet', () => {
+  const tumor = icosphere(15, 12);
+  const at = onSlice([0, 0, 14], [0, 0, 1]);
+
+  it('is waited for: a stroke would be seen and leave nothing behind', async () => {
+    await openBench({ tumor: null });
+    setOptions('resect', { method: 'aspirate', diameterMm: 8, targets: 'tumor' });
+    setView({ tool: 'resect', hint: null });
+    drill = toolById('resect')!;
+    drill.activate!();
+    let arrive: () => void = () => undefined;
+    const load = vi.spyOn(session().meshes, 'load').mockImplementation(() => new Promise((done) => { arrive = () => void session().meshes.put('tumor-v1', tumor).then(() => done(tumor)); }));
+    drill.down!(at);
+    expect(view().hint).toBe('The surface is still loading. The tool starts when it is there.');
+    expect(useCarving.getState().active).toBe(false);
+    expect(load).toHaveBeenCalledOnce();
+    arrive();
+    await vi.waitFor(() => expect(session().meshes.exact('tumor-v1')).toBeTruthy());
+    // Held on, it begins.
+    drill.move!(at, 0, 0);
+    expect(view().hint).toBe('Hold on the tumor to remove it, or choose a method on the right.');
+    drill.up!(at);
+    await finish();
+    expect(currentStage().operations).toMatchObject([{ type: 'carve', label: 'Aspirate tumor' }]);
+  });
+
+  it('is not cut when it cannot be loaded, and that is said', async () => {
+    await openBench({ nodule: null }, [structure('nodule', { structure: 'tumor' })]);
+    setView({ tool: 'resect', hint: null });
+    drill = toolById('resect')!;
+    drill.activate!();
+    vi.spyOn(session().meshes, 'load').mockRejectedValue(new Error('No connection.'));
+    drill.down!(at);
+    await new Promise((done) => setTimeout(done));
+    drill.move!(at, 0, 0);
+    expect(view().hint).toBe('The surface could not be loaded, so nothing can be removed from it.');
+    drill.up!(at);
+    await finish();
+    expect(currentStage().operations).toEqual([]);
   });
 });
 

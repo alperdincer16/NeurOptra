@@ -9,7 +9,14 @@ import { session } from '../session';
 import { stageObjectOf } from '../state/plan';
 
 const target = new THREE.Vector3();
-interface Surface { data: MeshData; toWorld: number[]; toLocal: number[]; closest: (p: Vec3) => { point: Vec3; face: number; normal: Vec3 } }
+interface Surface {
+  data: MeshData;
+  toWorld: number[];
+  toLocal: number[];
+  closest: (p: Vec3) => { point: Vec3; face: number; normal: Vec3 };
+  /** Where the line through a point along `normal` meets faces that look the same way */
+  facing: (p: Vec3, normal: Vec3) => Vec3[];
+}
 
 export function surfaceOf(meshId: string): Surface | null {
   const object = stageObjectOf(meshId);
@@ -28,6 +35,12 @@ export function surfaceOf(meshId: string): Surface | null {
       const n = cross(sub(v(1), v(0)), sub(v(2), v(0)));
       return { point: transformPoint(object.transform, hit.point.toArray() as Vec3), face: hit.faceIndex, normal: normalize(transformDirection(object.transform, n)) };
     },
+    facing(world, normal) {
+      const line = new THREE.Ray(new THREE.Vector3(...transformPoint(toLocal, world)), new THREE.Vector3(...normalize(transformDirection(toLocal, normal))));
+      const ahead = bvh.raycast(line, THREE.BackSide);
+      line.direction.negate();
+      return [...ahead, ...bvh.raycast(line, THREE.FrontSide)].map((hit) => transformPoint(object.transform, hit.point.toArray() as Vec3));
+    },
   };
 }
 
@@ -37,9 +50,16 @@ export function follow(meshId: string, points: Vec3[], closed: boolean, spacing 
   const list = closed ? [...points, points[0]] : points;
   if (!surface || list.length < 2) return points;
   const out: Vec3[] = [list[0]];
+  const normals = list.map((p) => surface.closest(p).normal);
+  /** The straight line between two clicks runs below a curved surface, and can be nearer to the other side of a thin wall. The curve stays on the side it was clicked on. */
+  const pulled = (p: Vec3, normal: Vec3): Vec3 => {
+    const nearest = surface.closest(p);
+    const last = out[out.length - 1];
+    return dot(nearest.normal, normal) >= 0 ? nearest.point : surface.facing(p, normal).reduce((best, q) => (dist(q, last) < dist(best, last) ? q : best), nearest.point);
+  };
   for (let i = 1; i < list.length; i++) {
     const steps = Math.max(1, Math.round(dist(list[i - 1], list[i]) / spacing));
-    for (let s = 1; s < steps; s++) out.push(surface.closest(lerp(list[i - 1], list[i], s / steps)).point);
+    for (let s = 1; s < steps; s++) out.push(pulled(lerp(list[i - 1], list[i], s / steps), lerp(normals[i - 1], normals[i], s / steps)));
     if (!closed || i < list.length - 1) out.push(list[i]);
   }
   return out;
@@ -70,7 +90,7 @@ function enclosed(triangle: Flat[], outline: Flat[]): number {
 }
 
 /**
- * Surface enclosed by an outline: triangles reached from its middle without crossing the
+ * Surface enclosed by an outline: triangles reached from it on the inside without crossing the
  * "fence" that stands on the outline along the surface normals. Triangles on the fence count by
  * the share of their corners inside, which is accurate to about half an edge length.
  */
@@ -133,10 +153,10 @@ export function patch(meshId: string, points: Vec3[]): { areaMm2: number; outlin
   const seen = new Set<number>();
   const faces: number[] = [];
   let area = 0;
-  // The middle of a crescent lies outside of it. Its own points lead to what it encloses.
-  for (const start of [center, ...points]) {
+  // The points of the outline lead to what it encloses, on the side where it was drawn. Its middle lies inside a curved structure, where the other side of a thin wall is nearer, and that of a crescent lies outside of it.
+  for (const starts of [outline, [center]]) {
     if (area) break;
-    const stack = [surface.closest(start).face].filter((f) => !seen.has(f));
+    const stack = [...new Set(starts.map((p) => surface.closest(p).face))].filter((f) => !seen.has(f));
     stack.forEach((f) => seen.add(f));
     while (stack.length) {
       const f = stack.pop()!;

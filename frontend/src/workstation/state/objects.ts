@@ -185,8 +185,9 @@ export function addTrajectory(trajectory: Partial<Trajectory> & Pick<Trajectory,
   setView({ selectedTrajectory: next.id });
   return next;
 }
-export const updateTrajectory = (id: string, change: Partial<Trajectory>, label = 'Change trajectory', merge = true): void =>
-  changeStage(label, (stage) => ({ ...stage, trajectories: stage.trajectories.map((t) => (t.id === id ? { ...t, ...change } : t)) }), merge ? { merge: `${label}:${id}` } : {});
+/** Changes with the same label, or with the same key in `merge`, are one step of the history. */
+export const updateTrajectory = (id: string, change: Partial<Trajectory>, label = 'Change trajectory', merge: boolean | string = true): void =>
+  changeStage(label, (stage) => ({ ...stage, trajectories: stage.trajectories.map((t) => (t.id === id ? { ...t, ...change } : t)) }), merge ? { merge: `${merge === true ? label : merge}:${id}` } : {});
 /** Marks a path as the preferred one of the step, or takes the mark away. No other path of the step has it then. */
 export const preferTrajectory = (id: string): void =>
   changeStage('Preferred approach', (stage) => ({ ...stage, trajectories: stage.trajectories.map((t) => ({ ...t, preferred: t.id === id && !t.preferred })) }));

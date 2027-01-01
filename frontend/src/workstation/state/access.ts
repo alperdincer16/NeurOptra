@@ -14,7 +14,7 @@ import { joinMeshes, shadedGeometry } from '../engine/shapes';
 import { session } from '../session';
 import { findMesh } from './case';
 import { sayLocked } from './edit';
-import { findTrajectory, updateTrajectory } from './objects';
+import { updateTrajectory } from './objects';
 import { baseVersion, runOperation } from './operations';
 import { currentStage, stageObjectOf } from './plan';
 import { boxMatrix, laminectomy, makeCorridor, objectsOf, type LaminectomyParams, type SpineBox } from './surgery';
@@ -33,7 +33,11 @@ const glass = (mesh: MeshData, color: string, opacity: number, matrix?: number[]
 
 // ---------------------------------------------------------------- corridor
 
-export const corridorPath = (): Trajectory | undefined => findTrajectory(view().selectedTrajectory) ?? currentStage().trajectories.find((t) => t.purpose === 'surgical');
+/** The selected approach, or the first one. An electrode or a screw has no corridor, also while it is selected. */
+export function corridorPath(): Trajectory | undefined {
+  const approaches = currentStage().trajectories.filter((t) => t.purpose === 'surgical');
+  return approaches.find((t) => t.id === view().selectedTrajectory) ?? approaches[0];
+}
 type Size = Pick<ToolOptions['corridor'], 'shape' | 'entryMm' | 'targetMm'>;
 const hasOwn = (t: Trajectory): boolean => t.corridor.shape !== 'none';
 /** The size planned for a path belongs to the path. Without one, the tool's last size is used. */

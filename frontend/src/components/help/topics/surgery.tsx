@@ -43,21 +43,21 @@ export const surgery: HelpTopic = {
               ['Dura', 'A C-shaped flap, a straight cut with two flaps, a cruciate cut, or a round excision'],
             ]}
           />
-          <p>The shapes are starting points to adjust, not recommendations. Select a flap to turn it farther back or to close it again. The fold changes its volume, so the panel and the report give the volume before folding. Routine images do not show the dura, so it has to be created first, automatically as an estimated layer from a CT with slices of 2 mm or thinner, or by hand.</p>
+          <p>The shapes are starting points to adjust, not recommendations. Select a flap to turn it farther back or to close it again. The fold changes its volume, so the panel and the report give the volume before folding. A flap that another tool has changed since cannot be turned again: undo that change first. Routine images do not show the dura, so it has to be created first, automatically as an estimated layer from a CT with slices of 2 mm or thinner, or by hand.</p>
         </>
       ),
     },
     {
       id: 'drill',
       title: 'Drill bone',
-      body: <p>Hold the <strong>Drill</strong> on the bone; if you keep still, it goes deeper. Once it is through, it stops: release and press again to drill what lies behind. Burr, diameter and a depth limit are on the right. Choose there what you are drilling, for example the sphenoid wing: the name goes into the step and the report together with the removed volume. The depth limit counts in 3D, along your line of sight, and parts of the bone that overlap count as one. It does not apply on slices. With <strong>All bone</strong> the drill cuts nothing else, so watch the slices for what lies behind the bone. With <strong>Selected</strong> it cuts the structure that you have selected, whatever that is, and the step and the report name that structure.</p>,
+      body: <p>Hold the <strong>Drill</strong> on the bone; if you keep still, it goes deeper. It removes only the first wall of bone on your line of sight and stops once it is through. To drill what lies behind a gap, add a step first; where an earlier step has made an opening, let go and press again. Burr, diameter and a depth limit are on the right. Choose there what you are drilling, for example the sphenoid wing: the name goes into the step and the report together with the removed volume. The depth limit counts in 3D, along your line of sight, and parts of the bone that overlap count as one. It does not apply on slices. With <strong>All bone</strong> the drill cuts nothing else, so watch the slices for what lies behind the bone. With <strong>Selected</strong> it cuts the structure that you have selected, whatever that is, and the step and the report name that structure.</p>,
     },
     {
       id: 'resection',
       title: 'Corridor and resection',
       body: (
         <>
-          <p>A <strong>Corridor</strong> follows a trajectory, so place that first. <strong>Corticectomy</strong> removes the brain inside the corridor. <strong>Retraction</strong> opens a narrow slit and pushes the tissue around it aside; what the slit takes is counted. Vessels and nerves inside the corridor are never cut.</p>
+          <p>A <strong>Corridor</strong> follows a trajectory, so place that first. It runs along the approach that you have selected, never along an electrode or a screw. <strong>Corticectomy</strong> removes the brain inside the corridor. <strong>Retraction</strong> opens a narrow slit and pushes the tissue around it aside; what the slit takes is counted. Vessels and nerves inside the corridor are never cut.</p>
           <p><strong>Resect</strong> removes tumor in one of four ways: with an <strong>Aspirator</strong> that you hold, by <strong>Debulk from inside</strong> with a rim that remains, by taking <strong>What the corridor reaches</strong>, or with <strong>Remove completely</strong>. The border is the one that was segmented. What is removed is also cut out of brain and edema that are shown and not locked. The settings of the tool name what is locked and stays as it is.</p>
           <p><strong>Extent of resection</strong> compares the residual volume with the original one. It refers to the segmented tumor in this simulation, and reads “&gt; 99%” as long as something is left. Resizing a tumor by hand is no resection: both volumes are given in the size that was reconstructed. If the plan does not tell in which size the tumor was operated on, no extent is given.</p>
           <p><strong>Distance to critical structures</strong> lists how far the tumor, what is left of it and the cavity are from each critical structure and each fiber tract, shown or hidden. If a surface is open, the row says <strong>open surface</strong> beside the number, because nobody can tell what lies inside it. Structures that were not segmented but fitted carry the mark <strong>Estimated</strong>. <strong>Keep in this step</strong> adds a distance to the measurements, and so to the report.</p>
@@ -140,7 +140,7 @@ export const surgery: HelpTopic = {
     {
       id: 'exposure',
       title: 'Measure what is exposed',
-      body: <p>Turn the 3D view to the direction in which you would look, open <strong>Exposure</strong> on the right, and choose <strong>From this view</strong>. You see how much of the target is visible, the widest and the narrowest working angle, and what is in the way. Every structure that is shown blocks the view, even a translucent one. <strong>Keep in this step</strong> adds the visible area and the narrowest angle to the step. Once you turn the view or change the step, the numbers no longer hold: measure again.</p>,
+      body: <p>Turn the 3D view to the direction in which you would look, open <strong>Exposure</strong> on the right, and choose <strong>From this view</strong>. You see how much of the target is visible, the widest and the narrowest working angle, and what is in the way. Every structure that is shown blocks the view, even a translucent one. <strong>Keep in this step</strong> adds the visible area and the narrowest angle to the step. Once you turn the view or change the step, the numbers no longer hold: measure again. A kept exposure is marked as out of date once something that can be in the way was moved, changed, hidden or shown.</p>,
     },
     {
       id: 'timeline',

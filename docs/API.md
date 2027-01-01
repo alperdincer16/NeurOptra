@@ -633,7 +633,9 @@ before each version kept what it was built from. A sentence `coordinates` is the
 case world, or if nothing says whether it does. `source_method` is that of the exported version, `unknown`
 where nothing tells, and null for imported surfaces and for those that a simulation has created. A surgical
 step on a reconstruction has the one of the reconstruction. `source_edited_fraction` is the share of the
-voxels behind it that a person has changed, null if nobody has or nothing tells.
+voxels behind it that a person has changed, null if nobody has or nothing tells. A flap that its plan has turned
+back has `folded: true` and `volume_before_folding_ml`, which is null if the flap was changed after it was turned
+back. `volume_ml` stays the volume of the surface in the file.
 
 **Masks** stay voxel for voxel on the grid of their series and in its coordinates. `manifest.json` names for each
 series `aligned`, `coordinates` (a sentence) and `to_world_rows`: the matrix from the series to case world, 4 × 4, row

@@ -10,7 +10,8 @@ import { useCase } from './case';
 import { exposureKey, keepExposure, measureExposure, resetExposure, useExposure } from './exposure';
 import { setVisible } from './objects';
 import { measuredOn } from '../tools/measured';
-import { currentStage } from './plan';
+import { session } from '../session';
+import { applyIds, currentStage } from './plan';
 import { resetView, setView, view } from './view';
 
 vi.mock('../session', async (original) => {
@@ -71,7 +72,7 @@ describe('exposure from the current view', () => {
     expect(currentStage().measurements.map((m) => m.label)).toEqual(['Exposed surface of Tumor', 'Narrowest working angle at Tumor']);
   });
 
-  it('is kept with what can be in the way, and is out of date once that is moved or changed', async () => {
+  it('is kept with what can be in the way, and is out of date once that is moved, changed, hidden or shown', async () => {
     await openBench({ tumor, skull: plate, skin: box([90, 2, 90], 4, [30, 60, 20]), brain: icosphere(5, 1, [30, -60, 20]) });
     setVisible(['skin'], false);
     setView({ camera: from(-400) });
@@ -89,6 +90,39 @@ describe('exposure from the current view', () => {
     // One that was hidden counted as removed.
     showAs('skin', { transform: translation([0, -60, 0]) });
     expect(said()[0].doubt).toBeNull();
+    setVisible(['skin'], true);
+    expect(said()[0].doubt).toBe('Out of date: a structure that can be in the way (Skin) was shown since.');
+    setVisible(['skin', 'skull'], false);
+    expect(said()[0].doubt).toBe('Out of date: a structure that can be in the way (Skull) was hidden since.');
+    // The target itself is in the way of nothing.
+    setVisible(['skull'], true);
+    setVisible(['tumor'], false);
+    expect(said()[0].doubt).toBeNull();
+  });
+
+  it('no longer holds when a hidden target is moved, and holds on when the plan is saved', async () => {
+    await openBench({ tumor, skull: plate });
+    setVisible(['tumor'], false);
+    setView({ camera: from(-400) });
+    await measureExposure('tumor');
+    expect(result().visibleMm2).toBeGreaterThan(1000);
+    expect(useExposure.getState().current).toBe(true);
+    showAs('tumor', { transform: translation([0, 0, 60]) });
+    expect(useExposure.getState().current).toBe(false);
+    keepExposure();
+    expect(currentStage().measurements).toEqual([]);
+    showAs('tumor', { transform: IDENTITY });
+    expect(useExposure.getState().current).toBe(true);
+    // Saving: the surface that a step made gets the id that the server gives it.
+    showAs('skull', { version_id: 'local-opened' });
+    await session().meshes.put('local-opened', plate);
+    setView({ camera: from(400) });
+    await measureExposure('tumor');
+    expect(result().inTheWay.map((b) => b.meshId)).toEqual(['skull']);
+    applyIds(new Map([['local-opened', 'stored-1']]));
+    expect(useExposure.getState().current).toBe(true);
+    keepExposure();
+    expect(currentStage().measurements[0].in_the_way!.mesh_version_ids).toEqual(['stored-1']);
   });
 
   it('tells the panel once when the view leaves the one that was measured, and once when it returns', async () => {

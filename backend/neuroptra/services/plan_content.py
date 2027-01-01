@@ -219,7 +219,8 @@ _ORIGIN = (0.0, 0.0, 0.0)
 _SHOWN = ("value", "unit", "label", "basis", "points")  # what a table shows of a measurement
 
 
-def read(data: Data) -> PlanContent:
+def read(data: Data, cavities: Collection[str] = ()) -> PlanContent:
+    """``cavities`` are the ids of the meshes that stand for what was taken out."""
     stages = stages_of(data)
     critical = frozenset(item for item in _list(data.get("critical_mesh_ids")) if isinstance(item, str))
     steps: list[Step] = []
@@ -251,7 +252,7 @@ def read(data: Data) -> PlanContent:
             )
         for item in _objects(stage.get("measurements")):
             if _is_new(seen, item, _SHOWN):
-                step.measurements.append(_measurement(item, step, stage, critical))
+                step.measurements.append(_measurement(item, step, stage, critical, cavities))
         for item in _objects(stage.get("trajectories")):
             points = _points(item.get("points"))
             if len(points) < 2:
@@ -436,7 +437,29 @@ def _moved_since(item: Data, surfaces: list[Data], original: bool) -> bool | Non
     return True if original else None
 
 
-def _since(item: Data, stage: Data) -> tuple[bool | None, str]:
+def _cover_since(item: Data, stage: Data, cavities: Collection[str]) -> tuple[bool | None, str]:
+    """What has become of the structures that could be in the way when an exposure was measured.
+
+    Hidden ones counted as removed, and a cavity is in the way of nothing.
+    """
+    if not isinstance(around := item.get("in_the_way"), dict):
+        return True, ""
+    versions, surfaces = _list(around.get("mesh_version_ids")), _measured_on(around, stage)
+    if len(surfaces) < len(versions):
+        return False, "has changed"
+    if (moved := _moved_since(around, surfaces, not _simulated(item))) is not False:
+        return (False if moved else None), "has been moved"
+    if any(placed.get("visible") is not True for placed in surfaces):
+        return False, "was hidden"
+    known = (*versions, *_list(item.get("mesh_version_ids")))
+    for placed in _objects(stage.get("objects")):
+        new = placed.get("version_id") not in known and placed.get("mesh_id") not in cavities
+        if new and placed.get("visible") is True:
+            return False, "was shown"
+    return True, ""
+
+
+def _since(item: Data, stage: Data, cavities: Collection[str]) -> tuple[bool | None, str]:
     """Whether the step still shows what a value was taken on, and otherwise what has happened to that.
 
     The workstation says so beside the path and the measurement, where a table has only the number. The
@@ -453,17 +476,14 @@ def _since(item: Data, stage: Data) -> tuple[bool | None, str]:
             return False, "the path has changed"
     if _list(item.get("mesh_version_ids")) and not isinstance(stage.get("objects"), list):
         return None, ""  # a plan from elsewhere that does not list what the step shows
-    several, cover = len(_list(item.get("mesh_version_ids"))) > 1, item.get("in_the_way")
-    for what, taken in (
-        ("a structure" if several else "the structure", item),
-        ("a structure that can be in the way", cover if isinstance(cover, dict) else {}),
-    ):
-        surfaces = _measured_on(taken, stage)
-        if len(surfaces) < len(_list(taken.get("mesh_version_ids"))):
-            return False, f"{what} has changed"
-        if (moved := _moved_since(taken, surfaces, not _simulated(item))) is not False:
-            return (False if moved else None), f"{what} has been moved"
-    return True, ""
+    versions, surfaces = _list(item.get("mesh_version_ids")), _measured_on(item, stage)
+    what = "a structure" if len(versions) > 1 else "the structure"
+    if len(surfaces) < len(versions):
+        return False, f"{what} has changed"
+    if (moved := _moved_since(item, surfaces, not _simulated(item))) is not False:
+        return (False if moved else None), f"{what} has been moved"
+    fits, cover = _cover_since(item, stage, cavities)
+    return fits, cover and f"a structure that can be in the way {cover}"
 
 
 def _doubt(fits: bool | None, reason: str) -> str:
@@ -491,11 +511,13 @@ def _margins(
     return tuple(found)
 
 
-def _measurement(item: Data, step: Step, stage: Data, critical: Collection[str]) -> Value:
+def _measurement(
+    item: Data, step: Step, stage: Data, critical: Collection[str], cavities: Collection[str] = ()
+) -> Value:
     kind = _text(item.get("type"))
     label, kept_label = _text(item.get("label")), _text(item.get("kept_label"))
     on_images = item.get("source") == "image"
-    fits, reason = (True, "") if on_images else _since(item, stage)
+    fits, reason = (True, "") if on_images else _since(item, stage, cavities)
     margin = kind == "clearance" and isinstance(item.get("trajectory_id"), str)
     paths = {_text(path.get("id")): _text(path.get("name")) for path in _objects(stage.get("trajectories"))}
     # A fiber tract is always critical. It has no surface, so its margin names none

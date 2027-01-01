@@ -19,6 +19,7 @@ import * as sessionModule from '../session';
 import { carve, drop, finish, isCarving, rest, useCarving } from './carving';
 import { findMesh, useCase } from './case';
 import { drillReference, referenceSurface } from './drill-reference';
+import { undoStep } from './history';
 import { busy, pending, runOperation, updateFollowing, useBusy } from './operations';
 import { changeData, changeStage, currentStage, openPlan, planData, setByHand } from './plan';
 import { resect } from './surgery';
@@ -468,6 +469,21 @@ describe('strokes made while the last ones are being stored', () => {
     aspirate(third);
     await stored;
     expect(currentStage().operations.map(packed)).toEqual([[0, 0, 15, 0, 0, 15, 6, 0], [-15, 0, 0, -15, 0, 0, 4, 0]]);
+  });
+
+  it('are missed by an undo while there are only strokes that are being stored, and that is said', async () => {
+    await open({ tumor });
+    aspirate(first);
+    const stored = finish();
+    expect(useCarving.getState().writing).toBe(true);
+    undoStep();
+    expect(toast.info).toHaveBeenCalledWith('The last strokes are still being stored', { description: 'They can be undone in a moment.' });
+    await stored;
+    expect(currentStage().operations).toHaveLength(1);
+    // Nothing is waiting any more: now it does what it says.
+    undoStep();
+    expect(currentStage().operations).toHaveLength(0);
+    expect(toast.info).toHaveBeenCalledTimes(1);
   });
 
   it('are not kept either when the last ones could not be, and that is said', async () => {

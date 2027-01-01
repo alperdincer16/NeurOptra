@@ -65,9 +65,9 @@ type Step = Pick<PlanStage, 'objects' | 'trajectories'>;
 /** What was done since a number was measured, to a path, to a surface it was taken on, or to one that can be in the way of it. */
 export interface Since {
   of: 'path' | 'structure' | 'cover';
-  /** 'moved?': it is moved, and nothing tells whether that was before or after */
-  how: 'deleted' | 'changed' | 'moved' | 'moved?';
-  /** The surface, as it was measured */
+  /** 'moved?': it is moved, and nothing tells whether that was before or after. 'hidden' and 'shown' only of what can be in the way */
+  how: 'deleted' | 'changed' | 'moved' | 'moved?' | 'hidden' | 'shown';
+  /** The surface, as it was measured, or the one that is shown since */
   versionId?: string;
 }
 
@@ -104,6 +104,16 @@ function surfaceSince({ mesh_version_ids: versions, mesh_transforms: places }: S
  */
 export const onSameSurfaces = (surfaces: Surfaces, step: Pick<Step, 'objects'>): boolean => !surfaceSince(surfaces, step, true);
 
+/** What can be in the way of an exposure. Hidden structures count as removed; translucent ones are still in the way, and a cavity is in the way of nothing. */
+export const canHide = (object: StageObject): boolean => object.visible && findMesh(object.mesh_id)?.structure !== 'cavity';
+/** Whether a step shows more or less than was in the way: the first structure that was hidden since, or else one that is shown since. */
+function hiddenOrShown(target: string[], around: string[], { objects }: Pick<Step, 'objects'>): Omit<Since, 'of'> | null {
+  const hidden = objects.find((o) => !o.visible && around.includes(o.version_id));
+  if (hidden) return { how: 'hidden', versionId: hidden.version_id };
+  const shown = objects.find((o) => canHide(o) && !target.includes(o.version_id) && !around.includes(o.version_id));
+  return shown ? { how: 'shown', versionId: shown.version_id } : null;
+}
+
 type Kept = Surfaces & Pick<Measurement, 'basis' | 'in_the_way' | 'trajectory_id' | 'structure_id' | 'trajectory_shape'>;
 type Shape = NonNullable<Measurement['trajectory_shape']>;
 /** By value, in whatever order the parts were written */
@@ -112,7 +122,7 @@ const shapeText = ({ points, corridor, implant }: Shape): string => JSON.stringi
 /**
  * What a step shows otherwise by now than when a number was measured in it, or null while that is
  * the same, whatever the figure would be by now. This is the rule by which reports and tables mark
- * a distance as out of date (`_since` and `_doubt` in plan_content.py).
+ * a distance or an exposure as out of date (`_since` and `_doubt` in plan_content.py).
  */
 export function changedSince(m: Kept, step: Step): Since | null {
   if (m.trajectory_id) {
@@ -123,6 +133,6 @@ export function changedSince(m: Kept, step: Step): Since | null {
   const original = m.basis === 'original';
   const surface = surfaceSince(m, step, original, m.structure_id);
   if (surface) return { of: 'structure', ...surface };
-  const cover = m.in_the_way && surfaceSince(m.in_the_way, step, original);
+  const cover = m.in_the_way && (surfaceSince(m.in_the_way, step, original) ?? hiddenOrShown(m.mesh_version_ids, m.in_the_way.mesh_version_ids, step));
   return cover ? { of: 'cover', ...cover } : null;
 }

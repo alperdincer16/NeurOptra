@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Vec3 } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
+import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
-import { normalize, scale } from '@/lib/vec';
+import { lerp, norm, normalize, scale } from '@/lib/vec';
 import { openBench } from '../state/edit.fixtures';
-import { patch } from './surface-path';
+import { follow, patch } from './surface-path';
 
 vi.mock('../session', async (original) => {
   const bench = { current: null as unknown };
@@ -48,5 +49,24 @@ describe('the area inside of an outline', () => {
     const ring = Array.from({ length: 24 }, (_, i): Vec3 => scale(normalize([Math.sin((i * Math.PI) / 12) * 0.5, Math.cos((i * Math.PI) / 12) * 0.5, Math.sqrt(0.75)]), 50));
     const cap = (2 * Math.PI * 2500 * (1 - Math.sqrt(0.75))) / 100;
     for (const n of [30, 5]) expect((await areaOf(icosphere(50, n), ring))! / cap, `${n}`).toBeCloseTo(1, 1);
+  });
+
+  it('is that of the side it was drawn on, where the other side of the wall is nearer to the middle', async () => {
+    // A skull of 6 mm, and caps of it drawn from outside and from inside
+    const inside = icosphere(69, 30);
+    const shell = mergeMeshes([icosphere(75, 30), { positions: inside.positions, indices: inside.indices.toReversed() }]);
+    const ring = (radius: number, degrees: number, clicks: number): Vec3[] =>
+      Array.from({ length: clicks }, (_, i) => { const [turn, tilt] = [(i * 2 * Math.PI) / clicks, (degrees * Math.PI) / 180]; return scale([Math.sin(turn) * Math.sin(tilt), Math.cos(turn) * Math.sin(tilt), Math.cos(tilt)], radius); });
+    const cap = (radius: number, degrees: number): number => (2 * Math.PI * radius ** 2 * (1 - Math.cos((degrees * Math.PI) / 180))) / 100;
+    expect(cap(75, 25)).toBeCloseTo(33.1, 1);
+    for (const degrees of [12, 25, 40]) {
+      expect((await areaOf(shell, ring(75, degrees, 24)))! / cap(75, degrees), `outside, ${degrees}`).toBeCloseTo(1, 1);
+      expect((await areaOf(shell, ring(69, degrees, 24)))! / cap(69, degrees), `inside, ${degrees}`).toBeCloseTo(1, 1);
+    }
+    // Four clicks 50 mm apart: halfway between them the straight line lies nearer to the inner side.
+    const corners = ring(75, 28, 4);
+    expect(75 - norm(lerp(corners[0], corners[1], 0.5))).toBeGreaterThan(3.5);
+    for (const p of follow('part', corners, true)) expect(norm(p)).toBeGreaterThan(74.8);
+    for (const p of follow('part', ring(69, 28, 4), true)) expect(norm(p)).toBeLessThan(69.01);
   });
 });

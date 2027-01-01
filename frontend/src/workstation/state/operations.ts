@@ -4,7 +4,7 @@
  * Operations whose parameters fully describe them can be run again on changed anatomy.
  */
 import { create } from 'zustand';
-import type { FlapPose, HandState, Matrix4Elements, OperationMetric, PlanStage, StageKind, StageObject } from '@/lib/api/types';
+import type { FlapPose, HandState, Matrix4Elements, Operation, OperationMetric, PlanStage, StageKind, StageObject } from '@/lib/api/types';
 import { toast } from '@/components/ui';
 import { ApiError } from '@/lib/api/client';
 import { GeometryError } from '@/lib/geometry/contract';
@@ -20,7 +20,7 @@ import { tissueOf, type Tissue } from './anatomy';
 import { findMesh, isReserved, OWNER_ONLY, useCase } from './case';
 import { finalId, withFinalIds } from './ids';
 import { addMesh, addVersion, caseVersion, changePlan, currentStage, planData, setByHand, usePlan, type NewMesh, type PlanDocument } from './plan';
-import { clearAdjusted, createStage, exchangeVersion, handOf, markAdjusted, mergeUpdated, newId, now, placeByHand, STAGE_KINDS, stageIndex, updateObject, updateStage } from './plan-data';
+import { clearAdjusted, createStage, exchangeVersion, handOf, isReshaped, markAdjusted, mergeUpdated, newId, now, placeByHand, STAGE_KINDS, stageIndex, updateObject, updateStage } from './plan-data';
 import { whyNotChange, whyNotEverywhere } from './protected';
 import { CHANGED, objectIn, sayWhere, stageNow, stepHere, stillShown, type Shown } from './target';
 import { useUi } from './ui';
@@ -67,6 +67,8 @@ export interface OperationContext {
   mesh(meshId: string): Promise<MeshData>;
   name(meshId: string): string;
   structure(meshId: string): string;
+  /** The operations of the plan before this one. Left out where nothing is known about them */
+  before?: readonly Operation[];
 }
 export interface OperationType<P = Record<string, unknown>> {
   type: string;
@@ -167,7 +169,7 @@ export async function stoppable<R>(what: string, task: (going: () => void) => Pr
  * `read` collects the structures whose surface the operation asks for. With `going`, an operation
  * that was stopped does not get to the next one, also when it carries on after an error.
  */
-export function contextFor(objects: StageObject[], read?: Set<string>, going?: () => void): OperationContext {
+export function contextFor(objects: StageObject[], read?: Set<string>, going?: () => void, before?: readonly Operation[]): OperationContext {
   const cache = new Map<string, Promise<MeshData>>();
   const find = (meshId: string) => {
     const object = objects.find((o) => o.mesh_id === meshId);
@@ -193,6 +195,7 @@ export function contextFor(objects: StageObject[], read?: Set<string>, going?: (
     },
     name: (meshId) => findMesh(meshId)?.name ?? 'Structure',
     structure: (meshId) => findMesh(meshId)?.structure ?? 'custom',
+    before,
   };
 }
 
@@ -213,7 +216,8 @@ export async function runOperation<P extends object>(operation: OperationType<P>
     const stage = here();
     const wanted = withFinalIds(params);
     const read = new Set<string>();
-    const result = await operation.run(contextFor(stage.objects, read, going), wanted);
+    const { stages } = planData();
+    const result = await operation.run(contextFor(stage.objects, read, going, stages.slice(0, stages.findIndex((s) => s.id === stage.id) + 1).flatMap((s) => s.operations)), wanted);
     going();
     touchedBy(result).forEach((id) => read.add(id));
     await commit(operation.type, { step, ...result, params: { ...(wanted as Record<string, unknown>), ...result.params } }, stage.id, stage.objects.filter((o) => read.has(o.mesh_id)));
@@ -367,6 +371,8 @@ export async function commit(type: string, outcome: OperationResult, stageId = c
   return next;
 }
 
+/** Why a flap cannot be turned that an operation has changed since: the fold starts from the flap as it was cut. */
+export const CHANGED_FLAP = 'This flap was changed after it was turned back. Turned again, it would lose that change. Undo the change, turn the flap, and then change it.';
 /**
  * Folds a flap further open or closed. The flat shape it was cut with is never changed. The fold
  * belongs to the step it was made in, also when another step is shown by the time it is computed.
@@ -376,6 +382,7 @@ export async function refold(meshId: string, change: Partial<FlapFold>, stageId:
   const object = stage && objectIn(stage, meshId);
   if (!object?.flap) return;
   notLocked(stage!, [object.mesh_id]);
+  if (isReshaped(planData().stages, object.version_id)) throw new Error(CHANGED_FLAP);
   const { rest_version_id, ...before } = object.flap;
   const fold = { ...before, ...change };
   const rest = await session().meshes.load({ id: rest_version_id, triangle_count: 0 }, 0);
@@ -396,7 +403,7 @@ export async function refold(meshId: string, change: Partial<FlapFold>, stageId:
  * Sets by hand again what had been set by hand before: versions and positions, and the folds of
  * flaps. The hinge of a flap comes from the cut as it is now; angle and bend are the ones chosen.
  */
-async function applyHand(stage: PlanStage, hand: HandState[] | undefined, made: StageObject[]): Promise<PlanStage> {
+async function applyHand(stage: PlanStage, hand: HandState[] | undefined, made: StageObject[], earlier: PlanStage[]): Promise<PlanStage> {
   if (!hand) return stage;
   let next = placeByHand(stage, hand, (meshId) => baseVersion(meshId));
   for (const { mesh_id: meshId, fold } of hand) {
@@ -404,6 +411,7 @@ async function applyHand(stage: PlanStage, hand: HandState[] | undefined, made: 
     if (!fold || !object?.flap) continue;
     if (object.flap.angle_deg !== fold.angle_deg || object.flap.bend_radius_mm !== fold.bend_radius_mm) {
       const { rest_version_id, ...cut } = object.flap;
+      if (isReshaped([...earlier, next], object.version_id)) throw new Error(`Step ${earlier.length + 1}, “${stage.name}”: ${findMesh(meshId)?.name ?? 'The flap'} was changed in a step before, after it was turned back. Turned further here, it would lose that change. No step was updated. Undo that change, or delete this step and make it again, then update.`);
       const pose = { ...cut, ...fold };
       // When the cut itself was not computed again, the flap folded like this exists already.
       const same = made.find((o) => o.mesh_id === meshId && o.flap?.rest_version_id === rest_version_id && o.flap.angle_deg === fold.angle_deg && o.flap.bend_radius_mm === fold.bend_radius_mm);
@@ -499,11 +507,12 @@ export async function updateFollowing(fromStageId: string): Promise<{ updated: s
         }),
       };
       for (const operation of stage.operations) {
-        next = await applyHand(next, operation.hand, stage.objects);
-        const result = await operationType(operation.type)!.run(contextFor(next.objects, undefined, going), operation.params).catch((error: unknown) => {
+        next = await applyHand(next, operation.hand, stage.objects, stages.slice(0, i));
+        const result = await operationType(operation.type)!.run(contextFor(next.objects, undefined, going, [...stages.slice(0, i), next].flatMap((s) => s.operations)), operation.params).catch((error: unknown) => {
           // What the operation itself refuses ends the update. It is said where that was, and what can be done.
           if (!(error instanceof Error) || error instanceof CallStopped || error instanceof ApiError) throw error;
-          throw new Error(`“${operation.label}” in step ${i + 1}, “${stage.name}”: ${error.message} No step was updated. Move this step, or delete it and make it again, then update.`, { cause: error });
+          const refused = error instanceof GeometryError && error.code !== 'internal';
+          throw new Error(`“${operation.label}” in step ${i + 1}, “${stage.name}”: ${error.message} No step was updated.${refused ? ' Move this step, or delete it and make it again, then update.' : ''}`, { cause: error });
         });
         going();
         const reuse = operation.changes.filter((c) => c.before_version_id === null).map((c) => c.mesh_id);
@@ -516,7 +525,7 @@ export async function updateFollowing(fromStageId: string): Promise<{ updated: s
           }),
         };
       }
-      stages = stages.with(i, await applyHand(next, handOf(stage), stage.objects));
+      stages = stages.with(i, await applyHand(next, handOf(stage), stage.objects, stages.slice(0, i)));
       updated.push(stage.name);
     }
     // The plan may have changed while this was computing: only what was computed is written. Its new

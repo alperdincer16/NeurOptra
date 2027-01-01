@@ -364,10 +364,16 @@ describe('opening a layer', () => {
       const later = await openLayer(cut.rest, flap);
       expect(later.slits).toBe(0);
       expect(later.lostMm3).toBeLessThan(1);
-      // Where the last third of the line is still closed, it depends on how much of the line has to be open.
+      // Where the last third of the line is still closed, that is cut, and only that counts.
       const begun = await openLayer(scalp, { ...line, slits: [{ ...slit, points: line.points.slice(0, Math.round(line.points.length * 0.7)) }], panels: [], ...limits });
-      const slits = async (skin: MeshData, unlessOpen: 'mostly' | 'throughout') => (await openLayer(skin, { ...line, slits: [{ ...slit, unlessOpen }], panels: [], ...limits })).slits;
-      expect([await slits(begun.rest, 'mostly'), await slits(begun.rest, 'throughout'), await slits(cut.rest, 'throughout')]).toEqual([0, 1, 0]);
+      const made = (skin: MeshData, unlessOpen: 'mostly' | 'throughout') => openLayer(skin, { ...line, slits: [{ ...slit, unlessOpen }], panels: [], ...limits });
+      expect((await made(cut.rest, 'throughout')).slits).toBe(0);
+      for (const unlessOpen of ['mostly', 'throughout'] as const) {
+        const rest = await made(begun.rest, unlessOpen);
+        expect(rest.slits, unlessOpen).toBe(1);
+        expect((rest.cutMm + begun.cutMm) / once.cutMm, unlessOpen).toBeCloseTo(1, 1);
+        expect(rest.lostMm3 / once.lostMm3, unlessOpen).toBeLessThan(0.35);
+      }
       // On skin that is closed, and where another cut, 4 mm wide, only crosses the line of 189 mm twice.
       const crossing = onSphere(Array.from({ length: 25 }, (_, i): [number, number] => [i * 5 - 60, 0]), 92, side);
       const crossed = await openLayer(scalp, { ...crossing, slits: [{ points: crossing.points, closed: false, widthMm: 4 }], panels: [], ...limits });
@@ -670,7 +676,7 @@ describe('a structure with a cavity that reaches out of it', () => {
     const way = { path: [[-45, 0, 0], [0, 0, 0]] as Vec3[], entryRadiusMm: 5, targetRadiusMm: 5, channelMm: 4, influence: 3, cut: true };
     const [channel, channelInOpen] = [await retractTissue(reaching, way), await retractTissue(open, way)];
     expect(channel.channelMm3 / channelInOpen.channelMm3).toBeCloseTo(1, 2);
-    const [core, coreOfOpen] = [await debulk(reaching, 2, 3), await debulk(open, 2, 3)];
+    const [core, coreOfOpen] = [await debulk(reaching, 2, [], 3), await debulk(open, 2, [], 3)];
     expect(core.removedMm3 / coreOfOpen.removedMm3).toBeCloseTo(1, 2);
     // The thin place on the other side is as it was
     const walls = ({ positions, indices }: MeshData) => Array.from({ length: indices.length / 3 }, (_, t) => [0, 1, 2].every((k) => positions[3 * indices[3 * t + k]] > 38)).filter(Boolean).length;

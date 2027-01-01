@@ -209,6 +209,32 @@ describe('what a measurement in 3D was taken on', () => {
     expect(last()).toMatchObject({ value: 5, mesh_version_ids: ['brain-v1', 'tumor-v1'] });
   });
 
+  it('closes an area by itself when it was drawn in one go, and leaves one of many clicks to the user', () => {
+    const ring = (n: number): Vec3[] => Array.from({ length: n }, (_, i) => [20 * Math.cos((2 * Math.PI * i) / n), 20 * Math.sin((2 * Math.PI * i) / n), 0]);
+    const area = tool('area');
+    for (const point of ring(24)) {
+      area.down!(onSlice(point));
+      // The hand is not quite still while the button is down.
+      area.move!(onSlice([point[0] * 1.15, point[1] * 1.15, 0]), 1, 1);
+      area.up!(onSlice(point));
+    }
+    expect(currentStage().measurements).toEqual([]);
+    for (let i = 0; i < 48; i++) area.key!({ key: 'Backspace' } as KeyboardEvent);
+    for (const point of ring(24)) {
+      area.down!(onSlice(point));
+      area.up!(onSlice(point));
+    }
+    area.key!({ key: 'Enter' } as KeyboardEvent);
+    expect(currentStage().measurements).toHaveLength(1);
+    expect(last().value).toBeCloseTo(12.42, 2);
+    const [first, ...rest] = ring(24);
+    area.down!(onSlice(first));
+    for (const point of rest) area.move!(onSlice(point), 5, 5);
+    area.up!(onSlice(rest.at(-1)!));
+    expect(currentStage().measurements).toHaveLength(2);
+    expect(last().value).toBeCloseTo(12.42, 2);
+  });
+
   it('says so when an outline encloses nothing of the surface', () => {
     const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
     const patch = vi.spyOn(SURFACE_PATHS, 'patch').mockReturnValue(null);

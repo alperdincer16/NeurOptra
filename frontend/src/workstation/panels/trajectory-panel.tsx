@@ -21,7 +21,7 @@ import { preferTrajectory, removeTrajectory, updateTrajectory } from '../state/o
 import { acpcCoordinates, formatAcPc, type AcPc } from '../state/stereotaxy';
 import { options, setOptions, useOptions } from '../state/tool-options';
 import { setView, useView, view } from '../state/view';
-import { addBend, fitImplant, straighten } from '../tools/trajectory';
+import { addBend, fitImplant, movePoint, straighten } from '../tools/trajectory';
 import { chooseTool } from '../tools/choose';
 import { session } from '../session';
 import { endoscope, lookAlong, microscope } from '../views/look';
@@ -69,7 +69,7 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
   const failed = !analysis && last?.status === 'error' && last.key === analysisKey(measured, stage);
   const angles = pathAngles(t.points);
   const straight = t.points.length === 2;
-  const setPoint = (index: number, point: Vec3) => updateTrajectory(t.id, { points: fitImplant({ points: t.points.with(index, point), implant: t.implant }) }, index ? 'Move target' : 'Move entry', false);
+  const setPoint = (index: number, point: Vec3) => movePoint(t, index, point);
   const center = tumorCenter(t.points[t.points.length - 1]);
   const editing = ['trajectory', 'screw', 'electrode'].includes(tool);
   const critical = analysis?.structures.filter((s) => s.critical && cutsInto(s)) ?? [];

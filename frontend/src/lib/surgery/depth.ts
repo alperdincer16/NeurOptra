@@ -36,6 +36,20 @@ export function depthFrom(back: readonly (readonly [number, number])[], bridgeMm
   return i < 0 ? 0 : back[i][1];
 }
 
+/**
+ * The first wall on a line of sight: from where the line enters the first of the structures to
+ * where it leaves the last one that follows within BRIDGE_MM. `stretches`: the parts of the line
+ * inside the structures, by distance from the viewer, in any order. Null when there are none.
+ */
+export function firstWall(stretches: readonly (readonly [number, number])[]): [number, number] | null {
+  let wall: [number, number] | null = null;
+  for (const [from, to] of stretches.toSorted((a, b) => a[0] - b[0])) {
+    if (wall && from - wall[1] > BRIDGE_MM) break;
+    wall = wall ? [wall[0], Math.max(wall[1], to)] : [from, to];
+  }
+  return wall;
+}
+
 interface Probe {
   depth: number;
   /** Out of the structure, where the line entered it; null for a point that is not inside */
@@ -111,6 +125,17 @@ export function burrDepth(tool: ToolSolid, axis: Vec3, before: readonly MeshData
     }
   }
   return deepest;
+}
+
+/**
+ * How far a burr reaches along the drill below the surface that it touches at `point`, as far as
+ * that is flat: on a slope more than square to it, and with a flat end more than with a round one.
+ */
+export function reachBelow(tool: ToolSolid, axis: Vec3, point: Vec3, normal: Vec3): number {
+  const drill = normalize(axis);
+  const square = endsOf(tool).map((end) => dot(sub(point, deepestOn(end, normal, drill) ?? end.center), normal));
+  // Where the line of sight only grazes the bone, the burr is not drawn back any farther.
+  return Math.max(0, ...square) / Math.max(0.2, -dot(normal, drill));
 }
 
 /** Depths agree to this; coordinates are kept in single precision */

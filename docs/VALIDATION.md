@@ -134,9 +134,9 @@ Tests compare these figures with shapes for which they can be calculated by hand
 * Unless it is set to the selected structure, the drill removes bone only. The tumor tools remove tumor, and
   with it the brain and edema in the same place, if these are shown and not locked. Other tissue behind a tool
   is not touched and not warned about.
-* The depth limit of the drill counts along the line of sight in the 3D view. Parts of the bone that overlap
-  count as one bone. After a new press through an opening it counts from the surface behind it that was pressed.
-  On slices there is none.
+* In the 3D view, the drill removes only the first wall of bone on the line of sight. Parts of the bone that
+  overlap, or that follow each other within 8 mm, count as one wall, so that diploe and air cells do not end it. The
+  depth limit counts from the surface of this wall. On slices there is neither.
 * Muscle and scalp flaps are single layers. Fascial planes are not modeled: the superficial layer of the
   interfascial technique has a constant thickness that the user sets, and is not a plane found in the images.
 * Where a surface curves much more across an incision than along it, as on the neck, the skin beside a wound that

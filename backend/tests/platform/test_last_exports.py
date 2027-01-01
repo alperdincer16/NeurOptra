@@ -480,7 +480,7 @@ def test_the_parts_of_a_joined_surface_keep_their_colors(alice):
 def test_a_report_says_how_a_retraction_moves_tissue(planned: Planned, kind):
     """It said that tissue does not deform when it is retracted, which the tool does."""
     text = " ".join(planned.pages(kind, sections=["summary"]))
-    assert "retraction moves tissue aside by geometric rules" in text and "touched, retracted" not in text
+    assert "pushed aside, by geometric rules" in text and "does not deform" not in text
 
 
 def test_the_record_of_a_picture_with_two_steps_names_both(alice):

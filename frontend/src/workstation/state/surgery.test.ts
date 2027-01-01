@@ -12,7 +12,7 @@ import { surgeryOps } from '@/lib/surgery/worker-ops';
 import { frameMatrix, IDENTITY, scale } from '@/lib/vec';
 import { useCase } from './case';
 import type { OperationContext, OperationResult } from './operations';
-import { carveAgain, craniotomy, incise, laminectomy, makeCorridor, packTools, reflection, resect, tissueAround, type CarveParams, type CraniotomyParams, type IncisionParams, type LaminectomyParams, type ResectParams } from './surgery';
+import { carveAgain, craniotomy, incise, laminectomy, makeCorridor, openDura, packTools, reflection, resect, tissueAround, type CarveParams, type CraniotomyParams, type IncisionParams, type LaminectomyParams, type ResectParams } from './surgery';
 
 // The operations run here with the functions the worker serves, in this thread, and without a store of surfaces.
 vi.mock('../session', async (original) => {
@@ -111,6 +111,16 @@ describe('resection of a tumor whose own parts share space', () => {
   });
 });
 
+describe('resection of a tumor that lies in the corridor as a whole', () => {
+  it('takes all of it out', async () => {
+    const parts = { tumor: { structure: 'tumor', mesh: icosphere(8, 12) } };
+    const result = await resect.run(step(parts), { meshId: 'tumor', method: 'exposed', rimMm: 0, corridor: { path: [[0, 0, 60], [0, 0, 0]], entryRadiusMm: 12, targetRadiusMm: 12 }, around: [] });
+    expect(result).toMatchObject({ label: 'Resect exposed part of tumor', removed: ['tumor'], changes: [] });
+    expect(value(result, 'resected')).toBeCloseTo(volume(parts.tumor.mesh) / 1000, 6);
+    expect(volume(result.created![0].mesh)).toBeCloseTo(volume(parts.tumor.mesh), 3);
+  });
+});
+
 describe('corridor through structures that overlap', () => {
   const corridor = { path: [[0, 0, 60], [0, 0, 0]] as Vec3[], entryRadiusMm: 5, targetRadiusMm: 5, method: 'corticectomy' as const, channelMm: 0, influence: 0, follow: [] };
   /** Volume a cylinder of 5 mm radius around the z axis has in common with solids of revolution of these heights. */
@@ -147,6 +157,59 @@ describe('corridor through structures that overlap', () => {
     const apart = { brain: { structure: 'brain', mesh: icosphere(12, 12, [0, 0, 15]) }, cerebellum: { structure: 'cerebellum', mesh: icosphere(12, 12, [0, 0, 42]) } };
     const two = await makeCorridor.run(step(apart), { ...corridor, targets: ['brain', 'cerebellum'] });
     expect(value(two, 'removed')).toBeCloseTo(value(two, 'removed:brain')! + value(two, 'removed:cerebellum')!, 6);
+  });
+
+  it('does not count the place of a tumor as brain or edema, nor that of its cavity', async () => {
+    // As in an automatic segmentation: the brain is one filled body, with the edema and the tumor in it.
+    const at: Vec3 = [0, 0, 20];
+    const parts: Record<string, Part> = { brain: { structure: 'brain', mesh: icosphere(40, 30) }, edema: { structure: 'edema', mesh: icosphere(14, 20, at) }, tumor: { structure: 'tumor', mesh: icosphere(10, 20, at), name: 'Tumor' } };
+    const toTumor = { ...corridor, path: [[0, 0, 60], at] as Vec3[], targets: ['brain', 'edema'] };
+    const above = (radius: number) => (rho: number) => 20 + Math.sqrt(radius * radius - rho * rho);
+    const brainMm3 = inCylinder((rho) => brainTop(rho) - above(10)(rho));
+    const edemaMm3 = inCylinder((rho) => above(14)(rho) - above(10)(rho));
+    const ratio = (result: OperationResult, key: string, expected: number) => (value(result, key)! * 1000) / expected;
+    const note = 'What is removed in the place of a tumor or its cavity is not counted as brain or edema.';
+    const check = (result: OperationResult, what: string) => {
+      for (const [key, expected] of [['removed:brain', brainMm3], ['removed:edema', edemaMm3], ['removed', brainMm3]] as const) {
+        expect(ratio(result, key, expected), `${what}, ${key}`).toBeGreaterThan(0.97);
+        expect(ratio(result, key, expected), `${what}, ${key}`).toBeLessThan(1.03);
+      }
+      expect(result.notes, what).toEqual([note]);
+    };
+    const shown = step(parts);
+    check(await makeCorridor.run(shown, toTumor), 'tumor shown');
+    const hidden = step(parts);
+    hidden.objects = hidden.objects.map((o) => ({ ...o, visible: o.mesh_id !== 'tumor' }));
+    check(await makeCorridor.run(hidden, toTumor), 'tumor hidden');
+    // Taken out while brain and edema were hidden: they still fill the cavity.
+    check(await makeCorridor.run(step(after(parts, await resect.run(step(parts), { meshId: 'tumor', method: 'complete', rimMm: 0, corridor: null, around: [] }))), toTumor), 'cavity');
+    // The slit of a retraction, and the aspirator held on the brain
+    const slit = await makeCorridor.run(step(parts), { ...toTumor, method: 'retraction', channelMm: 8, influence: 3 });
+    const whole = await makeCorridor.run(step({ brain: parts.brain, edema: parts.edema }), { ...toTumor, method: 'retraction', channelMm: 8, influence: 3 });
+    const shareOfTumor = (Math.PI * 16 * (10 + 4)) / 1000;
+    expect(value(whole, 'removed:brain')! - value(slit, 'removed:brain')!).toBeGreaterThan(shareOfTumor * 0.85);
+    expect(value(slit, 'removed')).toBeCloseTo(value(slit, 'removed:brain')!, 3);
+    const strokes = packTools([{ kind: 'capsule', a: [0, 0, 45], b: at, radius: 5 }]);
+    const aspirated = await carveAgain.run(step(parts), { targets: ['brain'], label: 'Aspirate brain', strokes, around: [] });
+    const held = inCylinder((rho) => Math.min(brainTop(rho), 45 + Math.sqrt(25 - rho * rho)) - above(10)(rho));
+    expect(ratio(aspirated, 'removed', held)).toBeGreaterThan(0.97);
+    expect(ratio(aspirated, 'removed', held)).toBeLessThan(1.03);
+    // The tumor that is aspirated counts as a whole, and so does brain in which there is none.
+    expect(ratio(await carveAgain.run(step(parts), { targets: ['tumor'], label: 'Aspirate tumor', strokes, around: [] }), 'removed', inCylinder((rho) => Math.sqrt(100 - rho * rho) + Math.sqrt(25 - rho * rho)))).toBeGreaterThan(0.95);
+    expect((await carveAgain.run(step({ brain: parts.brain }), { targets: ['brain'], label: 'Aspirate brain', strokes, around: [] })).notes).toEqual([]);
+    // An open tumor encloses no place that could be left out. That is said.
+    const { positions, indices } = parts.tumor.mesh;
+    const open = await makeCorridor.run(step({ ...parts, tumor: { ...parts.tumor, mesh: { positions, indices: indices.slice(3) } } }), toTumor);
+    expect(open.notes).toEqual(['The surface of Tumor is open. The figures can count its place as brain or edema.']);
+  });
+
+  it('says how much tissue a retraction leaves in the corridor where the path bends', async () => {
+    const brain: Record<string, Part> = { brain: { structure: 'brain', mesh: icosphere(60, 32) } };
+    const notes = async (...target: Vec3[]) => (await makeCorridor.run(step(brain), {
+      path: [[0, 0, 62], ...target], entryRadiusMm: 9, targetRadiusMm: 9, method: 'retraction', channelMm: 2, influence: 3, targets: ['brain'], follow: [],
+    })).notes!.filter((note) => note.startsWith('The corridor is not free'));
+    expect(await notes([0, 0, 20])).toEqual([]);
+    expect(await notes([0, 0, 35], [25, 0, 35])).toEqual([expect.stringMatching(/^The corridor is not free where its path bends: 1\.\d+ mL of tissue still lies in it\.$/)]);
   });
 
   it('says what the slit of a retraction takes from each structure, and nothing for one that is only pushed aside', async () => {
@@ -213,6 +276,27 @@ describe('resection cavity', () => {
     expect(solidProblems(cavities(parts)[0].mesh)).toEqual([]);
     expect(volume(cavities(parts)[0].mesh)).toBeCloseTo(volume(tumor), 0);
   });
+
+  it('does not count as the outside of the tumor when that is hollowed out further', async () => {
+    const whole: Record<string, Part> = { tumor: { structure: 'tumor', mesh: icosphere(20, 24) } };
+    const debulk = (parts: Record<string, Part>, rimMm: number) => resect.run(step(parts), { meshId: 'tumor', method: 'debulk', rimMm, corridor: null, around: [] });
+    /** Volume of a rim around a ball with a radius of 20 mm */
+    const rim = (mm: number) => (4 / 3) * Math.PI * (20 ** 3 - (20 - mm) ** 3);
+    const innermost = ({ positions: p }: MeshData) => Math.min(...Array.from({ length: p.length / 3 }, (_, i) => Math.hypot(p[i * 3], p[i * 3 + 1], p[i * 3 + 2])));
+    const twice = after(whole, await debulk(whole, 10));
+    const thinner = after(twice, await debulk(twice, 3));
+    expect(volume(thinner.tumor.mesh) / rim(3)).toBeCloseTo(1, 1);
+    // One rim, and not another one that floats in the cavity: all of it lies in the outer 3 mm.
+    expect(innermost(thinner.tumor.mesh)).toBeGreaterThan(16.5);
+    expect(volume(thinner.tumor.mesh) + Object.values(thinner).filter((part) => part.structure === 'cavity').reduce((sum, part) => sum + volume(part.mesh), 0)).toBeCloseTo(volume(whole.tumor.mesh), 0);
+    await expect(debulk(thinner, 5)).rejects.toThrow('What is left lies in a rim of 5 mm, so nothing was removed. Choose a thinner rim.');
+
+    // After a pit from the outside to the middle, the rim is left where the surface of the tumor was, and not along the pit.
+    const pit = after(whole, await carveAgain.run(step(whole), strokes(ball([0, 0, 20], 5), ball([0, 0, 12], 5), ball([0, 0, 4], 5))));
+    const hollow = after(pit, await debulk(pit, 3));
+    expect(innermost(hollow.tumor.mesh)).toBeGreaterThan(16.5);
+    expect(volume(hollow.tumor.mesh)).toBeLessThan(rim(3));
+  }, 90_000);
 
   it('is not made for bone or brain', async () => {
     const result = await carveAgain.run(step({ brain: { structure: 'brain', mesh: tumor } }), { ...strokes(ball([0, 0, 15], 6)), targets: ['brain'] });
@@ -468,6 +552,19 @@ describe('opening of a craniotomy', () => {
   });
 });
 
+describe('the dura opened where it was opened before', () => {
+  it('gives no second flap: nothing is left inside the outline', async () => {
+    const parts: Record<string, Part> = { dura: { structure: 'dura', mesh: shell(78.5, 77.5), name: 'Dura' } };
+    const { line, normals } = onSphere(openingOutline('circle', 40, 40, 48), 78.5);
+    for (const params of [{ kind: 'flap', line: line.slice(3, 46), normals: normals.slice(3, 46) }, { kind: 'remove', line, normals }] as const) {
+      const dura = { meshId: 'dura', arms: [], angleDeg: 130, bendMm: 4, ...params, line: [...params.line], normals: [...params.normals] };
+      const first = await openDura.run(step(parts), dura);
+      expect(volume(first.created![0].mesh), params.kind).toBeGreaterThan(1000);
+      await expect(openDura.run(step(after(parts, first)), dura), params.kind).rejects.toThrow('The outline does not reach Dura.');
+    }
+  });
+});
+
 describe('burr holes', () => {
   it('store how much of the bone they open, also without an outline', async () => {
     const skull = { skull: { structure: 'skull', mesh: shell(85, 79) } };
@@ -603,6 +700,19 @@ describe('flap along an incision', () => {
         expect(volume(result.created![i].mesh) / volume(once.created![i].mesh), `${change.meshId} flap`).toBeCloseTo(1, 2);
       });
     }
+  });
+
+  it('gives no thickness where nothing shows the inner side of the layer', async () => {
+    // A filled head without a skull: the cut ends 30 mm deep, which says nothing about the skin.
+    const filled = { scalp: { structure: 'scalp', mesh: icosphere(92, 40), name: 'Scalp' } };
+    const result = await incise.run(step(filled), { ...incision, layers: ['scalp'], flap: true });
+    expect(value(result, 'layer_thickness')).toBeUndefined();
+    expect(result.notes).toEqual(['The cut ends 30 mm deep: neither Scalp nor a skull below it shows where the layer ends. Its thickness is not given.']);
+    // A skull that lies under a part of the flap only
+    const half = (await surgeryOps.removeTools([shell(86, 80)], [{ kind: 'box', matrix: [200, 0, 0, 0, 0, 200, 0, 0, 0, 0, 200, 0, 100, 0, 0, 1] }])).parts[0];
+    const partly = await incise.run(step({ ...filled, skull: { structure: 'skull', mesh: (half as { mesh: MeshData }).mesh } }), { ...incision, layers: ['scalp'], flap: true });
+    expect(value(partly, 'layer_thickness')).toBeUndefined();
+    expect(partly.notes![0]).toMatch(/^The cut ends 30 mm deep in places: /);
   });
 
   it('ends at the skull where the skin is one filled body, also when it is reflected later', async () => {

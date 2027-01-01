@@ -1,8 +1,9 @@
 /** The keys, as the window hears them while the workstation is open. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Measurement, Series, Trajectory } from '@/lib/api/types';
+import type { Measurement, Series } from '@/lib/api/types';
 import { useShortcuts } from './shortcuts';
 import { useCase } from './state/case';
+import { addTrajectory } from './state/objects';
 import { changeStage, currentStage, openPlan, undo } from './state/plan';
 import { useUi } from './state/ui';
 import { frameOf, resetView, setView, view } from './state/view';
@@ -132,23 +133,27 @@ it('the keys for the panels bring the controls back with that panel open', () =>
   }
 });
 
-it('Delete takes the margins that were kept from a path along, as its menu does', () => {
-  const path = (id: string) => ({ id, name: id, entry: [0, 0, 0], target: [0, 0, 9] }) as unknown as Trajectory;
-  const value = (id: string, trajectory_id: string | null) => ({ id, kind: 'margin', label: id, trajectory_id }) as unknown as Measurement;
-  const left = () => [currentStage().trajectories.map((t) => t.id), currentStage().measurements.map((m) => m.id)];
-  changeStage('Plan', (stage) => ({ ...stage, trajectories: [path('a'), path('b')], measurements: [value('of a', 'a'), value('of b', 'b'), value('distance', null)] }));
-  setView({ selectedTrajectory: 'a' });
-  press('Delete');
-  expect(left()).toEqual([['b'], ['of b', 'distance']]);
-  expect(view().selectedTrajectory).toBeNull();
-  undo();
-  expect(left()).toEqual([['a', 'b'], ['of a', 'of b', 'distance']]);
+describe('the Delete key', () => {
+  const margin = (id: string, trajectory_id?: string) => ({ id, type: trajectory_id ? 'clearance' : 'distance', label: id, points: [], value: 1, unit: 'mm', trajectory_id }) as unknown as Measurement;
+  const left = () => [currentStage().trajectories, currentStage().measurements].map((list) => list.map((one) => one.id));
 
-  setView({ selectedTrajectory: null, selectedMeasurement: 'distance' });
-  press('Delete');
-  expect(left()).toEqual([['a', 'b'], ['of a', 'of b']]);
-  useCase.setState({ readOnly: true });
-  setView({ selectedTrajectory: 'b' });
-  press('Delete');
-  expect(left()[0]).toEqual(['a', 'b']);
+  it('removes a path with the margins that were kept from it, and a measurement that is selected', () => {
+    const path = addTrajectory({ points: [[0, 0, 60], [0, 0, 0]] });
+    changeStage('Keep', (stage) => ({ ...stage, measurements: [margin('a', path.id), margin('b', path.id), margin('c'), margin('d')] }));
+    setView({ selectedTrajectory: path.id, selectedMeasurement: 'b' });
+    press('Delete');
+    expect(left()).toEqual([[], ['c', 'd']]);
+    expect(view()).toMatchObject({ selectedTrajectory: null, selectedMeasurement: null });
+    setView({ selectedMeasurement: 'c' });
+    press('Delete');
+    expect(left()).toEqual([[], ['d']]);
+    undo();
+    undo();
+    expect(left()).toEqual([[path.id], ['a', 'b', 'c', 'd']]);
+
+    useCase.setState({ readOnly: true });
+    setView({ selectedTrajectory: path.id });
+    press('Delete');
+    expect(left()).toEqual([[path.id], ['a', 'b', 'c', 'd']]);
+  });
 });

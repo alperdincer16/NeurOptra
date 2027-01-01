@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast, useToasts } from '@/components/ui/feedback';
 import type { StageKind } from '@/lib/api/types';
+import { GeometryError } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { mergeMeshes as joined } from '@/lib/geometry/parts';
 import { connect, type WorkerLike } from '@/lib/geometry/rpc';
@@ -43,10 +44,10 @@ const forgiving = defineOperation<{ id: string }>({
 const reaching = Object.assign(defineOperation<{ id: string }>({
   type: 'test-reaching', replayable: true,
   async run(context, { id }) {
-    if (reaching.refusal) throw new Error(reaching.refusal);
+    if (reaching.refusal) throw reaching.refusal;
     return { label: 'Reach', changes: [{ meshId: id, mesh: { ...(await context.mesh(id)) } }] };
   },
-}), { refusal: null as string | null });
+}), { refusal: null as Error | null });
 
 let asked: string[] = [];
 /**
@@ -155,10 +156,17 @@ describe('a calculation that the user waits for', () => {
     }
     place(anatomy.id, 'tumor', { transform: translation([5, 0, 0]) });
     const before = planData();
-    reaching.refusal = 'The cut does not reach Tumor.';
+    reaching.refusal = new GeometryError('empty_result', 'The cut does not reach Tumor.');
     expect(await updateFollowing(anatomy.id)).toBeNull();
     const why = '“Reach” in step 2, “First”: The cut does not reach Tumor. No step was updated. Move this step, or delete it and make it again, then update.';
     expect(toast.error).toHaveBeenCalledExactlyOnceWith('Updating the following steps did not work', expect.objectContaining({ message: why }));
+    expect(planData()).toBe(before);
+    // Where the calculation itself failed, moving the step or making it again is no remedy.
+    for (const error of [new GeometryError('internal', 'The solid modeling component could not be loaded. Check the connection and try again.'), new Error('The surface could not be loaded.')]) {
+      reaching.refusal = error;
+      expect(await updateFollowing(anatomy.id)).toBeNull();
+      expect(vi.mocked(toast.error).mock.calls.at(-1)![1]).toMatchObject({ message: `“Reach” in step 2, “First”: ${error.message} No step was updated.` });
+    }
     expect(planData()).toBe(before);
     reaching.refusal = null;
     expect(await updateFollowing(anatomy.id)).toMatchObject({ updated: ['First', 'Second'] });

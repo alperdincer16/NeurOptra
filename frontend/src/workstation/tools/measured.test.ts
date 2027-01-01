@@ -8,7 +8,7 @@ const MESHES = [mesh('brain', 'Brain'), mesh('skull', 'Skull'), mesh('tumor', 'T
 const at = (x = 0): Matrix4Elements => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1];
 /** What the step shows of each structure, and where: in its own place unless `moved` says how far to the right. */
 const step = (versions: Record<string, string>, moved: Record<string, number> = {}, ...trajectories: Trajectory[]): PlanStage =>
-  ({ objects: Object.entries(versions).map(([mesh_id, version_id]) => ({ mesh_id, version_id, transform: at(moved[mesh_id]) })), trajectories }) as unknown as PlanStage;
+  ({ objects: Object.entries(versions).map(([mesh_id, version_id]) => ({ mesh_id, version_id, visible: true, transform: at(moved[mesh_id]) })), trajectories }) as unknown as PlanStage;
 /** A measurement of reconstructed anatomy, from before the places were stored */
 const on = (...mesh_version_ids: string[]): Measurement => ({ type: 'distance', basis: 'original', source: 'model', mesh_version_ids }) as unknown as Measurement;
 const said = (m: Measurement, now: PlanStage) => measuredOn(m, now, MESHES);
@@ -87,6 +87,19 @@ describe('what a measurement was taken on', () => {
     expect(said(exposure, step(versions, { skull: 25 }))).toEqual({ names: ['Tumor'], doubt: 'Out of date: a structure that can be in the way (Skull) has been moved since.' });
     expect(said(exposure, step({ ...versions, brain: 'brain-resected' })).doubt).toBe('Out of date: a structure that can be in the way (Brain) has changed since.');
     expect(said(exposure, step({ tumor: 'tumor-v2', brain: 'brain-v1' })).doubt).toBe('Out of date: a structure that can be in the way (Skull) was deleted since.');
+    // Hidden structures count as removed, so the figure is another one when more or less of them is shown.
+    const hide = (now: PlanStage, ...ids: string[]): PlanStage => ({ ...now, objects: now.objects.map((o) => ({ ...o, visible: !ids.includes(o.mesh_id) })) });
+    expect(said(exposure, hide(step(versions), 'skull')).doubt).toBe('Out of date: a structure that can be in the way (Skull) was hidden since.');
+    expect(said(exposure, hide(step(versions), 'tumor')).doubt).toBeNull();
+    const more = { ...versions, other: 'other-v1' };
+    const saidWith = (now: PlanStage, other: Partial<Mesh>) => {
+      const meshes = [...MESHES, { ...mesh('other', 'Muscle'), ...other }];
+      useCase.setState({ meshes });
+      return measuredOn(exposure, now, meshes).doubt;
+    };
+    expect(saidWith(step(more), { structure: 'muscle' })).toBe('Out of date: a structure that can be in the way (Muscle) was shown since.');
+    expect(saidWith(hide(step(more), 'other'), { structure: 'muscle' })).toBeNull();
+    expect(saidWith(step(more), { structure: 'cavity' })).toBeNull();
     // The target itself comes first
     expect(said(exposure, step(versions, { skull: 25, tumor: 5 })).doubt).toBe('Out of date: the structure has been moved since.');
   });

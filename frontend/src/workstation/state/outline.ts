@@ -18,7 +18,7 @@ import { sayLocked } from './edit';
 import { finalId } from './ids';
 import { runOperation } from './operations';
 import { onFinalIds, currentStage, isSimulated, planData, stageObjectOf } from './plan';
-import { craniotomy, cutMuscle, detachMuscle, incise, objectsOf, openDura, reflection, type IncisionParams, type MuscleParams } from './surgery';
+import { craniotomy, cutMuscle, detachMuscle, incise, objectsOf, openDura, reflection, type IncisionParams } from './surgery';
 import { options, type ToolOptions } from './tool-options';
 import { setView } from './view';
 
@@ -304,12 +304,6 @@ function selectPiece(meshId: string, before: string[]): void {
 }
 
 const doneSoFar = (): Operation[] => planData().stages.slice(0, planData().stages.indexOf(currentStage()) + 1).flatMap((stage) => stage.operations);
-/** Lines along which a muscle was cut up to this step */
-const muscleCuts = (meshId: string): MuscleParams['cuts'] =>
-  doneSoFar().filter((op) => op.type === cutMuscle.type && op.changes.some((c) => finalId(c.mesh_id) === finalId(meshId))).map(({ params }) => {
-    const { line, widthMm } = params as unknown as IncisionParams;
-    return { line, widthMm };
-  });
 
 export async function applyOutline(): Promise<boolean> {
   const draft = outlineDraft();
@@ -331,7 +325,7 @@ export async function applyOutline(): Promise<boolean> {
   } else if (tool === 'muscle') {
     const { technique, layerMm, angleDeg, bendRadiusMm } = o.muscle;
     const outward = normalize(normals.reduce(add));
-    done = await runOperation(detachMuscle, { meshId, hinge: [line[0], line[line.length - 1]], outward, free: draft.free, technique, layerMm, angleDeg, bendMm: bendRadiusMm, cuts: muscleCuts(meshId) }, 'Detaching the muscle');
+    done = await runOperation(detachMuscle, { meshId, hinge: [line[0], line[line.length - 1]], outward, free: draft.free, technique, layerMm, angleDeg, bendMm: bendRadiusMm }, 'Detaching the muscle');
   } else if (tool === 'craniotomy') {
     const { kerfMm, burrDiameterMm, maxDepthMm, flap, liftMm } = o.craniotomy;
     done = await runOperation(craniotomy, { meshId, line, normals, kerfMm, burrHoles: draft.burrHoles, burrDiameterMm, maxDepthMm, flap, liftMm }, draft.line.length ? 'Cutting the bone flap' : 'Drilling');

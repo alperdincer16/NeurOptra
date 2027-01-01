@@ -10,9 +10,11 @@ import { hasSession, session } from '../session';
 import { mainScene } from '../views/panes';
 import { worldMesh } from './analysis';
 import { findMesh } from './case';
+import { remapIds } from './ids';
+import { canHide } from './kept';
 import { addMeasurement } from '../tools/basic';
 import { takenOn } from '../tools/measured';
-import { currentStage, stageObjectOf, usePlan } from './plan';
+import { currentStage, onFinalIds, stageObjectOf, usePlan } from './plan';
 import { useView, view } from './view';
 
 export interface Exposure {
@@ -37,8 +39,9 @@ const eyeOf = (camera: CameraState): { eye: Vec3 } | { direction: Vec3 } => (cam
 const seenFrom = (camera: CameraState): [string, number[]] =>
   camera.orthographic ? ['direction', viewDirection(camera).map((v) => Math.round(v * 100_000))] : ['eye', camera.position.map((v) => Math.round(v * 100))];
 
+/** The target counts also while it is hidden: it is measured where the step has it. */
 export const exposureKey = (targetId: string, camera: CameraState | null = mainScene()?.camera() ?? view().camera): string =>
-  JSON.stringify([targetId, currentStage().objects.filter((o) => o.visible).map((o) => [o.version_id, o.transform.join()]), camera && seenFrom(camera)]);
+  JSON.stringify([targetId, currentStage().objects.filter((o) => o.visible || o.mesh_id === targetId).map((o) => [o.version_id, o.transform.join()]), camera && seenFrom(camera)]);
 
 /** The panel follows the step, but not the movements of the camera. This tells it when the result no longer holds, and when it does again. */
 function check(): void {
@@ -49,10 +52,15 @@ function check(): void {
 }
 useView.subscribe((s, before) => s.camera !== before.camera && check());
 usePlan.subscribe((s, before) => s.document !== before.document && check());
+/** Saving gives structures and surfaces other ids. What was measured on them still holds. */
+onFinalIds((map) => {
+  const { result } = useExposure.getState();
+  if (!result) return;
+  useExposure.setState({ result: { ...remapIds(result, map), key: JSON.stringify(remapIds(JSON.parse(result.key), map)) } });
+  check();
+});
 
-/** What can be in the way. Hidden structures count as removed; translucent ones are still in the way. */
-const aroundOf = (targetId: string): StageObject[] =>
-  currentStage().objects.filter((object) => object.visible && object.mesh_id !== targetId && findMesh(object.mesh_id)?.structure !== 'cavity');
+const aroundOf = (targetId: string): StageObject[] => currentStage().objects.filter((object) => object.mesh_id !== targetId && canHide(object));
 
 /** From the position the user looks from now: the surgeon's eye or microscope. */
 export async function measureExposure(targetId: string): Promise<void> {

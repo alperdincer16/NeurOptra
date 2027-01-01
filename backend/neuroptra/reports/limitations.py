@@ -26,11 +26,11 @@ REGISTRATION = (
     "scans the brain shifts, tumors grow and the spine bends."
 )
 SIMULATION = (
-    "The simulation changes geometry. Tissue does not deform when it is touched or relieved. Flaps are "
-    "folded, wounds are held open and retraction moves tissue aside by geometric rules. They know nothing "
-    "of stiffness, swelling or brain shift. "
-    "Bleeding, perfusion and function are not simulated. A path that is free in the model is not known to "
-    "be safe in the patient: structures that were not segmented are not taken into account."
+    "The simulation changes geometry. Flaps are folded, and retracted brain and the edges of an open wound "
+    "are pushed aside, by geometric rules. Elasticity, tension and pressure are not calculated, and nothing "
+    "else moves. Brain shift, swelling, bleeding, perfusion and function are not simulated. A path that is "
+    "free in the model is not known to be safe in the patient: structures that were not segmented are not "
+    "taken into account."
 )
 IMPLANTS = "Implants are simplified shapes. Bone quality and screw hold are not assessed."
 MEASUREMENTS = (

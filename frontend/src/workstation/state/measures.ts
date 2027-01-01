@@ -15,7 +15,7 @@ import { useCase } from './case';
 import { finalId } from './ids';
 import { baseVersion } from './operations';
 import { onFinalIds, planData, stageObjectOf, usePlan } from './plan';
-import { referencedIds } from './plan-data';
+import { isReshaped, referencedIds } from './plan-data';
 import { useView, view } from './view';
 
 export interface Size {
@@ -117,8 +117,7 @@ type Placed = Pick<StageObject, 'version_id' | 'transform'>;
  * Null for what is no flap, and for a flap whose folded shape an operation has changed since.
  */
 export function beforeFolding(object: StageObject, { stages }: PlanData = planData()): Placed | null {
-  const reshaped = (stage: PlanStage) => stage.operations.some(({ changes }) => changes.some((c) => c.after_version_id === object.version_id && c.before_version_id !== null));
-  return object.flap && !stages.some(reshaped) ? { version_id: object.flap.rest_version_id, transform: object.transform } : null;
+  return object.flap && !isReshaped(stages, object.version_id) ? { version_id: object.flap.rest_version_id, transform: object.transform } : null;
 }
 const sizeKey = (o: Placed): string => (scaled(o.transform) ? `${o.version_id}|${o.transform.map((v) => v.toFixed(5)).join(',')}` : o.version_id);
 

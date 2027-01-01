@@ -355,9 +355,8 @@ function MuscleSettings() {
         { value: 'subfascial', label: 'Subfascial', description: 'Everything above the muscle fibers is turned back with the scalp. Detach the muscle afterwards with Submuscular.' },
       ]} />
       {superficial && <Num label="Superficial layer" value={o.layerMm} min={0.5} max={10} step={0.5} onChange={(layerMm) => set({ layerMm })} />}
-      {superficial && turned
-        ? <Note>The layer turns with the scalp flap that lay over it, by the same angle.</Note>
-        : <FlapShape angleDeg={o.angleDeg} bendRadiusMm={o.bendRadiusMm} onChange={(change) => set(change)} />}
+      <FlapShape angleDeg={o.angleDeg} bendRadiusMm={o.bendRadiusMm} onChange={(change) => set(change)} />
+      {superficial && turned && <Note>A layer that lay mostly under a scalp flap turns with that flap, by the same angle. Any other one turns about the line, as set here.</Note>}
       <OutlineActions tool="muscle" label="Detach and reflect" idle="Draw a line across the lower part of the muscle. That is where the flap stays attached." />
       {superficial && <Note>Fascia and fat pad are too thin to be segmented on routine images. The layer is a fixed distance below the muscle’s surface, not a detected plane. Its thickness is a value to start with, not a measured one.</Note>}
     </>
@@ -477,7 +476,7 @@ function DrillSettings() {
         { value: 'round', label: 'Round' }, { value: 'matchhead', label: 'Match head', tooltip: 'Match head', description: 'Round tip with a straight shaft; cuts to the side as well.' }, { value: 'cylinder', label: 'Flat', tooltip: 'Flat end', description: 'Cylinder with a flat end, like a router.' },
       ]} />
       <Slider label="Diameter" value={o.diameterMm} min={0.5} max={16} step={0.5} format={mm} onChange={(diameterMm) => set({ diameterMm })} />
-      <Num label="Depth limit" tip="Farthest below the surface as it was before drilling, along the line of sight. Does not apply on slices. 0 means no limit." value={o.depthMm} min={0} max={60} step={1} onChange={(depthMm) => set({ depthMm })} />
+      <Num label="Depth limit" tip="Farthest below the surface as it was before drilling, along the line of sight. Does not apply on slices. 0 means no limit: the drill stops when it is through the bone." value={o.depthMm} min={0} max={60} step={1} onChange={(depthMm) => set({ depthMm })} />
       <Pair label="Drills"><Segmented size="sm" ariaLabel="What the drill cuts" value={o.targets} onChange={(targets) => set({ targets })} options={[{ value: 'bone', label: 'All bone' }, { value: 'selected', label: 'Selected' }]} /></Pair>
       {other && <Banner tone="warn" title="The selected structure is not bone">The drill cuts {other} all the same. The step and the report then name {other}, not the bone that is set above.</Banner>}
       <Removed ml={lastRemovedMl} busy={active || writing} />

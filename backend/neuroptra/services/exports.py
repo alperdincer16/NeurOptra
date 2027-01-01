@@ -307,7 +307,25 @@ def _merged(geometries: Sequence[MeshGeometry]) -> MeshGeometry:
     )
 
 
-def _model_entry(model: _Model, geometry: MeshGeometry, files: list[str]) -> dict[str, Any]:
+def _folded(ctx: CaseContext, chosen: Sequence[_Model]) -> dict[str, float | None]:
+    """The flaps among the models that their plan has turned back, with the volume each was cut with.
+
+    Null for a flap that was changed after it was turned back: then only the volume with the fold is known.
+    """
+    of_plan = {model.version.id: model.version.plan_id for model in chosen if model.version.plan_id}
+    cut_as: dict[str, str | None] = {}
+    for plan in ctx.db.scalars(select(Plan).where(Plan.id.in_(set(of_plan.values())))):
+        for step in plan_content.read(plans.unpack(plans.current(ctx.db, plan).data)).steps:
+            turned = [item for item in step.objects if item.folded and item.version_id in of_plan]
+            cut_as |= {item.version_id: item.unfolded for item in turned}
+    query = select(MeshVersion.id, MeshVersion.volume_ml).where(MeshVersion.id.in_(set(cut_as.values())))
+    volumes = {row.id: row.volume_ml for row in ctx.db.execute(query)}
+    return {version_id: volumes.get(unfolded) for version_id, unfolded in cut_as.items()}
+
+
+def _model_entry(
+    model: _Model, geometry: MeshGeometry, files: list[str], folded: dict[str, float | None]
+) -> dict[str, Any]:
     version, moved, edited = model.version, model.moved, model.provenance.edited
     metrics = engine.mesh_metrics(geometry) if moved else None
     volume = version.volume_ml
@@ -343,11 +361,15 @@ def _model_entry(model: _Model, geometry: MeshGeometry, files: list[str]) -> dic
         entry["coordinates"] = model.provenance.coordinates
     if moved:
         entry["transform_rows"] = model.transform
+    if version.id in folded:  # which changes the volume, not the tissue
+        before, scale = folded[version.id], abs(np.linalg.det(matrix(model.transform)[:3, :3]))
+        entry |= {"folded": True, "volume_before_folding_ml": None if before is None else before * scale}
     return entry
 
 
 def models(ctx: CaseContext, wanted: ModelExportIn) -> Download:
     chosen = _models(ctx, wanted)
+    folded = _folded(ctx, chosen)
     ctx.db.commit()  # what follows takes a while and must not keep others from writing
     # A file may travel alone, so the name of a model says when it is not a plain reconstruction
     names = _distinct((model.name, _label([model])) for model in chosen)
@@ -384,7 +406,7 @@ def models(ctx: CaseContext, wanted: ModelExportIn) -> Download:
         "coordinates": _MODELS if ctx.case.reference_series_id else _NO_IMAGES,
         "reference_series_id": ctx.case.reference_series_id,
         "models": [
-            _model_entry(model, geometry, names_of)
+            _model_entry(model, geometry, names_of, folded)
             for model, geometry, names_of in zip(chosen, geometries, belonging, strict=True)
         ],
     }
@@ -630,11 +652,16 @@ def mesh_names(db: Session, case_id: str) -> dict[str, str]:
     return {row[0]: row[1] for row in db.execute(select(Mesh.id, Mesh.name).where(Mesh.case_id == case_id))}
 
 
+def cavities_of(db: Session, case_id: str) -> frozenset[str]:
+    """The meshes that stand for what was taken out."""
+    return frozenset(db.scalars(select(Mesh.id).where(Mesh.case_id == case_id, Mesh.structure == "cavity")))
+
+
 def measurements_csv(db: Session, case: Case, plan: Plan) -> Download:
     """One row for each measurement and result, and for the figures of the paths, the surfaces and the
     resection. The table names its case, in the file and in every row."""
     names = mesh_names(db, plan.case_id)
-    content = plan_content.read(plans.unpack(plans.current(db, plan).data))
+    content = plan_content.read(plans.unpack(plans.current(db, plan).data), cavities_of(db, plan.case_id))
     wanted = {version_id for value in content.measurements for version_id in value.mesh_version_ids}
     owners: dict[str, str] = {}
     if wanted:

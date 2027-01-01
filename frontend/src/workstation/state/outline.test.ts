@@ -9,7 +9,7 @@ import { solidIntervals } from '@/lib/surgery/chart';
 import { normalize, scale } from '@/lib/vec';
 import { session } from '../session';
 import { useCase } from './case';
-import { openBench } from './edit.fixtures';
+import { addStep, openBench, showStep } from './edit.fixtures';
 import { runOperation, updateFollowing } from './operations';
 import { applyOutline, drawOutline, lastIncision, moveControl, outlineDraft, placeShape, reflectLastIncision, setDraft, type OutlineDraft } from './outline';
 import { changeData, currentStage, planData } from './plan';
@@ -210,6 +210,53 @@ it('after a cut the piece that it made is selected, and no other', async () => {
   expect(view().selectedMesh).toBe(flaps()[1]);
 });
 
+describe('an incision that is made longer', () => {
+  /** A straight line of the skin from `from` to `to`, in mm along it */
+  const straight = (from: number, to: number): Pick<IncisionParams, 'line' | 'normals'> => {
+    const along = Array.from({ length: 60 }, (_, i): Vec3 => { const angle = (from + ((to - from) * i) / 59) / 92; return [Math.sin(angle), 0, Math.cos(angle)]; });
+    return { line: along.map((n) => scale(n, 92)), normals: along };
+  };
+  const cut = (from: number, to: number) => runOperation(incise, { ...INCISION, ...straight(from, to) }, 'Cutting');
+
+  it('adds only what was still closed, and counts in full where it only crosses another one', async () => {
+    await openBench({ scalp: shell(92, 86) });
+    await cut(0, 60);
+    await cut(0, 120);
+    expect(incisionMm()! / 120).toBeCloseTo(1, 1);
+    await openBench({ scalp: shell(92, 86) });
+    await cut(-50, 50);
+    await cut(-60, 60);
+    expect(incisionMm()! / 120).toBeCloseTo(1, 1);
+    const crossing = straight(-40, 40);
+    const turned = ([x, , z]: Vec3): Vec3 => [0, x, z];
+    await runOperation(incise, { ...INCISION, line: crossing.line.map(turned), normals: crossing.normals.map(turned) }, 'Cutting');
+    expect(incisionMm()! / 200).toBeCloseTo(1, 1);
+  }, 30_000);
+
+  it('is cut to its end by the flap that was made along it, when its own step is deleted', async () => {
+    await openBench({ scalp: shell(92, 86) });
+    // Two thirds of the horseshoe in one step, the whole of it in the next, and the flap in a third one.
+    await runOperation(incise, { ...INCISION, line: INCISION.line.slice(0, 40), normals: INCISION.normals.slice(0, 40) }, 'Cutting');
+    addStep('Longer');
+    await runOperation(incise, INCISION, 'Cutting');
+    const longer = currentStage().id;
+    addStep('Flap');
+    await reflectLastIncision();
+    const flap = currentStage();
+    expect(value(flap.operations[0], 'incision_length')).toBeUndefined();
+    expect(incisionMm()! / LENGTH).toBeCloseTo(1, 1);
+    const before = flapOf(flap);
+    changeData('Delete step', (data) => removeStage(data, longer));
+    expect(await updateFollowing(planData().stages[0].id)).toMatchObject({ kept: [] });
+    const after = planData().stages.at(-1)!;
+    expect(value(after.operations[0], 'incision_length')! / (LENGTH / 3)).toBeCloseTo(1, 1);
+    expect(incisionMm()! / LENGTH).toBeCloseTo(1, 1);
+    // The rest of the line was cut as wide as the incision would have: as much skin is left, and as much is in the flap.
+    expect(flapOf(after).flap / before.flap).toBeCloseTo(1, 3);
+    expect(flapOf(after).skin / before.skin).toBeCloseTo(1, 4);
+  }, 30_000);
+});
+
 describe('an incision that is meant to be opened', () => {
   const placed = async (change: Partial<typeof DEFAULTS.incision>) => {
     await openBench({ scalp: shell(92, 86) });
@@ -295,6 +342,27 @@ describe('the superficial layer of the muscle', () => {
     expect(layer()).toMatchObject({ hinge: [[-20, -20, -83], [20, -20, -83]], angle_deg: 80, bend_radius_mm: 12 });
     expect(value(currentStage().operations[0], 'muscle_base')).toBeCloseTo(40, 6);
   }, 30_000);
+
+  it('goes with the flap that covered most of it, wherever its own base lies, and says which way it turned', async () => {
+    const said = () => vi.mocked(toast.info).mock.calls.map(([title]) => title).filter((title) => title.startsWith('Fascia'));
+    const open = async (): Promise<void> => {
+      vi.mocked(toast.info).mockClear();
+      // The muscle reaches 30 mm further down than the flap, whose base lies in y = -30.
+      await openBench({ scalp: shell(92, 86), muscle: box([60, 90, 6], 12, [0, -15, 80]) });
+      await runOperation(incise, { ...INCISION, flap: true }, 'Cutting the flap');
+    };
+    const at = (y: number, free: 1 | -1): MuscleParams => ({ ...dissect(1, 'subfascial'), hinge: [[-20, y, 83], [20, y, 83]], free: [0, free, 0] });
+    // A line below the flap: nine tenths of the layer above it lay under the flap.
+    await open();
+    await runOperation(detachMuscle, at(-37, 1), 'Detaching the muscle');
+    expect(layer().angle_deg).toBe(110);
+    expect(said()).toEqual([expect.stringMatching(/ It turns with Scalp flap, which lay over most of it\.$/)]);
+    // What lies below this line was under the flap only for a quarter.
+    await open();
+    await runOperation(detachMuscle, at(-20, -1), 'Detaching the muscle');
+    expect(layer()).toMatchObject({ hinge: [[-20, -20, 83], [20, -20, 83]], angle_deg: 80, bend_radius_mm: 12 });
+    expect(said()).toEqual([expect.stringMatching(/ No scalp flap lay over most of it, so it turns about the line\.$/)]);
+  }, 30_000);
 });
 
 describe('a line cut into the muscle', () => {
@@ -357,5 +425,61 @@ describe('a line cut into the muscle', () => {
     // Computed again, the cuff stays as well.
     expect(await updateFollowing(planData().stages[0].id)).toMatchObject({ kept: [] });
     expect([muscleAt(0, 25), muscleAt(0, 10)]).toEqual([true, false]);
+  }, 30_000);
+
+  const detach = async (): Promise<void> => {
+    setOptions('muscle', { action: 'detach' });
+    draw([-25, -15], [25, -15]);
+    expect(await applyOutline()).toBe(true);
+  };
+  const flapTop = (): number => boundsOf(surface(currentStage().objects.find((o) => o.flap && o.mesh_id !== 'scalp')!.flap!.rest_version_id)).max[2];
+
+  it('counts where the plan holds it, and not where it was when the muscle was detached first', async () => {
+    await open();
+    draw([-28, 5], [0, 5], [27, 5]);
+    expect(await applyOutline()).toBe(true);
+    const first = currentStage().id;
+    addStep('Detach');
+    await detach();
+    const step = currentStage().id;
+    expect(flapTop()).toBeLessThan(5);
+    // The cut is made 12 mm higher instead, in a step of its own.
+    changeData('Delete step', (data) => ({ ...removeStage(data, first), active_stage_id: data.stages[0].id }));
+    setOptions('muscle', { action: 'cut' });
+    draw([-28, 17], [0, 17], [27, 17]);
+    expect(await applyOutline()).toBe(true);
+    expect(await updateFollowing(planData().stages[0].id)).toMatchObject({ kept: [] });
+    showStep(step);
+    expect([muscleAt(0, 25), muscleAt(0, 10), muscleAt(0, 0)]).toEqual([true, false, false]);
+    expect(flapTop()).toBeLessThan(17);
+    expect(flapTop()).toBeGreaterThan(15);
+    // Without any cut all of it is turned back.
+    changeData('Delete step', (data) => removeStage(data, data.stages[1].id));
+    expect(await updateFollowing(planData().stages[0].id)).toMatchObject({ kept: [] });
+    showStep(step);
+    expect(flapTop()).toBeCloseTo(30, 3);
+  }, 30_000);
+
+  it('leaves a cuff also when it was cut together with the skin, or is held open', async () => {
+    await open();
+    const line = Array.from({ length: 33 }, (_, i): Vec3 => [83, -32 + i * 2, 15]);
+    await runOperation(incise, { ...INCISION, line, normals: line.map((): Vec3 => [1, 0, 0]), layers: ['scalp', 'muscle'] }, 'Cutting');
+    await detach();
+    expect(muscleAt(0, 25)).toBe(true);
+    expect(flapTop()).toBeLessThan(15);
+    const volumeOf = () => value(currentStage().operations.at(-1)!, 'reflected_volume')!;
+    const [whole, label] = [volumeOf(), currentStage().operations.at(-1)!.metrics[0].label];
+    expect(label).toBe('Reflected volume');
+
+    // Held open, the muscle beside the cut is pushed together: what is turned back is smaller, and that is said.
+    await open();
+    setOptions('muscle', { spreadMm: 12 });
+    draw([-28, 15], [0, 15], [27, 15]);
+    expect(await applyOutline()).toBe(true);
+    await detach();
+    expect(muscleAt(0, 27)).toBe(true);
+    expect(volumeOf()).toBeLessThan(whole - 0.1);
+    expect(currentStage().operations.at(-1)!.metrics[0].label).toBe('Reflected volume, pushed together beside the open cut');
+    expect(toast.info).toHaveBeenCalledWith('A cut in Muscle is held open. The tissue beside it is pushed together, so the reflected volume is smaller than that of the muscle itself.');
   }, 30_000);
 });

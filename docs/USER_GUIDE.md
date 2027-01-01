@@ -1017,33 +1017,40 @@ Each skin incision has its own point of reference:
 The shapes are starting points to adjust, not recommendations. To turn a flap farther back or to
 close it again, select it and change **Turned back by** on the right. The fold changes the volume of a flap, so
 the panel and the report give the volume before folding, or **as folded** when another tool has changed the
-folded flap. Such a flap keeps its angle. **Reflect a flap along the last incision** is offered only when that line goes around an area and is
-not held open.
+folded flap. Such a flap cannot be turned again, because it would lose that change: undo the change, turn the flap,
+and then make the change. **Reflect a flap along the last incision** is offered only when that line goes around an
+area and is not held open.
 
-Holding a wound open is geometry only: the tissue beside it is pushed together, and its volume falls. To leave a
+Holding a wound open is geometry only: the tissue beside it is pushed together, and its volume falls. A wound
+cannot be held open wider than its line is long. To leave a
 cuff of muscle on the bone, cut from one edge of the muscle to the other first, and detach it then: what the
 cut has separated from the base stays on the bone. Where the line ends short of an edge, a bridge remains, and the
 whole muscle is reflected.
 
 The interfascial and the subfascial technique turn a superficial layer of the muscle back together with the
-scalp flap over it. Fascia and fat pad are too thin for routine images, so the thickness of this layer is a value
+scalp flap that lay over most of it. Without such a flap the layer turns about the line, and the message says which of
+the two was done. Fascia and fat pad are too thin for routine images, so the thickness of this layer is a value
 that you set, and not measured.
+
+An incision that makes an earlier one longer adds only what was still closed. The thickness of a layer is given only
+where the surface shows where the layer ends.
 
 Routine images do not show the dura, so it has to be created first: automatically from a CT as an
 estimated layer, if its slices are 2 mm or thinner, or by hand.
 
 ### Drill bone
 
-Hold the **Drill** (`B`) on the bone; if you keep still, it goes deeper. It stays on the bone that you
-pressed it on: once it is through, it stops, and the line at the bottom says so. Release and press again to
-drill what lies behind. The shape of the burr, its diameter and a depth limit are on the right. Choose there what you are drilling, for example
-**Sphenoid wing** or **Mastoidectomy**: the name goes into the step and the report, together with
-the removed volume.
+Hold the **Drill** (`B`) on the bone; if you keep still, it goes deeper. It removes only the first wall of bone
+on your line of sight: once it is through, it stops, and the line at the bottom says so. To drill what lies behind
+a gap, such as the far side of the skull, add a step first. Where an earlier step has made an opening, let go and press again
+to go on behind it. The shape of the burr, its diameter and a depth limit are on the right. Choose there what you are
+drilling, for example **Sphenoid wing** or **Mastoidectomy**: the name goes into the step and the report, together
+with the removed volume.
 
 The depth limit counts in the 3D view, along your line of sight, from the surface as it was before you
-drilled; 0 means no limit. Parts of the bone that overlap count as one bone. After a new press through an
-opening, the limit counts from the surface behind it that you have pressed on. It does not apply on a slice,
-where the drill cuts wherever you hold it.
+drilled; with 0 the drill goes on until it is through. Parts of the bone that overlap count as one bone. The limit does
+not apply on a slice, where the drill cuts wherever you hold it. While a surface is still loading, drill and aspirator
+wait for it.
 
 With **All bone** the drill cuts nothing else, and it does not warn you about what lies behind the
 bone: watch the slices. With **Selected** it cuts the structure that you have selected, whatever that is; the
@@ -1052,18 +1059,21 @@ same way, but without a warning.
 
 ### Corridor and resection
 
-A **Corridor** follows a trajectory, so place that first. **Corticectomy** removes the brain inside
+A **Corridor** follows a trajectory, so place that first. It runs along the approach that you have selected, never
+along an electrode or a screw. **Corticectomy** removes the brain inside
 the corridor. **Retraction** opens a narrow slit and pushes the tissue around it aside. What the slit
-takes is counted in the step, in the report and in the comparison of plans. Vessels and
-nerves inside the corridor are never cut.
+takes is counted in the step, in the report and in the comparison of plans. Where the path bends, a retraction can
+leave tissue in the corridor, and a message says how much. Vessels and
+nerves inside the corridor are never cut. The figures for brain and edema leave out the place of a tumor and of its
+cavity.
 
 **Resect** (`R`) removes tumor in one of four ways:
 
 | Choice | What it does |
 |---|---|
 | **Aspirator** | Removes tumor under the tip while you hold it there |
-| **Debulk from inside** | Hollows the tumor out and leaves a rim |
-| **What the corridor reaches** | Removes the part of the tumor that lies inside the corridor |
+| **Debulk from inside** | Hollows the tumor out and leaves a rim. It is measured from the border that the tumor had before anything was taken out |
+| **What the corridor reaches** | Removes the part of the tumor that lies inside the corridor. With a wide one this can be all of it |
 | **Remove completely** | Removes the whole segmented tumor |
 
 What is removed is also cut out of brain and edema that are shown and not locked. A structure of which
@@ -1097,6 +1107,8 @@ You see how much of the target is visible, the widest and the narrowest working 
 Every structure that is shown blocks the view, even a translucent one. **Keep in this step** adds the visible
 area and the narrowest angle to the step. The numbers hold for the direction you measured from: once you turn
 the view or change the step, they fade and cannot be kept any more. Choose **From this view** again.
+An exposure that you have kept is marked as out of date, in reports too, once something that can be in the way was moved,
+changed, hidden or shown.
 
 ## Trajectories and electrodes
 
@@ -1297,7 +1309,7 @@ not listed.
 | **Distance** | `D` | A straight line between two points, on slices or on the model |
 | **Angle** | `A` | Three points; the second one is the corner |
 | **Path length** | | Click along a curve, and double-click to finish. On the model it follows the surface. |
-| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. An outline that encloses nothing of the surface is not measured. |
+| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. An outline that encloses nothing of the surface is not measured. |
 | **Probe** | `I` | The value of the image and the position under the pointer |
 | **Note** | `N` | A text that is attached to a point |
 

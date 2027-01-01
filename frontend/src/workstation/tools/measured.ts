@@ -15,7 +15,7 @@ export function takenOn(objects: Pick<StageObject, 'version_id' | 'transform'>[]
   return { mesh_version_ids: [...places.keys()], mesh_transforms: [...places.values()].map((transform) => [...transform]) };
 }
 
-const WORDS: Record<Since['how'], string> = { deleted: 'was deleted', changed: 'has changed', moved: 'has been moved', 'moved?': 'has been moved' };
+const WORDS: Record<Since['how'], string> = { deleted: 'was deleted', changed: 'has changed', moved: 'has been moved', 'moved?': 'has been moved', hidden: 'was hidden', shown: 'was shown' };
 
 /**
  * A measurement names the shape below each of its points. The number only fits what is on screen

@@ -75,12 +75,12 @@ export const SHORTCUTS: Shortcut[] = [
   } },
   { keys: 'Delete', label: 'Delete the selected trajectory or measurement', group: 'Structures', match: key('Delete'), run: () => {
     const { selectedTrajectory, selectedMeasurement } = view();
-    if (useCase.getState().readOnly) return;
-    if (selectedMeasurement) {
-      changeStage('Delete measurement', (s) => ({ ...s, measurements: s.measurements.filter((m) => m.id !== selectedMeasurement) }));
-      setView({ selectedMeasurement: null });
-    }
-    if (selectedTrajectory) removeTrajectory(selectedTrajectory); // with the margins that were kept from it
+    if (useCase.getState().readOnly || (!selectedTrajectory && !selectedMeasurement)) return;
+    // The margins that were kept from a path go with it, also one that is selected.
+    if (selectedTrajectory) removeTrajectory(selectedTrajectory);
+    const { selectedMeasurement: left } = view();
+    if (left) changeStage('Delete measurement', (s) => ({ ...s, measurements: s.measurements.filter((m) => m.id !== left) }));
+    setView({ selectedTrajectory: null, selectedMeasurement: null });
   } },
 
   { keys: '← →', label: 'Previous or next step', group: 'Timeline', match: (e) => (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.ctrlKey && !e.altKey, run: () => undefined },

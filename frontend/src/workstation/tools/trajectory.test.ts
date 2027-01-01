@@ -3,11 +3,12 @@ import type { Measurement, Series, Trajectory, Vec3 } from '@/lib/api/types';
 import { dist } from '@/lib/vec';
 import { ViewProjection } from '../engine/camera';
 import { resetCase, useCase } from '../state/case';
+import { corridorPath } from '../state/access';
 import { addTrajectory, findTrajectory, removeTrajectory } from '../state/objects';
 import { changeStage, currentStage, resetPlan, usePlan } from '../state/plan';
 import { resetView, setView, tiltSlices, type SliceKind } from '../state/view';
 import { SlicePane } from '../views/slice-pane';
-import { implantFor } from './trajectory';
+import { implantFor, movePoint } from './trajectory';
 import { toolById, type ScenePointer, type SlicePointer } from './types';
 
 vi.mock('../session', async (original) => ({ ...(await original<typeof import('../session')>()), session: () => ({}), hasSession: () => true }));
@@ -55,6 +56,20 @@ describe('the name of a new path', () => {
     removeTrajectory(last.id);
     changeStage('Keep', (stage) => ({ ...stage, measurements: [margin] }));
     expect(place('trajectory').name).toBe('Trajectory 4');
+  });
+});
+
+describe('the path of a corridor', () => {
+  it('is an approach, also while an electrode is selected', () => {
+    resetCase();
+    resetPlan();
+    resetView();
+    addTrajectory({ points: [ENTRY, TARGET], purpose: 'electrode' });
+    expect(corridorPath()).toBeUndefined();
+    const [first, second] = [addTrajectory({ points: [ENTRY, TARGET] }), addTrajectory({ points: [TARGET, ENTRY] })];
+    expect(corridorPath()?.id).toBe(second.id);
+    setView({ selectedTrajectory: currentStage().trajectories[0].id });
+    expect(corridorPath()?.id).toBe(first.id);
   });
 });
 
@@ -123,6 +138,25 @@ describe('dragging a point of a path on a slice', () => {
     const { mmPerPixel } = axial.plane()!;
     near(points()[1], [5 - 4 * mmPerPixel, -10 - 3 * mmPerPixel, 10]);
     expect(usePlan.getState().past).toHaveLength(2); // the path, and one step for the whole drag
+  });
+
+  it('is named in the history by the point that was moved, and by nothing else', () => {
+    const bend: Vec3 = [0, -10, 50];
+    add({ points: [ENTRY, bend, TARGET] });
+    setView({ cursor: [0, 0, 10] });
+    const axial = slice('axial');
+    const last = () => usePlan.getState().past.at(-1)!.label;
+    drag(axial, TARGET, 30, 0);
+    expect(last()).toBe('Move target');
+    // Each drag is a step of its own, also right after the one before.
+    drag(axial, points()[2], 30, 0);
+    expect(usePlan.getState().past).toHaveLength(3);
+    for (const [index, label] of ['Move entry', 'Move bend', 'Move target'].entries()) {
+      movePoint(findTrajectory(id)!, index, [index, 0, 0]);
+      expect(last()).toBe(label);
+      expect(points()[index]).toEqual([index, 0, 0]);
+    }
+    expect(usePlan.getState().past).toHaveLength(6);
   });
 
   it('does not make it jump to the pointer when it is pressed beside its middle', () => {

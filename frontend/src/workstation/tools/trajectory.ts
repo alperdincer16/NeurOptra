@@ -118,8 +118,7 @@ for (const id of ['trajectory', 'screw', 'electrode'] as const) {
         const ray = p.pane.projection().rayAt(p.x, p.y);
         at = along(ray.origin, ray.direction, dragging.depth);
       }
-      const points = trajectory.points.with(dragging.index, at);
-      updateTrajectory(trajectory.id, { points: fitImplant({ points, implant: trajectory.implant }) }, `Move ${dragging.index === 0 ? 'entry' : dragging.index === points.length - 1 ? 'target' : 'bend'} (${dragging.key})`);
+      movePoint(trajectory, dragging.index, at, dragging.key);
     },
     up() { dragging = null; },
     hover(p) {
@@ -143,6 +142,11 @@ for (const id of ['trajectory', 'screw', 'electrode'] as const) {
   } satisfies Tool);
 }
 
+/** Moves one point of a path. The movements of one `drag` are one step of the history. */
+export function movePoint({ id, points, implant }: Trajectory, index: number, to: Vec3, drag?: string): void {
+  const label = index === 0 ? 'Move entry' : index === points.length - 1 ? 'Move target' : 'Move bend';
+  updateTrajectory(id, { points: fitImplant({ points: points.with(index, to), implant }) }, label, drag ?? false);
+}
 /** Adds a point in the longest stretch, which can then be dragged. */
 export function addBend(trajectory: Trajectory): void {
   const { points } = trajectory;

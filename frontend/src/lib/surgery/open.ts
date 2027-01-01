@@ -5,7 +5,7 @@ import { fromManifold, withManifold, type Manifold, type ManifoldScope } from '@
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { measureParts } from '@/lib/geometry/outward';
 import { mergeMeshes, subsetMesh } from '@/lib/geometry/parts';
-import { add, along, centroid, cross, dist, dot, lerp, norm, normalize, perpendicular, scale, sub } from '@/lib/vec';
+import { add, along, centroid, cross, dist, dot, lerp, norm, normalize, pathLength, perpendicular, scale, sub } from '@/lib/vec';
 import { chartFor, fromChart, measureLayer, openingArea, sampleLayer, solidIntervals, toChart, type Covered, type LayerMap, type Point2, type Side } from './chart';
 import { flatten, getsThrough, layerCutter, region, track, UNDER_MM } from './cutter';
 import { foldFor, type FlapFold } from './flap';
@@ -15,7 +15,7 @@ export interface Slit {
   points: Vec3[];
   closed: boolean;
   widthMm: number;
-  /** Left out when an earlier cut has opened the layer along this line: along most of it, or all along it */
+  /** Left out when an earlier cut has opened the layer all along this line, or along most of it: then only what is still closed is cut */
   unlessOpen?: 'mostly' | 'throughout';
 }
 export interface LayerCut {
@@ -65,6 +65,8 @@ export interface LayerOpening {
   hollowed: boolean;
   /** How many of the slits were made: all but those along which the layer was open and that were to be left out then */
   slits: number;
+  /** Length along these where the layer was still closed: where an earlier cut has opened it, nothing is cut */
+  cutMm: number;
 }
 /** What is needed to fold a flap; the angle and bend are chosen later. */
 export interface Hinge { hinge: [Vec3, Vec3]; outward: Vec3; towards: Vec3; minBendMm: number }
@@ -86,7 +88,8 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     if (layer.coverage < 0.05) throw new GeometryError('empty_result', `The line does not lie on ${name}.`);
     const before = volumeOf(target);
 
-    const slits = cut.slits.filter((slit) => !isOpenAlong(layer, slit));
+    const slits = cut.slits.flatMap((slit) => (!isOpenAlong(layer, slit) ? [slit] : slit.unlessOpen === 'mostly' ? closedParts(layer, slit) : []));
+    const cutMm = slits.reduce((sum, slit) => sum + closedMm(layer, slit), 0);
     const tracks = slits.map((slit) => track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm));
     const blades: Manifold[] = tracks.map((path) => layerCutter(scope, layer, path));
     const bits = cut.burrHoles.map((hole) => bitFor(surface, hole, cut));
@@ -105,7 +108,8 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     let crumbs = 0;
     for (const [i, panel] of cut.panels.entries()) {
       const [inside, outside] = rest.split(layerCutter(scope, layer, regions[i])).map(keep);
-      if (inside.isEmpty()) throw new GeometryError('empty_result', `The outline does not reach ${name}.`);
+      // Where the same outline was cut out before, no more than splinters are left inside it.
+      if (inside.volume() < (cut.crumbMm3 ?? 20)) throw new GeometryError('empty_result', `The outline does not reach ${name}.`);
       const tidy = withoutCrumbs(inside, Math.max(cut.crumbMm3 ?? 20, inside.volume() * 0.01));
       crumbs += tidy.count;
       lostMm3 += tidy.mm3;
@@ -125,7 +129,7 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     ];
     const areas = regions.length || tracks.length ? areasOf(layer, opened) : holesAreas(surface, cut, bits);
     return {
-      rest: cut.heldOpenMm ? slits.reduce((held, slit) => spreadWound(held, chart, slit, cut.heldOpenMm!, cut.floor), tidy.mesh) : tidy.mesh, pieces, lostMm3, crumbs, hollowed, slits: slits.length, ...areas, panelAreaMm2: openingArea(layer, regions.map((shape) => ({ shape }))),
+      rest: cut.heldOpenMm ? slits.reduce((held, slit) => spreadWound(held, chart, slit, cut.heldOpenMm!, cut.floor), tidy.mesh) : tidy.mesh, pieces, lostMm3, crumbs, hollowed, slits: slits.length, cutMm, ...areas, panelAreaMm2: openingArea(layer, regions.map((shape) => ({ shape }))),
       ...extent(opened('outer').flatMap(({ shape }) => shape.flat())), thicknessMm: meanThickness(layer, regions.length ? regions : tracks, Math.max(cut.maxDepthMm, THICKNESS_TO_MM)),
     };
   });
@@ -150,6 +154,39 @@ function isOpenAlong(layer: LayerMap, { points, widthMm, unlessOpen }: Slit): bo
     if (!layer.has('outer', u, v)) open++;
   }
   return unlessOpen === 'mostly' ? open > near / 2 : near > 0 && open === near;
+}
+
+/** Shorter than this along a line, an open stretch is another cut that crosses it, and a closed one the uneven end of an earlier cut */
+const STRETCH_MM = 5;
+/** For each point of a line whether the layer is still closed there. */
+function closedAlong(layer: LayerMap, points: Vec3[]): boolean[] {
+  const closed = flatten(layer.chart, points).map(([u, v]) => layer.has('outer', u, v));
+  for (const state of [false, true]) {
+    for (let from = 0; from < closed.length; from++) {
+      if (closed[from] !== state || (from && closed[from - 1] === state)) continue;
+      let to = from;
+      while (to + 1 < closed.length && closed[to + 1] === state) to++;
+      const whole = from === 0 && to === closed.length - 1;
+      if (!whole && pathLength(points.slice(Math.max(0, from - 1), to + 2)) < STRETCH_MM) closed.fill(!state, from, to + 1);
+    }
+  }
+  return closed;
+}
+const around = ({ points, closed }: Slit): Vec3[] => (closed ? [...points, points[0]] : points);
+function closedMm(layer: LayerMap, slit: Slit): number {
+  const points = around(slit);
+  const closed = closedAlong(layer, points);
+  return points.slice(1).reduce((sum, p, i) => sum + (dist(points[i], p) * (Number(closed[i]) + Number(closed[i + 1]))) / 2, 0);
+}
+/** What is still closed of a slit, each part as far as into the opening beside it. */
+function closedParts(layer: LayerMap, slit: Slit): Slit[] {
+  const points = around(slit);
+  const closed = closedAlong(layer, points);
+  return points.flatMap((_, from) => {
+    if (!closed[from] || (from && closed[from - 1])) return [];
+    const end = closed.indexOf(false, from);
+    return [{ ...slit, points: points.slice(Math.max(0, from - 1), end < 0 ? undefined : end + 1), closed: false }];
+  });
 }
 
 type Hole = LayerCut['burrHoles'][number];

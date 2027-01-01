@@ -56,6 +56,9 @@ export function updateStage(data: PlanData, id: string, change: (stage: PlanStag
 export function updateObject(stage: PlanStage, meshId: string, change: Partial<StageObject>): PlanStage {
   return { ...stage, objects: stage.objects.map((object) => (object.mesh_id === meshId ? { ...object, ...change } : object)) };
 }
+/** Whether an operation made this surface from one that was there before. For a flap: whether it was changed after it was turned back */
+export const isReshaped = (stages: readonly PlanStage[], versionId: string): boolean =>
+  stages.some(({ operations }) => operations.some(({ changes }) => changes.some((c) => c.after_version_id === versionId && c.before_version_id !== null)));
 /** Notes what was set by hand for an object of a stage, so that computing the stage again keeps it. */
 export function markAdjusted(stage: PlanStage, meshId: string, what: Exclude<keyof HandMark, 'mesh_id'>): PlanStage {
   const before = stage.adjusted?.find((mark) => mark.mesh_id === meshId);

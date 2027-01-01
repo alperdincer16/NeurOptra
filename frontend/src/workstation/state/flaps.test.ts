@@ -4,9 +4,10 @@ import type { FlapPose } from '@/lib/api/types';
 import { sheet } from '@/lib/geometry/testing/shapes';
 import { live } from '../engine/live';
 import { session } from '../session';
-import { openBench, structure } from './edit.fixtures';
+import { addStep, openBench, showStep, structure } from './edit.fixtures';
 import { commitFold, previewFold } from './flaps';
-import { applyIds, changeObject, changeStage, currentStage } from './plan';
+import { CHANGED_FLAP, commit, updateFollowing } from './operations';
+import { applyIds, changeObject, changeStage, currentStage, planData, undo } from './plan';
 
 vi.mock('../session', async (original) => {
   const bench = { current: null as unknown };
@@ -19,6 +20,51 @@ beforeEach(() => {
   vi.restoreAllMocks();
   live.objects.clear();
   for (const kind of ['info', 'success', 'warn', 'error'] as const) vi.spyOn(toast, kind).mockImplementation(() => undefined);
+});
+
+describe('a flap that was changed after it was turned back', () => {
+  const angle = (stageId: string) => planData().stages.find((stage) => stage.id === stageId)!.objects[0].flap!.angle_deg;
+  const open = async (): Promise<void> => {
+    await openBench({ flap: sheet(12, 12, 6, 6) }, [structure('flap')]);
+    changeObject('Cut', 'flap', { flap: { ...POSE, rest_version_id: 'flap-v1' } });
+  };
+  /** A hole in the flap as it lies now, as the aspirator makes it */
+  const pierce = () => commit('carve', { label: 'Aspirate', changes: [{ meshId: 'flap', mesh: sheet(12, 12, 3, 3) }] });
+
+  it('is not turned again: the fold starts from the flap as it was cut, without that change', async () => {
+    await open();
+    await commitFold('flap', { angle_deg: 30 });
+    await pierce();
+    const before = planData();
+    await commitFold('flap', { angle_deg: 60 });
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('The flap could not be folded', expect.objectContaining({ message: CHANGED_FLAP }));
+    expect(planData()).toBe(before);
+    // With the change undone it turns.
+    undo();
+    await commitFold('flap', { angle_deg: 60 });
+    expect(angle(currentStage().id)).toBe(60);
+  });
+
+  it('is not turned again by an update either, which says where', async () => {
+    await open();
+    // Not the first step: what is made there opens a step of its own.
+    addStep('Turn back');
+    const cut = currentStage().id;
+    addStep('Turn further');
+    await commitFold('flap', { angle_deg: 60 });
+    const further = currentStage().id;
+    showStep(cut);
+    await pierce();
+    const before = planData();
+    expect(await updateFollowing(cut)).toBeNull();
+    expect(vi.mocked(toast.error).mock.calls.at(-1)).toEqual([expect.any(String), expect.objectContaining({
+      message: 'Step 3, “Turn further”: Flap was changed in a step before, after it was turned back. Turned further here, it would lose that change. No step was updated. Undo that change, or delete this step and make it again, then update.',
+    })]);
+    expect(planData()).toBe(before);
+    undo();
+    expect(await updateFollowing(cut)).toMatchObject({ kept: [] });
+    expect(angle(further)).toBe(60);
+  });
 });
 
 describe('a flap that is stored while it is being folded', () => {
@@ -67,7 +113,7 @@ it('a flap keeps its angle when another tool has changed its folded shape since,
   expect(live.objects.size).toBe(0);
   await commitFold('flap', { angle_deg: 60 });
   expect(currentStage().objects).toMatchObject([{ mesh_id: 'flap', version_id: 'flap-cut', flap: { angle_deg: 40 } }]);
-  expect(toast.error).toHaveBeenCalledWith('The flap could not be folded', expect.objectContaining({ message: expect.stringContaining('Another tool has changed this flap since it was folded') }));
+  expect(toast.error).toHaveBeenCalledWith('The flap could not be folded', expect.objectContaining({ message: CHANGED_FLAP }));
   // Without that change it turns again.
   changeStage('Undo', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, version_id: folded })), operations: [] }));
   await commitFold('flap', { angle_deg: 60 });

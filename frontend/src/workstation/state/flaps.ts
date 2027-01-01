@@ -7,14 +7,13 @@ import { session } from '../session';
 import { toast } from '@/components/ui';
 import { finalId } from './ids';
 import { beforeFolding } from './measures';
-import { refold } from './operations';
+import { CHANGED_FLAP, refold } from './operations';
 import { currentStage, planData, stageObjectOf } from './plan';
 
 let current: { meshId: string; restId: string; surface: LiveSurface; positions: Float32Array; shading: Int16Array } | null = null;
 
 /** Why a flap keeps its angle. It is always folded from the shape it was cut with, which would undo what another tool has made of it since. */
-export const whyNotTurn = (object: StageObject): string | null =>
-  object.flap && !beforeFolding(object) ? 'Another tool has changed this flap since it was folded, so it keeps its angle. Undo that change to turn it.' : null;
+export const whyNotTurn = (object: StageObject): string | null => (object.flap && !beforeFolding(object) ? CHANGED_FLAP : null);
 
 export function previewFold(id: string, change: Partial<FlapFold>): void {
   const meshId = finalId(id);
