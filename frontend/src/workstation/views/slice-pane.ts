@@ -316,7 +316,7 @@ export class SlicePane extends Pane {
     const value = image.volume.valueAt(state.cursor);
     const unit = series.unit === 'HU' ? ' HU' : '';
     drawText(ctx, `W ${wl.width.toFixed(digits)}  L ${wl.center.toFixed(digits)}`, 10, h - 26, { color: QUIET });
-    drawText(ctx, value === null ? 'outside the image' : `${value.toFixed(Number.isInteger(value) ? 0 : 3)}${unit}`, 10, h - 10);
+    drawText(ctx, value === null ? 'outside the image' : `${unit ? '' : 'Value '}${value.toFixed(Number.isInteger(value) ? 0 : 3)}${unit}`, 10, h - 10);
     const letter = ({ axial: ['S', 'I'], coronal: ['A', 'P'], sagittal: ['R', 'L'] } as const)[this.kind];
     const position = state.cursor[{ axial: 2, coronal: 1, sagittal: 0 }[this.kind]];
     if (!isOblique(state.axes)) drawText(ctx, `${letter[position >= 0 ? 0 : 1]} ${Math.abs(position).toFixed(1)} mm`, w - 10, 18, { align: 'right' });

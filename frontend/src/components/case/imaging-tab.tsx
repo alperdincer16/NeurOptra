@@ -47,7 +47,7 @@ export function ImagingTab(props: CaseTabProps) {
         ))}
         {uploads.map((view) => (archived && canContinue(view)
           ? <UploadOnHold key={view.key} item={item} arrived={view.filesDone} files={view.files.length} onDiscard={() => void removeUpload(view.key)} />
-          : <UploadCard key={view.key} view={view} onInterrupted={interrupted.look} />))}
+          : <UploadCard key={view.key} view={view} mayCancel={mayEdit} onInterrupted={interrupted.look} />))}
         {active.map((job) => <div key={job.id} className="rounded-lg border border-line bg-surface p-4"><JobProgress job={job} mayCancel={mayEdit} /></div>)}
         {report && <ImportReport title={`Import of ${formatDateTime(old.created_at)}`} result={report} onDismiss={() => setDismissed(old.id)} />}
         {old?.status === 'failed' && <ImportFailure title={`The import of ${formatDateTime(old.created_at)} failed`} error={old.error} job={old} onDismiss={() => setDismissed(old.id)} />}

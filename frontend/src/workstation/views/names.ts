@@ -142,10 +142,14 @@ export function besideModel(names: Written[], model: { left: number; right: numb
   const rows = { left: 0, right: 0 };
   const room = (side: 'left' | 'right') => Math.max(0, Math.floor((height - MARGIN.top - MARGIN[side]) / ROW));
   const columns: Record<'left' | 'right', number[]> = { left: [], right: [] };
-  const middle = names.reduce((sum, name) => sum + name.at.x, 0) / Math.max(1, names.length);
+  const [low, high] = [Math.max(0, model.left), Math.min(width, model.right)];
+  const middle = (low + high) / 2;
+  const near = (high - low) / 10;
   const order = names.map((_, i) => i).sort((a, b) => names[b].size - names[a].size);
   for (const i of order) {
-    const wanted = names[i].at.x < middle ? 'left' : 'right';
+    // What lies in the middle goes where there is more room, the rest to its own side: a line across the whole model hides what it is about.
+    const off = names[i].at.x - middle;
+    const wanted = Math.abs(off) > near ? (off < 0 ? 'left' : 'right') : rows.left < rows.right ? 'left' : 'right';
     const side = rows[wanted] < room(wanted) ? wanted : wanted === 'left' ? 'right' : 'left';
     if (rows[side] >= room(side)) continue;
     rows[side]++;

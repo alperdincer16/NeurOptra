@@ -15,7 +15,7 @@ function view(names: string[], more: Partial<UploadView>): UploadView {
   const files = names.map((name) => ({ name, size: 10, sent: 10 }));
   return { key: 1, id: 'u1', caseId: 'c1', state: 'done', files, totalBytes: 10, sentBytes: 10, filesDone: files.length, speed: null, retryAt: null, error: null, recovery: null, job: null, result: null, mustDeidentify: false, ...more };
 }
-const card = (shown: UploadView) => createElement(UploadCard, { view: shown, onInterrupted: vi.fn() });
+const card = (shown: UploadView, mayCancel = true) => createElement(UploadCard, { view: shown, mayCancel, onInterrupted: vi.fn() });
 
 /** The lines below a heading, as a browser gives their text. */
 function linesOf(node: ReactNode, title: string): string[] {
@@ -60,6 +60,13 @@ describe('an import that brought nothing', () => {
     const page = card(view(['a.nii', 'b.hdr'], { state: 'failed', error: 'None of the files could be imported. The list below says why.', job: failed(two) }));
     expect(linesOf(page, 'Not imported')).toEqual([`a.nii${UNREADABLE}`, 'b.hdrThis header needs the .img file.']);
     expect(textOf(page)).not.toContain('NeurOptra reads DICOM');
+  });
+
+  it('offers to cancel an import only to those who may change the case', () => {
+    const running = view(['a.nii'], { state: 'processing', job: { ...failed([]), status: 'running', error: null } });
+    expect(textOf(card(running))).toContain('Cancel');
+    // The case was archived while the files were on their way.
+    expect(textOf(card(running, false))).not.toContain('Cancel');
   });
 
   it('says what can be read if there was no image among the files', () => {

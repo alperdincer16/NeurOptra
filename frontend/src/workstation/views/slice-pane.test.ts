@@ -231,6 +231,12 @@ describe('a picture between two slices', () => {
     expect(texts().some((text) => text.endsWith(' mm'))).toBe(true); // the position is still there
   });
 
+  it('does not hide what the number below the window is', () => {
+    expect(texts()).toContain('Value 100');
+    useCase.setState({ series: [{ ...flair, unit: 'HU' }] });
+    expect(texts()).toContain('100 HU'); // the unit says it
+  });
+
   it('is asked for the series that the pane shows', () => {
     const thin = series('T1', [176, 256, 256], [1, 1, 1], [-88, -128, -128]);
     useCase.setState({ series: [thin, flair] });

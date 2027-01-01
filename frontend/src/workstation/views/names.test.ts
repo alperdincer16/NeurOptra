@@ -117,6 +117,15 @@ describe('names beside the model', () => {
     for (const spot of spots.slice(3)) expect(spot.x - 40).toBeGreaterThanOrEqual(box.right);
   });
 
+  it('do not lie across the model: one name alone has its own side, too, and those of the middle are shared out', () => {
+    const sides = (names: ReturnType<typeof name>[], model = box) => besideModel(names, model, WIDTH, HEIGHT).map((spot) => (spot!.x < 300 ? 'left' : 'right'));
+    expect([sides([name(230, 200)]), sides([name(370, 200)])]).toEqual([['left'], ['right']]);
+    expect(sides([name(230, 100), name(240, 200), name(299, 300)])).toEqual(['left', 'left', 'right']);
+    expect(sides([name(300, 100), name(301, 150), name(299, 200), name(300, 250)]).sort()).toEqual(['left', 'left', 'right', 'right']);
+    // Zoomed in, so that most of the model lies outside: what counts is the part that is seen.
+    expect(sides([name(100, 200), name(500, 200)], { left: -3000, right: 700 })).toEqual(['left', 'right']);
+  });
+
   it('stay in the pane when the model fills it, and clear of the orientation marker', () => {
     const names = [name(20, 395), name(10, 390), name(590, 399), name(580, 2)];
     const spots = besideModel(names, { left: -50, right: 900 }, WIDTH, HEIGHT) as { x: number; y: number }[];

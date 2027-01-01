@@ -57,7 +57,8 @@ export function Outcome({ tone, title, text, action, children }: { tone: keyof t
   );
 }
 
-export function UploadCard({ view, onInterrupted }: { view: UploadView; onInterrupted: () => void }) {
+/** An import that is under way can only be canceled by those who may change the case, which can have been archived since. */
+export function UploadCard({ view, mayCancel, onInterrupted }: { view: UploadView; mayCancel: boolean; onInterrupted: () => void }) {
   const [open, setOpen] = useState<boolean | null>(null);
   const wait = useCountdown(view.retryAt);
   const count = plural(view.files.length, 'file');
@@ -108,7 +109,7 @@ export function UploadCard({ view, onInterrupted }: { view: UploadView; onInterr
           {(view.state === 'uploading' || view.state === 'waiting') && <Button size="sm" onClick={() => pauseUpload(view.key)}>Pause</Button>}
           {view.state === 'paused' && <Button size="sm" variant="primary" onClick={() => resumeUpload(view.key)}>Resume</Button>}
           {isTransferring(view) && view.state !== 'finishing' && <Button size="sm" onClick={() => void cancel()}>Cancel</Button>}
-          {view.state === 'processing' && view.job && <CancelJob job={view.job} />}
+          {view.state === 'processing' && view.job && mayCancel && <CancelJob job={view.job} />}
         </div>
       </div>
 

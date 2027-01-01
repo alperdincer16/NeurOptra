@@ -523,6 +523,9 @@ is a mix of both; the next notch leads to the next slice in that direction. For 
 angle to the pane there is no acquired slice to show: the steps are then one voxel long, and the picture
 is interpolated.
 
+At the bottom left of a pane stand the window, as width (W) and center (L), and below it the value of the
+image at the crosshair: Hounsfield units for a CT, the units of the scanner for an MRI.
+
 An enlarged slice follows the crosshair: when a click in another view sets it outside of what the pane
 shows, the picture moves until the crosshair can be seen.
 
