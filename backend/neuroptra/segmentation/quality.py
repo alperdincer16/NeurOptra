@@ -38,7 +38,8 @@ def mask_quality(mask: MaskArray) -> dict[str, Any]:
     touches = any(part.start == 0 or part.stop == size for part, size in zip(box, mask.shape, strict=True))
     notes = []
     if components > 1:
-        notes.append(f"{components} separate pieces; the largest holds {100 * largest:.1f}% of the volume.")
+        held = "over 99.9" if largest > 0.9995 else f"{100 * largest:.1f}"  # never all of it
+        notes.append(f"{components} separate pieces; the largest holds {held}% of the volume.")
     if holes:
         share = 100 * hole_voxels / int(sizes.sum())
         notes.append(f"{holes} enclosed {'hole' if holes == 1 else 'holes'} ({share:.1f}% of the volume).")

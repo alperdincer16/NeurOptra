@@ -119,6 +119,11 @@ def test_quality_counts_pieces_holes_and_cut_edges() -> None:
     assert (found["components"], found["holes"], found["touches_border"]) == (2, 1, False)
     assert found["largest_component_fraction"] == pytest.approx(1 - 27 / mask.sum())
     assert len(found["notes"]) == 2
+    # The largest of several pieces is never the whole of it
+    assert found["notes"][0] == "2 separate pieces; the largest holds 98.7% of the volume."
+    mask[30:33, 30:33, 30:33] = 0
+    mask[31, 31, 31] = 1
+    assert mask_quality(mask)["notes"][0] == "2 separate pieces; the largest holds over 99.9% of the volume."
     mask[0, 0, 0] = 1
     assert mask_quality(mask)["touches_border"]
     assert mask_quality(np.zeros((4, 4, 4), np.uint8))["components"] == 0

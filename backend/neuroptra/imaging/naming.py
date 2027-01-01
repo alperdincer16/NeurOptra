@@ -211,8 +211,11 @@ _VOCABULARY = (
     # What a functional series, a calibration or a stored screen shows
     "resting rest state task motor sensory language visual auditory verb generation finger tapping",
     "fingertapping naming memory calibration calib asset hardi screen save report field",
+    "region regions interest roi rois",
 )
 _SAFE_WORDS = frozenset(word for line in _VOCABULARY for word in line.split())
+# They join two words and say nothing when one of these was left out
+_JOINING = frozenset({"of", "and"})
 # These words can be names of people as well. Beside the other one they are not
 _SAFE_PAIRS = re.compile(
     r"(?:frontal|temporal|occipital|anterior|posterior|inferior) horns?|(?:gray|grey|white) matter"
@@ -280,13 +283,18 @@ def clean_description(text: str) -> str:
     for index, pair in enumerate(pairwise(plain)):
         if _SAFE_PAIRS.fullmatch(" ".join(pair)):
             told[index] = told[index + 1] = True
-    if not any(told):
+    if not any(known and word not in _JOINING for word, known in zip(plain, told, strict=True)):
         return ""
-    return " ".join(
+    kept = [
         word
         for word, known in zip(words, told, strict=True)
         if known or _SAFE_PATTERN.fullmatch(word.lower())
-    )
+    ]
+    while kept[-1].lower() in _JOINING:
+        kept.pop()
+    while kept[0].lower() in _JOINING:
+        kept.pop(0)
+    return " ".join(kept)
 
 
 def _parts(word: str) -> list[str]:

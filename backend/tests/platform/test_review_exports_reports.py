@@ -552,6 +552,8 @@ def test_the_picture_of_a_step_says_whether_it_shows_a_simulation(planned, kind)
     assert "Simulated surgical plan. Cavity" in text
     assert text.count("Simulated surgical plan.") == 2  # also without a caption
     assert "Simulated surgical plan. Axial slice" not in text and "images. Axial slice" not in text
+    if kind == "pdf":  # a presentation shows it beside the title
+        assert "Overview" in text[: text.index("Axial slice")]
 
     # A structure that the plan only moved is not where the images show it either
     aside = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 40, 0, 0, 1]

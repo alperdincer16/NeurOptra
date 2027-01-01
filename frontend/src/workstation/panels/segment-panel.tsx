@@ -9,7 +9,7 @@ import {
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Job, Segmentation, SegmentationCapability, SegmentationVersion, Series } from '@/lib/api/types';
-import { formatDateTime, formatMeasure, formatMm, formatPercent, plural } from '@/lib/format';
+import { formatDateTime, formatExtent, formatMeasure, formatMm, formatPercent, plural } from '@/lib/format';
 import { replacedCorrection } from '@/lib/labels';
 import { surfaceToleranceMm } from '@/lib/masks/measure';
 import { threshold } from '@/lib/masks/ops';
@@ -259,7 +259,7 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
       <div className="mb-3 flex flex-wrap items-center gap-1.5">
         <MethodBadge method={s.method} />
         <ReviewBadge status={s.review_status} />
-        {s.edited_fraction ? <Badge tone="neutral">{formatPercent(s.edited_fraction)} edited</Badge> : null}
+        {s.edited_fraction ? <Badge tone="neutral">{formatExtent(s.edited_fraction, false)} edited</Badge> : null}
       </div>
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
         <Datum label="Volume">{formatMeasure(liveVolumeMl(s), 'mL')}</Datum>

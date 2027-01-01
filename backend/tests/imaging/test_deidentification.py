@@ -246,6 +246,12 @@ def test_nifti_free_text_is_removed_and_the_voxels_stay(tmp_path: Path) -> None:
         ("4711", ""),
         ("t1_mprage_sag_p2_iso", "t1 mprage sag iso"),
         ("CT Atten Cor Head, Miller", "CT Atten Cor Head"),
+        ("Region of interest", "Region of interest"),
+        # A word that only joins two others goes with them
+        ("Carcinoma of Miller", ""),
+        ("Head of Miller", "Head"),
+        ("Miller and tumor", "tumor"),
+        ("T1 and T2", "T1 and T2"),
     ],
 )
 def test_descriptions_keep_only_technical_words(text: str, kept: str) -> None:

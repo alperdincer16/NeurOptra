@@ -571,7 +571,7 @@ def _summary(report: Report, draft: bool) -> list[Any]:
             number = Paragraph(tinted(str(step.number), DIM), CELL)
             rows.append([number, Paragraph(name, CELL), Paragraph(text(labels), CELL)])
         story += [_Section("Steps at a glance", H3, 1), _table(rows, (22, 210, INNER - 232))]
-    return [*story, Spacer(0, 8), *_pictures(report.pictures, draft)]
+    return [*story, Spacer(0, 8), *_pictures(report.pictures, draft, _Section("Overview", H3, 1))]
 
 
 def _extent(resections: Sequence[Resection]) -> Table:
@@ -623,11 +623,11 @@ def _small(pictures: Sequence[Picture], draft: bool) -> list[Any]:
     return [*rows, Spacer(0, 6)] if rows else []
 
 
-def _pictures(pictures: Sequence[Picture], draft: bool) -> list[Any]:
-    """The first picture large, the others in two columns."""
+def _pictures(pictures: Sequence[Picture], draft: bool, title: _Section) -> list[Any]:
+    """Those that belong to no step: the first one large, the others in two columns."""
     if not pictures:
         return []
-    return [KeepTogether(_large(pictures[0], draft)), *_small(pictures[1:], draft)]
+    return [KeepTogether([title, *_large(pictures[0], draft)]), *_small(pictures[1:], draft)]
 
 
 def _steps(report: Report, draft: bool) -> list[Any]:
@@ -904,7 +904,7 @@ def _story(report: Report, *, draft: bool, incomplete: bool) -> list[Any]:
     if "summary" in wanted:
         story += _summary(report, draft)
     else:
-        story += _pictures(report.pictures, draft)
+        story += _pictures(report.pictures, draft, _Section("Overview"))
     if "stages" in wanted:
         story += _steps(report, draft)
     for name, chapter in (

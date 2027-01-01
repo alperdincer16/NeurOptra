@@ -5,7 +5,7 @@ import type { Job, Mesh, Segmentation } from '@/lib/api/types';
 import { replacedCorrection } from '@/lib/labels';
 import { loadResource, peekResource } from '@/lib/resource';
 import { caseOf, entriesOf, modelOf, signIn, textOf } from '../page.fixtures';
-import { SegmentationTab } from './segmentation-tab';
+import { Details, SegmentationTab } from './segmentation-tab';
 
 const menus = vi.hoisted((): MenuItem[][] => []);
 const buttons = vi.hoisted((): Record<string, () => void> => ({}));
@@ -51,6 +51,13 @@ describe('building the model of a segmentation again', () => {
     expect(await entry(true, false)).toMatchObject({ disabled: true, description: 'Only the owner of the case may change this surface.' });
     for (const [owner_only, isOwner] of [[true, true], [false, false]]) expect(await entry(owner_only, isOwner)).toMatchObject({ disabled: false, description: undefined });
   });
+});
+
+it('does not call a part of a mask all of it, or a small change none', () => {
+  const quality = { components: 53, largest_component_fraction: 0.99996, holes: 0, touches_border: false, notes: [] };
+  const text = textOf(createElement(Details, { segmentation: mask({ quality, edited_fraction: 0.0003 }), series: undefined, mayEdit: true }));
+  expect(text).toMatch(/Separate parts ?53, the largest holds > 99%/);
+  expect(text).toMatch(/Changed by hand ?< 1%/);
 });
 
 describe('reviewing a segmentation on the page of the case', () => {

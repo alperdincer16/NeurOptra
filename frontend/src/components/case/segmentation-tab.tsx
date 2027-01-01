@@ -6,7 +6,7 @@ import { JobProgress, trackJob, useCaseJobs } from '@/components/cases/jobs';
 import { Badge, Button, Checkbox, confirm, Dialog, EmptyState, IconButton, Menu, MethodBadge, ReviewBadge, SelectField, Switch, toast, type MenuItem } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Job, ReviewStatus, Segmentation, Series } from '@/lib/api/types';
-import { formatDateTime, formatMeasure, formatPercent, formatRelative, plural } from '@/lib/format';
+import { formatDateTime, formatExtent, formatMeasure, formatRelative, plural } from '@/lib/format';
 import { algorithmKindLabel, OWNER_ONLY, replacedCorrection } from '@/lib/labels';
 import { queries } from '@/lib/queries';
 import { loadResource, refreshResources, setResource, useResource, type Query } from '@/lib/resource';
@@ -194,7 +194,7 @@ function Row({ segmentation, series, mayEdit, keptModel, selected, onSelect, onE
   );
 }
 
-function Details({ segmentation, series, mayEdit, onRebuild }: { segmentation: Segmentation; series: Series | undefined; mayEdit: boolean; onRebuild?: () => void }) {
+export function Details({ segmentation, series, mayEdit, onRebuild }: { segmentation: Segmentation; series: Series | undefined; mayEdit: boolean; onRebuild?: () => void }) {
   const { algorithm, confidence, quality, limitations } = segmentation;
   return (
     <div className="mt-3 grid grid-cols-1 gap-x-10 gap-y-5 pb-2 md:pl-[3.7rem] xl:grid-cols-2">
@@ -209,8 +209,8 @@ function Details({ segmentation, series, mayEdit, onRebuild }: { segmentation: S
           {series && <Fact label="Images">{describeSeries(series)}</Fact>}
           {algorithm && <Fact label="Method">{algorithm.name} <span className="num text-xs text-dim">{algorithm.version}</span></Fact>}
           {algorithm && <Fact label="Kind of method">{algorithmKindLabel[algorithm.kind]}</Fact>}
-          {segmentation.edited_fraction !== null && <Fact label="Changed by hand">{formatPercent(segmentation.edited_fraction)}</Fact>}
-          {quality && <Fact label="Separate parts">{quality.components}{quality.components > 1 && `, the largest holds ${formatPercent(quality.largest_component_fraction)}`}</Fact>}
+          {segmentation.edited_fraction !== null && <Fact label="Changed by hand">{formatExtent(segmentation.edited_fraction, false)}</Fact>}
+          {quality && <Fact label="Separate parts">{quality.components}{quality.components > 1 && `, the largest holds ${formatExtent(quality.largest_component_fraction, true)}`}</Fact>}
           {quality && <Fact label="Holes">{quality.holes}</Fact>}
           {quality && <Fact label="Reaches the edge of the images">{quality.touches_border ? 'Yes, it may be cut off' : 'No'}</Fact>}
           <Fact label="Last change">{formatDateTime(segmentation.updated_at)}</Fact>
