@@ -258,7 +258,8 @@ def size_note(voxel_count: int, series: Series) -> str | None:
     )
     if voxel_count:
         in_scan = voxel_count * voxel_volume_mm3(series) / 1000.0
-        note += f" In the scan this segmentation measures {amount(in_scan, 'mL')}."
+        size = amount(in_scan, "mL") if in_scan >= 0.005 else f"less than {amount(0.01, 'mL')}"
+        note += f" In the scan this segmentation measures {size}."
     return note
 
 

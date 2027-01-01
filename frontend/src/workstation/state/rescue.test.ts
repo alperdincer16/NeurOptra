@@ -1,6 +1,8 @@
 /** What can be kept of a plan whose shapes are gone. Nothing is made up in their place. */
 import { describe, expect, it } from 'vitest';
-import type { Measurement, Operation, PlanData, PlanStage, StageObject } from '@/lib/api/types';
+import type { Matrix4Elements, Measurement, Operation, PlanData, PlanStage, StageObject } from '@/lib/api/types';
+import { IDENTITY } from '@/lib/vec';
+import { changedSince } from './kept';
 import { createStage } from './plan-data';
 import { withoutLost } from './rescue';
 
@@ -15,7 +17,7 @@ const changesOf = (stage: PlanStage) => stage.operations.map((op) => op.changes.
 describe('a plan without the shapes that are lost', () => {
   it('stays as it is when none of them is in it', () => {
     const data = plan([step('Initial', [object('skull', 's1')]), step('Craniotomy', [object('skull', 's2')], [operation('Opening', [['skull', 's1', 's2']])])]);
-    expect(withoutLost(data, new Set(['other']))).toEqual({ data, left: [] });
+    expect(withoutLost(data, new Set(['other']))).toEqual({ data, left: [], measurements: [] });
   });
 
   it('loses the steps that show one, and names them', () => {
@@ -50,6 +52,40 @@ describe('a plan without the shapes that are lost', () => {
     const stage = step('Drilling', [object('skull', 's2')], [operation('Separate', [['skull', 's1', 's2'], ['part', null, 'p1']])], { measurements: [measured] });
     const { data, left } = withoutLost(plan([stage]), new Set(['p1']));
     expect([left, changesOf(data.stages[0]), data.stages[0].measurements[0].mesh_version_ids]).toEqual([[], [[['skull', 's1', 's2']]], ['s2']]);
+  });
+
+  it('keeps the place of a surface with it, whichever of two is lost', () => {
+    const at = (x: number) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1] as Matrix4Elements;
+    const between = { id: 'm', type: 'distance', label: '', mesh_version_ids: ['p1', 's2'], mesh_transforms: [at(0), at(8)] } as unknown as Measurement;
+    const stage = step('Drilling', [object('skull', 's2', { transform: at(8) })], [], { measurements: [between] });
+    const kept = (lost: string) => withoutLost(plan([stage]), new Set([lost])).data.stages[0].measurements[0];
+    expect(kept('p1')).toMatchObject({ mesh_version_ids: ['s2'], mesh_transforms: [at(8)] });
+    // The skull lies where it was measured.
+    expect(changedSince(kept('p1'), stage)).toBeNull();
+    const other = step('Drilling', [object('part', 'p1')], [], { measurements: [between] });
+    expect(withoutLost(plan([other]), new Set(['s2'])).data.stages[0].measurements[0]).toMatchObject({ mesh_version_ids: ['p1'], mesh_transforms: [at(0)] });
+  });
+
+  it('loses what was measured of a surface that is lost, and names it', () => {
+    const measured = (type: Measurement['type'], label: string, ...versions: string[]) => ({ id: label || type, type, label, mesh_version_ids: versions }) as Measurement;
+    const tract = { ...measured('clearance', 'Margin of Approach to Tract'), trajectory_id: 'path' };
+    const stage = step('Resection', [object('skull', 's2')], [], {
+      measurements: [
+        measured('clearance', 'Distance from Skull to Tumor', 's2', 't1'), measured('clearance', 'Distance from Skull to Brain', 's2', 'b1'), tract,
+        measured('surface_area', '', 't1'), measured('derived', 'Exposed surface of Tumor', 't1'), measured('distance', 'Across', 't1'),
+      ],
+    });
+    const { data, left, measurements } = withoutLost(plan([step('Opening', [object('tumor', 't1')], [], { measurements: [measured('clearance', 'Gone with its step', 't1')] }), stage]), new Set(['t1']));
+    expect(left).toEqual(['Opening']);
+    expect(data.stages[0].measurements.map((m) => m.label)).toEqual(['Distance from Skull to Brain', 'Margin of Approach to Tract', 'Across']);
+    expect(measurements).toEqual(['Distance from Skull to Tumor', 'Surface area', 'Exposed surface of Tumor']);
+  });
+
+  it('leaves it to an exposure to say that what was in the way has changed', () => {
+    const exposure = { id: 'm', type: 'derived', label: 'Exposed surface of Tumor', basis: 'simulated', mesh_version_ids: ['t2'], mesh_transforms: [[...IDENTITY]], in_the_way: { mesh_version_ids: ['b1'], mesh_transforms: [[...IDENTITY]] } } as unknown as Measurement;
+    const stage = step('Resection', [object('tumor', 't2', { transform: IDENTITY }), object('brain', 'b2', { transform: IDENTITY })], [], { measurements: [exposure] });
+    const [kept] = withoutLost(plan([stage]), new Set(['b1'])).data.stages[0].measurements;
+    expect(changedSince(kept, stage)).toEqual({ of: 'cover', how: 'changed', versionId: 'b1' });
   });
 
   it('is empty when no step can stay', () => {

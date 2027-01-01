@@ -148,7 +148,7 @@ export const workstation: HelpTopic = {
         <>
           <ToolTable groups={['segment']} />
           <p>Choose a segmentation in the list on the right first, or create an empty one with <strong>New</strong>. <strong>Automatic</strong> starts an automatic segmentation of the images shown. The brush can paint across several slices at once, spare other masks, and take only voxels with values in a range. The range is that of the image the segmentation belongs to.</p>
-          <p><strong>Refine</strong> changes the whole mask: threshold, grow or shrink, smooth, keep only the largest parts, fill enclosed holes, fill the slices between two that you drew, and combine it with another mask. Smoothing removes thin and small parts and says so. To fill slices, the ones on screen have to show whole layers of the image; <strong>Align slices</strong> turns them that way. Erase what you outlined before that.</p>
+          <p><strong>Refine</strong> changes the whole mask: threshold, grow or shrink, smooth, keep only the largest parts, keep or remove the part at the crosshair, fill enclosed holes, fill the slices between two that you drew, and combine it with another mask, also of another aligned image. Smoothing removes thin and small parts and says so. To fill slices, the ones on screen have to show whole layers of the image; <strong>Align slices</strong> turns them that way. Erase what you outlined before that.</p>
           <p>Changes are saved by themselves as a new version of the segmentation. The surface follows when you choose <strong>Update surface</strong>. <strong>Smoothing</strong> decides how much of the voxel steps remains visible; at every setting the surface stays within 0.6 of the longest voxel edge. When you have compared the result with the images, choose <strong>Approve</strong> or <strong>Reject</strong>.</p>
           <p>If the same segmentation was changed or deleted elsewhere while you edited it, nothing is overwritten. Your edits stay in the window until you choose <strong>Keep as new segmentation</strong> or <strong>Discard edits</strong>.</p>
         </>
@@ -182,7 +182,7 @@ export const workstation: HelpTopic = {
       body: (
         <>
           <p>Your work is saved a few seconds after each change. The top bar shows <strong>Saved</strong>, or <strong>Not saved</strong> when the server cannot be reached. In that case your work stays in the window and is saved as soon as possible: leave the window open. A segmentation that was changed or deleted elsewhere is not saved by itself; it waits for your decision.</p>
-          <p>When you open the case again, it shows the plan, the step and the views where you stopped. Undo covers the last 200 changes since you opened the plan. For anything older, the tab <strong>History</strong> lists the saved versions.</p>
+          <p>When you leave the workstation, also with the Back button of the browser, your changes are saved first, and you are asked if something cannot be saved. When you open the case again, it shows the plan, the step and the views where you stopped. Undo covers the last 200 changes since you opened the plan. For anything older, the tab <strong>History</strong> lists the saved versions.</p>
           <p>If somebody else has changed the same plan, NeurOptra asks what to do: keep your version as a new plan, or discard it and open theirs.</p>
           <p>In a case that was shared with you for viewing you can look around and measure, but nothing is stored.</p>
         </>

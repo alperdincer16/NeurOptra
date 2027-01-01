@@ -39,7 +39,9 @@ export function fakeSession(): FakeSession {
       async editMask(mask, dims, spacing, operation) {
         if (operation.kind === 'smooth') return ops.smooth(mask, dims, spacing, operation.sigmaMm);
         if (operation.kind === 'erode') return ops.erode(mask, dims, spacing, operation.mm);
+        if (operation.kind === 'component-at') return ops.componentAt(mask, dims, operation.index, operation.remove);
         if (operation.kind === 'interpolate') return ops.interpolateSlices(mask, dims, spacing, operation.axis)?.mask ?? null;
+        if (operation.kind === 'union' || operation.kind === 'subtract' || operation.kind === 'intersect') return ops.combine(mask, operation.grid ? ops.onGrid(operation.other, operation.grid.dims, operation.grid.fromTarget, dims) : operation.other, operation.kind);
         throw new Error(`The test session does not know the operation ${operation.kind}.`);
       },
     },
@@ -57,7 +59,7 @@ export function makeSeries(dims: Vec3, spacing: Vec3, more: { id?: string; direc
   const origin = more.origin ?? [0, 0, 0];
   const affine = [0, 1, 2].map((row) => [x[row] * spacing[0], y[row] * spacing[1], z[row] * spacing[2], origin[row]]);
   return {
-    id: more.id ?? 'series', case_id: 'case', description: 'T1', dims, spacing, frames: more.frames ?? 1,
+    id: more.id ?? 'series', case_id: 'case', sequence: 'T1', description: 'T1', metadata: {}, warnings: [], dims, spacing, frames: more.frames ?? 1,
     affine: [...affine, [0, 0, 0, 1]], to_world: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
     dtype: 'int16', unit: '', intensity: { min: 0, max: 1000, p01: 0, p50: 500, p99: 1000 }, window: { center: 500, width: 1000 },
   } as unknown as Series;

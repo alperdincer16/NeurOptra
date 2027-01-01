@@ -3,7 +3,7 @@ import { toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
 import type { Segmentation, Series, Vec3 } from '@/lib/api/types';
 import { voxelVolumeMl } from '@/lib/masks/measure';
-import { along } from '@/lib/vec';
+import { along, transformPoint } from '@/lib/vec';
 import type { Box } from '../engine/mask-volume';
 import { gridOf } from '../engine/volume';
 import '../tools/segment';
@@ -11,7 +11,7 @@ import { toolById } from '../tools/types';
 import { putSegmentation, useCase } from './case';
 import { maskHistory, useMaskHistory } from './history';
 import {
-  alignSlices, beginStroke, cancelStroke, discardMaskEdits, dropMaskEdits, editsNotStored, endStroke, hasUnsavedMasks, interpolateMask, keepMaskAsNew, liveVolumeMl, paint, resetMaskEdits, runMaskOperation, saveMasks, useMaskEdit,
+  alignSlices, beginStroke, cancelStroke, combineMasks, discardMaskEdits, dropMaskEdits, editsNotStored, endStroke, hasUnsavedMasks, interpolateMask, keepMaskAsNew, liveVolumeMl, paint, partAtCrosshair, resetMaskEdits, runMaskOperation, saveMasks, useMaskEdit,
 } from './masks';
 import { fakeSession, makeSegmentation, makeSeries, middleOf, slicePointer } from './masks.fixtures';
 import { resetView, setView, sliceAxes, view } from './view';
@@ -537,6 +537,117 @@ describe('operations on a whole mask', () => {
     expect(options?.description).toBe('1 separate part of the mask is gone completely. Undo brings it back.');
     maskHistory.undo();
     expect(Array.from(shown('tumor'))).toEqual(Array.from(before));
+  });
+
+  it('keep or remove the part that the crosshair is in, also in an image that lies at an angle', async () => {
+    // Two balls, in an image that is turned by 30 degrees about the long axis of the body and lies off the middle.
+    const [c, s] = [Math.cos(Math.PI / 6), Math.sin(Math.PI / 6)];
+    await open(['tumor'], makeSeries(DIMS, [1, 1, 2], { directions: [[c, s, 0], [-s, c, 0], [0, 0, 1]], origin: [40, -20, 15] }));
+    const ball = (center: Vec3, radius: number): Uint8Array => new Uint8Array(VOXELS).map((_, at) => {
+      const voxel = [at % DIMS[0], Math.floor(at / DIMS[0]) % DIMS[1], Math.floor(at / DIMS[0] / DIMS[1])];
+      return Math.hypot(voxel[0] - center[0], voxel[1] - center[1], 2 * (voxel[2] - center[2])) <= radius ? 1 : 0;
+    });
+    const [small, large] = [ball([5, 6, 6], 3), ball([16, 12, 6], 5)];
+    const both = small.map((v, i) => v | large[i]);
+    volume().write('tumor', both);
+    const at = (voxel: Vec3) => setView({ cursor: transformPoint(gridOf(series).worldFromVoxel, voxel) });
+    at([5.4, 7.6, 5.7]);
+    await partAtCrosshair(false);
+    expect(Array.from(shown('tumor'))).toEqual(Array.from(small));
+    expect(vi.mocked(toast.success).mock.calls.at(-1)![0]).toBe(`Keep part: ${(count(large) * 0.002).toFixed(2)} mL removed`);
+    maskHistory.undo();
+    expect(Array.from(shown('tumor'))).toEqual(Array.from(both));
+    await partAtCrosshair(true);
+    expect(Array.from(shown('tumor'))).toEqual(Array.from(large));
+    maskHistory.undo();
+
+    // Beside both balls, and beside the image: on the row of voxels where it would be if the image went on.
+    for (const voxel of [[10, 9, 6], [5 + DIMS[0], 5, 6], [-DIMS[0] + 5, 7, 6]] as Vec3[]) {
+      vi.mocked(toast.info).mockClear();
+      at(voxel);
+      await partAtCrosshair(true);
+      expect(vi.mocked(toast.info).mock.calls[0][0]).toBe('The crosshair is not inside this mask.');
+      expect(Array.from(shown('tumor'))).toEqual(Array.from(both));
+    }
+    expect(useMaskHistory.getState().undo).toBeNull();
+  });
+
+  describe('with a mask of another series', () => {
+    const RADIUS = 7;
+    const CENTER: Vec3 = [52, -6, 27]; // in the case
+    /** A ball at one place in the case, in the voxels of a series */
+    const ballOn = (on: Series, center: Vec3, radius: number): Uint8Array => new Uint8Array(on.dims[0] * on.dims[1] * on.dims[2]).map((_, at) => {
+      const world = transformPoint(gridOf(on).worldFromVoxel, [at % on.dims[0], Math.floor(at / on.dims[0]) % on.dims[1], Math.floor(at / on.dims[0] / on.dims[1])]);
+      return Math.hypot(world[0] - center[0], world[1] - center[1], world[2] - center[2]) <= radius ? 1 : 0;
+    });
+    const [c, s] = [Math.cos(0.4), Math.sin(0.4)];
+    // The images of the target lie straight. Those of the other one are finer, and turned about two axes.
+    const target = () => makeSeries([30, 30, 24], [1, 1, 1.5], { id: 'T1C', origin: [37, -21, 9] });
+    const other = () => ({ ...makeSeries([48, 44, 34], [0.7, 0.7, 0.9], { id: 'FLAIR', directions: [[c, s, 0], [-s * c, c * c, s], [s * s, -s * c, c]], origin: [43, -24, 7] }), sequence: 'FLAIR' }) as Series;
+    /** Two series with a mask each: the one of the other series is in the list and not loaded. */
+    async function openBoth(mine: Uint8Array, theirs: Uint8Array, [on, from]: [Series, Series] = [target(), other()]): Promise<void> {
+      await open([], on);
+      stopFollowing();
+      const rows = [server.add(makeSegmentation('tumor', on), mine), server.add(makeSegmentation('edema', from), theirs)];
+      useCase.setState({ series: [on, from], segmentations: rows });
+      setView({ selectedSegmentation: 'tumor' });
+      await session.masks.load(rows[0], on);
+    }
+    const volumeMl = (mask: Uint8Array, on: Series) => count(mask) * voxelVolumeMl(on.affine, on.to_world);
+
+    it('bring it onto the voxels of this one, where it belongs in the case', async () => {
+      const [on, from] = [target(), other()];
+      const theirs = ballOn(from, CENTER, RADIUS);
+      const exact = (4 / 3) * Math.PI * RADIUS ** 3 / 1000;
+      expect(Math.abs(volumeMl(theirs, from) / exact - 1)).toBeLessThan(0.02);
+      await openBoth(new Uint8Array(on.dims[0] * on.dims[1] * on.dims[2]), theirs);
+      expect(session.masks.isLoaded(row('edema'))).toBe(false);
+      await combineMasks('edema', 'union', 'Add');
+      const added = shown('tumor');
+      expect(Math.abs(volumeMl(added, on) / exact - 1)).toBeLessThan(0.02);
+      // Not only as large: nearly the same voxels as a ball that is drawn here at that place.
+      const here = ballOn(on, CENTER, RADIUS);
+      expect(count(added.map((v, i) => v ^ here[i])) / count(here)).toBeLessThan(0.1);
+      expect(vi.mocked(toast.success).mock.calls.at(-1)![0]).toBe(`Add “edema” (FLAIR): ${volumeMl(added, on).toFixed(2)} mL added`);
+      expect(useMaskHistory.getState().undo).toBe('Add “edema” (FLAIR)');
+      // The other mask is as it was.
+      expect(Array.from(server.current('edema'))).toEqual(Array.from(theirs));
+      maskHistory.undo();
+      expect(count(shown('tumor'))).toBe(0);
+    });
+
+    it('give exactly what a mask of the same series gives when the voxels are the same', async () => {
+      const on = makeSeries(DIMS, [1, 1, 2]);
+      const [mine, theirs] = [filled(A, B), filled(THEIRS)];
+      for (const kind of ['union', 'subtract', 'intersect'] as const) {
+        const results = [];
+        for (const from of [on, { ...on, id: 'again' }]) {
+          await openBoth(mine, theirs, [on, from]);
+          await combineMasks('edema', kind, 'Combine');
+          results.push(Array.from(shown('tumor')));
+        }
+        expect(results[1]).toEqual(results[0]);
+      }
+    });
+
+    it('change nothing when another mask is selected before it has arrived, or when it cannot be loaded', async () => {
+      const mine = ballOn(target(), CENTER, 4);
+      await openBoth(mine, ballOn(other(), CENTER, RADIUS));
+      const arrives = Promise.withResolvers<Uint8Array>();
+      routes.mask.mockReturnValueOnce(arrives.promise as never);
+      const combining = combineMasks('edema', 'union', 'Add');
+      setView({ selectedSegmentation: 'edema' });
+      arrives.resolve(server.current('edema').slice());
+      await combining;
+      expect(vi.mocked(toast.info).mock.calls.at(-1)![0]).toBe('Not applied: another segmentation was selected while this one was loading');
+      expect(Array.from(shown('tumor'))).toEqual(Array.from(mine));
+
+      await openBoth(mine, ballOn(other(), CENTER, RADIUS));
+      routes.mask.mockRejectedValue(new ApiError(0, 'network_error', 'The server cannot be reached.'));
+      await combineMasks('edema', 'union', 'Add');
+      expect(vi.mocked(toast.warn).mock.calls.at(-1)).toEqual(['This mask is not loaded', { description: 'The server cannot be reached.' }]);
+      expect(Array.from(shown('tumor'))).toEqual(Array.from(mine));
+    });
   });
 
   it('do not fill between outlines on slices that leave the layers of the image by a little', async () => {

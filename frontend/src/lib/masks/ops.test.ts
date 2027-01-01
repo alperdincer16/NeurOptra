@@ -138,6 +138,7 @@ describe('components', () => {
     expect(keepLargest(two, DIMS)).toEqual(ball([10, 10, 8], 7));
     expect(removeSmall(two, DIMS, 400)).toEqual(ball([10, 10, 8], 7));
     expect(componentAt(two, DIMS, at(30, 26, 22))).toEqual(ball([30, 26, 22], 5));
+    expect(componentAt(two, DIMS, at(30, 26, 22), true)).toEqual(ball([10, 10, 8], 7));
     expect(componentAt(two, DIMS, at(0, 0, 0))).toBeNull();
   });
 });

@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
+import { ApiError } from '@/lib/api/client';
 import type { Segmentation, Series, Vec3 } from '@/lib/api/types';
 import { connect } from '@/lib/geometry/rpc';
 import type { Box } from '../engine/mask-volume';
@@ -48,7 +49,8 @@ vi.mock('./case', async (original) => {
 // A page that listens to nothing; timers are those of the test.
 const page = { addEventListener: () => undefined, removeEventListener: () => undefined };
 vi.stubGlobal('document', { ...page, visibilityState: 'visible' });
-vi.stubGlobal('window', Object.assign(Object.create(globalThis) as object, page));
+vi.stubGlobal('requestAnimationFrame', (draw: () => void) => setTimeout(draw, 16));
+vi.stubGlobal('window', Object.assign(Object.create(globalThis) as object, page, { history: { state: null }, location: { href: 'https://neuroptra.test/cases/case/workstation' } }));
 
 const DIMS: Vec3 = [24, 20, 12];
 const filled = (...boxes: Box[]): Uint8Array => fill(DIMS, ...boxes);
@@ -452,6 +454,35 @@ describe('a list of the case that comes late', () => {
   });
 });
 
+describe('a mask that somebody else has emptied', () => {
+  it('is empty on the slices at once, also when it is not the one that is chosen', async () => {
+    await open({ tumor: filled(FIRST), edema: filled(THEIRS) });
+    expect(same(shown('edema'), filled(THEIRS))).toBe(true);
+    server.store('edema', filled());
+    await refreshImagery();
+    await settle();
+    expect([view().selectedSegmentation, row('edema')!.voxel_count, count(shown('edema')), masks.loadedVersion('edema')]).toEqual(['tumor', 0, 0, 2]);
+    expect(same(shown('tumor'), filled(FIRST))).toBe(true);
+  });
+
+  it('does not appear when its earlier version arrives late', async () => {
+    await open({ tumor: filled(FIRST) });
+    const release = hold('mask');
+    putSegmentation(server.add(makeSegmentation('edema', series), filled(THEIRS)));
+    await settle();
+    server.store('edema', filled());
+    await refreshImagery();
+    release();
+    await settle();
+    expect([count(shown('edema')), masks.loadedVersion('edema')]).toEqual([0, 2]);
+  });
+
+  it('takes no place on the image when it was never loaded', async () => {
+    await open({ tumor: filled(FIRST), edema: filled() });
+    expect([row('edema')!.voxel_count, masks.volumes.get(series.id)!.has('edema')]).toEqual([0, false]);
+  });
+});
+
 describe('edits to a segmentation that was deleted elsewhere', () => {
   it('stay with the choice what to do with them, and can be kept as a new segmentation', async () => {
     await open({ tumor: filled(FIRST), edema: filled(B) });
@@ -475,6 +506,27 @@ describe('edits to a segmentation that was deleted elsewhere', () => {
     expect(server.history.get(kept)!.at(-1)!.note).toBe('Edits to “tumor” (automated), which was deleted before they were stored');
     expect(edits()).toMatchObject({ unsaved: {}, conflicts: {}, error: null });
     expect(said('success')).toEqual(['Your version is stored as “tumor (automated, edited)” | “tumor” was deleted elsewhere and is no longer in the list.']);
+  });
+
+  it.each([
+    ['tells the server what it was made from', null, 'automated', ['Only the enhancing part was found.']],
+    ['is made all the same when the server refuses that', new ApiError(422, 'validation_error', 'This case has no such segmentation.'), 'manual', []],
+    ['is made all the same when the server does not find that', new ApiError(404, 'not_found', 'This segmentation does not exist, or it is not shared with you.'), 'manual', []],
+  ])('are kept in one that %s', async (_what, unknown, method, limitations) => {
+    await open({ tumor: filled(FIRST), edema: filled(B) });
+    server.rows.set('tumor', { ...server.rows.get('tumor')!, method: 'automated', limitations: ['Only the enhancing part was found.'] });
+    putSegmentation(server.rows.get('tumor')!);
+    draw('tumor', A);
+    server.drop('tumor');
+    server.unknownOrigin = unknown;
+    await saveMasks();
+    await keepMaskAsNew('tumor');
+    await settle();
+    const kept = view().selectedSegmentation!;
+    expect(row(kept)).toMatchObject({ name: 'tumor (automated, edited)', method, limitations });
+    expect(same(server.current(kept), filled(FIRST, A))).toBe(true);
+    expect([...server.rows.keys()]).toEqual(['edema', kept]);
+    expect(edits()).toMatchObject({ unsaved: {}, conflicts: {}, error: null });
   });
 
   it('go when the user discards them', async () => {
@@ -1102,8 +1154,8 @@ describe('any order of drawing, saving, restoring, refreshing, discarding, keepi
     await settle();
     stop();
     expect(useCase.getState().segmentations.map((s) => [s.id, s.version]).sort()).toEqual([...server.rows.values()].map((s) => [s.id, s.version]).sort());
-    // What is on the slices is what the server has. One that became empty is loaded when it is selected.
-    for (const id of loaded()) if (!view().hiddenMasks[id] && (row(id)!.voxel_count || id === view().selectedSegmentation)) expect([id, same(shown(id), server.current(id)), masks.loadedVersion(id)]).toEqual([id, true, server.rows.get(id)!.version]);
+    // What is on the slices is what the server has.
+    for (const id of loaded()) if (!view().hiddenMasks[id]) expect([id, same(shown(id), server.current(id)), masks.loadedVersion(id)]).toEqual([id, true, server.rows.get(id)!.version]);
   }
 
   it.each(Array.from({ length: 64 }, (_, seed) => seed + 1))('number %i', (seed) => play(seed));

@@ -4,7 +4,7 @@
  * segmentation like every other, and anybody can work in it. From then on it is not for these edits
  * any more: it is neither overwritten nor removed here.
  */
-import { api } from '@/lib/api/client';
+import { api, ApiError } from '@/lib/api/client';
 import type { Segmentation } from '@/lib/api/types';
 import { packMask, samePacked, type PackedMask } from '@/lib/masks/ops';
 import { maskEdits } from './edits';
@@ -86,11 +86,16 @@ async function makeCopy(source: Segmentation, copy: Copy): Promise<Segmentation>
       if (refusal(error) !== 'deleted') throw error;
     }
     const { method, series_id, structure, color } = source;
-    // The server counts a new segmentation as drawn by hand. What began otherwise has to go on saying so.
+    // What began otherwise than by hand has to go on saying so.
     const origin = method === 'manual' ? '' : method === 'edited' ? ' (edited)' : ` (${method}, edited)`;
     name = `${source.name.slice(0, 170)}${origin}`;
     copy.alone = true;
-    return await api.segmentations.create(source.case_id, { series_id, name, structure, color });
+    const body = { series_id, name, structure, color };
+    return await api.segmentations.create(source.case_id, { ...body, origin_id: source.id }).catch((error: unknown) => {
+      // A server that does not know the origin counts the new one as drawn by hand. Its name says more than that.
+      if (!(error instanceof ApiError && [404, 422].includes(error.status))) throw error;
+      return api.segmentations.create(source.case_id, body);
+    });
   } catch (error) {
     if (unsure(error)) copy.lost = name;
     throw error;

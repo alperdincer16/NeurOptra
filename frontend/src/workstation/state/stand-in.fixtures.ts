@@ -269,7 +269,7 @@ const opened = {
   gpu: { software: false },
   graphics: quiet,
   images: { ...quiet, forget: () => undefined, place: () => undefined },
-  masks: { ...quiet, forget: () => undefined, place: () => undefined, remove: () => undefined, load: async () => undefined },
+  masks: { ...quiet, forget: () => undefined, place: () => undefined, remove: () => undefined, load: async () => undefined, isLoaded: () => false, arriving: () => false },
   meshes: {
     ...quiet,
     put: async (id: string, data: unknown) => void memory.set(id, data),

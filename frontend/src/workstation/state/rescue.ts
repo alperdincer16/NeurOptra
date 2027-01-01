@@ -5,7 +5,7 @@
  * show it are left out, and the user is told which.
  */
 import { api, ApiError } from '@/lib/api/client';
-import type { Mesh, MeshVersion, PlanData, PlanStage } from '@/lib/api/types';
+import type { Measurement, Mesh, MeshVersion, PlanData, PlanStage } from '@/lib/api/types';
 import { session } from '../session';
 import { findMesh } from './case';
 import { dropStructure, putMeshes, uploaded } from './corrections';
@@ -39,7 +39,8 @@ function referenced(): { versions: Set<string>; byMesh: Map<string, Set<string>>
   return { versions, byMesh };
 }
 
-const absent = (error: unknown): null => {
+/** For a request about something that can have been deleted: null when it was. */
+export const absent = (error: unknown): null => {
   if (error instanceof ApiError && error.status === 404) return null;
   throw error;
 };
@@ -113,9 +114,9 @@ function referTo(renewed: Map<string, Renewed>, shapes: Map<string, string>): vo
  * Gives the open plan shapes of its own. The objects that the plan `from` made belong to it, and the
  * server lists them only with that one: another plan needs copies, or they would be missing as soon
  * as it is opened again. With `check` the server may also have lost shapes; `lacking` are those it
- * has already named. Returns the names of the steps that had to be left out.
+ * has already named. Returns the names of the steps and of the measurements that had to be left out.
  */
-export async function ownShapes(from: string | null, check: boolean, lacking: readonly string[] = []): Promise<string[]> {
+export async function ownShapes(from: string | null, check: boolean, lacking: readonly string[] = []): Promise<LeftOut> {
   const renewed = new Map<string, Renewed>();
   const shapes = new Map<string, string>();
   const lost = new Set<string>();
@@ -159,30 +160,37 @@ export async function ownShapes(from: string | null, check: boolean, lacking: re
   for (const id of lacking) if (used.has(id) && !shapes.has(id)) lost.add(id);
   if (!lost.size) {
     referTo(renewed, shapes);
-    return [];
+    return { left: [], measurements: [] };
   }
-  const { data, left } = withoutLost(usePlan.getState().document.data, lost);
+  const { data, ...leftOut } = withoutLost(usePlan.getState().document.data, lost);
   if (!data.stages.length) throw new Error('None of its steps can be kept: the server has deleted their shapes, and this window no longer has them.');
   // Undo and redo would lead back to what is lost.
   usePlan.setState((state) => ({ document: { ...state.document, data }, past: [], future: [] }));
   const { byMesh } = referenced();
   referTo(new Map([...renewed].filter(([id]) => byMesh.has(id))), shapes);
-  return left;
+  return leftOut;
 }
 
+/** The names of the steps that had to go, and of measurements in those that stay */
+export interface LeftOut { left: string[]; measurements: string[] }
+/** Measurements of a surface, with what one without a name is called. The others lie between points and stand for themselves. */
+const OF_SURFACES: Partial<Record<Measurement['type'], string>> = { clearance: 'Clearance', surface_area: 'Surface area', volume: 'Volume', derived: 'Result' };
 /**
  * A plan without shapes that are lost. A step stays when the shapes of everything it shows are
  * there, and those its operations started from; of the shapes in between, the last one that is
- * there takes their place. `left`: the names of the steps that had to go. Pure.
+ * there takes their place. A number that was taken of a lost surface goes: nothing would tell any
+ * more that the step shows another one. Pure.
  */
-export function withoutLost(data: PlanData, lost: ReadonlySet<string>): { data: PlanData; left: string[] } {
+export function withoutLost(data: PlanData, lost: ReadonlySet<string>): { data: PlanData } & LeftOut {
   const there = (id: string | null | undefined): boolean => !id || !lost.has(id);
   const stands = (stage: PlanStage): boolean => {
     const changes = stage.operations.flatMap((operation) => operation.changes);
     return stage.objects.every((o) => there(o.version_id) && there(o.flap?.rest_version_id) && there(changes.find((change) => change.mesh_id === o.mesh_id)?.before_version_id))
       && stage.operations.every(({ hand }) => (hand ?? []).every((state) => there(state.version_id)));
   };
-  const stages = data.stages.filter(stands).map((stage): PlanStage => {
+  const isOfLost = (m: Measurement): boolean => m.type in OF_SURFACES && !m.mesh_version_ids.every(there);
+  const standing = data.stages.filter(stands);
+  const stages = standing.map((stage): PlanStage => {
     const shown = new Set(stage.objects.map((o) => o.mesh_id));
     const last = new Map<string, string | null>();
     const operations = stage.operations.map((operation) => ({
@@ -198,8 +206,18 @@ export function withoutLost(data: PlanData, lost: ReadonlySet<string>): { data: 
         })
         .filter((change) => change.before_version_id !== change.after_version_id),
     }));
-    return { ...stage, operations, measurements: stage.measurements.map((m) => ({ ...m, mesh_version_ids: m.mesh_version_ids.filter(there) })) };
+    const measurements = stage.measurements.filter((m) => !isOfLost(m)).map((m) => ({
+      ...m,
+      mesh_version_ids: m.mesh_version_ids.filter(there),
+      // Where a surface lay then goes with it.
+      ...(m.mesh_transforms && { mesh_transforms: m.mesh_transforms.filter((_, i) => there(m.mesh_version_ids[i])) }),
+    }));
+    return { ...stage, operations, measurements };
   });
   const active = stages.some((stage) => stage.id === data.active_stage_id) ? data.active_stage_id : (stages.at(-1)?.id ?? null);
-  return { data: { ...data, stages, active_stage_id: active }, left: data.stages.filter((stage) => !stands(stage)).map((stage) => stage.name) };
+  return {
+    data: { ...data, stages, active_stage_id: active },
+    left: data.stages.filter((stage) => !stands(stage)).map((stage) => stage.name),
+    measurements: standing.flatMap((stage) => stage.measurements.filter(isOfLost)).map((m) => m.label || OF_SURFACES[m.type]!),
+  };
 }

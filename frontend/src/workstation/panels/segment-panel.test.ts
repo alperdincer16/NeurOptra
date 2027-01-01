@@ -1,17 +1,17 @@
 import { createElement, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { confirm, toast } from '@/components/ui';
-import type { Case, Mesh, Segmentation, Series, Vec3 } from '@/lib/api/types';
+import type { Case, Job, Mesh, Segmentation, Series, Vec3 } from '@/lib/api/types';
 import { setVolumeUnit } from '@/lib/format';
 import { box, filled as fill, MaskServer, network, same } from '../masks/server.fixtures';
 import { OWNER_ONLY, putSegmentation, resetCase, useCase } from '../state/case';
 import { beginStroke, endStroke, paint, resetMaskEdits, saveMasks, useMaskEdit } from '../state/masks';
 import { fakeSession, makeSegmentation, makeSeries } from '../state/masks.fixtures';
-import { changeStage, openPlan, resetPlan } from '../state/plan';
-import { DEFAULTS, setOptions, valueRange } from '../state/tool-options';
+import { changeStage, openPlan, resetPlan, usePlan } from '../state/plan';
+import { DEFAULTS, options, setOptions, valueRange } from '../state/tool-options';
 import { resetView, setView, useView } from '../state/view';
 import { markupOf, wordsOf } from './panel.fixtures';
-import { SegmentPanel, VersionList } from './segment-panel';
+import { sayFound, SegmentPanel, VersionList } from './segment-panel';
 
 type Made = ReactElement<Record<string, unknown>>;
 const stand = vi.hoisted(() => ({ session: null as unknown, routes: {} as object, made: [] as unknown[] }));
@@ -100,6 +100,7 @@ afterEach(() => {
   resetView();
   setVolumeUnit('mL');
   setOptions('brush', DEFAULTS.brush);
+  setOptions('grow', DEFAULTS.grow);
   stand.session = null;
 });
 
@@ -316,7 +317,137 @@ describe('“Only values in a range”', () => {
   });
 });
 
+describe('the values of an image', () => {
+  const ct = { ...makeSeries(DIMS, [1, 1, 2], { id: 'ct' }), description: 'CT head', unit: 'HU', intensity: { min: -1024, max: 3071, p01: -1000, p50: 20, p99: 1200 } } as Series;
+  const values = (from: string, to: string) => [from, to].map((label) => by('ariaLabel', label)!.props);
+
+  it.each([[0, 10.4, 2], [-5, 15, 2], [0, 120, 1], [-100, 100, 1], [0, 201, 0]])('are shown as exactly as they differ: %d to %d', async (min, max, decimals) => {
+    await open({ tumor: filled(FIRST) });
+    useCase.setState({ series: [{ ...series, intensity: { min, max, p01: min, p50: (min + max) / 2, p99: max } }] });
+    setView({ tool: 'brush' });
+    setOptions('brush', { limit: true });
+    for (const field of [...values('From', 'To'), ...values('Lowest value', 'Highest value')]) expect(field.decimals).toBe(decimals);
+  });
+
+  it('of a CT start the threshold at bone and contrast agent, those of other images where they did', async () => {
+    await open({ tumor: filled(FIRST) }, [ct]);
+    expect(values('From', 'To')).toMatchObject([{ value: 500 }, { value: 1000 }]);
+    putSegmentation(makeSegmentation('bone', ct));
+    setView({ seriesId: ct.id, selectedSegmentation: 'bone' });
+    expect(values('From', 'To')).toMatchObject([{ value: 150 }, { value: 3071 }]);
+  });
+
+  it('of a CT have a tolerance for region growing in HU, kept apart from the one in percent', async () => {
+    await open({ tumor: filled(FIRST) }, [ct]);
+    putSegmentation(makeSegmentation('bone', ct));
+    setView({ tool: 'grow' });
+    const tolerance = () => {
+      const { value, step, format, onChange } = by('label', 'Tolerance')!.props as { value: number; step: number; format: (v: number) => string; onChange: (v: number) => void };
+      return { said: format(value), step, onChange };
+    };
+    expect(tolerance().said).toBe('± 12%');
+    tolerance().onChange(0.2);
+    setView({ seriesId: ct.id, selectedSegmentation: 'bone' });
+    expect(tolerance()).toMatchObject({ said: '± 50 HU', step: 5 });
+    tolerance().onChange(35);
+    expect(tolerance().said).toBe('± 35 HU');
+    setView({ selectedSegmentation: 'tumor' });
+    expect(tolerance().said).toBe('± 20%');
+    expect(options().grow).toMatchObject({ tolerance: 0.2, toleranceHu: 35 });
+  });
+});
+
+describe('the end of an automatic segmentation', () => {
+  const ended = (segmentation_ids: string[], skipped: { structure: string; reason: string }[]): void => sayFound({ status: 'done', result: { segmentation_ids, mesh_ids: [], skipped } } as unknown as Job);
+  beforeEach(() => useCase.setState({ structures: [{ key: 'tumor', label: 'Tumor' }, { key: 'edema', label: 'Edema' }, { key: 'skull', label: 'Skull' }] as never }));
+
+  it('is a success when everything was found', () => {
+    ended(['a', 'b'], []);
+    expect(vi.mocked(toast.success).mock.calls).toEqual([['Automatic segmentation is ready', { description: 'Compare every structure with the images before you use it.' }]]);
+    expect(toast.warn).not.toHaveBeenCalled();
+  });
+
+  it('is a warning that names what was left out and why, and each reason once', () => {
+    ended(['a'], [{ structure: 'tumor', reason: 'Nothing enhances.' }, { structure: 'skull', reason: 'The head is cut off.' }, { structure: 'edema', reason: 'Nothing enhances.' }]);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(vi.mocked(toast.warn).mock.calls).toEqual([['1 structure segmented', {
+      description: '3 structures were left out. Tumor, Edema: Nothing enhances. Skull: The head is cut off. Compare every structure with the images before you use it.', durationMs: 0,
+    }]]);
+  });
+
+  it('is no success when nothing was found', () => {
+    ended([], [{ structure: 'tumor', reason: 'The model gave no result. It ran out of memory.' }]);
+    ended([], []);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(vi.mocked(toast.warn).mock.calls).toEqual([
+      ['Nothing could be segmented', { description: 'Tumor: The model gave no result. It ran out of memory.', durationMs: 0 }],
+      ['Nothing could be segmented', { description: 'The server gave no reason.', durationMs: 0 }],
+    ]);
+  });
+});
+
+describe('combining with another mask', () => {
+  const apart = [{ code: 'unregistered', severity: 'warning', message: 'Not aligned.' }] as Series['warnings'];
+  /** A tumor on the first series, and a mask on each of the others */
+  async function openWith(...others: { id: string; sequence: string; warnings: Series['warnings'] }[]): Promise<void> {
+    await open({ tumor: filled(FIRST), second: filled(FIRST) });
+    const made = others.map((other) => ({ ...makeSeries([20, 20, 10], [1, 1, 2], { id: other.id }), ...other }) as Series);
+    useCase.setState((c) => ({ series: [...c.series, ...made], segmentations: [...c.segmentations, ...made.map((s) => makeSegmentation(`mask on ${s.id}`, s, { voxel_count: 1 }))] }));
+  }
+  const offered = () => [(by('ariaLabel', 'Other mask')?.props.options as { label: string }[] | undefined)?.map(({ label }) => label), /Masks on [^.]*\./.exec(read())?.[0] ?? null];
+
+  it('offers the masks of all series that are aligned, and says which ones it leaves out', async () => {
+    await openWith({ id: 'b', sequence: 'FLAIR', warnings: [] }, { id: 'c', sequence: 'T2', warnings: apart });
+    read();
+    expect(offered()).toEqual([['second', 'mask on b (FLAIR)'], 'Masks on T2 are not offered, because T2 is not aligned with the reference series.']);
+  });
+
+  it('keeps to the series of the mask while that one is not aligned', async () => {
+    await openWith({ id: 'b', sequence: 'FLAIR', warnings: [] }, { id: 'c', sequence: 'CT', warnings: [] });
+    useCase.setState((c) => ({ series: c.series.map((s) => (s.sequence === 'T1' ? { ...s, warnings: apart } : s)) }));
+    read();
+    expect(offered()).toEqual([['second'], 'Masks on FLAIR and CT are not offered, because T1 is not aligned with the reference series.']);
+  });
+});
+
+it('keeps or removes the part at the crosshair', async () => {
+  await open({ tumor: filled(FIRST, box([18, 14, 6], [20, 16, 8])) });
+  vi.spyOn(session.geometry, 'editMask');
+  setView({ cursor: [19, 15, 7] });
+  read();
+  for (const [label, remove] of [['Keep the part at the crosshair', false], ['Remove the part at the crosshair', true]] as const) {
+    click(by('aria-label', label)!);
+    await vi.waitFor(() => expect(session.geometry.editMask).toHaveBeenLastCalledWith(expect.anything(), DIMS, expect.anything(), expect.objectContaining({ kind: 'component-at', remove })));
+  }
+});
+
 describe('building a surface', () => {
+  it('again is called what it does to the surface that is there', async () => {
+    await open({ tumor: filled(FIRST) });
+    const offered = () => {
+      const text = read();
+      return [/(The surface [^.]*|No surface [^.]*)\./.exec(text)![1], ['Build surface', 'Update surface', 'Build again', 'Build again without corrections'].filter((label) => buttons(label).length)];
+    };
+    const is = (change: Partial<Segmentation>, current: object = { id: 'v1', quality: {} }): void => useCase.setState((c) => ({
+      segmentations: c.segmentations.map((s) => ({ ...s, ...change })),
+      meshes: [{ id: 'm', segmentation_id: 'tumor', plan_id: null, origin: 'imaging', original_version: { id: 'v1' }, current_version: current }] as never,
+    }));
+    expect(offered()).toEqual(['No surface has been made from this mask', ['Build surface']]);
+    is({ mesh_id: 'm' });
+    // With another smoothing it gives another surface.
+    expect(offered()).toEqual(['The surface matches this mask', ['Build again']]);
+    is({}, { id: 'v2', quality: { mean_deviation_mm: 0.4 } });
+    expect(offered()).toEqual(['The surface was made from this mask and corrected by hand since', ['Build again without corrections']]);
+    is({}, { id: 'v3', quality: { built_from: { segmentation_version: 1 } } });
+    expect(offered()).toEqual(['The surface matches this mask', ['Build again']]);
+    // A correction that the plan has made and the case has not heard of yet
+    usePlan.setState((p) => ({ document: { ...p.document, corrected: { m: 'local-1' } } }));
+    expect(offered()[1]).toEqual(['Build again without corrections']);
+    resetPlan();
+    is({ mesh_outdated: true }, { id: 'v2', quality: {} });
+    expect(offered()).toEqual(['The surface was made from an earlier state of this mask', ['Update surface']]);
+  });
+
   it('says how the settings differ, and once for all of them how far the surface may lie from the voxels', async () => {
     await open({ tumor: filled(FIRST) });
     const options = by('label', 'Smoothing')!.props.options as { label: string; description: string }[];
@@ -327,7 +458,7 @@ describe('building a surface', () => {
   });
 
   it('again is left to the owner who keeps the surface, and waits for a step that has it locked', async () => {
-    const mesh = { id: 'skull', name: 'Skull', structure: 'skull', group: '', origin: 'segmentation', color: '#ffffff', opacity: 1, current_version: { id: 'skull-v1' }, reconstruction_ids: ['skull-v1'] } as unknown as Mesh;
+    const mesh = { id: 'skull', name: 'Skull', structure: 'skull', group: '', origin: 'segmentation', color: '#ffffff', opacity: 1, current_version: { id: 'skull-v1', quality: { built_from: { segmentation_version: 1 } } }, reconstruction_ids: ['skull-v1'] } as unknown as Mesh;
     await open({ skull: filled(FIRST) });
     putSegmentation({ ...row('skull')!, mesh_id: mesh.id });
     const shows = (change: Partial<Mesh>, permission: Case['permission'], locked = false): void => {
@@ -335,7 +466,7 @@ describe('building a surface', () => {
       openPlan(null, useCase.getState().meshes);
       changeStage('Lock', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, locked })) }));
     };
-    const off = (): unknown => buttons('Update surface')[0].props.disabled;
+    const off = (): unknown => buttons('Build again')[0].props.disabled;
     shows({ owner_only: true }, 'edit');
     expect(read()).toContain(OWNER_ONLY);
     expect(off()).toBe(true);

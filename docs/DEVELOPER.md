@@ -89,7 +89,11 @@ through `engine.py`. The platform tests replace that door with a small stand-in
 - **No invented anatomy.** A method that cannot support a structure from the images says so with a
   reason. What is derived from an average head is `estimated`.
 - **The plan is a document.** `workstation/state/plan-data.ts` holds pure functions on it; undo is a
-  snapshot of the document. Mask edits have their own history.
+  snapshot of the document. Mask edits have their own history. What a readable plan is, `plan-check.ts` decides in
+  the browser and `check_document` in `services/plans.py` on the server: change both together.
+- **Nothing leaves the workstation unsaved.** The link back and the Back button go through the same question
+  (`state/workspace.ts`). `lib/history-steps.ts` has to hear of a step in the history before the router does, so
+  the root layout loads it.
 - **Heavy geometry never runs on the main thread.** Use the worker client in `lib/geometry`; results
   are transferred, so do not keep a reference to arrays you sent. A call ends after 10 minutes at the
   latest (`rpc.ts`). Run it in `busy()` (`workstation/state/operations.ts`), which shows what is going

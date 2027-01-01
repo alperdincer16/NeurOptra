@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
-import type { Segmentation } from '@/lib/api/types';
+import type { Job, Segmentation } from '@/lib/api/types';
 import { stageObject } from './anatomy';
 import { findMesh, putMesh, refreshImagery, useCase } from './case';
 import { baseVersion, canCorrect, commitCorrection } from './operations';
@@ -160,6 +160,25 @@ describe('corrections by two people', () => {
     await refreshImagery();
     expect(said).toEqual(['warn: “Tumor” was changed by Dr. Lund (The plan shows that surface now. Your correction is still in the list of versions of the structure.)']);
     await settled('theirs');
+  });
+
+  it('says that a surface was built again when a job from here has led back to an earlier one', async () => {
+    await open(server.anatomy('tumor', 'Tumor'));
+    await correct('mine');
+    await save();
+    // The mask is the same as at first, and so is the surface that is built from it.
+    await api.meshes.restore('tumor', 'tumor-v1');
+    useCase.setState({ jobs: [{ id: 'job', kind: 'mesh', status: 'done', result: { mesh_id: 'tumor', mesh_version_id: 'tumor-v1', replaced_correction: 2 } } as unknown as Job] });
+    await refreshImagery();
+    expect(said).toEqual(['warn: “Tumor” was built again (The plan shows that surface now. Your correction is still in the list of versions of the structure.)']);
+    await settled('tumor');
+    // What another job has built says nothing about a surface that somebody else chooses.
+    said.length = 0;
+    await correct('mine');
+    await save();
+    they.correct('tumor', 'theirs');
+    await refreshImagery();
+    expect(said).toEqual(['warn: “Tumor” was changed by Dr. Lund (The plan shows that surface now. Your correction is still in the list of versions of the structure.)']);
   });
 
   it('says so when somebody chooses another surface of the same person instead, and nothing when that person has just made it', async () => {

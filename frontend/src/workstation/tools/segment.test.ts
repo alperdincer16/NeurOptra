@@ -360,6 +360,32 @@ describe('tools that work on the slice in view', () => {
     expect(volume().boundsOf(mask.id)!.min[0]).toBe(16);
   });
 
+  it('grow a region on a CT by the HU given, and on other images by a share of their range', async () => {
+    // Along x the values are those of a CT from -100 HU on, 5 more in each voxel. The seed has 0.
+    const made = makeSeries([64, 9, 3], [1, 1, 1]);
+    const data = Int16Array.from({ length: 64 * 9 * 3 }, (_, index) => ((index % 64) - 20) * 5);
+    const taken = () => {
+      const box = volume().boundsOf(mask.id)!;
+      return [box.min[0], box.max[0] - 1].map((x) => (x - 20) * 5);
+    };
+    for (const [unit, change, range] of [['HU', {}, 50], ['HU', { toleranceHu: 20 }, 20], ['', {}, 25], ['', { toleranceHu: 5 }, 25]] as const) {
+      await open({ ...made, unit, intensity: { min: -100, max: 220, p01: -50, p50: 0, p99: 200 } } as unknown as Series);
+      session.images.peek = () => ({ volume: { data } });
+      setOptions('grow', { ...DEFAULTS.grow, ...(unit ? {} : { tolerance: 0.1 }), radiusMm: 150, ...change });
+      click('grow', 'axial', 31.5 - 20, 0);
+      expect([unit, change, taken()]).toEqual([unit, change, [-range, range]]);
+      expect(vi.mocked(toast.success).mock.calls.at(-1)![1]).toEqual({ description: `Values from ${-range} to ${range}` });
+    }
+  });
+
+  it('says the values of an image with a narrow range as exactly as they differ', async () => {
+    await open({ ...makeSeries([32, 32, 8], [1, 1, 1]), intensity: { min: 0, max: 10.4, p01: 0, p50: 2, p99: 10 } } as unknown as Series);
+    session.images.peek = () => ({ volume: { data: new Float32Array(32 * 32 * 8).fill(3.12) } });
+    setOptions('grow', { tolerance: 0.05, flat: true });
+    click('grow', 'axial', 3, 3);
+    expect(vi.mocked(toast.success).mock.calls.at(-1)![1]).toEqual({ description: 'Values from 2.62 to 3.62' });
+  });
+
   it('grow a region from the values of the frame in view', async () => {
     await open(makeSeries([32, 32, 8], [1, 1, 1], { frames: 3 }));
     // In the third frame a bright square, in the others nothing to tell apart.

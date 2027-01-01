@@ -15,9 +15,11 @@ import { api, ApiError } from '@/lib/api/client';
 import type { Segmentation, Series, Vec3 } from '@/lib/api/types';
 import { plural } from '@/lib/format';
 import { changeText, voxelVolumeMl } from '@/lib/masks/measure';
-import { gapBetweenSteps, pack, packMask, partsRemoved, samePacked, sameVoxels, unpack, type Axis, type PackedMask } from '@/lib/masks/ops';
+import { gapBetweenSteps, pack, packMask, partsRemoved, samePacked, sameVoxels, unpack, type Axis, type MaskBoolean, type PackedMask } from '@/lib/masks/ops';
 import { gridAxes, layerDrift, voxelCenterNear } from '@/lib/masks/slice';
+import { seriesName } from '@/lib/series';
 import type { MaskOperation } from '@/lib/surgery/worker-ops';
+import { multiply, transformPoint } from '@/lib/vec';
 import { boxSize, boxVoxels, unionBox, type Box, type MaskVolume } from '../engine/mask-volume';
 import { gridOf } from '../engine/volume';
 import { maskEdits } from '../masks/edits';
@@ -298,12 +300,38 @@ export async function runMaskOperation(label: string, operation: MaskOperation):
     if (!maskReady(id) || drawing(id) || !sameVoxels(volumeOf(id).read(id), before)) {
       return void toast.warn('Not applied: the mask was changed while the operation ran', { description: `Run “${label}” again on the mask as it is now.` });
     }
+    if (!result && operation.kind === 'component-at') return void toast.info('The crosshair is not inside this mask.', { description: 'Choose Navigate and click the part on a slice first.' });
     if (!result) return void toast.info('Nothing to do', { description: operation.kind === 'interpolate' ? 'There are no empty slices between outlined ones in this direction.' : undefined });
     const change = replaceMask(id, label, result);
     // Where a mask is made smoother or smaller, whole parts can go. That is said, not left to be found.
     const gone = operation.kind === 'smooth' || operation.kind === 'erode' ? partsRemoved(before, result, dims) : 0;
     toast.success(`${label}: ${changeText(change, maskVoxelMl(target))}`, gone ? { description: `${plural(gone, 'separate part')} of the mask ${gone === 1 ? 'is' : 'are'} gone completely. Undo brings ${gone === 1 ? 'it' : 'them'} back.` } : undefined);
   });
+}
+
+/** Puts another mask together with the selected one. One of another series is brought onto these voxels; both series have to be aligned for that. */
+export async function combineMasks(otherId: string, kind: MaskBoolean, label: string): Promise<void> {
+  const [target, other] = [selectedSegmentation(), row(otherId)];
+  const [series, from] = [findSeries(target?.series_id ?? null), findSeries(other?.series_id ?? null)];
+  if (!target || !other || !series || !from) return void toast.info('Select a segmentation first.');
+  const opened = session();
+  await opened.masks.load(other, from).catch(() => undefined);
+  if (!stillOpen(opened)) return;
+  if (view().selectedSegmentation !== target.id) return void toast.info('Not applied: another segmentation was selected while this one was loading');
+  if (!maskReady(otherId)) return sayNotReady(otherId);
+  const voxels = volumeOf(otherId).read(otherId);
+  if (from.id === series.id) return runMaskOperation(label, { kind, other: voxels });
+  const grid = { dims: from.dims, fromTarget: multiply(gridOf(from).voxelFromWorld, gridOf(series).worldFromVoxel) };
+  await runMaskOperation(`${label} “${other.name}” (${seriesName(from)})`, { kind, other: voxels, grid });
+}
+/** Keeps or removes the part of the selected mask that the crosshair is in. */
+export async function partAtCrosshair(remove: boolean): Promise<void> {
+  const series = findSeries(selectedSegmentation()?.series_id ?? null);
+  if (!series) return void toast.info('Select a segmentation first.');
+  const { dims, voxelFromWorld } = gridOf(series);
+  const voxel = transformPoint(voxelFromWorld, view().cursor).map(Math.round);
+  const inside = voxel.every((v, axis) => v >= 0 && v < dims[axis]);
+  await runMaskOperation(remove ? 'Remove part' : 'Keep part', { kind: 'component-at', index: inside ? voxel[0] + dims[0] * (voxel[1] + dims[1] * voxel[2]) : -1, remove });
 }
 
 /** The slices of one kind as they are on screen, against the layers of voxels of an image: the axis the nearest layers are stacked along, and how many voxels the slices run out of them across a box. */

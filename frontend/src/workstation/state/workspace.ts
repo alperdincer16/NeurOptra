@@ -2,21 +2,25 @@
 import { confirm, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Mesh, Segmentation } from '@/lib/api/types';
+import { beforeRouter } from '@/lib/history-steps';
 import { usePreferences } from '@/lib/preferences';
 import { incisionPreset, usualIncision } from '@/lib/surgery/presets';
 import { clearLive } from '../engine/live';
 import { gridCenter, gridOf } from '../engine/volume';
 import { closeSession, hasSession, openSession, session, type Session } from '../session';
 import { mainScene, redrawAll, redrawOverlays, redrawScenes, redrawSlices, slicePanes } from '../views/panes';
+import type { ScenePane } from '../views/scene-pane';
+import type { SlicePane } from '../views/slice-pane';
 import { withCorridor } from './access';
 import { analyzeTrajectory, resetAnalysis, useAnalysis } from './analysis';
 import { checkAccess, findMesh, findSeries, loadCase, resetCase, useCase } from './case';
+import { imagesInScene, tractsInView } from './complete';
 import { followCase, strayCorrections } from './corrections';
 import { changePlan, currentStage, localVersions, resetPlan, startReleasing, usePlan } from './plan';
 import { watchSelection } from './edit';
 import { dropMaskEdits, resetMaskEdits, saveMasks, hasUnsavedMasks, useMaskEdit } from './masks';
 import { pending, useBusy } from './operations';
-import { loadPlan, showPlan } from './show-plan';
+import { loadPlan, showPlan, UnreadablePlan } from './show-plan';
 import { chooseCorrection, dropPlan, endWork, following, hasUnsaved, idle, isGivenUp, leavePlan, save, saveAsBranch, startAutosave, unsavedSteps } from './sync';
 import { resetExposure } from './exposure';
 import { resetAcPc } from './stereotaxy';
@@ -24,7 +28,7 @@ import { resetMeasures } from './measures';
 import { DEFAULTS, setOptions, SPINAL_DEFAULTS, useOptions } from './tool-options';
 import { resetTracts, useTracts } from './tracts';
 import { resetUi } from './ui';
-import { resetView, restoreView, savedView, setView, SLICE_KINDS, useView, view, type LayoutKey, type ViewState } from './view';
+import { frameOf, resetView, restoreView, savedView, setView, SLICE_KINDS, useView, view, type LayoutKey, type ViewState } from './view';
 
 const PREFERRED_LAYOUT: Record<string, LayoutKey> = { quad: 'quad', '3d': 'main3d', slices: 'slices' };
 
@@ -52,7 +56,12 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     const { plans, series, case: record } = useCase.getState();
     const remembered = typeof saved.planId === 'string' ? saved.planId : null;
     const wanted = planId ?? remembered ?? [...plans].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]?.id ?? null;
-    const loaded = await loadPlan(plans.some((p) => p.id === wanted) ? wanted : null);
+    const loaded = await loadPlan(plans.some((p) => p.id === wanted) ? wanted : null).catch((error: unknown) => {
+      if (!(error instanceof UnreadablePlan)) throw error;
+      // One plan must not keep anybody from the case.
+      if (!signal.aborted) toast.warn('The case is open without its last plan', { description: error.message, durationMs: 15_000 });
+      return loadPlan(null);
+    });
     if (signal.aborted) return nothing;
     const { plan } = loaded;
     showPlan(loaded, { name: `Plan ${plans.length + 1}` });
@@ -71,8 +80,10 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     const incision = usualIncision(record?.region);
     setOptions('incision', { ...DEFAULTS.incision, preset: incision, sizeMm: incisionPreset(incision)!.sizeMm });
     setOptions('dura', (record?.region?.startsWith('spine') ? SPINAL_DEFAULTS : DEFAULTS).dura);
-    stop.push(connect(current), startAutosave(), startReleasing(() => useBusy.getState().label !== null), watchSelection(), rememberWorkspace(caseId));
+    stop.push(connect(current), startAutosave(), startReleasing(() => useBusy.getState().label !== null), watchSelection(), rememberWorkspace(caseId), watchBack());
     loadMasks();
+    // The panes are on the page since the case is there. They were drawn before an image was chosen for them.
+    redrawAll();
     ready = true;
   } catch (error) {
     stop.forEach((f) => f());
@@ -135,11 +146,22 @@ export async function switchPlan(planId: string | null, stageId?: string, { disc
   }
 }
 
+/** The way out is being prepared: everything is stored, or the user is asked. That happens once at a time. */
+let leaving = false;
 /**
- * Before the workstation is left by a link: the plan and the segmentations are stored, and the user
- * decides about what cannot be. False means: stay.
+ * Before the workstation is left by a link or by the Back button of the browser: the plan and the
+ * segmentations are stored, and the user decides about what cannot be. False means: stay.
  */
 export async function leaveWorkspace(): Promise<boolean> {
+  if (leaving) return false;
+  leaving = true;
+  try {
+    return await mayLeave();
+  } finally {
+    leaving = false;
+  }
+}
+async function mayLeave(): Promise<boolean> {
   await saveMasks();
   const { unsaved, keeping, replacing, error } = useMaskEdit.getState();
   // About edits that are being kept as a new segmentation, or replaced by a stored version, the user has decided already.
@@ -154,11 +176,38 @@ export async function leaveWorkspace(): Promise<boolean> {
   ids.forEach(dropMaskEdits);
   return true;
 }
+/** Whether something would be lost, or would still have to be stored, if the workstation closed now. */
+const isBusyOrUnsaved = (): boolean => hasUnsaved() || pending.current !== null || hasUnsavedMasks() || useBusy.getState().label !== null;
+/**
+ * The Back button of the browser: before the router hears of the step and takes the workstation away,
+ * the step is undone. It is taken again when everything is stored or the user lets it go.
+ */
+function watchBack(): () => void {
+  const { state } = window.history;
+  const address = new URL(window.location.href);
+  address.searchParams.delete('comment'); // it is opened once
+  let again = false;
+  return beforeRouter((event) => {
+    const free = again || !(leaving || isBusyOrUnsaved());
+    again = false;
+    if (free) return;
+    event.stopImmediatePropagation();
+    const { id } = usePlan.getState().meta;
+    if (id) address.searchParams.set('plan', id);
+    else address.searchParams.delete('plan');
+    window.history.pushState(state, '', address);
+    void leaveWorkspace().then((ok) => {
+      if (!ok) return;
+      again = true;
+      window.history.back();
+    }, (error: unknown) => void toast.error('The workstation stays open', error));
+  });
+}
 const namesOf = (ids: string[]): string[] => ids.map((id) => `“${useCase.getState().segmentations.find((s) => s.id === id)?.name ?? 'A segmentation'}”`);
 
 const LONGEST_WAIT_MS = 15_000;
 /**
- * The workstation closes without a question, e.g. by the Back button of the browser. Everything is
+ * The workstation closes without a question, e.g. because the account has another role now. Everything is
  * stored that can be, work that its plan cannot hold any more as a new plan, and what is lost is said.
  */
 async function keepPlan(): Promise<void> {
@@ -252,7 +301,10 @@ function connect(current: Session): () => void {
         redrawSlices();
       }
       if (state.meshes !== before.meshes) followMeshes(state.meshes, before.meshes);
-      if (state.tractograms !== before.tractograms) redrawAll();
+      if (state.tractograms !== before.tractograms) {
+        redrawAll();
+        queueAnalysis();
+      }
       if (state.ended && state.ended !== before.ended) sayEnded(state.ended);
       // The person may change the case again: edits of masks that had to wait are stored.
       if (before.readOnly && !state.readOnly) void saveMasks();
@@ -306,12 +358,16 @@ export function queueAnalysis(): void {
   }, 350);
 }
 
-/** Loads the masks that are shown; the selected one first, and also while it is still empty, so that it can be painted. */
+/**
+ * Loads the masks that are shown; the selected one first, and also while it is still empty, so that
+ * it can be painted. One that is here, or on its way, and was emptied elsewhere gets that version.
+ */
 export function loadMasks(): void {
   const { segmentations } = useCase.getState();
   const { hiddenMasks, selectedSegmentation, seriesId } = view();
   const rank = (s: Segmentation) => (s.id === selectedSegmentation ? 0 : s.series_id === seriesId ? 1 : 2);
-  const wanted = segmentations.filter((s) => !hiddenMasks[s.id] && (s.voxel_count > 0 || s.id === selectedSegmentation)).sort((a, b) => rank(a) - rank(b));
+  const isHere = (s: Segmentation) => session().masks.isLoaded(s) || session().masks.arriving(s.id);
+  const wanted = segmentations.filter((s) => !hiddenMasks[s.id] && (s.voxel_count > 0 || s.id === selectedSegmentation || isHere(s))).sort((a, b) => rank(a) - rank(b));
   const perSeries = new Map<string, number>();
   for (const segmentation of wanted) {
     const count = (perSeries.get(segmentation.series_id) ?? 0) + 1;
@@ -351,7 +407,10 @@ function rememberWorkspace(caseId: string): () => void {
   const hidden = () => document.visibilityState === 'hidden' && store();
   document.addEventListener('visibilitychange', hidden);
   const stops = [useView.subscribe(later), usePlan.subscribe((s, b) => (s.document.data.active_stage_id !== b.document.data.active_stage_id || s.meta.id !== b.meta.id) && later())];
-  const thumbnail = setTimeout(() => void storeThumbnail(caseId), 12_000);
+  let thumbnail = setTimeout(function take() {
+    if (pictureArrived()) void storeThumbnail(caseId);
+    else thumbnail = setTimeout(take, 2000);
+  }, 12_000);
   return () => {
     clearTimeout(thumbnail);
     document.removeEventListener('visibilitychange', hidden);
@@ -360,12 +419,32 @@ function rememberWorkspace(caseId: string): () => void {
   };
 }
 
-/** Picture for the case list: the 3D model, or the axial slice when there is none. */
-export async function storeThumbnail(caseId: string): Promise<void> {
-  const { readOnly, case: record } = useCase.getState();
-  if (readOnly || !record || !hasSession() || document.visibilityState !== 'visible') return;
+/** What the picture for the case list shows: the 3D model, or the axial slice when there is none. */
+function pictured(): { scene: ScenePane | null; slice?: SlicePane } {
   const scene = currentStage().objects.some((o) => o.visible) ? mainScene() : null;
-  const source = (scene ?? [...slicePanes].find((p) => p.kind === SLICE_KINDS[0]))?.snapshot();
+  return scene ? { scene } : { scene, slice: [...slicePanes].find((p) => p.kind === SLICE_KINDS[0]) };
+}
+/**
+ * Whether all of it is there, in full detail. Without one of its structures the picture looks as complete as any other.
+ * What could not be loaded does not arrive, and the picture from before stays.
+ */
+function pictureArrived(): boolean {
+  const { meshes, images } = session();
+  const { scene, slice } = pictured();
+  const stage = currentStage();
+  const { isolated } = view();
+  const shown = scene ? stage.objects.filter((o) => o.visible && (!isolated || isolated.includes(o.mesh_id))) : [];
+  const series = scene ? imagesInScene([stage]) : slice?.series ? [slice.series] : [];
+  return shown.every((o) => meshes.exact(o.version_id)) && series.every((s) => images.peek(s.id, frameOf(s))) && (!scene || tractsInView().every((t) => useTracts.getState().loaded[t.id]));
+}
+export async function storeThumbnail(caseId: string): Promise<void> {
+  // What has just arrived is drawn with the next frame.
+  redrawAll();
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  const { readOnly, case: record } = useCase.getState();
+  if (readOnly || record?.id !== caseId || !hasSession() || document.visibilityState !== 'visible') return;
+  const { scene, slice } = pictured();
+  const source = (scene ?? slice)?.snapshot();
   if (!source || source.width < 100) return;
   const canvas = document.createElement('canvas');
   canvas.width = 480;

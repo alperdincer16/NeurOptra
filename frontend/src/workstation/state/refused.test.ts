@@ -1,6 +1,8 @@
 /** Saves that the server refuses for good: nobody may lose their work over them, and nothing may be promised that cannot happen. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
+import type { Measurement } from '@/lib/api/types';
+import { IDENTITY } from '@/lib/vec';
 import { checkAccess, findMesh, OWNER_ONLY, refreshImagery, refreshPlans, useCase } from './case';
 import { commitCorrection } from './operations';
 import { addMesh, addVersion, changeData, changeStage, currentStage, undo, usePlan } from './plan';
@@ -97,6 +99,24 @@ describe('a plan that was deleted by somebody else', () => {
     expect(status()).toBe('saved');
     expect(storedData().stages.map((stage) => [stage.name, stage.notes])).toEqual([[expect.any(String), 'Mine']]);
     expect(said).toEqual(['warn: Some steps could not be kept (The server has deleted their shapes, and this window no longer had them: “Opening”.)']);
+  });
+
+  it('names the measurements whose surfaces neither the server nor this window has any more', async () => {
+    const first = await open(server.anatomy('skull', 'Skull'), server.anatomy('brain', 'Brain'));
+    const cut = await addVersion('skull', shape('opening'), { kind: 'simulated', label: 'Craniotomy', parent: 'skull-v1' });
+    const at = [...IDENTITY];
+    const between = (label: string, skull: string) => ({ id: label, type: 'clearance', label, points: [], value: 4, unit: 'mm', basis: 'simulated', source: 'model', mesh_version_ids: [skull, 'brain-v1'], mesh_transforms: [at, at], created_at: '2026-01-01T00:00:00Z' }) as Measurement;
+    // The opening was taken back after the distance had been kept.
+    changeStage('Keep distances', (stage) => ({ ...stage, measurements: [between('Distance from the opening', cut), between('Distance from the skull', 'skull-v1')] }));
+    await save();
+    expect(await switchPlan(first)).toBe(true);
+    memory.clear();
+    they.removePlan(first);
+    note('Mine');
+    await autosave();
+    await saveAsBranch('Plan 1');
+    expect([status(), storedData().stages[0].notes, storedData().stages[0].measurements.map((m) => m.label)]).toEqual(['saved', 'Mine', ['Distance from the skull']]);
+    expect(said).toEqual(['warn: Some measurements could not be kept (The server has deleted the surfaces they were taken on: “Distance from the opening”.)']);
   });
 
   it('is asked about when it goes while the question about two versions is open', async () => {

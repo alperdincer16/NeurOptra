@@ -345,6 +345,12 @@ def test_sections_can_be_chosen_but_not_the_limitations(planned, kind):
 
 
 @pytest.mark.parametrize("kind", KINDS)
+def test_the_unit_of_volumes_is_explained_whatever_was_chosen(planned, kind):
+    text = " ".join(planned.pages(kind, sections=["stages"]))
+    assert "6.00 mL" in text and "Volumes are in mL; 1 mL = 1 cm³." in text
+
+
+@pytest.mark.parametrize("kind", KINDS)
 def test_pictures_appear_with_their_step(planned, kind):
     images = [
         {"stage_id": None, "caption": "Everything", "png": picture()},

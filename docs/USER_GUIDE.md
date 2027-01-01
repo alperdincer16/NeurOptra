@@ -188,8 +188,8 @@ takes about ten minutes.
 8. Open the menu with the three dots next to **Structures** and choose **Solid layers**. The skin
    closes. Now click the eyes next to the scalp, the temporalis muscles, the skull and the dura, one
    after the other. Each click takes one layer away, until you look at the brain.
-9. Choose the arrow at the top left, **Back to the case**. Everything is saved, and the workstation
-   opens again as you left it.
+9. Choose the arrow at the top left, **Back to the case**. Your changes are saved first, and the
+   workstation opens again as you left it.
 
 The case belongs to you alone. Go on with [Simulate a cranial
 operation](#simulate-a-cranial-operation), change what you like, or delete it and open a new one.
@@ -610,8 +610,8 @@ distances are only as good as the masks behind them.
 In the workstation, **Automatic** in the mode **Segment** does the same with the images that are
 shown there.
 
-A structure that cannot be found is left out, and the result says why. NeurOptra does not fill the
-gap with generic anatomy.
+A structure that cannot be found is left out. The result names it with the reason, on the page of the case
+and in the workstation. NeurOptra does not fill the gap with generic anatomy.
 
 ### What can be found automatically
 
@@ -668,12 +668,13 @@ apart, or with several images over time. A CT needs Hounsfield units.
    | **Eraser** | `E` | Removes voxels |
    | **Freehand contour** | `C` | Draw around a region; the inside is filled on this slice. `Ctrl` removes it instead. |
    | **Polygon** | `G` | Click the corners. A double-click or `Enter` fills the region, `Backspace` deletes the last corner. |
-   | **Region growing** | `R` | Click a voxel: connected voxels with similar intensity are added. **Tolerance** and **Stay within** limit how far it goes. |
+   | **Region growing** | `R` | Click a voxel: connected voxels with similar intensity are added. **Tolerance** and **Stay within** limit how far it goes. The tolerance is in HU on a CT, and a share of the range of values on other images. |
 
 4. Go through the slices in the other two planes and correct what you see there.
 5. Choose **Build surface** to see the structure in 3D.
 
-These settings on the right save much work. **Across slices** lets the brush paint in depth, while
+A voxel belongs to a contour, a polygon or a stroke when its center lies inside. These settings on the
+right save much work. **Across slices** lets the brush paint in depth, while
 **This slice** paints what the slice shows. That is one layer of voxels, or, where the slice lies at
 an angle to the image, the visible strip of every layer it cuts. **Only values in a range** makes it
 take only voxels of a certain brightness, for example those that enhance. The values are those of the
@@ -689,13 +690,14 @@ you hide another one.
 
 | Function | What it does |
 |---|---|
-| Threshold | **Replace** takes all voxels with values in the range. **Keep only in range** removes the others from the mask. |
+| Threshold | **Replace** takes all voxels with values in the range. **Keep only in range** removes the others from the mask. On a CT the range begins at 150 HU, which finds bone and contrast agent. |
 | **Grow**, **Shrink** | Moves the border outward or inward by the given distance |
 | Smooth surface | Evens out steps between the slices. Everything thinner than about one and a half times the width disappears, and rounded surfaces lose a little, so the volume gets slightly smaller. The message says how much was added and removed, and whether a separate part is gone; undo brings it back. |
 | Largest parts | Keeps only the largest separate parts and removes specks |
+| Part at the crosshair | **Keep** leaves only the separate part that the crosshair is in, **Remove** takes that part away |
 | Enclosed holes | Fills holes inside the mask |
 | Between slices | Outline a structure on every few slices, then let the slices in between be filled. The slices on screen have to show whole layers of the image. If the image lies at an angle to them, choose **Align slices** first and outline on the aligned slices. Erase what you outlined before that: NeurOptra does not fill between outlines drawn on tilted slices, and says so. |
-| Combine with another mask | **Add**, **Subtract** or **Overlap only** |
+| Combine with another mask | **Add**, **Subtract** or **Overlap only**. Masks of other images are offered as well when both images are aligned with the reference series; their voxels are then taken over by the nearest voxel. |
 
 ### Review every result
 
@@ -743,7 +745,8 @@ edge: 0.6 mm for voxels of 1 mm, 1.8 mm for slices of 3 mm. If that is not possi
 on the page of the case, on the tab **Models** under **Know before you use it**.
 
 When a mask changes, its surface no longer matches and is marked as outdated. **Update surface** in
-the workstation, or **Rebuild 3D model** on the page of the case, builds it again. Existing plans
+the workstation, or **Rebuild 3D model** on the page of the case, builds it again. For a surface that still
+matches, the button in the workstation is called **Build again**, for example to try another smoothing. Existing plans
 keep the surface they were made with. A surface that is built again contains nothing that was corrected
 by hand on the one before. NeurOptra says so when it takes the place of such a version, and the corrected
 version stays in the list of versions.
@@ -1174,7 +1177,8 @@ versions of the plan. **Restore** brings an older version back as the newest one
 overwritten.
 
 Every save is kept for 24 hours. After that the last version of each hour remains, and after 30 days
-the last one of each day.
+the last one of each day. A version without any step, which only made room for the first surfaces of the plan, is
+not listed.
 
 ## Measurements and notes
 
@@ -1214,7 +1218,13 @@ The workstation saves your work a few seconds after each change. The top bar say
 | **Conflict** | Somebody else has changed the same plan. **Keep mine as a new plan** keeps both versions, **Discard mine, open theirs** drops yours. |
 | **View only: changes are not saved** | You may only view this case. You can look around and measure, but nothing is stored. |
 
-When you open the case again, it shows the plan, the step and the views where you stopped. Undo
+When you leave the workstation with the arrow at the top left or with the Back button of the browser, your
+changes are saved first. If something cannot be saved, you are asked before the page closes.
+
+When you open the case again, it shows the plan, the step and the views where you stopped. If a stored plan
+cannot be read, the case opens with its anatomy all the same; a message names the plan, and nothing is stored
+over it. If your plan has to be kept as a new one and some of its surfaces are gone, the measurements on them are
+left out and named. Undo
 covers the last 200 changes since you opened the plan. For anything older, use the saved versions;
 see [Earlier versions of a plan](#earlier-versions-of-a-plan).
 

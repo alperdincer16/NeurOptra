@@ -4,8 +4,8 @@ import { stageObject } from './anatomy';
 import { findMesh, useCase } from './case';
 import { baseVersion, canCorrect, commitCorrection, pending, useBusy } from './operations';
 import { addMesh, addVersion, changeData, changeStage, currentStage, isSimulated, localVersions, redo, undo, usePlan } from './plan';
-import { adoptMeshes, insertStage, referencedIds } from './plan-data';
-import { closeWindow, craniotomy, names, networkDown, note, open, otherPlan, shown, startWorking, status, storedData } from './saving.fixtures';
+import { adoptMeshes, initialPlanData, insertStage, referencedIds } from './plan-data';
+import { closeWindow, craniotomy, names, networkDown, note, open, otherPlan, planId, shown, startWorking, status, storedData } from './saving.fixtures';
 import { asked, server, shape, they } from './stand-in.fixtures';
 import { leavePlan, reloadPlan, save, saveAsBranch } from './sync';
 import { useUi } from './ui';
@@ -268,6 +268,68 @@ describe('saving', () => {
     expect(status()).toBe('saved');
     expect(server.state.requests.filter((r) => r === `PUT /plans/${planId}`)).toHaveLength(1);
     expect(referencedIds(usePlan.getState().document.data).versions).toEqual(referencedIds(storedData(planId)).versions);
+  });
+});
+
+describe('the first version of a new plan', () => {
+  /** The names of the steps in each request for a new plan */
+  const created = () => vi.mocked(api.plans.create).mock.calls.map(([, body]) => body.data.stages.map((stage) => stage.name));
+  const first = () => currentStage().name;
+  beforeEach(async () => {
+    await open(server.anatomy('skull', 'Skull'));
+    expect(await switchPlan(null)).toBe(true);
+    vi.spyOn(api.plans, 'create').mockClear();
+  });
+
+  it('has the steps already when the server has all their surfaces, and is not followed by another one', async () => {
+    note('Mine');
+    await save();
+    expect([status(), created(), storedData().stages[0].notes, usePlan.getState().meta.revision, server.plans.get(planId())!.revision]).toEqual(['saved', [[first()]], 'Mine', 1, 1]);
+    expect(usePlan.getState().savedAt).not.toBeNull();
+    note('More');
+    await save();
+    expect([status(), storedData().stages[0].notes, server.plans.get(planId())!.revision]).toEqual(['saved', 'More', 2]);
+  });
+
+  it('has the steps before the first one with a surface that was made in the plan', async () => {
+    const begin = first();
+    changeData('Add step', (data) => insertStage(data, currentStage().id, 'Opening', 'craniotomy'));
+    await craniotomy();
+    await save();
+    expect([status(), created(), storedData().stages.map((stage) => stage.name), server.plans.get(planId())!.revision]).toEqual(['saved', [[begin]], [begin, 'Opening'], 2]);
+  });
+
+  it('is empty when the plan begins with such a surface', async () => {
+    await craniotomy();
+    await save();
+    expect([status(), created(), storedData().stages.length]).toEqual(['saved', [[]], 1]);
+  });
+
+  it('has no surface that the server does not have any more', async () => {
+    const begin = first();
+    changeData('Add step', (data) => insertStage(data, currentStage().id, 'Opening', 'craniotomy'));
+    await craniotomy();
+    await save();
+    const made = [...server.plans.keys()].at(-1)!;
+    const { stages } = storedData(made);
+    // The steps go on in a new plan, and the one that their surfaces belong to is deleted elsewhere.
+    expect(await switchPlan(null)).toBe(true);
+    vi.mocked(api.plans.create).mockClear();
+    changeData('Take over', (data) => ({ ...data, stages, active_stage_id: stages[0].id }));
+    they.removePlan(made);
+    await save();
+    expect([status(), created(), storedData().stages.map((stage) => stage.name), server.plans.get(planId())!.revision]).toEqual(['saved', [[begin, 'Opening'], [begin]], [begin, 'Opening'], 2]);
+  });
+
+  it('is not taken for a plan that the same person has begun elsewhere under the same name', async () => {
+    note('Mine');
+    server.state.before = (request) => (request === 'POST /plans' ? networkDown() : undefined);
+    await save();
+    expect(status()).toBe('failed');
+    server.state.before = null;
+    const elsewhere = await api.plans.create('case', { name: usePlan.getState().meta.name, data: initialPlanData(server.list(null)) });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([status(), planId() === elsewhere.id, storedData().stages[0].notes, storedData(elsewhere.id).stages[0].notes]).toEqual(['saved', false, 'Mine', '']);
   });
 });
 

@@ -185,7 +185,7 @@ function EditForm({ plan, onDone, onCancel }: { plan: Plan; onDone: () => void; 
   );
 }
 
-function Versions({ plan, mayEdit, onRestored }: { plan: Plan; mayEdit: boolean; onRestored: () => void }) {
+export function Versions({ plan, mayEdit, onRestored }: { plan: Plan; mayEdit: boolean; onRestored: () => void }) {
   const query: Query<PlanVersion[]> = { key: `/plans/${plan.id}/versions?${plan.revision}`, load: () => api.plans.versions(plan.id) };
   const versions = useResource(query);
   const [restoring, setRestoring] = useState<number | null>(null);
@@ -204,7 +204,8 @@ function Versions({ plan, mayEdit, onRestored }: { plan: Plan; mayEdit: boolean;
     <Loaded resource={versions} what="versions">
       {(list) => (
         <ul className="text-[13px]">
-          {list.map((version) => (
+          {/* One without steps only made room for the surfaces of the plan. Restoring it would empty the plan. */}
+          {list.filter((version) => version.stage_count || version.revision === plan.revision).map((version) => (
             <li key={version.revision} className="flex items-center gap-3 border-t border-line py-2 first:border-t-0">
               <span className="num w-7 shrink-0 text-xs text-faint">{version.revision}</span>
               <span className="min-w-0 flex-1">{formatDateTime(version.created_at)}<span className="text-dim">, {version.created_by?.full_name ?? 'unknown'}, {plural(version.stage_count, 'step')}</span></span>

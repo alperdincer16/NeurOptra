@@ -5,7 +5,6 @@ import { Box, Camera, Expand, Focus, Minimize2, SlidersHorizontal } from 'lucide
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import { useShallow } from 'zustand/react/shallow';
-import { api } from '@/lib/api/client';
 import type { PlanData, PlanStage } from '@/lib/api/types';
 import { IconButton, Menu, Popover, Segmented, SelectField, Slider, type MenuItem } from '@/components/ui';
 import { dot, type Vec3 } from '@/lib/vec';
@@ -14,6 +13,7 @@ import { TRANSFERS, type TransferKey } from '../engine/transfer';
 import { gridOf, sliceRange, slideByKey, toSlice } from '../engine/volume';
 import { useCase } from '../state/case';
 import { usePlan, useStage } from '../state/plan';
+import { readPlan } from '../state/show-plan';
 import { isOtherActive, setView, SLICE_KINDS, sliceAxes, toggleSingle, useView, view, type PaneKind, type SliceKind } from '../state/view';
 import { ScenePane } from './scene-pane';
 import { compareSeries, countingDirection, SlicePane } from './slice-pane';
@@ -273,7 +273,7 @@ function CompareStages({ alone = false }: { alone?: boolean }) {
   useEffect(() => {
     if (!otherId) return;
     let live = true;
-    api.plans.get(otherId).then(
+    readPlan(otherId).then(
       (plan) => live && setOther({ planId: otherId, data: plan.data, error: false }),
       () => live && setOther({ planId: otherId, data: null, error: true }),
     );

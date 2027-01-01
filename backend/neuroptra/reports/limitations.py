@@ -32,7 +32,8 @@ SIMULATION = (
 IMPLANTS = "Implants are simplified shapes. Bone quality and screw hold are not assessed."
 MEASUREMENTS = (
     "Values are computed exactly from the geometry, but the geometry is uncertain by at least the size "
-    "of a voxel. Values on simulated anatomy describe the model, not an expected outcome."
+    "of a voxel. Values on simulated anatomy describe the model, not an expected outcome. Volumes are in mL; "
+    "1 mL = 1 cm³."
 )
 PRIVACY = (
     "This file is no longer protected by NeurOptra. A face can be reconstructed from a head scan, and "

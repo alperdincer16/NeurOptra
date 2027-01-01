@@ -334,7 +334,8 @@ export const api = {
     get: (id: string) => json<T.Segmentation>(`/segmentations/${id}`),
     auto: (caseId: string, series_id: string, structures: string[], build_meshes = true) =>
       post<T.Job>(`/cases/${caseId}/segmentations/auto`, { series_id, structures, build_meshes }),
-    create: (caseId: string, body: { series_id: string; name: string; structure: string; color?: string }) =>
+    /** With `origin_id`, a segmentation that was deleted, the new one keeps its method and its limitations. */
+    create: (caseId: string, body: { series_id: string; name: string; structure: string; color?: string; origin_id?: string }) =>
       post<T.Segmentation>(`/cases/${caseId}/segmentations`, body),
     /** With `reviewed_version` and `reviewed_structure`, what the reviewer looked at, a review is refused (409) when one of them was changed since. */
     update: (id: string, body: { name?: string; structure?: string; color?: string; review_status?: T.ReviewStatus; reviewed_version?: number; reviewed_structure?: string }) =>

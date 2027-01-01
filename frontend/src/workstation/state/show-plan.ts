@@ -8,6 +8,7 @@ import { newer, putMeshes } from './corrections';
 import { resetExposure } from './exposure';
 import { resetMeasures } from './measures';
 import { changePlan, openPlan, usePlan } from './plan';
+import { isReadable } from './plan-check';
 import { adoptMeshes } from './plan-data';
 import { resetAcPc } from './stereotaxy';
 import { setView } from './view';
@@ -15,12 +16,24 @@ import { setView } from './view';
 /** A plan as the server has it, the structures that the server lists with it, and those that were here when it was asked */
 export interface LoadedPlan { plan: Plan | null; listed: Mesh[] | null; here: ReadonlySet<string> }
 
+export class UnreadablePlan extends Error {
+  constructor(name: string) {
+    super(`“${name}” cannot be opened. Parts of it are missing, or it was made with another version of NeurOptra. The stored plan has not been changed.`);
+  }
+}
+/** A plan as the server has it. Nothing of one that cannot be read comes onto the screen, and so nothing is stored over it. */
+export async function readPlan(planId: string): Promise<Plan> {
+  const plan = await api.plans.get(planId);
+  if (!isReadable(plan.data)) throw new UnreadablePlan(plan.name);
+  return plan;
+}
+
 /** Null stands for a new plan, which starts with the anatomy of the case. */
 export async function loadPlan(planId: string | null): Promise<LoadedPlan> {
   const here = new Set(useCase.getState().meshes.map((mesh) => mesh.id));
   if (!planId) return { plan: null, listed: null, here };
   // One after the other: a plan never refers to an object that was made after it was stored.
-  const plan = await api.plans.get(planId);
+  const plan = await readPlan(planId);
   return { plan, listed: await api.meshes.list(caseId(), planId), here };
 }
 

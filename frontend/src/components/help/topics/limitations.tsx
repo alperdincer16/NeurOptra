@@ -70,6 +70,7 @@ export const limitations: HelpTopic = {
       title: 'Measurements',
       body: (
         <ul>
+          <li>Volumes are in mL; 1 mL = 1 cm³.</li>
           <li>Values are computed exactly from the geometry, but the geometry is uncertain by at least the size of a voxel. More decimals are not more accuracy.</li>
           <li>Volumes of small structures are especially uncertain: half a voxel around a 10 mm sphere changes its volume by about a third at 1 mm resolution.</li>
           <li>Values on simulated anatomy describe the model, not an expected outcome.</li>

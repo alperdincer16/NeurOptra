@@ -399,7 +399,10 @@ function sayReplaced(was: Mesh, mesh: Mesh): void {
   const person = was.reconstruction_ids.includes(id) || number <= was.current_version.number ? null : maker;
   // Somebody who builds the surface again from its mask knows what they have done.
   if (person && person.id === useAuth.getState().auth?.user?.id) return;
-  toast.warn(`“${mesh.name}” was changed ${person ? `by ${person.full_name}` : 'elsewhere'}`, { description: 'The plan shows that surface now. Your correction is still in the list of versions of the structure.', durationMs: 15_000 });
+  const by = person ? ` by ${person.full_name}` : '';
+  // The same mask gives the same surface, so a job can lead back to an earlier one.
+  const built = useCase.getState().jobs.some(({ kind, result }) => kind === 'mesh' && result?.mesh_version_id === id);
+  toast.warn(`“${mesh.name}” was ${built ? `built again${by}` : `changed${by || ' elsewhere'}`}`, { description: 'The plan shows that surface now. Your correction is still in the list of versions of the structure.', durationMs: 15_000 });
 }
 
 /** The user has decided about a structure that was corrected here and changed by somebody else: `mine` replaces theirs with the next save. */

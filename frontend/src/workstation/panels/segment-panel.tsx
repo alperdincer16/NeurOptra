@@ -8,22 +8,25 @@ import {
   Badge, Banner, Button, Checkbox, ColorPicker, confirm, Datum, Dialog, Menu, MethodBadge, NumberField, ReviewBadge, Section, Segmented, SelectField, Slider, Spinner, Switch, TextField, toast, Tooltip,
 } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
-import type { Segmentation, SegmentationCapability, SegmentationVersion, Series } from '@/lib/api/types';
+import type { Job, Segmentation, SegmentationCapability, SegmentationVersion, Series } from '@/lib/api/types';
 import { formatDateTime, formatMeasure, formatMm, formatPercent, plural } from '@/lib/format';
 import { replacedCorrection } from '@/lib/labels';
 import { surfaceToleranceMm } from '@/lib/masks/measure';
 import { threshold } from '@/lib/masks/ops';
+import { seriesName } from '@/lib/series';
 import { useMasks } from '../hooks';
 import { refusal } from '../masks/uploads';
 import { session } from '../session';
-import { caseId, findSeries, putSegmentation, structureInfo, track, useCase } from '../state/case';
+import { alignmentWarning } from '../state/alignment';
+import { caseId, findSeries, isBuilt, putSegmentation, structureInfo, track, useCase } from '../state/case';
+import { listed } from '../state/complete';
 import {
-  alignSlices, describeSegmentation, discardMaskEdits, dropSegmentation, editsNotStored, imageValues, interpolateMask, keepMaskAsNew, liveVolumeMl, maskReady, putAnswer, replaceMask, restoreMaskVersion, runMaskOperation, saveMasks, sayNotReady,
+  alignSlices, combineMasks, describeSegmentation, discardMaskEdits, dropSegmentation, editsNotStored, imageValues, interpolateMask, keepMaskAsNew, liveVolumeMl, maskReady, partAtCrosshair, putAnswer, replaceMask, restoreMaskVersion, runMaskOperation, saveMasks, sayNotReady,
   sliceDrift, useMaskEdit,
 } from '../state/masks';
 import { usePlan } from '../state/plan';
 import { whyNotCorrect } from '../state/protected';
-import { setOptions, useOptions, valueRange } from '../state/tool-options';
+import { setOptions, useOptions, valueDecimals, valueRange } from '../state/tool-options';
 import { setView, useView, view } from '../state/view';
 import { EditableName } from './anatomy';
 
@@ -195,10 +198,15 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
   const [versions, setVersions] = useState<SegmentationVersion[] | null>(null);
   const [smoothing, setSmoothing] = useState<'none' | 'light' | 'standard'>('light');
   const busy = useCase((c) => c.jobs.some((j) => j.kind === 'mesh' && (j.status === 'running' || j.status === 'queued')));
-  const surface = useCase((c) => c.meshes.find((m) => m.id === s.mesh_id));
-  const kept = usePlan(() => (surface ? whyNotCorrect(surface) : null)); // building again replaces the reconstruction
   const info = structureInfo(s.structure);
   const series = findSeries(s.series_id);
+  const mesh = useCase((c) => c.meshes.find((m) => m.id === s.mesh_id));
+  const kept = usePlan(() => (mesh ? whyNotCorrect(mesh) : null)); // building again replaces the reconstruction
+  const corrected = usePlan((p) => !!mesh && (mesh.id in p.document.corrected || !isBuilt(mesh)));
+  const [surface, builds] = !s.mesh_id ? ['No surface has been made from this mask.', 'Build surface']
+    : s.mesh_outdated || unsaved ? ['The surface was made from an earlier state of this mask.', 'Update surface']
+    : corrected ? ['The surface was made from this mask and corrected by hand since.', 'Build again without corrections']
+    : ['The surface matches this mask.', 'Build again'];
   const review = async (review_status: Segmentation['review_status']) => {
     if (!(await storedFirst(s, 'Not reviewed'))) return;
     // A review is a statement about voxels: about the version that is loaded here. The server takes it only while that is the newest one.
@@ -272,12 +280,12 @@ function Details({ segmentation: s, readOnly }: { segmentation: Segmentation; re
       )}
 
       <div className="mt-4 border-t border-line pt-3">
-        <p className="mb-2 text-[13px] text-dim">{s.mesh_id ? (s.mesh_outdated || unsaved ? 'The surface was made from an earlier state of this mask.' : 'The surface matches this mask.') : 'No surface has been made from this mask.'}</p>
+        <p className="mb-2 text-[13px] text-dim">{surface}</p>
         {!readOnly && (
           <>
-            <div className="flex items-end gap-2">
+            <div className="flex flex-wrap items-end gap-2">
               <SelectField small label="Smoothing" value={smoothing} onChange={(v) => setSmoothing(v as typeof smoothing)} options={[{ value: 'none', label: 'None', description: 'Voxel steps stay visible' }, { value: 'light', label: 'Light', description: 'Steps rounded off' }, { value: 'standard', label: 'Standard', description: 'Smoothest' }]} />
-              <Button size="sm" loading={busy} disabled={!!kept || (s.voxel_count === 0 && !unsaved)} onClick={() => void build()}>{s.mesh_id ? 'Update surface' : 'Build surface'}</Button>
+              <Button size="sm" loading={busy} disabled={!!kept || (s.voxel_count === 0 && !unsaved)} onClick={() => void build()}>{builds}</Button>
             </div>
             {kept && <p className="mt-1.5 text-xs text-dim">{kept}</p>}
             {series && <p className="mt-1.5 text-xs text-faint">At every setting the surface stays within {formatMm(surfaceToleranceMm(series.affine, series.to_world))} of the voxels. If that is not possible, the model says so on the page of the case.</p>}
@@ -313,7 +321,9 @@ function BrushSettings() {
         {painting && <Segmented size="sm" ariaLabel="Brush shape" value={brush.shape} onChange={(shape) => setOptions('brush', { shape })} options={[{ value: 'disc', label: 'This slice', tooltip: 'Disc', description: 'Paints only on the slice you see.' }, { value: 'ball', label: 'Across slices', tooltip: 'Ball', description: 'Paints a sphere through neighboring slices.' }]} />}
         {tool === 'grow' ? (
           <>
-            <Slider label="Tolerance" value={grow.tolerance} min={0.01} max={0.5} step={0.01} format={(v) => `± ${Math.round(v * 100)}%`} onChange={(v) => setOptions('grow', { tolerance: v })} />
+            {series?.unit === 'HU'
+              ? <Slider label="Tolerance" value={grow.toleranceHu} min={5} max={500} step={5} format={(v) => `± ${v} HU`} onChange={(v) => setOptions('grow', { toleranceHu: v })} />
+              : <Slider label="Tolerance" value={grow.tolerance} min={0.01} max={0.5} step={0.01} format={(v) => `± ${Math.round(v * 100)}%`} onChange={(v) => setOptions('grow', { tolerance: v })} />}
             <Slider label="Stay within" value={grow.radiusMm} min={2} max={150} step={1} format={(v) => `${v} mm`} onChange={(v) => setOptions('grow', { radiusMm: v })} />
             <Switch label="Only this slice" checked={grow.flat} onChange={(flat) => setOptions('grow', { flat })} />
           </>
@@ -323,9 +333,9 @@ function BrushSettings() {
             {brush.limit && series && range && (
               <div>
                 <div className="flex items-center gap-2 text-[13px]">
-                  <NumberField value={range.low} min={series.intensity.min} max={range.high} step={1} decimals={0} ariaLabel="Lowest value" onChange={(low) => limitTo({ low })} />
+                  <NumberField value={range.low} min={series.intensity.min} max={range.high} step={1} decimals={valueDecimals(series)} ariaLabel="Lowest value" onChange={(low) => limitTo({ low })} />
                   <span className="text-dim">to</span>
-                  <NumberField value={range.high} min={range.low} max={series.intensity.max} step={1} decimals={0} ariaLabel="Highest value" onChange={(high) => limitTo({ high })} />
+                  <NumberField value={range.high} min={range.low} max={series.intensity.max} step={1} decimals={valueDecimals(series)} ariaLabel="Highest value" onChange={(high) => limitTo({ high })} />
                   {series.unit === 'HU' && <span className="text-dim">HU</span>}
                 </div>
                 {series.id !== seriesId && <p className="mt-1.5 text-xs text-dim">Values of “{series.description}”, the image this mask belongs to, not of the one in view.</p>}
@@ -341,6 +351,7 @@ function BrushSettings() {
 
 function Operations({ segmentation, all }: { segmentation: Segmentation; all: Segmentation[] }) {
   const series = findSeries(segmentation.series_id);
+  const images = useCase((s) => s.series);
   const [mm, setMm] = useState(1);
   const [sigma, setSigma] = useState(1);
   const [low, setLow] = useState<number | null>(null);
@@ -352,11 +363,17 @@ function Operations({ segmentation, all }: { segmentation: Segmentation; all: Se
   const axes = useView((v) => v.axes);
   const tilted = !!series && !!axes && !sliceDrift(series, plane).inLayers;
   if (!series) return null;
-  const partners = all.filter((s) => s.series_id === segmentation.series_id && s.id !== segmentation.id);
+  // A mask of another series only belongs to the same place when both are aligned.
+  const aligned = (id: string) => images.some((s) => s.id === id && !alignmentWarning(s));
+  const others = all.filter((s) => s.id !== segmentation.id);
+  const partners = others.filter((s) => s.series_id === segmentation.series_id || (aligned(segmentation.series_id) && aligned(s.series_id)));
+  const leftOut = [...new Set(others.filter((s) => !partners.includes(s)).map((s) => s.series_id))];
+  const apart = aligned(segmentation.series_id) ? leftOut : [segmentation.series_id];
   const row = 'flex items-center gap-1.5 text-[13px]';
   const label = 'min-w-0 flex-1 text-dim';
   const field = 'w-20 shrink-0';
-  const lo = low ?? series.intensity.p50;
+  // On a CT bone and contrast agent, which are what a threshold finds there
+  const lo = low ?? (series.unit === 'HU' ? Math.min(150, series.intensity.max) : series.intensity.p50);
   const hi = high ?? series.intensity.max;
   return (
     <Section title="Refine" id="ws-mask-ops">
@@ -364,9 +381,9 @@ function Operations({ segmentation, all }: { segmentation: Segmentation; all: Se
         <div>
           <p className="mb-1.5 text-[13px] text-dim">Threshold {series.unit === 'HU' ? '(HU)' : ''}</p>
           <div className={row}>
-            <NumberField value={lo} step={1} decimals={0} ariaLabel="From" onChange={setLow} />
+            <NumberField value={lo} step={1} decimals={valueDecimals(series)} ariaLabel="From" onChange={setLow} />
             <span className="text-dim">to</span>
-            <NumberField value={hi} step={1} decimals={0} ariaLabel="To" onChange={setHigh} />
+            <NumberField value={hi} step={1} decimals={valueDecimals(series)} ariaLabel="To" onChange={setHigh} />
           </div>
           <div className="mt-1.5 flex gap-1.5">
             <Button size="sm" onClick={() => thresholdMask(segmentation, lo, hi, 'replace')}>Replace</Button>
@@ -377,6 +394,7 @@ function Operations({ segmentation, all }: { segmentation: Segmentation; all: Se
           <Button size="sm" onClick={() => void runMaskOperation('Grow', { kind: 'dilate', mm })}>Grow</Button><Button size="sm" onClick={() => void runMaskOperation('Shrink', { kind: 'erode', mm })}>Shrink</Button></div>
         <div className={row}><span className={label}>Smooth surface</span><NumberField className={field} value={sigma} min={0.3} max={5} step={0.25} decimals={2} unit="mm" ariaLabel="Smoothing width" onChange={setSigma} /><Button size="sm" onClick={() => void runMaskOperation('Smooth', { kind: 'smooth', sigmaMm: sigma })}>Smooth</Button></div>
         <div className={row}><span className={label}>Largest parts</span><NumberField className={field} value={parts} min={1} max={20} step={1} decimals={0} ariaLabel="Number of parts" onChange={(v) => setParts(Math.round(v))} /><Button size="sm" onClick={() => void runMaskOperation('Keep largest parts', { kind: 'largest', count: parts })}>Keep</Button></div>
+        <div className={row}><span className={label}>Part at the crosshair</span><Button size="sm" aria-label="Keep the part at the crosshair" onClick={() => void partAtCrosshair(false)}>Keep</Button><Button size="sm" aria-label="Remove the part at the crosshair" onClick={() => void partAtCrosshair(true)}>Remove</Button></div>
         <div className={row}><span className={label}>Enclosed holes</span><Button size="sm" onClick={() => void runMaskOperation('Fill holes', { kind: 'fill-holes', axis: null })}>Fill</Button></div>
         <div className={row}>
           <span className={label}><Tooltip title="Interpolate between slices" description="Outline a structure on every few slices, then fill the slices in between."><span className="underline decoration-line-strong decoration-dotted underline-offset-2">Interpolate slices</span></Tooltip></span>
@@ -388,15 +406,20 @@ function Operations({ segmentation, all }: { segmentation: Segmentation; all: Se
             The {plane} slices on screen cut through the layers of this image, so an outline can lie in several of them. <button type="button" className="text-accent hover:underline" onClick={() => alignSlices(series, plane)}>Align slices</button> before you outline, and erase what you outlined before.
           </p>
         )}
-        {partners.length > 0 && (
+        {others.length > 0 && (
           <div>
             <p className="mb-1.5 text-[13px] text-dim">Combine with another mask</p>
-            <SelectField small ariaLabel="Other mask" placeholder="Choose a mask" value={other} onChange={setOther} options={partners.map((s) => ({ value: s.id, label: s.name }))} />
-            <div className="mt-1.5 flex gap-1.5">
-              {([['union', 'Add'], ['subtract', 'Subtract'], ['intersect', 'Overlap only']] as const).map(([kind, text]) => (
-                <Button key={kind} size="sm" disabled={!partners.some((s) => s.id === other)} onClick={() => void combineWith(other, kind, text)}>{text}</Button>
-              ))}
-            </div>
+            {partners.length > 0 && (
+              <>
+                <SelectField small ariaLabel="Other mask" placeholder="Choose a mask" value={other} onChange={setOther} options={partners.map((s) => ({ value: s.id, label: s.series_id === segmentation.series_id ? s.name : `${s.name} (${nameOfSeries(s.series_id)})` }))} />
+                <div className="mt-1.5 flex gap-1.5">
+                  {([['union', 'Add'], ['subtract', 'Subtract'], ['intersect', 'Overlap only']] as const).map(([kind, text]) => (
+                    <Button key={kind} size="sm" disabled={!partners.some((s) => s.id === other)} onClick={() => void combineMasks(other, kind, text)}>{text}</Button>
+                  ))}
+                </div>
+              </>
+            )}
+            {leftOut.length > 0 && <p className="mt-1.5 text-xs text-dim">Masks on {listed(leftOut.map(nameOfSeries))} are not offered, because {listed(apart.map(nameOfSeries))} {apart.length === 1 ? 'is' : 'are'} not aligned with the reference series.</p>}
           </div>
         )}
       </div>
@@ -404,11 +427,7 @@ function Operations({ segmentation, all }: { segmentation: Segmentation; all: Se
   );
 }
 
-async function combineWith(otherId: string, kind: 'union' | 'subtract' | 'intersect', label: string): Promise<void> {
-  const volume = [...session().masks.volumes.values()].find((v) => v.has(otherId));
-  if (!volume) return void toast.info('Show the other mask first, so that it is loaded.');
-  await runMaskOperation(label, { kind, other: volume.read(otherId) });
-}
+const nameOfSeries = (id: string): string => seriesName(findSeries(id)!);
 function thresholdMask(target: Segmentation, low: number, high: number, how: 'replace' | 'within'): void {
   const series = findSeries(target.series_id);
   if (!series) return;
@@ -453,6 +472,19 @@ function NewDialog({ series, onClose }: { series: Series; onClose: () => void })
   );
 }
 
+/** What an automatic segmentation has made, and what it had to leave out. Nothing else in the workstation tells. */
+export function sayFound({ result }: Job): void {
+  const made = Array.isArray(result?.segmentation_ids) ? result.segmentation_ids.length : 0;
+  const skipped = (Array.isArray(result?.skipped) ? result.skipped : []) as { structure: string; reason: string }[];
+  const compare = 'Compare every structure with the images before you use it.';
+  if (made && !skipped.length) return void toast.success('Automatic segmentation is ready', { description: compare });
+  // Many structures share one reason, so the reason is said once.
+  const reasons = [...new Set(skipped.map(({ reason }) => reason))];
+  const why = reasons.map((reason) => `${skipped.filter((s) => s.reason === reason).map(({ structure }) => structureInfo(structure)?.label ?? structure).join(', ')}: ${reason}`).join(' ');
+  if (!made) return void toast.warn('Nothing could be segmented', { description: why || 'The server gave no reason.', durationMs: 0 });
+  toast.warn(`${plural(made, 'structure')} segmented`, { description: `${plural(skipped.length, 'structure was', 'structures were')} left out. ${why} ${compare}`, durationMs: 0 });
+}
+
 const KIND_TEXT: Record<SegmentationCapability['kind'], string> = { classical: 'Image processing', atlas: 'Atlas', ai_model: 'Trained model', manual: 'By hand' };
 function AutoDialog({ series, onClose }: { series: Series; onClose: () => void }) {
   const [list, setList] = useState<SegmentationCapability[] | null>(null);
@@ -493,7 +525,7 @@ function AutoDialog({ series, onClose }: { series: Series; onClose: () => void }
       const job = await api.segmentations.auto(caseId(), series.id, [...chosen]);
       void track(job).then((done) => {
         if (done.status === 'failed') toast.error('Automatic segmentation failed', new Error(done.error ?? ''));
-        else if (done.status === 'done') toast.success('Automatic segmentation is ready', { description: 'Compare every structure with the images before you use it.' });
+        else if (done.status === 'done') sayFound(done);
       });
       onClose();
     } catch (e) {

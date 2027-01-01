@@ -67,7 +67,8 @@ function Versions() {
       {!id && <p className="px-3 text-[13px] text-dim">The plan is saved for the first time when you change something.</p>}
       {versions.error && <p className="px-3 text-[13px] text-danger">The versions could not be loaded. {versions.error.message}</p>}
       <ol className="scroll-slim min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
-        {versions.data?.toSorted((a, b) => b.revision - a.revision).map((v) => (
+        {/* One without steps only made room for the surfaces of the plan. Restoring it would empty the plan. */}
+        {versions.data?.filter((v) => v.stage_count || v.revision === revision).sort((a, b) => b.revision - a.revision).map((v) => (
           <li key={v.revision} className={clsx('group/version flex h-7 items-center gap-3 rounded-md px-2 text-[13px]', v.revision === revision ? 'bg-accent-soft' : 'hover:bg-raised')}>
             <span className="num w-8 shrink-0 text-xs text-dim">{v.revision}</span>
             <span className="min-w-0 flex-1 truncate">{formatDateTime(v.created_at)}{v.created_by ? `, ${v.created_by.full_name}` : ''}</span>

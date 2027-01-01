@@ -166,6 +166,7 @@ def test_the_volume_of_voxels_in_the_case_world():
         "measures 3.00 mL."
     )
     assert masks.size_note(0, larger).endswith("12.5% larger than in the scan itself.")  # nothing to measure
+    assert masks.size_note(1, larger).endswith("measures less than 0.01 mL.")  # and not 0.00 mL
 
     smaller = placed(np.diag([0.95, 0.96, 1.0, 1.0]) @ turned)
     assert masks.world_volume_ml(2000, smaller) == pytest.approx(3.0 * 0.912)

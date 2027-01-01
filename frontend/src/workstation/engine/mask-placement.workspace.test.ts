@@ -36,7 +36,8 @@ vi.mock('../state/case', async (original) => {
 // A page that listens to nothing; timers and the like are those of the test.
 const page = { addEventListener: () => undefined, removeEventListener: () => undefined };
 vi.stubGlobal('document', { ...page, visibilityState: 'visible' });
-vi.stubGlobal('window', Object.assign(Object.create(globalThis) as object, page));
+vi.stubGlobal('requestAnimationFrame', (draw: () => void) => setTimeout(draw, 16));
+vi.stubGlobal('window', Object.assign(Object.create(globalThis) as object, page, { history: { state: null }, location: { href: 'https://neuroptra.test/cases/case/workstation' } }));
 
 const I4 = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
 /** An accepted registration: the server rewrites to_world, here 12 mm to the right and 5 mm up. */

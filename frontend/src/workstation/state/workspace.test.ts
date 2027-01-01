@@ -1,14 +1,24 @@
 /** Opening another plan, leaving the workstation and closing it: nothing goes without a question or a message. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Segmentation } from '@/lib/api/types';
+import { api } from '@/lib/api/client';
+import type { PlanStage, Segmentation, Tractogram, Trajectory } from '@/lib/api/types';
+import { heard } from '@/lib/history-steps';
+import { scenePanes, slicePanes } from '../views/panes';
+import type { ScenePane } from '../views/scene-pane';
+import type { SlicePane } from '../views/slice-pane';
+import { useAnalysis } from './analysis';
 import { useCase } from './case';
 import { useMaskEdit } from './masks';
+import { makeSeries } from './masks.fixtures';
 import { busy, commitCorrection, pending, useBusy } from './operations';
 import { addVersion, changeStage, currentStage, usePlan } from './plan';
-import { closeWindow, craniotomy, networkDown, note, open, openWindow, otherPlan, planId, shown, shownVersion, startWorking, status, storedData } from './saving.fixtures';
+import { initialPlanData } from './plan-data';
+import { closeWindow, craniotomy, names, networkDown, note, open, openWindow, otherPlan, planId, shown, shownVersion, startWorking, status, storedData } from './saving.fixtures';
 import { asked, memory, said, server, shape, they } from './stand-in.fixtures';
-import { hasUnsaved, reloadPlan, save } from './sync';
+import { ensureStored, hasUnsaved, reloadPlan, save } from './sync';
+import { setTractView, useTracts } from './tracts';
 import { useUi } from './ui';
+import { view } from './view';
 import { leaveWorkspace, openWorkspace, switchPlan } from './workspace';
 
 vi.mock('@/lib/api/client', async (original) => (await import('./stand-in.fixtures')).withStandIn(await original<typeof import('@/lib/api/client')>()));
@@ -260,6 +270,170 @@ describe('opening another plan', () => {
   });
 });
 
+/** Closes the workstation that a test has opened, once. */
+let close: () => Promise<void> = async () => undefined;
+async function shut(): Promise<void> {
+  const now = close;
+  close = async () => undefined;
+  await now();
+}
+
+describe('opening the workstation', () => {
+  beforeEach(openWindow);
+  afterEach(shut);
+  afterEach(() => slicePanes.clear());
+
+  it.each(['a new plan', 'a stored plan'])('draws the slices again once it is known which image they show, without any mask, with %s', async (which) => {
+    const skull = server.anatomy('skull', 'Skull');
+    if (which === 'a stored plan') they.createPlan('Plan 1', initialPlanData([skull]));
+    vi.spyOn(api.series, 'list').mockResolvedValueOnce([makeSeries([8, 8, 4], [1, 1, 5], { id: 'T1' })]);
+    const layout = Promise.withResolvers<Record<string, unknown>>();
+    vi.spyOn(api.cases, 'workspace').mockReturnValueOnce(layout.promise);
+    const opening = openWorkspace('case', null, 'surgeon', new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(useCase.getState().status).toBe('ready');
+    // The panes are on the page from here on. They draw what is chosen then: nothing yet.
+    let drawn = view().seriesId;
+    slicePanes.add({ invalidate: () => void (drawn = view().seriesId), invalidateOverlay: () => undefined } as unknown as SlicePane);
+    expect(drawn).toBeNull();
+    layout.resolve({});
+    close = await opening;
+    expect([view().seriesId, drawn]).toEqual(['T1', 'T1']);
+  });
+});
+
+describe('a stored plan that cannot be read', () => {
+  /** A plan from before the server looked at what it is given: its step has no list of trajectories. */
+  const damaged = (): string => {
+    const data = initialPlanData([server.anatomy('skull', 'Skull')]);
+    return they.createPlan('Old plan', { ...data, stages: data.stages.map(({ trajectories: _, ...stage }) => stage as PlanStage) }).id;
+  };
+  const WHY = '“Old plan” cannot be opened. Parts of it are missing, or it was made with another version of NeurOptra. The stored plan has not been changed.';
+  afterEach(shut);
+
+  it.each(['the plan that was open last', 'the plan in the address'])('does not keep anybody from the case: %s', async (which) => {
+    openWindow();
+    const id = damaged();
+    const before = JSON.stringify(storedData(id));
+    close = await openWorkspace('case', which === 'the plan in the address' ? id : null, 'surgeon', new AbortController().signal);
+    expect([useCase.getState().status, usePlan.getState().meta, shown(), status()]).toMatchObject(['ready', { id: null, name: 'Plan 2' }, ['Skull'], 'saved']);
+    expect(said).toEqual([`warn: The case is open without its last plan (${WHY})`]);
+    note('Mine');
+    await save();
+    expect([planId() === id, storedData().stages[0].notes, server.plans.get(id)!.revision, JSON.stringify(storedData(id)) === before]).toEqual([false, 'Mine', 1, true]);
+  });
+
+  it('is not opened in place of another one', async () => {
+    startWorking();
+    const first = await open(server.anatomy('skull', 'Skull'));
+    await expect(switchPlan(damaged())).rejects.toThrow(WHY);
+    expect([planId(), shown()]).toEqual([first, ['Skull']]);
+  });
+});
+
+describe('the picture for the case list', () => {
+  /** The surfaces that each picture shows */
+  const pictures: string[][] = [];
+  /** Opens the workstation with the skull in the 3D view, and lets its first 12 seconds pass */
+  async function begin(role = 'surgeon'): Promise<void> {
+    openWindow();
+    pictures.length = 0;
+    const canvas = { getContext: () => ({ drawImage: () => undefined }), toBlob: (take: (blob: Blob) => void) => take(new Blob(['picture'])) };
+    vi.stubGlobal('document', { ...document, createElement: () => canvas });
+    let drawn: string[] = [];
+    vi.spyOn(api.cases, 'saveThumbnail').mockImplementation(async () => void pictures.push(drawn));
+    they.createPlan('Plan 1', initialPlanData([server.anatomy('skull', 'Skull')]));
+    scenePanes.add({ source: null, invalidate: () => void (drawn = [...memory.keys()]), invalidateOverlay: () => undefined, snapshot: () => ({ width: 800, height: 500 }) } as unknown as ScenePane);
+    close = await openWorkspace('case', null, role, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(12_100);
+  }
+  afterEach(shut);
+  afterEach(() => {
+    scenePanes.clear();
+    useTracts.setState({ loaded: {}, errors: {}, views: {} });
+  });
+  const inMemory = (id: string) => void memory.set(id, shape(id));
+  const after = async (ms: number): Promise<string[][]> => {
+    await vi.advanceTimersByTimeAsync(ms);
+    return pictures;
+  };
+
+  it('waits until the last surface is there, and is taken once', async () => {
+    await begin();
+    expect(await after(60_000)).toEqual([]);
+    inMemory('skull-v1');
+    expect(await after(3000)).toEqual([['skull-v1']]);
+    expect(await after(60_000)).toEqual([['skull-v1']]);
+  });
+
+  it('waits for the fiber tracts, and not for what is hidden', async () => {
+    const tract = (id: string) => ({ id, name: id }) as Tractogram;
+    vi.spyOn(api.tractograms, 'list').mockResolvedValueOnce([tract('left'), tract('right')]);
+    await begin();
+    setTractView('right', { visible: false });
+    changeStage('Hide', (stage) => ({ ...stage, objects: [...stage.objects, { ...stage.objects[0], mesh_id: 'tumor', version_id: 'tumor-v1', visible: false }] }));
+    inMemory('skull-v1');
+    expect(await after(60_000)).toEqual([]);
+    useTracts.setState({ loaded: { left: { offsets: new Uint32Array(1), points: new Float32Array(0) } } });
+    expect(await after(3000)).toEqual([['skull-v1']]);
+  });
+
+  it('is not taken by somebody who may only look at the case', async () => {
+    await begin('viewer');
+    inMemory('skull-v1');
+    expect(await after(60_000)).toEqual([]);
+  });
+});
+
+describe('what a plan takes over from the case when it is opened', () => {
+  let id: string;
+  afterEach(shut);
+  beforeEach(async () => {
+    openWindow();
+    ({ id } = they.createPlan('Plan 1', initialPlanData([server.anatomy('skull', 'Skull')])));
+    server.anatomy('tumor', 'Tumor'); // reconstructed since
+    close = await openWorkspace('case', id, 'surgeon', new AbortController().signal);
+    expect([shown(), status(), hasUnsaved(), writes()]).toEqual([['Skull', 'Tumor'], 'saved', false, []]);
+  });
+  const stored = () => names(storedData(id), server.list(null));
+
+  it('is stored before the server works with the plan, once', async () => {
+    expect(await ensureStored()).toBe(id);
+    expect([stored(), status()]).toEqual([[['Skull', 'Tumor']], 'saved']);
+    await ensureStored();
+    expect([writes(), asked.requests, said]).toEqual([[`PUT /plans/${id}`], [], []]);
+  });
+
+  it('is stored in the version that somebody else has saved meanwhile, without a question', async () => {
+    they.save(id);
+    await ensureStored();
+    expect([storedData(id).viewpoints.map(({ name }) => name), stored(), status(), useUi.getState().dialog]).toEqual([['Their view'], [['Skull', 'Tumor']], 'saved', null]);
+  });
+
+  it('is no reason to store anything when the workstation closes', async () => {
+    await shut();
+    expect([writes(), said]).toEqual([[], []]);
+  });
+});
+
+it('compares the paths again when a fiber tract was added or deleted', async () => {
+  openWindow();
+  they.createPlan('Plan 1', initialPlanData([server.anatomy('skull', 'Skull')]));
+  close = await openWorkspace('case', null, 'surgeon', new AbortController().signal);
+  const path = { id: 'path', name: 'Approach', visible: true, points: [[0, 0, 0], [0, 0, 50]], corridor: { shape: 'none' } } as unknown as Trajectory;
+  changeStage('Path', (stage) => ({ ...stage, trajectories: [path] }));
+  await vi.advanceTimersByTimeAsync(1000);
+  const before = useAnalysis.getState().results.path;
+  expect(before).toBeDefined();
+  useCase.setState({ tractograms: [{ id: 'cst', name: 'Corticospinal tract', version: 1, color: '#ffffff' } as unknown as Tractogram] });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(useAnalysis.getState().results.path.key).not.toBe(before.key);
+  useCase.setState({ tractograms: [] });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(useAnalysis.getState().results.path.key).toBe(before.key);
+  await shut();
+});
+
 describe('leaving the workstation', () => {
   beforeEach(startWorking);
   const refuseSaving = (): void => void (server.state.before = (request) => (request.startsWith('PUT ') ? networkDown() : undefined));
@@ -313,25 +487,156 @@ describe('leaving the workstation', () => {
   });
 });
 
+/** Opens the case like the page does, with a plan that is stored */
+async function openCase(): Promise<{ id: string; close: () => Promise<void> }> {
+  const signal = new AbortController().signal;
+  const start = await openWorkspace('case', null, 'surgeon', signal);
+  note('First');
+  await save();
+  const id = planId();
+  await start();
+  const close = await openWorkspace('case', id, 'surgeon', signal);
+  expect([planId(), status(), currentStage().notes]).toEqual([id, 'saved', 'First']);
+  server.state.requests.length = 0;
+  said.length = 0;
+  return { id, close };
+}
+
+describe('the Back button of the browser', () => {
+  const PAGE = 'https://neuroptra.test/cases/case';
+  let entries: { url: string; state: unknown }[];
+  let at: number;
+  /** The router heard of a step in the history: it takes the workstation away then. */
+  const router = vi.fn();
+  /** What a press of Back or Forward does. lib/history-steps.ts hears of it before the router. */
+  function go(steps: number): void {
+    at += steps;
+    window.location.href = entries[at].url;
+    let stopped = false;
+    heard({ state: entries[at].state, stopImmediatePropagation: () => void (stopped = true) } as unknown as PopStateEvent);
+    if (!stopped) router(entries[at].url);
+  }
+  const settled = () => vi.advanceTimersByTimeAsync(100);
+  let id: string;
+  afterEach(shut);
+  beforeEach(async () => {
+    openWindow();
+    server.anatomy('skull', 'Skull');
+    router.mockReset();
+    Object.assign(window.history, {
+      state: { page: 'workstation' },
+      pushState: (state: unknown, _title: string, url: URL) => {
+        entries = [...entries.slice(0, at + 1), { state, url: String(url) }];
+        at += 1;
+        window.location.href = String(url);
+      },
+      back: () => setTimeout(() => go(-1)),
+    });
+    ({ id, close } = await openCase());
+    [entries, at] = [[{ url: PAGE, state: { page: 'case' } }, { url: window.location.href, state: { page: 'workstation' } }], 1];
+  });
+  const cannotStore = (): void => void (server.state.before = (request) => (request.startsWith('PUT ') ? networkDown() : undefined));
+
+  it('leaves at once when everything is stored', async () => {
+    go(-1);
+    expect(router.mock.calls).toEqual([[PAGE]]);
+    await shut();
+    expect([writes(), asked.requests, said]).toEqual([[], [], []]);
+    // The next page has nothing to do with it.
+    useBusy.setState({ label: 'Smoothing' });
+    go(1);
+    expect(router).toHaveBeenCalledTimes(2);
+  });
+
+  it('stores what is there before the workstation goes, with the last strokes, and asks nothing then', async () => {
+    note('Mine');
+    holdStrokes();
+    go(-1);
+    expect([router.mock.calls, window.location.href]).toEqual([[], `${PAGE}/workstation?plan=${id}`]);
+    await settled();
+    expect([router.mock.calls, window.location.href]).toEqual([[[PAGE]], PAGE]);
+    const [stage] = storedData(id).stages;
+    expect([stage.notes, server.versions.get(stage.objects[0].version_id)!.shape, asked.requests, said]).toEqual(['Mine', 'drilled', [], []]);
+  });
+
+  it('asks when the plan cannot be stored, and stays unless the changes may go', async () => {
+    note('Mine');
+    cannotStore();
+    go(-1);
+    await settled();
+    expect(asked.requests).toEqual([{ title: '“Plan 1” is not saved', body: 'The server cannot be reached. Check the connection. If you go on, the changes since it was last saved are lost.', confirmLabel: 'Discard changes', danger: true }]);
+    expect([router.mock.calls, entries[at], currentStage().notes, hasUnsaved()]).toEqual([[], { url: `${PAGE}/workstation?plan=${id}`, state: { page: 'workstation' } }, 'Mine', true]);
+    asked.answer = true;
+    go(-1);
+    await settled();
+    expect([router.mock.calls, entries[at].url, asked.requests.length]).toEqual([[[PAGE]], PAGE, 2]);
+    await shut();
+    expect(said).toEqual([]);
+  });
+
+  it('asks about edits of segmentations that are not stored, once, however often it is pressed', async () => {
+    useCase.setState({ segmentations: [{ id: 's1', name: 'Tumor' } as Segmentation] });
+    useMaskEdit.setState({ unsaved: { s1: true }, conflicts: { s1: 2 }, error: '“Tumor” was changed elsewhere in the meantime.' });
+    const answered = Promise.withResolvers<boolean>();
+    asked.answer = () => answered.promise;
+    go(-1);
+    await settled();
+    go(-1);
+    await settled();
+    expect([asked.requests.map(({ title }) => title), router.mock.calls, useMaskEdit.getState().unsaved]).toEqual([['Edits of “Tumor” are not saved'], [], { s1: true }]);
+    answered.resolve(true);
+    await settled();
+    expect([router.mock.calls, entries[at].url, useMaskEdit.getState().unsaved]).toEqual([[[PAGE]], PAGE, {}]);
+    await shut();
+    expect(said).toEqual([]);
+  });
+
+  it('asks nothing of its own while the link to the case asks, and leaves the way to it', async () => {
+    note('Mine');
+    cannotStore();
+    const answered = Promise.withResolvers<boolean>();
+    asked.answer = () => answered.promise;
+    const byLink = leaveWorkspace();
+    await settled();
+    go(-1);
+    await settled();
+    expect([asked.requests.length, router.mock.calls, entries[at].url]).toEqual([1, [], `${PAGE}/workstation?plan=${id}`]);
+    answered.resolve(true);
+    expect(await byLink).toBe(true);
+    await settled();
+    expect([router.mock.calls, entries[at].url]).toEqual([[], `${PAGE}/workstation?plan=${id}`]);
+  });
+
+  it('waits for a calculation like the link does', async () => {
+    const { done, finish } = calculate();
+    go(-1);
+    await settled();
+    expect([said, router.mock.calls]).toEqual([['info: Please wait (“Smoothing” is still running.)'], []]);
+    finish();
+    await done;
+    go(-1);
+    await settled();
+    expect([storedData(id).stages[0].notes, router.mock.calls]).toEqual(['The result', [[PAGE]]]);
+  });
+
+  it('leads back to the plan that is open now, also after another one was chosen', async () => {
+    const other = await otherPlan();
+    expect(await switchPlan(other)).toBe(true);
+    note('Mine');
+    cannotStore();
+    go(-1);
+    await settled();
+    expect([window.location.href, planId()]).toEqual([`${PAGE}/workstation?plan=${other}`, other]);
+    asked.answer = true;
+    expect(await leaveWorkspace()).toBe(true);
+  });
+});
+
 describe('closing the workstation', () => {
   beforeEach(() => {
     openWindow();
     server.anatomy('skull', 'Skull');
   });
-  /** Opens the case like the page does, with a plan that is stored */
-  async function openCase(): Promise<{ id: string; close: () => Promise<void> }> {
-    const signal = new AbortController().signal;
-    const start = await openWorkspace('case', null, 'surgeon', signal);
-    note('First');
-    await save();
-    const id = planId();
-    await start();
-    const close = await openWorkspace('case', id, 'surgeon', signal);
-    expect([planId(), status(), currentStage().notes]).toEqual([id, 'saved', 'First']);
-    server.state.requests.length = 0;
-    said.length = 0;
-    return { id, close };
-  }
   /** The notes of a plan when it is opened anew */
   const reopened = async (id: string) => {
     server.state.before = null;

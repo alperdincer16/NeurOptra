@@ -15,7 +15,8 @@ import { Again, decideCorrection, disputedIn, dropShapes, dropStructure, forgetC
 import { withFinalIds } from './ids';
 import { pending, useBusy } from './operations';
 import { usePlan, type Conflict, type PlanDocument, type PlanMeta } from './plan';
-import { ownShapes } from './rescue';
+import { referencedIds } from './plan-data';
+import { absent, ownShapes, type LeftOut } from './rescue';
 import { loadPlan, openedAs, showPlan } from './show-plan';
 import { useUi } from './ui';
 
@@ -42,8 +43,8 @@ const nothingKnown = () => {
     stored: origin?.data && origin.id === meta.id ? textOf(origin.data, origin) : null,
     /** What was sent without getting an answer, with the mark the plan had here then. The server can have any of it. */
     sent: new Map<string, Set<boolean>>(),
-    /** A new plan that was asked for without getting an answer, and the plans there were before: it can exist all the same */
-    asked: null as { name: string; others: string[] } | null,
+    /** A new plan that was asked for without getting an answer, what it has in it, and the plans there were before: it can exist all the same */
+    asked: null as { name: string; text: string; others: string[] } | null,
     /** The steps of the history that are stored */
     steps: new Set<string>(),
     /** The plan as it was when the user agreed to give it up, so that the question is asked once */
@@ -174,12 +175,22 @@ async function alone(task: () => Promise<void>): Promise<void> {
   await running;
 }
 
+/** What a plan took over from the case when it was opened is on the screen, and the server has not heard of it. */
+function markTakenOver(): void {
+  const { document, meta, status } = usePlan.getState();
+  if (useCase.getState().readOnly || status !== 'saved' || known.stored === null || textOf(document.data, meta) === known.stored) return;
+  following(() => usePlan.setState({ status: 'dirty' }));
+}
 /** For everything the server does with a plan: it must know the plan exactly as it is shown. */
 export async function ensureStored(): Promise<string> {
   // A new plan without changes has never been stored.
   if (!usePlan.getState().meta.id && !useCase.getState().readOnly) usePlan.setState({ status: 'dirty' });
-  // Something may change while saving.
-  for (let i = 0; i < 3 && (i === 0 || usePlan.getState().status === 'dirty'); i++) await save();
+  // Something may change while saving, and a newer version can take the place of this one.
+  for (let i = 0; i < 3; i++) {
+    markTakenOver();
+    if (i && usePlan.getState().status !== 'dirty') break;
+    await save();
+  }
   const { meta, saveError } = usePlan.getState();
   const { readOnly, ended } = useCase.getState();
   if (!meta.id || hasUnsaved()) throw new Error(ended ?? saveError ?? (readOnly ? 'This case has no saved plan yet, and you can only view it.' : 'The plan could not be saved.'));
@@ -304,7 +315,7 @@ async function store({ gone }: Attempt): Promise<void> {
     if (await withdraw(meshId, gone)) throw new Again();
     return void decide({ kind: 'correction', meshId });
   }
-  if (!usePlan.getState().meta.id && !(await createPlan(gone))) return;
+  if (!usePlan.getState().meta.id && !(await createPlan(document.data, gone))) return;
   const stored = await storeGeometry(document, gone);
   if (!stored) return;
 
@@ -353,31 +364,45 @@ function noteMark(told: boolean): void {
   known.preferred = told;
 }
 
+/** What a new plan can begin with: the steps before the first one with a surface that the server does not have yet. Such a surface needs the plan it belongs to. */
+function firstContent(data: PlanData): PlanData {
+  const isStored = (id: string) => !id.startsWith('local-');
+  const end = data.stages.findIndex((stage) => {
+    const { meshes, versions } = referencedIds({ ...data, stages: [stage] });
+    return ![...meshes, ...versions].every(isStored);
+  });
+  const stages = end < 0 ? data.stages : data.stages.slice(0, end);
+  const active = stages.find((stage) => stage.id === data.active_stage_id) ?? stages.at(-1);
+  return { ...data, stages, active_stage_id: active?.id ?? null, critical_mesh_ids: data.critical_mesh_ids.filter(isStored) };
+}
 /** False when another plan was opened meanwhile. The new one exists then, but it is not this one. */
-async function createPlan(gone: () => boolean): Promise<boolean> {
+async function createPlan(content: PlanData, gone: () => boolean): Promise<boolean> {
   const { meta } = usePlan.getState();
-  const body = { name: meta.name, approach: meta.approach ?? undefined, description: meta.description ?? undefined, data: { schema: 1, stages: [], active_stage_id: null, viewpoints: [], critical_mesh_ids: [] } as PlanData };
+  const body = { name: meta.name, approach: meta.approach ?? undefined, description: meta.description ?? undefined, data: firstContent(content) };
   const others = useCase.getState().plans.map((plan) => plan.id);
-  // An empty envelope first: simulated meshes need the plan they belong to.
   const plan = (known.asked && (await lostPlan(known.asked))) ?? await api.plans.create(caseId(), body).catch((error: unknown) => {
-    known.asked = noAnswer(error) ? { name: meta.name, others } : null;
+    known.asked = noAnswer(error) ? { name: meta.name, text: textOf(body.data, meta), others } : null;
     throw error;
   });
   putPlan(plan);
   if (gone()) return false;
-  known.asked = null;
-  usePlan.setState((state) => ({ meta: { ...state.meta, id: plan.id, revision: plan.revision } }));
+  Object.assign(known, { asked: null, stored: plan.data && textOf(plan.data, plan) });
+  usePlan.setState((state) => ({ meta: { ...state.meta, id: plan.id, revision: plan.revision }, savedAt: plan.updated_at }));
   hearMark(plan.is_preferred);
   const url = new URL(window.location.href);
   url.searchParams.set('plan', plan.id);
   window.history.replaceState(null, '', url);
   return true;
 }
-/** The empty plan of which the server never said that it made it */
-async function lostPlan({ name, others }: { name: string; others: string[] }): Promise<Plan | undefined> {
+/** The new plan of which the server never said that it made it. Steps have ids of their own, so that its content tells it from any other. */
+async function lostPlan({ name, text, others }: { name: string; text: string; others: string[] }): Promise<Plan | undefined> {
   await refreshPlans();
   const me = useAuth.getState().auth?.user?.id;
-  return useCase.getState().plans.find((plan) => plan.name === name && !plan.stage_count && (!me || plan.created_by.id === me) && !others.includes(plan.id));
+  for (const { id } of useCase.getState().plans.filter((plan) => plan.name === name && (!me || plan.created_by.id === me) && !others.includes(plan.id))) {
+    const plan = await api.plans.get(id).catch(absent);
+    if (plan && textOf(plan.data, plan) === text) return plan;
+  }
+  return undefined;
 }
 
 // ----------------------------------------------------------- refusals
@@ -490,8 +515,10 @@ export async function chooseCorrection(mine: boolean): Promise<void> {
   await save();
 }
 
-const sayLeft = (left: string[]): void => {
-  if (left.length) toast.warn('Some steps could not be kept', { description: `The server has deleted their shapes, and this window no longer had them: ${left.map((name) => `“${name}”`).join(', ')}.`, durationMs: 60_000 });
+const sayLeft = ({ left, measurements }: LeftOut): void => {
+  const named = (names: string[]) => names.map((name) => `“${name}”`).join(', ');
+  if (left.length) toast.warn('Some steps could not be kept', { description: `The server has deleted their shapes, and this window no longer had them: ${named(left)}.`, durationMs: 60_000 });
+  if (measurements.length) toast.warn('Some measurements could not be kept', { description: `The server has deleted the surfaces they were taken on: ${named(measurements)}.`, durationMs: 60_000 });
 };
 /**
  * Somebody else changed or deleted the plan: keep this work as a new plan. The objects it made
@@ -503,7 +530,7 @@ export async function saveAsBranch(name: string): Promise<void> {
   if (working) throw new Error(`“${working}” is still running. Try again when it has finished.`);
   // Copying is work like any other: nothing else starts meanwhile, and no surface is let go of.
   useBusy.setState({ label: 'Copying the objects of the plan', since: performance.now() });
-  let left: string[] = [];
+  let left: LeftOut;
   try {
     // A save that is still under way stores objects with the plan of before.
     while (running) await running;

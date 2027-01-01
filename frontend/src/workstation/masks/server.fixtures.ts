@@ -29,6 +29,10 @@ export class MaskServer {
   private readonly kept = new Map<string, Set<number>>();
   /** What this program deleted */
   readonly removed = new Set<string>();
+  /** What others deleted. A new segmentation can name one of them as its origin. */
+  private readonly dropped = new Map<string, Segmentation>();
+  /** What a server answers that does not know the origin of a new segmentation */
+  unknownOrigin: ApiError | null = null;
   /**
    * What happens to a request on its way there and on the way back. A test makes it wait or throw: an
    * error on the way there means that nothing arrived, one on the way back that only the answer was lost.
@@ -80,6 +84,7 @@ export class MaskServer {
   }
   /** Deleted, as by another person. */
   drop(id: string): void {
+    if (this.rows.has(id)) this.dropped.set(id, this.row(id));
     this.rows.delete(id);
     this.history.delete(id);
   }
@@ -98,8 +103,10 @@ export class MaskServer {
       if (row.version !== base) throw new ApiError(409, 'version_conflict', 'Somebody else changed this segmentation in the meantime.', [], { detail: '', code: 'version_conflict', current_version: row.version });
       return same(mask, this.current(id)) ? row : this.store(id, mask, note);
     }),
-    create: (_caseId: string, body: { series_id: string; name: string; structure: string; color?: string }) => this.pass('create', '', () => {
-      const row = { case_id: 'case', method: 'manual', review_status: 'unreviewed', mesh_id: null, mesh_outdated: false, limitations: [], color: '#ffffff', ...body, id: `made${++this.made}` };
+    create: (_caseId: string, { origin_id, ...body }: { series_id: string; name: string; structure: string; color?: string; origin_id?: string }) => this.pass('create', '', () => {
+      if (origin_id && this.unknownOrigin) throw this.unknownOrigin;
+      const { method = 'manual', limitations = [] } = (origin_id && this.dropped.get(origin_id)) || {};
+      const row = { case_id: 'case', method, review_status: 'unreviewed', mesh_id: null, mesh_outdated: false, limitations, color: '#ffffff', ...body, id: `made${++this.made}` };
       return this.add(row as unknown as Segmentation);
     }),
     duplicate: (id: string) => this.pass('duplicate', id, () => {

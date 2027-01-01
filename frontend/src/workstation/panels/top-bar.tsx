@@ -77,7 +77,7 @@ function BackLink({ href }: { href: string }) {
     }
   };
   return (
-    <Tooltip title="Back to the case" description="Everything is saved before the workstation closes.">
+    <Tooltip title="Back to the case" description="Your changes are saved first. If something cannot be saved, you are asked.">
       <Link href={href} aria-label="Back to the case" aria-busy={leaving} onNavigate={(e) => { e.preventDefault(); void leave(); }} className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-dim hover:bg-raised hover:text-text">
         {leaving ? <Loader2 size={16} className="animate-[np-spin_900ms_linear_infinite]" /> : <ArrowLeft size={16} />}
       </Link>

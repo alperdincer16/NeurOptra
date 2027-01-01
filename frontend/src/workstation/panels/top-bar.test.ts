@@ -1,5 +1,6 @@
-import { createElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Tooltip } from '@/components/ui';
 import type { Case } from '@/lib/api/types';
 import { useCase } from '../state/case';
 import { useMaskEdit } from '../state/masks';
@@ -9,7 +10,16 @@ import { resetView, setView, view } from '../state/view';
 import { markupOf, wordsOf } from './panel.fixtures';
 import { saveAll, SaveNote, ToolBar, TopBar } from './top-bar';
 
-const { screen } = vi.hoisted(() => ({ screen: { small: false } }));
+const { screen, made } = vi.hoisted(() => ({ screen: { small: false }, made: [] as unknown[] }));
+// The elements are kept as they are made, to read their tooltips.
+vi.mock('react/jsx-dev-runtime', async (original) => {
+  const real = await original<{ jsxDEV: (...given: unknown[]) => unknown }>();
+  return { ...real, jsxDEV: (...given: unknown[]) => {
+    const element = real.jsxDEV(...given);
+    made.push(element);
+    return element;
+  } };
+});
 vi.mock('../state/ui', async (original) => ({ ...(await original<typeof import('../state/ui')>()), useSmallWindow: () => screen.small }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({}) }));
 vi.mock('next/link', () => ({ default: () => null }));
@@ -75,4 +85,11 @@ it('the bar names the case, its identifier and that it has identifying data, eac
   expect(wordsOf(markup)).toMatch(/^Right frontal meningioma STUDY-1 Identifying data Review /);
   // The block of the names gets narrow; the mark does not.
   expect(markup).toMatch(/<\/div><span tabindex="0" class="[^"]*shrink-0[^"]*"[^>]*><svg[^>]*aria-hidden/);
+});
+
+it('the way back does not promise that everything is saved', () => {
+  made.length = 0;
+  markupOf(createElement(TopBar));
+  const tip = (made as ReactElement<Record<string, unknown>>[]).find(({ type, props }) => type === Tooltip && props.title === 'Back to the case');
+  expect(tip!.props.description).toBe('Your changes are saved first. If something cannot be saved, you are asked.');
 });

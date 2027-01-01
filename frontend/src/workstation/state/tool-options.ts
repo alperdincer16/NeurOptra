@@ -15,7 +15,7 @@ export interface ToolOptions {
     /** Not over voxels that belong to another visible segmentation */
     protect: boolean;
   };
-  grow: { tolerance: number; radiusMm: number; flat: boolean };
+  grow: { /** Share of the range of an image, for values without a unit */ tolerance: number; /** For a CT */ toleranceHu: number; radiusMm: number; flat: boolean };
   select: { mode: 'object' | SelectionMode; method: 'brush' | 'lasso' | 'polygon' | 'box' | 'connected'; radiusMm: number; visibleOnly: boolean };
   sculpt: Omit<SculptBrush, 'invert'> & { invert: boolean; selectedOnly: boolean };
   cut: {
@@ -63,7 +63,7 @@ export interface ToolOptions {
 }
 export const DEFAULTS: ToolOptions = {
   brush: { diameterMm: 8, shape: 'disc', limit: false, ranges: {}, protect: false },
-  grow: { tolerance: 0.12, radiusMm: 40, flat: false },
+  grow: { tolerance: 0.12, toleranceHu: 50, radiusMm: 40, flat: false },
   select: { mode: 'object', method: 'brush', radiusMm: 5, visibleOnly: true },
   sculpt: { tool: 'draw', radiusMm: 8, strength: 0.5, falloff: 'smooth', invert: false, maxDepthMm: 0, selectedOnly: false },
   cut: { method: 'plane', result: 'remove', keep: 'a', sizeMm: [30, 30, 30] },
@@ -95,3 +95,8 @@ export function setOptions<K extends keyof ToolOptions>(key: K, change: Partial<
 /** The values the brush, the contour and the polygon are limited to on an image: those set for it, or else from its middle value to its brightest ones. */
 export const valueRange = (series: Pick<Series, 'id' | 'intensity'>): { low: number; high: number } =>
   options().brush.ranges[series.id] ?? { low: series.intensity.p50, high: series.intensity.p99 };
+/** How far the values of a region may lie from the one that was clicked. A CT has the same scale in every image, so there it is given in HU. */
+export const growTolerance = ({ unit, intensity }: Pick<Series, 'unit' | 'intensity'>): number =>
+  unit === 'HU' ? options().grow.toleranceHu : (intensity.p99 - intensity.p01) * options().grow.tolerance;
+/** The decimals that the values of an image need to be told apart */
+export const valueDecimals = ({ intensity: { min, max } }: Pick<Series, 'intensity'>): number => (max - min <= 20 ? 2 : max - min <= 200 ? 1 : 0);

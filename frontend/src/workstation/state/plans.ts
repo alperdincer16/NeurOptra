@@ -12,6 +12,7 @@ import { REPLACED_NOTICE, resizedBefore, volumeScale } from './measures';
 import { baseVersion } from './operations';
 import { planData, usePlan, type PlanDocument, type PlanMeta } from './plan';
 import { activeStage, adoptMeshes, initialPlanData, isOutdated } from './plan-data';
+import { readPlan } from './show-plan';
 import { ensureStored, hasUnsaved, idle, leavePlan, save } from './sync';
 import { useUi } from './ui';
 import { switchPlan } from './workspace';
@@ -240,7 +241,7 @@ export function storedFigures(plan: Plan, tumors: string): Promise<Figures> {
   let figures = loaded.get(key);
   if (!figures) {
     figures = (async () => {
-      const [{ data }, meshes] = await Promise.all([api.plans.get(plan.id), api.meshes.list(plan.case_id, plan.id)]);
+      const [{ data }, meshes] = await Promise.all([readPlan(plan.id), api.meshes.list(plan.case_id, plan.id)]);
       if (!data?.stages.length) return {};
       // Tumors, and bone flaps that were drilled: the volumes that the figures need.
       const drilled = new Set(data.stages.flatMap((s) => s.operations).flatMap((o) => (o.type === 'carve' ? cutBy(o).map((c) => c.mesh_id) : [])));

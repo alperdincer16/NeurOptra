@@ -245,11 +245,11 @@ export function removeSmall(mask: Mask, dims: Vec3, minVoxels: number): Mask {
   const { labels, sizes } = components(mask, dims);
   return Uint8Array.from(labels, (l) => (l && sizes[l - 1] >= minVoxels ? 1 : 0));
 }
-/** Only the component that contains a voxel; null when the voxel is not in the mask. */
-export function componentAt(mask: Mask, dims: Vec3, index: number): Mask | null {
+/** Only the component that contains a voxel, or all but that one; null when the voxel is not in the mask. */
+export function componentAt(mask: Mask, dims: Vec3, index: number, remove = false): Mask | null {
   if (!mask[index]) return null;
   const { labels } = components(mask, dims);
-  return Uint8Array.from(labels, (l) => (l === labels[index] ? 1 : 0));
+  return Uint8Array.from(labels, (l) => (l && (l === labels[index]) !== remove ? 1 : 0));
 }
 
 /** Fills enclosed cavities. With an axis, every slice across that axis is filled by itself. */
@@ -289,6 +289,22 @@ export function combine(a: Mask, b: Mask, operation: MaskBoolean): Mask {
   if (operation === 'union') for (let i = 0; i < a.length; i++) out[i] = a[i] | b[i];
   else if (operation === 'subtract') for (let i = 0; i < a.length; i++) out[i] = a[i] & (1 - b[i]);
   else for (let i = 0; i < a.length; i++) out[i] = a[i] & b[i];
+  return out;
+}
+
+/** A mask on the voxels of another image: each takes the value of the nearest voxel here, and nothing lies outside. `fromTarget` leads from the voxels there to those here. */
+export function onGrid(mask: Mask, dims: Vec3, fromTarget: ArrayLike<number>, target: Vec3): Mask {
+  const out = new Uint8Array(target[0] * target[1] * target[2]);
+  const [nx, ny, nz] = dims;
+  const m = fromTarget;
+  for (let k = 0, at = 0; k < target[2]; k++)
+    for (let j = 0; j < target[1]; j++)
+      for (let i = 0; i < target[0]; i++, at++) {
+        const x = Math.round(m[0] * i + m[4] * j + m[8] * k + m[12]);
+        const y = Math.round(m[1] * i + m[5] * j + m[9] * k + m[13]);
+        const z = Math.round(m[2] * i + m[6] * j + m[10] * k + m[14]);
+        if (x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz) out[at] = mask[x + nx * (y + ny * z)];
+      }
   return out;
 }
 

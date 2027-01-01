@@ -28,10 +28,13 @@ test.describe('a planning session', () => {
   const saved = () => expect(page.getByRole('banner').getByRole('button', { name: 'Saved', exact: true })).toBeVisible({ timeout: 120_000 });
   const stored = async (path) => (await page.request.get(`/api${path}`)).json();
   const structure = async (name) => (await stored(`${address}/meshes`)).find((mesh) => mesh.name === name);
-  const openWorkstation = async () => {
-    await page.goto(`${address}/workstation`);
+  const everythingLoaded = async () => {
     await expect(page.getByRole('button', { name: 'Hide Skull', exact: true })).toBeVisible({ timeout: 120_000 });
     await expect(page.getByLabel('Loading')).toHaveCount(0, { timeout: 120_000 });
+  };
+  const openWorkstation = async () => {
+    await page.goto(`${address}/workstation`);
+    await everythingLoaded();
   };
   /** The table of distances from a surface: name of the structure and what the table says. */
   const distancesFrom = async (name) => {
@@ -229,5 +232,29 @@ test.describe('a planning session', () => {
     const triangles = model.content.readUInt32LE(80);
     expect(triangles).toBeGreaterThan(1000);
     expect(model.content.length).toBe(84 + 50 * triangles);
+  });
+
+  // Whether the workstation or the router hears of the step first is decided by the browser.
+  test('the Back button of the browser stores the plan first, and asks when that fails', async () => {
+    await page.goto(address);
+    await page.getByRole('link', { name: 'Open workstation' }).first().click();
+    await everythingLoaded();
+    await page.route('**/api/**', (route) => (route.request().method() === 'GET' ? route.continue() : route.abort()));
+    await page.getByRole('button', { name: 'Hide Skull', exact: true }).click();
+    await page.goBack({ waitUntil: 'commit' });
+    const question = page.getByRole('dialog').filter({ hasText: 'is not saved' });
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await expect(question).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Show Skull', exact: true })).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe(`${address}/workstation`);
+
+    await page.unroute('**/api/**');
+    await page.goBack({ waitUntil: 'commit' });
+    await expect(page.getByRole('link', { name: 'Open workstation' }).first()).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe(address);
+    const skull = await structure('Skull');
+    const plan = (await stored(`${address}/plans`)).sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+    const { stages, active_stage_id: active } = (await stored(`/plans/${plan.id}`)).data;
+    expect(stages.find((stage) => stage.id === active).objects.find((object) => object.mesh_id === skull.id).visible).toBe(false);
   });
 });

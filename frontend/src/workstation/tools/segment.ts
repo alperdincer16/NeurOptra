@@ -10,7 +10,7 @@ import { gridOf, type Grid } from '../engine/volume';
 import { session } from '../session';
 import { findSeries, useCase } from '../state/case';
 import { beginStroke, cancelStroke, endStroke, imageValues, maskReady, maskVoxelMl, paint, replaceMask, sayNotReady, selectedSegmentation } from '../state/masks';
-import { options, setOptions, valueRange } from '../state/tool-options';
+import { growTolerance, options, setOptions, valueDecimals, valueRange } from '../state/tool-options';
 import { setView, view } from '../state/view';
 import { drawDot, strokeLine } from '../views/pane';
 import { redrawOverlays } from '../views/panes';
@@ -263,8 +263,8 @@ registerTool({
       if (q.every((v, a) => v >= 0 && v < grid.dims[a])) near.push(data[q[0] + grid.dims[0] * (q[1] + grid.dims[1] * q[2])]);
     }
     const value = near.sort((a, b) => a - b)[near.length >> 1];
-    const { tolerance, radiusMm, flat } = options().grow;
-    const range = (series.intensity.p99 - series.intensity.p01) * tolerance;
+    const { radiusMm, flat } = options().grow;
+    const range = growTolerance(series);
     const index = seed[0] + grid.dims[0] * (seed[1] + grid.dims[1] * seed[2]);
     const low = Math.min(value, data[index]) - range;
     const high = Math.max(value, data[index]) + range;
@@ -275,6 +275,6 @@ registerTool({
     const current = volume.read(target.id, fullBox(grid.dims));
     for (let i = 0; i < current.length; i++) if (mask[i]) current[i] = p.ctrl ? 0 : 1;
     const text = changeText(replaceMask(target.id, p.ctrl ? 'Remove region' : 'Region growing', current), maskVoxelMl({ series_id: series.id }));
-    toast.success(text[0].toUpperCase() + text.slice(1), { description: `Values from ${low.toFixed(0)} to ${high.toFixed(0)}` });
+    toast.success(text[0].toUpperCase() + text.slice(1), { description: `Values from ${low.toFixed(valueDecimals(series))} to ${high.toFixed(valueDecimals(series))}` });
   },
 });

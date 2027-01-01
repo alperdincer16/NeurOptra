@@ -20,10 +20,11 @@ export type MaskOperation =
   | { kind: 'smooth'; sigmaMm: number }
   | { kind: 'largest'; count: number }
   | { kind: 'remove-small'; minVoxels: number }
-  | { kind: 'component-at'; index: number }
+  | { kind: 'component-at'; index: number; remove?: boolean }
   | { kind: 'fill-holes'; axis: masks.Axis | null }
   | { kind: 'interpolate'; axis: masks.Axis }
-  | { kind: masks.MaskBoolean; other: Uint8Array };
+  /** `grid`: the voxels of `other` when they are not those of the mask, and the matrix that leads to them from there */
+  | { kind: masks.MaskBoolean; other: Uint8Array; grid?: { dims: [number, number, number]; fromTarget: number[] } };
 
 export const surgeryOps = {
   async prepareMesh(mesh: MeshData): Promise<PreparedMesh> {
@@ -38,10 +39,10 @@ export const surgeryOps = {
       case 'smooth': return masks.smooth(mask, dims, spacing, operation.sigmaMm);
       case 'largest': return masks.keepLargest(mask, dims, operation.count);
       case 'remove-small': return masks.removeSmall(mask, dims, operation.minVoxels);
-      case 'component-at': return masks.componentAt(mask, dims, operation.index);
+      case 'component-at': return masks.componentAt(mask, dims, operation.index, operation.remove);
       case 'fill-holes': return masks.fillHoles(mask, dims, operation.axis);
       case 'interpolate': return masks.interpolateSlices(mask, dims, spacing, operation.axis)?.mask ?? null;
-      default: return masks.combine(mask, operation.other, operation.kind);
+      default: return masks.combine(mask, operation.grid ? masks.onGrid(operation.other, operation.grid.dims, operation.grid.fromTarget, dims) : operation.other, operation.kind);
     }
   },
   async inspectMask(mask: Uint8Array, dims: [number, number, number]): Promise<ReturnType<typeof masks.inspect>> {

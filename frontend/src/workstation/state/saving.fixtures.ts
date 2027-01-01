@@ -33,6 +33,7 @@ export function openWindow(): void {
   const timers = { setTimeout: (run: () => void, ms?: number) => setTimeout(run, ms), clearTimeout: (id: number) => clearTimeout(id) };
   vi.stubGlobal('window', { ...listeners, ...timers, location, history: { replaceState: (_state: unknown, _title: string, url: URL) => void (location.href = String(url)) } });
   vi.stubGlobal('document', { ...listeners, visibilityState: 'visible' });
+  vi.stubGlobal('requestAnimationFrame', (draw: () => void) => setTimeout(draw, 16));
   useAuth.setState({ auth: { user: ME } as unknown as AuthState });
   resetStandIns();
   resetCase();
