@@ -17,10 +17,11 @@ import numpy as np
 import numpy.typing as npt
 
 from neuroptra.imaging.archive import InputFile, inflated
+from neuroptra.imaging.dicom_headers import require_memory
 from neuroptra.imaging.geometry import grid_distance_mm, is_usable, shear_degrees, spacing_of
 from neuroptra.imaging.sniff import read_head
 from neuroptra.imaging.types import Affine, DataWarning, ImagingError
-from neuroptra.imaging.values import to_supported
+from neuroptra.imaging.values import WIDEST, to_supported
 
 _STATISTICS = {2: "correlation", 3: "t", 4: "f", 5: "z", 6: "chi2", 22: "p"}
 _LABEL_INTENT = 1002
@@ -149,30 +150,32 @@ def _image_class(head: bytes, single: bool) -> Any:
     return nib.Nifti2Pair if second else nib.Nifti1Pair if head[344:347] == b"ni1" else nib.AnalyzeImage
 
 
-def _announced(head: bytes, single: bool) -> tuple[int, int]:
+def _announced(head: bytes, single: bool, most: int | None = None) -> tuple[int, int]:
     """Where the voxels begin in their file and how many bytes they take, as the header says."""
     try:
         kind = _image_class(head, single).header_class
         # The fixed part only: extensions follow it, and they may be longer than what has been unpacked
         header = kind.from_fileobj(io.BytesIO(head[: kind.template_dtype.itemsize]))
-        size = header.get_data_dtype().itemsize * math.prod(int(n) for n in header.get_data_shape())
+        voxels = math.prod(int(n) for n in header.get_data_shape())
+        size = header.get_data_dtype().itemsize * voxels
         offset = max(int(header.get_data_offset()), 0)
     except Exception as problem:  # nibabel raises many types for damaged headers
         raise ImagingError("damaged_file", "The NIfTI header is damaged and could not be read.") from problem
     if size > MAX_IMAGE_BYTES or offset > _MAX_BEFORE_VOXELS:
         raise ImagingError("too_large", "The image is too large to be opened here.")
+    require_memory(min(size, WIDEST * voxels), most)
     return offset, size
 
 
-def _load(path: Path, voxels: Path | None) -> Any:
-    raw = plain_bytes(path)
+def _load(path: Path, voxels: Path | None, most: int | None) -> Any:
+    raw = plain_bytes(path, most)
     try:
         kind = _image_class(raw, voxels is None)
         if voxels is None:
             return kind.from_bytes(raw)
         files = {
             "header": nib.FileHolder(fileobj=io.BytesIO(raw)),
-            "image": nib.FileHolder(fileobj=io.BytesIO(voxel_bytes(raw, voxels))),
+            "image": nib.FileHolder(fileobj=io.BytesIO(voxel_bytes(raw, voxels, most))),
         }
         return kind.from_file_map(files)
     except ImagingError:
@@ -212,7 +215,27 @@ def _unpacked(raw: bytes, most: int) -> bytes:
         ) from problem
 
 
-def plain_bytes(path: Path) -> bytes:
+def _with_offset(raw: bytes, size: int) -> bytes:
+    """A file whose header leaves open where its voxels begin, as the standard demands it.
+
+    Read from the first byte on, the header would count as voxels and shift the image. Some programs write
+    the voxels right behind it, others behind the four bytes that announce extensions. The length of the file
+    tells which.
+    """
+    version2 = raw[4:7] == b"n+2"
+    least, place, form = (540, 168, "q") if version2 else (348, 108, "f")
+    missing = size + least + 4 - len(raw)
+    if missing not in (0, 4):
+        text = (
+            "The file does not say where its voxels begin, and its length does not tell it. Export it again."
+        )
+        raise ImagingError("damaged_file", text)
+    order = "<" if int.from_bytes(raw[:4], "little") == least else ">"
+    begin, rest = struct.pack(order + form, least + 4), memoryview(raw)
+    return b"".join((rest[:place], begin, rest[place + len(begin) : least], bytes(missing), rest[least:]))
+
+
+def plain_bytes(path: Path, most: int | None = None) -> bytes:
     """A NIfTI or Analyze file, or the header file of a pair, without its compression.
 
     Of a compressed file only what its header announces is unpacked: the size of what comes out is
@@ -220,24 +243,27 @@ def plain_bytes(path: Path) -> bytes:
     the image.
     """
     raw = path.read_bytes()
-    if raw[:2] != b"\x1f\x8b":
-        return raw
-    head = _unpacked(raw, 540)
+    packed = raw[:2] == b"\x1f\x8b"
+    head = _unpacked(raw, 540) if packed else raw[:540]
     if _is_single(head):
-        offset, size = _announced(head, single=True)
-        return _unpacked(raw, offset + size)[: offset + size]
+        offset, size = _announced(head, True, most)
+        if offset == 0:
+            return _with_offset(_unpacked(raw, 544 + size) if packed else raw, size)
+        return _unpacked(raw, offset + size)[: offset + size] if packed else raw
+    if not packed:
+        return raw
     content = _unpacked(raw, _MAX_BEFORE_VOXELS)
     if len(content) > _MAX_BEFORE_VOXELS:
         raise ImagingError("damaged_file", "The NIfTI header is damaged and could not be read.")
     return content
 
 
-def voxel_bytes(header: bytes, path: Path) -> bytes:
+def voxel_bytes(header: bytes, path: Path, most: int | None = None) -> bytes:
     """The data file of a pair without its compression, as far as ``header`` announces it.
 
     A file that holds more does not belong to the header: reading on would show a part of another image.
     """
-    offset, size = _announced(header, single=False)
+    offset, size = _announced(header, False, most)
     raw = path.read_bytes()
     if raw[:2] == b"\x1f\x8b":
         raw = _unpacked(raw, offset + size)
@@ -246,9 +272,14 @@ def voxel_bytes(header: bytes, path: Path) -> bytes:
     return raw
 
 
-def read_nifti(item: InputFile, voxels: InputFile | None = None, *, statistic: bool = False) -> RawImage:
-    """Reads a NIfTI file, or a header and image pair. ``statistic`` marks an activation map."""
-    image = _load(item.path, voxels.path if voxels else None)
+def read_nifti(
+    item: InputFile, voxels: InputFile | None = None, *, statistic: bool = False, most: int | None = None
+) -> RawImage:
+    """Reads a NIfTI file, or a header and image pair. ``statistic`` marks an activation map.
+
+    An image that needs more than ``most`` bytes of memory is refused before it is unpacked.
+    """
+    image = _load(item.path, voxels.path if voxels else None, most)
     header = image.header
     dims = tuple(int(n) for n in image.shape)
     while len(dims) > 3 and dims[-1] == 1:

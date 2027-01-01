@@ -31,6 +31,7 @@ from neuroptra.imaging.types import (
     IngestOptions,
     IngestResult,
     MaskArray,
+    MaskOrigin,
     MeshBuild,
     MeshGeometry,
     MeshMetrics,
@@ -177,7 +178,7 @@ def model_registry() -> list[dict[str, Any]]:
 
 
 def export_masks(
-    masks: list[tuple[str, str, str, MaskArray]],
+    masks: Sequence[tuple[str, str, str, MaskArray] | tuple[str, str, str, MaskArray, MaskOrigin]],
     affine: Affine,
     source: Volume | None,
     source_dicom: list[Path],

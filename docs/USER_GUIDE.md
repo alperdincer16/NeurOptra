@@ -261,12 +261,16 @@ fine. Upload a study or a disc as you received it, as a folder or as a ZIP archi
 to sort anything: what does not belong to the images is left out and listed.
 
 Some images consist of several files, such as an `.hdr` with its `.img` file, or a diffusion series
-with its bval and bvec files. Upload them together, as one folder, and do not rename them.
+with its bval and bvec files. Upload them together, as one folder, and do not rename them. If NeurOptra
+exported all masks as one NIfTI file, upload the file `segmentation_labels.json` with it: the masks then keep
+their names and structures.
 
 A DICOM segmentation belongs to the examination that it was drawn on. If no series of that examination is
 in the case, the mask is kept on a grid of its own, which is listed as a series, until you upload that
 series. If you choose a series of another examination yourself, the mask is placed by its coordinates and
-may be displaced.
+may be displaced. A mask that fits the images of several examinations is refused: upload it again as a
+segmentation mask and choose the series. If the file of an image does not say how the patient lies in it, a mask
+from another program is not laid onto it.
 
 If such a file has no outline on some slices between others, for example because somebody drew on every second
 one, those slices stay empty, and the report of the import says how many there are. Complete the mask then: until
@@ -380,7 +384,12 @@ Errors come first, then warnings. Notes without a warning sign are for informati
 | The registration that deformed these images has not been accepted yet | Compare the images with the series they were fitted to, then choose **Accept** or **Reject** under **Registrations**. Until then, you can look at the copy, but it is not used for segmentation or as the reference series. |
 | Projection through thick slabs | Each slice sums up a block of tissue. Do not measure, segment or plan on it. |
 | Missing slices, uneven spacing | Every slice is at its true position, but the gaps are empty or were filled in from the neighboring slices. Do not rely on surfaces and measurements there. Export the study again, completely. A head CT with thicker slices above the base of the skull is complete; only the values between its slices are interpolated. |
+| The series may be incomplete at its beginning or end | The header speaks of more images than arrived. Compare the number of images with the source, and upload the complete series. If only a part was exported on purpose, the note does not matter. |
+| The first image does not have the number 1 | Images before it may be missing. Check that the series begins where it should. |
+| Slices that lie apart were left out | Fewer than four slices do not form a volume. |
 | Volumes or images were left out | Images of a diffusion or dynamic series were missing or there twice, or a place was scanned twice. NeurOptra shows only images that belong together. Upload the whole series if you have it. |
+| The file with the diffusion weightings or directions was not used | It lists another number of values than the series has volumes. Upload the file that belongs to the series. |
+| The file does not say where the image lies | It was placed at 0, 0, 0. Check that masks, models and other series fit it. |
 | Values are not Hounsfield units | Thresholds for bone and soft tissue do not work on this CT. |
 | Compressed with a loss of detail, or perhaps with one | Fine structures and small differences in brightness may be missing or false. Ask for images without lossy compression if they matter. |
 | Voxels without a valid value | They were set to the background. Look where they are before you measure there. |
@@ -766,8 +775,8 @@ note says so; cavities stay cavities. If a surface has very many such parts, Neu
 which are cavities, and a note says that its volume may be wrong.
 
 A surface that NeurOptra has exported as estimated, edited or simulated keeps that word in its name when it
-comes back, because nothing else in the case would say it. If a file joins several surfaces and does not say
-how they were made, a note says that some may be estimated.
+comes back, because nothing else in the case would say it. If a file of NeurOptra does not say how its surfaces
+were made, or says that nobody knows it, a note says that they may be estimated.
 
 ### Check a surface against the images
 
@@ -1279,6 +1288,11 @@ exported on the tab **Models** as well.
 | NIfTI | Research tools |
 | NRRD | Research tools that read names and colors from the file, such as 3D Slicer |
 | DICOM SEG | Systems that expect masks as DICOM objects. It needs a series that was uploaded as DICOM. |
+
+The file of a mask says how the mask was made and whether somebody reviewed it. Its name ends with `_estimated`
+or `_simulated` where that is so. With all masks in one NIfTI file, the list `segmentation_labels.json` says it for
+each of them. When you import such a file again, the mask counts as imported: what the file says about its origin
+is not taken over.
 
 For surfaces, choose the coordinates **RAS** for research software and **LPS** for software that
 follows DICOM. The file states the choice, and 3D Slicer reads it. The header also says that the surface is for

@@ -148,6 +148,17 @@ class Partners:
         self.unclear.update(file.path for file in found)
         return None
 
+    def legend(self, item: InputFile) -> InputFile | None:
+        """The JSON file that says what the labels of a label map mean, called as the export calls it."""
+        folder = self._folder(item.place)
+        stems = {f"{stem_of(name)}_labels" for name in folder.names[item.path]}
+        near = {file.path: file for stem in stems for file in folder.near.get(stem, [])}
+        found = [file for file in near.values() if file.place.suffix.lower() == ".json"]
+        if len(found) == 1 and not self._is_doubled(item) and not self._is_doubled(found[0]):
+            return found[0]
+        self.unclear.update(file.path for file in found)
+        return None
+
     def folder_table(self, item: InputFile, kind: Kind) -> InputFile | None:
         """The only file of a kind in the folder of an image, unless its name is that of an image."""
         found = [file for file in self._folder(item.place).files if self._kinds[file.path] == kind]

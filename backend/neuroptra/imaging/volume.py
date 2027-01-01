@@ -131,8 +131,11 @@ def write_volume(
     raise ImagingError("bad_option", f"Images cannot be written as '{fmt}'.")
 
 
-def nifti_bytes(data: npt.NDArray[Any], affine: Affine, *, label: bool = False) -> bytes:
-    """Compressed NIfTI-1 with the affine in both sform and qform (scanner coordinates)."""
+def nifti_bytes(data: npt.NDArray[Any], affine: Affine, *, label: bool = False, about: str = "") -> bytes:
+    """Compressed NIfTI-1 with the affine in both sform and qform (scanner coordinates).
+
+    ``about`` is the description in the header, in ASCII and of at most 80 characters.
+    """
     array = np.asarray(data)
     if array.dtype == bool:
         array = array.astype(np.uint8)
@@ -145,6 +148,8 @@ def nifti_bytes(data: npt.NDArray[Any], affine: Affine, *, label: bool = False) 
         image.set_qform(None, code=0)
     if label:
         image.header.set_intent("label")
+    if about:
+        image.header["descrip"] = about.encode("ascii")
     # A fixed time stamp keeps repeated exports byte-identical
     return gzip.compress(image.to_bytes(), compresslevel=6, mtime=0)
 

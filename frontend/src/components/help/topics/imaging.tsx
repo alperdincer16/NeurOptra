@@ -23,7 +23,7 @@ export const imaging: HelpTopic = {
             ]}
           />
           <p>Files are recognized by their content, not by their extension, so DICOM files without one are fine. Folders and ZIP archives can be nested. Leave a study or a disc as you received it; there is no need to sort anything. What does not belong to the images, such as a viewer program, is left out and listed.</p>
-          <p>Some images consist of several files, such as an .hdr with its .img file, or a diffusion series with its bval and bvec files. Upload them together, as one folder, and do not rename them.</p>
+          <p>Some images consist of several files, such as an .hdr with its .img file, or a diffusion series with its bval and bvec files. Upload them together, as one folder, and do not rename them. If NeurOptra exported all masks as one NIfTI file, upload the file segmentation_labels.json with it: the masks then keep their names and structures.</p>
           <p>Pictures such as JPEG or PNG are refused: they carry no position and no scale.</p>
           <p>Unless the operator of your server set other limits, one file may have up to 8 GB, and one upload up to 20 GB and 20,000 files. The ZIP archives of one upload may contain up to 12 GB together once they are unpacked. A surface file may have up to 8 million triangles and 1,000 separate surfaces, and a tract file up to 5 million fibers with 60 million points.</p>
         </>
@@ -108,7 +108,12 @@ export const imaging: HelpTopic = {
               ['The registration that deformed these images has not been accepted yet', 'Compare the images with the series they were fitted to, then accept or reject the registration. Until then, you can look at the copy, but it is not used for segmentation or as the reference series.'],
               ['Projection through thick slabs', 'Each slice sums up a block of tissue. Do not measure, segment or plan on it.'],
               ['Missing slices, uneven spacing', 'Every slice is at its true position, but the gaps are empty or were filled in from the neighboring slices. Do not rely on surfaces and measurements there. Export the study again, completely. A head CT with thicker slices above the base of the skull is complete; only the values between its slices are interpolated.'],
+              ['The series may be incomplete at its beginning or end', 'The header speaks of more images than arrived. Compare the number of images with the source, and upload the complete series. If only a part was exported on purpose, the note does not matter.'],
+              ['The first image does not have the number 1', 'Images before it may be missing. Check that the series begins where it should.'],
+              ['Slices that lie apart were left out', 'Fewer than four slices do not form a volume.'],
               ['Volumes or images were left out', 'Images of a diffusion or dynamic series were missing or there twice, or a place was scanned twice. NeurOptra shows only images that belong together. Upload the whole series if you have it.'],
+              ['The file with the diffusion weightings or directions was not used', 'It lists another number of values than the series has volumes. Upload the file that belongs to the series.'],
+              ['The file does not say where the image lies', 'It was placed at 0, 0, 0. Check that masks, models and other series fit it.'],
               ['Values are not Hounsfield units', 'Thresholds for bone and soft tissue do not work on this CT.'],
               ['Compressed with a loss of detail, or perhaps with one', 'Fine structures and small differences in brightness may be missing or false. Ask for images without lossy compression if they matter.'],
               ['Voxels without a valid value', 'They were set to the background. Look where they are before you measure there.'],

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -24,6 +26,7 @@ from neuroptra.imaging.geometry import (
 from neuroptra.imaging.naming import clean_description
 from neuroptra.imaging.nifti import RawImage
 from neuroptra.imaging.types import (
+    ORIGINAL_FRAME,
     Affine,
     DataWarning,
     GridReference,
@@ -45,6 +48,7 @@ _MASK_WORDS = re.compile(
 MOST_LABELS = 64  # of a label map; the rest is left out
 MOST_SEGMENTS = 1000  # of a file that lists them; one with more is refused
 MOST_BYTES = 3 << 30  # for all masks of one file
+_LONGEST_LEGEND = 1 << 20  # bytes of a file that names the labels of another one
 
 Grid = tuple[tuple[int, int, int], Affine]  # matrix size, voxel index to RAS
 
@@ -105,7 +109,7 @@ class LabelMap:
     pieces: list[Piece]
     warnings: list[DataWarning] = field(default_factory=list)
     # The series it was drawn on and the frame of reference, in every form in which a series of the case
-    # can carry them: first as this upload stores it, then the other one. Empty if the file names none
+    # can carry them: first the replaced one, then the one in the file. Empty if the file names none
     series: tuple[str, ...] = ()
     frames: tuple[str, ...] = ()
     deidentified: bool = False
@@ -176,6 +180,22 @@ def structure_of(name: str, noted: str | None) -> str:
     """
     structure = structure_from_name(name)
     return noted if structure == "custom" and noted in BY_KEY else structure
+
+
+def read_legend(path: Path) -> dict[int, tuple[str, str | None]]:
+    """Name and structure of every label of a label map, from the file that is exported beside it."""
+    if path.stat().st_size > _LONGEST_LEGEND:
+        return {}
+    try:
+        content = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (ValueError, RecursionError):
+        return {}
+    labels = content.get("labels") if isinstance(content, dict) else None
+    return {
+        entry["label"]: (entry["name"], noted if isinstance(noted := entry.get("structure"), str) else None)
+        for entry in (labels if isinstance(labels, list) else [])
+        if isinstance(entry, dict) and type(entry.get("label")) is int and isinstance(entry.get("name"), str)
+    }
 
 
 def _named(
@@ -341,6 +361,7 @@ class _Target:
     affine: Affine
     frame: str | None  # of reference, if it is known
     series: str | None  # its UID, if it is known
+    oriented: bool  # whether its file says how the patient lies in it; if not, the affine is made up
 
 
 def fit(
@@ -364,11 +385,12 @@ def fit(
     grids = []
     for n in order:
         item, series = references[n], references[n].series_uid
-        grids.append(_Target(n, None, item.dims, item.affine, item.frame_of_reference_uid, series))
-    grids += [
-        _Target(None, n, volume.dims, volume.affine, volume.frame_of_reference_uid, volume.series_uid)
-        for n, volume in enumerate(volumes)
-    ]
+        frame = item.frame_of_reference_uid
+        grids.append(_Target(n, None, item.dims, item.affine, frame, series, item.oriented))
+    for n, volume in enumerate(volumes):
+        frame, series = volume.frame_of_reference_uid, volume.series_uid
+        oriented = volume.metadata.get("orientation_source") != "none"
+        grids.append(_Target(None, n, volume.dims, volume.affine, frame, series, oriented))
     # Several volumes can come from one series, also from different places
     drawn_on = [grid for grid in grids if grid.series and grid.series in label_map.series]
     # The coordinates of another examination are no guide: the patient lay differently
@@ -377,15 +399,25 @@ def fit(
         for grid in grids
         if label_map.frames and grid.frame and grid.frame not in label_map.frames and grid not in drawn_on
     ]
-    own = [grid for grid in grids if grid not in foreign]
+    unoriented = label_map.raw.metadata.get("orientation_source") == "none"
+    # Neither are coordinates that were made up for an image. Another program makes up others, so a mask that
+    # has some shares the voxels of the image only if it was written on exactly this grid, as it is done here
+    written = label_map.raw.affine  # before its axes were put into another order, which can mirror it
+    unplaced = [
+        grid
+        for grid in grids
+        if not (unoriented or grid.oriented or same_grid(label_map.dims, written, grid.dims, grid.affine))
+    ]
+    own = [grid for grid in grids if grid not in foreign and grid not in unplaced]
     exact = [grid for grid in own if same_grid(label_map.dims, label_map.affine, grid.dims, grid.affine)]
 
     chosen: _Target | None = None
-    unoriented = label_map.raw.metadata.get("orientation_source") == "none"
     if unoriented:
         chosen = _sharing_its_voxels(grids, exact, preferred is not None and bool(order), volumes)
     elif preferred is not None and order:
         chosen = grids[0]  # the user named the series
+        if chosen in unplaced:
+            raise ImagingError("no_orientation", _NO_PLACE_IN_IT)
         if chosen not in exact and covered(chosen) == 0.0:
             raise ImagingError(
                 "no_overlap", "The mask lies outside the chosen series. It probably belongs to another scan."
@@ -397,13 +429,16 @@ def fit(
     elif found := [grid for grid in drawn_on if covered(grid) > 0.98]:
         chosen = max(found, key=covered)
     elif exact:
-        chosen = exact[0]
+        chosen = _of_one_examination(exact)
     elif found := [grid for grid in own if covered(grid) > 0.98]:
         # The series with the most similar voxels is the one it was most likely drawn on
         size = abs(np.linalg.det(label_map.affine[:3, :3]))
-        chosen = min(found, key=lambda g: abs(np.log(abs(np.linalg.det(g.affine[:3, :3])) / size)))
+        unlike = [abs(np.log(abs(np.linalg.det(grid.affine[:3, :3])) / size)) for grid in found]
+        chosen = _of_one_examination(
+            [grid for grid, by in zip(found, unlike, strict=True) if by < min(unlike) + 1e-3]
+        )
     if chosen is None:
-        return _on_its_own_grid(label_map, grids, foreign)
+        return _on_its_own_grid(label_map, grids, foreign, unplaced)
 
     check_size(len(label_map.pieces), chosen.dims)
     volume = volumes[chosen.upload] if chosen.upload is not None else None
@@ -416,14 +451,43 @@ def fit(
     return _on_a_series(label_map, chosen, volume, same, [_SIDES_UNKNOWN] if unoriented else [])
 
 
-def _on_its_own_grid(label_map: LabelMap, grids: list[_Target], foreign: list[_Target]) -> list[ImportedMask]:
+def _of_one_examination(found: list[_Target]) -> _Target:
+    """The first of several images that fit a mask equally well.
+
+    Refuses if they are of different examinations. The patient lay differently in these, so the mask would
+    show another part of the head. Only an image that came with the mask is taken for the one it belongs to.
+    """
+
+    def frames(grids: list[_Target]) -> set[str]:
+        return {grid.frame for grid in grids if grid.frame}
+
+    if len(frames(found)) > 1:
+        found = [grid for grid in found if grid.upload is not None]
+        if not found or len(frames(found)) > 1:
+            raise ImagingError("ambiguous_series", _SEVERAL_FIT)
+    return found[0]
+
+
+def _on_its_own_grid(
+    label_map: LabelMap, grids: list[_Target], foreign: list[_Target], unplaced: list[_Target]
+) -> list[ImportedMask]:
     """The masks as a series of their own, because they belong to none that is here."""
     related = [grid.frame for grid in grids if grid.frame in label_map.frames]
     lost = bool(foreign) and not related
-    same_size = any(tuple(grid.dims) == label_map.dims for grid in grids)
-    text = _SERIES_MISSING if lost else _OTHER_POSITION if same_size else _NO_SERIES
+    same_size, unknown = (
+        any(tuple(grid.dims) == label_map.dims for grid in some) for some in (grids, unplaced)
+    )
+    text = (
+        _SERIES_MISSING
+        if lost
+        else _SIDES_MISSING
+        if unknown
+        else _OTHER_POSITION
+        if same_size
+        else _NO_SERIES
+    )
     warning = DataWarning("mask_without_series", "warning", text)
-    if lost:
+    if lost or unknown:
         label_map.warnings.append(warning)
     gaps = [(piece.name, _undrawn(piece.data, label_map.slices)) for piece in label_map.pieces]
     label_map.warnings += _gap_warning(gaps)
@@ -431,6 +495,8 @@ def _on_its_own_grid(label_map: LabelMap, grids: list[_Target], foreign: list[_T
     carrier = _carrier(label_map)
     # Its place among the other series is known if one of them has the same frame of reference
     carrier.frame_of_reference_uid = next(iter([*related, *label_map.frames]), None)
+    if label_map.frames and not label_map.deidentified:
+        carrier.frame_of_reference_uid, carrier.metadata[ORIGINAL_FRAME] = label_map.frames
     carrier.warnings.append(warning)
     return [
         _imported(label_map, piece, carrier, None, None, _gap_note(gap))
@@ -601,6 +667,10 @@ _OTHER_POSITION = (
     "It has the same matrix as a series of this case but a different position, so its orientation data may "
     "have been lost. The mask was kept on its own grid."
 )
+_SIDES_MISSING = (
+    "It has the same matrix as an image whose file does not say how the patient lies in it. So its place in "
+    "that image is not known. The mask was kept on its own grid. Export both again with their orientation."
+)
 _SERIES_MISSING = (
     "No series of this case has the frame of reference that the mask was drawn in, so its place among them "
     "is not known. The mask was kept on its own grid. Upload the series that it was drawn on. If that series "
@@ -614,6 +684,14 @@ _ON_ANOTHER_SERIES = (
     "The series that the mask was drawn on was not found in this case. The mask was put onto another one by "
     "its coordinates. The files do not say whether the patient lay in the same place in both, so it may be "
     "displaced. Compare it with the images."
+)
+_SEVERAL_FIT = (
+    "Images of several examinations have the voxel grid of this mask, and its file does not say on which of "
+    "them it was drawn. Upload it again as a segmentation mask and choose the series."
+)
+_NO_PLACE_IN_IT = (
+    "The file of the chosen series does not say how the patient lies in it, so the mask was not placed: its "
+    "position would be a guess. Export the images and the mask again with their orientation."
 )
 _SIDES_UNKNOWN = (
     "The mask file does not say how the patient lies in it. It was laid voxel by voxel onto this series, "
@@ -640,10 +718,13 @@ def _sharing_its_voxels(
     if named:
         if grids[0] in exact:
             return grids[0]
+        reason = (
+            "The chosen series does say it, so the two cannot be matched."
+            if grids[0].oriented
+            else "Its voxel grid is not that of the chosen series."
+        )
         raise ImagingError(
-            "no_orientation",
-            _NOT_PLACED + "Its voxel grid is not that of the chosen series. Export the mask again with its "
-            "orientation.",
+            "no_orientation", f"{_NOT_PLACED}{reason} Export the mask again with its orientation."
         )
     own = [
         grid
@@ -729,7 +810,11 @@ def _carrier(label_map: LabelMap) -> Volume:
         source_format=label_map.raw.source_format,
         deidentified=label_map.deidentified,
         metadata=metadata,
-        warnings=[item for item in label_map.warnings if item.code in ("no_orientation", "gantry_tilt")],
+        warnings=[
+            item
+            for item in label_map.warnings
+            if item.code in ("no_orientation", "no_position", "gantry_tilt")
+        ],
     )
 
 

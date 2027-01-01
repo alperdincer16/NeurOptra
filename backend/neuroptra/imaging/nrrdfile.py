@@ -18,12 +18,13 @@ import numpy as np
 import numpy.typing as npt
 
 from neuroptra.imaging.archive import InputFile, inflated
+from neuroptra.imaging.dicom_headers import require_memory
 from neuroptra.imaging.geometry import is_usable, spacing_of
 from neuroptra.imaging.naming import clean_description
 from neuroptra.imaging.nifti import MAX_IMAGE_BYTES, RawImage, check_grid, foreign_voxels
 from neuroptra.imaging.partners import Partners
 from neuroptra.imaging.types import DataWarning, ImagingError
-from neuroptra.imaging.values import to_supported
+from neuroptra.imaging.values import WIDEST, to_supported
 
 _TYPES = {
     "int8": ("signed char", "int8", "int8_t"),
@@ -208,13 +209,14 @@ def _layout(fields: dict[str, str]) -> tuple[list[int], np.dtype[Any], str]:
     return sizes, dtype, encoding
 
 
-def _stored(fields: dict[str, str], rest: bytes, parts: list[Path]) -> bytes:
+def _stored(fields: dict[str, str], rest: bytes, parts: list[Path], most: int | None = None) -> bytes:
     """The voxels as the file holds them, without what lies before or behind them.
 
     ``rest`` follows the header in its own file; ``parts`` are the data files that the header names.
     """
     sizes, dtype, encoding = _layout(fields)
     expected = math.prod(sizes) * dtype.itemsize
+    require_memory(min(expected, WIDEST * math.prod(sizes)), most)
     skip = int(fields.get("byte skip", fields.get("byteskip", "0")))
     skip_lines = int(fields.get("line skip", fields.get("lineskip", "0")))
     if parts:
@@ -231,14 +233,14 @@ def _stored(fields: dict[str, str], rest: bytes, parts: list[Path]) -> bytes:
     return raw
 
 
-def read_nrrd(item: InputFile, partners: Partners) -> RawImage:
-    """Reads an attached or detached NRRD file."""
+def read_nrrd(item: InputFile, partners: Partners, most: int | None = None) -> RawImage:
+    """Reads an attached or detached NRRD file, unless its image needs more than ``most`` bytes of memory."""
     lines, rest = _split_header(item.path)
     fields, custom, extra = _parse(lines)
     sizes, dtype, _ = _layout(fields)
     name = fields.get("data file") or fields.get("datafile")
     parts = [part.path for part in _detached(item, name, extra, partners)] if name else []
-    raw = _stored(fields, rest, parts)
+    raw = _stored(fields, rest, parts, most)
     data = np.frombuffer(raw, dtype=dtype, count=math.prod(sizes)).reshape(sizes, order="F")
     return _assemble(item, data, fields, custom, [item.path, *parts])
 
@@ -290,9 +292,9 @@ def _assemble(
     signs = _SPACES.get(space)
     affine = np.eye(4)
     affine[:3, :3] = np.stack([directions[axis] for axis in axes], axis=1)
-    origin = _vectors(fields.get("space origin", ""))
-    if origin and origin[0] is not None:
-        affine[:3, 3] = origin[0]
+    origin = next(iter(_vectors(fields.get("space origin", ""))), None)
+    if origin is not None:
+        affine[:3, 3] = origin
     if not is_usable(affine):
         raise ImagingError("bad_header", "The NRRD header describes an impossible voxel geometry.")
     if signs is None or not known:
@@ -302,6 +304,15 @@ def _assemble(
                 "error",
                 "The file does not say how the patient lies in the image. Left and right, front and back may "
                 "be swapped. Do not plan on this series before its sides have been verified.",
+            )
+        )
+    elif origin is None:
+        warnings.append(
+            DataWarning(
+                "no_position",
+                "warning",
+                "The file does not say where the image lies. It was placed at 0, 0, 0. Check that masks, "
+                "models and other series fit it.",
             )
         )
     affine = np.diag([*(signs or (1, 1, 1)), 1.0]) @ affine

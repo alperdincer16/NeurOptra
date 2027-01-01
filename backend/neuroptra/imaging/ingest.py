@@ -24,7 +24,15 @@ from neuroptra.imaging.classify import Acquisition, as_strings, classify, modali
 from neuroptra.imaging.dicom_read import read_dicom
 from neuroptra.imaging.dicom_seg import read_segmentation
 from neuroptra.imaging.geometry import canonicalize, plane_of, spacing_of
-from neuroptra.imaging.masks import LabelMap, display_name, fit, is_mask, read_label_map, stem_of
+from neuroptra.imaging.masks import (
+    LabelMap,
+    display_name,
+    fit,
+    is_mask,
+    read_label_map,
+    read_legend,
+    stem_of,
+)
 from neuroptra.imaging.mesh_read import Kind as MeshKind
 from neuroptra.imaging.mesh_read import read_meshes, scrub_mesh
 from neuroptra.imaging.naming import (
@@ -349,19 +357,23 @@ def _read_images(job: _Job, progress: Progress) -> None:
         progress.report(number / max(len(singles), 1), "Reading the images")
 
         def read(item: InputFile = item, kind: str = kind) -> None:
-            activation = job.options.kind == "activation"
+            activation, most = job.options.kind == "activation", job.options.max_volume_mb << 20
             if kind == "nrrd":
                 job.used.update(part.path for part in data_files(item, job.partners))
-                raw = read_nrrd(item, job.partners)
+                raw = read_nrrd(item, job.partners, most)
             elif kind == "pair":
                 voxels = job.partners.voxels(item)
                 job.used.add(voxels.path)
-                raw = read_nifti(item, voxels, statistic=activation)
+                raw = read_nifti(item, voxels, statistic=activation, most=most)
             else:
-                raw = read_nifti(item, statistic=activation)
+                raw = read_nifti(item, statistic=activation, most=most)
             if raw.data.nbytes > MAX_IMAGE_BYTES:
                 raise ImagingError("too_large", "The image is too large to be opened here.")
             if is_mask(raw, job.options.kind):
+                if not raw.segments and (legend := job.partners.legend(item)) is not None:
+                    raw.segments = read_legend(legend.path)
+                    if raw.segments:
+                        job.used.add(legend.path)
                 job.label_maps.append((item, partial(read_label_map, raw, job.options)))
             else:
                 job.result.volumes.append(_volume(job, raw))
@@ -374,18 +386,25 @@ def _sidecar(job: _Job, item: InputFile) -> dict[str, Any]:
     if other is None:
         return {}
     job.used.add(other.path)
+    content = read_sidecar(other.path)
+    if not content:
+        reason = "It could not be read, so what it says about the image of the same name was not used."
+        job.reject(other, reason)
     return {
         # DICOM allows 64 characters. The time that a pattern needs can grow with the square of the length
         key: [str(part)[:_LONGEST] for part in value[:_VALUES]] if isinstance(value, list) else value
-        for key, value in read_sidecar(other.path).items()
+        for key, value in content.items()
     }
 
 
-def _gradients(job: _Job, item: InputFile, frames: int) -> tuple[list[float], list[list[float]]]:
+def _gradients(
+    job: _Job, item: InputFile, frames: int, warnings: list[DataWarning]
+) -> tuple[list[float], list[list[float]]]:
     """FSL gradient tables of a 4-D image: those of the same name, or else the only ones in its folder,
     where FSL calls them bvals and bvecs, unless another image there has as many frames."""
     kinds: tuple[Kind, ...] = ("bval", "bvec")
     found = {kind: table for kind in kinds if (table := job.partners.description(item, kind))}
+    named = bool(found)
     if not found and all(frames_in(other.path) != frames for other in job.partners.other_images(item)):
         found = {kind: table for kind in kinds if (table := job.partners.folder_table(item, kind))}
     if not found:
@@ -393,7 +412,15 @@ def _gradients(job: _Job, item: InputFile, frames: int) -> tuple[list[float], li
     values, directions = read_gradients(
         found["bval"].path if "bval" in found else None, found["bvec"].path if "bvec" in found else None
     )
-    if any(count not in (0, frames) for count in (len(values), len(directions))):
+    for what, count in (("weightings", len(values)), ("directions", len(directions))):
+        if count in (0, frames):
+            continue
+        if named:  # the only tables of a folder need not belong to this image
+            text = f"The file with the diffusion {what} lists {count:,} values for {frames:,} volumes. "
+            text += "They were not used."
+            if what == "directions" and values:
+                text += " Neither were the weightings."
+            warnings.append(DataWarning("diffusion_table_mismatch", "warning", text))
         return [], []
     job.used.update(table.path for table in found.values())
     return values, directions
@@ -420,7 +447,7 @@ def _volume(job: _Job, raw: RawImage) -> Volume:
 
     activation = options.kind == "activation" or raw.intent == "statistic"
     sidecar = _sidecar(job, item)
-    b_values, directions = _gradients(job, item, data.shape[3]) if data.ndim == 4 else ([], [])
+    b_values, directions = _gradients(job, item, data.shape[3], warnings) if data.ndim == 4 else ([], [])
     if b_values:
         metadata["b_values"] = [round(value, 1) for value in b_values]
     if directions:

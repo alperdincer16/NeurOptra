@@ -30,10 +30,13 @@ const words: Record<string, Record<string, string>> = {
   },
 };
 
-/** "0 (6), 1,000 (64)" instead of seventy numbers. */
+/** "0 (6), 1,000 (64)" instead of seventy numbers. Null is a volume of which the file does not say it. */
 function tally(values: unknown[]): string {
   const counts = new Map<string, number>();
-  for (const value of values) counts.set(String(value), (counts.get(String(value)) ?? 0) + 1);
+  for (const value of values) {
+    const text = value === null ? 'not stated' : String(value);
+    counts.set(text, (counts.get(text) ?? 0) + 1);
+  }
   return [...counts].map(([value, count]) => (count > 1 ? `${value} (${count})` : value)).join(', ');
 }
 

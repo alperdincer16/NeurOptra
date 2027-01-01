@@ -134,7 +134,7 @@ def test_a_mask_without_orientation_goes_to_a_named_series_of_the_same_grid_only
     # The same matrix is not enough: the series is kept in another order of axes than its file was
     result = ingest([mask], tmp_path / "c", [other, same], preferred_reference=0)
     assert result.masks == []
-    assert "not that of the chosen series" in result.rejected[0][1]
+    assert "The chosen series does say it" in result.rejected[0][1]
 
 
 def test_a_mask_without_orientation_is_not_given_to_one_of_several_images(tmp_path: Path) -> None:

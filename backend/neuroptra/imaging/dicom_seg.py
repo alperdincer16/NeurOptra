@@ -9,12 +9,19 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
-import pydicom
 from pydicom.dataset import Dataset
-from pydicom.pixels import iter_pixels
 
 from neuroptra.imaging.dicom_deid import replace_uid
-from neuroptra.imaging.dicom_headers import LABEL_MAP, DicomFile, Frame, Groups, Vector, frames_of
+from neuroptra.imaging.dicom_headers import (
+    LABEL_MAP,
+    DicomFile,
+    Frame,
+    Groups,
+    Vector,
+    frames_of,
+    with_pixels,
+)
+from neuroptra.imaging.dicom_pixels import decoded
 from neuroptra.imaging.dicom_stack import distances, lateral
 from neuroptra.imaging.dicom_tags import number_of, text_of, value_of
 from neuroptra.imaging.geometry import LPS_TO_RAS, canonicalize, is_usable
@@ -240,7 +247,7 @@ def _planes(dataset: Dataset, early: bool) -> Iterator[npt.NDArray[Any]]:
     decodes that only for all frames at once, which would need eight times the memory.
     """
     if not _is_packed(dataset):
-        yield from iter_pixels(dataset)
+        yield from decoded(dataset)
         return
     rows, columns = int(dataset.Rows), int(dataset.Columns)
     packed = np.frombuffer(dataset.PixelData, dtype=np.uint8)
@@ -254,14 +261,11 @@ def _segment_of(file: DicomFile, frame: Frame) -> int:
 
 
 def _forms(uid: str, options: IngestOptions) -> tuple[str, ...]:
-    """A UID in every form in which a series of the case can carry it, first as this upload stores it.
+    """A UID in every form in which a series of the case can carry it, first the replaced one.
 
-    A file that was exported here carries the replaced one already, as the images it came from.
+    A file that was exported here carries that one already, as the images it came from.
     """
-    if not uid:
-        return ()
-    replaced = replace_uid(uid, options.uid_salt)
-    return (replaced, uid) if options.deidentify else (uid, replaced)
+    return (replace_uid(uid, options.uid_salt), uid) if uid else ()
 
 
 def _labels(
@@ -292,7 +296,7 @@ def read_segmentation(file: DicomFile, options: IngestOptions) -> LabelMap:
     drawn: set[int] = set()  # fractional segments with any probability above zero
     early = False
     try:
-        dataset = pydicom.dcmread(file.item.path)
+        dataset = with_pixels(file.item.path)
         places = [(segment, corner[2]) for segment, corner in zip(segments, layout.corners, strict=True)]
         early = _packed_early(dataset, places)
         present: list[Any] = [[segment] for segment in segments]

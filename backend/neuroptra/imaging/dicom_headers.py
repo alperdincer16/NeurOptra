@@ -66,6 +66,7 @@ _OTHER_OBJECTS = (
 _CT_CLASSES = ("1.2.840.10008.5.1.4.1.1.2",)
 # Images in one file. Scanners stay far below; each image costs time and memory before a pixel is read.
 MOST_FRAMES = 200_000
+_MOST_IN_PLANE = 1000  # images of one slice in a file that describes none of them
 # A deflated data set may unpack to this much before its pixels (objects of many frames describe each
 # of them) and behind them (padding, signatures)
 _MOST_BEFORE_PIXELS = 256 << 20
@@ -449,7 +450,8 @@ def read_header(item: InputFile, allowed: int | None = None, room: int = _MOST_H
         dataset.buffer = None  # of a deflated file pydicom keeps all that it unpacked
         memory = _slim(dataset.file_meta, room) + _slim(dataset, room)
         frames = value_of(dataset, "PerFrameFunctionalGroupsSequence")
-        memory += _IMAGE * (len(frames) if frames else 1)
+        count = min(int(number_of(dataset, "NumberOfFrames") or 1), _MOST_IN_PLANE)
+        memory += _IMAGE * (len(frames) if frames else max(count, 1))
         if memory > room:
             raise _no_room()
         sop_class = text_of(dataset, "SOPClassUID")
@@ -601,11 +603,11 @@ def _frame(file: DicomFile, index: int | None) -> Frame | None:
     )
 
 
-def _announced(file: DicomFile) -> int:
+def _announced(file: DicomFile, one_slice: bool) -> int:
     """How many images a file says it holds, checked against what it tells about each of them.
 
     The number is one the file states about itself, and work is done for every image it counts. So it
-    has to be covered by the descriptions of the single images, which take room in the file.
+    has to be covered by the descriptions of the single images, which take room in the file, or be small.
     """
     count = int(number_of(file.dataset, "NumberOfFrames") or 1)
     if count == 1:
@@ -616,6 +618,8 @@ def _announced(file: DicomFile) -> int:
         raise ImagingError("too_large", "The file holds too many images to be opened here.")
     described = value_of(file.dataset, "PerFrameFunctionalGroupsSequence")
     if described is None or not len(described):
+        if one_slice and count <= _MOST_IN_PLANE:
+            return count
         raise ImagingError(
             "no_position", "The file holds several images but does not say where each of them lies."
         )
@@ -624,9 +628,13 @@ def _announced(file: DicomFile) -> int:
     return count
 
 
-def frames_of(file: DicomFile) -> list[Frame]:
-    """All slices of a file. Raises when they have no position in space."""
-    count = _announced(file)
+def frames_of(file: DicomFile, one_slice: bool = False) -> list[Frame]:
+    """All slices of a file. Raises when they have no position in space.
+
+    Older files can hold several images and one position. With ``one_slice`` they are taken as images of
+    the same slice, for example over time, which only makes sense where other files hold the other slices.
+    """
+    count = _announced(file, one_slice)
     multi = count > 1 or "PerFrameFunctionalGroupsSequence" in file.dataset
     found = [_frame(file, index if multi else None) for index in range(count)]
     frames = [frame for frame in found if frame is not None]

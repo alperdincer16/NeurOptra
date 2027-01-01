@@ -435,7 +435,13 @@ def run(context: JobContext) -> Finish:
         files,
         _library_options(options, known, salt, rt.settings.max_volume_mb),
         [
-            GridReference(item.dims, matrix(item.affine), item.frame_of_reference_uid, item.series_uid)
+            GridReference(
+                item.dims,
+                matrix(item.affine),
+                item.frame_of_reference_uid,
+                item.series_uid,
+                item.details.get("orientation_source") != "none",
+            )
             for item in known
         ],
         context.workdir / "work",

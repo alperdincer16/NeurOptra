@@ -268,13 +268,17 @@ def read_meshes(
                 )
             )
         text = part.name if len(parts) > 1 and part.name else stem
-        if "+" in part.marks.get("KIND", "") and "SOURCE" not in part.marks and "partly" not in text.lower():
+        sources = [word.strip() for word in part.marks.get("SOURCE", "").split("+")]
+        several = "+" in part.marks.get("KIND", "") or len(sources) > 1
+        if "unknown" in sources or (several and sources == [""] and "partly" not in text.lower()):
             warnings.append(
                 DataWarning(
                     "sources_unknown",
                     "warning",
-                    "The file joins several surfaces and does not say how they were made. Some of them may "
-                    "be estimated.",
+                    "The file joins several surfaces and does not say how all of them were made. Some may be "
+                    "estimated."
+                    if several
+                    else "It is not known how this surface was made. It may be estimated.",
                 )
             )
         structure = structure_from_name(text)

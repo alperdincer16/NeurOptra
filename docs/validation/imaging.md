@@ -123,6 +123,9 @@ swapped axis, a mirrored image or a shift by one voxel makes them fail.
 | Axial, sagittal, coronal and oblique slices; patient supine, prone, feet first | Every voxel ends up at its position. Voxels are reordered, never interpolated |
 | Slices numbered in a wrong order | Sorted by position; the numbers are ignored |
 | Missing slices, damaged files | The gap stays empty at its place, with an error message that counts the slices |
+| A series without its first or last images | A warning with the number of images that the header speaks of, unless other series of the upload explain the difference |
+| Fewer than four slices apart from the rest | Left out, with a note at the volume that stays |
+| Several images of one slice in each file | Frames of that slice if the files lie at four or more positions, otherwise refused |
 | Many slices missing (more than a fifth), or uneven distances between slices | Resampled to even distances, with a warning |
 | Thin slices through the base of the skull and thicker ones above, up to 10 mm | One volume over the whole length, resampled to the thin distance, with a warning. A slice that is missing besides is named, and its place stays empty |
 | A diffusion or dynamic series that lacks an image | The volume it belongs to is left out, with a warning. If the header does not tell the volumes apart, one volume is kept and the warning says so |
@@ -132,9 +135,13 @@ swapped axis, a mirrored image or a shift by one voxel makes them fail.
 | Tilted gantry (−20°, 8°, 15°) | Resampled to an upright grid, with a warning. A DICOM segmentation that was drawn on the tilted slices moves with them, at the nearest voxel |
 | A segmentation whose examination is not in the case | Kept on its own grid, with a warning; it is not laid onto a scan of another examination |
 | A segmentation whose series is missing, and nothing in the files tells whether it was drawn on another one | Placed by its coordinates, with a warning |
+| A mask whose grid fits DICOM series of several examinations | Refused until the series is chosen |
 | Outlines on some slices only | The slices between them stay empty, with a warning that counts them |
 | A mask that reaches beyond the chosen series | Cut at the border, with a warning that gives the share of its volume |
 | NRRD files with colors, vectors or tensors | Refused with the reason |
+| An NRRD file without a position | Placed at 0, 0, 0, with a warning |
+| A NIfTI file that leaves open where its voxels begin | Read if its length tells it, otherwise refused |
+| Tables of b-values or directions with another number of values than volumes | Not used, with a warning |
 | Several blocks, orientations, echoes, b-values, points in time, magnitude and phase, or acquisitions and kernels of a CT in one series | Separate series whose names say what tells them apart, or frames in order |
 | Multi-frame ("enhanced") files | Same result as single frames |
 | Rescaling per slice, unsigned values, MONOCHROME1 | Same physical values, 16-bit whole numbers where nothing is lost |
@@ -188,7 +195,10 @@ sequence name may get lost.
   is the only hint, and the label says so.
 * An image without orientation is imported with an error message. Its left and right are unknown. A mask
   without orientation is refused, unless it is clear which image of the same kind it belongs to voxel by voxel:
-  the series that the user named, or the only image without orientation in the same upload.
+  the series that the user named, or the only image without orientation in the same upload. A mask that has an
+  orientation is not laid onto such an image by its coordinates, because those of the image are made up. It is
+  placed only if it was written on exactly the grid of this image, as NeurOptra exports it. Otherwise it is kept
+  on a grid of its own with a warning, or refused if the user named the series.
 * A CT is labeled CT angiography by the name of the series (CTA, angio). The name of the protocol counts only if
   the series has no name of its own or the header names a contrast agent. The label is marked as a guess if the
   header names no contrast agent, or if only the protocol speaks for it.

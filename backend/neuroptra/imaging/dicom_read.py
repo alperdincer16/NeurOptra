@@ -6,7 +6,8 @@ import copy
 import logging
 import re
 import traceback
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -61,6 +62,7 @@ from neuroptra.imaging.dicom_tags import number_of, text_of, value_of
 from neuroptra.imaging.geometry import LPS_TO_RAS, canonicalize, plane_of
 from neuroptra.imaging.naming import body_part, clean_description
 from neuroptra.imaging.types import (
+    ORIGINAL_FRAME,
     Cancelled,
     DataWarning,
     ImagingError,
@@ -211,12 +213,17 @@ def read_dicom(
     series: dict[str, list[DicomFile]] = {}
     for file in headers.files:
         series.setdefault(file.series, []).append(file)
-    for files in series.values():
+    refused = Counter(name for _, name, _ in rejected)
+    counts = {name: _count(files, refused[name]) for name, files in series.items()}
+    for name, files in series.items():
+        before = len(stacks)
         try:
             _collect(files, stacks, rejected)
         except Exception as problem:
             reason = _reason(problem)
             rejected += [(file.item, file.series, reason) for file in files]
+        for stack in stacks[before:]:
+            stack.warnings += _missing_ends(counts[name], counts.values())
     result.warnings += _upload_warnings(headers)
 
     # All volumes stay in memory until the upload is read. A large study needs what its files hold; a small
@@ -369,6 +376,68 @@ def _upload_warnings(headers: Headers) -> list[DataWarning]:
     return warnings
 
 
+@dataclass(slots=True)
+class _Count:
+    """What the images of a series say about how many there are."""
+
+    study: str
+    images: int
+    numbers: set[float]
+    stated: set[float | None]  # images of the whole acquisition
+    acquisitions: set[tuple[str, tuple[str, float] | None]]  # number, date and time of day
+    acquired: bool  # one in each file, and none calculated: those repeat what their source says
+
+
+def _count(files: list[DicomFile], refused: int) -> _Count:
+    headers = [file.dataset for file in files]
+    return _Count(
+        files[0].study,
+        len(files) + refused,
+        {number for header in headers if (number := number_of(header, "InstanceNumber")) is not None},
+        {number_of(header, "ImagesInAcquisition") for header in headers},
+        {(text_of(header, "AcquisitionNumber"), _moment(header)) for header in headers},
+        not any(
+            (number_of(header, "NumberOfFrames") or 1) > 1 or is_calculated(image_type_of(header, None))
+            for header in headers
+        ),
+    )
+
+
+def _missing_ends(own: _Count, every: Iterable[_Count]) -> list[DataWarning]:
+    """Whether a series lacks its first or last images, which leaves no gap between two slices.
+
+    The fields that tell it are often empty or used in another way, so a note is given only where the
+    other series of the examination do not explain them.
+    """
+    if not own.acquired:
+        return []
+    others = [other for other in every if other is not own and other.study == own.study]
+    first, last = min(own.numbers, default=0), max(own.numbers, default=0)
+    between = last - first + 1 - len(own.numbers) if own.numbers else 0  # a gap has a note of its own
+    stated = next(iter(own.stated)) if len(own.stated) == 1 else None
+    if stated and len(scans := {number for number, _ in own.acquisitions}) == 1 and "" not in scans:
+        arrived = own.images + sum(other.images for other in others if _share_acquisition(own, other))
+        if arrived + between >= stated:
+            return []
+        text = (
+            f"The header speaks of {stated:,.0f} images, {arrived:,} arrived. The series may be incomplete "
+        )
+        return [DataWarning("fewer_images", "warning", text + "at its beginning or end.")]
+    if first <= 1 or between or len(own.numbers) < own.images:
+        return []
+    if any(max(other.numbers, default=0) == first - 1 for other in others):  # it continues another series
+        return []
+    text = f"The first image has the number {first:,.0f}. Check that the series begins where it should."
+    return [DataWarning("late_first_image", "info", text)]
+
+
+def _share_acquisition(one: _Count, other: _Count) -> bool:
+    """Whether two series can be of one acquisition, like two echoes or two reconstructions."""
+    numbers = {number for number, _ in one.acquisitions} & {number for number, _ in other.acquisitions}
+    times, more = ({moment for _, moment in count.acquisitions} for count in (one, other))
+    return bool(numbers) and (None in times | more or bool(times & more))
+
+
 def _examinations(headers: Headers) -> dict[str, int]:
     """Numbers the days of examination in order, because dates themselves are not kept."""
     days = sorted({date for date in headers.study_dates.values() if date})
@@ -378,9 +447,10 @@ def _examinations(headers: Headers) -> dict[str, int]:
 def _collect(files: list[DicomFile], stacks: list[Stack], rejected: list[tuple[InputFile, str, str]]) -> None:
     """Finds the volumes in one series."""
     frames: list[Frame] = []
+    one_slice = len({str(value_of(file.dataset, "ImagePositionPatient")) for file in files}) >= FEWEST_SLICES
     for file in files:
         try:
-            frames += frames_of(file)
+            frames += frames_of(file, one_slice)
         except Exception as problem:
             rejected.append((file.item, file.series, _reason(problem)))
     if not frames:
@@ -396,7 +466,15 @@ def _collect(files: list[DicomFile], stacks: list[Stack], rejected: list[tuple[I
             stack = to_stack(part)
             along = distances(stack.frames[0], stack.first.normal)
             numbers = np.array([frame.instance for frame in stack.frames[0]])
-            for block in blocks(along, numbers):
+            cut = blocks(along, numbers)
+            alone = sum(n for block in cut if (n := block.stop - block.start) < FEWEST_SLICES)
+            if alone and len(cut) > 1:
+                text = f"{alone} slices of the same series lie apart from this block and were"
+                if alone == 1:
+                    text = "1 slice of the same series lies apart from this block and was"
+                text += f" left out, because fewer than {FEWEST_SLICES} do not form a volume."
+                stack.warnings.append(DataWarning("slices_left_out", "info", text))
+            for block in cut:
                 piece = Stack([frames[block] for frames in stack.frames], list(stack.warnings), name)
                 if len(piece.frames[0]) < FEWEST_SLICES:
                     small += [frame for frames in piece.frames for frame in frames]
@@ -747,9 +825,10 @@ def _describe(
         "contrast_agent": found.contrast if found.contrast is not None else agent_given(agent),
         "compression": UID(str(syntax)).name if syntax and UID(str(syntax)).is_compressed else None,
         "orientation_source": "header",
+        ORIGINAL_FRAME: None if options.deidentify else middle.file.frame_of_reference,
     }
     if b_values and max(b_values) > 0:
-        metadata["b_values"] = [value if value is not None else 0.0 for value in weights]
+        metadata["b_values"] = list(weights)  # None where the file does not state it
         if vectors:
             metadata["b_vectors_ras"] = [
                 [round(-v[0], 4), round(-v[1], 4), round(v[2], 4)] if (v := frames[0].b_vector) else [0, 0, 0]
@@ -783,7 +862,7 @@ def _describe(
         unit=unit,
         source_format="dicom",
         window=window,
-        frame_of_reference_uid=uid(middle.file.frame_of_reference),
+        frame_of_reference_uid=replace_uid(middle.file.frame_of_reference, reader.salt) or None,
         study_uid=uid(middle.file.study),
         series_uid=uid(middle.file.series),
         acquisition_plane=plane_of(affine, _slice_axis(affine, sets[0], data)),
@@ -799,10 +878,10 @@ def _describe(
 
 def _name(shown: pydicom.Dataset, deidentify: bool, content: Content | None, part: str) -> str:
     """What the series is called, and what it shows where the name does not tell."""
-    title = _title(shown, deidentify)
+    title, label = _title(shown, deidentify), ""
     if content is not None and content.role != "part":
-        return described(title, content.label, content.said)
-    return described(title, part)
+        label = content.label if described(title, content.label, content.said) != title else ""
+    return described(title, ", ".join(word for word in (label, part) if word))
 
 
 def _time_between(sets: list[list[Frame]], tr: float | None) -> tuple[float | None, bool]:

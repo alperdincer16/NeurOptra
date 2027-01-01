@@ -11,6 +11,7 @@ from neuroptra.imaging.types import DataWarning, ImagingError
 
 INT16 = np.iinfo(np.int16)
 FLOAT32 = np.finfo(np.float32)
+WIDEST = 4  # bytes that a voxel takes at most once it has been read
 
 
 def _fits_int16(low: float, high: float) -> bool:

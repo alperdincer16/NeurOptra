@@ -25,10 +25,10 @@ from neuroptra import clock, engine
 from neuroptra.db import Session
 from neuroptra.deps import CaseContext, ItemContext
 from neuroptra.errors import conflict, invalid, not_found
-from neuroptra.imaging.types import MeshGeometry
+from neuroptra.imaging.types import MaskOrigin, MeshGeometry
 from neuroptra.models import Blob, Case, Mesh, MeshVersion, Plan, Segmentation, SegmentationVersion, Series
 from neuroptra.schemas.cases import ModelExportIn, SegmentationExportIn
-from neuroptra.services import images, masks, plan_content, plans, surfaces
+from neuroptra.services import builds, images, masks, plan_content, plans, surfaces
 from neuroptra.services.placement import Placement
 from neuroptra.services.provenance import Provenance, trace
 from neuroptra.services.tables import csv_stream
@@ -496,8 +496,15 @@ def _masks_of_series(
             item.structure,
             item.color,
             masks.to_array(ctx.vault.read(blob, size=series.voxels), series),
+            MaskOrigin(
+                version.method,
+                item.review_status,
+                item.algorithm,
+                edited=version.method == "edited" or version.edited_fraction is not None,
+                simulated=builds.is_simulated(item),
+            ),
         )
-        for item, _, _, blob in rows
+        for item, version, _, blob in rows
     ]
 
     def export(source: list[Path]) -> list[tuple[str, bytes]]:

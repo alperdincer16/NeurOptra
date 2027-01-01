@@ -77,7 +77,7 @@ four busy cores, so the times are longer than on a free machine:
 Plan with twelve times the size of the uncompressed image for each job that runs at the same time. The CT
 above has 300 MB, so two of these jobs need about 8 GB. On top of that, the import of a segmentation file needs
 about one byte for every voxel and structure, at most 3 GiB for one file. `NEUROPTRA_MAX_VOLUME_MB` refuses larger
-images, DICOM series before they are decoded;
+images, DICOM series before they are decoded, NIfTI and NRRD files before they are unpacked;
 its default of 2048 is more than the default `WORKER_MEMORY` of 16 GB can process. Set it to the memory of
 the workers, divided by twelve times the number of worker processes: 680 for 16 GB and two processes. A
 job that needs more than there is gets stopped, is tried once more, and then fails with an explanation.

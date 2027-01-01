@@ -18,14 +18,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Container, Iterable
 from functools import cached_property
-from itertools import product
+from itertools import combinations, product
 
 import numpy as np
 from sqlalchemy import select
 
 from neuroptra.db import Session, new_id
 from neuroptra.errors import conflict
-from neuroptra.imaging.types import Affine
+from neuroptra.imaging.types import ORIGINAL_FRAME, Affine
 from neuroptra.models import Case, Job, Mesh, Plan, Registration, Series, Tractogram
 from neuroptra.schemas.common import Warning_
 from neuroptra.schemas.imaging import SeriesOut
@@ -37,6 +37,7 @@ Relation = Callable[[Series, Series], bool]
 # Series.details holds under this key which series came with one upload. It is not shown to anybody. The
 # uploads themselves are not enough: they stay with the original when a case is duplicated.
 _UPLOAD = "upload"
+_INTERNAL = {_UPLOAD, ORIGINAL_FRAME}
 # How far the registration of images that already lay right may move a corner of them
 _ACCURACY_MM = 3.0
 
@@ -62,18 +63,27 @@ _NEVER_REVIEWED = (
 )
 
 
+def _frames(series: Series) -> set[str]:
+    """The UID of its frame of reference in every form that is known: as it is stored, and as the files state
+    it if they were not de-identified."""
+    known = (series.frame_of_reference_uid, series.details.get(ORIGINAL_FRAME))
+    return {uid for uid in known if uid is not None}
+
+
 def _same_frame(a: Series, b: Series) -> bool:
-    return a.frame_of_reference_uid is not None and a.frame_of_reference_uid == b.frame_of_reference_uid
+    return not _frames(a).isdisjoint(_frames(b))
 
 
 def _other_frame(a: Series, b: Series) -> bool:
     """Whether the scanner says that the patient lay differently in the two.
 
-    De-identification replaces the UID of a frame, and one that was replaced cannot be compared with one
-    that was not. Both can come from the same scan, but nothing says that they do.
+    Every series carries the replaced UID of its frame, except some that were stored without de-identification
+    in earlier versions. These have only the original one, which cannot be compared with a replaced one: both
+    can come from the same scan, but nothing says that they do.
     """
     named = a.frame_of_reference_uid is not None and b.frame_of_reference_uid is not None
-    return named and a.deidentified == b.deidentified and not _same_frame(a, b)
+    replaced = all(item.deidentified or ORIGINAL_FRAME in item.details for item in (a, b))
+    return named and (replaced or a.deidentified == b.deidentified) and not _same_frame(a, b)
 
 
 def _same_grid(a: Series, b: Series) -> bool:
@@ -114,8 +124,12 @@ class _Examinations:
         for item in placement.series.values():
             if not placement.is_copy(item):
                 grids.setdefault(placement.grid_of(item), []).append(item)
-        named = {grid: {item.frame_of_reference_uid for item in group} for grid, group in grids.items()}
-        self._disputed = {grid for grid, frames in named.items() if len(frames - {None}) > 1}
+        named = {grid: [item for item in group if _frames(item)] for grid, group in grids.items()}
+        self._disputed = {
+            grid
+            for grid, group in named.items()
+            if any(not _same_frame(a, b) for a, b in combinations(group, 2))
+        }
         reference = placement.reference
         # What is known without the grids that are in question here
         known = (
@@ -335,7 +349,7 @@ class Placement:
             contradicts = reference is not None and _other_frame(item, reference)
             aligned = obstacle is not None or item.id in known
             shown = images.present(item, aligned=aligned, contradicts=contradicts)
-            shown.metadata = {key: value for key, value in shown.metadata.items() if key != _UPLOAD}
+            shown.metadata = {key: value for key, value in shown.metadata.items() if key not in _INTERNAL}
             if obstacle is not None:
                 note = Warning_(code="unregistered", severity="info", message=obstacle[0])
                 shown.warnings.append(note)

@@ -255,13 +255,17 @@ compressed geometry (Draco, meshopt), and surfaces with points that are no numbe
 away. If the header of a surface has the marks `KIND` and `SOURCE` of an export of NeurOptra, the words `estimated`,
 `edited` and `simulated` become part of its name. Where the marks say nothing, the words are taken from the name
 of the file or of the surface in it. A joined file has them with `partly`; if it says nowhere how its surfaces
-were made, the surface has the note `sources_unknown`. The note `facing_unknown` says that a surface has too many
+were made, or if the mark `SOURCE` of a surface, also of a single one, names `unknown`, the surface has the note
+`sources_unknown`. The note `facing_unknown` says that a surface has too many
 closed parts that face inward to find out which of them are cavities, so its volume may be wrong.
 
 Files that belong together (`.hdr` and `.img`, `.nhdr` and its data file, `.gltf` and `.bin`, an image
-and its `bval`/`bvec` or JSON description) must lie in the same folder of the same upload or archive.
+and its `bval`/`bvec` or JSON description, a label map and its `<name>_labels.json` with the names and structures)
+must lie in the same folder of the same upload or archive.
 If it is not certain which files belong together, the image is rejected with the reason; it is never
-joined with data from another folder.
+joined with data from another folder. A JSON description that cannot be read is listed under `rejected`, and the
+image is imported without it; one above 2 MB is not opened. `bval` and `bvec` files of the same name with another
+number of values than volumes are not used, and the series has the warning `diffusion_table_mismatch`.
 
 Ingest `Job.result = {series_ids, segmentation_ids, mesh_ids, tractogram_ids, rejected: [{file, reason}], warnings: Warning[]}`
 where `Warning = {code, severity: "info"|"warning"|"error", message}`. Many files that were refused for the same
@@ -288,7 +292,8 @@ derived_from: string|null, registration_id: string|null, created_at}`
   a label map, and for maps whose header states it `10⁻⁶ mm²/s`, `10⁻³ mm²/s`, `mrad` or `rad`.
 * `metadata` holds what is useful of the header and does not identify anybody, such as `series_number`,
   `slice_thickness_mm`, `image_type`, `echo_time_ms`, `contrast_agent`, `b_values`, `b_vectors_ras`,
-  `frame_spacing_s`. A key without a value may be missing or null.
+  `frame_spacing_s`. A key without a value may be missing or null, and `b_values` has null for a volume whose
+  weighting the file does not state.
 * `metadata.role` is there when the values are not the plain signal of an acquisition: `reformat`,
   `projection`, `map`, `average` or `phase` (calculated by the scanner), `activation` (with `statistic`),
   `label_map` (with `labels`; the image was made to carry the masks of an uploaded label map).
@@ -600,6 +605,13 @@ by row. For a series that is not aligned it leads to where NeurOptra puts its mo
 place is not confirmed. Each mask has `volume_ml`, the volume that the application shows, and `volume_in_scan_ml`, that of
 the voxels in the file; they differ after an affine registration, and `limitations` says so. A single file of a series
 that a registration has moved comes in a ZIP with this list.
+
+Each file says how its masks were made and whether they were reviewed: NIfTI in `descrip`, `.seg.nrrd` in the tags
+`NeurOptra.Method`, `NeurOptra.Review` and `NeurOptra.Algorithm` of each segment, `segmentation_labels.json` in
+`method`, `edited`, `simulated`, `algorithm` and `review_status`, and DICOM SEG in SegmentDescription,
+SegmentAlgorithmType (`MANUAL` drawn, `AUTOMATIC` automated or estimated, `SEMIAUTOMATIC` edited, imported or
+simulated) and SegmentAlgorithmName. File names end with `_estimated` or `_simulated` where that is so, and each
+name occurs once in an archive.
 
 ## 13. Collaboration
 

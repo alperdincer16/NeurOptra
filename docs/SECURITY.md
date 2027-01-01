@@ -143,10 +143,12 @@ archived while a job is still working in it, so that nothing is added to it afte
   entries and passwords are refused. Names from outside are cleaned and never used as paths. Many small
   archives in one upload are judged together, like one large archive. `imaging/archive.py`, `storage/names.py`
 - What a file announces is checked before memory is reserved for it. A DICOM series is measured by its headers
-  before an image is decoded and refused above `NEUROPTRA_MAX_VOLUME_MB`; a compressed image must have the size
+  before an image is decoded and refused above `NEUROPTRA_MAX_VOLUME_MB`, NIfTI and NRRD files before they are
+  unpacked, with at most four bytes for a voxel. A compressed image, also of a segmentation, must have the size
   that its header announces. The masks of one file may number 1,000 and take 3 GiB together. The list of data
   files in an NRRD header is followed file by file and may not name a file twice.
-  `imaging/dicom_headers.py`, `imaging/dicom_pixels.py`, `imaging/masks.py`, `imaging/nrrdfile.py`
+  `imaging/dicom_headers.py`, `imaging/dicom_pixels.py`, `imaging/masks.py`, `imaging/nifti.py`,
+  `imaging/nrrdfile.py`
 - A damaged file, or one object that cannot be stored, costs only itself. The report names it with the reason, and
   the rest of the upload is imported. `jobs/handlers/ingest.py`
 - Compressed requests are unpacked piece by piece and refused as soon as they get too large.

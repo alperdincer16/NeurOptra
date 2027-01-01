@@ -98,15 +98,18 @@ export const segmentation: HelpTopic = {
       id: 'export',
       title: 'Export segmentations',
       body: (
-        <HelpTable
-          nameWidth="8rem"
-          head={['Format', 'Use it for']}
-          rows={[
-            ['NIfTI', 'Research tools. One file per structure, or one label map with all of them.'],
-            ['NRRD', 'Research tools that read names and colors from the file.'],
-            ['DICOM SEG', 'Systems that expect segmentations as DICOM objects. Needs a series that was uploaded as DICOM.'],
-          ]}
-        />
+        <>
+          <HelpTable
+            nameWidth="8rem"
+            head={['Format', 'Use it for']}
+            rows={[
+              ['NIfTI', 'Research tools. One file per structure, or one label map with all of them.'],
+              ['NRRD', 'Research tools that read names and colors from the file.'],
+              ['DICOM SEG', 'Systems that expect segmentations as DICOM objects. Needs a series that was uploaded as DICOM.'],
+            ]}
+          />
+          <p>The file says how a segmentation was made and whether somebody reviewed it. Its name ends with _estimated or _simulated where that is so.</p>
+        </>
       ),
     },
   ],

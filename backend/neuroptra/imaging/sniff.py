@@ -45,7 +45,7 @@ _NUMBERS = re.compile(rb"^[\s0-9eE+.\-,]+$")
 # How a glTF model describes itself. The rest of the JSON can be of any size and depth, so it is not
 # read to recognize it. The reader of surfaces does that, where a damaged file costs only itself
 _GLTF = re.compile(rb'"asset"\s*:\s*\{[^{}]*"version"\s*:')
-_LONGEST_SIDECAR = 10_000_000  # bytes
+_LONGEST_SIDECAR = 2_000_000  # bytes. Opening it can take twenty times as much
 
 
 def read_head(path: Path) -> tuple[bytes, bool]:

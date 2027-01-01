@@ -83,6 +83,11 @@ class DataWarning:
     message: str
 
 
+# Volume.metadata holds under this key the UID of the frame of reference as the files state it, if they were
+# not de-identified. The series itself always carries the replaced one, so that any two can be compared
+ORIGINAL_FRAME = "original_frame_of_reference"
+
+
 @dataclass(slots=True)
 class Volume:
     """A 3-D (or 4-D, frames last) image in canonical axis order."""
@@ -96,7 +101,7 @@ class Volume:
     unit: str = "a.u."
     source_format: Literal["dicom", "nifti", "nrrd", "derived"] = "nifti"
     window: tuple[float, float] | None = None  # centre, width from the header, if any
-    frame_of_reference_uid: str | None = None
+    frame_of_reference_uid: str | None = None  # replaced with the salt of the case
     study_uid: str | None = None
     series_uid: str | None = None
     acquisition_plane: Literal["axial", "coronal", "sagittal", "oblique", "isotropic"] = "isotropic"
@@ -133,6 +138,17 @@ class Mask:
     algorithm: dict[str, Any] | None = None  # {name, version, kind, params}
     confidence: tuple[float, str] | None = None  # (0..1, what the number is based on)
     limitations: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class MaskOrigin:
+    """How a mask was made. Its file says so, because a file may travel alone."""
+
+    method: Method
+    review_status: str = "unreviewed"  # or approved, or rejected
+    algorithm: dict[str, Any] | None = None  # as in Mask
+    edited: bool = False  # true also of an estimate that a person corrected
+    simulated: bool = False  # shows what a surgical step left, not the images
 
 
 @dataclass(slots=True)
@@ -211,8 +227,11 @@ class GridReference:
 
     dims: tuple[int, int, int]
     affine: Affine
-    frame_of_reference_uid: str | None = None  # as stored: a replaced one if the file was de-identified
-    series_uid: str | None = None  # likewise
+    # As stored. Series from before ORIGINAL_FRAME was noted carry the one of their files if these were not
+    # de-identified
+    frame_of_reference_uid: str | None = None
+    series_uid: str | None = None  # a replaced one if the files were de-identified
+    oriented: bool = True  # whether its file says how the patient lies in it; if not, the affine is made up
 
 
 @dataclass(slots=True)
@@ -367,6 +386,7 @@ def from_wire(raw: bytes, dims: Sequence[int], dtype: str) -> npt.NDArray[Any]:
 #   export_masks(masks: list[tuple[str, str, str, MaskArray]], affine, source: Volume | None,
 #                source_dicom: list[Path], fmt: "nifti" | "nrrd" | "dicom-seg", combined: bool)
 #       -> list[tuple[str, bytes]]
+#       A mask may bring a MaskOrigin as a fifth member: what its file says about how it was made.
 #
 # neuroptra.samples
 #   build_sample(name: "cranial" | "spine", progress: Progress) -> SampleCase

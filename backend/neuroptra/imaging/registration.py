@@ -29,6 +29,7 @@ from scipy.spatial.transform import Rotation
 
 from neuroptra.imaging.geometry import apply_affine, bounding_box, isotropic_grid, spacing_of, to_sitk
 from neuroptra.imaging.types import (
+    ORIGINAL_FRAME,
     Affine,
     DataWarning,
     ImagingError,
@@ -885,7 +886,8 @@ def _apply(fixed: Volume, moving: Volume, warp: _Warp, progress: Progress) -> Vo
         frame_of_reference_uid=fixed.frame_of_reference_uid,
         study_uid=moving.study_uid,
         acquisition_plane=fixed.acquisition_plane,
-        metadata={"derived_by": ALGORITHM, "interpolation": "linear"},
+        metadata={"derived_by": ALGORITHM, "interpolation": "linear"}
+        | {key: value for key, value in fixed.metadata.items() if key == ORIGINAL_FRAME},
         warnings=[
             DataWarning(
                 "deformed",

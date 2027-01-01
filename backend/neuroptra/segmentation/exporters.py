@@ -4,20 +4,34 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import numpy.typing as npt
 
 from neuroptra.imaging.geometry import LPS_TO_RAS, apply_affine
-from neuroptra.imaging.types import Affine, ImagingError, MaskArray, Volume
+from neuroptra.imaging.types import Affine, ImagingError, MaskArray, MaskOrigin, Volume
 from neuroptra.imaging.volume import nifti_bytes, nrrd_bytes
 
 Format = Literal["nifti", "nrrd", "dicom-seg"]
-Item = tuple[str, str, str, MaskArray]  # name, structure key, #rrggbb, mask
+
+
+class Item(NamedTuple):
+    name: str
+    structure: str  # key of the structure catalogue
+    color: str  # #rrggbb
+    mask: MaskArray
+    origin: MaskOrigin | None = None  # None if nothing is known about it
+
 
 VERSION = "1.0"
+NOTICE = "Research and education only. Not for clinical use."
+_NOT_RECORDED = "Not recorded"
+_REVIEW = {"unreviewed": "not reviewed", "approved": "approved", "rejected": "rejected"}
+# What a file says about its masks, the most important first
+_ORDER = ("estimated", "simulated", "edited", "automated", "manual", "imported", *_REVIEW.values())
 _ANATOMY, _TISSUE, _LESION = "AnatomicalStructure", "Tissue", "MorphologicallyAbnormalStructure"
 # Names in DICOM's own code dictionary: category, type
 _CODES: dict[str, tuple[str, str]] = {
@@ -46,25 +60,26 @@ _CODES: dict[str, tuple[str, str]] = {
 
 
 def export_masks(
-    masks: list[Item],
+    masks: Sequence[tuple[Any, ...]],
     affine: Affine,
     source: Volume | None,
     source_dicom: list[Path],
     fmt: Format,
     combined: bool,
 ) -> list[tuple[str, bytes]]:
-    """File names and contents. ``combined`` puts all masks into one file."""
+    """File names and contents. ``combined`` puts all masks into one file. See ``Item`` for the masks."""
     if not masks:
         raise ImagingError("nothing_to_export", "No segmentation was selected.")
-    shape = masks[0][3].shape
-    if any(mask.shape != shape for _, _, _, mask in masks):
+    items = [Item(*mask) for mask in masks]
+    shape = items[0].mask.shape
+    if any(item.mask.shape != shape for item in items):
         raise ImagingError(
             "grid_mismatch", "The segmentations belong to different series. Export them separately."
         )
     if fmt == "nifti":
-        return _nifti(masks, affine, combined)
-    groups = [masks] if combined else [[item] for item in masks]
-    names = ["segmentation"] if combined else _file_names(masks)
+        return _nifti(items, affine, combined)
+    groups = [items] if combined else [[item] for item in items]
+    names = ["segmentation"] if combined else _file_names(items)
     if fmt == "nrrd":
         return [
             (f"{name}.seg.nrrd", _slicer(group, affine)) for name, group in zip(names, groups, strict=True)
@@ -84,18 +99,50 @@ def export_masks(
 
 
 def _file_names(masks: list[Item]) -> list[str]:
-    seen: dict[str, int] = {}
-    names = []
-    for name, _, _, _ in masks:
-        base = re.sub(r"[^A-Za-z0-9+-]+", "_", name).strip("_")[:80] or "mask"
-        seen[base.lower()] = seen.get(base.lower(), 0) + 1
-        count = seen[base.lower()]
-        names.append(base if count == 1 else f"{base}_{count}")
+    """A name for each file. It says when a mask does not show what was seen in the images."""
+    names: list[str] = []
+    for name, _, _, _, origin in (Item(*mask) for mask in masks):
+        words = [word for word in _made(origin) if word in ("estimated", "simulated")]
+        mark = "".join(f"_{word}" for word in words if word not in name.lower())
+        base = re.sub(r"[^A-Za-z0-9+-]+", "_", name).strip("_")[: 80 - len(mark)] or "mask"
+        title, number, taken = f"{base}{mark}", 1, {given.lower() for given in names}
+        while title.lower() in taken:
+            number += 1
+            title = f"{base}{mark}_{number}"
+        names.append(title)
     return names
 
 
 def _binary(mask: MaskArray) -> MaskArray:
     return (np.asarray(mask) > 0).astype(np.uint8)
+
+
+# ------------------------------------------------------------------------------------ origin
+
+
+def _made(origin: MaskOrigin | None) -> list[str]:
+    """How a mask was made, in the words of the application, the most important first."""
+    if origin is None:
+        return []
+    words = [] if origin.simulated and origin.method == "manual" else [origin.method]
+    words += ["edited"] if origin.edited and origin.method != "edited" else []
+    return [*words, "simulated"] if origin.simulated else words
+
+
+def _said(origin: MaskOrigin | None) -> list[str]:
+    """The same, and whether a person has reviewed it."""
+    return [*_made(origin), _REVIEW[origin.review_status]] if origin else []
+
+
+def _algorithm(origin: MaskOrigin | None) -> str:
+    """What computed a mask, with its version. Empty if nothing tells it."""
+    known = (origin.algorithm if origin else None) or {}
+    return _line(f"{known.get('name') or ''} {known.get('version') or ''}")
+
+
+def _line(text: str) -> str:
+    """A text as the headers can hold it: one line, no separators, 64 characters."""
+    return re.sub(r"[\\|\s]+", " ", text).strip()[:64]
 
 
 # ------------------------------------------------------------------------------------- NIfTI
@@ -105,25 +152,47 @@ def _nifti(masks: list[Item], affine: Affine, combined: bool) -> list[tuple[str,
     if not combined:
         names = _file_names(masks)
         return [
-            (f"{name}.nii.gz", nifti_bytes(_binary(mask), affine, label=True))
-            for name, (_, _, _, mask) in zip(names, masks, strict=True)
+            (f"{name}.nii.gz", nifti_bytes(_binary(item.mask), affine, label=True, about=_about([item])))
+            for name, item in zip(names, masks, strict=True)
         ]
     dtype = np.uint8 if len(masks) < 256 else np.int16
-    labels = np.zeros(masks[0][3].shape, dtype=dtype)
-    legend = []
-    for value, (name, structure, color, mask) in enumerate(masks, start=1):
+    labels = np.zeros(masks[0].mask.shape, dtype=dtype)
+    legend: list[dict[str, Any]] = []
+    for value, (name, structure, color, mask, origin) in enumerate(masks, start=1):
         inside = np.asarray(mask) > 0
         hidden = int(np.count_nonzero(labels[inside]))
         labels[inside] = value
         legend.append({"label": value, "name": name, "structure": structure, "color": color})
+        if origin:
+            legend[-1] |= {
+                "method": origin.method,
+                "edited": origin.edited,
+                "simulated": origin.simulated,
+                "algorithm": _algorithm(origin) or None,
+                "review_status": origin.review_status,
+            }
         if hidden:
             legend[-1]["replaces_voxels_of_earlier_labels"] = hidden
     note = "A voxel can carry only one label here. Where structures overlap, the later one is kept."
-    text = json.dumps({"labels": legend, "note": note}, indent=2, ensure_ascii=False)
+    text = json.dumps({"labels": legend, "note": note, "notice": NOTICE}, indent=2, ensure_ascii=False)
     return [
-        ("segmentation.nii.gz", nifti_bytes(labels, affine, label=True)),
+        ("segmentation.nii.gz", nifti_bytes(labels, affine, label=True, about=_about(masks))),
         ("segmentation_labels.json", text.encode("utf-8")),
     ]
+
+
+def _about(masks: list[Item]) -> str:
+    """How the masks of a file were made, in the 80 characters that the header has for a description.
+
+    What does not hold for all of them is said with "partly". The list of labels has the rest.
+    """
+    said = [_said(item.origin) for item in masks]
+    text = "NeurOptra, not for clinical use"
+    for number, word in enumerate(word for word in _ORDER if any(word in words for words in said)):
+        part = f"{', ' if number else ': '}{'' if all(word in words for words in said) else 'partly '}{word}"
+        if len(text) + len(part) <= 80:
+            text += part
+    return text
 
 
 # ---------------------------------------------------------------------------------- 3D Slicer
@@ -137,8 +206,9 @@ def _slicer(masks: list[Item], affine: Affine) -> bytes:
         "Segmentation_ContainedRepresentationNames": "Binary labelmap|",
         "Segmentation_MasterRepresentation": "Binary labelmap",
         "Segmentation_ReferenceImageExtentOffset": "0 0 0",
+        "NeurOptra.Notice": NOTICE,
     }
-    for number, (name, structure, color, mask) in enumerate(masks):
+    for number, (name, structure, color, mask, origin) in enumerate(masks):
         data = _binary(mask)
         inside = data > 0
         for layer, image in enumerate(layers):
@@ -163,11 +233,20 @@ def _slicer(masks: list[Item], affine: Affine) -> bytes:
             f"{prefix}Extent": extent,
             f"{prefix}LabelValue": str(counts[layer]),
             f"{prefix}Layer": str(layer),
-            f"{prefix}Tags": f"NeurOptra.Structure:{structure}|",
+            f"{prefix}Tags": _tags(structure, origin),
         }
     if len(layers) == 1:
         return nrrd_bytes(layers[0], affine, extra)
     return nrrd_bytes(np.stack(layers), affine, extra, vector_axis=True)
+
+
+def _tags(structure: str, origin: MaskOrigin | None) -> str:
+    """Pairs that 3D Slicer keeps with a segment."""
+    tags = {"Structure": structure}
+    if origin:
+        tags |= {"Method": ", ".join(_made(origin)), "Review": origin.review_status}
+        tags |= {"Algorithm": name} if (name := _algorithm(origin)) else {}
+    return "".join(f"NeurOptra.{key}:{value}|" for key, value in tags.items())
 
 
 # -------------------------------------------------------------------------------------- DICOM
@@ -200,30 +279,24 @@ def _dicom(masks: list[Item], affine: Affine, source_dicom: list[Path], number: 
         images = [pydicom.dcmread(path, stop_before_pixels=True) for path in source_dicom]
     except Exception as problem:
         raise ImagingError("no_dicom_source", "The stored DICOM images could not be read.") from problem
-    data = [_binary(mask) for _, _, _, mask in masks]
+    data = [_binary(item.mask) for item in masks]
     if not any(mask.any() for mask in data):
         raise ImagingError("empty_mask", "The segmentation is empty; there is nothing to export.")
     segments = []
-    for index, (name, structure, color, _) in enumerate(masks, start=1):
+    for index, (name, structure, color, _, origin) in enumerate(masks, start=1):
         category, kind = _code_names(structure)
-        segments.append(
-            hd.seg.SegmentDescription(
-                segment_number=index,
-                segment_label=re.sub(r"[\\\r\n]+", " ", name)[:64] or f"Segment {index}",
-                segmented_property_category=getattr(codes.SCT, category),
-                segmented_property_type=getattr(codes.SCT, kind),
-                # Masks may have been computed, drawn or corrected; the object cannot express which
-                algorithm_type="SEMIAUTOMATIC",
-                algorithm_identification=hd.AlgorithmIdentificationSequence(
-                    name="NeurOptra", version=VERSION, family=codes.DCM.ArtificialIntelligence
-                )
-                if hasattr(codes.DCM, "ArtificialIntelligence")
-                else None,
-                tracking_uid=generate_uid(),
-                tracking_id=f"{structure}-{index}",
-                display_color=hd.color.CIELabColor.from_rgb(*(int(color[i : i + 2], 16) for i in (1, 3, 5))),
-            )
+        segment = hd.seg.SegmentDescription(
+            segment_number=index,
+            segment_label=re.sub(r"[\\\r\n]+", " ", name)[:64] or f"Segment {index}",
+            segmented_property_category=getattr(codes.SCT, category),
+            segmented_property_type=getattr(codes.SCT, kind),
+            algorithm_type="MANUAL",
+            tracking_uid=generate_uid(),
+            tracking_id=f"{structure}-{index}",
+            display_color=hd.color.CIELabColor.from_rgb(*(int(color[i : i + 2], 16) for i in (1, 3, 5))),
         )
+        _say_origin(segment, origin)
+        segments.append(segment)
     common: dict[str, Any] = {
         "segmentation_type": "BINARY",
         "segment_descriptions": segments,
@@ -236,6 +309,7 @@ def _dicom(masks: list[Item], affine: Affine, source_dicom: list[Path], number: 
         "software_versions": VERSION,
         "device_serial_number": "0",
         "content_label": "SEGMENTATION",
+        "content_description": NOTICE,
         "omit_empty_frames": True,
         # UTF-8. The character set of the source images would be taken otherwise, and every character
         # of a segment name that it lacks would be written as a question mark
@@ -255,6 +329,30 @@ def _dicom(masks: list[Item], affine: Affine, source_dicom: list[Path], number: 
     buffer = io.BytesIO()
     result.save_as(buffer)
     return buffer.getvalue()
+
+
+def _say_origin(segment: Any, origin: MaskOrigin | None) -> None:
+    """Writes how a segment was made into its description. Drawn by hand is what it says so far."""
+    import highdicom as hd
+    from pydicom.sr.codedict import codes
+
+    words = _made(origin)
+    if origin:
+        segment.SegmentDescription = f"{', '.join(_said(origin)).capitalize()}."
+    if words == ["manual"]:
+        return
+    computed = origin is not None and words in (["automated"], ["estimated"])
+    segment.SegmentAlgorithmType = "AUTOMATIC" if computed else "SEMIAUTOMATIC"
+    segment.SegmentAlgorithmName = _algorithm(origin) or _NOT_RECORDED
+    known = (origin.algorithm if origin else None) or {}
+    if known.get("kind") == "ai_model":
+        # An algorithm is identified with a code for its family. DICOM has one for trained models, but none
+        # for rules about the brightness of tissues or for an average head
+        segment.SegmentationAlgorithmIdentificationSequence = hd.AlgorithmIdentificationSequence(
+            name=_line(str(known.get("name") or _NOT_RECORDED)),
+            version=_line(str(known.get("version") or _NOT_RECORDED)),
+            family=codes.DCM.ArtificialIntelligence,
+        )
 
 
 def _on_source_slices(
