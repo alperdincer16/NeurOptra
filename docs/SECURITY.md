@@ -268,7 +268,7 @@ of each container, and that logs contain no codes and no names.
     again.
 12. Nobody is told automatically about weaknesses found in the packages. To ask for them, run `npm audit`
     in `frontend/` and `pip-audit --disable-pip --require-hashes -r requirements.lock` in `backend/`. On
-    December 28, 2026, the first found none; the second found one without a correction so far
+    January 1, 2027, the first found none; the second found one without a correction so far
     (CVE-2026-137940), in a function of Pillow that NeurOptra does not use.
 13. Accounts can be turned off by an administrator, but not deleted. For an account without an institution
     there is no command yet, only `UPDATE users SET disabled_at = now() WHERE email = '...'` in the
