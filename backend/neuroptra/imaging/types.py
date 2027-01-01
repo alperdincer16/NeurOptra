@@ -8,7 +8,7 @@ Conventions, identical to docs/API.md section 1:
 
 * Arrays are indexed ``[i, j, k]`` with +i ~ Right, +j ~ Anterior, +k ~ Superior after
   re-ordering to closest canonical axes. In memory they may be C or Fortran ordered;
-  :func:`to_wire` produces the i-fastest byte order used on the network.
+  on the network ``i`` runs fastest, which :func:`from_wire` reads.
 * Affines are 4x4 float64, voxel index -> RAS millimetres.
 * Mesh vertices are float32 RAS millimetres, triangles uint32 and outward CCW.
 """
@@ -315,13 +315,8 @@ class SampleCase:
     tractograms: list[ImportedTractogram] = field(default_factory=list)
 
 
-def to_wire(data: npt.NDArray[Any]) -> bytes:
-    """Little-endian bytes with ``i`` fastest, as documented in docs/API.md."""
-    little = data.astype(data.dtype.newbyteorder("<"), copy=False)
-    return little.tobytes(order="F")
-
-
 def from_wire(raw: bytes, dims: Sequence[int], dtype: str) -> npt.NDArray[Any]:
+    """The array of little-endian bytes with ``i`` fastest, as documented in docs/API.md."""
     array = np.frombuffer(raw, dtype=np.dtype(dtype).newbyteorder("<"))
     expected = int(np.prod(dims))
     if array.size != expected:

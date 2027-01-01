@@ -219,5 +219,3 @@ function drawDraft(ctx: CanvasRenderingContext2D, pane: ScenePane): void {
     drawPlate(ctx, `${(pathLength(closed ? [...line, line[0]] : line) / 10).toFixed(1)} cm`, s.x + 34, s.y - 14, COLOR, true);
   }
 }
-/** Whether the given tool draws outlines. */
-export const isOutlineTool = (id: string): id is OutlineTool => id === 'incision' || id === 'muscle' || id === 'craniotomy' || id === 'dura';
