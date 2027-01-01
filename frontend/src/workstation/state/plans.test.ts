@@ -5,7 +5,7 @@ import { IDENTITY } from '@/lib/vec';
 import { saveState } from '../panels/save-state';
 import { useCase } from './case';
 import { noteFinalIds } from './ids';
-import { OVERLAP_NOTICE, REPLACED_NOTICE } from './measures';
+import { OVERLAP_NOTICE, REPLACED_NOTICE, RESIZED_NOTICE } from './measures';
 import { busy, pending, useBusy } from './operations';
 import { changeStage, currentStage, openPlan, usePlan } from './plan';
 import { adoptMeshes, initialPlanData, insertStage, updateStage } from './plan-data';
@@ -79,7 +79,7 @@ vi.mock('@/components/ui', async (original) => ({
 }));
 
 const mesh = (id: string, structure: string, volume_ml: number, more: Partial<Mesh> = {}): Mesh =>
-  ({ id, structure, plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: `${id}-v1`, volume_ml, quality: {} }, original_version: { id: `${id}-v1`, volume_ml, quality: {} }, ...more }) as unknown as Mesh;
+  ({ id, structure, plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: `${id}-v1`, volume_ml, quality: {} }, original_version: { id: `${id}-v1`, volume_ml, quality: {} }, reconstruction_ids: [`${id}-v1`], ...more }) as unknown as Mesh;
 const MESHES = [mesh('skull', 'skull', 600), mesh('brain', 'brain', 1200), mesh('tumor', 'tumor', 20)];
 const VOLUMES: Record<string, number> = { 'skull-v1': 600, 'brain-v1': 1200, 'tumor-v1': 20, 'tumor-v2': 5, 'piece-v1': 4 };
 const volumeOf: VolumeOf = ({ version_id }) => VOLUMES[version_id] ?? null;
@@ -406,10 +406,12 @@ describe('figures of a plan', () => {
     expect(stored({ version_id: 'tumor-v1', transform: twice })).toBe(160);
     expect(stored({ version_id: 'open-v1', transform: IDENTITY })).toBeNull();
     expect(stored({ version_id: 'unknown', transform: IDENTITY })).toBeNull();
-    // Shrunk to half its width in the last step: an eighth is left.
+    // Shrunk to half its width in the last step: that is no resection, and the comparison says what was done.
     let data = planWith();
     data = updateStage(data, data.stages[1].id, (s) => ({ ...s, objects: s.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, transform: twice.map((v, i) => (i < 12 ? v / 4 : v)) } : o)) }));
-    expect(planFigures(data, MESHES, stored)).toMatchObject({ residual: 2.5, extent: 87.5 });
+    const figures = planFigures(data, MESHES, stored);
+    expect(figures).toMatchObject({ residual: 20, extent: 0 });
+    expect(figureCell('residual', figures)).toEqual({ text: '20.0 mL', notice: RESIZED_NOTICE });
   });
 
   it('measures the extent in the size that was reconstructed when a stored plan has the tumor resized in its first step', () => {
@@ -417,7 +419,8 @@ describe('figures of a plan', () => {
     const twice = [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1];
     const shownAs = (data: PlanData, step: number, change: { version_id?: string; transform?: number[] }) =>
       updateStage(data, data.stages[step].id, (s) => ({ ...s, objects: s.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, ...change } : o)) }));
-    const data = shownAs(planWith(), 0, { transform: twice });
+    const resect: Operation = { ...operation('resect', { resected: 32 }), changes: [{ mesh_id: 'tumor', before_version_id: 'tumor-v1', after_version_id: 'rest-v1' }] };
+    const data = shownAs(planWith(resect), 0, { transform: twice });
     // 8 of 40 mL are left in the size of the first step, which is 4 of 20.
     expect(planFigures(shownAs(data, 1, { version_id: 'rest-v1' }), MESHES, stored)).toMatchObject({ residual: 4, extent: 80 });
     for (const transform of [IDENTITY, twice]) expect(planFigures(shownAs(data, 1, { transform }), MESHES, stored)).toMatchObject({ residual: 20, extent: 0 });

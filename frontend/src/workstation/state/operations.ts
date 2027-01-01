@@ -17,11 +17,11 @@ import { clearLive, live } from '../engine/live';
 import { session } from '../session';
 import { worldMesh } from './analysis';
 import { tissueOf, type Tissue } from './anatomy';
-import { findMesh, useCase } from './case';
+import { findMesh, isReserved, OWNER_ONLY, useCase } from './case';
 import { finalId, withFinalIds } from './ids';
 import { addMesh, addVersion, caseVersion, changePlan, currentStage, planData, setByHand, usePlan, type NewMesh, type PlanDocument } from './plan';
 import { clearAdjusted, createStage, exchangeVersion, handOf, markAdjusted, mergeUpdated, newId, now, placeByHand, STAGE_KINDS, stageIndex, updateObject, updateStage } from './plan-data';
-import { whyNotChange, whyNotCorrect } from './protected';
+import { whyNotChange, whyNotEverywhere } from './protected';
 import { CHANGED, objectIn, sayWhere, stageNow, stepHere, stillShown, type Shown } from './target';
 import { useUi } from './ui';
 import { view } from './view';
@@ -318,7 +318,7 @@ function putStep(label: string, next: PlanStage, stageId: string): void {
     if (next.id === stageId) return { ...document, data: updateStage(data, stageId, () => next) };
     return { ...document, data: { ...data, stages: data.stages.toSpliced(stageIndex(data, stageId) + 1, 0, next), active_stage_id: data.active_stage_id === stageId ? next.id : data.active_stage_id } };
   });
-  if (next.before_surgery && next.id !== stageId && next.id === currentStage().id) toast.info(`New step “${next.name}”`, { description: 'The first step keeps the anatomy as it was reconstructed. Undo takes the new step back.' });
+  if (next.before_surgery && next.id !== stageId && next.id === currentStage().id) toast.info(`New step “${next.name}”`, { description: 'The first step stays as it is. Undo takes the new step back.' });
   else sayWhere(next, stageId);
 }
 /** Sets a simulated version or a position by hand, as one change: in the step, or in a new one after the first. */
@@ -437,9 +437,10 @@ export function canCorrect(object: StageObject): boolean {
 export async function commitCorrection(meshId: string, mesh: MeshData, label: string, check?: () => void): Promise<string | null> {
   const before = baseVersion(meshId);
   if (!before) return null;
+  // Only the steps that show the reconstruction have a say, not one with a shape of its own that is on the screen by the time it is stored.
   const allowed = (): void => {
     const structure = findMesh(finalId(meshId));
-    const why = structure && whyNotCorrect(structure);
+    const why = structure && (whyNotEverywhere(structure, before) ?? (isReserved(structure) ? OWNER_ONLY : null));
     if (why) throw new Error(why);
   };
   allowed();

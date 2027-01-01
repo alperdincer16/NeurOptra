@@ -8,7 +8,7 @@ import { IDENTITY, pathLength } from '@/lib/vec';
 import { tissueOf } from './anatomy';
 import { caseId, putPlan, useCase } from './case';
 import { finalId } from './ids';
-import { REPLACED_NOTICE, resizedBefore, volumeScale } from './measures';
+import { REPLACED_NOTICE, RESIZED_NOTICE, resizedBefore, SIZE_UNKNOWN_NOTICE, volumeScale } from './measures';
 import { baseVersion } from './operations';
 import { planData, usePlan, type PlanDocument, type PlanMeta } from './plan';
 import { activeStage, adoptMeshes, initialPlanData, isOutdated } from './plan-data';
@@ -182,6 +182,7 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, 
   let residual: number | null = 0;
   const replaced: string[] = [];
   const measured: Placed[] = [];
+  let resized: string | null = null;
   for (const first of data.stages[0].objects) {
     const tumor = byId.get(first.mesh_id);
     if (!tumor || tumor.origin === 'simulation' || tissueOf(tumor.structure) !== 'tumor') continue;
@@ -194,14 +195,20 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, 
     original = original === null || began === null ? null : original + began;
     measured.push(reconstructed);
     if (finalId(first.version_id) !== finalId(reconstruction(tumor))) replaced.push(tumor.name);
+    const before = resizedBefore(data, meshes, family);
     for (const object of last.objects) {
       // Separated parts count until they are taken out.
       if (!family.has(object.mesh_id) || (!object.visible && object.mesh_id !== tumor.id)) continue;
-      const volume = volumeOf(object);
-      residual = residual === null || volume === null ? null : residual + volume / resizedBefore(first, object);
-      measured.push(object);
+      // In the size that was reconstructed, as in the panel.
+      const surface = { ...object, transform: IDENTITY };
+      const [volume, by] = [volumeOf(surface), before(object.version_id)];
+      residual = residual === null || volume === null || by === null ? null : residual + volume / by;
+      measured.push(surface);
+      if (by === null) resized = SIZE_UNKNOWN_NOTICE;
+      else if (by !== 1 || volumeScale(object.transform) !== 1) resized ??= RESIZED_NOTICE;
     }
   }
+  if (original && resized) for (const key of ['extent', 'residual'] as const) doubt(key, resized);
   if (original && residual !== null) {
     figures.residual = residual;
     figures.extent = Math.min(100, Math.max(0, (1 - residual / original) * 100));

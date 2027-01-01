@@ -8,7 +8,7 @@ import type { Plan } from '@/lib/api/types';
 import { formatRelative } from '@/lib/format';
 import { EditableName } from '../panels/anatomy';
 import { useCase } from '../state/case';
-import { isInexact, measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, sizeOf, useMeasures } from '../state/measures';
+import { isInexact, measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, RESIZED_NOTICE, sizeOf, useMeasures } from '../state/measures';
 import { usePlan, useStage } from '../state/plan';
 import { branchFrom, deletePlan, describePlan, duplicatePlan, figureCell, FIGURES, goToPlan, newPlan, openFigures, storedFigures, tumorVersions, type Figures } from '../state/plans';
 import { useView } from '../state/view';
@@ -100,10 +100,11 @@ export function Row({ plan, current, readOnly, figures, columns }: { plan: Plan 
       {columns.map((c) => {
         const cell = known && figureCell(c.key, known);
         const replaced = cell?.notice === REPLACED_NOTICE;
+        const doubt = cell?.notice === RESIZED_NOTICE ? 'Tumor resized by hand' : 'Not exact';
         return (
           <td key={c.key} className="num text-right text-xs">
             {!cell ? <span className="text-faint">{known ? '–' : figures ? 'not loaded' : '…'}</span> : cell.notice ? (
-              <Marked title={replaced ? known.replacedTumors?.join(', ') : 'Not exact'} notice={cell.notice} label={replaced ? 'Refers to an earlier tumor surface' : 'Not exact'}>{cell.text}</Marked>
+              <Marked title={replaced ? known.replacedTumors?.join(', ') : doubt} notice={cell.notice} label={replaced ? 'Refers to an earlier tumor surface' : doubt}>{cell.text}</Marked>
             ) : cell.text}
           </td>
         );

@@ -5,16 +5,17 @@ import { enclosedVolume } from '@/lib/geometry/measure';
 import { boundsOf, transformMesh, type MeshData } from '@/lib/geometry/mesh';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
 import { dist, dot, IDENTITY, normalize, sub, translation } from '@/lib/vec';
+import { live } from '../engine/live';
 import { session } from '../session';
 import { useCase } from '../state/case';
 import { useCut } from '../state/cut';
 import { setSelection, useEdit } from '../state/edit';
 import { addStep, openBench, place, scenePane, shownIn, showStep, structure } from '../state/edit.fixtures';
 import { useBusy } from '../state/operations';
-import { applyIds, changeStage, currentStage, planData, redo, undo } from '../state/plan';
+import { applyIds, changeStage, currentStage, planData, redo, undo, usePlan } from '../state/plan';
 import { setOptions } from '../state/tool-options';
 import { setView } from '../state/view';
-import { depthRange, transformBy, worldCopy } from './edit';
+import { depthRange, transformBy, transformFrame, worldCopy } from './edit';
 import { toolById } from './types';
 
 vi.mock('../session', async (original) => {
@@ -434,7 +435,7 @@ describe('moving a structure with the handles', () => {
 });
 
 describe('the first step, which keeps the anatomy as it was reconstructed', () => {
-  const MOVED = { description: 'The first step keeps the anatomy as it was reconstructed. Undo takes the new step back.' };
+  const MOVED = { description: 'The first step stays as it is. Undo takes the new step back.' };
   const along = () => planData().stages.map((stage) => stage.objects[0].transform[12]);
 
   it('is left as it is by the handles and the buttons of Transform, which go on in a step of their own', async () => {
@@ -467,6 +468,100 @@ describe('the first step, which keeps the anatomy as it was reconstructed', () =
     expect(currentStage()).toBe(planData().stages[0]);
     redo();
     expect(along()).toEqual([0, by]);
+  });
+
+  it('is followed by the same step again after undo and redo, and what comes next goes on there', async () => {
+    await openBench({ tumor: icosphere(10, 8) });
+    setOptions('transform', { target: 'object', falloffMm: 0 });
+    await transformBy(translation([5, 0, 0]), 'Move');
+    const second = currentStage().id;
+    undo();
+    expect(currentStage().id).not.toBe(second);
+    redo();
+    expect(currentStage().id).toBe(second);
+    await transformBy(translation([7, 0, 0]), 'Move');
+    expect(along()).toEqual([0, 12]);
+    // Whoever looked at another step when it was undone goes on looking at that one.
+    const third = addStep('Third').id;
+    undo();
+    undo();
+    expect([currentStage().id, along()]).toEqual([second, [0, 5]]);
+    redo();
+    redo();
+    expect(currentStage().id).toBe(third);
+    showStep(second);
+    changeStage('Edit notes', (stage) => ({ ...stage, notes: 'Mine' }));
+    showStep(third);
+    undo();
+    redo();
+    expect(currentStage().id).toBe(third);
+  });
+
+  it('opens no step for a movement that leads nowhere', async () => {
+    await openBench({ tumor: icosphere(10, 8) });
+    const { data } = usePlan.getState().document;
+    const transform = choose('transform');
+    const view = scenePane([0, 0, 300], [0, 0, 0]);
+    for (const target of ['object', 'selection'] as const) {
+      setSelection(target === 'object' ? null : currentStage().objects[0], target === 'object' ? null : { mode: 'vertex', elements: Uint32Array.of(0) });
+      setOptions('transform', { target, pivot: 'center', space: 'anatomical', falloffMm: 0 });
+      // By one of the arrows: too short for a whole millimeter, and back to where it began.
+      const at = view.project(transformFrame()!.pivot);
+      at.x += 45;
+      for (const [dx, ctrl] of [[1, true], [0, false]] as const) {
+        expect(transform.down!(view.pixel(at.x, at.y))).toBeUndefined();
+        transform.move!(view.pixel(at.x + 30, at.y), 30, 0);
+        transform.move!({ ...view.pixel(at.x + dx, at.y), ctrl }, dx - 30, 0);
+        transform.up!(view.pixel(at.x + dx, at.y));
+        await idle();
+        expect(live.objects.has('tumor')).toBe(false);
+      }
+      await transformBy(IDENTITY, 'Move');
+    }
+    expect(usePlan.getState().document.data).toBe(data);
+    expect(usePlan.getState().past).toEqual([]);
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it('gets one step for movements of a region that follow each other quickly', async () => {
+    const sphere = icosphere(10, 8);
+    const { meshes } = await openBench({ tumor: sphere });
+    const top = nearestVertex(sphere, [0, 0, 10]);
+    setSelection(currentStage().objects[0], { mode: 'vertex', elements: Uint32Array.of(top) });
+    const transform = choose('transform');
+    setOptions('transform', { target: 'selection', pivot: 'center', space: 'anatomical', falloffMm: 0 });
+    const view = scenePane([0, 0, 300], [0, 0, 10]);
+    const c = view.project([0, 0, 10]);
+    // Storing takes a moment, as with a large surface.
+    let stored: () => void = () => undefined;
+    const put = meshes.put.bind(meshes);
+    vi.spyOn(meshes, 'put').mockImplementationOnce(async (...given) => {
+      await new Promise<void>((resolve) => (stored = resolve));
+      return put(...given);
+    });
+    transform.down!(view.pixel(c.x, c.y));
+    transform.move!(view.pixel(c.x + 20, c.y), 20, 0);
+    transform.up!(view.pixel(c.x + 20, c.y));
+    await vi.waitFor(() => expect(meshes.put).toHaveBeenCalled());
+    // The next one would begin with the surface from before the first.
+    expect(transform.down!(view.pixel(c.x, c.y))).toBeUndefined();
+    transform.move!(view.pixel(c.x, c.y - 20), 0, -20);
+    setOptions('transform', { target: 'object' });
+    await transformBy(translation([0, 0, 5]), 'Move');
+    setOptions('transform', { target: 'selection' });
+    const wait = ['Please wait', { description: '“Moving the region” is still running.' }];
+    expect(vi.mocked(toast.info).mock.calls).toEqual([wait, wait]);
+    stored();
+    await idle();
+    transform.up!(view.pixel(c.x, c.y - 20));
+    await idle();
+    expect(planData().stages.map((stage) => stage.operations.length)).toEqual([0, 1]);
+    // Now it goes on in the step that is open.
+    await transformBy(translation([0, 0, 3]), 'Move');
+    expect(planData().stages.map((stage) => stage.operations.length)).toEqual([0, 2]);
+    const [x, , z] = vertex(meshes.exact(currentStage().objects[0].version_id)!, top);
+    expect([x > 2, z]).toEqual([true, expect.closeTo(13, 1)]);
+    setOptions('transform', { target: 'object' });
   });
 
   it('is left as it is when a region is moved', async () => {

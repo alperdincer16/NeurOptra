@@ -573,15 +573,16 @@ To keep a view, open the tab **Views** below and choose **Save this view**.
 
 ### Structures
 
-Every row under **Structures** has an eye to hide the structure, its color, its name, a slider for
-the opacity, and a lock. A lock belongs to the step: no tool changes the structure there, and the settings of a
-tool name what it leaves as it is for that reason. Double-click a name to rename the
-structure. The menu of a row can also duplicate it, and mark it as **Critical structure**, so
-that trajectories warn about it. **Remove from this step** takes it out of the step that you see; **Delete from
-the case** deletes the surface with all its versions, for everybody. Only the owner of the case can delete a
-surface that was built from its images. **Isolate** hides everything else, fiber tracts too, and brings the
-structure into view; **Show the others again** leads back. **Reset the appearance** gives back the color and the
-opacity that the structure had at first.
+Every row under **Structures** has an eye to hide the structure, its color, its name, a slider for the
+opacity, and a lock. A lock belongs to the step: no tool changes the structure there, and the settings of a
+tool name what it leaves as it is for that reason. Strokes of the drill or the aspirator that you made before
+you pressed the lock are kept. Double-click a name to rename the structure. The menu of a row can also
+duplicate it, and mark it as **Critical structure**, so that trajectories warn about it. **Remove from this
+step** takes it out of the step that you see; **Delete from the case** deletes the surface with all its
+versions, for everybody. Only the owner of the case can delete a surface that was built from its images.
+**Isolate** hides everything else, fiber tracts too, and brings the structure into view; **Show the others
+again** leads back. **Reset the appearance** gives back the color and the opacity that the structure had at
+first.
 
 The list is ordered in groups. **Move to a group** puts a structure into another one, or into a new one
 that you name. Groups belong to the case, so everybody who works on it sees them. They cannot be renamed;
@@ -898,10 +899,13 @@ earlier one the current one. A simulated version goes only into the step that yo
 the first step. A step that shows a simulated shape goes on showing it; **Use here** puts the
 reconstruction into that step.
 
-The owner of a case can keep a surface as it is: **Only the owner may change this surface** on the right. Others
-who may edit the case can still use it in their plans, and simulated steps can change it there. Its name, its
-color, its versions and the surface itself stay as they are. The lock in the list of structures is something
-else: it belongs to a step of the plan, and holds for everybody.
+The owner of a case can keep a surface as it is: **Only the owner may change this surface** on the right.
+Others who may edit the case can still use it in their plans, and simulated steps can change it there. Its
+name, its color, its versions and the surface itself stay as they are. If the owner turns this on while you
+correct the surface, your correction is not stored, and **Not saved** says why: undo it, or press **Use** on
+the version that the case has. A correction that is stored already stays in the case when you undo it. A
+message says so, and your plan goes on showing the surface from before it. The lock in the list of structures
+is something else: it belongs to a step of the plan, and holds for everybody.
 
 Volume is only defined for a closed surface. If a surface has holes, NeurOptra shows no volume
 instead of a wrong one. **Fill holes** closes them. The outline of a flat sheet is no hole: **Thicken** gives a
@@ -1042,9 +1046,12 @@ nerves inside the corridor are never cut.
 What is removed is also cut out of brain and edema that are shown and not locked. A structure of which
 nothing is left goes out of the step. Where structures overlap, the shared tissue counts once.
 
-The border of the tumor is the one that was segmented. **Extent of resection** compares the residual
-volume with the original one, which is that of the first step, in the size that was reconstructed. It reads “> 99%” as long as something is left, and “< 1%” when less than
-that was removed. It describes this simulation, not what can be achieved in a patient.
+The border of the tumor is the one that was segmented. **Extent of resection** compares the residual volume
+with the original one, which is that of the first step. Resizing a tumor by hand is no resection: both volumes
+are given in the size that was reconstructed, and a line below them says so. Where the plan does not tell in
+which size the tumor was operated on, no residual volume and no extent are given. It reads “> 99%” as long as
+something is left, and “< 1%” when less than that was removed. It describes this simulation, not what can be
+achieved in a patient.
 
 **Distance to critical structures** on the right lists how far the tumor, what is left of it and the
 cavity are from each critical structure and each fiber tract, shown or hidden, measured between the
@@ -1197,14 +1204,15 @@ is suitable. Without a closed surface of the bone, no breach can be found.
 
 ### Steps
 
-The first step keeps the anatomy as it was reconstructed. Surgery begins in a second one, and each further
-kind of work, such as the craniotomy after the skin incision, starts another. Anything else that is simulated
-opens a step of its own as well when you do it in the first one, such as moving, dividing or merging a
-structure. That step is named after the change, for example **Move Tumor**. Corrections of a surface stay in
-the first step. **Add step** adds a step yourself. If you turn off **New step for each kind of surgery** in
-its menu, further kinds of work stay in the step that is open. The menu of a step can rename, duplicate, move
-and delete it. **Use current view** sets the direction from which the step is shown. Each step has room for
-notes, which appear in the report.
+The first step keeps the anatomy as it was reconstructed. In a plan that was made with an earlier version of
+NeurOptra, it stays as it was stored. Surgery begins in a second one, and each further kind of work, such as
+the craniotomy after the skin incision, starts another. Anything else that is simulated opens a step of its
+own as well when you do it in the first one, such as moving, dividing or merging a structure. That step is
+named after the change, for example **Move Tumor**. Corrections of a surface stay in the first step. **Add
+step** adds a step yourself. If you turn off **New step for each kind of surgery** in its menu, further kinds
+of work stay in the step that is open. The menu of a step can rename, duplicate, move and delete it. **Use
+current view** sets the direction from which the step is shown. Each step has room for notes, which appear in
+the report.
 
 Click a step to go to it, or use `←` and `→`. `Space` plays all steps. On a narrow screen, the
 button **Details** beside the steps opens the notes and what is out of date.
@@ -1343,11 +1351,12 @@ unless there is nothing to name in it. It names structures that nobody reviewed 
 estimates, series that are not aligned, every step from the first one that is out of date, and structures of
 which the plan shows another reconstruction than the case has now. It also names structures of which nothing
 says how they were made or whether they were reviewed and, in a case that has no images any more, those whose
-images have been deleted. Measurements that no longer fit are named there, too, and so are the critical
-structures that the model does not have: distances and conflicts say nothing about them. Source and review in
-a report are those of the reconstruction that the plan shows. How much of a mask a person has edited stands
-beside its source, and a note beside the volume says when a registration has changed the size. The report also
-says in which step a structure was moved or resized by hand.
+images have been deleted. A tumor that was resized by hand is named if the plan does not tell in which size it
+was operated on: no extent of resection is given for it then. Measurements that no longer fit are named there,
+too, and so are the critical structures that the model does not have: distances and conflicts say nothing
+about them. Source and review in a report are those of the reconstruction that the plan shows. How much of a
+mask a person has edited stands beside its source, and a note beside the volume says when a registration has
+changed the size. The report also says in which step a structure was moved or resized by hand.
 
 You can also export without opening the workstation: masks on the tab **Segmentation** of the case,
 surfaces on the tab **Models**, and reports in the menu of a plan on the tab **Plans**. Reports made

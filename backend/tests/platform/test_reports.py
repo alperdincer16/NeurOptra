@@ -261,10 +261,12 @@ def test_the_extent_of_resection_is_that_of_the_tumor_as_it_was_reconstructed(pl
     first, second, third = planned.data["stages"]
     for stage in (first, second):
         stage["objects"][0]["transform"] = twice
-    third["objects"][0]["version_id"] = rest
+    third["objects"][0]["version_id"] = third["operations"][0]["changes"][0]["after_version_id"] = rest
+    third["based_on"]["updated_at"] = second["updated_at"]
     planned.save()
     text = " ".join(planned.pages("pdf"))
-    assert "75%" in text and "8.00 mL originally, 2.00 mL left" in text
+    assert "75%" in text
+    assert "8.00 mL originally, 2.00 mL left, in its size before it was resized by hand" in text
     assert "16.00 mL" not in text
 
     # Put back to its own size in a later step: nothing was removed, and nothing is said to be.
@@ -272,6 +274,51 @@ def test_the_extent_of_resection_is_that_of_the_tumor_as_it_was_reconstructed(pl
     third["objects"][0]["version_id"] = planned.tumor["original_version"]["id"]
     planned.save()
     assert "left" not in " ".join(planned.pages("pdf", sections=["stages"])).split("Tumor removal", 1)[1]
+
+
+def test_the_extent_of_resection_goes_by_the_size_in_which_the_tumor_was_operated_on(planned):
+    """Each operation takes the tumor as it is shown. What it was before or is later changes nothing."""
+    tumor, before = planned.tumor["id"], planned.tumor["original_version"]["id"]
+    twice = [2.0, *IDENTITY[1:]]
+    first, second, third = planned.data["stages"]
+    third["based_on"]["updated_at"] = second["updated_at"]
+    [debulking] = third["operations"]
+
+    def said() -> str:
+        planned.save()
+        return " ".join(planned.pages("pdf", sections=["summary", "stages"]))
+
+    # Twice as large in the first step, back in its own size in the second one, resected in the third.
+    first["objects"][0]["transform"] = twice
+    assert "75%" in (text := said()) and "8.00 mL originally, 2.00 mL left)" in text
+
+    # The same with both in one step: the operation says what had been set by hand before it.
+    second["objects"][0]["transform"] = twice
+    for by_hand in ({"transform": IDENTITY}, {"reconstruction": True}):
+        debulking["hand"] = [{"mesh_id": tumor} | by_hand]
+        assert "75%" in (text := said()) and "8.00 mL originally, 2.00 mL left)" in text
+
+    # Made larger only before the operation: 2 of 16 mL are left, which is 1 of 8.
+    first["objects"][0]["transform"] = second["objects"][0]["transform"] = IDENTITY
+    debulking["hand"] = [{"mesh_id": tumor, "transform": twice}]
+    assert "88%" in (text := said()) and "8.00 mL originally, 1.00 mL left, in its size before" in text
+
+    # No operation has touched it, whatever size the steps show.
+    del debulking["hand"]
+    third["operations"] = []
+    first["objects"][0]["transform"] = twice
+    third["objects"][0] |= {"version_id": before, "transform": [1.5, *IDENTITY[1:]]}
+    assert "mL originally" not in said()
+
+
+def test_no_extent_of_resection_is_given_when_the_plan_does_not_tell_the_size(planned):
+    """The step before has changed since. Nothing tells how large the tumor was when it was resected."""
+    planned.data["stages"][1]["objects"][0]["transform"] = [2.0, *IDENTITY[1:]]
+    planned.save()
+    for kind in KINDS:
+        text = " ".join(planned.pages(kind))
+        assert "mL originally" not in text and "75%" not in text
+        assert "does not tell in which size surgery took place: Falx tumor." in text
 
 
 def test_the_extent_of_resection_is_never_rounded_to_all_or_nothing():

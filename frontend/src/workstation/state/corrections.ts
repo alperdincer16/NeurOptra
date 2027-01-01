@@ -137,7 +137,11 @@ async function change<R>(mesh: Mesh, request: (base: string) => Promise<R>, mark
       await look(mesh.id);
       throw new Again();
     }
-    if (withheld.has(mesh.id)) await look(mesh.id).catch(() => undefined);
+    const reserved = error instanceof ApiError && error.code === 'owner_only';
+    // When the owner has kept the surface to themselves, the tools know it from here on.
+    if (reserved || withheld.has(mesh.id)) await look(mesh.id).catch(() => undefined);
+    // The server names neither the surface nor a way to store the rest of the plan.
+    if (reserved) throw new ApiError(403, 'owner_only', `“${mesh.name}” cannot be saved as you corrected it. Only the owner of the case may change this surface now. Undo the correction, or use the earlier version in the list of versions.`);
     throw error;
   }
 }
@@ -250,7 +254,7 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
     if (gone()) return null;
     if (!mesh || mesh.current_version.id === versionId) continue;
     wanted();
-    await makeCurrent(mesh, versionId, gone);
+    await bring(mesh, versionId, gone);
   }
   for (const meshId of [...replaced.keys()]) {
     if (gone()) return null;
@@ -274,8 +278,28 @@ const isOwn = (meshId: string): boolean => !!replaced.get(meshId)?.own.has(findM
 /** Takes a correction back in the case that was undone here: the structure gets the version of before. False when there is none. */
 export async function withdraw(meshId: string, gone: () => boolean): Promise<boolean> {
   if (!isOwn(meshId)) return false;
-  await makeCurrent(findMesh(meshId)!, replaced.get(meshId)!.before, gone);
+  await bring(findMesh(meshId)!, replaced.get(meshId)!.before, gone);
   return true;
+}
+/**
+ * Gives a structure a version that is stored already. When the owner has kept the surface to themselves since, the case
+ * stays as it is, and so does what the plan shows: that is stored, as in every plan with an earlier version.
+ */
+async function bring(mesh: Mesh, versionId: string, gone: () => boolean): Promise<void> {
+  try {
+    await makeCurrent(mesh, versionId, gone);
+  } catch (error) {
+    if (!(error instanceof ApiError && error.code === 'owner_only') || gone()) throw error;
+    // The owner has changed the surface as well, and the plan has followed that.
+    if (findMesh(mesh.id)?.current_version.id !== mesh.current_version.id) throw new Again();
+    const own = isOwn(mesh.id);
+    replaced.delete(mesh.id);
+    followEverywhere((state) => (state.corrected[mesh.id] === versionId ? { ...state, corrected: Object.fromEntries(Object.entries(state.corrected).filter(([id]) => id !== mesh.id)) } : state));
+    toast.warn(`The case keeps ${own ? 'your correction' : 'the earlier surface'} of “${mesh.name}”`, {
+      description: `Only the owner of the case may change this surface now. This plan goes on showing ${own ? 'the surface from before it' : 'your correction'}.`, durationMs: 15_000,
+    });
+    throw new Again();
+  }
 }
 
 /** The version that a structure has with the plan as it is stored, when the case has got another one from here since */

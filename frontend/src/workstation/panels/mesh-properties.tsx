@@ -20,7 +20,7 @@ import {
   smoothMesh, subdivideMesh, surfaceToMask, thickenMesh, VOLUME_TOLERANCE, type BooleanKind,
 } from '../state/mesh-tools';
 import { baseVersion, canCorrect, meshOptions, useBusy } from '../state/operations';
-import { currentSurfaceFor, focusOn, reserveMesh, setObject, takeCurrentSurface, toggleIsolate } from '../state/objects';
+import { currentSurfaceFor, focusOn, reserveMesh, setLocked, setObject, takeCurrentSurface, toggleIsolate } from '../state/objects';
 import { changeData, isSimulated, localVersions, usePlan, useStage } from '../state/plan';
 import { referencedIds } from '../state/plan-data';
 import { whyNotChange, whyNotCorrect } from '../state/protected';
@@ -85,7 +85,7 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
       <>
         <IconButton size="sm" label={isolated ? 'Show the others again' : 'Isolate'} description="Shows only this structure." active={isolated} onClick={() => toggleIsolate(mesh.id)}><Boxes size={14} /></IconButton>
         <IconButton size="sm" label="Bring into view" onClick={() => focusOn(mesh.id)}><Focus size={14} /></IconButton>
-        {!readOnly && <IconButton size="sm" label={object.locked ? 'Unlock' : 'Lock'} description="Locked structures cannot be changed by any tool." active={object.locked} onClick={() => set({ locked: !object.locked }, object.locked ? 'Unlock' : 'Lock')}>{object.locked ? <Lock size={14} /> : <LockOpen size={14} />}</IconButton>}
+        {!readOnly && <IconButton size="sm" label={object.locked ? 'Unlock' : 'Lock'} description="Locked structures cannot be changed by any tool." active={object.locked} onClick={() => void setLocked(mesh.id, !object.locked)}>{object.locked ? <Lock size={14} /> : <LockOpen size={14} />}</IconButton>}
       </>
     }>
       <div className="mb-2 flex flex-wrap gap-1.5">
@@ -372,6 +372,8 @@ function Versions({ mesh, object, readOnly, stored, onStored, why }: { mesh: Mes
     ...waiting.map(([id, v]): Row => ({ id, number: null, kind: v.kind, label: v.label, at: null, by: null, deviation: null })).reverse(),
     ...(stored ?? (mesh.id.startsWith('local-') ? [] : [mesh.original_version])).filter((v) => !v.plan_id || v.plan_id === planId).toSorted((a, b) => b.number - a.number).map((v): Row => ({ id: v.id, number: v.number, kind: v.kind, label: v.label, at: v.created_at, by: v.created_by?.full_name ?? null, deviation: v.deviation })),
   ];
+  // Everybody can go back to the version that the case has: that changes nothing for the others.
+  const whyNot = (id: string) => (id === mesh.current_version.id ? whyNotCorrect(mesh, id) : why);
   const compare = async (id: string) => {
     setComparing(id);
     await compareWith(mesh.id, id);
@@ -380,7 +382,7 @@ function Versions({ mesh, object, readOnly, stored, onStored, why }: { mesh: Mes
   return (
     <Section title="Versions" id="ws-versions" actions={!stored && !failed && !mesh.id.startsWith('local-') ? <Spinner size={13} label="Loading" /> : undefined}>
       {failed && <p className="mb-2 text-[13px] text-danger">The versions could not be loaded.</p>}
-      {why && !readOnly && rows.some((v) => v.id !== object.version_id && (object.locked || (v.kind !== 'simulated' && v.id !== base))) && <div className="mb-2"><WhyOff>{why}</WhyOff></div>}
+      {why && !readOnly && rows.some((v) => v.id !== object.version_id && (object.locked || (v.kind !== 'simulated' && v.id !== base && whyNot(v.id)))) && <div className="mb-2"><WhyOff>{why}</WhyOff></div>}
       <ul className="space-y-1">
         {rows.map((v) => {
           const shown = v.id === object.version_id;
@@ -396,7 +398,7 @@ function Versions({ mesh, object, readOnly, stored, onStored, why }: { mesh: Mes
                 {shown ? <span className="text-accent">Shown</span> : (
                   <>
                     <button type="button" disabled={comparing !== null} className="hover:text-text disabled:opacity-50" onClick={() => void compare(v.id)}>{comparing === v.id ? 'Comparing' : 'Compare'}</button>
-                    {!readOnly && v.id !== base && <button type="button" disabled={v.kind === 'simulated' ? object.locked : !!why} className="hover:not-disabled:text-text disabled:opacity-50" onClick={() => void restoreVersion({ id: v.id, kind: v.kind, number: v.number ?? 0 }, mesh.id)}>Use</button>}
+                    {!readOnly && v.id !== base && <button type="button" disabled={v.kind === 'simulated' ? object.locked : !!whyNot(v.id)} className="hover:not-disabled:text-text disabled:opacity-50" onClick={() => void restoreVersion({ id: v.id, kind: v.kind, number: v.number ?? 0 }, mesh.id)}>Use</button>}
                     {!readOnly && v.id === base && <button type="button" disabled={object.locked} className="hover:not-disabled:text-text disabled:opacity-50" onClick={() => resetToReconstruction(mesh.id)}>Use here</button>}
                   </>
                 )}

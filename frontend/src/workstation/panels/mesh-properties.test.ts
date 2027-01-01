@@ -11,7 +11,7 @@ import { addStep, openBench, place, shownIn, structure } from '../state/edit.fix
 import { beforeFolding, measureObject, resetMeasures } from '../state/measures';
 import { checkSurface } from '../state/mesh-tools';
 import { commitCorrection } from '../state/operations';
-import { changeStage, currentStage, planData, undo } from '../state/plan';
+import { changeStage, currentStage, planData, undo, usePlan } from '../state/plan';
 import { setView, view } from '../state/view';
 import { MeshProperties } from './mesh-properties';
 import { markupOf, wordsOf } from './panel.fixtures';
@@ -293,6 +293,21 @@ describe('a surface that only the owner may change', () => {
     expect(CHANGING.flatMap(isOff)).toEqual(CHANGING.map(() => true));
     expect([isOff('Extrude'), isOff('Delete triangles'), isOff('Use')]).toEqual([[true], [true], [true]]);
     expect([isOff('Check surface'), isOff('Make separate structure'), isOff('Split into loose parts'), isOff('Create mask from surface')]).toEqual([[false], [false], [false], [false]]);
+  });
+
+  it('can be given back the version that the case has, unless the structure is locked', async () => {
+    // A correction of somebody who may not make it any more: it is only in the plan, and the case still has version 1.
+    await open({ owner_only: true }, 'edit');
+    await session().meshes.put('local-smooth', icosphere(10.5, 8));
+    usePlan.setState(({ document: { data } }) => ({ document: { corrected: { tumor: 'local-smooth' }, data: { ...data, stages: data.stages.map((stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, version_id: 'local-smooth' })) })) } } }));
+    expect([isOff('Repair'), isOff('Use')]).toEqual([[true], [false]]);
+    const lock = (locked: boolean) => changeStage('Lock', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, locked })) }));
+    lock(true);
+    expect(isOff('Use')).toEqual([true]);
+    lock(false);
+    press('Use');
+    await settle();
+    expect([shownIn(currentStage().id, 'tumor')!.version_id, usePlan.getState().document.corrected]).toEqual(['tumor-v1', { tumor: 'tumor-v1' }]);
   });
 
   it('can be changed by everybody in a step that has changed it already: only the plan has that', async () => {

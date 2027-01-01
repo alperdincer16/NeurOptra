@@ -356,13 +356,13 @@ export async function restoreVersion(version: Pick<MeshVersion, 'id' | 'kind' | 
   const { name } = mesh;
   if (version.kind === 'simulated' && object.locked) return sayLocked(object);
   if (version.kind === 'simulated') return placeInStep(`Show version ${version.number} of ${name}`, { mesh_id: meshId, version_id: version.id });
-  if (mustNotCorrect(mesh)) return;
+  if (mustNotCorrect(mesh, version.id)) return;
   const replaced = baseVersion(meshId);
   await busy('Restoring the version', async () => {
     await session().meshes.load({ id: version.id, triangle_count: 0 }, 0);
     // A stroke or an undo that came while the version was loaded is not wiped out.
     if (replaced && baseVersion(meshId) !== finalId(replaced)) throw new Error(CHANGED);
-    if (mustNotCorrect(findMesh(meshId) ?? mesh)) return;
+    if (mustNotCorrect(findMesh(meshId) ?? mesh, finalId(version.id))) return;
     replaceReconstruction(meshId, finalId(version.id), `Restore version ${version.number} of ${name}`);
     const shown = stageObjectOf(meshId);
     if (!shown || shown.version_id === baseVersion(meshId)) return;

@@ -4,19 +4,31 @@ import { api } from '@/lib/api/client';
 import type { Mesh, StageObject, Trajectory } from '@/lib/api/types';
 import { session } from '../session';
 import { shownScene } from '../views/panes';
-import { findMesh, isReserved, OWNER_ONLY, putMesh, useCase } from './case';
+import { findMesh, isReserved, OWNER_ONLY, putMesh, useCase, whyNotDelete } from './case';
 import { sayLocked } from './edit';
 import { finalId } from './ids';
 import { changeObject, changeStage, currentStage, planData, stageObjectOf } from './plan';
 import { isOutdated, newId, now, startingVersion, updateObject } from './plan-data';
-import { baseVersion, commit, contextFor, busy, replaceReconstruction } from './operations';
+import { baseVersion, commit, contextFor, busy, pending, replaceReconstruction } from './operations';
 import { whyNotEverywhere } from './protected';
-import { CHANGED, stepHere } from './target';
+import { CHANGED, objectIn, stepHere } from './target';
 import { setView, view } from './view';
 
 export const setVisible = (meshIds: string[], visible: boolean): void =>
   changeStage(visible ? 'Show' : 'Hide', (stage) => meshIds.reduce((s, id) => updateObject(s, id, { visible }), stage));
 export const setObject = (meshId: string, change: Partial<StageObject>, label: string): void => changeObject(label, meshId, change, { merge: `${label}:${meshId}` });
+/** Locks a structure in the step that is shown, or unlocks it. What a tool still holds back was done before, so it is stored first. */
+export async function setLocked(meshId: string, locked: boolean): Promise<void> {
+  const here = stepHere();
+  try {
+    if (locked && pending.current) await pending.current.finish();
+    const step = here();
+    // Pressed a second time while it waited, it changes nothing any more.
+    if (objectIn(step, meshId)?.locked !== locked) changeStage(locked ? 'Lock' : 'Unlock', (stage) => updateObject(stage, finalId(meshId), { locked }), { stageId: step.id });
+  } catch (error) {
+    toast.error('The structure was not locked', error);
+  }
+}
 
 export function selectMesh(meshId: string | null): void {
   if (view().selectedMesh !== meshId) setView({ selectedMesh: meshId });
@@ -94,7 +106,7 @@ export async function removeObject(meshId: string): Promise<void> {
 }
 /** Deletes a surface with all its versions from the case. */
 export async function deleteFromCase(mesh: Mesh): Promise<void> {
-  const why = whyNotEverywhere(mesh) ?? (isReserved(mesh) ? OWNER_ONLY : null);
+  const why = whyNotEverywhere(mesh) ?? whyNotDelete(mesh);
   if (why) return void toast.info(`“${mesh.name}” cannot be deleted`, { description: why });
   const ok = await confirm({
     title: `Delete “${mesh.name}” from the case?`,

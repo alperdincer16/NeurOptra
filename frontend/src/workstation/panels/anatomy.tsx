@@ -12,11 +12,11 @@ import { pathLength } from '@/lib/vec';
 import { useImages, useMeshes } from '../hooks';
 import { alignmentWarning, placeNote } from '../state/alignment';
 import { SEE_THROUGH, tissueOf } from '../state/anatomy';
-import { fromImages, isReserved, OWNER_ONLY, useCase } from '../state/case';
+import { fromImages, isReserved, OWNER_ONLY, useCase, whyNotDelete } from '../state/case';
 import { isEstimated } from '../state/kept';
 import { changeData, changeStage, isSimulated, usePlan, useStage } from '../state/plan';
 import {
-  deleteFromCase, duplicateObject, focusOn, preferTrajectory, regroupMesh, removeObject, removeTrajectory, renameMesh, selectMesh, setObject, setVisible, toggleIsolate, updateTrajectory,
+  deleteFromCase, duplicateObject, focusOn, preferTrajectory, regroupMesh, removeObject, removeTrajectory, renameMesh, selectMesh, setLocked, setObject, setVisible, toggleIsolate, updateTrajectory,
 } from '../state/objects';
 import { loadTract, setTractView, useTracts, DEFAULT_TRACT_VIEW } from '../state/tracts';
 import { goToReview, unconfirmed, unconfirmedWords } from '../state/review';
@@ -310,6 +310,7 @@ function StructureRow({ mesh, object }: { mesh: Mesh; object: StageObject }) {
   const place = useCase(useShallow((s) => placeNote(mesh, source, s.segmentations, s.series)));
   const reserved = useCase(() => isReserved(mesh));
   const kept = reserved ? OWNER_ONLY : undefined;
+  const stays = useCase(() => whyNotDelete(mesh)) ?? undefined;
   const items: MenuItem[] = [
     { label: isolated?.includes(mesh.id) ? 'Show the others again' : 'Isolate', onSelect: () => toggleIsolate(mesh.id) },
     { label: 'Center in 3D', onSelect: () => focusOn(mesh.id) },
@@ -322,7 +323,7 @@ function StructureRow({ mesh, object }: { mesh: Mesh; object: StageObject }) {
     ...(mesh.origin === 'simulation' ? [] : [{ label: 'Move to a group …', disabled: readOnly || reserved, description: kept, onSelect: () => setMoving(true) } satisfies MenuItem]),
     { kind: 'separator' },
     { label: 'Remove from this step', disabled: readOnly || object.locked, onSelect: () => void removeObject(mesh.id) },
-    ...(mesh.origin === 'simulation' ? [] : [{ label: 'Delete from the case', danger: true, disabled: readOnly || object.locked || reserved, description: kept, onSelect: () => void deleteFromCase(mesh) } satisfies MenuItem]),
+    ...(mesh.origin === 'simulation' ? [] : [{ label: 'Delete from the case', danger: true, disabled: readOnly || object.locked || !!stays, description: stays, onSelect: () => void deleteFromCase(mesh) } satisfies MenuItem]),
   ];
   const choose = () => selectMesh(selected ? null : mesh.id);
   return (<>
@@ -332,7 +333,7 @@ function StructureRow({ mesh, object }: { mesh: Mesh; object: StageObject }) {
       <span onClick={(e) => e.stopPropagation()} className="flex items-center px-0.5"><ColorPicker value={object.color} label={`Color of ${mesh.name}`} onChange={(color) => setObject(mesh.id, { color }, 'Change color')} /></span>
       <EditableName value={mesh.name} editing={editing} onEditing={(on) => !readOnly && !reserved && setEditing(on)} onChange={(name) => void renameMesh(mesh, name)} pressed={selected} onPress={choose} className={clsx(!object.visible && 'text-faint')} />
       <span className={clsx('flex shrink-0', !object.locked && WHILE_USED)}>
-        <button type="button" aria-label={`${object.locked ? 'Unlock' : 'Lock'} ${mesh.name}`} aria-pressed={object.locked} title={object.locked ? 'Locked: tools cannot change it' : 'Lock against changes'} onClick={(e) => { e.stopPropagation(); setObject(mesh.id, { locked: !object.locked }, object.locked ? 'Unlock' : 'Lock'); }} className={clsx('flex size-5 items-center justify-center rounded-sm hover:text-text', object.locked ? 'text-warn' : 'text-faint')}>
+        <button type="button" aria-label={`${object.locked ? 'Unlock' : 'Lock'} ${mesh.name}`} aria-pressed={object.locked} title={object.locked ? 'Locked: tools cannot change it' : 'Lock against changes'} onClick={(e) => { e.stopPropagation(); void setLocked(mesh.id, !object.locked); }} className={clsx('flex size-5 items-center justify-center rounded-sm hover:text-text', object.locked ? 'text-warn' : 'text-faint')}>
           {object.locked ? <Lock size={13} /> : <LockOpen size={13} />}
         </button>
       </span>

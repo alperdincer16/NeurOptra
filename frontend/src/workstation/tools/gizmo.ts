@@ -178,7 +178,9 @@ export class GizmoDrag {
       const mm = this.view.mmPerPixel(frame.pivot);
       const { right, up } = this.view.axes;
       const delta = add(scale(right, (p.x - this.at.x) * mm), scale(up, -(p.y - this.at.y) * mm));
-      return { matrix: translation(delta), text: `${Math.hypot(...delta).toFixed(1)} mm` };
+      const length = Math.hypot(...delta);
+      const moved = snap ? Math.round(length) : length;
+      return { matrix: translation(scale(delta, length ? moved / length : 0)), text: `${moved.toFixed(1)} mm` };
     }
     const center = this.view.project(frame.pivot);
     const factor = handle.kind === 'scale'

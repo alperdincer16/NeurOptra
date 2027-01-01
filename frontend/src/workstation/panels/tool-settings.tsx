@@ -246,7 +246,7 @@ function TransformSettings() {
         <Apply disabled={size === 100} onClick={() => { act('Scale', (f) => scaling(f, null, size / 100)); setSize(100); }}>Scale</Apply>
       </div>
       {!isIdentity(object.transform) && <Apply onClick={() => resetTransform(object.mesh_id)}>Back to original position</Apply>}
-      <Note>Moving anatomy is a simulation. {first ? 'The first step keeps the anatomy as it was reconstructed, so a new step opens for it. The structure is marked as simulated there' : 'The structure is marked as simulated in this step'} and in reports.</Note>
+      <Note>Moving anatomy is a simulation. {first ? 'The first step stays as it is, so a new step opens for it. The structure is marked as simulated there' : 'The structure is marked as simulated in this step'} and in reports.</Note>
     </>
   );
 }

@@ -93,6 +93,7 @@ export const sourceLabel: Record<SegmentationMethod, string> = {
 
 /** What the server says as well when it refuses a change of such a surface */
 export const OWNER_ONLY = 'Only the owner of the case may change this surface.';
+export const OWNER_DELETES = 'Only the owner of the case can delete a surface that was built from its images.';
 
 /** "left_putamen" → "Left putamen", for structures missing from the catalogue. */
 export const humanize = (key: string): string => {

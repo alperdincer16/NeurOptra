@@ -129,7 +129,10 @@ export function redo(): string | null {
   const { past, future, document, status } = usePlan.getState();
   const entry = future[0];
   if (!entry) return null;
-  usePlan.setState({ document: keepStage(entry.before, document), past: [...past, { ...entry, before: document }], future: future.slice(1), status: next(status) });
+  // A step that the change opens is shown again, as when the change was made.
+  const { stages, active_stage_id: shown } = entry.before.data;
+  const opens = stages.some(({ id }) => id === shown && !document.data.stages.some((stage) => stage.id === id));
+  usePlan.setState({ document: opens ? entry.before : keepStage(entry.before, document), past: [...past, { ...entry, before: document }], future: future.slice(1), status: next(status) });
   return entry.label;
 }
 

@@ -9,7 +9,7 @@ import { IDENTITY } from '@/lib/vec';
 import { openBench, resetBench, serveSurface } from './analysis.fixtures';
 import { useCase } from './case';
 import { clearLive, live } from '../engine/live';
-import { compareWith, isInexact, measureObject, overlapNote, resections, REPLACED_NOTICE, resetMeasures, showHeat, sizeOf, useMeasures, type Size } from './measures';
+import { compareWith, isInexact, measureObject, overlapNote, resections, REPLACED_NOTICE, resetMeasures, RESIZED_NOTICE, showHeat, SIZE_UNKNOWN_NOTICE, sizeOf, useMeasures, type Size } from './measures';
 import { subdivideMesh } from './mesh-tools';
 import { applyIds, changeData, changeObject, currentStage, planData, resetPlan, undo, usePlan } from './plan';
 import { initialPlanData, insertStage, updateStage } from './plan-data';
@@ -22,7 +22,7 @@ vi.mock('../session', async (original) => {
 });
 
 const mesh = (id: string, structure: string, versionId: string, more: Partial<Mesh> = {}): Mesh =>
-  ({ id, name: id, structure, plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: versionId, sha256: '' }, original_version: { id: `${id}-v1`, sha256: '' }, ...more }) as unknown as Mesh;
+  ({ id, name: id, structure, plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: versionId, sha256: '' }, original_version: { id: `${id}-v1`, sha256: '' }, reconstruction_ids: [`${id}-v1`, versionId], ...more }) as unknown as Mesh;
 const size = (ml: number, overlapMl = 0): Size => ({ areaMm2: 0, volumeMm3: ml * 1000, overlapMm3: overlapMl * 1000 });
 /** Version 1 of the tumor has 20 mL. The plan resects it to 4 mL. Version 2, 30 mL, came later. */
 const SIZES: Record<string, Size> = { 'tumor-v1': size(20), 'tumor-v2': size(30), 'tumor-resected': size(4) };
@@ -64,10 +64,12 @@ describe('extent of resection in a step', () => {
   it('is the same when an older plan has the tumor resized in its first step', () => {
     useCase.setState({ meshes: [mesh('brain', 'brain', 'brain-v1'), mesh('tumor', 'tumor', 'tumor-v1')] });
     const TWICE = [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1];
-    const sizes = { ...SIZES, [`tumor-v1|${TWICE.map((v) => v.toFixed(5)).join(',')}`]: size(40), 'tumor-resected': size(8) };
+    const sizes = { ...SIZES, 'tumor-resected': size(8) };
     const shownAs = (data: PlanData, step: number, change: { version_id?: string; transform?: number[] }) =>
       updateStage(data, data.stages[step].id, (s) => ({ ...s, objects: s.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, ...change } : o)) }));
-    const data = shownAs(plan(), 0, { transform: TWICE });
+    const resected = { id: 'resect', type: 'resect', label: '', at: '', params: {}, metrics: [], changes: [{ mesh_id: 'tumor', before_version_id: 'tumor-v1', after_version_id: 'tumor-resected' }] };
+    const resized = shownAs(plan(), 0, { transform: TWICE });
+    const data = updateStage(resized, resized.stages[1].id, (s) => ({ ...s, operations: [resected] }));
     const row = (d: PlanData, step: number) => resections(d, d.stages[step], sizes).rows[0];
     // The original is what was segmented, and the first step has removed nothing.
     expect(row(data, 0)).toMatchObject({ originalMm3: 20000, residualMm3: 20000, extent: 0, replaced: false });
@@ -75,6 +77,19 @@ describe('extent of resection in a step', () => {
     expect(row(data, 1)).toMatchObject({ originalMm3: 20000, residualMm3: 4000, extent: 0.8 });
     // A later step can have it back in its own size, or in the other one still.
     for (const transform of [IDENTITY, TWICE]) expect(row(shownAs(data, 1, { version_id: 'tumor-v1', transform }), 1)).toMatchObject({ originalMm3: 20000, residualMm3: 20000, extent: 0 });
+  });
+
+  it('is not given for a resized tumor when no step of the plan has made the surface that is shown', () => {
+    useCase.setState({ meshes: [mesh('brain', 'brain', 'brain-v1'), mesh('tumor', 'tumor', 'tumor-v2')] });
+    const shownAs = (data: PlanData, change: { version_id?: string; transform?: number[] }) =>
+      updateStage(data, data.stages[1].id, (s) => ({ ...s, objects: s.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, ...change } : o)) }));
+    const TWICE = [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1];
+    const row = (change: { version_id?: string; transform?: number[] }) => rows(shownAs(plan(), change), 1)[0];
+    // Without any resizing in the plan there is nothing to doubt.
+    expect(row({ version_id: 'tumor-resected' })).toMatchObject({ residualMm3: 4000, extent: 0.8 });
+    expect(row({ version_id: 'tumor-resected', transform: TWICE })).toMatchObject({ originalMm3: 20000, residualMm3: null, extent: null, resized: SIZE_UNKNOWN_NOTICE });
+    // A reconstruction has the size of the patient.
+    expect(row({ version_id: 'tumor-v2', transform: TWICE })).toMatchObject({ residualMm3: 30000, extent: 0, resized: RESIZED_NOTICE });
   });
 
   it('asks for the size of the first step\u2019s surface when it is not known', () => {

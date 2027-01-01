@@ -23,8 +23,11 @@ export function whyNotEverywhere(mesh: Mesh, versionId?: string): string | null 
   }
   return null;
 }
-/** Why the reconstruction of a structure cannot be corrected. Simulated steps can change it all the same, unless it is locked there. */
-export function whyNotCorrect(mesh: Mesh): string | null {
+/**
+ * Why the reconstruction of a structure cannot be corrected. Simulated steps can change it all the same, unless it is locked there.
+ * `versionId`: the version that would take its place. Going back to the one that the case has changes nothing for anybody else.
+ */
+export function whyNotCorrect(mesh: Mesh, versionId?: string): string | null {
   const { document } = usePlan.getState();
-  return whyNotChange(mesh) ?? whyNotEverywhere(mesh, document.corrected[mesh.id] ?? caseVersion(mesh, document)) ?? (isReserved(mesh) ? OWNER_ONLY : null);
+  return whyNotChange(mesh) ?? whyNotEverywhere(mesh, document.corrected[mesh.id] ?? caseVersion(mesh, document)) ?? (isReserved(mesh) && versionId !== mesh.current_version.id ? OWNER_ONLY : null);
 }

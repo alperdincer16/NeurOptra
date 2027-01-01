@@ -687,14 +687,22 @@ export function transformFrame(): GizmoFrame | null {
   if (moving) center = transformPoint(moving.matrix, center);
   return { pivot: pivot === 'cursor' ? view().cursor : center, ...(space === 'anatomical' ? ANATOMICAL : objectAxes(object.transform)), scalable: true };
 }
+const MOVING_REGION = 'Moving the region';
+/** Whether a region that was moved is still being stored. What is started on the surface from before it would end up in a step of its own. */
+function stillStoring(): boolean {
+  const storing = useBusy.getState().label === MOVING_REGION;
+  if (storing) toast.info('Please wait', { description: `“${MOVING_REGION}” is still running.` });
+  return storing;
+}
 /**
  * Applies a change in world coordinates to a structure or to some of its vertices, in the step and
  * on the surface the change was started on.
  */
 async function applyTransform(matrix: Matrix4Elements, label: string, { object, data, start }: Target, vertices: Uint32Array | undefined): Promise<void> {
+  if (isIdentity(matrix)) return; // nothing was moved
   const name = findMesh(object.mesh_id)?.name ?? 'structure';
   if (vertices?.length) {
-    await busy('Moving the region', () => commitEdit(object.mesh_id, transformRegion(inWorld(data, object.transform), vertices, matrix, options().transform.falloffMm), `${label} region of ${name}`, { type: 'transform-region', keepSelection: true, simulated: true, start, placed: IDENTITY }));
+    await busy(MOVING_REGION, () => commitEdit(object.mesh_id, transformRegion(inWorld(data, object.transform), vertices, matrix, options().transform.falloffMm), `${label} region of ${name}`, { type: 'transform-region', keepSelection: true, simulated: true, start, placed: IDENTITY }));
     return;
   }
   try {
@@ -706,6 +714,7 @@ async function applyTransform(matrix: Matrix4Elements, label: string, { object, 
 }
 /** Applies a change in world coordinates to the object or its selected region. */
 export async function transformBy(matrix: Matrix4Elements, label: string): Promise<void> {
+  if (stillStoring()) return;
   const target = editable();
   if (target) await applyTransform(matrix, label, target, options().transform.target === 'selection' ? selectedVertices() : undefined);
 }
@@ -731,6 +740,7 @@ registerTool({
     const frame = transformFrame();
     const handle = frame && camera ? handleAt(frame, camera, p, p.touch) : null;
     if (!handle || !frame || !camera) return false;
+    if (stillStoring()) return;
     const target = editable();
     if (!target) return;
     const { object, data } = target;

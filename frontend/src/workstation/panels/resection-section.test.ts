@@ -6,9 +6,9 @@ import { box, flipped, icosphere } from '@/lib/geometry/testing/shapes';
 import { session } from '../session';
 import { openBench, resetBench } from '../state/analysis.fixtures';
 import { useCase } from '../state/case';
-import { measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, resections, resetMeasures, useMeasures } from '../state/measures';
+import { measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, resections, resetMeasures, RESIZED_NOTICE, SIZE_UNKNOWN_NOTICE, useMeasures } from '../state/measures';
 import { takeCurrentSurface } from '../state/objects';
-import { runOperation, updateFollowing } from '../state/operations';
+import { placeInStep, runOperation, updateFollowing } from '../state/operations';
 import { currentStage, planData } from '../state/plan';
 import { resect } from '../state/surgery';
 import { markupOf, wordsOf } from './panel.fixtures';
@@ -58,6 +58,30 @@ describe('extent of resection of a tumor whose parts share space', () => {
     const { sizes } = useMeasures.getState();
     const [row] = resections(planData(), currentStage(), sizes).rows;
     expect(row.extent! / ((Math.PI * 4 * 20) / 12_000)).toBeCloseTo(1, 1);
+  });
+});
+
+describe('extent of resection of a tumor that was resized by hand', () => {
+  const TWICE = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1];
+  it('says so beside figures in the size that was reconstructed', async () => {
+    await openBench({ tumor: icosphere(10, 5) });
+    const before = await said();
+    expect(before).not.toContain(RESIZED_NOTICE);
+    placeInStep('Scale Tumor', { mesh_id: 'tumor', transform: TWICE });
+    const scaled = await said();
+    expect(scaled).toContain(RESIZED_NOTICE);
+    expect(scaled.replace(` ${RESIZED_NOTICE}`, '')).toBe(before);
+  });
+
+  it('shows a dash for what nothing tells, and not that it is being computed', async () => {
+    await openBench({ tumor: icosphere(10, 5) });
+    placeInStep('Scale Tumor', { mesh_id: 'tumor', transform: TWICE });
+    await session().meshes.put('from-elsewhere', icosphere(8, 5));
+    placeInStep('Show version 2 of Tumor', { mesh_id: 'tumor', version_id: 'from-elsewhere', transform: TWICE });
+    const text = await said();
+    expect(text).toContain(SIZE_UNKNOWN_NOTICE);
+    expect(text).toMatch(/Tumor ?– ?Original/i);
+    expect(text).not.toContain('%');
   });
 });
 

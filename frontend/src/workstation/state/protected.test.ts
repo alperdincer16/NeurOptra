@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
 import type { Case, FlapPose, Mesh, StageObject } from '@/lib/api/types';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
+import { OWNER_DELETES } from '@/lib/labels';
 import { translation } from '@/lib/vec';
 import { clearLive, live } from '../engine/live';
 import { session } from '../session';
 import { resetTransform } from '../tools/edit';
-import { OWNER_ONLY, useCase } from './case';
+import { OWNER_ONLY, useCase, whyNotDelete } from './case';
 import { correctable, editable, setSelection } from './edit';
 import { addStep, openBench, place, showStep, shownIn, structure } from './edit.fixtures';
 import { previewFold } from './flaps';
@@ -178,6 +179,33 @@ describe('a correction, which every step that shows the reconstruction gets', ()
     expect(planData().stages.map((s) => s.objects[0].version_id)).toEqual([usePlan.getState().document.corrected.tumor, 'tumor-cut']);
   });
 
+  it('is kept when that step is on the screen by the time it is stored', async () => {
+    await open();
+    const [first, second] = planData().stages;
+    await session().meshes.put('tumor-cut', smaller);
+    place(second.id, 'tumor', { version_id: 'tumor-cut' });
+    const { meshes } = session();
+    const put = meshes.put.bind(meshes);
+    vi.spyOn(meshes, 'put').mockImplementation(async (...given) => {
+      showStep(second.id);
+      await put(...given);
+    });
+    await smoothMesh('taubin', 5, 0.5);
+    expect(toast.error).not.toHaveBeenCalled();
+    const { corrected } = usePlan.getState().document;
+    expect(corrected.tumor).toMatch(/^local-/);
+    expect(planData().stages.map((s) => s.objects[0].version_id)).toEqual([corrected.tumor, 'tumor-cut']);
+    // The step that shows the reconstruction still has a say, whatever is on the screen.
+    showStep(first.id);
+    vi.mocked(meshes.put).mockImplementation(async (...given) => {
+      await put(...given);
+      lock('tumor', true, first.id);
+      showStep(second.id);
+    });
+    await expect(commitCorrection('tumor', tumor, 'Smooth')).rejects.toThrow(`This structure is locked in the step “${first.name}”. Unlock it there to change it.`);
+    expect(usePlan.getState().document.corrected).toEqual(corrected);
+  });
+
   it('is not asked for by what one step does for itself', async () => {
     await open();
     setSelection(currentStage().objects[0], { mode: 'face', elements: Uint32Array.of(0, 1, 2) });
@@ -250,5 +278,16 @@ describe('a surface that only the owner of the case may change', () => {
     await deleteFromCase(mesh);
     expect(told().map(([title, more]) => [title, more?.description])).toEqual([['The name was not saved', OWNER_ONLY], ['The group was not saved', OWNER_ONLY], ['“Tumor” cannot be deleted', OWNER_ONLY]]);
     expect(useCase.getState().meshes[0]).toBe(mesh);
+  });
+
+  it('is deleted by nobody else either when it was built from the images, also without that mark', async () => {
+    await open('edit');
+    const [built, plate] = [structure('tumor', { origin: 'imaging' }), structure('nodule', { origin: 'imported' })];
+    const refused = () => [built, plate].map(whyNotDelete);
+    expect(refused()).toEqual([OWNER_DELETES, null]);
+    await deleteFromCase(built);
+    expect(told()).toEqual([['“Tumor” cannot be deleted', { description: OWNER_DELETES }]]);
+    useCase.setState({ case: { id: 'case', permission: 'owner' } as Case });
+    expect(refused()).toEqual([null, null]);
   });
 });

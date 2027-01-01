@@ -248,14 +248,17 @@ describe('a case that can no longer be changed', () => {
 });
 
 describe('a correction of a surface that the owner has kept to themselves meanwhile', () => {
-  it('is refused in the words of the server, and stays in the plan until the user takes it back', async () => {
+  it('is refused with the name of the structure and what can be done, and stays in the plan until the user takes it back', async () => {
     const id = await open(server.anatomy('skull', 'Skull'));
     const { ApiError } = await import('@/lib/api/client');
     server.state.before = (request) => (request === 'POST /meshes/skull/versions' ? new ApiError(403, 'owner_only', OWNER_ONLY) : undefined);
     await commitCorrection('skull', shape('smoothed'), 'Smooth');
     note('Mine');
     await autosave();
-    expect(usePlan.getState()).toMatchObject({ status: 'failed', saveError: OWNER_ONLY, retrying: false });
+    expect(usePlan.getState()).toMatchObject({
+      status: 'failed', retrying: false,
+      saveError: '“Skull” cannot be saved as you corrected it. Only the owner of the case may change this surface now. Undo the correction, or use the earlier version in the list of versions.',
+    });
     // Nobody lost access to the case, and nothing that was drawn.
     expect(useCase.getState()).toMatchObject({ readOnly: false, ended: null });
     expect([usePlan.getState().document.corrected.skull, currentStage().notes, hasUnsaved()]).toEqual([shownVersion('skull'), 'Mine', true]);

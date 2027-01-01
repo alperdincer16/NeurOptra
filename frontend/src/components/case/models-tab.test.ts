@@ -101,6 +101,10 @@ describe('a model that its owner keeps', () => {
     for (const name of ['Skull', 'Plate']) for (const entry of ['Rename', 'Delete model']) expect(others[name].menu[entry]).toMatchObject({ disabled: true, description: 'Only the owner of the case may change this surface.' });
     for (const entry of ['Rename', 'Delete model']) expect(others.Tumor.menu[entry]).toMatchObject({ disabled: false, description: undefined });
     expect(others.Skull.menu.Export?.disabled).toBeFalsy();
+    // The server lets nobody else delete what was built from the images.
+    const built = (await rowsOf([modelOf('Brain')], { isOwner: false })).Brain.menu;
+    expect(built['Delete model']).toMatchObject({ disabled: true, description: 'Only the owner of the case can delete a surface that was built from its images.' });
+    expect(built.Rename).toMatchObject({ disabled: false });
     expect(detailsOf(kept)).toMatch(/Only the owner of the case may change this surface\. Others can still use it in their plans\./);
     expect(detailsOf(modelOf('Skull'))).not.toMatch(/Only the owner/);
   });

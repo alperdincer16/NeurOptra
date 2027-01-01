@@ -7,7 +7,7 @@ import { Badge, Button, Checkbox, confirm, Dialog, EmptyState, IconButton, KindB
 import { api, ApiError } from '@/lib/api/client';
 import type { Mesh, MeshVersion, Tractogram } from '@/lib/api/types';
 import { formatCount, formatMeasure, formatMm, formatPercent, formatRelative, plural } from '@/lib/format';
-import { originLabel, OWNER_ONLY, sourceLabel } from '@/lib/labels';
+import { originLabel, OWNER_DELETES, OWNER_ONLY, sourceLabel } from '@/lib/labels';
 import { queries } from '@/lib/queries';
 import { loadResource, refreshResources, setResource, useResource, type Query } from '@/lib/resource';
 import { describeSeries } from '@/lib/series';
@@ -107,7 +107,7 @@ function Row({ item, mesh, mayEdit, isOwner, selected, onSelect, onExport }: Cas
     { label: 'Export', icon: <Download size={15} aria-hidden />, onSelect: onExport },
     { label: 'Rename', icon: <Pencil size={15} aria-hidden />, disabled: !mayEdit || reserved, description: mayEdit && reserved ? OWNER_ONLY : undefined, onSelect: () => setRenaming(true) },
     { kind: 'separator' },
-    { label: 'Delete model', icon: <Trash2 size={15} aria-hidden />, danger: true, disabled: !mayEdit || !couldDelete, description: couldDelete ? archivedReason(item) : mayEdit && reserved ? OWNER_ONLY : undefined, onSelect: () => void remove() },
+    { label: 'Delete model', icon: <Trash2 size={15} aria-hidden />, danger: true, disabled: !mayEdit || !couldDelete, description: couldDelete ? archivedReason(item) : !mayEdit ? undefined : reserved ? OWNER_ONLY : OWNER_DELETES, onSelect: () => void remove() },
   ];
 
   return (

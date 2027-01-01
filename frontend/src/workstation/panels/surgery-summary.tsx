@@ -12,7 +12,7 @@ import { findMesh, useCase } from '../state/case';
 import { distanceMeaning, distanceSetup, distanceText, distanceTone, fiberText, groupDistances, isKept, keepDistance, keptAs, measureDistances, openMeaning, useDistances, type StepDistance } from '../state/distances';
 import { exposureKey, keepExposure, measureExposure, useExposure } from '../state/exposure';
 import { isEstimated } from '../state/kept';
-import { measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, resections, useMeasures } from '../state/measures';
+import { measureObject, OVERLAP_NOTICE, REPLACED_NOTICE, resections, SIZE_UNKNOWN_NOTICE, useMeasures } from '../state/measures';
 import { meshOptions } from '../state/operations';
 import { currentSurfaceFor, setVisible, takeCurrentSurface } from '../state/objects';
 import { usePlan, useStage } from '../state/plan';
@@ -68,11 +68,12 @@ function ExtentSection() {
             <div key={r.meshId} className="text-[13px]">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="flex min-w-0 items-center gap-1.5"><span className="size-2 shrink-0 rounded-full" style={{ background: r.color }} /><span className="truncate font-medium">{r.name}</span></span>
-                <span className="num text-sm font-semibold">{extent ?? (r.originalMm3 === null ? '–' : '…')}</span>
+                <span className="num text-sm font-semibold">{extent ?? (r.originalMm3 === null || r.resized === SIZE_UNKNOWN_NOTICE ? '–' : '…')}</span>
               </div>
               <div role="img" aria-label={extent === null ? 'Extent of resection unknown' : `${extent.replace('> ', 'More than ').replace('< ', 'Less than ')} resected`} className="mt-1 h-1.5 overflow-hidden rounded-full bg-sunken"><div className="h-full bg-sim" style={{ width: `${(r.extent ?? 0) * 100}%` }} /></div>
               <div className="mt-1.5 flex justify-between text-xs text-dim"><span>Original <span className="num text-text">{r.originalMm3 === null ? 'open surface' : formatVolume(r.originalMm3)}</span></span><span className="text-sim">Residual <span className="num">{r.residualMm3 === null ? '–' : formatVolume(r.residualMm3)}</span></span></div>
               {r.overlapping && <p className="mt-1 text-xs text-warn">{OVERLAP_NOTICE}</p>}
+              {r.resized && <p className="mt-1 text-xs text-warn">{r.resized}</p>}
               {r.replaced && <p className="mt-1 text-xs text-warn">{REPLACED_NOTICE}</p>}
               {r.replaced && !readOnly && currentSurfaceFor(r.meshId) && <Button size="sm" className="mt-1.5" onClick={() => void takeCurrentSurface(r.meshId)}>Use the current surface</Button>}
             </div>

@@ -212,6 +212,23 @@ def test_the_table_says_what_a_plan_has_moved_or_resized(planned):
     ]
 
 
+def test_the_table_gives_a_resection_in_the_size_that_was_reconstructed(planned):
+    """Resizing a tumor by hand is no resection, and the operation took it in the size that it had then."""
+    _, second, last = planned.data["stages"]
+    last["operations"][0]["hand"] = [{"mesh_id": planned.tumor["id"], "transform": placed(scale=2)}]
+    resized = "(in its size before it was resized by hand)"
+    rows = [row for row in rows_of(planned) if row["Kind"] == "Resection"]
+    assert short(rows, "Label", "Value", "Anatomy") == [
+        f"Falx tumor: Volume at the start {resized} | 8.0 | Original",
+        f"Falx tumor: Volume left {resized} | 0.25 | Simulated",
+        f"Falx tumor: Extent of resection {resized} | 96.875 | Simulated",
+    ]
+    # The step before was changed since. Nothing tells how large the tumor was when it was resected.
+    del last["operations"][0]["hand"]
+    second["objects"][0]["transform"] = placed(scale=2)
+    assert not [row for row in rows_of(planned) if row["Kind"] == "Resection"]
+
+
 def test_the_table_does_not_say_that_all_is_gone_while_something_is_left(planned):
     """The report says "> 99%" then. Rounded to four digits the number would be 100."""
     crumb = cuboid((0, 0, 0), (0.1, 0.1, 0.1))

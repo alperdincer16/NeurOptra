@@ -2,6 +2,7 @@
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
 import { api, ApiError, isJobActive, waitForJob } from '@/lib/api/client';
+import { OWNER_DELETES, OWNER_ONLY } from '@/lib/labels';
 import { maskEdits } from '../masks/edits';
 import { refreshRows, removedHere } from '../masks/rows';
 import { finalId } from './ids';
@@ -51,9 +52,12 @@ export function fromImages(mesh: Mesh): Mesh | undefined {
 }
 export const findSeries = (id: string | null): Series | undefined => useCase.getState().series.find((series) => series.id === id);
 
-export { OWNER_ONLY } from '@/lib/labels';
+export { OWNER_ONLY };
 /** Whether the owner of the case has kept a surface to themselves, and this person is somebody else. */
 export const isReserved = (mesh: Mesh): boolean => mesh.owner_only && useCase.getState().case?.permission !== 'owner';
+/** Why this person cannot delete a surface from the case. Null when they can. */
+export const whyNotDelete = (mesh: Mesh): string | null =>
+  isReserved(mesh) ? OWNER_ONLY : mesh.origin === 'imaging' && useCase.getState().case?.permission !== 'owner' ? OWNER_DELETES : null;
 
 /** Why a person can only view a case, in the words the server uses when it refuses a change. Null when they can change it. */
 export function onlyView(record: Pick<Case, 'permission' | 'status'>, role: string): string | null {

@@ -2,7 +2,7 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { toast } from '@/components/ui';
-import type { MeshVersion, PlanData, PlanStage, StageObject } from '@/lib/api/types';
+import type { Mesh, MeshVersion, PlanData, PlanStage, StageObject } from '@/lib/api/types';
 import { formatVolume } from '@/lib/format';
 import type { MeshQuality } from '@/lib/geometry/contract';
 import { transformMesh, type MeshData } from '@/lib/geometry/mesh';
@@ -67,11 +67,50 @@ export function volumeScale(m: number[]): number {
   return Math.abs(det - 1) < 1e-6 ? 1 : det;
 }
 /**
- * The first step keeps the anatomy as reconstructed, but an older plan can have a tumor resized there. By how
- * much the volume of what a step shows of it is another one for that reason, and not because of surgery.
+ * An operation takes a tumor as it is shown, and what it leaves has that size. By how much each surface that the plan
+ * shows of a tumor and its parts (`family`) is larger than it was reconstructed, because somebody had resized it by hand
+ * before an operation. Null where the plan does not tell.
  */
-export const resizedBefore = (first: Placed, shown: Placed): number =>
-  shown.version_id === first.version_id && volumeScale(shown.transform) === 1 ? 1 : volumeScale(first.transform);
+export function resizedBefore({ stages }: PlanData, meshes: Mesh[], family: ReadonlySet<string>): (versionId: string) => number | null {
+  const placed = stages.flatMap((stage) => [...stage.objects, ...stage.operations.flatMap((operation) => operation.hand ?? [])]);
+  if (!placed.some((o) => family.has(o.mesh_id) && o.transform && volumeScale(o.transform) !== 1)) return () => 1;
+  const known = new Map<string, number | null>(meshes.flatMap((m) => m.reconstruction_ids.map((id) => [id, 1] as const)));
+  for (const first of stages[0].objects) known.set(first.version_id, 1);
+  // What no step has made can come from another size.
+  const made = (versionId: string): number | null => known.get(versionId) ?? null;
+  const parents = new Map(meshes.map((m) => [m.id, m.parent_mesh_id]));
+  for (const [i, stage] of stages.entries()) {
+    if (!i) continue;
+    const base = stages.find((s) => s.id === stage.based_on?.stage_id) ?? stages[i - 1];
+    // A size that was changed since is not the one that the operations found.
+    const isSame = !stage.based_on || stage.based_on.updated_at === base.updated_at;
+    const shown = new Map(base.objects.map((o) => {
+      const scale = volumeScale(o.transform);
+      return [o.mesh_id, { made: made(o.version_id), scale: isSame || scale === 1 ? scale : null }];
+    }));
+    for (const { hand, changes } of stage.operations) {
+      for (const { mesh_id, reconstruction, version_id, transform } of hand ?? []) {
+        if (reconstruction || version_id) shown.set(mesh_id, { made: version_id ? made(version_id) : 1, scale: 1 });
+        const now = shown.get(mesh_id);
+        if (now && transform) shown.set(mesh_id, { ...now, scale: volumeScale(transform) });
+      }
+      const sizeNow = (meshId = ''): number | null => {
+        const now = shown.get(meshId);
+        return now?.made != null && now.scale !== null ? now.made * now.scale : null;
+      };
+      const [left, gone] = [true, false].map((stays) => changes.filter((c) => family.has(c.mesh_id) && !!c.after_version_id === stays));
+      // A part is as large as what it comes from. Parts that are joined have one size only if it was the same.
+      const sizes = left.map((c) => [c.before_version_id ? c.mesh_id : (parents.get(c.mesh_id) ?? ''), ...gone.map((other) => other.mesh_id)].map(sizeNow));
+      for (const [k, { mesh_id, after_version_id }] of left.entries()) {
+        const [size] = sizes[k];
+        const result = size !== null && sizes[k].every((other) => other !== null && Math.abs(other / size - 1) < 1e-6) ? size : null;
+        known.set(after_version_id!, result);
+        shown.set(mesh_id, { made: result, scale: 1 });
+      }
+    }
+  }
+  return made;
+}
 type Placed = Pick<StageObject, 'version_id' | 'transform'>;
 /**
  * A flap as it was cut, whose size is given: the fold stretches one side of it and changes its volume.
@@ -171,17 +210,24 @@ export interface Resection {
   replaced: boolean;
   /** Parts of the tumor are inside out, or overlap and count more than once, so that original or residual is not the space inside it */
   overlapping: boolean;
+  /** What to say of a tumor that was resized by hand, in this step or before */
+  resized?: string;
 }
 /** Said with original and extent of a tumor that is marked as `replaced`, and with the figures of such a plan in the comparison. */
 export const REPLACED_NOTICE = 'The first step of this plan shows another tumor surface than the case has now. Original and extent of resection refer to the surface in the first step.';
 /** Said with original, residual and extent of a tumor that is marked as `overlapping`. */
 export const OVERLAP_NOTICE = 'Parts of this tumor surface overlap or are inside out. Its volumes are not exact, and neither is the extent of resection.';
+/** Said with original, residual and extent of a tumor that was resized by hand. */
+export const RESIZED_NOTICE = 'This tumor was resized by hand, which is no resection. Original and residual volume are given in the size that was reconstructed.';
+/** Said instead of residual and extent when the plan does not tell in which size the tumor was operated on. */
+export const SIZE_UNKNOWN_NOTICE = 'This tumor was resized by hand, and the plan does not tell in which size it was operated on. Its residual volume and the extent of resection are not known.';
 
 /**
  * Reconstructed tumors, with what is left of them in a step. Separated parts count until they are
  * taken out. The original is what the plan started from, the surface in its first step; the report
  * and the comparison of plans use the same one, so the three agree for a plan whose tumor was
- * rebuilt or corrected elsewhere since. All figures are in the size that was reconstructed.
+ * rebuilt or corrected elsewhere since. All figures are in the size that was reconstructed: a tumor
+ * that somebody has made smaller by hand is not resected.
  */
 export function resections(data: PlanData, stage: PlanStage, sizes: Record<string, Size>): { rows: Resection[]; needed: Placed[] } {
   const meshes = useCase.getState().meshes;
@@ -199,14 +245,17 @@ export function resections(data: PlanData, stage: PlanStage, sizes: Record<strin
     const parts = stage.objects.filter((o) => family.has(o.mesh_id) && (o.visible || o.mesh_id === mesh.id));
     // The residual was made from the surface in the first step, not from whatever the case shows by now.
     const original = sized({ ...first, transform: IDENTITY });
-    const left = parts.map(sized);
+    const left = parts.map((o) => sized({ ...o, transform: IDENTITY }));
+    const before = resizedBefore(data, meshes, family);
+    const by = parts.map((o) => before(o.version_id));
     const originalMm3 = original?.volumeMm3 ?? null;
-    const residualMm3 = left.reduce<number | null>((sum, size, i) => (sum === null || size?.volumeMm3 == null ? null : sum + size.volumeMm3 / resizedBefore(first, parts[i])), 0);
+    const residualMm3 = left.reduce<number | null>((sum, size, i) => (sum === null || size?.volumeMm3 == null || by[i] === null ? null : sum + size.volumeMm3 / by[i]), 0);
     const extent = originalMm3 && residualMm3 !== null ? Math.min(1, Math.max(0, 1 - residualMm3 / originalMm3)) : null;
     const current = baseVersion(mesh.id);
     return [{
       meshId: mesh.id, name: mesh.name, color: first.color, originalMm3, residualMm3, extent,
       replaced: current !== null && finalId(current) !== finalId(first.version_id), overlapping: [original, ...left].some((size) => size && isInexact(size)),
+      ...(parts.some((o, i) => volumeScale(o.transform) !== 1 || by[i] !== 1) && { resized: by.includes(null) ? SIZE_UNKNOWN_NOTICE : RESIZED_NOTICE }),
     }];
   });
   return { rows, needed };

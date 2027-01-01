@@ -363,9 +363,15 @@ def _checks(
     series: Sequence[ImageSeries],
     case: Case,
     absent: Sequence[str],
+    unsized: Sequence[str],
 ) -> list[str]:
     """What has to be settled before anybody relies on this plan."""
     found = _out_of_date(content.steps)
+    if unsized:
+        found.append(
+            "Resized by hand, and the plan does not tell in which size surgery took place: "
+            f"{_listed(unsized)}. The residual volume and the extent of resection are not known."
+        )
     anatomy = [item for item in bases if not item.created]
     reviews: dict[str, list[str]] = {}
     for item in anatomy:
@@ -559,7 +565,7 @@ def gather(
         else:
             general.append(picture)
 
-    resections = figures.resections(content, meshes, volumes, doubled)
+    resections, unsized = figures.resections(content, meshes, volumes, doubled, simulated)
     origins = {mesh.id: mesh.origin for mesh in meshes}
     steps = [
         StepReport(
@@ -610,7 +616,7 @@ def gather(
         simulated=[value for value in content.measurements if value.simulated],
         structures=_structures(bases, content, placements, volumes),
         series=series,
-        checks=_checks(content, bases, series, case, _not_in_model(db, case, bases)),
+        checks=_checks(content, bases, series, case, _not_in_model(db, case, bases), unsized),
         limitations=limitations.listed(
             coarsest_mm=max((item.coarsest_mm for item in series), default=None),
             registered=any(item.position.startswith("Registered") for item in series),

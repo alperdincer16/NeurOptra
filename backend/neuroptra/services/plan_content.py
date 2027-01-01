@@ -144,6 +144,8 @@ class Operation:
     created: tuple[str, ...]
     removed: tuple[str, ...]
     placed: tuple[tuple[str, Any], ...] = ()  # mesh ids with the transforms set by hand before it
+    versions: tuple[tuple[str, str, str], ...] = ()  # of each: mesh id, version before it and after it
+    hand: tuple[tuple[str, str | None, float | None], ...] = ()  # set by hand before it, see ``_by_hand``
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +183,8 @@ class Step:
     objects: list[Placed] = field(default_factory=list)
     shows_solid: bool = False  # of a planned implant or corridor, also of one from an earlier step
     follows: int = 0  # the number of the first step before this one that is out of date
+    base: str = ""  # the id of the step that it was built on
+    base_kept: bool = True  # whether that one is still as it was then
 
     @property
     def doubt(self) -> str:
@@ -239,6 +243,12 @@ def read(data: Data) -> PlanContent:
             notes=_paragraphs(stage.get("notes")),
             outdated=_is_outdated(stages, number - 1),
         )
+        if isinstance(base := stage.get("based_on"), dict):
+            step.base = _text(base.get("stage_id"))
+            step.base_kept = any(
+                item.get("id") == base.get("stage_id") and item.get("updated_at") == base.get("updated_at")
+                for item in stages
+            )
         for item in _objects(stage.get("measurements")):
             if _is_new(seen, item, _SHOWN):
                 step.measurements.append(_measurement(item, step, stage, critical))
@@ -286,6 +296,13 @@ def _volume_scale(value: Any) -> float:
     """By how much a transform changes volumes."""
     scale = abs(float(np.linalg.det(_transform(value)[:3, :3])))
     return 1.0 if abs(scale - 1) < 1e-6 else scale
+
+
+def _by_hand(item: Data) -> tuple[str, str | None, float | None]:
+    """The mesh, the version chosen for it ("" for the reconstruction), and by how much it was resized."""
+    version = "" if item.get("reconstruction") is True else _text(item.get("version_id")) or None
+    scale = _volume_scale(item["transform"]) if "transform" in item else None
+    return _text(item.get("mesh_id")), version, scale
 
 
 def _is_moved(value: Any, since: Any = None) -> bool:
@@ -588,6 +605,11 @@ def _operation(item: Data, step: Step) -> Operation:
             for mark in _objects(item.get("hand"))
             if "transform" in mark
         ),
+        versions=tuple(
+            (change["mesh_id"], _text(change.get("before_version_id")), _text(change.get("after_version_id")))
+            for change in changes
+        ),
+        hand=tuple(_by_hand(mark) for mark in _objects(item.get("hand"))),
     )
 
 

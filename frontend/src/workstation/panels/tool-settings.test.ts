@@ -171,7 +171,7 @@ describe('the settings of the drill', () => {
 it('the settings of Transform say where the simulation begins', () => {
   const read = () => wordsOf(markupOf(createElement(ToolSettings)));
   setView({ tool: 'transform', selectedMesh: 'tumor' });
-  expect(read()).toContain('The first step keeps the anatomy as it was reconstructed, so a new step opens for it. The structure is marked as simulated there and in reports.');
+  expect(read()).toContain('The first step stays as it is, so a new step opens for it. The structure is marked as simulated there and in reports.');
   changeData('Add step', (data) => insertStage(data, data.stages[0].id, 'Resection', 'resection'));
   expect(read()).toContain('Moving anatomy is a simulation. The structure is marked as simulated in this step and in reports.');
 });

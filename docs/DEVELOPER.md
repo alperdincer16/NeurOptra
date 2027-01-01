@@ -212,12 +212,18 @@ Both compare it with the plan as it is by then (`state/target.ts`), also when sa
 meantime. They put the result into the step in which the tool was started, or into a new one after it
 (`startsStep()`), or refuse it when something the tool had read was changed. Everything else that waits
 between reading and writing the plan uses the same module. A tool works on the surface as it lies in the case,
-so that every length is in millimeters also for a structure that was scaled.
+so that every length is in millimeters also for a structure that was scaled. `resizedBefore()`
+(`state/measures.ts`) and the same walk on the server (`services/figures.py`) decide in which size a resection
+is measured: change them together.
 
-A tool that corrects the reconstruction uses `correctable()` instead. It also asks `whyNotCorrect()`
-(`state/protected.ts`), which knows the locks of the other steps and the surfaces that only the owner may
-change. `commit()` refuses what is locked in its step, and puts a simulated change of the first step into a new
-one. A position or a version that is set by hand goes through `placeInStep()`.
+A tool that corrects the reconstruction uses `correctable()` instead. It also asks `whyNotCorrect(mesh,
+versionId)` (`state/protected.ts`), which knows the locks of the steps that show the reconstruction and the
+surfaces that only the owner may change; the version that the case has can always be used. `commit()` refuses
+what is locked in its step, and puts a simulated change of the first step into a new one. A position or a
+version that is set by hand goes through `placeInStep()`. A lock is set with `setLocked()`
+(`state/objects.ts`), which stores strokes that are still held back first. When the server refuses to take a
+stored correction back, `bring()` (`state/corrections.ts`) leaves it in the case and stores the plan as it is
+shown.
 
 ### A geometry operation
 

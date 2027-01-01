@@ -32,7 +32,7 @@ vi.mock('../state/workspace', async (original) => ({
 
 /** The tumor of the case, with the surface it has now. The plan was made with `tumor-v1`. */
 const tumor = (version: string): Mesh =>
-  ({ id: 'tumor', name: 'Tumor', structure: 'tumor', plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, original_version: { id: 'tumor-v1' }, current_version: { id: version } }) as unknown as Mesh;
+  ({ id: 'tumor', name: 'Tumor', structure: 'tumor', plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, original_version: { id: 'tumor-v1' }, current_version: { id: version }, reconstruction_ids: ['tumor-v1', version] }) as unknown as Mesh;
 const size = (volumeMm3: number): Size => ({ areaMm2: 0, volumeMm3 });
 
 interface Cell { text: string; marked: boolean; inexact: boolean; sign: string | null }
@@ -117,6 +117,12 @@ describe('the plans of a case in one table', () => {
     const halfway = (mm: number): Size => measureMesh(mergeMeshes([box([mm, mm, mm]), box([mm, mm, mm], 1, [mm / 2, 0, 0])]));
     useMeasures.setState({ sizes: { 'tumor-v1': halfway(20), rest: halfway(10) } });
     expect(cells()).toMatchObject({ 'Extent of resection': { text: '88%', sign: null }, 'Residual tumor': { text: '1.50 mL', sign: null } });
+  });
+
+  it('marks figures of a tumor that was resized by hand, which are exact all the same', () => {
+    row('tumor-v1', { changes: [{ mesh_id: 'tumor', before_version_id: 'tumor-v1', after_version_id: 'rest' }] });
+    changeData('Scale', (data) => updateStage(data, data.stages[1].id, (s) => ({ ...s, objects: s.objects.map((o) => ({ ...o, transform: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1] })) })));
+    expect(cells()).toMatchObject({ 'Extent of resection': { text: '92%', sign: 'Tumor resized by hand' }, 'Residual tumor': { text: '1.50 mL', sign: 'Tumor resized by hand' } });
   });
 
   it('says why another plan was not opened', async () => {

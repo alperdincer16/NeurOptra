@@ -29,10 +29,10 @@ export function sayLocked(...objects: StageObject[]): void {
   const names = objects.map((object) => `“${findMesh(object.mesh_id)?.name}”`).join(', ');
   toast.info(`${names} ${objects.length > 1 ? 'are' : 'is'} locked`, { description: objects.length > 1 ? 'Unlock them in the list on the left to change them.' : 'Unlock it in the list on the left to change it.' });
 }
-/** Whether the reconstruction of a structure must not be corrected. Says why. */
-export function mustNotCorrect(mesh: Mesh): boolean {
+/** Whether the reconstruction of a structure must not be corrected, or replaced by this version. Says why. */
+export function mustNotCorrect(mesh: Mesh, versionId?: string): boolean {
   const object = stageObjectOf(mesh.id);
-  const why = whyNotCorrect(mesh);
+  const why = whyNotCorrect(mesh, versionId);
   if (why && object?.locked) sayLocked(object);
   else if (why) toast.info(`“${mesh.name}” cannot be corrected`, { description: why });
   return why !== null;
