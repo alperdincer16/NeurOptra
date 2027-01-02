@@ -691,11 +691,12 @@ not have to confirm its address. Everything else is done in the application: the
 colleagues, sets their roles, demands two-factor authentication, and decides on sharing outside of the
 institution, retention and the automatic sign-out.
 
-- **Anybody who can reach the server can register** an account of their own, if they can read mail at the
-  address they enter. They see nobody else's data. `NEUROPTRA_REGISTRATION=invitation` ends that: then
-  accounts are created only with the invitation of an institution, and `create-admin` as above makes the
-  first administrator of every institution. Keep the server in a network where only your people are in
-  any case, or have the reverse proxy ask for something first (VPN, client certificates).
+- The installation with one command sets `NEUROPTRA_REGISTRATION=invitation`: accounts are created only with
+  the invitation of an institution, and `create-admin` as above makes the first administrator of every
+  institution. In an installation by hand the default is `open`. Then **anybody who can reach the server can
+  register** an account of their own, if they can read mail at the address they enter. They see nobody
+  else's data. In any case, keep the server in a network where only your people are if you can, or have the
+  reverse proxy ask for something first (VPN, client certificates).
 - An institution is joined by invitation only. A registration with the name of an institution creates a
   new one. An institution sends at most three invitations per hour to one address, and at most 50 in all.
 - A forgotten password on a server without mail: `docker compose exec api neuroptra reset-password person@example.org`

@@ -1,4 +1,4 @@
-"""DICOM import, follow-up: volumes that lack an image, distances of slices, names, kinds of series."""
+"""DICOM images as volumes: a missing image, distances of slices, names, kinds of series."""
 
 from __future__ import annotations
 

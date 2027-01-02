@@ -15,6 +15,7 @@ from typing import Any
 import nibabel as nib
 import nrrd
 import numpy as np
+import pydicom
 import pytest
 import trimesh
 from dicom_factory import Series, ramp
@@ -25,6 +26,7 @@ from neuroptra.imaging.dicom_read import DicomResult
 from neuroptra.imaging.naming import (
     body_part,
     clean_description,
+    clean_name,
     mentions_contrast,
     method_from_text,
     sequence_from_text,
@@ -429,6 +431,47 @@ def test_a_name_with_both_phases_says_nothing_about_contrast_agent(text: str) ->
 )
 def test_the_words_of_a_name_that_are_kept(text: str, kept: str) -> None:
     assert clean_description(text) == kept
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Motor_hand_L_zstat", "Motor hand zstat, L"),
+        ("Motor_L_hand_zstat", "Motor zstat, L"),
+        ("Finger tapping R vs rest", "Finger tapping rest, R"),
+        ("T2_temporal_R", "T2 temporal, R"),
+        ("FLAIR_left", "FLAIR left"),
+        ("T2 TSE left L", "T2 TSE left"),
+        # Both sides, and not only the one whose neighbors are known
+        ("Motor L and R hand", "Motor, L and R"),
+        ("Tumor L and R Smith", "Tumor, L and R"),
+        # The lumbar spine and its vertebrae
+        ("T2 L SPINE", "T2 SPINE"),
+        ("T2 TSE SAG L 3-4", "T2 TSE SAG"),
+        # Initials
+        ("T1_MPRAGE_Smith_R", "T1 MPRAGE"),
+        ("AX T1 R SMITH", "AX T1"),
+        ("Smith_L", ""),
+        ("L", ""),
+    ],
+)
+def test_the_side_of_a_series_outlives_the_removal_of_names(text: str, kept: str) -> None:
+    assert clean_name(text) == kept
+
+
+def test_a_series_and_its_cleaned_copy_keep_their_side(tmp_path: Path) -> None:
+    """Two activation maps, of the left and of the right hand, had the same name afterwards."""
+    for side in "LR":
+        (tmp_path / f"Motor_hand_{side}_zstat.nii.gz").write_bytes(nifti(ord(side)))
+    maps = ingest(sorted(tmp_path.glob("*.nii.gz")), tmp_path / "work", kind="activation")
+    assert [volume.description for volume in maps.volumes] == ["Motor hand zstat, L", "Motor hand zstat, R"]
+
+    header = {"SeriesDescription": "T2 temporal R", "PatientName": "Smith^Robin"}
+    small = {"rows": 16, "columns": 16, "offsets": np.arange(0, 12, 3.0)}
+    files = Series(tmp_path / "dicom", scene=ramp, header=header, **small).write()
+    volume = only(ingest(files, tmp_path / "again"))
+    copy = pydicom.dcmread(volume.source_files[0], stop_before_pixels=True)
+    assert volume.description == copy.SeriesDescription == "T2 temporal, R"
 
 
 @pytest.mark.parametrize(

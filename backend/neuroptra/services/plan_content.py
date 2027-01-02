@@ -222,11 +222,16 @@ class PlanContent:
     critical: frozenset[str]  # ids of the meshes that are marked as critical
 
     @property
+    def named(self) -> list[tuple[str, str]]:
+        """Mesh ids with the versions that a step shows or began with, or that an operation names."""
+        found = [(item.mesh_id, item.version_id) for step in self.steps for item in step.objects]
+        found += [one for step in self.steps for item in step.operations for one in item.versions]
+        began = [one for step in self.steps for one in step.began_with.items()]
+        return found + [(mesh_id, version) for mesh_id, version in began if version]
+
+    @property
     def versions(self) -> set[str]:
-        """Those that a step shows, or that an operation names."""
-        shown = {item.version_id for step in self.steps for item in step.objects}
-        named = [item.versions for step in self.steps for item in step.operations]
-        return shown | {version for versions in named for _, version in versions}
+        return {version for _, version in self.named}
 
     @property
     def measurements(self) -> list[Value]:
@@ -424,7 +429,8 @@ def _began_elsewhere(stage: Data, base: Data) -> bool:
 def _began_with(stage: Data, stages: list[Data]) -> dict[str, str | None]:
     """The version of each mesh that a step had before anything was done in it: what the step shows that it
     was made from. Where that has changed since, it is what the operations began with, and for the rest what
-    the step shows. None for a version that was exchanged by hand then: nothing tells what it was.
+    the step shows. None for a version that was exchanged by hand in a plan of an older version of the
+    workstation: nothing tells what it was.
 
     The workstation does the same (``versionsAtStart`` in ``frontend/src/workstation/state/tissue.ts``).
     """
@@ -435,16 +441,16 @@ def _began_with(stage: Data, stages: list[Data]) -> dict[str, str | None]:
         _text(item.get("mesh_id")): _text(item.get("version_id"))
         for item in _objects((base or stage).get("objects"))
     }
-    first: dict[str, str | None] = {}  # None for an exchange by hand, and no version for what was created
+    first: dict[str, str | None] = {}  # None for such an exchange, and no version for what was created
     for operation in _objects(stage.get("operations")):
         for mark in _objects(operation.get("hand")):
             if mark.get("version_id") or mark.get("reconstruction"):
-                first.setdefault(_text(mark.get("mesh_id")), None)
+                first.setdefault(_text(mark.get("mesh_id")), _text(mark.get("before_version_id")) or None)
         for change in _objects(operation.get("changes")):
             first.setdefault(_text(change.get("mesh_id")), _text(change.get("before_version_id")))
     for mark in _objects(stage.get("adjusted")):
         if mark.get("version") or mark.get("reset"):
-            first.setdefault(_text(mark.get("mesh_id")), None)
+            first.setdefault(_text(mark.get("mesh_id")), _text(mark.get("before_version_id")) or None)
     for mesh_id, version in first.items():
         if version == "":
             began.pop(mesh_id, None)

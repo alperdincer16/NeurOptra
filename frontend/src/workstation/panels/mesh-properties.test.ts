@@ -159,6 +159,13 @@ describe('where a surface comes from', () => {
     expect(read()).toContain('Not in the right place Its series was moved after it was made or imported, so it lies where the series lay before. The case has another surface by now, which was made where the series lies.');
     expect(buttons('Use the current surface')).toHaveLength(1);
   });
+  it('is the right place as long as the surface of the step lies there, also when the case has gone back to one that does not', async () => {
+    await open({ ...corrected(), current_version: VERSION, outdated: true, left_behind: true, left_behind_ids: ['tumor-v1'] });
+    expect(read()).toMatch(/Not in the right place .* Create the surface again in Segment\. Open mask/);
+    place(currentStage().id, 'tumor', { version_id: 'tumor-v2' });
+    expect(read()).not.toMatch(/Not in the right place|Out of date|Open mask/);
+    expect(buttons('Use the current surface')).toHaveLength(0);
+  });
   it('has a badge that is about the segmentation, and does not call the surface edited', async () => {
     await open({ source_method: 'edited' });
     expect(read()).toContain('Original Mask edited Approved');
@@ -549,7 +556,7 @@ describe('the sliders of a flap', () => {
 describe('a surface that its series has left behind', () => {
   it('does not offer a mask that is not there', async () => {
     await open({ outdated: true });
-    expect(read()).toContain('Create the surface again to bring both together.');
+    expect(read()).toMatch(/Out of date .*after this surface was made\. Create the surface again in Segment\. Open mask/);
     const gone = { outdated: true, segmentation_id: null, review_status: null };
     await open({ ...gone, origin: 'imported' });
     expect(read()).toMatch(/Not in the right place Its series was moved after it was made or imported, so it lies where the series lay before\. Import it again\./);

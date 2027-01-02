@@ -1,4 +1,4 @@
-"""Names in exported masks and the memory of voxelization, as the review of the geometry found them."""
+"""Names in exported masks, and the memory that turning a surface into voxels takes."""
 
 from __future__ import annotations
 

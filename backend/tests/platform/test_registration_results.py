@@ -1,4 +1,4 @@
-"""Registration results and the volumes of masks, as the review of the geometry found them wrong."""
+"""What a registration says about its result, and the volumes of masks in series that were moved or scaled."""
 
 from __future__ import annotations
 

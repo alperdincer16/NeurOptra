@@ -11,7 +11,7 @@ import { session } from '../session';
 import { caseId, findMesh, isJustBuilt, isReserved, OWNER_ONLY, putMesh, updateMesh, useCase, withSurface } from './case';
 import { finalId, noteFinalIds, remapIds } from './ids';
 import { isLeftBehind } from './places';
-import { applyIds, caseVersion, localVersions, onFinalIds, replaced, uploaded, usePlan, type HistoryEntry, type PlanDocument } from './plan';
+import { applyIds, caseVersion, lineage, localVersions, onFinalIds, replaced, uploaded, usePlan, type HistoryEntry, type PlanDocument } from './plan';
 import { adoptMeshes, referencedIds } from './plan-data';
 import { whyNotEverywhere } from './protected';
 import { noteVersions, recordFor } from './tissue';
@@ -188,6 +188,8 @@ function storedParent(versionId: string | null): string | null {
   }
   return null;
 }
+/** The stored surface that a piece goes back to, as far as this window knows that: the reconstruction, because a step that is stored can go with its plan. */
+const storedSource = (versionId: string | undefined): string | undefined => lineage(versionId, ({ parent, from }) => parent ?? from).findLast((id) => !id.startsWith('local-'));
 /** A version made here, and those it was made from that are not stored either. */
 function lineOf(versionId: string | undefined): Set<string> {
   const line = new Set<string>();
@@ -233,7 +235,7 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
     if (mesh.id.startsWith('local-')) {
       const created = await api.meshes.create(caseId(), {
         name: mesh.name, structure: mesh.structure, group: mesh.group, color: mesh.color, opacity: mesh.opacity, origin: 'simulation', plan_id: planId,
-        parent_mesh_id: mesh.parent_mesh_id && finalId(mesh.parent_mesh_id), label: info.label, tissue,
+        parent_mesh_id: mesh.parent_mesh_id && finalId(mesh.parent_mesh_id), made_from_version_id: storedSource(info.from), label: info.label, tissue,
       }, bytes);
       uploaded.set(created.original_version.id, { ...info, mesh_id: created.id, parent: null });
       const { name, group } = findMesh(mesh.id) ?? mesh; // it can have been renamed on its way
@@ -252,9 +254,10 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
       await look(mesh.id).catch(() => undefined);
     } else {
       // A correction that the plan does not ask for any more, but an operation began with, does not become current.
-      const version = await about(mesh.id, api.meshes.addVersion(mesh.id, { kind: 'simulated', label: info.label, plan_id: planId, parent_version_id: parent, tissue }, bytes));
+      const version = await about(mesh.id, api.meshes.addVersion(mesh.id, { kind: 'simulated', label: info.label, plan_id: planId, parent_version_id: parent, made_from_version_id: storedSource(info.from), tissue }, bytes));
       noteVersions([version]);
-      uploaded.set(version.id, { ...info, kind: 'simulated', parent });
+      // The server gives back an earlier version if that has the same shape. What was made from that one cannot be what it was made from.
+      uploaded.set(version.id, { ...info, kind: 'simulated', parent: version.parent_version_id === undefined ? parent : version.parent_version_id });
       stored(new Map([[id, version.id]]));
     }
   }

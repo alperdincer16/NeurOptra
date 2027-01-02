@@ -15,7 +15,7 @@ const twice = (mesh: MeshData): number => measureMesh(mesh).sharedMm3;
 describe('the volume of a surface', () => {
   const cavity = (x: number): MeshData => flipped(box([10, 10, 10], 1, [x, 0, 0]));
 
-  // backend/tests/imaging/test_followup_models_library.py has the same shapes and figures: both count in one way
+  // backend/tests/imaging/test_overlap.py has the same shapes and figures: both count in one way
   it.each<[string, number, MeshData]>([
     ['solids that overlap by half', 12_000, halfway],
     ['a solid in a solid', 8000, mergeMeshes([cube, box([10, 10, 10])])],

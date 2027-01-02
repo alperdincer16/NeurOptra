@@ -176,6 +176,8 @@ export interface MeshCreateMeta {
   origin: 'simulation' | 'imported';
   plan_id?: string | null;
   parent_mesh_id?: string | null;
+  /** The version of that mesh that it was made from, which tells where it lies. Only for an object that a plan makes. */
+  made_from_version_id?: string;
   label: string;
   /** Only for an object that a plan makes, like `tissue` of MeshVersionMeta. */
   tissue?: T.TissueRecord;
@@ -187,6 +189,8 @@ export interface MeshVersionMeta {
   parent_version_id: string;
   /** The current version as far as the client knows. A correction is refused (409 version_conflict) when it is another one by now. */
   base_version_id?: string | null;
+  /** As in MeshCreateMeta, for an object that is made again from another version. Left out, it lies where the parent version does. */
+  made_from_version_id?: string;
   /** What a simulated version has of the tumors. The server keeps it in `quality.tissue`. */
   tissue?: T.TissueRecord;
 }

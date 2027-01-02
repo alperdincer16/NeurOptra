@@ -7,12 +7,12 @@ from typing import Any
 
 import pytest
 from fake_imaging import box, cuboid
-from test_followup_exports import built, report_of, showing
-from test_followup_models import statements
-from test_last_masks import CHANGED, make, scanned
-from test_last_repairs import drawn
+from test_document_texts import built, report_of, showing
+from test_exported_files import registered
+from test_mask_sources import CHANGED, make, scanned
+from test_moved_surfaces import drawn
 from test_reports import Planned
-from test_review_exports_reports import registered
+from test_surface_sources import statements
 
 from neuroptra.api import segmentations
 from neuroptra.storage.backends import BlobMissingError

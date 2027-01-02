@@ -16,8 +16,8 @@ import trimesh
 from nibabel.streamlines import Tractogram, TrkFile
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, generate_uid
-from test_followup_exports import built
-from test_review_exports_reports import export, file_name_of
+from test_document_texts import built
+from test_exported_files import export, file_name_of
 
 from neuroptra import engine
 from neuroptra.imaging.types import CALLED_SIMULATED, ORIGINAL_FRAME

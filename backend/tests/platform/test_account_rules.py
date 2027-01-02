@@ -1,4 +1,4 @@
-"""What a review found about accounts, institutions, invitations, the second factor and the quota."""
+"""Rules for accounts, institutions, invitations, the second factor and the storage limit in special cases."""
 
 from __future__ import annotations
 

@@ -110,6 +110,7 @@ export function Dashboard() {
             </aside>
 
             <section aria-label="Case list" className="min-w-0">
+              <h2 className="sr-only">Case list</h2>
               <div className="flex flex-wrap items-center gap-2">
                 <SearchField value={text} onChange={(q) => url.set({ q, page: null })} />
                 <Segmented ariaLabel="Status" value={status} onChange={(value) => url.set({ status: value === 'active' ? null : value, page: null })} options={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'All' }]} />

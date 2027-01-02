@@ -79,6 +79,8 @@ describe('the marks of a structure', () => {
   it('say it of an earlier surface that the plan still shows, and of a piece of one, although the case has another one in the right place', () => {
     const again = (left_behind_ids: string[]) => mesh('skull', 'Skull', { left_behind: false, left_behind_ids, current_version: { id: 'skull-v2' } as Mesh['current_version'] });
     expect(at([again([]), flap])).not.toContain('Out of date');
+    expect(at([again([]), flap]).split('aria-label="The case has another surface"')).toHaveLength(2); // the mask was corrected, for example
+    expect(at([mesh('skull', 'Skull'), flap])).not.toContain('The case has another surface');
     expect(at([again(['skull-v1']), flap]).split('aria-label="Out of date"')).toHaveLength(3);
   });
   it('are those of the structure it was cut from, for a piece that a step has made', () => {

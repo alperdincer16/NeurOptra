@@ -1,4 +1,4 @@
-"""What the second review found about archived cases, deleting, retention, copies and sharing."""
+"""Archived cases, deleting, retention, copies and sharing."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from PIL import Image
 from sqlalchemy import select, update
 from support import EMPTY_PLAN, Browser, form, plan_with, tamper, test_settings, wire
 from test_access import Scene, about_cases, ask
-from test_review_security import invite, join
+from test_account_rules import invite, join
 
 from neuroptra import clock, deps, engine
 from neuroptra.config import Settings

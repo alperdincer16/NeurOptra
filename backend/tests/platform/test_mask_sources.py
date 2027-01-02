@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from fake_imaging import box, mask_file
-from test_followup_exports import built, manifest_of, report_of, showing
+from test_document_texts import built, manifest_of, report_of, showing
 
 from neuroptra import engine
 from neuroptra.imaging.types import Mask, SegmentationOutcome

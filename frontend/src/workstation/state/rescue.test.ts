@@ -39,6 +39,14 @@ describe('a plan without the shapes that are lost', () => {
     for (const [stage, lost] of cases) expect(withoutLost(plan([step('Initial', []), stage]), new Set([lost])).left).toEqual([stage.name]);
   });
 
+  it('goes on without what was there before something was set by hand', () => {
+    const hand = [{ mesh_id: 'skull', reconstruction: true as const, before_version_id: 's9' }];
+    const stage = step('By hand', [object('skull', 's1')], [operation('Debulking', [['tumor', 't1', 't2']], { hand })], { adjusted: [{ mesh_id: 'skull', reset: true, before_version_id: 's9' }] });
+    const { data, left } = withoutLost(plan([stage]), new Set(['s9']));
+    expect(left).toEqual([]);
+    expect(JSON.parse(JSON.stringify([data.stages[0].adjusted, data.stages[0].operations[0].hand]))).toEqual([[{ mesh_id: 'skull', reset: true }], [{ mesh_id: 'skull', reconstruction: true }]]);
+  });
+
   it('closes the gap when a shape between two operations is lost', () => {
     const stage = step('Drilling', [object('skull', 's4')], [operation('First', [['skull', 's1', 's2']]), operation('Second', [['skull', 's2', 's3']]), operation('Third', [['skull', 's3', 's4']])]);
     const kept = (...lost: string[]) => changesOf(withoutLost(plan([stage]), new Set(lost)).data.stages[0]);

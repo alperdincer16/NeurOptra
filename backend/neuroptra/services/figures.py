@@ -285,9 +285,7 @@ def _taken_out(
     A surface can have been exchanged by hand after the operation, or used up by a later one. So those count
     that the step has at its end and those that it had at its start. Where nothing tells what these were,
     nothing tells what was taken out, either."""
-    named = [(item.mesh_id, item.version_id) for step in content.steps for item in step.objects]
-    named += [version for step in content.steps for item in step.operations for version in item.versions]
-    holders = {name for name, version in named if has(name, version)}
+    holders = {name for name, version in content.named if has(name, version)}
     there = {step.id for step in content.steps}
     taken: dict[str, set[Piece]] = {}
     for step in content.steps:

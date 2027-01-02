@@ -159,18 +159,24 @@ describe('plan data', () => {
     const fresh = activeStage(initialPlanData(meshes));
     let stage = placeByHand(fresh, [{ mesh_id: 'skull', transform: moved }], () => null);
     stage = placeByHand(stage, [{ mesh_id: 'skull', version_id: 'skull-v7' }, { mesh_id: 'brain', reconstruction: true }], () => 'brain-v1');
-    // Another version starts in its own place: the earlier position does not carry over.
-    expect(stage.adjusted).toEqual([{ mesh_id: 'skull', version: true }, { mesh_id: 'brain', reset: true }]);
+    // Another version starts in its own place: the earlier position does not carry over. What was there before is told.
+    const before = { mesh_id: 'skull', before_version_id: 'skull-v1' };
+    expect(stage.adjusted).toEqual([{ ...before, version: true }, { mesh_id: 'brain', reset: true, before_version_id: 'brain-v1' }]);
     const skull = stage.objects.find((o) => o.mesh_id === 'skull')!;
     expect([skull.version_id, skull.flap, skull.transform]).toEqual(['skull-v7', null, fresh.objects[0].transform]);
-    expect(handOf(stage)).toEqual([{ mesh_id: 'skull', version_id: 'skull-v7' }, { mesh_id: 'brain', reconstruction: true }]);
+    expect(handOf(stage)).toEqual([{ ...before, version_id: 'skull-v7' }, { mesh_id: 'brain', reconstruction: true, before_version_id: 'brain-v1' }]);
 
     // Moved after the version was chosen: both are kept, the version first.
     const then = placeByHand(stage, [{ mesh_id: 'skull', transform: moved }], () => null);
-    expect(handOf(then)![0]).toEqual({ mesh_id: 'skull', version_id: 'skull-v7', transform: moved });
+    expect(handOf(then)![0]).toEqual({ ...before, version_id: 'skull-v7', transform: moved });
     const again = placeByHand(fresh, handOf(then)!, () => 'brain-v2');
     expect(again.objects.find((o) => o.mesh_id === 'skull')).toMatchObject({ version_id: 'skull-v7', transform: moved });
     expect(again.objects.find((o) => o.mesh_id === 'brain')!.version_id).toBe('brain-v2');
+    // Chosen again, it still tells what was there at first. A plan that was stored without that goes on without it.
+    const other = (from: PlanStage) => placeByHand(from, [{ mesh_id: 'skull', version_id: 'skull-v8' }], () => null).adjusted!.find((mark) => mark.mesh_id === 'skull');
+    expect(other(then)).toEqual({ ...before, version: true });
+    expect(other({ ...then, adjusted: [{ mesh_id: 'skull', version: true }] })).toEqual({ mesh_id: 'skull', version: true });
+    expect(other({ ...fresh, adjusted: [{ mesh_id: 'skull', moved: true }] })).toEqual({ ...before, version: true });
   });
 
   it('counts a stage with hand-set objects as work: copies start clean, later stages are flagged', () => {
@@ -194,13 +200,13 @@ describe('plan data', () => {
 
   it('replaces temporary ids in what was set by hand', () => {
     const fresh = activeStage(initialPlanData([mesh('local-1', 'skull')]));
-    const stage = { ...markAdjusted(fresh, 'local-1', 'moved'), operations: [{ ...operation([]), hand: [{ mesh_id: 'local-1', version_id: 'local-2' }] }] };
-    const mapped = remapIds(stage, new Map([['local-1', 'M'], ['local-2', 'V']]));
-    expect(mapped.adjusted).toEqual([{ mesh_id: 'M', moved: true }]);
-    expect(mapped.operations[0].hand).toEqual([{ mesh_id: 'M', version_id: 'V' }]);
-    // The version chosen by hand counts as used by the plan, so it is stored and kept.
+    const stage = { ...fresh, adjusted: [{ mesh_id: 'local-1', reset: true as const, before_version_id: 'local-4' }], operations: [{ ...operation([]), hand: [{ mesh_id: 'local-1', version_id: 'local-2', before_version_id: 'local-3' }] }] };
+    const mapped = remapIds(stage, new Map([['local-1', 'M'], ['local-2', 'V'], ['local-3', 'W'], ['local-4', 'X']]));
+    expect(mapped.adjusted).toEqual([{ mesh_id: 'M', reset: true, before_version_id: 'X' }]);
+    expect(mapped.operations[0].hand).toEqual([{ mesh_id: 'M', version_id: 'V', before_version_id: 'W' }]);
+    // The versions chosen by hand, and those that were there before, count as used by the plan, so they are stored and kept.
     const data: PlanData = { ...initialPlanData([]), stages: [mapped] };
-    expect(referencedIds(data).versions.has('V')).toBe(true);
+    expect([...referencedIds(data).versions]).toEqual(expect.arrayContaining(['V', 'W', 'X']));
   });
 
   it('writes recomputed stages into the plan as it is by then', () => {

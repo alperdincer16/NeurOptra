@@ -15,8 +15,7 @@ import numpy as np
 import pytest
 from fake_imaging import box, cuboid
 from support import plan_with
-from test_reports import IDENTITY, KINDS, Planned, measurement, operation, picture
-from test_review_exports_reports import (
+from test_exported_files import (
     OTHER_GRID,
     STEM,
     Models,
@@ -29,7 +28,8 @@ from test_review_exports_reports import (
     stl_header,
     stl_records,
 )
-from test_review_geo_backend import GRID, LARGER, SCALE, ball, register, review, scaling
+from test_registration_results import GRID, LARGER, SCALE, ball, register, review, scaling
+from test_reports import IDENTITY, KINDS, Planned, measurement, operation, picture
 
 from neuroptra import engine
 from neuroptra.imaging.types import Mask, SegmentationOutcome
@@ -737,8 +737,8 @@ def test_a_file_says_when_nothing_tells_how_its_version_was_made(registered, rt)
 
 
 @pytest.mark.parametrize("older", [False, True])
-def test_a_piece_of_a_surface_that_was_built_twice_does_not_say_from_which(registered, rt, older):
-    """It is stored with the mesh that it was cut from, not with the version."""
+def test_a_piece_says_from_which_surface_it_was_cut_after_that_was_built_again(registered, rt, older):
+    """Unless it is from before pieces kept that."""
     del engine.overrides["meshing.build:mesh_from_mask"]
     browser, case = registered.browser, registered.case
     segmentation = registered.mask(registered.reference, "Tumor")
@@ -752,8 +752,8 @@ def test_a_piece_of_a_surface_that_was_built_twice_does_not_say_from_which(regis
         forget(rt, again["original_version"], again["current_version"])
         with rt.db.write() as db:  # nor did a piece keep where it was cut
             db.get_one(MeshVersion, piece["id"]).quality = {}
-    # Both surfaces lie where the series does, as far as they tell
-    assert told(entries_of(browser, case, piece)) == [(True, None, older)]
+    # Both surfaces lie where the series does, as far as they tell. The first one shows other voxels
+    assert told(entries_of(browser, case, piece)) == [(True, None if older else True, older)]
     browser.draw(drawn, OTHER_VOXELS)  # neither of the two shows these
     assert told(entries_of(browser, case, piece)) == [(True, True, older)]
 

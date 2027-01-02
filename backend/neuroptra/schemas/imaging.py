@@ -307,6 +307,7 @@ class MeshMeta(Model):
     origin: Literal["simulation", "imported"]
     plan_id: Id | None = None
     parent_mesh_id: Id | None = None
+    made_from_version_id: Id | None = None  # what a piece was cut or copied from
     label: Label = ""
     tissue: TissueRecord | None = None
 
@@ -328,6 +329,7 @@ class MeshVersionMeta(Model):
     plan_id: Id | None = None
     parent_version_id: Id
     base_version_id: Id | None = None  # the current version, as far as the client knows
+    made_from_version_id: Id | None = None  # what a piece was cut from, if that is done again
     tissue: TissueRecord | None = None
 
 

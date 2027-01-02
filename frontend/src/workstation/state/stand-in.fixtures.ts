@@ -6,12 +6,12 @@
  *   vi.mock('@/lib/api/client', async (original) => (await import('./stand-in.fixtures')).withStandIn(await original()));
  */
 import { createHash } from 'node:crypto';
-import type { Job, Mesh, MeshVersion, Plan, PlanData, TissueRecord } from '@/lib/api/types';
+import type { Job, Mesh, MeshVersion, Plan, PlanData, Segmentation, Series, TissueRecord } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { referencedIds } from './plan-data';
 
-interface StoredVersion { id: string; mesh_id: string; number: number; kind: string; label: string; plan_id: string | null; parent_version_id: string | null; shape: string; by: string; at: string; tissue?: TissueRecord }
-interface StoredMesh { id: string; plan_id: string | null; parent_mesh_id: string | null; name: string; structure: string; group: string; origin: string; original: string; current: string; updated: string; deleted: boolean; /** Only the owner of the case may change it. That is another person here. */ reserved?: boolean; review_status?: Mesh['review_status'] }
+interface StoredVersion { id: string; mesh_id: string; number: number; kind: string; label: string; plan_id: string | null; parent_version_id: string | null; shape: string; by: string; at: string; tissue?: TissueRecord; /** Where the series lay, if this was built from it */ built?: number; /** Where the surface lay that a piece was made from: one place, or all that come into question */ cut?: { places: number[]; version_id?: string } }
+interface StoredMesh { id: string; segmentation_id?: string; plan_id: string | null; parent_mesh_id: string | null; name: string; structure: string; group: string; origin: string; original: string; current: string; updated: string; deleted: boolean; /** Only the owner of the case may change it. That is another person here. */ reserved?: boolean; review_status?: Mesh['review_status'] }
 interface StoredPlan { id: string; name: string; description: string | null; approach: string | null; revision: number; preferred: boolean; data: PlanData; by: string; /** Who made each revision */ made: string[] }
 type Hook = null | ((request: string) => unknown);
 type Refusal = new (status: number, code: string, message: string, fields?: { field: string; message: string }[], body?: unknown) => Error;
@@ -44,6 +44,10 @@ const state = {
   access: true,
   /** The reference series of the case, for a test that has one. Any other lies elsewhere. */
   reference: null as string | null,
+  /** The images and the masks of the case, for a test that has some */
+  images: { series: [] as Pick<Series, 'id' | 'warnings'>[], masks: [] as Pick<Segmentation, 'id' | 'series_id'>[] },
+  /** Where the series lies that all reconstructions are made from. A number stands for the place. */
+  lies: 0,
 };
 /** The time of the server: every change of a structure is later than the one before. */
 const stamp = (): string => new Date(Date.UTC(2026, 0, 1) + ++state.time * 1000).toISOString();
@@ -55,18 +59,54 @@ const refuse = (status: number, code: string, message: string, field?: string, b
 };
 const invalid = (message: string, field: string): never => refuse(422, 'invalid_value', message, field);
 const absent = (what: string): never => refuse(404, 'not_found', `This ${what} does not exist, or you do not have access to it.`);
+/** The name of a surface. Its points spell it as well, so that a copy of them is not without one. */
+export const nameIn = (mesh: unknown): string => {
+  const { name, positions } = mesh as { name?: string; positions: Float32Array };
+  return name ?? String.fromCharCode(...positions).trimEnd();
+};
 /** The bytes of a surface are its name. Tests that ask the server themselves give the shape. */
-const nameOf = (geometry: unknown): string => (geometry instanceof Uint8Array ? new TextDecoder().decode(geometry) : (geometry as { name: string }).name);
+const nameOf = (geometry: unknown): string => (geometry instanceof Uint8Array ? new TextDecoder().decode(geometry) : nameIn(geometry));
 const digestOf = (shape: string): string => createHash('sha256').update(shape).digest('hex');
 
-const presentVersion = (version: StoredVersion): MeshVersion =>
-  ({ ...version, sha256: digestOf(version.shape), volume_ml: 10, quality: version.tissue ? { tissue: version.tissue } : {}, created_at: version.at, created_by: personOf(version.by) }) as unknown as MeshVersion;
+// What the server knows of places, as in backend/neuroptra/services/builds.py
+const worldAt = (x: number): number[][] => [[1, 0, 0, x], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
+const ofMesh = (id: string): StoredVersion[] => [...versions.values()].filter((version) => version.mesh_id === id);
+const buildsOf = (id: string): StoredVersion[] => ofMesh(id).filter(({ built }) => built !== undefined);
+/** The build that a version of a structure goes back to, as far as anything tells */
+function buildBehind({ id, mesh_id }: StoredVersion): StoredVersion | undefined {
+  for (let version = versions.get(id); version; version = versions.get(version.parent_version_id ?? '')) if (version.built !== undefined) return version;
+  const builds = buildsOf(mesh_id);
+  return builds.length === 1 ? builds[0] : undefined;
+}
+/** Where a version of a piece was cut: it says so itself, or it lies where the first one does */
+const cutOf = (version: StoredVersion): StoredVersion['cut'] => version.cut ?? versions.get(meshes.get(version.mesh_id)!.original)!.cut;
+/** What a piece keeps of the surface that it is made from. Without the version of that, it is what holds for all of its builds. */
+function cutFrom(from: StoredVersion | undefined, parentId: string | null | undefined): StoredVersion['cut'] {
+  const mesh = meshes.get(from?.mesh_id ?? parentId ?? '');
+  if (!mesh) return undefined;
+  if (mesh.origin === 'simulation') return cutOf(from ?? versions.get(mesh.original)!) ?? cutFrom(undefined, mesh.parent_mesh_id);
+  const build = from && buildBehind(from);
+  return build ? { places: [build.built!], version_id: build.id } : { places: [...new Set(buildsOf(mesh.id).map(({ built }) => built!))] };
+}
+/** Whether a version lies where its series lay before */
+function isBehind(version: StoredVersion): boolean {
+  if (meshes.get(version.mesh_id)!.origin === 'simulation') return cutOf(version)?.places.includes(state.lies) === false;
+  return buildsOf(version.mesh_id).some(({ built }) => built !== state.lies) && buildBehind(version)?.built !== state.lies;
+}
+
+const presentVersion = ({ built, cut, ...version }: StoredVersion): MeshVersion => ({
+  ...version, sha256: digestOf(version.shape), volume_ml: 10, created_at: version.at, created_by: personOf(version.by),
+  quality: {
+    ...(version.tissue && { tissue: version.tissue }), ...(built !== undefined && { built_from: { to_world: worldAt(built) } }),
+    ...(cut && { cut_from: { version_id: cut.version_id, ...(cut.places.length === 1 ? { to_world: worldAt(cut.places[0]) } : { places: cut.places.map(worldAt) }) } }),
+  },
+}) as unknown as MeshVersion;
 const present = (mesh: StoredMesh): Mesh => ({
-  id: mesh.id, case_id: state.caseId, plan_id: mesh.plan_id, parent_mesh_id: mesh.parent_mesh_id, segmentation_id: null, name: mesh.name, structure: mesh.structure, group: mesh.group,
+  id: mesh.id, case_id: state.caseId, plan_id: mesh.plan_id, parent_mesh_id: mesh.parent_mesh_id, segmentation_id: mesh.segmentation_id ?? null, name: mesh.name, structure: mesh.structure, group: mesh.group,
   color: '#ffffff', opacity: 1, origin: mesh.origin, source_method: null, source_edited_fraction: null, review_status: mesh.review_status ?? null, changed_since_review: false, reviewed_by: null, reviewed_at: null, owner_only: !!mesh.reserved,
   original_version: presentVersion(versions.get(mesh.original)!), current_version: presentVersion(versions.get(mesh.current)!),
-  left_behind_ids: [], reconstruction_ids: [...versions.values()].filter((v) => v.mesh_id === mesh.id && v.kind !== 'simulated').map((v) => v.id),
-  version_count: [...versions.values()].filter((v) => v.mesh_id === mesh.id).length, outdated: false, created_at: '', updated_at: mesh.updated,
+  left_behind: isBehind(versions.get(mesh.current)!), left_behind_ids: ofMesh(mesh.id).filter(isBehind).map(({ id }) => id), outdated: isBehind(versions.get(mesh.current)!),
+  reconstruction_ids: ofMesh(mesh.id).filter(({ kind }) => kind !== 'simulated').map(({ id }) => id), version_count: ofMesh(mesh.id).length, created_at: '', updated_at: mesh.updated,
 }) as unknown as Mesh;
 const presentPlan = (plan: StoredPlan, data: PlanData | null = null): Plan => ({
   id: plan.id, case_id: state.caseId, name: plan.name, revision: plan.revision, is_preferred: plan.preferred, description: plan.description, approach: plan.approach, parent_plan_id: null, parent_stage_id: null,
@@ -111,14 +151,14 @@ const checkTissue = (tissue?: TissueRecord): void => void (tissue?.tumors.every(
 const sameTissue = (version: StoredVersion, tissue?: TissueRecord): boolean =>
   (version.kind === 'simulated' ? JSON.stringify(version.tissue) === JSON.stringify(tissue) : !tissue || (tissue.scale === 1 && !tissue.other && tissue.tumors.every((id) => id === version.mesh_id)));
 
-interface VersionMeta { kind: string; label: string; plan_id: string | null; parent_version_id: string; base_version_id?: string | null; tissue?: TissueRecord }
+interface VersionMeta { kind: string; label: string; plan_id: string | null; parent_version_id: string; base_version_id?: string | null; made_from_version_id?: string; tissue?: TissueRecord }
 const routes = {
-  createMesh(meta: { name: string; structure: string; group?: string; origin: string; plan_id: string | null; parent_mesh_id: string | null; label: string; tissue?: TissueRecord }, geometry: unknown, by: string): Mesh {
+  createMesh(meta: { name: string; structure: string; group?: string; origin: string; plan_id: string | null; parent_mesh_id: string | null; label: string; made_from_version_id?: string; tissue?: TissueRecord }, geometry: unknown, by: string): Mesh {
     if (!meta.plan_id || !plans.has(meta.plan_id)) invalid('This case has no such plan.', 'plan_id');
     if (meta.parent_mesh_id && !meshes.has(meta.parent_mesh_id)) invalid('This case has no such mesh.', 'parent_mesh_id');
     checkTissue(meta.tissue);
     const [id, versionId] = [nextId('M'), nextId('V')];
-    versions.set(versionId, { id: versionId, mesh_id: id, number: 1, kind: 'simulated', label: meta.label, plan_id: meta.plan_id, parent_version_id: null, shape: nameOf(geometry), by, at: stamp(), tissue: meta.tissue });
+    versions.set(versionId, { id: versionId, mesh_id: id, number: 1, kind: 'simulated', label: meta.label, plan_id: meta.plan_id, parent_version_id: null, shape: nameOf(geometry), by, at: stamp(), tissue: meta.tissue, cut: cutFrom(versions.get(meta.made_from_version_id ?? ''), meta.parent_mesh_id) });
     meshes.set(id, { id, plan_id: meta.plan_id, parent_mesh_id: meta.parent_mesh_id, name: meta.name, structure: meta.structure, group: meta.group ?? 'Group', origin: meta.origin, original: versionId, current: versionId, updated: stamp(), deleted: false });
     return present(meshes.get(id)!);
   },
@@ -130,12 +170,15 @@ const routes = {
     checkTissue(meta.tissue);
     if (edited && meta.tissue) invalid('Only a surface that a plan has made says what it is made of.', 'tissue');
     if (edited) refuseStale(mesh, meta.base_version_id);
-    const own = [...versions.values()].filter((version) => version.mesh_id === id);
+    const own = ofMesh(id);
     const shape = nameOf(geometry);
-    let version = own.find((v) => v.shape === shape && (edited ? v.kind !== 'simulated' : sameTissue(v, meta.tissue)));
+    const from = versions.get(meta.made_from_version_id ?? '');
+    const cut = mesh.origin === 'simulation' ? (from ? cutFrom(from, null) : cutOf(versions.get(meta.parent_version_id)!)) : undefined;
+    // The same shape that was cut elsewhere is another version.
+    let version = own.find((v) => v.shape === shape && (edited ? v.kind !== 'simulated' : sameTissue(v, meta.tissue)) && JSON.stringify(cut && cutOf(v)) === JSON.stringify(cut));
     if (!version) {
       const at = stamp();
-      version = { id: nextId('V'), mesh_id: id, number: Math.max(...own.map((v) => v.number)) + 1, kind: meta.kind, label: meta.label, plan_id: edited ? null : meta.plan_id, parent_version_id: meta.parent_version_id, shape, by, at, tissue: meta.tissue };
+      version = { id: nextId('V'), mesh_id: id, number: Math.max(...own.map((v) => v.number)) + 1, kind: meta.kind, label: meta.label, plan_id: edited ? null : meta.plan_id, parent_version_id: meta.parent_version_id, shape, by, at, tissue: meta.tissue, cut };
       versions.set(version.id, version);
       mesh.updated = at;
     }
@@ -176,7 +219,7 @@ const routes = {
     plans.delete(id);
     const used = inUse();
     for (const mesh of [...meshes.values()]) {
-      const own = [...versions.values()].filter((version) => version.mesh_id === mesh.id);
+      const own = ofMesh(mesh.id);
       if (mesh.plan_id === id && !own.some((version) => used.has(version.id))) {
         meshes.delete(mesh.id);
         own.forEach((version) => versions.delete(version.id));
@@ -189,7 +232,7 @@ export const server = {
   meshes, versions, plans, jobs, state, stamp,
   reset(): void {
     [meshes, versions, plans, jobs].forEach((stored) => stored.clear());
-    Object.assign(state, { caseId: 'case', count: 0, time: 0, requests: [], saves: [], before: null, after: null, permission: 'edit', archived: false, role: 'surgeon', access: true, reference: null });
+    Object.assign(state, { caseId: 'case', count: 0, time: 0, requests: [], saves: [], before: null, after: null, permission: 'edit', archived: false, role: 'surgeon', access: true, reference: null, images: { series: [], masks: [] }, lies: 0 });
   },
   mesh: (id: string): Mesh => present(meshes.get(id)!),
   /** As GET /cases/{id}/meshes?plan_id= lists them: the anatomy and what the plan owns */
@@ -198,9 +241,18 @@ export const server = {
   current: (id: string): string => versions.get(meshes.get(id)!.current)!.shape,
   /** A reconstruction of the case with its original version */
   anatomy(id: string, name: string): Mesh {
-    versions.set(`${id}-v1`, { id: `${id}-v1`, mesh_id: id, number: 1, kind: 'original', label: 'Reconstruction', plan_id: null, parent_version_id: null, shape: id, by: ME.id, at: stamp() });
+    versions.set(`${id}-v1`, { id: `${id}-v1`, mesh_id: id, number: 1, kind: 'original', label: 'Reconstruction', plan_id: null, parent_version_id: null, shape: id, by: ME.id, at: stamp(), built: state.lies });
     meshes.set(id, { id, plan_id: null, parent_mesh_id: null, name, structure: id, group: 'Group', origin: 'imaging', original: `${id}-v1`, current: `${id}-v1`, updated: stamp(), deleted: false });
     return present(meshes.get(id)!);
+  },
+  /** A job builds the surface again where the series lies now, and calls it "tumor@30" then. The same place gives the same surface. */
+  build(id: string): void {
+    const mesh = meshOf(id);
+    const again = buildsOf(id).find(({ built }) => built === state.lies);
+    if (again) return setCurrent(mesh, again.id);
+    const version: StoredVersion = { id: nextId('V'), mesh_id: id, number: ofMesh(id).length + 1, kind: 'edited', label: 'Built again', plan_id: null, parent_version_id: mesh.current, shape: `${id}@${state.lies}`, by: ME.id, at: stamp(), built: state.lies };
+    versions.set(version.id, version);
+    setCurrent(mesh, version.id);
   },
   /** A request waits here until it is let through, before it reaches the server or before its answer comes back */
   hold(request: string, when: 'before' | 'after' = 'before'): { arrived: Promise<void>; release: (outcome?: Error) => void } {
@@ -252,8 +304,8 @@ const fake = {
     saveWorkspace: async () => undefined,
     saveThumbnail: async () => undefined,
   },
-  series: { list: async () => [], registrations: async () => [] },
-  segmentations: { list: async () => [] },
+  series: { list: async () => [...state.images.series], registrations: async () => [] },
+  segmentations: { list: async () => [...state.images.masks] },
   tractograms: { list: async () => [] },
   system: { structures: async () => [], capabilities: async () => ({}) },
   jobs: { get: (id: string) => ask(`GET /jobs/${id}`, () => jobs.get(id) ?? absent('job')) },
@@ -337,11 +389,14 @@ const opened = {
       if (!memory.has(id)) throw new Error('This surface is no longer in memory. Reload the page.');
       return memory.get(id);
     },
-    // What is not in memory is read from the server.
-    load: async ({ id }: { id: string }) => memory.get(id) ?? { name: (versions.get(id) ?? absent('mesh version')).shape },
+    // What is not in memory is read from the server, and is there from then on.
+    async load({ id }: { id: string }) {
+      if (!memory.has(id)) memory.set(id, shape((versions.get(id) ?? absent('mesh version')).shape));
+      return memory.get(id);
+    },
     release: () => undefined,
   },
-  background: { encode: async (data: unknown) => new TextEncoder().encode((data as { name: string }).name) },
+  background: { encode: async (data: unknown) => new TextEncoder().encode(nameIn(data)) },
   geometry: {},
 };
 /** The session of the workstation with the stand-in for surfaces */
@@ -373,4 +428,7 @@ export function resetStandIns(): void {
   Object.assign(asked, { answer: false, requests: [] });
 }
 
-export const shape = (name: string): MeshData => ({ positions: new Float32Array(9), indices: new Uint32Array(3), name }) as unknown as MeshData;
+export function shape(name: string): MeshData {
+  const positions = Float32Array.from(name.padEnd(3 * Math.ceil(name.length / 3)), (letter) => letter.charCodeAt(0));
+  return { positions, indices: new Uint32Array(3), name } as unknown as MeshData;
+}

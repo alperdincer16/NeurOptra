@@ -412,6 +412,12 @@ _SHIFT = re.compile(
     re.IGNORECASE,
 )
 _WHOLE = {"left": "left", "links": "left", "right": "right", "rechts": "right"}
+_BOTH = re.compile(r"(?<![a-z])([lr]|[lr][ht])[\s_]+and[\s_]+([lr]|[lr][ht])(?![a-z])", re.IGNORECASE)
+# What can stand beside the side in the name of an activation map, as in "Finger tapping R vs rest"
+_OF_A_TASK = re.compile(
+    r"vs|versus|minus|rest|task|hands?|foot|feet|arms?|legs?|fingers?|toes?|tongue|lips?|face|[zt]stat\d{0,3}|[zt]map",
+    re.IGNORECASE,
+)
 # Behind them "RT" is a treatment and not the right side
 _BEFORE_RADIOTHERAPY = frozenset({"pre", "post", "before", "after", "prior", "during", "vor", "nach"})
 
@@ -451,6 +457,8 @@ def sides_in(name: str, beside: Callable[[str], bool]) -> list[str]:
             # FreeSurfer writes "lh.pial". Nobody writes initials in small letters
             if word in ("lh", "rh") or all(is_known(part, j) for j in near):
                 found.append(word)
+    if found and (both := _BOTH.search(name)):  # "Tumor L and R Miller" is not only the left one
+        found += both.groups()
     sides: dict[str, str] = {}
     for word in found:
         sides.setdefault((_WHOLE | _LETTERS)[word.lower()], word)
@@ -503,6 +511,14 @@ def clean_description(text: str) -> str:
     while kept[0].lower() in _JOINING:
         kept.pop(0)
     return " ".join(kept)
+
+
+def clean_name(text: str) -> str:
+    """Like ``clean_description``, but a side that is only a letter stays: "Motor_hand_L", "Motor hand, L"."""
+    shown = clean_description(text)
+    sides = sides_in(text, lambda word: _OF_A_TASK.fullmatch(word) is not None)
+    sides = [side for side in sides if side.lower() not in shown.lower().split()]
+    return f"{shown}, {' and '.join(sides)}" if shown and sides else shown
 
 
 def numbered(name: str, taken: Container[str]) -> str:

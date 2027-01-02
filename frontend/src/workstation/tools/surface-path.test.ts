@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import type { Vec3 } from '@/lib/api/types';
 import { createGeometryEngine } from '@/lib/geometry/engine';
@@ -8,6 +9,7 @@ import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, icosphere, randomizer } from '@/lib/geometry/testing/shapes';
 import { openLayer } from '@/lib/surgery/open';
 import { add, cross, dot, lerp, norm, normalize, perpendicular, scale, sub } from '@/lib/vec';
+import { bvhOf } from '../engine/mesh-prep';
 import { openBench, structure } from '../state/edit.fixtures';
 import { follow, patch } from './surface-path';
 
@@ -222,6 +224,8 @@ describe('what an outline encloses', () => {
   it('is the smaller part of an uneven tumor or skull up to its widest place, where bumps hang over the outline', async () => {
     const tumor = uneven(icosphere(1, 36), 20, 2.2, 16);
     for (const degrees of [60, 75, 80, 85, 90]) for (const [i, axis] of AXES.entries()) await expectArea(tumor.mesh, ...aroundAxis(tumor, axis, degrees), `tumor, ${degrees} degrees around axis ${i}`, 'tumor');
+    const bumpy = uneven(icosphere(1, 36), 20, 3, 10);
+    await expectArea(bumpy.mesh, ...aroundAxis(bumpy, AXES[1], 90), 'two halves of a very uneven tumor', 'tumor');
     const outside = uneven(icosphere(1, 60), 75, 0.6, 9);
     const inside = icosphere(69, 30);
     const skull = mergeMeshes([outside.mesh, { positions: inside.positions, indices: inside.indices.toReversed() }]);
@@ -250,11 +254,53 @@ describe('what an outline encloses', () => {
     const slant = normalize([0.6, 0.3, 0.7]);
     for (const [half, wave, seed] of [[[10, 14, 19], 11, 1], [[11, 14, 27], 11, 6]] as [Vec3, number, number][]) {
       const tumor = long(half, 1.2, wave, seed);
-      await expectAcross(tumor.mesh, aroundAxis(tumor, slant, 85)[0], 'ring', `seed ${seed}`, 'tumor');
+      // Of both, only the larger part can be measured. It is not taken for the other one, unless the two are nearly equal.
+      if (seed === 6) await expectAcross(tumor.mesh, aroundAxis(tumor, slant, 85)[0], 'ring', `seed ${seed}`, 'tumor');
+      else await expectArea(tumor.mesh, ...aroundAxis(tumor, slant, 85), `seed ${seed}`, 'tumor');
       await expectArea(tumor.mesh, ...aroundAxis(tumor, slant, 30), `seed ${seed}`, 'tumor');
     }
     const tumor = long([13, 11, 27], 0.6, 12, 31);
     await expectArea(tumor.mesh, ...aroundAxis(tumor, [1, 0, 0], 85), 'seed 31', 'tumor');
+  }, 60_000);
+
+  it('is not the larger part of a shell that the scan has cut off below its widest place', async () => {
+    const thick = mergeMeshes([icosphere(50, 30), { positions: icosphere(44, 30).positions, indices: icosphere(44, 30).indices.toReversed() }]);
+    const shell = await bored(thick, [block([200, 200, 100], [0, 0, -67])]);
+    await expectArea(shell, ring(50, 80, 24), cap(50, 80), 'above the widest place');
+    for (const degrees of [90, 95]) {
+      const found = await patchOn(shell, ring(50, degrees, 24), 'dura');
+      if (found && found !== 'crosses' && !found.across) expect(found.areaMm2 / 100 / cap(50, degrees), `${degrees} degrees`).toBeCloseTo(1, 1);
+      else expect(found, `${degrees} degrees`).toMatchObject({ across: 'ring' });
+    }
+  }, 60_000);
+
+  it('is that of the part without the edge on a surface that is open below', async () => {
+    const ball = icosphere(80, 50);
+    const isAbove = (f: number) => ball.positions[ball.indices[f * 3] * 3 + 2] > 80 * Math.cos((110 * Math.PI) / 180);
+    const dome = { positions: ball.positions, indices: ball.indices.filter((_, i) => isAbove(Math.floor(i / 3))) };
+    for (const degrees of [60, 72, 80, 85]) await expectArea(dome, ring(80, degrees, 24), cap(80, degrees), `${degrees} degrees`, 'skin');
+  }, 60_000);
+
+  it('has none across the rim of an opening into a cavity, also on a brain that a step has opened', async () => {
+    const hollow = mergeMeshes([icosphere(20, 24), { positions: icosphere(15, 24).positions, indices: icosphere(15, 24).indices.toReversed() }]);
+    const open = await bored(hollow, [{ kind: 'frustum', a: [0, 0, 26], b: [0, 0, 10], radiusA: 7, radiusB: 7 }]);
+    for (const [x, y, tilt] of [[12, 5, 50], [12, 0, 40]]) {
+      // A circle of 10 mm on the screen, seen at an angle: some of its points fall into the opening.
+      const bvh = bvhOf(open);
+      const turn = (tilt * Math.PI) / 180;
+      const way: Vec3 = [-Math.sin(turn), 0, -Math.cos(turn)];
+      const across = cross(way, [0, 1, 0]);
+      const outline = Array.from({ length: 24 }, (_, i): Vec3 => {
+        const [u, v] = [Math.cos((i * Math.PI) / 12) * 10, Math.sin((i * Math.PI) / 12) * 10];
+        const from = add(add([x, y, 19], scale(way, -60)), add(scale(across, u), [0, v, 0]));
+        return bvh.raycastFirst(new THREE.Ray(new THREE.Vector3(...from), new THREE.Vector3(...way)), THREE.DoubleSide)!.point.toArray();
+      });
+      expect(outline.filter((p) => norm(p) < 19).length, 'points in the opening').toBeGreaterThan(1);
+      for (const tissue of ['tumor', 'brain']) {
+        await openBench({ part: open }, [structure('part', { structure: tissue, origin: 'simulation' })]);
+        expect(patch('part', outline), `middle at ${x}, ${y} on ${tissue}`).toMatchObject({ across: 'ring' });
+      }
+    }
   }, 60_000);
 
   it('has none around a part that goes on like a tube, however uneven that is', async () => {

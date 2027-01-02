@@ -26,7 +26,7 @@ from pydicom.uid import UID, ExplicitVRBigEndian, ExplicitVRLittleEndian, Implic
 
 from neuroptra.imaging.classify import agent_given, as_strings
 from neuroptra.imaging.dicom_tags import b_value_of, text_of
-from neuroptra.imaging.naming import clean_description, is_vocabulary
+from neuroptra.imaging.naming import clean_name, is_vocabulary
 
 IMPLEMENTATION_UID = "2.25.141766393398032847128785142528793479773"
 METHOD = "NeurOptra 1.0"
@@ -142,7 +142,7 @@ def _clean_text(element: DataElement, keyword: str) -> bool:
     """Reduces a text attribute to what is safe. False if it has to go."""
     text = str(element.value or "")
     if keyword in _TEXT_CLEANED:
-        element.value = clean_description(text)[:64]
+        element.value = clean_name(text)[:64]
     elif keyword == "ContrastBolusAgent":
         # Often typed in by hand, together with a dose, a remark or a name
         given = agent_given(text)

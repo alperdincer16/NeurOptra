@@ -1,4 +1,4 @@
-"""What a check of the last round found: shapes that lie at an earlier place, and words that say too much."""
+"""Shapes that lie where their series lay before, and what may be said of an edit, a review or an approval."""
 
 from __future__ import annotations
 
@@ -11,14 +11,14 @@ from typing import Any
 import pytest
 from fake_imaging import box, cuboid, tract_file
 from support import plan_with
-from test_followup_exports import IDENTITY, built, kept_margin, report_of, segmented, showing
-from test_followup_models import statements
-from test_last_masks import CHANGED, ELSEWHERE, make, said, scanned, taking
-from test_last_positions import add_functional_images, add_map, place, registration_of, review
-from test_last_positions import register as register_again
-from test_last_reports import placed, planned, rows_of, short, text_of
+from test_document_texts import IDENTITY, built, kept_margin, report_of, segmented, showing
+from test_exported_files import Registered, export, file_name_of, registered
+from test_mask_sources import CHANGED, ELSEWHERE, make, said, scanned, taking
+from test_report_contents import placed, planned, rows_of, short, text_of
 from test_reports import KINDS, measurement
-from test_review_exports_reports import Registered, export, file_name_of, registered
+from test_surface_sources import statements
+from test_things_made_in_a_series import add_functional_images, add_map, place, registration_of, review
+from test_things_made_in_a_series import register as register_again
 
 from neuroptra import engine
 from neuroptra.api import segmentations

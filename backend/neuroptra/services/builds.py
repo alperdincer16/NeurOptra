@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 
 from neuroptra.db import Session
 from neuroptra.imaging.types import CALLED_SIMULATED, TOLD
@@ -26,9 +26,11 @@ PLACED_WITH = "placed_with"
 UNNAMED = "unnamed"
 # Or this, if the case had no series then. It becomes the above once they do not all lie in one place
 BEFORE_IMAGES = "before_images"
-# And in the first version of a piece of a surface: what that was built from or imported for. The surface can
-# be gone before the piece is
+# And in every version of a piece of a surface: what that was built from or imported for. The surface can be
+# gone before the piece is. It can also be built elsewhere, and the piece cut from it again
 CUT_FROM = "cut_from"
+# In it, if that is known: the version of the surface that was made from these voxels
+BUILD = "version_id"
 # There instead of ``to_world``, if the surface had been built in several places by then: all of them
 PLACES = "places"
 # In each of these once its series was deleted: where that lay last, and whether its place was known
@@ -137,11 +139,17 @@ def remember_place(db: Session, series: Series, aligned: bool) -> None:
                 version.quality = {**version.quality, key: {**kept, **last}}
 
 
+def placed_by_hand(case_id: str) -> Select[tuple[MeshVersion]]:
+    """The versions of imported surfaces and of pieces. Only these can have the records ``PLACED_WITH`` and
+    ``CUT_FROM``."""
+    query = select(MeshVersion).join(Mesh, Mesh.id == MeshVersion.mesh_id)
+    return query.where(Mesh.case_id == case_id, Mesh.origin != "imaging")
+
+
 def unname(db: Session, case_id: str, *, unclear: bool = True) -> None:
     """Once the series of a case do not all lie in one place: nobody has said to which of them the surfaces
     belong that were imported before all of them. It is not ``unclear`` any more once they do so again."""
-    first = select(MeshVersion).join(Mesh, Mesh.original_version_id == MeshVersion.id)
-    for version in db.scalars(first.where(Mesh.case_id == case_id)):
+    for version in db.scalars(placed_by_hand(case_id)):
         for key in (PLACED_WITH, CUT_FROM):
             kept = version.quality.get(key, {})
             if BEFORE_IMAGES in kept:
@@ -185,12 +193,13 @@ class Versions:
 
     def __init__(self, db: Session, meshes: Sequence[Mesh]) -> None:
         by_id, of = {mesh.id: mesh for mesh in meshes}, MeshVersion
-        columns = select(of.id, of.mesh_id, of.kind, of.parent_version_id).order_by(of.number)
+        columns = select(of.id, of.mesh_id, of.kind, of.parent_version_id, of.quality[CUT_FROM].label("cut"))
         self._listed: dict[str, list[Any]] = {mesh_id: [] for mesh_id in by_id}
         self._parents: dict[str, str | None] = {}
-        for row in db.execute(columns.where(of.mesh_id.in_(by_id))):
+        for row in db.execute(columns.where(of.mesh_id.in_(by_id)).order_by(of.number)):
             self._listed[row.mesh_id].append(row)
             self._parents[row.id] = row.parent_version_id
+        self._cuts = {row.id: row.cut for listed in self._listed.values() for row in listed if row.cut}
         # Plans can have left hundreds of steps. Of those, no more than the above is needed
         shown = {mesh.original_version_id for mesh in meshes} | {mesh.current_version_id for mesh in meshes}
         whole = (of.kind != "simulated") | of.plan_id.is_(None) | of.id.in_(shown)
@@ -241,6 +250,10 @@ class Versions:
         estimated = any(source.method == "estimated" for source in (*known, last))
         return Source("estimated" if estimated else None)
 
+    def cut(self, mesh: Mesh, version_id: str) -> dict[str, Any] | None:
+        """What a version of a piece keeps of the surface that it was cut from. None for everything else."""
+        return self._cuts.get(version_id) or self._cuts.get(mesh.original_version_id)
+
     def series_of(self, mesh: Mesh) -> str:
         """The series whose voxels a surface shows, by what its builds have kept. Empty if nothing tells."""
         kept = (build.quality.get(BUILT_FROM) or {} for build in self.builds(mesh))
@@ -259,7 +272,7 @@ class Versions:
         return [version_id for version_id, build in behind if build is None or not here[build.id]]
 
     def sources(self, mesh: Mesh) -> list[Source]:
-        """The voxels behind all builds of a surface. A piece of it does not say from which one it was cut."""
+        """The voxels behind all builds of a surface, for a piece that does not say from which it was cut."""
         found = (self.source(mesh, version_id) for version_id in self._builds[mesh.id])
         return [source for source in found if source is not None]
 
@@ -294,23 +307,31 @@ def places_in(kept: dict[str, Any]) -> list[list[list[float]]]:
     return kept.get(PLACES) or [kept["to_world"]]
 
 
-def for_piece(db: Session, parent: Mesh) -> dict[str, Any]:
-    """What the first version of a piece keeps of the surface it is cut from, or of what that was cut from.
+def cut_of(db: Session, mesh: Mesh, version: MeshVersion) -> dict[str, Any] | None:
+    """What a version of a piece keeps of the surface that it was cut from. Without a record of its own, it
+    lies where the first version does."""
+    first = db.get_one(MeshVersion, mesh.original_version_id)
+    return version.quality.get(CUT_FROM) or first.quality.get(CUT_FROM)
 
-    The piece does not say from which build it was cut, so this is only what holds for all of them.
+
+def cut_from(db: Session, parent: Mesh, version: MeshVersion | None) -> dict[str, Any] | None:
+    """What a piece keeps of the surface that it is cut or copied from, or of what that was cut from. None if
+    nothing tells where that lay.
+
+    If nobody has said from which ``version`` of the surface, this is only what holds for all of its builds.
     """
     while not was_built(parent) and parent.origin == "simulation":
-        first = db.get_one(MeshVersion, parent.original_version_id)
-        if CUT_FROM in first.quality:
-            return {CUT_FROM: first.quality[CUT_FROM]}
-        if parent.parent_mesh_id is None:
-            return {}
-        parent = db.get_one(Mesh, parent.parent_mesh_id)
+        known = version or db.get_one(MeshVersion, parent.original_version_id)
+        if (kept := cut_of(db, parent, known)) is not None or parent.parent_mesh_id is None:
+            return kept
+        parent, version = db.get_one(Mesh, parent.parent_mesh_id), None
     if not was_built(parent):
         named = db.get_one(MeshVersion, parent.original_version_id).quality.get(PLACED_WITH)
-        return {CUT_FROM: {"imported": True, **(named or {})}}
+        return {"imported": True, **(named or {})}
     versions = Versions(db, [parent])
-    sources = versions.sources(parent)
+    build = versions.build_behind(parent, version.id if version else "")
+    behind = versions.source(parent, build.id) if build else None
+    sources = [behind] if behind else versions.sources(parent)
     told = {name: [getattr(source, name) for source in sources] for name in _FIELDS}
     kept = {name: found[0] for name, found in told.items() if found and found.count(found[0]) == len(found)}
     segmentation = db.get(Segmentation, parent.segmentation_id) if parent.segmentation_id else None
@@ -319,4 +340,6 @@ def for_piece(db: Session, parent: Mesh) -> dict[str, Any]:
         kept[DELETED] = asdict(last)
     if "to_world" not in kept and sources and all(source.to_world for source in sources):
         kept[PLACES] = [source.to_world for source in sources]
-    return {CUT_FROM: {name: value for name, value in kept.items() if value is not None}}
+    if build is not None:
+        kept[BUILD] = build.id
+    return {name: value for name, value in kept.items() if value is not None}

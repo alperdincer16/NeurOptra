@@ -119,6 +119,7 @@ What the figures mean:
 | Margin to a structure | Smallest gap between the corridor (or the line) and the surface of the structure. It is measured at a right angle to the wall of the corridor, whose width changes evenly from the entry to the target. A negative margin says how far the structure reaches in behind that wall. The corridor has the shape that **Open corridor** removes: it starts in front of the entry, at 1.5 times its radius there but at least 6 mm. A corridor ends flat, as it is opened, and so does the tip of a screw; the tip of an electrode is round. Where an end cuts into a structure, the figure counts that end as rounded, so it can be too deep, never too small. A retraction cuts nothing of a structure that lies wholly in front of the corridor or beyond its target. An open surface is named beside the number, because the path may run inside it, and so is a structure or fiber tract whose place is in doubt, for example because its series is not aligned, was moved since or was not named at the import. The margin is then never shown as all right. A surface of which only the segmentation was changed since is not named: the margin can then be shown as all right, although the list of structures calls the surface out of date and the report names it. For a fiber tract it is the gap to the nearest analyzed fiber. |
 | Distance to critical structures | Shortest distance between the surface of the tumor, of what is left of it or of the cavity, and that of the structure, as the step places them. 0 means that they touch or cross. If one lies inside the other, there is no distance, and the panel says "inside"; this is only decided for closed surfaces. An open one is named beside the number, which is then never shown as all right. The same holds where the place of one of the two is in doubt, unless both belong to one series and lie where it lies. A surface that is out of date is treated as for the margin. |
 | Fibers of a tract | How many of the analyzed fibers pass through the corridor, the tumor or the cavity. Hidden tracts count as well. Of a tract with more than 20,000 fibers, 20,000 spread evenly over the file are analyzed, and the panel says so. |
+| Area inside an outline on the model | Area of the surface that the outline encloses, with the walls of furrows and pits. An outline around the widest place gives the area of the smaller part. Where the surface does not close inside the outline, or where the outline runs around the structure like a ring, the program gives the area straight across the outline and says so. **On a brain that has a cavity in the images which is open to the outside, such as an earlier resection, an outline across the rim of the opening can count walls of the cavity that lie beyond it, and give too large an area**: keep outlines away from that rim. |
 | Pedicle screw breach | Largest distance from the shaft of the screw back to the bone, along the whole shaft and not only in the pedicle, graded A to E after Gertzbein and Robbins. |
 | Spinal canal | Diameters and area of the canal on the segmented surfaces, square to the canal. |
 
@@ -162,10 +163,10 @@ uploads, exports, reports and retention. Among them:
   archives nested more than once and implausible compression ratios are refused.
 * The suite runs on SQLite and on PostgreSQL 16, with jobs in threads and with Celery and Redis.
 
-The containers of `deploy/` with their HTTPS proxy were tried once by hand, see
-[SECURITY.md](SECURITY.md#tests). Not tested: a real mail provider, a real S3 service (only an
-emulation), load with many users, and backups under failure. No independent party has reviewed the
-security. `docs/SECURITY.md` lists what an operator has to do.
+The installation of a server was tried on trial servers with the systems that
+[DEPLOYMENT.md](DEPLOYMENT.md#what-was-tested) names, never on a public one. The same place lists what was not tried,
+such as a real mail provider. No independent party has reviewed the security. [SECURITY.md](SECURITY.md) lists what an
+operator has to do.
 
 ## Tried in a browser
 
@@ -204,7 +205,50 @@ graphics card the interaction is faster; this was not measured.
 Not tried: browsers other than Chromium, tablets with touch only, and very large series (above about
 500 × 500 × 400 voxels). That a second person changes the same mask was tried once, with changes from two
 sides: the edits were kept, and could be stored as a segmentation of their own. More people working on one
-case at the same time were not tried.
+case at the same time were not tried in a browser. Random sessions of two people who edit, save and lose their
+connection were played against a real server (about 100 sessions) and against a stand-in for it (about 5,500): what
+was stored, shown and listed agreed in the end. In other random sessions, one person moved series, built surfaces
+again, cut pieces from them, and copied or deleted plans, in any order. They found several defects. Once these were
+corrected, what the program said about the places of surfaces was right after every action of about 88,000 sessions.
+Four hundred of them are part of the automated tests.
+
+An automatic check for accessibility (axe-core 4.14, in the dark and in the light theme) of 19 pages of the
+application and of the workstation found one heading that skipped a level, which was corrected. While a menu is open,
+it also reports the page behind it, which is hidden from screen readers for that time. Such a check finds missing
+labels, weak contrast and a wrong structure of a page. It does not show that somebody can plan an operation with the
+keyboard or with a screen reader: points in the views are placed with a pointer.
+
+## Reviews
+
+Beside the tests, the program was reviewed in rounds by AI reviewers that had not written the part they
+looked at. They were not engineers or physicians, and nobody outside this project took part. Each reviewer
+took one area, tried things out where possible, and reported defects with the way to reproduce them. In the first
+two rounds another one then tried to refute every report.
+
+| Round | What | Defects |
+|---|---|---|
+| 1 | The cranial workflow, area by area | 98 (of 101 reported) |
+| 2 | What the first round had not covered, mostly by experiment | 55 (of 55 reported) |
+| 3 | An independent check of the corrections from rounds 1 and 2 | 93 new ones |
+| 4 | The same for the corrections from round 3, in two passes | 68 and 106 new ones |
+| 5 | The same for the corrections from round 4 | 81 new ones |
+| 6 | The same for the corrections from round 5 | 74 new ones |
+| 7 | The same for the corrections from round 6 | 99 new ones |
+| 8 | The finished program in a browser, along the user guide; another reviewer repeated each report | 40 (of 40 reported) |
+| 9 | The same as in rounds 3 to 7 for the corrections from rounds 7 and 8, in three passes | 69 new ones |
+
+The installation of a server had reviews of its own: one for security (10 defects) and one by a reader who followed
+the instructions as a beginner would (31 defects).
+
+Each round found defects that the one before had overlooked or brought in, so there are certainly more.
+Those with serious consequences were corrected, except for two that concern only plans which development versions of
+NeurOptra had stored. Most of the minor ones were corrected as well. The rest is among the limits in these documents.
+The kinds of defects say something about where to look first in a review of your own: figures that were a little
+better than the truth, results stored under the wrong step or the wrong plan, files that were read in a wrong place
+or with a wrong label, work lost when two people or two windows met, and rules that only the page enforced, not the
+server.
+
+What this does not replace is in the last section of this document.
 
 ## Traceability
 

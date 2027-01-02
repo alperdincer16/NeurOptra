@@ -60,7 +60,7 @@ export function updateObject(stage: PlanStage, meshId: string, change: Partial<S
 export const isReshaped = (stages: readonly PlanStage[], versionId: string): boolean =>
   stages.some(({ operations }) => operations.some(({ changes }) => changes.some((c) => c.after_version_id === versionId && c.before_version_id !== null)));
 /** Notes what was set by hand for an object of a stage, so that computing the stage again keeps it. */
-export function markAdjusted(stage: PlanStage, meshId: string, what: Exclude<keyof HandMark, 'mesh_id'>): PlanStage {
+export function markAdjusted(stage: PlanStage, meshId: string, what: Exclude<keyof HandMark, 'mesh_id' | 'before_version_id'>): PlanStage {
   const before = stage.adjusted?.find((mark) => mark.mesh_id === meshId);
   if (before?.[what]) return stage;
   if (!before) return { ...stage, adjusted: [...(stage.adjusted ?? []), { mesh_id: meshId, [what]: true }] };
@@ -79,6 +79,7 @@ export function handOf(stage: PlanStage): HandState[] | undefined {
     return [{
       mesh_id: mark.mesh_id,
       ...(mark.reset ? { reconstruction: true as const } : mark.version ? { version_id: object.version_id } : {}),
+      ...(mark.before_version_id ? { before_version_id: mark.before_version_id } : {}),
       ...(mark.moved ? { transform: object.transform } : {}),
       ...(mark.folded && object.flap ? { fold: { angle_deg: object.flap.angle_deg, bend_radius_mm: object.flap.bend_radius_mm } } : {}),
     }];
@@ -92,10 +93,16 @@ export function handOf(stage: PlanStage): HandState[] | undefined {
 export function placeByHand(stage: PlanStage, hand: HandState[], reconstruction: (meshId: string) => string | null): PlanStage {
   let next = stage;
   for (const state of hand) {
-    if (!next.objects.some((o) => o.mesh_id === state.mesh_id)) continue;
+    const object = next.objects.find((o) => o.mesh_id === state.mesh_id);
+    if (!object) continue;
     const versionId = state.reconstruction ? reconstruction(state.mesh_id) : state.version_id;
     // Another version starts in its own place and is no flap, whatever was set for the one before.
-    if (versionId) next = markAdjusted(clearAdjusted(updateObject(next, state.mesh_id, { version_id: versionId, transform: IDENTITY, flap: null }), [state.mesh_id]), state.mesh_id, state.reconstruction ? 'reset' : 'version');
+    if (versionId) {
+      const mark = next.adjusted?.find(({ mesh_id }) => mesh_id === state.mesh_id);
+      const before_version_id = mark?.reset || mark?.version ? mark.before_version_id : object.version_id;
+      next = clearAdjusted(updateObject(next, state.mesh_id, { version_id: versionId, transform: IDENTITY, flap: null }), [state.mesh_id]);
+      next = { ...next, adjusted: [...(next.adjusted ?? []), { mesh_id: state.mesh_id, [state.reconstruction ? 'reset' : 'version']: true, ...(before_version_id ? { before_version_id } : {}) }] };
+    }
     if (state.transform) next = markAdjusted(updateObject(next, state.mesh_id, { transform: state.transform }), state.mesh_id, 'moved');
   }
   return next;
@@ -341,9 +348,10 @@ export function referencedIds(data: PlanData): { meshes: Set<string>; versions: 
         if (change.before_version_id) versions.add(change.before_version_id);
         if (change.after_version_id) versions.add(change.after_version_id);
       }
-      // A version chosen by hand before the operation is needed to compute the stage again.
-      for (const state of operation.hand ?? []) if (state.version_id) versions.add(state.version_id);
+      // A version chosen by hand before the operation is needed to compute the stage again, and the one before it tells what the stage had of a tumor.
+      for (const { version_id, before_version_id } of operation.hand ?? []) for (const id of [version_id, before_version_id]) if (id) versions.add(id);
     }
+    for (const { before_version_id: id } of stage.adjusted ?? []) if (id) versions.add(id);
     for (const measurement of stage.measurements) for (const id of measurement.mesh_version_ids) versions.add(id);
   }
   return { meshes, versions };

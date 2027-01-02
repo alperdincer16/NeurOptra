@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 from fake_imaging import AFFINE, box, image_file, tract_file
-from test_review_exports_reports import Registered, registered
+from test_exported_files import Registered, registered
 
 __all__ = ["registered"]  # a fixture
 

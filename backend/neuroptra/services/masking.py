@@ -42,7 +42,8 @@ MOVED_FILE = (
 )
 MOVED_PIECE = (
     "The images that this piece was cut from were moved since, so a mask of it would lie at the wrong place. "
-    "Build the surface again if it is out of date, then make the step again."
+    "Build the surface again if it is out of date, then update the step that has cut the piece. If an update "
+    "leaves this step as it is, make the step again."
 )
 NEVER_ALIGNED = (
     "The images that this surface belongs to were deleted, and nothing tells how they were aligned with the "
@@ -80,14 +81,17 @@ def describe(db: Session, case: Case, mesh: Mesh, version: MeshVersion, series: 
     while not builds.was_built(root) and root.parent_mesh_id is not None:
         root = db.get_one(Mesh, root.parent_mesh_id)  # a piece shows what it was cut from
     versions = builds.Versions(db, [root])
+    # A piece itself says where it lies. It tells the rest as well if it knows from which version of the
+    # structure it was cut, or once that structure is gone
+    cut = builds.cut_of(db, mesh, version)
     if root is mesh:
         source = versions.source(mesh, version.id)
         sources = [source] if source else []
+    elif cut is not None and builds.BUILD in cut:
+        sources = [builds.source_in(cut)]
     else:
         sources = versions.sources(root)
     named = db.get_one(MeshVersion, root.original_version_id).quality.get(builds.PLACED_WITH)
-    # A piece itself says where it lies, and the rest as well once the structure is gone that it was cut from
-    cut = db.get_one(MeshVersion, mesh.original_version_id).quality.get(builds.CUT_FROM)
     placed = builds.tells_place(cut)
     if cut is not None and "imported" not in cut:
         sources = sources or [builds.source_in(cut)]

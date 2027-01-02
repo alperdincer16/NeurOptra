@@ -1,5 +1,5 @@
-"""Defects that a review found in the import: which series may define the case world, and which
-names remain of an upload whose files were to be de-identified."""
+"""Which series may define the coordinates of a case, and which names remain of an upload whose files
+were to be de-identified."""
 
 from __future__ import annotations
 

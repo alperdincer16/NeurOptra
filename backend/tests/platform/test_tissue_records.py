@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from fake_imaging import cuboid
 from support import plan_with
-from test_last_reports import rows_of, short, text_of
+from test_report_contents import rows_of, short, text_of
 from test_reports import IDENTITY, KINDS, Planned, operation
 
 from neuroptra.imaging.types import MeshGeometry
@@ -721,6 +721,41 @@ def test_a_tumor_stays_resected_when_a_structure_without_any_of_it_is_reset(both
     second["objects"] = shown
     both.data["stages"] = [first, last]
     assert left_in(rows_of(both)) == unknown
+
+
+def test_what_was_there_before_a_choice_by_hand_tells_what_a_step_has_taken_out(both):
+    """Step 2 had united the tumor with the edema. Both steps after it reset the edema, and the last one had
+    removed the tumor. Once step 2 was deleted, nothing named the united surface: "100% resected"."""
+    first, second, last = both.data["stages"]
+    mixed = both.made(both.edema, 20, record(both.tumor["id"], other=True))
+    second["operations"] = [united(both.edema, mixed, "Falx tumor")]
+    second["objects"] = [both.shows(both.tumor), both.shows(both.edema, mixed), both.shows(both.second)]
+    reset = {"mesh_id": both.edema["id"], "reset": True, "before_version_id": mixed}
+    between = last | {"id": "between", "name": "Between", "adjusted": [reset]}
+    between["based_on"] = {"stage_id": second["id"], "updated_at": second["updated_at"]}
+    between["objects"] = [both.shows(both.tumor), both.shows(both.edema), both.shows(both.second)]
+    last["based_on"] = {"stage_id": "between", "updated_at": "2026-05-01T12:00:00.000Z"}
+    last["operations"], last["adjusted"] = [taken_out(both.tumor)], [reset]
+    last["objects"] = [both.shows(both.edema), both.shows(both.second)]
+    both.data["stages"] = [first, between, last]
+    unknown = ["3 | Falx tumor | ", "3 | Second tumor | 1.0"]
+    assert left_in(rows_of(both)) == unknown
+    told = both.browser.get(f"/plans/{both.plan['id']}").json()["tissue"]
+    assert told[mixed] == record(both.tumor["id"], other=True)
+    # The same once an operation has followed that
+    chosen = {"hand": [{"mesh_id": both.edema["id"], "reconstruction": True, "before_version_id": mixed}]}
+    last["operations"].append(operation("note", "Note", {}, [], []) | chosen)
+    last["adjusted"] = []
+    assert left_in(rows_of(both)) == unknown
+    # Had it been the edema alone, the tumor was resected, whatever has become of the steps before
+    before = both.edema["original_version"]["id"]
+    last["operations"], last["adjusted"] = [taken_out(both.tumor)], [reset | {"before_version_id": before}]
+    both.data["stages"] = [first, last]
+    assert left_in(rows_of(both)) == ["2 | Falx tumor | 0", "2 | Second tumor | 1.0"]
+    # A plan cannot name a version there that the case does not have
+    last["adjusted"] = [reset | {"before_version_id": "gone"}]
+    body = {"revision": both.plan["revision"], "data": plan_with(*both.data["stages"])}
+    assert both.browser.put(f"/plans/{both.plan['id']}", body, 422).json()["missing"] == ["gone"]
 
 
 def test_an_operation_tells_nothing_of_the_steps_before_it(both):

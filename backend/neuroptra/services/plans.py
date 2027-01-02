@@ -205,9 +205,12 @@ def version_references(data: Data) -> set[str]:
         for operation in _objects(stage.get("operations")):
             for change in _objects(operation.get("changes")):
                 found.update((change.get("before_version_id"), change.get("after_version_id")))
-            # A version that was chosen by hand before the operation; repeating the operation needs it
+            # A version that was chosen by hand before the operation; repeating the operation needs it. What
+            # was there before tells what the step has had of a tumor
             for state in _objects(operation.get("hand")):
-                found.add(state.get("version_id"))
+                found.update((state.get("version_id"), state.get("before_version_id")))
+        for mark in _objects(stage.get("adjusted")):
+            found.add(mark.get("before_version_id"))
         for measurement in _objects(stage.get("measurements")):
             if isinstance(ids := measurement.get("mesh_version_ids"), list):
                 found.update(item for item in ids if isinstance(item, str))

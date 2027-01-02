@@ -11,7 +11,7 @@ import { session } from '../session';
 import { findMesh } from './case';
 import { dropStructure, putMeshes } from './corrections';
 import { finalId } from './ids';
-import { applyIds, localVersions, uploaded, usePlan, type VersionInfo } from './plan';
+import { applyIds, lineage, localVersions, uploaded, usePlan, type VersionInfo } from './plan';
 import { newId, referencedIds } from './plan-data';
 import { heldBy, noteVersions } from './tissue';
 
@@ -22,19 +22,24 @@ function addVersions(byMesh: Map<string, Set<string>>, data: PlanData): void {
     for (const id of versions) if (id) byMesh.get(meshId)!.add(id);
   };
   for (const stage of data.stages) {
+    for (const mark of stage.adjusted ?? []) add(mark.mesh_id, mark.before_version_id);
     for (const { hand, changes } of stage.operations) {
-      for (const state of hand ?? []) add(state.mesh_id, state.version_id);
+      for (const state of hand ?? []) add(state.mesh_id, state.version_id, state.before_version_id);
       for (const change of changes) add(change.mesh_id, change.before_version_id, change.after_version_id);
     }
     for (const object of stage.objects) add(object.mesh_id, object.flap?.rest_version_id, object.version_id);
   }
 }
+/** The plan in all states that undo and redo lead to, the one on the screen first */
+function states(): PlanData[] {
+  const { document, past, future } = usePlan.getState();
+  return [document, ...[...past, ...future].map((entry) => entry.before)].map(({ data }) => data);
+}
 /** Every structure and surface the plan refers to, in all states that undo and redo lead to. */
 function referenced(): { versions: Set<string>; byMesh: Map<string, Set<string>> } {
-  const { document, past, future } = usePlan.getState();
   const versions = new Set<string>();
   const byMesh = new Map<string, Set<string>>();
-  for (const { data } of [document, ...[...past, ...future].map((entry) => entry.before)]) {
+  for (const data of states()) {
     referencedIds(data).versions.forEach((id) => versions.add(id));
     addVersions(byMesh, data);
   }
@@ -52,14 +57,18 @@ const storedVersions = (meshId: string): Promise<MeshVersion[] | null> =>
     noteVersions(versions);
     return [...versions].sort((a, b) => a.number - b.number);
   }, absent);
-/** What this window knows of the versions of a structure, oldest first */
+/** What this window knows of the versions of a structure, oldest first: those it has stored itself, and the operations of the plan */
 function rememberedVersions(mesh: Mesh, used: Iterable<string>): MeshVersion[] {
-  const operations = usePlan.getState().document.data.stages.flatMap((stage) => stage.operations);
-  const labelOf = (id: string) => uploaded.get(id)?.label ?? operations.find(({ changes }) => changes.some((change) => change.after_version_id === id))?.label;
+  const operations = states().flatMap((data) => data.stages).flatMap((stage) => stage.operations);
+  const about = (id: string): { label?: string; parent?: string | null } => {
+    const operation = operations.find(({ changes }) => changes.some((change) => change.after_version_id === id));
+    return uploaded.get(id) ?? { label: operation?.label, parent: operation?.changes.find((change) => change.after_version_id === id)!.before_version_id };
+  };
   const made = [...uploaded].filter(([, info]) => info.mesh_id === mesh.id).map(([id]) => id);
-  return [...new Set([mesh.original_version.id, ...made, ...used])].filter((id) => !id.startsWith('local-')).map((id, i) => ({
-    ...mesh.original_version, id, number: i + 1, label: labelOf(id) ?? mesh.original_version.label, parent_version_id: uploaded.get(id)?.parent ?? null,
-  }));
+  return [...new Set([mesh.original_version.id, ...made, ...used])].filter((id) => !id.startsWith('local-')).map((id, i) => {
+    const { label = mesh.original_version.label, parent = null } = about(id);
+    return { ...mesh.original_version, id, number: i + 1, label, parent_version_id: parent };
+  });
 }
 
 /**
@@ -68,6 +77,11 @@ function rememberedVersions(mesh: Mesh, used: Iterable<string>): MeshVersion[] {
  */
 interface Renewed { mesh: Mesh; copy: string | null; versions: MeshVersion[]; there: ReadonlySet<string> }
 
+/** The version of a structure that a piece was cut from. `id`: as the server knew the piece */
+const cutFrom = ({ quality }: MeshVersion, id: string): string | undefined => {
+  const from = uploaded.get(id)?.from;
+  return from ? finalId(from) : (quality?.cut_from as { version_id?: string } | undefined)?.version_id;
+};
 /** The plan refers to the new shapes from here on, in every state that undo and redo lead to. */
 function referTo(renewed: Map<string, Renewed>, shapes: Map<string, string>): void {
   // An object comes after the one it was made from, and stored surfaces before those made since: they are stored in this order.
@@ -88,9 +102,13 @@ function referTo(renewed: Map<string, Renewed>, shapes: Map<string, string>): vo
       const parent = version.parent_version_id ?? '';
       return { ...version, id: shapes.get(version.id)!, mesh_id: copy ?? mesh.id, plan_id: null, parent_version_id: shapes.get(parent) ?? (there.has(parent) ? parent : null) };
     });
-    // The new shapes are those of before, and so is what they are made of.
-    const tissue = new Map(versions.map(({ id }) => [shapes.get(id), heldBy({ mesh_id: mesh.id, version_id: id, transform: IDENTITY })]));
-    for (const version of own) surfaces.push([version.id, { mesh_id: version.mesh_id, kind: 'simulated', label: version.label, parent: version.parent_version_id, tissue: tissue.get(version.id) }]);
+    // The new shapes are those of before, and so is what they are made of, and from what.
+    const were = new Map(versions.map((version) => [shapes.get(version.id), version.id]));
+    for (const version of own) {
+      const id = were.get(version.id)!;
+      const from = cutFrom(version, id);
+      surfaces.push([version.id, { mesh_id: version.mesh_id, kind: 'simulated', label: version.label, parent: version.parent_version_id, tissue: heldBy({ mesh_id: mesh.id, version_id: id, transform: IDENTITY }), from: from && (shapes.get(from) ?? from) }]);
+    }
     if (!copy) continue;
     const copyOf = (version: MeshVersion): MeshVersion => own.find((v) => v.id === shapes.get(version.id)) ?? own[0] ?? { ...version, mesh_id: copy };
     map.set(mesh.id, copy);
@@ -111,8 +129,7 @@ function referTo(renewed: Map<string, Renewed>, shapes: Map<string, string>): vo
   for (const [id, info] of localVersions) {
     if (!info.parent || localVersions.has(info.parent)) continue;
     const there = info.mesh_id.startsWith('local-') ? new Set<string>() : renewed.get(info.mesh_id)?.there;
-    let parent: string | null = finalId(info.parent);
-    while (parent && there && !there.has(parent)) parent = uploaded.get(parent)?.parent ?? null;
+    const parent = lineage(info.parent).find((one) => !there || there.has(one)) ?? null;
     localVersions.set(id, { ...info, parent });
   }
 }
@@ -196,12 +213,15 @@ export function withoutLost(data: PlanData, lost: ReadonlySet<string>): { data: 
       && stage.operations.every(({ hand }) => (hand ?? []).every((state) => there(state.version_id)));
   };
   const isOfLost = (m: Measurement): boolean => !m.mesh_version_ids.every(there);
+  /** What was set by hand stays. Only nothing tells any more what had been there before. */
+  const told = <Mark extends { before_version_id?: string }>(mark: Mark): Mark => (there(mark.before_version_id) ? mark : { ...mark, before_version_id: undefined });
   const standing = data.stages.filter(stands);
   const stages = standing.map((stage): PlanStage => {
     const shown = new Set(stage.objects.map((o) => o.mesh_id));
     const last = new Map<string, string | null>();
     const operations = stage.operations.map((operation) => ({
       ...operation,
+      ...(operation.hand && { hand: operation.hand.map(told) }),
       changes: operation.changes
         // Of a structure that the step does not show, nothing depends on the shapes.
         .filter((change) => shown.has(change.mesh_id) || (there(change.before_version_id) && there(change.after_version_id)))
@@ -213,7 +233,7 @@ export function withoutLost(data: PlanData, lost: ReadonlySet<string>): { data: 
         })
         .filter((change) => change.before_version_id !== change.after_version_id),
     }));
-    return { ...stage, operations, measurements: stage.measurements.filter((m) => !isOfLost(m)) };
+    return { ...stage, operations, ...(stage.adjusted && { adjusted: stage.adjusted.map(told) }), measurements: stage.measurements.filter((m) => !isOfLost(m)) };
   });
   const active = stages.some((stage) => stage.id === data.active_stage_id) ? data.active_stage_id : (stages.at(-1)?.id ?? null);
   return {

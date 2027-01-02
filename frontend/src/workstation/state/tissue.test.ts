@@ -18,7 +18,7 @@ import { resections, resetMeasures, RESIZED_NOTICE, type Size } from './measures
 import { combineMeshes, mergeMeshes, resetToReconstruction, restoreVersion, separateParts, separateRegion } from './mesh-tools';
 import { duplicateObject, removeObject, setVisible } from './objects';
 import { commit, commitCorrection, runOperation, updateFollowing } from './operations';
-import { applyIds, changeData, currentStage, localVersions, planData, redo, undo, usePlan } from './plan';
+import { applyIds, changeData, changeStage, currentStage, localVersions, planData, redo, undo, usePlan } from './plan';
 import { adoptMeshes, removeStage } from './plan-data';
 import { openFigures, storedVolumes } from './plans';
 import { resect } from './surgery';
@@ -631,25 +631,48 @@ describe('a tumor that is not in the step any more', () => {
     }
   });
 
-  it('stays resected when a structure without any of it is reset, and then the step before changes', async () => {
+  it.each([['', true], [', in a plan that does not tell what was there before', false]])('stays resected when a structure without any of it is reset, and then the step before changes%s', async (_which, isTold) => {
     const before = addStep('Before');
     await commit('cut', { label: 'Cut', changes: [{ meshId: 'edema', mesh: box([30, 30, 20], 2, [0, 50, 0]) }] });
     const resection = addStep('Resection');
     const gone = () => said(planData().stages.find(({ id }) => id === resection.id));
     await removeObject('tumor');
     resetToReconstruction('edema');
+    if (!isTold) changeStage('As it was stored before', (stage) => ({ ...stage, adjusted: stage.adjusted!.map((mark) => ({ ...mark, before_version_id: undefined })) }));
     expect(gone()).toEqual([['Tumor', 8, 0], ['Second', 1, 1]]);
     showStep(before.id);
     await duplicateObject('second');
     expect(gone()).toEqual([['Tumor', 8, 0], ['Second', 1, 1]]);
-    // It can have had some of the tumor then if it has some anywhere in the plan.
+    // It can have had some of the tumor then if it has some anywhere in the plan, or if the step is gone.
+    const doubtful = isTold ? ['Tumor', 8, 0] : lost('Tumor', 8);
     choose('edema');
     await combineMeshes('tumor', 'union');
-    expect(gone()).toEqual([lost('Tumor', 8), ['Second', 1, 1]]);
+    expect(gone()).toEqual([doubtful, ['Second', 1, 1]]);
     undo();
     expect(gone()).toEqual([['Tumor', 8, 0], ['Second', 1, 1]]);
     changeData('Delete step', (data) => removeStage(data, before.id));
+    expect(gone()).toEqual([doubtful, ['Second', 1, 1]]);
+  });
+
+  it('was not resected when another structure had got it in a step that is gone, and was reset in all others', async () => {
+    const unite = addStep('Unite');
+    choose('edema');
+    await combineMeshes('tumor', 'union');
+    const between = addStep('Between');
+    const resection = addStep('Resection');
+    await removeObject('tumor');
+    resetToReconstruction('edema');
+    showStep(between.id);
+    resetToReconstruction('edema');
+    const gone = () => said(planData().stages.find(({ id }) => id === resection.id));
     expect(gone()).toEqual([lost('Tumor', 8), ['Second', 1, 1]]);
+    changeData('Delete step', (data) => removeStage(data, unite.id));
+    expect(gone()).toEqual([lost('Tumor', 8), ['Second', 1, 1]]);
+    // What is done to it then begins with the reconstruction, and that is told as well.
+    showStep(resection.id);
+    await debulk('second');
+    expect(currentStage().operations.at(-1)!.hand).toEqual([{ mesh_id: 'edema', reconstruction: true, before_version_id: expect.stringMatching(/^local-/) as string }]);
+    expect(gone()).toEqual([lost('Tumor', 8), ['Second', 1, expect.any(Number) as number]]);
   });
 
   it('was not resected when nothing but the choice before the operation tells that another surface had it', async () => {

@@ -1,4 +1,4 @@
-"""Defects found in a review of the automatic segmentation: names, trained models and CT."""
+"""What an automatic segmentation says about its results: names, trained models and CT."""
 
 from __future__ import annotations
 

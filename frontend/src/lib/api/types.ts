@@ -371,8 +371,8 @@ export interface Mesh {
   outdated: boolean;
   /** Out of date because its series was moved, so it lies where the series lay before */
   left_behind: boolean;
-  /** The versions of every kind of which the same holds, oldest first. A plan can show an earlier one than the case has. */
-  left_behind_ids: string[];
+  /** The versions of every kind of which the same holds, oldest first. A plan can show an earlier one than the case has. Left out by a server from before it said so */
+  left_behind_ids?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -495,13 +495,15 @@ export interface HandState {
   reconstruction?: true;
   /** An earlier simulated version that was chosen */
   version_id?: string;
+  /** What the stage had of it before one of these two. Plans of older versions do not tell. */
+  before_version_id?: string;
   /** Position that was chosen */
   transform?: Matrix4Elements;
   /** How far a flap was turned */
   fold?: { angle_deg: number; bend_radius_mm: number };
 }
-/** Which of these were set by hand for an object of a stage */
-export interface HandMark { mesh_id: string; reset?: true; version?: true; moved?: true; folded?: true }
+/** Which of these were set by hand for an object of a stage, and the version it had before it was given another one */
+export interface HandMark { mesh_id: string; reset?: true; version?: true; moved?: true; folded?: true; before_version_id?: string }
 export interface OperationMetric { key: string; label: string; value: number; unit: MeasurementUnit; basis: 'original' | 'simulated' }
 export interface Operation {
   id: string;

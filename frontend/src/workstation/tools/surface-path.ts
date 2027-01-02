@@ -8,7 +8,7 @@ import { bvhOf } from '../engine/mesh-prep';
 import { session } from '../session';
 import { tissueOf } from '../state/anatomy';
 import { findMesh } from '../state/case';
-import { stageObjectOf } from '../state/plan';
+import { isSimulated, stageObjectOf } from '../state/plan';
 
 const target = new THREE.Vector3();
 interface Surface {
@@ -143,6 +143,8 @@ const BESIDE = 0.35;
 const TALL = 4;
 /** Around a neck, the structure goes on beyond the outline and above it. Elsewhere it is less than this share of the surface */
 const BEYOND = 0.1;
+/** An outline around the widest place divides a closed surface in two. A part with more than this share of it is larger than the other one by more than a tenth */
+const HALF = 0.525;
 /** Roofs of cavities look more than 30 degrees downwards. Less than this share of a surface is its uneven edge */
 const ROOF = -0.5;
 const SPECK = 0.005;
@@ -186,6 +188,8 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
     return !leaves.length || !leaves.every(Boolean);
   };
   const tissue = tissueOf(findMesh(meshId)?.structure ?? '');
+  // As long as no step has changed it. What a step has opened can have a cavity, which goes on beyond an outline as well.
+  const isFurrowed = tissue === 'brain' && !isSimulated(stageObjectOf(meshId)!);
   const below = hits.filter(isBelow).length / hits.length;
   const isBeside = dot(centroid(outwards), axis) < BESIDE;
 
@@ -270,15 +274,16 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
     }
     return { areaMm2, closes: Math.abs(1 - covered / Math.abs(twiceArea(polygon))) < OPEN, deep: false, roofMm2, goesOn: depth === FAR_MM && goesOn(onFence, parts, areaMm2 * BEYOND) };
   };
-  /** Whether more than this area lies beyond the fence and above the highest point of the outline, joined to what lies within. Where the outline dips into a furrow, the gyrus beside it is no neck that goes on. */
+  /** Whether more than this area lies beyond the fence and above the outline next to it, joined to what lies within. Where the outline dips into a furrow, the gyrus beside it is no neck that goes on: there, its highest point counts. */
   const goesOn = (onFence: number[], parts: Map<number, [number, number]>, limitMm2: number): boolean => {
     const beyond = new Set<number>();
     const highest = Math.max(...local.map(height));
+    const levelAt = (p: Vec3): number => (isFurrowed ? highest : height(local.reduce((best, q) => (dist(q, p) < dist(best, p) ? q : best))));
     let areaMm2 = 0;
     const enter = (f: number): void => {
       const corners = [0, 1, 2].map((k) => vertex(indices[f * 3 + k]));
       const mid = centroid(corners);
-      if (beyond.has(f) || height(mid) < highest + 1) return;
+      if (beyond.has(f) || height(mid) < levelAt(mid) + 1) return;
       const [p, q, r] = corners.map((v) => transformPoint(surface.toWorld, v));
       areaMm2 += norm(cross(sub(q, p), sub(r, p))) / 2 - (parts.get(f)?.[0] ?? 0);
       beyond.add(f);
@@ -296,37 +301,44 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
     const first = at(isBeside ? 0.2 : 1);
     return first.closes || !isBeside ? first : at(1);
   };
-  /** The area of the whole surface that the outline is on */
+  /** The area of the whole surface that the outline is on. One with an edge has no second part that closes, however much lies on this side. */
   const whole = (): number => {
     const all = new Set(hits.map(({ face }) => face));
     let areaMm2 = 0;
     for (const f of all) {
       const [p, q, r] = [0, 1, 2].map((k) => transformPoint(surface.toWorld, vertex(indices[f * 3 + k])));
       areaMm2 += norm(cross(sub(q, p), sub(r, p))) / 2;
-      for (let k = 0; k < 3; k++) if (triangleNeighbors[f * 3 + k] !== 0xffffffff) all.add(triangleNeighbors[f * 3 + k]);
+      const neighbors = [0, 1, 2].map((k) => triangleNeighbors[f * 3 + k]);
+      if (neighbors.includes(0xffffffff)) return Infinity;
+      neighbors.forEach((next) => all.add(next));
     }
     return areaMm2;
   };
+  /** The smaller part, where the outline runs around the widest place and only this side can be measured. Of two that are nearly equal, this one and the whole tell the other. Null where this is the larger one. */
+  const smaller = (view: ReturnType<typeof fenced>): ReturnType<typeof fenced> | null => {
+    const all = isBeside ? whole() : Infinity;
+    return view.areaMm2 > HALF * all ? null : { ...view, areaMm2: Math.min(view.areaMm2, all - view.areaMm2) };
+  };
   /** Whether it goes on like a tube, or has a vessel, which folds back beneath itself */
   const isPart = ({ areaMm2, roofMm2 }: ReturnType<typeof fenced>): boolean => areaMm2 > (TALL * norm(around(outline))) / 2 || roofMm2 > areaMm2 * SPECK;
-  let view = near();
+  let view: ReturnType<typeof fenced> | null = near();
   if (view.closes) {
     if (isPart(view) ? below > BELOW.other : !isBeside && below > BELOW.brain) return { outline, across: 'ring' };
     if (isBeside) {
       // Around the widest place of something uneven, the normals can favor either side. The outline encloses the smaller one.
       [axis, y] = [scale(axis, -1), scale(y, -1)];
       const other = near();
-      if (other.closes && other.areaMm2 < view.areaMm2) view = other;
-      // The other side is the smaller one, and that cannot be measured.
-      if (!other.closes && view.areaMm2 > whole() / 2) return { outline, across: 'ring' };
-      if (isPart(view) && below > BELOW.other) return { outline, across: 'ring' };
+      if (!other.closes) view = smaller(view);
+      else if (other.areaMm2 < view.areaMm2) view = other;
+      if (!view || (isPart(view) && below > BELOW.other)) return { outline, across: 'ring' };
     }
   } else {
     if (tissue === 'brain' ? below > BELOW.brain && isBeside : below > BELOW.other) return { outline, across: 'ring' };
     // It cuts deep furrows off. Straight down, they belong to it.
     view = fenced(FAR_MM);
     if (!view.closes) return { outline, across: view.deep ? 'deep' : 'open' };
-    if (view.goesOn) return { outline, across: 'ring' };
+    view = view.goesOn ? null : smaller(view);
+    if (!view) return { outline, across: 'ring' };
   }
   const hasCavities = ['skin', 'bone', 'dura'].includes(tissue);
   return hasCavities && view.roofMm2 > view.areaMm2 * SPECK ? { outline, across: 'folded' } : { outline, areaMm2: view.areaMm2 };

@@ -9,15 +9,9 @@ import pytest
 from fake_imaging import cuboid, image_file
 from sqlalchemy import select
 from support import plan_with
-from test_followup_exports import IDENTITY, built, report_of, showing
-from test_followup_geo import deformed
-from test_followup_models import statements
-from test_last_masks import CHANGED
-from test_last_positions import add_functional_images, add_map, registration_of, review
-from test_last_positions import register as register_again
-from test_last_repairs import bring, checks_of, is_marked, manifest_of, tract_file
-from test_last_worlds import register_to
-from test_review_exports_reports import (
+from test_case_coordinates import register_to
+from test_document_texts import IDENTITY, built, report_of, showing
+from test_exported_files import (
     OTHER_GRID,
     Registered,
     export,
@@ -25,6 +19,12 @@ from test_review_exports_reports import (
     registered,
     stl_header,
 )
+from test_mask_sources import CHANGED
+from test_moved_surfaces import bring, checks_of, is_marked, manifest_of, tract_file
+from test_places import deformed
+from test_surface_sources import statements
+from test_things_made_in_a_series import add_functional_images, add_map, registration_of, review
+from test_things_made_in_a_series import register as register_again
 
 from neuroptra import engine
 from neuroptra.meshing.codec import encode_npmg
@@ -396,24 +396,28 @@ def test_files_from_before_any_images_say_so_once_the_series_lie_apart(alice):
     case = alice.case()
     alice.upload(case, {"Tumor.npmg": encode_npmg(cuboid((0, 0, 0), (10, 10, 10))), "CST.npz": tract_file()})
     mesh = tumor_of(alice, case)
-    _, [piece] = pieces_of(SimpleNamespace(browser=alice, case=case), mesh, "Piece")
-    versions = [item["current_version"]["id"] for item in (mesh, piece)]
+    planned, [piece] = pieces_of(SimpleNamespace(browser=alice, case=case), mesh, "Piece")
+    step = {"kind": "simulated", "plan_id": planned.plan["id"]}
+    again = alice.mesh_version(
+        piece, cuboid((0, 0, 0), (2, 2, 2)), made_from_version_id=mesh["current_version"]["id"], **step
+    )
+    versions = [*(item["current_version"]["id"] for item in (mesh, piece)), again["id"]]
 
     def marked() -> list[bool]:
         names = [name_of(alice, case, version) for version in versions]
         return [*("_not_aligned" in name for name in names), tract_of(alice, case)[0]]
 
-    assert marked() == [False, False, False]
+    assert marked() == [False] * 4
     series = alice.series(case, "T1C", frame="1.1")["id"]
-    assert marked() == [False, False, False]  # nothing else that they could belong to
+    assert marked() == [False] * 4  # nothing else that they could belong to
     # A deformed copy that nobody has accepted tells nothing about where these files belong
     other = alice.series(case, "T2", seed=2, frame="1.1")["id"]
     deform = {"fixed_series_id": series, "mode": "deformable"}
     alice.job(alice.post(f"/series/{other}/register", deform, 202).json())
     alice.series(case, "FLAIR", seed=5, frame="1.1")
-    assert marked() == [False, False, False]
+    assert marked() == [False] * 4
     alice.series(case, "T2", seed=9, frame="9.9", affine=OTHER_GRID)
-    assert marked() == [True, True, True]
+    assert marked() == [True] * 4
     for item in (mesh, piece):
         assert refused(alice, item, series) == "not_aligned"
 
@@ -625,3 +629,140 @@ def test_a_piece_of_a_surface_that_was_built_in_two_places_does_not_say_in_which
     after = said_of(browser, case, planned, piece, version)
     assert after["file"] == "C-1 Piece_simulated_v1.stl" and after["report"] == []
     assert after["manifest"] == (True, None)
+
+
+# ------------------------------------------------------------ a piece with several versions
+
+
+def cut_again(registered: Registered, planned: Any, piece: dict[str, Any], mesh: dict[str, Any]) -> str:
+    """An updated step cuts the piece from the surface that its structure has now."""
+    low, high = mesh["current_version"]["bounds"]
+    shape = cuboid(tuple(low), tuple(value - 0.5 for value in high))
+    step = {"kind": "simulated", "plan_id": planned.plan["id"]}
+    made_from = mesh["current_version"]["id"]
+    return registered.browser.mesh_version(piece, shape, made_from_version_id=made_from, **step)["id"]
+
+
+def left_behind(browser: Any, mesh: dict[str, Any]) -> list[str]:
+    """The versions that do not lie where their series does."""
+    shown = browser.get(f"/meshes/{mesh['id']}").json()
+    behind = shown["current_version"]["id"] in shown["left_behind_ids"]
+    assert shown["left_behind"] is shown["outdated"] is behind
+    return shown["left_behind_ids"]
+
+
+def may_be_a_mask(browser: Any, mesh: dict[str, Any], version: str, series: str) -> bool:
+    """Whether a version counts as lying where its images do. These need not have a voxel in it."""
+    body = {"series_id": series, "version_id": version, "name": "Mask"}
+    answer = browser.post(f"/meshes/{mesh['id']}/voxelize", body, None)
+    if answer.status_code == 201:
+        return not any("is not known" in said for said in answer.json()["limitations"])
+    assert answer.json()["code"] in ("series_moved", "empty_mask")
+    return answer.json()["code"] == "empty_mask"
+
+
+@pytest.mark.parametrize("gone", [None, "mesh", "series"])
+def test_each_version_of_a_piece_lies_where_it_was_cut(registered, gone):
+    """Updating the step clears the mark, and there is one again when the series goes back."""
+    browser, case = registered.browser, registered.case
+    segmentation = registered.mask(registered.moved, "Tumor")
+    planned, [piece] = pieces_of(registered, built(browser, segmentation), "Piece")
+    first = piece["original_version"]["id"]
+    review(registered, registration_of(registered), "rejected")
+    assert left_behind(browser, piece) == [first]
+    second = cut_again(registered, planned, piece, built(browser, segmentation))
+    changed = {"kind": "simulated", "plan_id": planned.plan["id"], "parent_version_id": second}
+    third = browser.mesh_version(piece, cuboid((1, 1, 1), (3, 3, 3)), **changed)["id"]  # is not cut again
+    assert left_behind(browser, piece) == [first]
+    assert [name_of(browser, case, version) for version in (first, second, third)] == [
+        "C-1 Piece_simulated_v1_not_aligned_outdated.stl",
+        "C-1 Piece_simulated_v2_not_aligned.stl",
+        "C-1 Piece_simulated_v3_not_aligned.stl",
+    ]
+    masks = [may_be_a_mask(browser, piece, version, registered.moved) for version in (first, second, third)]
+    assert masks == [False, True, True]
+
+    register_again(registered, registered.moved)  # back to where the piece was cut first
+    if gone == "mesh":
+        browser.delete(f"/meshes/{piece['parent_mesh_id']}")
+    elif gone == "series":
+        browser.delete(f"/series/{registered.moved}?cascade=true")
+    assert left_behind(browser, piece) == [second, third]
+    assert [name_of(browser, case, version) for version in (first, second, third)] == [
+        "C-1 Piece_simulated_v1.stl",
+        "C-1 Piece_simulated_v2_outdated.stl",
+        "C-1 Piece_simulated_v3_outdated.stl",
+    ]
+    if gone != "series":
+        masks = [
+            may_be_a_mask(browser, piece, version, registered.moved) for version in (first, second, third)
+        ]
+        assert masks == [True, False, False]
+
+
+def test_a_copy_lies_where_the_version_does_that_it_was_made_from(registered):
+    """The structure can have been built at both places by then, and the step show the earlier surface."""
+    browser, case = registered.browser, registered.case
+    segmentation = registered.mask(registered.moved, "Tumor")
+    earlier = built(browser, segmentation)["current_version"]["id"]
+    review(registered, registration_of(registered), "rejected")
+    mesh = built(browser, segmentation)
+    plan = browser.plan(case)["id"]
+    made = {"origin": "simulation", "plan_id": plan, "parent_mesh_id": mesh["id"], "name": "Copy"}
+    step = {"kind": "simulated", "plan_id": plan, "parent_version_id": earlier}
+    opened = browser.mesh_version(mesh, cuboid((1, 1, 1), (4, 4, 4)), **step)["id"]
+    sources = {earlier: True, opened: True, mesh["current_version"]["id"]: False}
+    for version, behind in sources.items():
+        copy = browser.mesh(case, cuboid((1, 1, 1), (3, 3, 3)), made_from_version_id=version, **made)
+        kept = copy["original_version"]["quality"]["cut_from"]
+        assert kept["version_id"] == (earlier if behind else version) and "places" not in kept
+        assert bool(left_behind(browser, copy)) is behind
+        # And so does a copy of the copy, and a piece of it
+        again = made | {"parent_mesh_id": copy["id"]}
+        shape = cuboid((1, 1, 1), (2, 2, 2))
+        for named in ({}, {"made_from_version_id": copy["original_version"]["id"]}):
+            other = browser.mesh(case, shape, **again, **named)
+            assert other["original_version"]["quality"]["cut_from"] == kept
+            assert bool(left_behind(browser, other)) is behind
+
+
+def test_a_version_that_is_gone_is_no_reason_to_lose_a_piece(registered):
+    """Somebody can have deleted the plan whose step it was cut from."""
+    browser, case = registered.browser, registered.case
+    mesh = whole(registered, "drawn")
+    plan = browser.plan(case)["id"]
+    made = {"origin": "simulation", "plan_id": plan, "parent_mesh_id": mesh["id"], "name": "Piece"}
+    foreign = browser.mesh(browser.case(), name="Other")["current_version"]["id"]
+    told = []
+    for version in (None, "0" * 32, foreign):
+        named = {"made_from_version_id": version} if version else {}
+        told.append(browser.mesh(case, **made, **named)["original_version"]["quality"]["cut_from"])
+    assert told[0] == told[1] == told[2] and told[0]["version_id"] == mesh["current_version"]["id"]
+
+
+def test_only_what_a_plan_makes_is_cut_from_something(registered):
+    browser, case, mesh = registered.browser, registered.case, whole(registered, "drawn")
+    named = {"made_from_version_id": mesh["current_version"]["id"]}
+    plan = browser.plan(case)["id"]
+    refusals = [
+        browser.mesh(case, name="File", status=422, **named),
+        browser.mesh_version(mesh, cuboid((0, 0, 0), (2, 2, 2)), 422, **named),
+        browser.mesh_version(
+            mesh, cuboid((0, 0, 0), (2, 2, 2)), 422, kind="simulated", plan_id=plan, **named
+        ),
+    ]
+    assert all(said["errors"][0]["field"] == "made_from_version_id" for said in refusals), refusals
+
+
+def test_the_same_shape_cut_elsewhere_is_another_version(registered):
+    browser = registered.browser
+    segmentation = registered.mask(registered.moved, "Tumor")
+    planned, [piece] = pieces_of(registered, built(browser, segmentation), "Piece")
+    review(registered, registration_of(registered), "rejected")
+    mesh = built(browser, segmentation)
+    step = {"kind": "simulated", "plan_id": planned.plan["id"]}
+    step["made_from_version_id"] = mesh["current_version"]["id"]
+    shape = cuboid((-2, -2, -5), (3, 3, 3))  # as the first one
+    second = browser.mesh_version(piece, shape, **step)
+    assert second["number"] == 2
+    assert browser.mesh_version(piece, shape, 200, **step)["id"] == second["id"]  # sent once more

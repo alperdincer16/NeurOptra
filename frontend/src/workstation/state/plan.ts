@@ -4,7 +4,7 @@ import type { HandState, Mesh, MeshVersion, Plan, PlanData, PlanStage, StageObje
 import { renameLive } from '../engine/live';
 import { session } from '../session';
 import { stageObject } from './anatomy';
-import { findMesh, useCase } from './case';
+import { findMesh, storedPlan, useCase } from './case';
 import { finalId, noteFinalIds, remapIds, withFinalIds } from './ids';
 import type { Held } from './tissue';
 import { setView, view } from './view';
@@ -56,6 +56,7 @@ const HISTORY_LIMIT = 200;
 
 export const usePlan = create<PlanState>(() => EMPTY);
 export const resetPlan = (): void => usePlan.setState(EMPTY, true);
+storedPlan.id = () => usePlan.getState().meta.id;
 
 /** A name or an approach as the server stores it: single spaces, and none at the ends. What is open here is compared with what the server has. */
 export const inOneLine = (text: string): string => text.trim().split(/\s+/).join(' ');
@@ -170,6 +171,8 @@ export interface VersionInfo {
   kind: 'edited' | 'simulated';
   label: string;
   parent: string | null;
+  /** Of a piece or a copy: the version of its `parent_mesh_id` that it was made from. It lies where that one lies, also when the structure is built elsewhere later */
+  from?: string;
   /** What it is made of. Without it nothing tells how much of a tumor it has */
   tissue?: Held;
 }
@@ -177,6 +180,17 @@ export interface VersionInfo {
 export const localVersions = new Map<string, VersionInfo>();
 /** Those stored from here since the plan was opened, for copies when the server has lost them */
 export const uploaded = new Map<string, VersionInfo>();
+/** A version and those that it goes back to, nearest first, as far as they were made in this window. `before` says what one was made from. */
+export function lineage(versionId: string | null | undefined, before: (made: VersionInfo) => string | null | undefined = ({ parent }) => parent): string[] {
+  const line = new Set<string>();
+  for (let id = versionId && finalId(versionId); id && !line.has(id); ) {
+    line.add(id);
+    const made = localVersions.get(id) ?? uploaded.get(id);
+    const next = made && before(made);
+    id = next && finalId(next);
+  }
+  return [...line];
+}
 
 function versionStub(id: string, meshId: string, info: Omit<VersionInfo, 'mesh_id'>, triangles: number, vertices: number): MeshVersion {
   return {
@@ -189,7 +203,7 @@ function versionStub(id: string, meshId: string, info: Omit<VersionInfo, 'mesh_i
 /** Registers changed geometry of an existing mesh and returns its local version id. */
 export async function addVersion(meshId: string, mesh: Parameters<ReturnType<typeof session>['meshes']['put']>[1], info: Omit<VersionInfo, 'mesh_id'>): Promise<string> {
   const id = `local-${newId()}`;
-  localVersions.set(id, { ...info, mesh_id: finalId(meshId), parent: info.parent && finalId(info.parent) });
+  localVersions.set(id, { ...info, mesh_id: finalId(meshId), parent: info.parent && finalId(info.parent), from: info.from && finalId(info.from) });
   await session().meshes.put(id, mesh);
   return id;
 }
@@ -203,11 +217,13 @@ export interface NewMesh {
   parentMeshId: string | null;
   label: string;
   tissue?: Held;
+  /** The version of that structure that it is made from */
+  from?: string;
 }
 /** Registers a new simulated object and returns its stage entry. */
 export async function addMesh(spec: NewMesh, mesh: Parameters<ReturnType<typeof session>['meshes']['put']>[1]): Promise<StageObject> {
   const id = `local-${newId()}`;
-  const versionId = await addVersion(id, mesh, { kind: 'simulated', label: spec.label, parent: null, tissue: spec.tissue });
+  const versionId = await addVersion(id, mesh, { kind: 'simulated', label: spec.label, parent: null, from: spec.from, tissue: spec.tissue });
   const version = versionStub(versionId, id, { kind: 'simulated', label: spec.label, parent: null }, mesh.indices.length / 3, mesh.positions.length / 3);
   const at = now();
   const record: Mesh = {
@@ -266,8 +282,8 @@ export function applyIds(map: ReadonlyMap<string, string>, stored = true): void 
     if (stored) session().meshes.rename(from, to);
     localVersions.delete(from);
   }
-  for (const [id, info] of localVersions) if (map.has(info.mesh_id) || (info.parent && map.has(info.parent))) {
-    localVersions.set(id, { ...info, mesh_id: map.get(info.mesh_id) ?? info.mesh_id, parent: info.parent ? (map.get(info.parent) ?? info.parent) : null });
+  for (const [id, info] of localVersions) if ([info.mesh_id, info.parent, info.from].some((other) => other && map.has(other))) {
+    localVersions.set(id, { ...info, mesh_id: map.get(info.mesh_id) ?? info.mesh_id, parent: info.parent && (map.get(info.parent) ?? info.parent), from: info.from && (map.get(info.from) ?? info.from) });
   }
   const { selectedMesh, hoveredMesh, isolated } = view();
   setView(remapIds({ selectedMesh, hoveredMesh, isolated }, map));

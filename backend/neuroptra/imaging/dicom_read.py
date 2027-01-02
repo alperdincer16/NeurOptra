@@ -64,7 +64,7 @@ from neuroptra.imaging.dicom_stack import (
 )
 from neuroptra.imaging.dicom_tags import number_of, text_of, value_of, vector_of
 from neuroptra.imaging.geometry import LPS_TO_RAS, canonicalize, plane_of
-from neuroptra.imaging.naming import body_part, clean_description
+from neuroptra.imaging.naming import body_part, clean_name
 from neuroptra.imaging.types import (
     ORIGINAL_FRAME,
     Cancelled,
@@ -1076,7 +1076,7 @@ def _time_between(sets: list[list[Frame]], tr: float | None) -> tuple[float | No
 def _title(dataset: pydicom.Dataset, deidentify: bool) -> str:
     """Series description, or the protocol name when there is none."""
     texts = (text_of(dataset, name) for name in ("SeriesDescription", "ProtocolName"))
-    return next((text for text in map(clean_description if deidentify else str.strip, texts) if text), "")
+    return next((text for text in map(clean_name if deidentify else str.strip, texts) if text), "")
 
 
 def _slice_axis(affine: npt.NDArray[np.float64], frames: list[Frame], data: Pixels) -> int | None:

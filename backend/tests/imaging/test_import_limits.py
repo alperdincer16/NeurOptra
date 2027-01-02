@@ -1,4 +1,4 @@
-"""Defects that a review found in the import of images and masks.
+"""Images and masks that an import has to refuse, to correct or to warn about.
 
 Masks whose files state no orientation, files that claim more than they hold, compressed data without
 an end, what a cleaned copy still tells, and the limits of archives.

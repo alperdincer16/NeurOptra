@@ -28,7 +28,7 @@ describe('the label of a distance that is kept', () => {
   });
 });
 
-/** The same cases as in test_followup_exports.py, where a report decides whether to mark a distance. */
+/** The same cases as in test_document_texts.py, where a report decides whether to mark a distance. */
 describe('the surfaces that a distance was kept with', () => {
   const [aside, further] = [translation([25, 0, 0]), translation([25, 0, 0.001])];
   const holds = (now: Matrix4Elements[], then?: Matrix4Elements[], versions = now.map((_, i) => `v${i}`)): boolean =>

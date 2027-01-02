@@ -6,7 +6,7 @@
  */
 import { create } from 'zustand';
 import { api, ApiError } from '@/lib/api/client';
-import type { Mesh, MeshVersion, Operation, Plan, PlanData, PlanStage, StageObject, TissueRecord } from '@/lib/api/types';
+import type { HandState, Mesh, MeshVersion, Operation, Plan, PlanData, PlanStage, StageObject, TissueRecord } from '@/lib/api/types';
 import { tissueOf } from './anatomy';
 import { findMesh, useCase } from './case';
 import { finalId } from './ids';
@@ -301,14 +301,14 @@ function heldBefore({ stages }: PlanData, byId: ReadonlyMap<string, Mesh>): (mes
 /**
  * The version of each structure that a step had before anything was done in it: what the step shows that it was made from. Where
  * that has changed since, it is what the operations began with, and for the rest what the step shows. Null for a version that was
- * exchanged by hand then: nothing tells what it was.
+ * exchanged by hand in a plan of an older version: nothing tells what it was.
  */
 function versionsAtStart({ based_on, objects, operations, adjusted }: PlanStage, stages: readonly PlanStage[]): Map<string, string | null> {
   const base = stages.find((stage) => stage.id === based_on?.stage_id && stage.updated_at === based_on.updated_at);
   const began = new Map<string, string | null>((base ?? { objects }).objects.map((object) => [object.mesh_id, object.version_id]));
   const seen = new Set<string>();
-  const byHand = (marks: readonly { mesh_id: string }[]): void => marks.forEach(({ mesh_id: id }) => {
-    if (!base && !seen.has(id)) began.set(id, null);
+  const byHand = (marks: readonly { mesh_id: string; before_version_id?: string }[]): void => marks.forEach(({ mesh_id: id, before_version_id: before }) => {
+    if (!seen.has(id) && (before || !base)) began.set(id, before ?? null);
     seen.add(id);
   });
   for (const { hand, changes } of operations) {
@@ -337,10 +337,9 @@ export function tumorsLeft(data: PlanData, stage: PlanStage, meshes: readonly Me
   const operations = data.stages.flatMap((one) => one.operations);
   /** Every version that the plan names, with its structure: together they tell into what the tumors were divided */
   const versions = new Map(data.stages.flatMap(({ objects }) => objects.map((object) => [object.version_id, object.mesh_id] as const)));
-  for (const { changes, hand } of operations) {
-    for (const { mesh_id, before_version_id, after_version_id } of changes) for (const id of [before_version_id, after_version_id]) if (id) versions.set(id, mesh_id);
-    for (const { mesh_id, version_id } of hand ?? []) if (version_id) versions.set(version_id, mesh_id);
-  }
+  for (const { mesh_id, before_version_id, after_version_id } of operations.flatMap(({ changes }) => changes)) for (const id of [before_version_id, after_version_id]) if (id) versions.set(id, mesh_id);
+  const byHand: readonly HandState[] = [...operations.flatMap(({ hand }) => hand ?? []), ...data.stages.flatMap(({ adjusted }) => adjusted ?? [])];
+  for (const { mesh_id, version_id, before_version_id } of byHand) for (const id of [version_id, before_version_id]) if (id) versions.set(id, mesh_id);
   const open = new Map<string, Pick<Unread, 'meshId' | 'versionId'>>();
   for (const [id, meshId] of versions) {
     if (recordOf(byId.get(meshId), id) !== undefined) continue;

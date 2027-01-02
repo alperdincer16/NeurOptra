@@ -338,16 +338,16 @@ surface](#build-a-surface) says how to add these.
 
 ### De-identification
 
-Unless you turn it off, NeurOptra removes names, dates, numbers, institutions and free text from the
-headers of the files during the import. Of the names of series and structures it keeps the technical words
-that it knows, such as “arcuate”, “meningioma” or “PICA”; beside one of them, a side written as L, R, lt, rt, lh or rh
-stays as well. If a name has none of these words, the structure is called “Imported mask”, “Imported model” or
-“Imported tracts”, with its side if the name of the file tells one: “Imported mask, L”. A mask from a file that names its
-masks itself, such as a DICOM SEG, is then called “Segment” with its number. Short forms that can be a surname, such as
-OR or VA, go as well. Of a part of a tumor only the word “Tumor” stays if a word beside it is not known or can
-leave the part out, as in “tumor except necrosis”. Equal names within one upload get a number. A note in the report
-gives up to four of the names that say little now. Compare all names with your files and rename the structures. The stored original is the
-cleaned file. Two things cannot be removed:
+Unless you turn it off, NeurOptra removes names, dates, numbers, institutions and free text from the headers of the
+files during the import. Of the names of series and structures it keeps the technical words that it knows, such as
+“arcuate”, “meningioma” or “PICA”. A side written as L, R, lt, rt, lh or rh stays as well, unless a word beside it is
+not known: then it can be an initial. If a name has none of these words, the structure is called “Imported mask”,
+“Imported model” or “Imported tracts”, with its side if the name of the file tells one: “Imported mask, L”. A mask
+from a file that names its masks itself, such as a DICOM SEG, is then called “Segment” with its number. Short forms
+that can be a surname, such as OR or VA, go as well. Of a part of a tumor only the word “Tumor” stays if a word beside
+it is not known or can leave the part out, as in “tumor except necrosis”. Equal names within one upload get a number.
+A note in the report gives up to four of the names that say little now. Compare all names with your files and rename
+the structures. The stored original is the cleaned file. Two things cannot be removed:
 
 * Text that is burned into the pixels, for example on screenshots and secondary captures.
 * The face. A person can be recognized from a thin-slice scan of the head.
@@ -627,7 +627,7 @@ A row says what you should know about its structure:
 |---|---|
 | Dot | A surgical step has changed or created it. This is not the anatomy of the patient. |
 | **est.** | It is an estimate, or was made from one: not seen directly in the images. |
-| Warning sign | The structure or fiber tract belongs to a series that is not known to be aligned with the reference series, or no series was chosen for it at the import and the series of the case do not all lie in one place. Or its mask was changed, or its series moved, after it was made or imported. Point at the sign to read which. A piece that a step has cut stays where it was cut, also when its structure is built again at another place: make the step again then. |
+| Warning sign | The structure or fiber tract belongs to a series that is not known to be aligned with the reference series, or no series was chosen for it at the import and the series of the case do not all lie in one place. Or its mask was changed, or its series moved, after it was made or imported. Point at the sign to read which. A piece that a step has cut stays where it was cut, also when its structure is built again at another place. [Update](#change-an-earlier-step) the step then: that cuts the piece again. If an update leaves this step as it is, make the step again. |
 
 Above the list, a line counts the structures of the step that nobody has compared with the images, or
 that somebody rejected. **Review** next to it opens the mask of the first one, or the surface itself if it was
@@ -840,16 +840,15 @@ edge: 0.6 mm for voxels of 1 mm, 1.8 mm for slices of 3 mm. If that is not possi
 on the page of the case, on the tab **Models** under **Know before you use it**.
 
 When a mask changes or its series is moved, its surface no longer matches and is marked as outdated. **Update
-surface** in the workstation, or **Rebuild 3D model** on the page of the case, builds it again. For a surface
-that still matches, the button in the workstation is called **Build again**, for example to try another
-smoothing, or **Build again without corrections** if it was corrected by hand. The plan that is open takes
-over the new surface, also when somebody else built or corrected it. If a step that shows the structure as
-reconstructed has it locked, the plan goes on showing the earlier surface, and a message says so: unlock the
-structure there and choose **Use the current surface**. A lock cannot hold a surface that lies where its series
-lay before it was moved. So if that happened in between, all steps show the new one, and a message says that.
-Other plans keep the one that they show. A surface that is built again contains nothing that was corrected by hand
-on the one before. NeurOptra says so when it takes the place of such a version, and the corrected version stays in
-the list of versions.
+surface** in the workstation, or **Rebuild 3D model** on the page of the case, builds it again. For a surface that
+still matches, the button in the workstation is called **Build again**, for example to try another smoothing, or
+**Build again without corrections** if it was corrected by hand. The plan that is open takes over the new surface if
+it showed the one before, also when somebody else built or corrected it. If a step that shows the structure as
+reconstructed has it locked, the plan goes on showing the earlier surface, and a message says so: unlock the structure
+there and choose **Use the current surface**. A lock cannot hold a surface that lies where its series lay before it
+was moved. So if that happened in between, all steps show the new one, and a message says that. Other plans keep the
+one that they show. A surface that is built again contains nothing that was corrected by hand on the one before.
+NeurOptra says so when it takes the place of such a version, and the corrected version stays in the list of versions.
 
 An imported surface or fiber tract is marked as well when the series it belongs to has been moved since.
 Import it again then. Surfaces and fiber tracts are marked **Not aligned** if their series is not aligned with
@@ -1192,10 +1191,11 @@ point.
 If one of the two surfaces is open, the row says **open surface** beside the number and is never green: nobody can
 tell what lies inside an open surface. If one of the two is not known to be aligned, the row says **not aligned**
 before the number and is never green either, unless both belong to the same series. If the series of one of them was
-moved after that one was made or imported, the row says **out of date** there and is not green. It also says so when
-the case has a newer surface in the right place and the plan still shows the one from before: see
-[Change an earlier step](#change-an-earlier-step). The row does not tell when only a mask was changed: look for the
-warning sign in the list of structures, and update the surface before you rely on the distance.
+moved after that one was made or imported, the row says **out of date** there and is not green, also when the case has
+a newer surface by now and the plan still shows this one. The row does not tell when only a mask was changed since, or
+when the plan keeps an earlier surface than the case has by now. Both have a warning sign in the list of structures:
+update the surface, or use the current one as in [Change an earlier step](#change-an-earlier-step), before you rely on
+the distance.
 Structures that were not segmented but fitted carry the mark **Estimated**. **Keep in this step** adds the distance to
 the measurements, and so to the report. Its name says what the row says, and also when only a part of the fibers was
 analyzed.
@@ -1371,16 +1371,18 @@ Work that cannot be repeated, such as sculpting or cutting a structure apart, is
 NeurOptra names these steps. Look at all later steps again afterwards. If you delete the step of an incision,
 the flap that was reflected along it makes the cut itself at the update.
 
-A plan that is open takes over what is built again or corrected in the case, also by somebody else. A plan that
-was not open then, or that has the structure locked, keeps the surface that it began with. The panel on the right says
-so when you select the structure. **Use the current surface** there, or for a tumor under **Extent of resection**, puts
-the newer one into the plan. If a step that shows the old one has the structure locked, unlock it there first.
-The steps made from the old one are then out of date. You can undo this.
+A plan that is open takes over what is built again or corrected in the case, also by somebody else, unless it already
+showed an earlier surface than the case had. A plan that was not open then keeps the surface that it began with. So
+does an open one in which a step that shows the structure as reconstructed has it locked, unless the series was moved
+in between: then all steps show the new surface, and a message says so. An earlier surface has a warning sign in the
+list of structures, and the panel on the right says more when you select it. **Use the current surface** there, or for
+a tumor under **Extent of resection**, puts the newer one into the plan. If a step that shows the old one has the
+structure locked, unlock it there first. The steps made from the old one are then out of date. You can undo this.
 
-If the series was moved in between, the surface that the plan keeps lies where the series lay before. The list of
-structures marks it with a warning sign, also what the steps have cut from it, and distances and margins to it
-say **out of date**. Use the current surface of every structure of that series then: otherwise they do not fit each
-other.
+If the series was moved in between, the surface that the plan keeps lies where the series lay before. What the steps
+have cut from it has the warning sign as well then, and distances and margins to these say **out of date**. Use the
+current surface of every structure of that series: otherwise they do not fit each other. Then update the steps: that
+cuts the pieces again. What an update leaves as it is, such as a copy that you have made, keeps its warning sign.
 
 ### Alternatives
 
@@ -1425,7 +1427,7 @@ not listed.
 | **Distance** | `D` | A straight line between two points, on slices or on the model |
 | **Angle** | `A` | Three points; the second one is the corner |
 | **Path length** | | Click along a curve, and double-click to finish. On the model it follows the surface. |
-| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. An outline that encloses nothing of the surface is not measured. On the model, furrows and pits count with their walls. The surface area is given where the surface inside the outline closes. An outline around the widest place of a structure divides it in two, and you get the area of the smaller part. If the surface has an opening or an edge, goes deeper than 60 mm, folds back beneath itself (skin, bone and dura), or if the outline runs around the structure like a ring around a neck or a vessel, you get the **Area straight across** the outline instead, and a message says why. An outline that crosses itself is not measured; a small loop where you drew over its beginning is ignored. |
+| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. An outline that encloses nothing of the surface is not measured. On the model, furrows and pits count with their walls. The surface area is given where the surface inside the outline closes. An outline around the widest place of a structure divides it in two, and you get the area of the smaller part. If the surface has an opening or an edge, goes deeper than 60 mm, folds back beneath itself (skin, bone and dura), or if the outline runs around the structure like a ring, for example around a neck or a vessel, or around a part that is larger than the rest, you get the **Area straight across** the outline instead, and a message says why. An outline that crosses itself is not measured; a small loop where you drew over its beginning is ignored. |
 | **Probe** | `I` | The value of the image and the position under the pointer |
 | **Note** | `N` | A text that is attached to a point |
 

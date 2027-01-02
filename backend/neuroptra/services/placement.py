@@ -29,7 +29,7 @@ from sqlalchemy import select
 from neuroptra.db import Session, new_id
 from neuroptra.errors import conflict
 from neuroptra.imaging.types import ORIGINAL_FRAME, Affine, DataWarning
-from neuroptra.models import Case, Job, Mesh, MeshVersion, Registration, Series, Tractogram
+from neuroptra.models import Case, Job, Mesh, Registration, Series, Tractogram
 from neuroptra.schemas.common import Warning_
 from neuroptra.schemas.imaging import SeriesOut
 from neuroptra.services import builds, images, plans, tracts
@@ -755,8 +755,7 @@ class Placement:
             return
         if lay := series.details.get(tracts.PLACED):
             heir.details = {**heir.details, tracts.PLACED: [*heir.details.get(tracts.PLACED, ()), *lay]}
-        first = select(MeshVersion).join(Mesh, Mesh.original_version_id == MeshVersion.id)
-        for version in self._db.scalars(first.where(Mesh.case_id == self._case.id)):
+        for version in self._db.scalars(builds.placed_by_hand(self._case.id)):
             for key in (builds.PLACED_WITH, builds.CUT_FROM):
                 named = version.quality.get(key, {})
                 brought = key == builds.PLACED_WITH or "imported" in named  # not a piece of what was built

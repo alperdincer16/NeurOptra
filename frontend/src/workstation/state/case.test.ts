@@ -4,8 +4,10 @@ import { api, ApiError } from '@/lib/api/client';
 import type { AuthState, Case, Job, Mesh, Segmentation } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
 import { checkAccess, isReserved, loadCase, onlyView, putMesh, putPlan, putSegmentation, refreshImagery, refreshPlans, takeRefusal, track, useCase } from './case';
-import { closeWindow, networkDown, openWindow } from './saving.fixtures';
-import { ME, said, server, THEM, they } from './stand-in.fixtures';
+import { addMesh, usePlan } from './plan';
+import { closeWindow, craniotomy, networkDown, open, openWindow } from './saving.fixtures';
+import { ME, said, server, shape, THEM, they } from './stand-in.fixtures';
+import { save } from './sync';
 
 vi.mock('@/lib/api/client', async (original) => (await import('./stand-in.fixtures')).withStandIn(await original<typeof import('@/lib/api/client')>()));
 vi.mock('../session', async (original) => (await import('./stand-in.fixtures')).withStandInSession(await original<typeof import('../session')>()));
@@ -91,6 +93,27 @@ describe('structures that are listed again', () => {
     putMesh({ ...server.mesh('skull'), id: 'flap', plan_id: 'P1' });
     await refreshImagery();
     expect([meshIds(), said]).toEqual([['skull', 'flap'], []]);
+  });
+
+  it('has what is known by now of the objects of the plan that is open, as long as that is there', async () => {
+    const anatomy = server.anatomy('skull', 'Skull');
+    const planId = await open(anatomy);
+    await craniotomy();
+    await save();
+    const flap = () => useCase.getState().meshes.find((mesh) => mesh.plan_id === planId)!;
+    expect([flap().left_behind, usePlan.getState().status]).toEqual([false, 'saved']);
+    server.state.lies = 30;
+    await refreshImagery();
+    expect(flap().left_behind).toBe(true);
+    // An object that is not stored yet stays as well.
+    await addMesh({ name: 'Piece', structure: 'bone_flap', group: 'Simulation', color: '#eeeeee', opacity: 1, parentMeshId: 'skull', label: 'Cut' }, shape('piece'));
+    await refreshImagery();
+    expect(useCase.getState().meshes.map(({ name }) => name)).toEqual(['Skull', 'Bone flap', 'Piece']);
+    // Somebody has deleted the plan. Everything else is listed all the same.
+    they.removePlan(planId);
+    server.anatomy('tumor', 'Tumor');
+    await refreshImagery();
+    expect(useCase.getState().meshes.map(({ name }) => name).sort()).toEqual(['Bone flap', 'Piece', 'Skull', 'Tumor']);
   });
 
   it('does not bring back what was deleted here while the list was on its way', async () => {

@@ -15,11 +15,11 @@ import numpy as np
 import pytest
 from fake_imaging import box, cuboid, tract_file
 from support import plan_with
-from test_followup_geo import deformed
-from test_followup_plans import scaling
+from test_exported_files import export, file_name_of
+from test_models_and_plans import scaling
+from test_places import deformed
+from test_registration_results import OTHER_GRID, register, review
 from test_reports import IDENTITY, KINDS, Planned, operation
-from test_review_exports_reports import export, file_name_of
-from test_review_geo_backend import OTHER_GRID, register, review
 
 from neuroptra import engine
 from neuroptra.meshing import overlap

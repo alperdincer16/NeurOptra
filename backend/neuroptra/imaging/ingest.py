@@ -41,7 +41,7 @@ from neuroptra.imaging.masks import (
 from neuroptra.imaging.mesh_read import Kind as MeshKind
 from neuroptra.imaging.mesh_read import read_meshes, scrub_mesh
 from neuroptra.imaging.naming import (
-    clean_description,
+    clean_name,
     method_from_text,
     names_ct_angiography,
     numbered,
@@ -560,7 +560,7 @@ def _volume(job: _Job, raw: RawImage) -> Volume:
     if is_projection(f"{stem} {names[0]}", as_strings(sidecar.get("ImageType")), vessels=vessels):
         metadata["role"] = "projection"
         warnings.append(projection_warning(metadata.get("slice_thickness_mm")))
-    shown = next((text for text in map(clean_description, (*names, stem)) if text), "")
+    shown = next((text for text in map(clean_name, (*names, stem)) if text), "")
     description = shown if options.deidentify else display_name(stem, "custom", False, "")
     return Volume(
         data,

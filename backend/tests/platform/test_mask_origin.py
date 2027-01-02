@@ -1,4 +1,4 @@
-"""Defects found in a review of segmentations: where a mask comes from, and what a review is for."""
+"""Where a mask comes from, and what its review holds for."""
 
 from __future__ import annotations
 

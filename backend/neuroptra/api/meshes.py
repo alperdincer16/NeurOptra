@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from functools import partial
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import select
@@ -74,6 +74,20 @@ def _tissue_of_case(ctx: CaseContext, given: TissueRecord | None, simulated: boo
     return Tissue(given.scale, tumors, given.other, pieces)
 
 
+def _require_piece(version_id: str | None, piece: bool) -> None:
+    if version_id is not None and not piece:
+        raise invalid("Only an object that a plan makes is cut from a surface.", field="made_from_version_id")
+
+
+def _cut_from(ctx: CaseContext, version_id: str | None, parent: Mesh | None = None) -> dict[str, Any] | None:
+    """What a piece keeps of where it comes from: a version, or the ``parent`` if nobody has named one. Also
+    if the case does not have that version any more: that is no reason to lose the piece."""
+    version = ctx.db.get(MeshVersion, version_id) if version_id else None
+    if version is None or version.case_id != ctx.case.id:
+        return builds.cut_from(ctx.db, parent, None) if parent else None
+    return builds.cut_from(ctx.db, ctx.db.get_one(Mesh, version.mesh_id), version)
+
+
 def _geometry_form(form: tuple[str, bytes], ctx: CaseContext) -> tuple[bytes, MeshGeometry]:
     raw = bodies.unpacked(form[1], ctx.rt.settings.max_geometry_bytes, "geometry")
     geometry = engine.decode_npmg(raw)
@@ -110,11 +124,17 @@ def create_mesh(ctx: CaseEdit, form: Annotated[tuple[str, bytes], Depends(_new_m
         parent = ctx.db.get(Mesh, meta.parent_mesh_id)
         if parent is None or parent.case_id != ctx.case.id:
             raise invalid("This case has no such mesh.", field="parent_mesh_id")
-    tissue = _tissue_of_case(ctx, meta.tissue, meta.origin == "simulation")
+    simulated = meta.origin == "simulation"
+    _require_piece(meta.made_from_version_id, simulated)
+    tissue = _tissue_of_case(ctx, meta.tissue, simulated)
     ctx.db.commit()
     raw, geometry = _geometry_form(form, ctx)
     stored = surfaces.store(ctx.storing(), geometry, raw=raw)
     stored.tissue = tissue
+    ctx.lock_case()
+    if simulated:
+        parent = ctx.db.get(Mesh, meta.parent_mesh_id) if meta.parent_mesh_id else None
+        stored.cut_from = _cut_from(ctx, meta.made_from_version_id, parent)
     made = surfaces.create(
         stored,
         case_id=ctx.case.id,
@@ -129,10 +149,6 @@ def create_mesh(ctx: CaseEdit, form: Annotated[tuple[str, bytes], Depends(_new_m
         plan_id=meta.plan_id,
         parent_mesh_id=meta.parent_mesh_id,
     )
-    ctx.lock_case()
-    if meta.origin == "simulation" and meta.parent_mesh_id is not None:
-        whole = ctx.db.get(Mesh, meta.parent_mesh_id)
-        made.version.quality |= builds.for_piece(ctx.db, whole) if whole else {}
     mesh = made.insert(ctx.db)
     require_room(ctx.db, ctx.rt.settings, ctx.case.owner_id)
     if meta.origin == "imported":  # simulated objects appear in the trail with their plan
@@ -250,9 +266,13 @@ def _lock_to_replace(ctx: ItemContext[Mesh], known: str | None) -> Mesh:
     return mesh
 
 
-def _reuse(ctx: ItemContext[Mesh], digest: str, kind: str, tissue: Tissue | None) -> MeshVersion | None:
+def _reuse(
+    ctx: ItemContext[Mesh], digest: str, kind: str, tissue: Tissue | None, cut_from: dict[str, Any] | None
+) -> MeshVersion | None:
     """The version that already has this geometry. A correction makes it the current one."""
-    existing = surfaces.same_geometry(ctx.db, ctx.item.id, digest, current=kind == "edited", record=tissue)
+    existing = surfaces.same_geometry(
+        ctx.db, ctx.item.id, digest, current=kind == "edited", record=tissue, cut_from=cut_from
+    )
     if existing is not None and kind == "edited" and ctx.item.current_version_id != existing.id:
         ctx.item.current_version_id = existing.id
         ctx.item.updated_at = clock.utcnow()
@@ -283,6 +303,8 @@ def create_version(
     if parent is None or parent.mesh_id != ctx.item.id:
         raise invalid("This mesh has no such version.", field="parent_version_id")
     tissue = _tissue_of_case(ctx, meta.tissue, meta.kind == "simulated")
+    piece = ctx.item.origin == "simulation" and not builds.was_built(ctx.item)
+    _require_piece(meta.made_from_version_id, piece)
     original = db.get_one(MeshVersion, ctx.item.original_version_id)
     original_blob = db.get_one(Blob, original.geometry_blob_id)
     notes = surfaces.size_notes(parent, partial(db.get, MeshVersion)) if meta.kind == "edited" else ()
@@ -295,8 +317,14 @@ def create_version(
         # A surgical step does not become current, so it replaces nothing
         return _lock_to_replace(ctx, meta.base_version_id) if meta.kind == "edited" else ctx.lock()
 
+    def cut_from() -> dict[str, Any] | None:
+        """A piece that is only changed lies where it was cut. One that is cut again can lie elsewhere."""
+        if not piece:
+            return None
+        return _cut_from(ctx, meta.made_from_version_id) or builds.cut_of(db, ctx.item, parent)
+
     lock()
-    if (existing := _reuse(ctx, digest, meta.kind, tissue)) is not None:
+    if (existing := _reuse(ctx, digest, meta.kind, tissue, cut_from())) is not None:
         response.status_code = 200
         return surfaces.present_version(existing)
     db.commit()
@@ -307,7 +335,9 @@ def create_version(
         # Simulated steps are not compared: they are meant to differ, and it can take a minute
         surfaces.compare(stored, geometry, surfaces.read_geometry(ctx.vault, original_blob))
     mesh = lock()  # nothing held the model since it was looked at above
-    if (existing := _reuse(ctx, digest, meta.kind, tissue)) is not None:  # a parallel request was faster
+    stored.cut_from = cut_from()
+    if (existing := _reuse(ctx, digest, meta.kind, tissue, stored.cut_from)) is not None:
+        # A parallel request was faster
         ctx.vault.discard()
         response.status_code = 200
         return surfaces.present_version(existing)

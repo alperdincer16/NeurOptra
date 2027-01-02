@@ -8,11 +8,11 @@ from typing import Any
 import pytest
 from fake_imaging import cuboid
 from sqlalchemy import update
-from test_followup_exports import built, forget
-from test_last_places import pieces_of
-from test_last_positions import register, registration_of, review
-from test_last_repairs import bring
-from test_review_exports_reports import Registered, registered
+from test_document_texts import built, forget
+from test_exported_files import Registered, registered
+from test_moved_surfaces import bring
+from test_places_without_series import pieces_of
+from test_things_made_in_a_series import register, registration_of, review
 
 from neuroptra.models import MeshVersion
 

@@ -16,11 +16,11 @@ import pytest
 from fake_imaging import AFFINE, box, cuboid
 from sqlalchemy import event
 from support import empty_mask
-from test_followup_exports import built, current, forget, manifest_of, report_of, showing
-from test_followup_plans import limit_storage, used_by
-from test_review_exports_reports import export, file_name_of
-from test_review_geo_backend import register, review
-from test_review_seg_backend import LIMITS, estimate, mask_of, read, share
+from test_document_texts import built, current, forget, manifest_of, report_of, showing
+from test_exported_files import export, file_name_of
+from test_mask_origin import LIMITS, estimate, mask_of, read, share
+from test_models_and_plans import limit_storage, used_by
+from test_registration_results import register, review
 
 from neuroptra import engine
 from neuroptra.meshing import overlap

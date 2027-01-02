@@ -12,6 +12,7 @@ import { finalId } from './ids';
 import { changeObject, changeStage, currentStage, planData, stageObjectOf } from './plan';
 import { isOutdated, newId, now, startingVersion, updateObject } from './plan-data';
 import { baseVersion, commit, contextFor, busy, pending, replaceReconstruction, storing } from './operations';
+import { isLeftBehind } from './places';
 import { whyNotEverywhere } from './protected';
 import { absent } from './rescue';
 import { CHANGED, objectIn, stepHere } from './target';
@@ -154,12 +155,13 @@ export async function deleteFromCase(mesh: Mesh): Promise<void> {
 /**
  * The surface that the case has now of a structure of which the plan started from an older one, and
  * that older one. Null when the first step shows the current surface already, or something else than
- * a reconstruction.
+ * a reconstruction. Also when the case has gone back to a surface from before its series was moved,
+ * while the one of the plan lies right.
  */
 export function currentSurfaceFor(meshId: string): { from: string; to: string } | null {
-  const from = startingVersion(planData(), meshId);
-  const to = baseVersion(meshId);
-  return from && to && finalId(from) !== finalId(to) ? { from, to } : null;
+  const [from, to, mesh] = [startingVersion(planData(), meshId), baseVersion(meshId), findMesh(meshId)];
+  if (!from || !to || finalId(from) === finalId(to)) return null;
+  return mesh && isLeftBehind(mesh, to) && !isLeftBehind(mesh, from) ? null : { from, to };
 }
 /**
  * Puts that surface into the plan, in every step that shows the older one. What operations made of

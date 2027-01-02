@@ -8,8 +8,10 @@ from typing import Any
 import pytest
 from fake_imaging import AFFINE, cuboid, image_file, tract_file
 from support import EMPTY_PLAN, plan_with, tamper
-from test_followup_exports import built, report_of, showing
-from test_last_positions import (
+from test_document_texts import built, report_of, showing
+from test_exported_files import Registered, export, file_name_of, registered
+from test_moved_surfaces import checks_of
+from test_things_made_in_a_series import (
     COARSE,
     IDENTITY,
     add_map,
@@ -19,9 +21,7 @@ from test_last_positions import (
     review,
     upload_map,
 )
-from test_last_positions import register as register_again
-from test_last_repairs import checks_of
-from test_review_exports_reports import Registered, export, file_name_of, registered
+from test_things_made_in_a_series import register as register_again
 
 from neuroptra.models import Series
 

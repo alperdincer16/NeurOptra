@@ -10,14 +10,14 @@ import { formatMeasure } from '@/lib/format';
 import { seriesName } from '@/lib/series';
 import { pathLength } from '@/lib/vec';
 import { useImages, useMeshes } from '../hooks';
-import { alignmentWarning, placeNote, tractNote } from '../state/alignment';
+import { alignmentWarning, tractNote } from '../state/alignment';
 import { SEE_THROUGH, tissueOf } from '../state/anatomy';
 import { fromImages, isReserved, OWNER_ONLY, useCase, whyNotDelete } from '../state/case';
 import { isEstimated } from '../state/kept';
-import { sourceOf } from '../state/places';
+import { noteOf } from '../state/places';
 import { changeData, changeStage, isSimulated, usePlan, useStage } from '../state/plan';
 import {
-  deleteFromCase, duplicateObject, focusOn, preferTrajectory, regroupMesh, removeObject, removeTrajectory, renameMesh, selectMesh, setLocked, setObject, setVisible, toggleIsolate, updateTrajectory,
+  currentSurfaceFor, deleteFromCase, duplicateObject, focusOn, preferTrajectory, regroupMesh, removeObject, removeTrajectory, renameMesh, selectMesh, setLocked, setObject, setVisible, toggleIsolate, updateTrajectory,
 } from '../state/objects';
 import { loadTract, setTractView, useTracts, DEFAULT_TRACT_VIEW } from '../state/tracts';
 import { goToReview, unconfirmed, unconfirmedWords } from '../state/review';
@@ -296,6 +296,9 @@ function GroupDialog({ mesh, onClose }: { mesh: Mesh; onClose: () => void }) {
   );
 }
 
+/** For a plan that keeps the surface which it began with. Where that one lies at an earlier place, this is said instead. */
+const ANOTHER = { label: 'The case has another surface', title: 'The case has another surface', description: 'The first step of this plan does not show the surface that the case has now of this structure. Select it for more.' };
+
 function StructureRow({ mesh, object }: { mesh: Mesh; object: StageObject }) {
   const [editing, setEditing] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -308,7 +311,9 @@ function StructureRow({ mesh, object }: { mesh: Mesh; object: StageObject }) {
   const failed = meshes.error(object.version_id);
   const simulated = isSimulated(object);
   const source = useCase(() => fromImages(mesh));
-  const place = useCase(useShallow((s) => placeNote(mesh, sourceOf(mesh, object.version_id), s.segmentations, s.series)));
+  const another = usePlan(() => currentSurfaceFor(mesh.id) !== null);
+  const place = useCase(useShallow(() => noteOf(mesh, object.version_id)));
+  const note = place ?? (another ? ANOTHER : null);
   const reserved = useCase(() => isReserved(mesh));
   const kept = reserved ? OWNER_ONLY : undefined;
   const stays = useCase(() => whyNotDelete(mesh)) ?? undefined;
@@ -341,7 +346,7 @@ function StructureRow({ mesh, object }: { mesh: Mesh; object: StageObject }) {
       <RowMenu label={`Actions for ${mesh.name}`} items={items} />
       {simulated && <Tooltip title="Simulated" description="Changed or created by a surgical step. This is not the patient’s anatomy."><span className="size-1.5 shrink-0 rounded-full bg-sim" aria-label="Simulated" /></Tooltip>}
       {isEstimated(mesh.id, object) && <Tooltip title="Estimated" description={`${!source || source.id === mesh.id ? 'Inferred' : `Made from “${source.name}”, which was inferred`} from an atlas or a geometric rule, not directly seen in the images.`}><span className="shrink-0 text-[11px] text-warn">est.</span></Tooltip>}
-      {place && <Tooltip title={place.title} description={place.description}><AlertCircle size={13} className="shrink-0 text-warn" aria-label={place.label} /></Tooltip>}
+      {note && <Tooltip title={note.title} description={note.description}><AlertCircle size={13} className="shrink-0 text-warn" aria-label={note.label} /></Tooltip>}
       {failed ? (
         <LoadAgain name={mesh.name} title="Surface not loaded" reason={failed} onClick={() => requestSurface(object, true)} />
       ) : object.visible && (!surface || surface.preview) ? <Loader2 size={12} className="shrink-0 animate-[np-spin_900ms_linear_infinite] text-faint" aria-label="Loading" /> : null}

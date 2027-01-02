@@ -476,7 +476,7 @@ mesh_outdated: bool, created_at, updated_at}`
 | POST | /segmentations/{id}/duplicate | 201 `Segmentation`. The copy of an edited one starts with the unedited version, so that `edited_fraction` stays true. 404 if the segmentation, its series or the case is deleted while it is copied |
 | GET | /segmentations/{id}/versions | `[{version, method, voxel_count, volume_ml, note, created_at, created_by}]`, newest first. `volume_ml` as above, in case world |
 | POST | /segmentations/{id}/revert | `{version}` → `Segmentation` (as a new version) |
-| POST | /segmentations/{id}/mesh | `MeshOptions` → 202 `Job`, result `{mesh_id, mesh_version_id, replaced_correction}`. If there is a model already, it gets an `edited` version that becomes current. `replaced_correction` is the number of the version that was current until then if a person had corrected that one, else null; `quality.notes` of the new version names it too. A model with `owner_only` is built again only for the owner of the case: the job of anybody else fails and says why. Without a voxel: 422 `empty_mask` |
+| POST | /segmentations/{id}/mesh | `MeshOptions` → 202 `Job`, result `{mesh_id, mesh_version_id, replaced_correction}`. If there is a model already, it gets an `edited` version that becomes current. `replaced_correction` is the number of the version that was current until then if a person had corrected that one, else null; `quality.notes` of the new version names it too. A model with `owner_only` is built again only for the owner of the case: anybody else gets 403 `owner_only`. If the owner reserves it after the request was accepted, the job fails and says why. Without a voxel: 422 `empty_mask` |
 
 `MeshOptions = {smoothing: "none"|"light"|"standard" = "standard", max_deviation_mm?: number}`
 
@@ -528,7 +528,9 @@ quality: object, deviation: {max_mm, mean_mm, tolerance_mm}|null, created_at, cr
 * `left_behind_ids` are all versions that lie where their series no longer does, oldest first: those that were built
   there, and every correction and surgical step that was made from one of them. A plan can go on showing one of these
   after the surface was built again. If the surface was built in several places, this includes a version of which
-  nothing tells from which of them it comes.
+  nothing tells from which of them it comes. Of an object that a plan has cut from a surface, each version goes by what
+  it was cut from, see `cut_from` below. `current_version` of such an object is always its first one, and so `outdated`
+  and `left_behind` say nothing of the later ones.
 * The geometry must have triangles (422 `empty_mesh`) and may have up to 512 MB (`NEUROPTRA_MAX_GEOMETRY_MB`).
 * A new mesh, a new version and a mask made from a mesh need free storage (413 `quota_exceeded`).
 * A model built from a series that an affine registration has resized says so in `quality.notes`, like the mask,
@@ -551,18 +553,24 @@ The first version of an imported surface has `quality.placed_with`: `{series_id,
 it and where that lay then, or what section 5 says of files without one. It is missing if none was named while all
 series of the case were known to lie in one place.
 
-The first version of an object that a plan has made with a `parent_mesh_id` has `quality.cut_from`: what all builds of
-that surface have in common of `built_from`, without `segmentation_version` and `simulated`, or for an imported one
-`imported: true` with what its `placed_with` says. If the surface had been built in several places, `places` lists them in
-place of `to_world`, and the object is `outdated` once the series lies in none of them. This tells where the object lies,
-also when the surface is built again elsewhere, because the object does not move with it. Everything else about its
-origin comes from the surface as long as that exists, and from `cut_from` afterwards. It is missing if the surface was
-itself created in a plan and comes from no other one.
+An object that a plan has cut or copied from a surface has `quality.cut_from` in each of its versions. This tells where
+that version lies, also when the surface is built again elsewhere, because the object does not move with it. It is taken
+from the version of the surface that the request names in `made_from_version_id`: `version_id`, the version that was built
+from voxels and that the named one goes back to, and what the `built_from` of that one says, without
+`segmentation_version` and `simulated`. For an imported surface it is `imported: true` with what its `placed_with` says.
+What was cut from another such object gets the `cut_from` of that one. A later version whose request names no surface
+keeps the `cut_from` of its `parent_version_id`.
 
-When their series is deleted, `built_from`, `placed_with` and `cut_from` get `deleted: {to_world, aligned}`: where it lay
-last, and whether that place was known. If another series of its examination lies in the same place, `placed_with` and
-the `cut_from` of an imported surface name that one from then on, and the surface goes by it. Otherwise they go on naming
-the series that is gone, and `deleted` tells the place.
+If nobody has named a version, or the case does not have it any more, `cut_from` has no `version_id` and only what all
+builds of the surface with the `parent_mesh_id` have in common. If that was built in several places, `places` lists them
+in place of `to_world`, and the object counts as left behind once the series lies in none of them. Everything else about
+its origin comes from the surface then as long as that exists, and from `cut_from` afterwards. `cut_from` is missing if
+there is no `parent_mesh_id` either, and if the surface was itself created in a plan and comes from no other one.
+
+When their series is deleted, `built_from`, `placed_with` and every `cut_from` get `deleted: {to_world, aligned}`: where
+it lay last, and whether that place was known. If another series of its examination lies in the same place,
+`placed_with` and the `cut_from` of an imported surface name that one from then on, and the surface goes by it.
+Otherwise they go on naming the series that is gone, and `deleted` tells the place.
 
 * `source_method`, `source_edited_fraction`, `outdated` and the review hold for `current_version`, not for what was
   built last: an earlier version that was restored is out of date when it shows earlier voxels.
@@ -610,12 +618,15 @@ and the reason is. The same holds once a step has changed a tumor of which one o
 `volume_ml`.
 
 An operation takes out what the surfaces had that it removed, except what another surface of its step has at the end or
-had when the step began. A `merge` takes out nothing. A step begins with what the step in its `based_on` shows, as long as
-that one was not changed since; otherwise with the first `before_version_id` of each structure, and with what the step shows
-of the others. If a structure was exchanged by hand in that case, nothing tells which version it had at the start, and the
-operations of the step count as having taken nothing out. The operations up to the step count, and those of the steps that it
-was made from. A part of a tumor is accounted for if one surface or one such operation has all of it, or if all sides of a
-further cut are. For a surface without `tissue`, the operations of the plan tell which tumors it had.
+had when the step began. A `merge` takes out nothing. A step begins with what the step in its `based_on` shows, as long
+as that one was not changed since; otherwise with the first `before_version_id` of each structure, and with what the
+step shows of the others. If a structure was exchanged or reset by hand in that case, the `before_version_id` beside it
+in `adjusted` of the step, or in `hand` of an operation, tells which version it had at the start. Plans of earlier
+versions of NeurOptra do not have it. Then nothing tells, and the operations of the step count as having taken nothing
+out, unless no version of that structure in the plan can have any of a tumor and the step in `based_on` still exists.
+The operations up to the step count, and those of the steps that it was made from. A part of a tumor is accounted for if
+one surface or one such operation has all of it, or if all sides of a further cut are. For a surface without `tissue`,
+the operations of the plan tell which tumors it had.
 
 A model that was built from a mask of a simulated surface is no second tumor: it counts only in a plan whose first step
 shows no reconstructed one. Where it does not count, the workstation, the report and the table say so.
@@ -635,10 +646,10 @@ edit access can still use it in plans, make masks from it and review it.
 | Method | Path | Notes |
 |---|---|---|
 | GET | /cases/{id}/meshes?plan_id= | case-level meshes, plus those of the plan when given |
-| POST | /cases/{id}/meshes | multipart: `meta` = JSON `{name, structure, group?, color, opacity?, origin: "simulation"\|"imported", plan_id?, parent_mesh_id?, label, tissue?}`, `geometry` = NPMG (gzip allowed) → 201 `Mesh`. `simulation` needs a `plan_id` (422 `plan_required`). `tissue`: what it has of the tumors, see above, only for `simulation`. Each of its `tumors` and the mesh of each of its `pieces` have to be meshes of this case, at most 64 of both and 64 entries in a piece, and `scale` above 0 or null, otherwise 422 |
+| POST | /cases/{id}/meshes | multipart: `meta` = JSON `{name, structure, group?, color, opacity?, origin: "simulation"\|"imported", plan_id?, parent_mesh_id?, made_from_version_id?, label, tissue?}`, `geometry` = NPMG (gzip allowed) → 201 `Mesh`. `simulation` needs a `plan_id` (422 `plan_required`). `made_from_version_id`: the version that the object was cut or copied from, for its `cut_from`, see above. Only for `simulation`, otherwise 422; a version that the case does not have counts as not named. `tissue`: what it has of the tumors, see above, only for `simulation`. Each of its `tumors` and the mesh of each of its `pieces` have to be meshes of this case, at most 64 of both and 64 entries in a piece, and `scale` above 0 or null, otherwise 422 |
 | GET / PATCH / DELETE | /meshes/{id} | PATCH `{name?, structure?, group?, color?, opacity?, owner_only?, review_status?: "approved"\|"unreviewed", reviewed_version_id?}`. `owner_only`: owner only. A review needs `reviewed_version_id`, the version that the reviewer looked at: 409 `version_conflict` with `current_version_id` if another one is current by now. It is for a surface that a person has corrected: 422 for one that is as it was built, whose segmentation is reviewed instead, for a model without a segmentation, and for approving an `outdated` one. DELETE of an imaging-derived mesh: owner only. A deleted mesh is no longer listed, but its geometry stays readable for the plans that show it. Its versions and files are removed a day later at the earliest, once no plan refers to one of them in any revision |
 | GET | /meshes/{id}/versions | `MeshVersion[]`, newest first |
-| POST | /meshes/{id}/versions | multipart: `meta` = JSON `{kind: "edited"\|"simulated", label, plan_id?, parent_version_id, base_version_id?, tissue?}`, `geometry` → 201 `MeshVersion`. `simulated` needs a `plan_id` (422 `plan_required`); `edited` ignores it, because corrections belong to the case. `tissue` as for a new mesh, only for `simulated`. A geometry that the mesh already has returns the existing version with 200, for `edited` never a surgical step, and for `simulated` only one that says the same of the tumors: otherwise it becomes a version of its own. With `edited` the existing version becomes current. `base_version_id` is the current version that the client knows: if another one is current by now, an `edited` version is refused with 409 `version_conflict` and `current_version_id`, and nothing is stored |
+| POST | /meshes/{id}/versions | multipart: `meta` = JSON `{kind: "edited"\|"simulated", label, plan_id?, parent_version_id, base_version_id?, made_from_version_id?, tissue?}`, `geometry` → 201 `MeshVersion`. `simulated` needs a `plan_id` (422 `plan_required`); `edited` ignores it, because corrections belong to the case. `tissue` as for a new mesh, only for `simulated`. A geometry that the mesh already has returns the existing version with 200, for `edited` never a surgical step, and for `simulated` only one that says the same of the tumors and has the same `cut_from`: otherwise it becomes a version of its own. `made_from_version_id`: what an object of a plan was cut from when it is cut again, see above; 422 for a mesh that is no such object. With `edited` the existing version becomes current. `base_version_id` is the current version that the client knows: if another one is current by now, an `edited` version is refused with 409 `version_conflict` and `current_version_id`, and nothing is stored |
 | POST | /meshes/{id}/restore | `{version_id, base_version_id?}` → `Mesh`. Makes a version current that is no surgical step; 409 `simulated_version` for those, and `version_conflict` as above |
 | GET | /mesh-versions/{id}/geometry?lod=0\|1 | NPMG bytes. `lod=1` is a preview of at most 20 000 triangles for progressive loading; never use it for measurement or editing |
 | POST | /meshes/{id}/voxelize | `{series_id, version_id?, name}` → 201 `Segmentation` (mesh → mask), from the current version by default. The surface must be closed, as for `volume_ml` (422 `mesh_not_closed`), and enclose a voxel (422 `empty_mask`). The mask must lie where the surface does: 409 `not_aligned` for a series that is not aligned with the images that the surface was built from or imported for, or with the reference series if there are none, and for an imported surface whose `placed_with` is `unnamed`; 409 `series_moved` if those images were moved since; 409 `registration_unreviewed` for a deformed copy that nobody has accepted. An object that a plan has cut from a surface goes by its `cut_from`, also after that surface was built again elsewhere. Once those images were deleted, `not_aligned` and `series_moved` go by the place that they had last or, for an imported surface, by the series that `placed_with` names in their place, if there is one. `limitations` says so if it is not known whether they were moved, and repeats those of the segmentation behind the surface. `method` is how that one was made (`imported` for an imported surface), or `edited` after a correction by hand; an estimate stays `estimated`, with `edited_fraction` for what was changed in it. A mask of a simulated surface is `manual`, or `estimated` if there is an estimate behind it, and `limitations` says that it is simulated |

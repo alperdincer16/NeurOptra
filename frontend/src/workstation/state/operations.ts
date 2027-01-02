@@ -267,11 +267,12 @@ async function store(stage: PlanStage, result: OperationResult, reuse: string[] 
     const { mesh, fold, transform, hidden, material, partOf, ...spec } = creation;
     const whole = stage.objects.find((o) => o.mesh_id === partOf);
     const tissue = whole ? heldOn(id, i + 1, sidesOf(whole.mesh_id), whole) : NO_TISSUE;
+    const from = stage.objects.find((o) => o.mesh_id === spec.parentMeshId)?.version_id;
     // A step that is computed again keeps the objects it created before, with their colors and names.
     const known = reuse[i] && findMesh(reuse[i]) ? reuse[i] : null;
     let object: StageObject = known
-      ? { ...(stage.objects.find((o) => o.mesh_id === known) ?? blankObject(known)), version_id: await addVersion(known, mesh, { kind: 'simulated', label: result.label, parent: null, tissue }), flap: null }
-      : { ...(await addMesh({ ...spec, tissue }, mesh)), visible: !hidden, ...(material ? { material } : {}) };
+      ? { ...(stage.objects.find((o) => o.mesh_id === known) ?? blankObject(known)), version_id: await addVersion(known, mesh, { kind: 'simulated', label: result.label, parent: null, from, tissue }), flap: null }
+      : { ...(await addMesh({ ...spec, from, tissue }, mesh)), visible: !hidden, ...(material ? { material } : {}) };
     object = { ...object, transform: transform ?? IDENTITY };
     if (fold) {
       const rest = object.version_id;

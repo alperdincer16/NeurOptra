@@ -14,7 +14,7 @@ import { placeNote, placesItself, seriesBehind, tractNote, unalignedNote, type P
 import { isLoose, tissueOf } from './anatomy';
 import { findMesh, useCase } from './case';
 import { isEstimated, keptLabel, onSameSurfaces } from './kept';
-import { sourceOf } from './places';
+import { pieceAs, sourceOf } from './places';
 import { changeStage, isSimulated } from './plan';
 import { newId, now } from './plan-data';
 import { placedMesh, reasonOf } from './surfaces';
@@ -207,10 +207,11 @@ function standing(id: string, versionId?: string | null): { doubt: PlaceNote | n
   const { segmentations, series, tractograms } = useCase.getState();
   const tract = tractograms.find((t) => t.id === id);
   if (tract) return { doubt: tractNote(tract), series: tract.outdated ? null : tract.series_id };
-  const mesh = findMesh(id);
-  if (!mesh) return { doubt: null };
+  const found = findMesh(id);
+  if (!found) return { doubt: null };
+  const mesh = pieceAs(found, versionId);
   // A piece speaks for itself, and has to once the structure is gone that it was cut from.
-  const source = placesItself(mesh) ? mesh : sourceOf(mesh, versionId);
+  const source = placesItself(mesh) ? mesh : sourceOf(found, versionId);
   // "Out of date" can also mean that only the mask has changed, which moves nothing.
   const doubt = source.left_behind ? placeNote(mesh, source, segmentations, series) : unalignedNote(source, segmentations, series);
   return { doubt, series: source.left_behind ? null : seriesBehind(source, segmentations) };

@@ -17,7 +17,7 @@ import pytest
 import trimesh
 from fake_imaging import box, cuboid
 from sqlalchemy import update
-from test_followup_exports import (
+from test_document_texts import (
     ANOTHER,
     OTHER_VOXELS,
     at,
@@ -33,9 +33,9 @@ from test_followup_exports import (
     showing,
     written,
 )
+from test_exported_files import Registered, export, file_name_of, logged, stl_header
+from test_registration_results import review
 from test_reports import IDENTITY, KINDS, Planned, measurement
-from test_review_exports_reports import Registered, export, file_name_of, logged, stl_header
-from test_review_geo_backend import review
 
 from neuroptra.models import SegmentationVersion
 from neuroptra.services.wording import METHOD

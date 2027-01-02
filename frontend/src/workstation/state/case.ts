@@ -207,6 +207,21 @@ export async function track(job: Job, isWanted: () => boolean = () => true): Pro
   return done;
 }
 
+/** Which stored plan is open. The plan says it itself (plan.ts). */
+export const storedPlan: { id: () => string | null } = { id: () => null };
+/**
+ * The surfaces of the case and the objects of the open plan, whose place may not be the right one any more either. Somebody
+ * can have deleted that plan. Its objects stay as they are known here then.
+ */
+async function listMeshes(id: string): Promise<Mesh[]> {
+  const plan = storedPlan.id();
+  try {
+    return await api.meshes.list(id, plan ?? undefined);
+  } catch (error) {
+    if (!plan || !(error instanceof ApiError) || error.status !== 404) throw error;
+    return api.meshes.list(id);
+  }
+}
 /** Refreshes are counted: one that was asked for earlier and ends later knows less than what is here. */
 let asked = 0;
 let taken = 0;
@@ -218,17 +233,17 @@ export async function refreshImagery(): Promise<void> {
   const record = await api.cases.get(id, true);
   const before = useCase.getState();
   const [series, segmentations, meshes, tractograms, registrations] = await Promise.all([
-    api.series.list(id), api.segmentations.list(id), api.meshes.list(id), api.tractograms.list(id), api.series.registrations(id),
+    api.series.list(id), api.segmentations.list(id), listMeshes(id), api.tractograms.list(id), api.series.registrations(id),
   ]);
   if (!isOpen() || turn < taken) return;
   taken = turn;
-  const listed = new Set(meshes.map((mesh) => mesh.id));
+  const listed = new Map(meshes.map((mesh) => [mesh.id, mesh]));
   const deleted = useCase.getState().meshes.filter((mesh) => mesh.plan_id === null && !listed.has(mesh.id)).map((mesh) => `“${mesh.name}”`);
   useCase.setState((s) => {
     const rows = refreshRows(segmentations.filter((row) => !removedHere.has(row.id)), before.segmentations, s.segmentations, (row) => maskEdits.holds(row.id) && series.some(({ id: other }) => other === row.series_id));
     // What was deleted here while the list was on its way does not come back with it.
-    const here = meshes.filter(({ id: other }) => s.meshes.some((mesh) => mesh.id === other) || !before.meshes.some((mesh) => mesh.id === other));
-    return { ...asOf(record, s.role, s), series, segmentations: rows, tractograms, registrations, meshes: [...here, ...s.meshes.filter((mesh) => mesh.plan_id !== null && !listed.has(mesh.id))] };
+    const here = meshes.filter(({ id: other, plan_id }) => plan_id === null && (s.meshes.some((mesh) => mesh.id === other) || !before.meshes.some((mesh) => mesh.id === other)));
+    return { ...asOf(record, s.role, s), series, segmentations: rows, tractograms, registrations, meshes: [...here, ...s.meshes.filter((mesh) => mesh.plan_id !== null).map((mesh) => listed.get(mesh.id) ?? mesh)] };
   });
   // The person's own deletions have left the list before this.
   if (deleted.length) toast.warn(`${deleted.join(', ')} ${deleted.length > 1 ? 'were' : 'was'} deleted from the case`, { description: `The plan goes on without ${deleted.length > 1 ? 'them' : 'it'}.`, durationMs: 12_000 });

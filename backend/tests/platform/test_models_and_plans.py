@@ -1,4 +1,4 @@
-"""What the second review found about models, their versions, plans and the storage limit."""
+"""Models, their versions and plans when people work at the same time, and their part of the storage limit."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pytest
 from fake_imaging import box, cuboid
 from sqlalchemy import func, select
 from support import Browser, form, plan_with
-from test_review_geo_backend import OTHER_GRID, register, review, scaling
+from test_registration_results import OTHER_GRID, register, review, scaling
 
 from neuroptra import engine
 from neuroptra.config import Settings

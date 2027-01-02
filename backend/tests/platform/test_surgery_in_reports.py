@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from fake_imaging import cuboid
 from support import plan_with
-from test_last_reports import rows_of
+from test_report_contents import rows_of
 from test_reports import IDENTITY, KINDS, Planned, measurement, operation
 
 from neuroptra.reports import limitations

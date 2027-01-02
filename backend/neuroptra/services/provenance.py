@@ -279,7 +279,7 @@ def _sources(
 
 
 def _noted(db: Session, meshes: Sequence[Mesh]) -> dict[str, dict[str, Any]]:
-    """What the first versions of imported surfaces and of pieces have kept of their series."""
+    """What the first versions of imported surfaces and of pieces have kept of their series, by the mesh."""
     first = MeshVersion.id.in_({mesh.original_version_id for mesh in meshes})
     found = db.execute(select(MeshVersion.mesh_id, MeshVersion.quality).where(first))
     keys = (builds.PLACED_WITH, builds.CUT_FROM)
@@ -347,7 +347,9 @@ def trace(db: Session, case: Case, version_ids: Iterable[str]) -> dict[str, Prov
         return replace(found[0], moved=_agreed(item.moved for item in found))
 
     def follow(version: Version, root: Mesh | None) -> Provenance:
-        kept = noted.get(version.mesh_id) if version.mesh_id in pieces else None
+        kept = None
+        if version.mesh_id in pieces:  # which can have been cut from several versions, one after the other
+            kept = version.quality.get(builds.CUT_FROM) or noted.get(version.mesh_id)
         if kept is not None and "imported" in kept and (root is None or builds.tells_place(kept)):
             return imported(kept, corrected=True)
         if root is None:
@@ -361,9 +363,10 @@ def trace(db: Session, case: Case, version_ids: Iterable[str]) -> dict[str, Prov
             return built([behind_it], place, corrected=True)
         if root.id not in imaged:
             return imported(noted.get(root.id, {}), corrected=version.id != root.original_version_id)
-        # A piece says what it was cut from, but not which version of it
+        # A piece does not always say from which version it was cut
         build = behind.build_behind(root, version.id)
-        possible = [sources[root.id][build.id]] if build else list(sources[root.id].values())
+        known = sources[root.id].get(build.id if build else (kept or {}).get(builds.BUILD, ""))
+        possible = [known] if known else list(sources[root.id].values())
         if kept is not None and builds.tells_place(kept):
             own = lying(kept, series[root.id])
             possible = [replace(source, moved=own.moved, aligned=own.aligned) for source in possible]

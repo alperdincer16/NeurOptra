@@ -56,6 +56,7 @@ class StoredGeometry:
     built_from: dict[str, Any] | None = None  # see services/builds.py. None if not made from voxels
     placed_with: Series | None = None  # the series that was named for a surface from a file
     tissue: Tissue | None = None  # see services/tissue.py. None if no plan has made it, or if nobody said it
+    cut_from: dict[str, Any] | None = None  # see services/builds.py. None if it is no piece of a surface
 
     @property
     def blobs(self) -> list[Blob]:
@@ -157,6 +158,8 @@ def version_row(
         quality[builds.BUILT_FROM] = stored.built_from
     if (named := stored.placed_with) is not None:
         quality[builds.PLACED_WITH] = {"series_id": named.id, "to_world": named.to_world}
+    if stored.cut_from is not None:
+        quality[builds.CUT_FROM] = stored.cut_from
     if stored.tissue is not None:
         quality[tissue.RECORD] = tissue.write(stored.tissue)
     return MeshVersion(
@@ -297,19 +300,27 @@ def add_version(
 
 
 def same_geometry(
-    db: Session, mesh_id: str, sha256: str, *, current: bool, record: Tissue | None = None
+    db: Session,
+    mesh_id: str,
+    sha256: str,
+    *,
+    current: bool,
+    record: Tissue | None = None,
+    cut_from: dict[str, Any] | None = None,
 ) -> MeshVersion | None:
     """An existing version with this geometry that can stand in for a new one.
 
-    A surgical step may reuse anything that says the same of the tumors as its ``record``. What becomes
-    ``current`` may not reuse a surgical step.
+    A surgical step may reuse anything that says the same of the tumors as its ``record`` and, of a piece,
+    the same of what it was ``cut_from``. What becomes ``current`` may not reuse a surgical step.
     """
+
+    def fits(item: MeshVersion) -> bool:
+        if current:
+            return builds.may_be_current(item)
+        return tissue.fits(item, record) and cut_from in (None, item.quality.get(builds.CUT_FROM))
+
     query = select(MeshVersion).where(MeshVersion.mesh_id == mesh_id, MeshVersion.sha256 == sha256)
-    found = db.scalars(query.order_by(MeshVersion.number))
-    return next(
-        (item for item in found if (builds.may_be_current(item) if current else tissue.fits(item, record))),
-        None,
-    )
+    return next(filter(fits, db.scalars(query.order_by(MeshVersion.number))), None)
 
 
 # ----------------------------------------------------------------------------------- rights
@@ -409,39 +420,37 @@ def _edited_shares(db: Session, wanted: set[tuple[str, str]]) -> dict[tuple[str,
 
 @dataclass(frozen=True, slots=True)
 class _Lay:
-    """The series that a surface without a segmentation was built from or imported for."""
+    """The series that a version of a surface without a segmentation was built from or imported for."""
 
-    then: list[list[list[float]]]  # where it can have lain when that was done
-    now: list[list[float]]  # or where it lay when it was deleted
-
-    @property
-    def moved(self) -> bool:
-        return not any(same_matrix(one, self.now) for one in self.then)
+    now: list[list[float]]  # where it lies, or lay when it was deleted
+    moved: bool  # whether it lay elsewhere when that was done
 
 
 def _without_mask(
     db: Session, meshes: Sequence[Mesh], versions: builds.Versions, sources: dict[str, Source | None]
 ) -> dict[str, _Lay]:
-    """Where the series of the surfaces without a segmentation lie, as far as these name one. Of a piece, what
-    it was cut from counts."""
+    """Where the series of the surfaces without a segmentation lie, by the versions, as far as these name one.
+    An imported surface lies in one place only. Of a piece, what each version was cut from counts. Of a
+    surface that was built, this has the current version."""
     lay = {}
     for mesh in meshes:
-        first = versions.rows[mesh.original_version_id].quality
-        named = first.get(builds.PLACED_WITH) or first.get(builds.CUT_FROM) or {}
-        source = sources[mesh.id] if mesh.segmentation_id is None else None
-        if "series_id" in named and ("to_world" in named or builds.PLACES in named):
-            lay[mesh.id] = named["series_id"], builds.places_in(named), builds.last_place(named)
-        elif source is not None and source.series_id is not None:
-            lay[mesh.id] = source.series_id, [source.to_world], source.last
+        placed = versions.rows[mesh.original_version_id].quality.get(builds.PLACED_WITH)
+        if (source := sources[mesh.id]) is None:
+            for version_id in versions.every(mesh):
+                kept = placed or versions.cut(mesh, version_id) or {}
+                if "series_id" in kept and ("to_world" in kept or builds.PLACES in kept):
+                    lay[version_id] = kept["series_id"], builds.places_in(kept), builds.last_place(kept)
+        elif mesh.segmentation_id is None and source.series_id is not None:
+            lay[mesh.current_version_id] = source.series_id, [source.to_world], source.last
     if not lay:
         return {}
     query = select(Series.id, Series.to_world)
     wanted = Series.id.in_({series_id for series_id, _, _ in lay.values()})
     now = {row[0]: row[1] for row in db.execute(query.where(wanted))}
     found = {}
-    for mesh_id, (series_id, then, last) in lay.items():
+    for version_id, (series_id, then, last) in lay.items():
         if place := now.get(series_id) or (last and last.to_world):
-            found[mesh_id] = _Lay(then, place)
+            found[version_id] = _Lay(place, not any(same_matrix(one, place) for one in then))
     return found
 
 
@@ -489,7 +498,7 @@ def present(db: Session, meshes: Sequence[Mesh]) -> list[MeshOut]:
     for mesh in meshes:
         current, source = versions.rows[mesh.current_version_id], sources[mesh.id]
         mask = masks.get(mesh.segmentation_id or "")
-        lay = without_mask.get(mesh.id)
+        lay = without_mask.get(mesh.current_version_id)
         outdated = moved = lay is not None and lay.moved
         share, place = None, mask.series.to_world if mask else lay and lay.now
         if source is not None:  # the version knows the share, too, once the segmentation was deleted
@@ -498,8 +507,9 @@ def present(db: Session, meshes: Sequence[Mesh]) -> list[MeshOut]:
                 outdated = source.differs_from(mask.version, mask.series)
                 moved = bool(source.to_world) and not same_matrix(source.to_world, mask.series.to_world)
             behind = versions.elsewhere(mesh, place) if place else []
-        else:  # an imported surface lies in one place only, and so does a piece
-            behind = versions.every(mesh) if moved else []
+        else:
+            every = ((version_id, without_mask.get(version_id)) for version_id in versions.every(mesh))
+            behind = [version_id for version_id, its in every if its is not None and its.moved]
         review = _review_of(mesh, current, mask, outdated)
         result.append(
             MeshOut(

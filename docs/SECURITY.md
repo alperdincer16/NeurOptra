@@ -210,9 +210,9 @@ They run with `python3 -m pytest tests/platform` in `backend/`, against SQLite o
 | `test_access.py` | Takes the list of all addresses from the application and tries each one as a stranger, as the administrator of another and of the same institution, and without signing in. Expired shares, viewers, the role `viewer`. A new address without a check stops the test and the server |
 | `test_accounts.py` | Registration, links, passwords, no hints about accounts in answer, work or time, cookies, rotation, CSRF, idle and absolute end, locks, second factor, recovery codes, password reset |
 | `test_institutions.py` | Joining by invitation only, administrators, the last administrator, rules for sharing, second factor and de-identification, retention |
-| `test_review_security.py` | What a review found: cases of active colleagues, moving an account with a second factor, floods of invitations, unconfirmed addresses, the password at the setup of the second factor, the storage limit while bytes arrive, registration by invitation only |
-| `test_followup_access.py` | What a second review found: archived cases on every address, the storage period after joining an institution, models that were deleted, finding out accounts by sharing, copies made while the case changes |
-| `test_followup_plans.py` | The same for models and plans: corrections and deletions that meet the work of somebody else, the storage limit for models and plans, also when many are sent at once, comparisons of surfaces that take too long |
+| `test_account_rules.py` | Cases of active colleagues, moving an account with a second factor, floods of invitations, unconfirmed addresses, the password at the setup of the second factor, the storage limit while bytes arrive, registration by invitation only |
+| `test_case_lifecycle.py` | Archived cases on every address, the storage period after joining an institution, models that were deleted, finding out accounts by sharing, copies made while the case changes |
+| `test_models_and_plans.py` | Corrections and deletions of models and plans that meet the work of somebody else, the storage limit for models and plans, also when many are sent at once, comparisons of surfaces that take too long |
 | `test_collaboration.py` | Sharing, changing and ending access, comments |
 | `test_audit.py` | Ten ways to tamper with the trail, the triggers of the database, many writers at once, what is recorded and what is not |
 | `test_storage.py` | Encryption: every kind of tampering, moving files between cases, destroyed keys, replacing the master key, nothing readable on the disk. Names that try to leave the directory, work directories after a crash. Local files and a simulated S3 |
@@ -229,9 +229,9 @@ They run with `python3 -m pytest tests/platform` in `backend/`, against SQLite o
 |---|---|
 | `backend/tests/imaging/test_deidentification.py` | Plants names, dates and numbers in DICOM and NIfTI files and searches every byte of the result for them |
 | `backend/tests/imaging/test_ingest_files.py` | ZIP archives: names that try to leave the directory, links, passwords, overlapping entries, and contents that expand without end |
-| `backend/tests/imaging/test_followup_dicomread_library.py`, `test_followup_segfiles_library.py` | DICOM images, segmentations and NRRD files that announce or hold more than they should, damaged files, values that cannot be stored |
-| `backend/tests/imaging/test_followup_surffiles_library.py` | Surface and tract files that announce more than they hold or more than a worker can take, that point outside of their own data, or that are made to take very long; damaged files, deeply nested JSON, points that are no numbers, compressed GLTF; names in the cleaned copies |
-| `backend/tests/imaging/test_followup_names_library.py`, `backend/tests/platform/test_followup_names.py` | Names of files in reports and records, signs that control a screen, very long texts in files, one bad file among good ones, the storage limit of imports |
+| `backend/tests/imaging/test_dicom_read.py`, `test_foreign_masks.py` | DICOM images, segmentations and NRRD files that announce or hold more than they should, damaged files, values that cannot be stored |
+| `backend/tests/imaging/test_surface_files.py` | Surface and tract files that announce more than they hold or more than a worker can take, that point outside of their own data, or that are made to take very long; damaged files, deeply nested JSON, points that are no numbers, compressed GLTF; names in the cleaned copies |
+| `backend/tests/imaging/test_names.py`, `backend/tests/platform/test_file_names.py` | Names of files in reports and records, signs that control a screen, very long texts in files, one bad file among good ones, the storage limit of imports |
 | `frontend/e2e/session.spec.cjs` | The end of an unused session, signing out in all tabs, links that try to lead to another website |
 | `frontend/e2e/accounts.spec.cjs`, `admin.spec.cjs`, `sharing.spec.cjs` | Accounts, second factor, rules of the institution and sharing in a real browser |
 | `frontend/e2e/pages.spec.cjs` | The Content Security Policy of every page |
