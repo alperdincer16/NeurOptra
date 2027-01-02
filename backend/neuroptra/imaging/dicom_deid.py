@@ -164,7 +164,9 @@ def _clean(dataset: Dataset, uid: Callable[[str], str], personal: frozenset[str]
         try:
             element = dataset[tag]
             vr = element.VR
-            if vr == "SQ":
+            if keyword in _TEXT_CLEANED and vr not in _TEXT_VRS:
+                keep = False  # a file can give it any type, and as a code or a number it would not be cleaned
+            elif vr == "SQ":
                 items = element.value or []
                 for item in items:
                     _clean(item, uid, personal)

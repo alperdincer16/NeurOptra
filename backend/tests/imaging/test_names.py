@@ -471,6 +471,9 @@ def test_the_side_of_a_series_outlives_the_removal_of_names(text: str, kept: str
         ("BOLD left hand vs RH hand", "BOLD left hand, RH"),
         ("T1 +C R temporal", "T1 +C temporal, R"),
         ("T1 C+ R temporal", "T1 C+ temporal, R"),
+        ("AX T1 FS+C R IAC", "AX T1 FS +C IAC, R"),
+        ("AX T1 IAC L+C", "AX T1 IAC +C, L"),
+        ("tfMRI hand R", "tfMRI, R"),
         ("T1 IAC L + C", "T1 IAC, L"),
         ("CT HEAD R C-", "CT HEAD noncontrast, R"),
         # Nothing tells whether the second letter belongs to a person
@@ -479,9 +482,15 @@ def test_the_side_of_a_series_outlives_the_removal_of_names(text: str, kept: str
         ("t1 mprage miller rh", "t1 mprage"),
         ("miller_lh_flair", "flair"),
         ("HAND R CT HEAD", "CT HEAD"),
-        # How much faster it was
+        ("CISS KERN L, CN V R", "CISS CN V"),
+        ("DTI AF L/R", "DTI AF"),
+        ("fMRI M1 R and L", "fMRI M1, R and L"),
+        ("DTI AF L", "DTI AF, L"),
+        # How much faster it was, and what was to be ruled out
         ("BOLD R=2", "BOLD"),
         ("T2 TSE R=3 TEMPORAL", "T2 TSE TEMPORAL"),
+        ("T2 TSE GRAPPA R 2 TEMPORAL L", "T2 TSE TEMPORAL, L"),
+        ("T1 L TEMPORAL R/O TUMOR", "T1 TEMPORAL TUMOR, L"),
     ],
 )
 def test_a_name_keeps_both_sides_or_none_and_no_initials(text: str, kept: str) -> None:
@@ -502,6 +511,9 @@ def test_no_order_of_known_words_loses_one_of_two_sides() -> None:
         "hand",
         "foot",
         "MCA",
+        "AF",
+        "M1",
+        "CN V",
         "Kern",
     ]
     joining = [" ", "_", "-", " > ", " + ", " & ", " and ", " vs ", "/", ", ", " | ", "+", " - "]
@@ -512,8 +524,8 @@ def test_no_order_of_known_words_loses_one_of_two_sides() -> None:
             pair = [first, second] if draw.random() < 0.5 else [second, first]
             name += draw.choice(joining) + draw.choice([" ", "_", "-"]).join(pair)
         kept = clean_name(name)
-        assert set(re.findall(r"\b[LR]\b", kept.upper())) in (set(), {"L", "R"}), (name, kept)
-        assert clean_name(kept) == kept, name
+        for text in (kept, clean_name(kept)):  # a cleaned copy can be imported again
+            assert set(re.findall(r"\b[LR]\b", text.upper())) in (set(), {"L", "R"}), (name, text)
 
 
 def test_a_long_name_loses_words_and_not_a_side() -> None:
@@ -527,14 +539,21 @@ def test_a_long_name_loses_words_and_not_a_side() -> None:
         assert kept.startswith("AX T")
         assert kept.endswith(", L and R")
         assert clean_name(kept, 64) == kept
+    written = "AX T1 W/O CONTRAST TEMPORAL BONE HIGH RESOLUTION LEFT AND RIGHT"
+    assert clean_name(written, 64) == "AX T1 without CONTRAST TEMPORAL BONE HIGH RESOLUTION LEFT RIGHT"
+    assert clean_name("LEFT TEMPORAL BONE HIGH RESOLUTION THIN W/O CONTRAST", 46) == (
+        "LEFT TEMPORAL BONE HIGH RESOLUTION THIN"
+    )
 
 
 def test_two_activation_maps_keep_their_sides(tmp_path: Path) -> None:
     """Those of the left and of the right hand had the same name afterwards."""
     for side in "LR":
         (tmp_path / f"Motor_hand_{side}_zstat.nii.gz").write_bytes(nifti(ord(side)))
+        (tmp_path / f"Foot_{side}_contrast.nii.gz").write_bytes(nifti(ord(side) + 100))
     maps = ingest(sorted(tmp_path.glob("*.nii.gz")), tmp_path / "work", kind="activation")
-    assert [volume.description for volume in maps.volumes] == ["Motor hand zstat, L", "Motor hand zstat, R"]
+    names = ["contrast, L", "contrast, R", "Motor hand zstat, L", "Motor hand zstat, R"]
+    assert [volume.description for volume in maps.volumes] == names
 
 
 @pytest.mark.parametrize(

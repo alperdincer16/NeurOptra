@@ -15,6 +15,7 @@ import pytest
 from dicom_factory import Series, enhanced, markers
 from imaging_helpers import errors, ingest, only
 from pydicom.datadict import DicomDictionary
+from pydicom.dataelem import DataElement
 from pydicom.dataset import Dataset
 from pydicom.sequence import Sequence
 
@@ -144,6 +145,21 @@ def test_words_of_a_name_are_found_in_technical_text_too(tmp_path: Path) -> None
     assert b"syngo MR B17" in raw
     assert volume.metadata["manufacturer"] == "ACME"
     assert "model" not in volume.metadata
+
+
+@pytest.mark.parametrize(
+    ("kind", "text"), [("LO", "T1 MILLER L"), ("CS", "T1 MILLER L"), ("IS", "12345678"), ("DS", "1965.0312")]
+)
+def test_a_description_is_cleaned_whatever_kind_of_value_it_claims_to_be(
+    tmp_path: Path, kind: str, text: str
+) -> None:
+    def change(_: int, ds: Dataset) -> Dataset:
+        ds[0x0008103E] = DataElement(0x0008103E, kind, text)
+        return ds
+
+    volume = only(ingest(Series(tmp_path / "in").write(change), tmp_path / "work"))
+    stored = pydicom.dcmread(volume.source_files[0]).get("SeriesDescription", "")
+    assert (volume.description, stored) == (("T1", "T1") if kind == "LO" else ("", ""))
 
 
 def test_a_header_with_countless_names_is_refused_at_once(tmp_path: Path) -> None:

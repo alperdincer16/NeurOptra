@@ -421,13 +421,18 @@ _THAT_MOVES = re.compile(
     re.IGNORECASE,
 )
 _SHOWS_A_TASK = re.compile(
-    r"(?<![a-z])(?:f-?mri|bold|motor|sensor[iy]|somato|activation|task|tapping|clench|vs(?![a-z])|versus|rest(?![a-z])"
-    r"|[zt]stat|[zt]map)",
+    r"(?<![a-z])(?:(?:rs|rt|[rt])?f-?mri|bold|ep2d|epi(?![a-z])|motor|sensor[iy]|somato|activation|task|tapping"
+    r"|clench|vs(?![a-z])|versus|rest(?![a-z])|[zt]stat|[zt]map|spm)",
     re.IGNORECASE,
 )
-_ACCELERATION = re.compile(r"(?<![a-z0-9])[lr]\s*=\s*\d+", re.IGNORECASE)  # "R=2"
-# Contrast agent, with or without: "+C", "Gd+", "C-"
-_AGENT = re.compile(r"(?<![a-z0-9])(?:\+ ?(?:c|gd)|(?:c|gd)\+|c-)(?![a-z0-9+])", re.IGNORECASE)
+# "R=2", "GRAPPA R 2", "R/O", which means "rule out", and "rt-fMRI", in real time
+_NO_SIDE = re.compile(
+    r"(?<![a-z0-9])(?:[lr]\s*=\s*\d+|r\s?/\s?o(?![a-z0-9])|rt(?=-f-?mri)"
+    r"|(?:grappa|sense|ipat|asset|arc|caipi[a-z]*)[\s_]+r[\s_]?\d)",
+    re.IGNORECASE,
+)
+# Contrast agent, with or without: "+C", "FS+C", "Gd+", "C-"
+_AGENT = re.compile(r"(?:\+ ?(?:c|gd)|(?<![a-z0-9])(?:(?:c|gd)\+|c-))(?![a-z0-9+])", re.IGNORECASE)
 _SIGNS = re.compile(r"[+&<>|~*]")  # "R + L"
 # Behind them "RT" is a treatment and not the right side
 _BEFORE_RADIOTHERAPY = frozenset({"pre", "post", "before", "after", "prior", "during", "vor", "nach"})
@@ -444,7 +449,7 @@ def sides_in(name: str, beside: Callable[[str], bool], *, strict: bool = False) 
     the other side, the letters tell nothing. A mask is of one side, and "Smith_L_tumor_R" tells it.
     """
     name = _AGENT.sub(" contrast ", name[:_LONGEST])
-    for pattern in (_SHIFT, _ACCELERATION, _SIGNS):
+    for pattern in (_SHIFT, _NO_SIDE, _SIGNS):
         name = pattern.sub(" ", name)
     name = re.sub(r"([a-z]{2})([A-Z])", r"\1 \2", name)  # "TumorLeft", but not "rTumor"
     words = [word for part in _SEPARATORS.split(name) if (word := part.strip("-."))]
@@ -471,10 +476,11 @@ def sides_in(name: str, beside: Callable[[str], bool], *, strict: bool = False) 
             spine = i + 1 < len(part) and part[i + 1].lower() == "spine"
             treated = word.lower() == "rt" and i and part[i - 1].lower() in _BEFORE_RADIOTHERAPY
             treated |= written_out and word.lower() == "rt"
-            if word.lower() not in _LETTERS or not near or spine or treated:
-                continue
             # FreeSurfer writes "lh.precuneus". Few people write initials in small letters
-            if (word in ("lh", "rh") and not strict) or all(is_known(part, j) for j in near):
+            of_freesurfer = word in ("lh", "rh") and not strict
+            if word.lower() not in _LETTERS or not (near or of_freesurfer) or spine or treated:
+                continue
+            if of_freesurfer or all(is_known(part, j) for j in near):
                 found.append(word)
             else:
                 unsure.add(_LETTERS[word.lower()])
@@ -502,7 +508,8 @@ def _read(text: str) -> tuple[list[str], list[bool]]:
     told = [word in _SAFE_WORDS for word in plain]
     for index, pair in enumerate(pairwise(plain)):
         if _SAFE_PAIRS.fullmatch(" ".join(pair)):
-            told[index] = told[index + 1] = True
+            # Whether a letter is a side is for ``sides_in`` to tell: that of "Kern L AF R" can be an initial
+            told[index], told[index + 1] = (word not in _LETTERS for word in pair)
     return words, told
 
 
@@ -534,19 +541,32 @@ def clean_description(text: str) -> str:
     return " ".join(kept)
 
 
-def clean_name(text: str, most: int = _LONGEST) -> str:
+def clean_name(text: str, most: int = _LONGEST, *, activation: bool = False) -> str:
     """Like ``clean_description``, but a side that is only a letter stays: "Motor_hand_L", "Motor hand, L".
 
-    Of a name with more than ``most`` characters the last words go, and not the sides.
+    Of a name with more than ``most`` characters the last words go that are no side. In the name of an
+    ``activation`` map "Foot_L" is a part of the body, and not a person.
     """
     shown = clean_description(text)
-    words = _OF_A_TASK.pattern + (f"|{_THAT_MOVES.pattern}" if _SHOWS_A_TASK.search(text) else "")
+    moves = activation or _SHOWS_A_TASK.search(text)
+    words = _OF_A_TASK.pattern + (f"|{_THAT_MOVES.pattern}" if moves else "")
     sides = sides_in(text, lambda word: re.fullmatch(words, word, re.IGNORECASE) is not None, strict=True)
     sides = [side for side in sides if side.lower() not in shown.lower().split()]
     end = f", {' and '.join(sides)}" if shown and sides else ""
-    if len(shown) + len(end) > most:
-        shown = shown[: most - len(end) + 1].rpartition(" ")[0]
-    return shown + end
+    return _shortened(shown, most - len(end)) + end
+
+
+def _shortened(shown: str, most: int) -> str:
+    """Leaves out the last words, but no side, and no "without" of which the rest is missing."""
+    opening = _JOINING | {"no", "not", "with", "without", "before", "after"}
+    words = shown.split()
+    while len(" ".join(words)) > most:
+        last = max((i for i, word in enumerate(words) if word.lower() not in _WHOLE), default=len(words) - 1)
+        del words[last]
+        while last and words[last - 1].lower() in opening:
+            last -= 1
+            del words[last]
+    return " ".join(words)
 
 
 def numbered(name: str, taken: Container[str]) -> str:

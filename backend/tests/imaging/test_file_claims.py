@@ -4028,8 +4028,9 @@ def test_a_surface_file_that_was_cut_is_called_incomplete(tmp_path: Path, part: 
         ("M1_hand_R", "M1 hand, R"),
         ("hand_knob_rt", "hand knob, rt"),
         ("temporal_horn_L", "temporal horn, L"),
-        ("L CN V", "L CN V"),
-        ("AF_L", "AF L"),
+        ("L CN V", "CN V, L"),
+        ("AF_L", "AF, L"),
+        ("Kern_R_AF_L", "AF, L"),
         ("UF_rechts", "UF rechts"),
         # It stands between two words that are known, or is told apart only by a capital letter
         ("aneurysm L MCA", "aneurysm MCA, L"),
@@ -4062,6 +4063,7 @@ def test_a_surface_file_that_was_cut_is_called_incomplete(tmp_path: Path, part: 
         ("rh.pial", "Imported mask, rh"),
         ("lh.precuneus", "Imported mask, lh"),
         ("ctx-rh-fusiform", "Imported mask, rh"),
+        ("lh", "Imported mask, lh"),
         ("L_2_mask", "Imported mask"),  # a vertebra
         ("L_Miller_mask", "Imported mask"),
         ("Miller_L_v2", "Imported mask"),
@@ -4086,6 +4088,8 @@ def test_a_surface_file_that_was_cut_is_called_incomplete(tmp_path: Path, part: 
         ("Tumor R and L", "Tumor, R and L"),
         ("Tumor R + cyst L", "Tumor cyst, R and L"),
         ("Tumor_R+Tumor_L", "Tumor, R and L"),
+        ("GTV+C_L", "Tumor, L"),
+        ("Tumor_R+C", "Tumor, R"),
         # The other letter belongs to a person, and a mask is of one side
         ("Miller_L_tumor_R", "Tumor, R"),
         ("left hippocampus lh", "left hippocampus"),
@@ -4162,7 +4166,7 @@ def test_a_part_is_only_named_if_nothing_beside_it_can_leave_it_out(name: str, s
         ("OR_rh_seg", "Imported mask, rh"),
         ("VA_R", "Imported mask, R"),
         ("BA_left", "Imported mask, left"),
-        ("AF_R", "AF R"),
+        ("AF_R", "AF, R"),
     ],
 )
 def test_a_short_surname_beside_a_side_does_not_outlive_the_removal_of_names(name: str, shown: str) -> None:

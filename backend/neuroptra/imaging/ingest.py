@@ -560,7 +560,8 @@ def _volume(job: _Job, raw: RawImage) -> Volume:
     if is_projection(f"{stem} {names[0]}", as_strings(sidecar.get("ImageType")), vessels=vessels):
         metadata["role"] = "projection"
         warnings.append(projection_warning(metadata.get("slice_thickness_mm")))
-    shown = next((text for text in map(clean_name, (*names, stem)) if text), "")
+    cleaned = (clean_name(name, activation=activation) for name in (*names, stem))
+    shown = next((text for text in cleaned if text), "")
     description = shown if options.deidentify else display_name(stem, "custom", False, "")
     return Volume(
         data,
