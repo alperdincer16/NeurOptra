@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import time
+import itertools
 from datetime import timedelta
 from http.cookies import SimpleCookie
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select, text
@@ -162,14 +163,25 @@ def test_unknown_accounts_cost_the_same_work(world, rt, monkeypatch):
     assert done == ["verify", "hash", "verify", "hash"]
 
 
-def test_answers_take_a_fixed_time(app, world, tmp_path, database_url):
+@pytest.mark.parametrize(("took", "waits"), [(0.06, 0.09), (0.2, None)])
+def test_answers_take_a_fixed_time(app, world, tmp_path, database_url, monkeypatch, took, waits):
+    """By a clock that goes on by what an answer ``took`` whenever somebody looks at it: a busy machine can be
+    slower than any limit."""
     from support import test_settings
 
+    from neuroptra.api import auth
     from neuroptra.runtime import Runtime
+
+    now, waited = itertools.count(0, took), []
+
+    async def sleep(seconds: float) -> None:
+        waited.append(round(seconds, 6))
 
     slow = Runtime(test_settings(database_url, tmp_path, auth_floor_ms=150))
     app.state.runtime = slow
     world.user("known")
+    monkeypatch.setattr(auth, "time", SimpleNamespace(monotonic=lambda: next(now)))
+    monkeypatch.setattr(auth, "asyncio", SimpleNamespace(sleep=sleep))
     try:
         for path, body in (
             ("/auth/login", {"password": "wrong"}),
@@ -178,9 +190,9 @@ def test_answers_take_a_fixed_time(app, world, tmp_path, database_url):
             ("/auth/register", registration("")),
         ):
             for name in ("known", "unknown"):
-                started = time.perf_counter()
+                waited.clear()
                 world.anonymous().post(path, body | {"email": f"{name}@example.org"})
-                assert 0.15 <= time.perf_counter() - started < 0.4, path
+                assert waited == ([waits] if waits else []), (path, name)
     finally:
         slow.close()
 

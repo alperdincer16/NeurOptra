@@ -67,11 +67,21 @@ test('segmentations are reviewed, restored, exported and deleted', async ({ page
   await expect(page.getByRole('button', { name: 'Frontal lesion', exact: true })).toHaveCount(0);
   await expect(page.getByRole('tab', { name: /Models 1/ })).toBeVisible(); // its model stays
 
-  // A series with segmentations is only deleted together with them.
-  await page.getByRole('tab', { name: /Imaging/ }).click();
-  await page.getByRole('button', { name: /^Actions for T1/ }).click();
-  await page.getByRole('menuitem', { name: 'Delete series' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Delete with segmentations' }).click();
+  // A series with segmentations is only deleted together with them, and the last one not before the models that lie by it.
+  const deleteSeries = async () => {
+    await page.getByRole('tab', { name: /Imaging/ }).click();
+    await page.getByRole('button', { name: /^Actions for T1/ }).click();
+    await page.getByRole('menuitem', { name: 'Delete series' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete with segmentations' }).click();
+  };
+  await deleteSeries();
+  await expect(page.getByText(/^Models, tracts or plans of this case are positioned relative to this series/)).toBeVisible();
+  await page.getByRole('tab', { name: /Models 1/ }).click();
+  await page.getByRole('button', { name: /^Actions for/ }).click();
+  await page.getByRole('menuitem', { name: 'Delete model' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete model' }).click();
+  await expect(page.getByRole('tab', { name: /Models 0/ })).toBeVisible();
+  await deleteSeries();
   await expect(page.getByText('Drop imaging here')).toBeVisible();
   await expect(page.getByRole('tab', { name: /Segmentation 0/ })).toBeVisible();
 });

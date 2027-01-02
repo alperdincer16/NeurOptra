@@ -70,7 +70,8 @@ tag_images() {
 }
 
 # What the tests on GitHub say about a version: passed, failed, waiting, none or unknown. Nobody can be
-# asked about a repository that is not public or not there.
+# asked about a repository that is not public or not there. If a test ran several times, such as on a working
+# branch and then on this one, the last time counts.
 tests_of() {
     local address
     address=$(repository remote get-url origin)
@@ -79,7 +80,8 @@ tests_of() {
         "https://api.github.com/repos/${BASH_REMATCH[1]%.git}/commits/$1/check-runs?per_page=100" \
         | python3 -I -c '
 import json, sys
-runs = [run for run in json.load(sys.stdin)["check_runs"] if run["app"]["slug"] == "github-actions"]
+all_runs = sorted(json.load(sys.stdin)["check_runs"], key=lambda run: run["id"])
+runs = {run["name"]: run for run in all_runs if run["app"]["slug"] == "github-actions"}.values()
 if not runs:
     print("none")
 elif any(run["status"] != "completed" for run in runs):
