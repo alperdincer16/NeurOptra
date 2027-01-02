@@ -190,8 +190,8 @@ has_space() {
 
 # Nothing has changed until here for the people who work with it
 build() {
-    if ! docker compose --file "$here/docker-compose.yml" --project-directory "$here" --progress plain build --pull \
-        > "$state/build.log" 2>&1; then
+    # From its directory, as everything else: some versions of Docker may not read the Dockerfiles from elsewhere
+    if ! (cd "$here" && docker compose --progress plain build --pull) > "$state/build.log" 2>&1; then
         tail -n 40 "$state/build.log"
         return 1
     fi
