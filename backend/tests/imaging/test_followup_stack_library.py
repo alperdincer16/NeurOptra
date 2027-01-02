@@ -142,6 +142,36 @@ def test_time_orders_images_whose_numbers_start_again(tmp_path: Path, lost: int 
         assert origins(found) == [[t] for t in range(4) if t != lost]
 
 
+ALIKE: dict[str, dict[str, Any]] = {  # what every image of a series says
+    "no time": {},
+    "one time for all": {"AcquisitionTime": "101500", "AcquisitionNumber": 1},
+    "no number": {"InstanceNumber": None},
+    "echo planar": {"ScanningSequence": "EP", "RepetitionTime": 2000, "EchoTime": 30},
+    "one weighting": b(1000),
+}
+
+
+@pytest.mark.parametrize("what", ALIKE)
+def test_frames_of_images_that_nothing_tells_apart_are_not_called_volumes(tmp_path: Path, what: str) -> None:
+    """Their numbers start again in every volume, and the names of the files have no order."""
+    files = volumes_of(tmp_path / "in", 3 * [ALIKE[what]], shuffled=True, restart=True)
+    found = only(ingest(files, tmp_path / "work"))
+    note = message(found, "unexplained_images")
+    assert found.frames == 3 and any(len(volumes) > 1 for volumes in origins(found))
+    assert note.severity == "warning" and "each frame can hold slices of several volumes" in note.message
+    assert "in the order of" not in note.message and "frame_spacing_s" not in found.metadata
+
+
+def test_an_order_of_numbers_is_only_named_where_it_is_one(tmp_path: Path) -> None:
+    headers = [{"AcquisitionNumber": n + 1} for n in range(3)]
+    for restart in (True, False):
+        files = volumes_of(tmp_path / f"in{restart}", headers, shuffled=True, restart=restart)
+        found = only(ingest(files, tmp_path / f"work{restart}"))
+        text = message(found, "unexplained_images").message
+        assert origins(found) == [[0], [1], [2]] and "each frame can hold" not in text
+        assert ("in the order of their numbers" in text) != restart
+
+
 def test_complete_series_of_the_usual_kinds_stay_as_they_are(tmp_path: Path) -> None:
     for tag, headers in (
         ("weightings", [b(value) for value in (0, 500, 1000, 1500)]),

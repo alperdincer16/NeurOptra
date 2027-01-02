@@ -6,7 +6,7 @@ import { useSpineBox } from '../state/access';
 import { openBench, resetBench, showAs } from '../state/analysis.fixtures';
 import { useCase } from '../state/case';
 import { useCut } from '../state/cut';
-import { useOutline } from '../state/outline';
+import { placeShape, useOutline } from '../state/outline';
 import { changeData, changeStage } from '../state/plan';
 import { insertStage } from '../state/plan-data';
 import { DEFAULTS, setOptions, technique } from '../state/tool-options';
@@ -138,6 +138,16 @@ describe('the settings of the muscle', () => {
     expect(said('interfascial')).toContain('Turned back by');
     expect(said('submuscular')).toContain('Turned back by');
     expect(said('submuscular')).not.toContain(note);
+  });
+});
+
+describe('the settings of a dural opening', () => {
+  it('give the length of a cross as that of its arms together', async () => {
+    await openBench({ dura: icosphere(75, 24) });
+    setOptions('dura', { ...DEFAULTS.dura, shape: 'cruciate', sizeMm: 40 });
+    setView({ tool: 'dura' });
+    placeShape('dura', 'dura', [0, 0, 75], [0, 0, 1]);
+    expect(wordsOf(markupOf(createElement(ToolSettings)))).toMatch(/Length on the surface\s*(79|80)\.\d mm/);
   });
 });
 

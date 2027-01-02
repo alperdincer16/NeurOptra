@@ -1,18 +1,22 @@
 /**
  * Which surfaces of a plan have tissue of which tumors, and in which size. Every surface that a plan makes says so itself: its
- * record is stored with it and never changes, like its geometry (docs/API.md, section 9). So how much of a tumor is left does
- * not depend on the steps that the plan still has, nor on their order.
+ * record is stored with it and never changes, like its geometry (docs/API.md, section 9). So what a step shows of a tumor does
+ * not depend on the steps that the plan still has, nor on their order. What it does not show is only gone if an operation of the
+ * plan has taken it out.
  */
 import { create } from 'zustand';
 import { api, ApiError } from '@/lib/api/client';
-import type { Mesh, MeshVersion, PlanData, PlanStage, StageObject, TissueRecord } from '@/lib/api/types';
+import type { Mesh, MeshVersion, Operation, Plan, PlanData, PlanStage, StageObject, TissueRecord } from '@/lib/api/types';
 import { tissueOf } from './anatomy';
 import { findMesh, useCase } from './case';
 import { finalId } from './ids';
 import { volumeScale } from './measures';
 import { localVersions, planData } from './plan';
+import { newId, referencedIds } from './plan-data';
 import type { Shown } from './target';
 
+/** A part of a structure: the id of that, and the sides of the cuts that it lies on, one after the other. See `pieces` of a record. */
+type Piece = readonly string[];
 /** A stored version whose record has not been read yet, or that has none because it was stored before there were records */
 interface Unread {
   meshId: string;
@@ -21,8 +25,8 @@ interface Unread {
   scale: number | null;
   /** The sides of cuts that it lies on since, see `pieces` of a record */
   sides: readonly string[];
-  /** The tumors that it can have if it has no record */
-  before: readonly string[];
+  /** What it can have of tumors if it has no record, see `heldBefore` */
+  before: readonly Piece[];
 }
 /**
  * What a new surface is made of: the record of everything that was joined in it, and null for what the case has lost. An
@@ -49,25 +53,56 @@ const toldBy = ({ kind, quality }: MeshVersion): TissueRecord | 'reconstruction'
 export const resetTissue = (): void => useTissue.setState({ known: {} });
 export const noteVersions = (versions: readonly MeshVersion[]): void =>
   useTissue.setState(({ known }) => ({ known: { ...known, ...Object.fromEntries(versions.map((version) => [version.id, toldBy(version)])) } }));
+/**
+ * The same with what the server tells along with a plan: the records of what plans have made. The other versions that the plan
+ * names are reconstructions. A record never changes, so it stays known when the case has lost the surface since.
+ */
+export function noteRecords({ data, tissue }: Plan): void {
+  if (!data || !tissue) return;
+  const { known } = useTissue.getState();
+  const told = [...referencedIds(data).versions].map((id) => [id, id in tissue ? (tissue[id] ?? known[id] ?? null) : 'reconstruction'] as const);
+  useTissue.setState({ known: { ...known, ...Object.fromEntries(told) } });
+}
 
-/** What a surface has of tumors. Null when it does not say, and undefined as long as that has not been read. */
-export function recordOf(mesh: Mesh, versionId: string): TissueRecord | null | undefined {
+/** What a surface has of tumors. Null when it does not say, and undefined as long as that has not been read. Nobody can read it of a structure that the case has lost. */
+export function recordOf(mesh: Mesh | undefined, versionId: string): TissueRecord | null | undefined {
   const id = finalId(versionId);
   const local = localVersions.get(id);
   if (local?.kind === 'simulated') return joined(local.tissue ?? [null]);
+  const told = useTissue.getState().known[id];
+  if (!mesh) return told && told !== 'reconstruction' ? told : null;
   // What a plan makes of a reconstructed structure never becomes its current version.
   if (local || (isReal(mesh) && (mesh.reconstruction_ids.includes(id) || mesh.current_version.id === id))) return own(mesh);
   const listed = [mesh.current_version, mesh.original_version].find((version) => version.id === id && version.sha256);
-  const known = listed ? toldBy(listed) : useTissue.getState().known[id];
+  const known = listed ? toldBy(listed) : told;
   return known === 'reconstruction' ? own(mesh) : known;
 }
 /** The parts of structures that a surface has tissue of. What was never divided has all of its own structure, and of the tumors in it. */
 const piecesOf = (record: TissueRecord, mesh?: Mesh): string[][] =>
   record.pieces ?? [...new Set([...(mesh && isReal(mesh) ? [mesh.id] : []), ...record.tumors])].map((id) => [id]);
+/** The name of a side that something lies on once it was divided. With more than two sides it says how many there are. */
+const sideOf = (cut: string, side: number, sides: number): string => `${cut}.${side}${sides > 2 ? `/${sides}` : ''}`;
 const cutOf = (side: string): string => side.split('.')[0];
+/** Begins the name of a side when nobody knows the others: more of the structure can be somewhere else. */
+const UNSURE = '?';
 /** Whether no two of these surfaces have the same tissue: of a structure that both have, they lie on different sides of one cut. */
-const areApart = (surfaces: readonly string[][][]): boolean => surfaces.every((one, i) => surfaces.slice(i + 1).every((other) =>
+const areApart = (surfaces: readonly (readonly Piece[])[]): boolean => surfaces.every((one, i) => surfaces.slice(i + 1).every((other) =>
   one.every(([structure, ...sides]) => other.every(([same, ...others]) => same !== structure || sides.some((a) => others.some((b) => a !== b && cutOf(a) === cutOf(b)))))));
+/**
+ * Whether all of a part of a structure is among what these surfaces have: one of them has all of it, or it was divided further
+ * and every side of that cut is there, one after the other. `known` are the parts that the plan knows. Of a cut that has more
+ * sides than these, one is missing.
+ */
+function isThere(piece: Piece, held: readonly Piece[], known: readonly Piece[]): boolean {
+  if (held.some((other) => other.every((side) => piece.includes(side)))) return true;
+  const further = known.filter((other) => other.length > piece.length && piece.every((side, i) => other[i] === side));
+  const sides = [...new Set(further.map((other) => other[piece.length]))];
+  return [...new Set(sides.map(cutOf))].some((cut) => {
+    const of = sides.filter((side) => cutOf(side) === cut);
+    return of.length >= Math.max(2, Number(of[0].split('/')[1] || 2)) && of.every((side) => isThere([...piece, side], held, further));
+  });
+}
+const tumorsIn = (pieces: readonly Piece[]): string[] => [...new Set(pieces.map(([id]) => id))];
 const onSides = (record: TissueRecord, sides: readonly string[], mesh?: Mesh): TissueRecord =>
   (sides.length ? { ...record, pieces: piecesOf(record, mesh).map((piece) => [...piece, ...sides]) } : record);
 
@@ -86,8 +121,10 @@ function read(part: Held[number]): TissueRecord | null | undefined {
 function joined(held: Held): TissueRecord | null | undefined {
   const records = held.map((part): TissueRecord | null | undefined => {
     const record = read(part);
+    if (record !== null || held.length === 1) return record;
     // Nothing tells what such a part is made of. Which tumors were joined with it is known all the same.
-    return record === null && held.length > 1 ? { scale: null, tumors: [...(isUnread(part) ? part.before : [])], other: true } : record;
+    const before = isUnread(part) ? part.before.map((piece) => [...piece, ...part.sides]) : [];
+    return { scale: null, tumors: tumorsIn(before), other: true, ...(before.some((piece) => piece.length > 1) && { pieces: before }) };
   });
   if (records.includes(null)) return null;
   const known = records.filter((record) => !!record);
@@ -109,12 +146,13 @@ export const heldBy = (...from: readonly Shown[]): Held => from.flatMap(({ mesh_
   const mesh = findMesh(meshId);
   const local = localVersions.get(versionId);
   const record = mesh && recordOf(mesh, versionId);
-  const before = (): string[] => [...heldBefore(planData(), new Map(useCase.getState().meshes.map((m) => [m.id, m])))(meshId)];
+  const before = (): readonly Piece[] => heldBefore(planData(), new Map(useCase.getState().meshes.map((m) => [m.id, m])))(meshId, versionId);
   const held: Held = record ? [record] : ((local?.kind === 'simulated' && local.tissue) || [mesh ? { meshId, versionId, scale: 1, sides: [], before: before() } : null]);
   return held.map((part) => resized(part, volumeScale(transform)));
 });
-/** The same for what a structure is divided into. Each of it lies on another side of the cut: `<cut>.<number>`. */
-export function heldOn(side: string, from: Shown): Held {
+/** The same for what a structure is divided into. Each of it lies on another side of the cut. */
+export function heldOn(cut: string, number: number, sides: number, from: Shown): Held {
+  const side = sideOf(cut, number, sides);
   const held = heldBy(from);
   const mesh = held.length === 1 ? findMesh(finalId(from.mesh_id)) : undefined;
   return held.map((part) => (isUnread(part) ? { ...part, sides: [...part.sides, side] } : part && onSides(part, [side], mesh)));
@@ -153,9 +191,10 @@ export async function recordFor(held: Held = [null]): Promise<TissueRecord | und
   // A tumor that the case has lost since has no name there. What is left of it is other tissue.
   const tumors = record.tumors.filter((id) => findMesh(id)).slice(0, MOST);
   const pieces = record.pieces?.filter(([id]) => findMesh(id));
-  // Without its pieces a surface counts as undivided. Beside another part of the tumor it gives no figure then, and never a wrong one.
-  const isShort = pieces?.length && pieces.length <= MOST && pieces.every((piece) => piece.length <= MOST);
-  return { scale: record.scale, tumors, other: record.other || tumors.length < record.tumors.length, ...(isShort && { pieces }) };
+  // A surface that cannot tell its pieces does not say that it has all of a tumor, either. It gives no figure then, and never a wrong one.
+  const isShort = !pieces || (pieces.length <= MOST && pieces.every((piece) => piece.length <= MOST));
+  const told = isShort ? pieces : tumors.map((id) => [id, `${UNSURE}${newId()}.0`]);
+  return { scale: record.scale, tumors, other: record.other || tumors.length < record.tumors.length, ...(told?.length && { pieces: told }) };
 }
 
 // -------------------------------------------------------------- what is left
@@ -167,7 +206,7 @@ export const UNMARKED_NOTICE = notKnown('This structure was not marked as a tumo
 export const JOINED_NOTICE = notKnown('Another structure was joined with the tumor.');
 export const SIZES_NOTICE = notKnown('Parts that overlap or have different sizes were joined in the tumor.');
 export const TWICE_NOTICE = notKnown('Part of the tumor is shown twice.');
-export const MISSING_NOTICE = notKnown('No operation of this plan has taken the tumor out. It can be in another structure.');
+export const MISSING_NOTICE = notKnown('Some of the tumor is in no structure of this step, and no operation of this plan has taken it out.');
 
 /** A surface that has tissue of tumors */
 export interface Part {
@@ -186,59 +225,109 @@ export interface TumorsLeft {
   left: Part[] | null;
   why: string | null;
 }
+const listed = (names: readonly string[]): string => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
 /** 'Tumor', 'Tumor and Second tumor': all of them, because the figures are those of all */
-export const nameOf = ({ tumors }: TumorsLeft): string => {
-  const names = tumors.map((mesh) => mesh.name);
-  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
-};
+export const nameOf = ({ tumors }: TumorsLeft): string => listed(tumors.map((mesh) => mesh.name));
+/** Said of the models that a step shows as tumors and that do not count */
+const notCounted = (models: readonly Mesh[]): string =>
+  `${listed(models.map((mesh) => `“${mesh.name}”`))} ${models.length > 1 ? 'are models of simulated surfaces. They are not counted as tumors.' : 'is a model of a simulated surface. It is not counted as a tumor.'}`;
 
+/** The same as if that was all of it */
+const asAll = (piece: Piece): Piece => {
+  const at = piece.findIndex((side) => side.startsWith(UNSURE));
+  return at < 0 ? piece : piece.slice(0, at);
+};
 /**
- * What a surface can hold that was stored before there were records: its own tumor, the one that it is a part or a copy of,
- * and what an older plan has merged into it. One that was merged is gone from the step, and would count as taken out.
+ * The parts of tumors that a version has. One that was stored before there were records has what the operations of the plan tell:
+ * what was there before, on a side of its own when that was divided, and everything that was merged. Where no operation tells how it
+ * was made, because that step was deleted, it can have its own tumor, the one that it is a part or a copy of, and what was ever
+ * merged into that structure. Nothing tells whether that is all of it then.
  */
-function heldBefore({ stages }: PlanData, byId: ReadonlyMap<string, Mesh>): (meshId: string) => ReadonlySet<string> {
-  const held = new Map<string, Set<string>>();
+function heldBefore({ stages }: PlanData, byId: ReadonlyMap<string, Mesh>): (meshId: string, versionId: string) => readonly Piece[] {
+  const ones = new Set([...byId.values()].filter(isTumor).map((mesh) => mesh.id));
+  const operations = stages.flatMap((stage) => stage.operations);
+  const can = new Map<string, Set<string>>();
   const of = (meshId: string): Set<string> => {
-    const known = held.get(meshId);
+    const known = can.get(meshId);
     if (known) return known;
     const tumors = new Set<string>();
-    held.set(meshId, tumors);
+    can.set(meshId, tumors);
     const mesh = byId.get(meshId);
-    if (mesh && isTumor(mesh)) tumors.add(meshId);
+    if (ones.has(meshId)) tumors.add(meshId);
     else if (mesh && !isReal(mesh) && tissueOf(mesh.structure) === 'tumor') of(mesh.parent_mesh_id ?? '').forEach((id) => tumors.add(id));
     return tumors;
   };
-  for (const { changes } of stages.flatMap((stage) => stage.operations).filter((operation) => operation.type === 'merge')) {
+  for (const { changes } of operations.filter((operation) => operation.type === 'merge')) {
     const gone = changes.filter((c) => !c.after_version_id).flatMap((c) => [...of(c.mesh_id)]);
     for (const { mesh_id } of changes.filter((c) => c.before_version_id && c.after_version_id)) gone.forEach((id) => of(mesh_id).add(id));
   }
-  return of;
+  const makers = new Map<string, { operation: Operation; number: number }>();
+  for (const operation of operations) for (const [number, { after_version_id }] of operation.changes.entries()) {
+    const id = after_version_id && finalId(after_version_id);
+    if (id && !makers.has(id)) makers.set(id, { operation, number });
+  }
+  const held = new Map<string, readonly Piece[]>();
+  const before = (meshId: string, versionId: string): readonly Piece[] => {
+    const id = finalId(versionId);
+    const known = held.get(id);
+    if (known) return known;
+    const mesh = byId.get(meshId);
+    const record = recordOf(mesh, id);
+    const unsure = (tumors: ReadonlySet<string>): Piece[] => [...tumors].map((tumor) => [tumor, `${UNSURE}${id}.0`]);
+    // Operations can lead back to it, because equal surfaces are stored once.
+    held.set(id, record ? piecesOf(record, mesh).filter(([tumor]) => ones.has(tumor)) : unsure(of(meshId)));
+    const maker = record ? undefined : makers.get(id);
+    if (maker) {
+      const { operation: { id: cut, type, label, changes }, number } = maker;
+      const left = changes.filter((c) => c.after_version_id);
+      const from = type === 'merge' ? changes : type === 'separate' ? left : [changes[number]];
+      const pieces = from.flatMap((c) => (c.before_version_id ? before(c.mesh_id, c.before_version_id) : []));
+      // What was united with it in the panel has stayed in the step. Nothing but the name of the operation tells what that was.
+      const united = type === 'optimize' ? [...byId.values()].filter((other) => label.startsWith(`Unite ${other.name} with `)) : [];
+      held.set(id, [...(type === 'separate' ? pieces.map((piece) => [...piece, sideOf(cut, number, left.length)]) : pieces), ...united.flatMap((other) => unsure(of(other.id)))]);
+    }
+    return held.get(id)!;
+  };
+  return before;
 }
 
 /**
  * What a step leaves of the tumors that the first step shows. Every surface with tissue of a tumor counts: a part that was
- * separated until it is hidden or deleted, and a reconstructed structure also while it is hidden. `unread` are versions of which
- * it is not known yet what they have of tumors.
+ * separated until it is hidden or deleted, and a reconstructed structure also while it is hidden. All of a tumor has to be in
+ * a surface of the step, or an operation of the plan has taken out the surface that had it. Otherwise nothing tells how much is
+ * left. `unread` are versions of which it is not known yet what they have of tumors. `leftOut` says which tumors of the step do
+ * not count, because they were built from a simulated surface.
  *
  * The report and the table have the same rule (`resections` in backend/neuroptra/services/figures.py): change them together.
  */
-export function tumorsLeft(data: PlanData, stage: PlanStage, meshes: readonly Mesh[]): { groups: TumorsLeft[]; unread: Pick<Unread, 'meshId' | 'versionId'>[] } {
+export function tumorsLeft(data: PlanData, stage: PlanStage, meshes: readonly Mesh[]): { groups: TumorsLeft[]; unread: Pick<Unread, 'meshId' | 'versionId'>[]; leftOut: string | null } {
   const byId = new Map(meshes.map((mesh) => [mesh.id, mesh]));
-  let before: ReturnType<typeof heldBefore> | undefined;
-  const unread: Pick<Unread, 'meshId' | 'versionId'>[] = [];
-  type Found = Part & { pieces: string[][]; doubt: string | null; open?: boolean };
+  const operations = data.stages.flatMap((one) => one.operations);
+  /** Every version that the plan names, with its structure: together they tell into what the tumors were divided */
+  const versions = new Map(data.stages.flatMap(({ objects }) => objects.map((object) => [object.version_id, object.mesh_id] as const)));
+  for (const { mesh_id, before_version_id, after_version_id } of operations.flatMap(({ changes }) => changes)) for (const id of [before_version_id, after_version_id]) if (id) versions.set(id, mesh_id);
+  const open = new Map<string, Pick<Unread, 'meshId' | 'versionId'>>();
+  for (const [id, meshId] of versions) {
+    if (recordOf(byId.get(meshId), id) !== undefined) continue;
+    const versionId = finalId(id);
+    for (const part of localVersions.get(versionId)?.tissue?.filter(isUnread).filter((one) => read(one) === undefined) ?? [{ meshId, versionId }]) open.set(part.versionId, part);
+  }
+  const has = heldBefore(data, byId);
+  const known = [...versions].flatMap(([id, meshId]) => has(meshId, id));
+  // An operation takes out what the surfaces had that it removed, but not what it made or changed has. A merge takes out nothing.
+  const taken = operations.filter(({ type }) => type !== 'merge').flatMap(({ changes }): readonly Piece[] => {
+    const made = changes.flatMap((c) => (c.after_version_id ? has(c.mesh_id, c.after_version_id) : []));
+    return changes.flatMap((c) => (c.before_version_id && !c.after_version_id ? has(c.mesh_id, c.before_version_id) : [])).filter((piece) => areApart([[piece], made]));
+  });
+  type Found = Part & { pieces: readonly Piece[]; doubt: string | null; open?: boolean };
   const isOne = (id: string): boolean => byId.has(id) && isTumor(byId.get(id)!);
   const found = ({ objects }: PlanStage): Found[] => objects.flatMap((object): Found[] => {
     const mesh = byId.get(object.mesh_id);
     if (!mesh || !(object.visible || isReal(mesh))) return [];
     const record = recordOf(mesh, object.version_id);
-    if (record === undefined) {
-      const versionId = finalId(object.version_id);
-      unread.push(...(localVersions.get(versionId)?.tissue?.filter(isUnread).filter((part) => read(part) === undefined) ?? [{ meshId: mesh.id, versionId }]));
-      return isTumor(mesh) ? [{ object, tumors: [mesh.id], pieces: [], scale: 1, doubt: null, open: true }] : [];
-    }
+    if (record === undefined) return isTumor(mesh) ? [{ object, tumors: [mesh.id], pieces: [], scale: 1, doubt: null, open: true }] : [];
     if (!record) {
-      const tumors = [...(before ??= heldBefore(data, byId))(mesh.id)];
+      const tumors = tumorsIn(has(mesh.id, object.version_id));
       return tumors.length ? [{ object, tumors, pieces: [], scale: 1, doubt: UNRECORDED_NOTICE }] : [];
     }
     const pieces = piecesOf(record, mesh);
@@ -255,6 +344,7 @@ export function tumorsLeft(data: PlanData, stage: PlanStage, meshes: readonly Me
   const reconstructed = named.filter((mesh) => mesh.origin !== 'simulation');
   const tumors = reconstructed.length ? reconstructed : named;
   const ids = new Set(tumors.map((mesh) => mesh.id));
+  const models = reconstructed.length ? stage.objects.filter((object) => object.visible).flatMap(({ mesh_id: id }) => byId.get(id) ?? []).filter((mesh) => isTumor(mesh) && mesh.origin === 'simulation') : [];
 
   let groups = tumors.map((mesh) => new Set([mesh.id]));
   for (const part of [...first, ...now]) {
@@ -262,26 +352,25 @@ export function tumorsLeft(data: PlanData, stage: PlanStage, meshes: readonly Me
     if (touched.length > 1) groups = [...groups.filter((group) => !touched.includes(group)), new Set(touched.flatMap((group) => [...group]))];
   }
   const order = (group: ReadonlySet<string>): number => tumors.findIndex((mesh) => group.has(mesh.id));
-  /** Whether a surface of the step does not tell all that is in it: a tumor that an older plan has merged, or that was merged before it was marked */
-  const isVague = (): boolean => stage.objects.some((object) => {
-    const mesh = byId.get(object.mesh_id);
-    const record = mesh && (object.visible || isReal(mesh)) ? recordOf(mesh, object.version_id) : undefined;
-    return record === null || !!record?.other;
-  });
-  const isTakenOut = (id: string): boolean => data.stages.some(({ operations }) => operations.some(({ type, changes }) =>
-    type !== 'merge' && changes.some((change) => change.mesh_id === id && !change.after_version_id)));
+  const there = [...stage.objects.flatMap(({ mesh_id, version_id }) => (byId.has(mesh_id) ? has(mesh_id, version_id) : [])), ...taken];
+  /** Why nobody can tell where some of what the first step shows of these tumors is now */
+  const missing = (pieces: readonly Piece[]): string | null => {
+    const lost = pieces.filter((piece) => !isThere(piece, there, known));
+    if (!lost.length || open.size) return null;
+    return lost.every((piece) => isThere(piece, there.map(asAll), known)) ? UNRECORDED_NOTICE : MISSING_NOTICE;
+  };
   return {
-    unread,
+    unread: [...open.values()],
+    leftOut: models.length ? notCounted(models) : null,
     groups: groups.sort((a, b) => order(a) - order(b)).map((group): TumorsLeft => {
       const [start, left] = [first, now].map((parts) => parts.filter((part) => part.tumors.some((id) => group.has(id))));
       // What the first step does not show as a tumor is other tissue.
       const doubt = (part: Found): string | null => part.doubt ?? (part.tumors.every((id) => ids.has(id)) ? null : JOINED_NOTICE);
       // A part beside the whole that it was separated from, or a tumor beside the one that it was merged into
       const isTwice = (parts: Found[]): boolean => !areApart(parts.map(({ pieces }) => pieces.filter(([id]) => group.has(id))));
-      const isMissing = !left.length && ![...group].every(isTakenOut) && isVague();
-      const why = [...left, ...start].map(doubt).find((reason) => reason) ?? (isTwice(left) || isTwice(start) ? TWICE_NOTICE : isMissing ? MISSING_NOTICE : null);
+      const why = [...left, ...start].map(doubt).find((reason) => reason) ?? (isTwice(left) || isTwice(start) ? TWICE_NOTICE : missing(start.flatMap(({ pieces }) => pieces.filter(([id]) => group.has(id)))));
       const mixed = isTwice(start) || start.some((part) => part.open || [JOINED_NOTICE, SIZES_NOTICE].includes(doubt(part) ?? ''));
-      return { tumors: tumors.filter((mesh) => group.has(mesh.id)), start: mixed ? null : start, left: why || unread.length ? null : left, why };
+      return { tumors: tumors.filter((mesh) => group.has(mesh.id)), start: mixed ? null : start, left: why || open.size ? null : left, why };
     }),
   };
 }

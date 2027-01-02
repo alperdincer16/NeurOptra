@@ -105,6 +105,9 @@ const mayEdit = (): void => {
 /** What a plan keeps on the server: every version that a document refers to */
 const inUse = (): Set<string> => new Set([...plans.values()].flatMap((plan) => [...referencedIds(plan.data).versions]));
 
+/** What GET /plans/{id} tells of the versions that a plan names. Nothing has to be told of what the case has reconstructed. */
+const tissueOf = (data: PlanData): Plan['tissue'] => Object.fromEntries([...referencedIds(data).versions].map((id) => versions.get(id) ?? { id, kind: '', mesh_id: '', tissue: undefined })
+  .filter(({ kind, mesh_id }) => kind === 'simulated' || meshes.get(mesh_id)?.deleted !== false).map(({ id, tissue }) => [id, tissue ?? null]));
 const checkTissue = (tissue?: TissueRecord): void => void (tissue?.tumors.every((id) => meshes.has(id)) === false && invalid('This case has no such mesh.', 'tissue.tumors'));
 /** Whether a stored version says the same of the tumors. What was reconstructed needs no record. */
 const sameTissue = (version: StoredVersion, tissue?: TissueRecord): boolean =>
@@ -278,7 +281,7 @@ const fake = {
     list: () => ask('GET /plans', () => [...plans.values()].map((plan) => presentPlan(plan))),
     get: (id: string, reference?: string | null) => ask(`GET /plans/${id}`, () => {
       refuseOther(reference);
-      return presentPlan(planOf(id), planOf(id).data);
+      return { ...presentPlan(planOf(id), planOf(id).data), tissue: tissueOf(planOf(id).data) };
     }),
     create: (_case: string, body: Parameters<typeof routes.createPlan>[0]) => edit('POST /plans', () => routes.createPlan(body, ME.id)),
     save(id: string, body: Parameters<typeof routes.savePlan>[1]) {

@@ -10,12 +10,12 @@ import { openBench, resetBench } from '../state/analysis.fixtures';
 import { useCase } from '../state/case';
 import { measureObject, ONLY_HERE_NOTICE, OVERLAP_NOTICE, REPLACED_NOTICE, resections, resetMeasures, RESIZED_NOTICE, SIMULATED_START_NOTICE, useMeasures } from '../state/measures';
 import { combineMeshes, mergeMeshes as merge } from '../state/mesh-tools';
-import { takeCurrentSurface } from '../state/objects';
+import { setVisible, takeCurrentSurface } from '../state/objects';
 import { placeInStep, runOperation, updateFollowing } from '../state/operations';
 import { currentStage, planData } from '../state/plan';
 import { resect } from '../state/surgery';
 import { setView } from '../state/view';
-import { JOINED_NOTICE, UNRECORDED_NOTICE, useTissue } from '../state/tissue';
+import { JOINED_NOTICE, TWICE_NOTICE, UNRECORDED_NOTICE, useTissue } from '../state/tissue';
 import { markupOf, wordsOf } from './panel.fixtures';
 import { ResectionSection } from './surgery-summary';
 
@@ -96,7 +96,7 @@ describe('extent of resection of tumors that were joined', () => {
     await open();
     await debulk('tumor');
     await combineMeshes('second', 'union');
-    expect(await said()).toContain(`Tumor and Second tumor – Original 9.00 mL Residual – ${JOINED_NOTICE}`);
+    expect(await said()).toContain(`Tumor and Second tumor – Original 9.00 mL Residual – ${TWICE_NOTICE}`);
   });
 });
 
@@ -158,6 +158,18 @@ describe('extent of resection in a plan that starts with a model of a simulated 
     const text = await said();
     expect(text).toContain(SIMULATED_START_NOTICE);
     expect(text.replace(` ${SIMULATED_START_NOTICE}`, '')).toBe(before);
+  });
+});
+
+describe('extent of resection beside a model of a simulated surface', () => {
+  it('says once that the model is not counted, as long as it is shown', async () => {
+    const built = { name: 'Tumor (from surface)', structure: 'tumor', origin: 'simulation', source_method: 'manual' } as Partial<Mesh>;
+    await openBench({ tumor: icosphere(10, 5), built: icosphere(8, 5, [30, 0, 0]) }, { meshes: { built } });
+    const text = await said();
+    const remark = ' “Tumor (from surface)” is a model of a simulated surface. It is not counted as a tumor.';
+    expect(text.split(remark)).toHaveLength(2);
+    setVisible(['built'], false);
+    expect(await said()).toBe(text.replace(remark, ''));
   });
 });
 

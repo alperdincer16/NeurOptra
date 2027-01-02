@@ -287,13 +287,14 @@ def _forms(uid: str, options: IngestOptions) -> tuple[str, ...]:
 
 
 def _labels(
-    planes: Iterator[npt.NDArray[Any]], dims: tuple[int, int, int]
+    planes: Iterator[npt.NDArray[Any]], dims: tuple[int, int, int], unused: list[int]
 ) -> list[npt.NDArray[np.integer[Any]]]:
-    """The segments in every frame of a label map. Stops as soon as there are too many."""
+    """The segments in every frame of a label map, which are its values without the ``unused`` ones. Stops as
+    soon as there are too many."""
     found, numbers = [], set[int]()
     for plane in planes:
         values = np.unique(plane)
-        found.append(values[values > 0])
+        found.append(values[~np.isin(values, unused)])
         numbers.update(found[-1].tolist())
         check_size(len(numbers), dims)
     return found
@@ -328,6 +329,10 @@ def _read(file: DicomFile, options: IngestOptions) -> LabelMap:
     fractional = text_of(file.dataset, "SegmentationType").upper() == "FRACTIONAL"
     half = 0.5 * (number_of(file.dataset, "MaximumFractionalValue") or 255.0)
     label_map = file.sop_class == LABEL_MAP or text_of(file.dataset, "SegmentationType").upper() == "LABELMAP"
+    # The value that a label map has outside of its segments. Only where it is another one, 0 can be a segment
+    outside = int(number_of(file.dataset, "PixelPaddingValue") or 0) if label_map else 0
+    if outside:
+        names.pop(outside, None)
     segments = [0 if label_map else _segment_of(file, frame) for frame in frames]
     drawn: set[int] = set()  # fractional segments with any probability above zero
     early = False
@@ -337,7 +342,8 @@ def _read(file: DicomFile, options: IngestOptions) -> LabelMap:
         early = _packed_early(dataset, places)
         present: list[Any] = [[segment] for segment in segments]
         if label_map:
-            present = _labels(_planes(dataset, early), layout.dims)
+            unused = [outside] if 0 in names else [outside, 0]
+            present = _labels(_planes(dataset, early), layout.dims, unused)
         numbers = {int(number) for found in present for number in found}
         check_size(len(numbers), layout.dims)
         masks = {number: np.zeros(layout.dims, dtype=np.uint8) for number in numbers}

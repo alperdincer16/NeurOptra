@@ -309,7 +309,8 @@ export interface TissueRecord {
   other: boolean;
   /**
    * Once something was divided: the parts of structures that it has. Each is the id of a mesh, and then the sides of the cuts
-   * that it lies on, as `<cut>.<side>`. Surfaces with the same structure have different tissue if one cut lies between them.
+   * that it lies on, as `<cut>.<side>`, or `<cut>.<side>/<sides>` when there are more than two. Surfaces with the same structure
+   * have different tissue if one cut lies between them.
    */
   pieces?: string[][];
 }
@@ -565,6 +566,11 @@ export interface Plan {
   created_at: string;
   updated_at: string;
   data: PlanData | null;
+  /**
+   * Only when one plan is asked for: what the surfaces that it names say of the tumors, by the ids of their versions. Null for one
+   * without a record, and for one that the case no longer has. Reconstructions need none and are left out.
+   */
+  tissue?: Record<string, TissueRecord | null>;
 }
 export interface PlanVersion { revision: number; created_at: string; created_by: PersonRef | null; stage_count: number }
 export interface ReportRequest {

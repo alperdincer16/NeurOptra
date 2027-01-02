@@ -261,6 +261,15 @@ function onMuscle(meshId: string, points: Vec3[], closed: boolean): Pick<Outline
   return { line: [...first, ...line, ...after], normals: [...first.map(() => normals[0]), ...normals, ...after.map(() => normals[last])] };
 }
 
+/** The points along each arm of a cross, from its middle on */
+const armsOf = ([middle, ...ends]: Vec3[]): Vec3[][] => ends.map((end) => resample([middle, end], 3).slice(1));
+/** Length of an outline on the surface. That of a cross holds its arms one after the other: the way back to the middle is no part of it. */
+export function lengthOf(draft: OutlineDraft): number {
+  const { line, closed, controls } = draft;
+  if (!isCruciate(draft)) return pathLength(closed ? [...line, line[0]] : line);
+  let from = 1;
+  return armsOf(controls).reduce((sum, { length }) => sum + pathLength([line[0], ...line.slice(from, (from += length))]), 0);
+}
 function derive(draft: OutlineDraft): OutlineDraft {
   const { controls, closed, tool, meshId } = draft;
   const single = tool === 'craniotomy' && options().craniotomy.shape === 'burr';
@@ -271,8 +280,7 @@ function derive(draft: OutlineDraft): OutlineDraft {
   const onSurface = (points: Vec3[]) => points.map((p) => surface.project(p) ?? { point: p, normal: normalize(sub(p, surface.apex)) });
   if (single) return { ...draft, line: [], normals: [], burrHoles: onSurface(controls).map((h) => ({ center: h.point, normal: normalize(add(h.normal, normalize(sub(h.point, surface.apex)))) })) };
   if (isCruciate(draft)) {
-    const [middle, ...arms] = controls;
-    const parts = onSurface([middle, ...arms.flatMap((arm) => resample([middle, arm], 3).slice(1))]);
+    const parts = onSurface([controls[0], ...armsOf(controls).flat()]);
     return { ...draft, line: parts.map((p) => p.point), normals: parts.map((p) => p.normal) };
   }
   const curve = isBase(tool) ? controls : spline(controls, closed, 8);

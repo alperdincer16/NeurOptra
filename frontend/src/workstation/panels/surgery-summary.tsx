@@ -53,7 +53,7 @@ function ExtentSection() {
   const sizes = useMeasures((s) => s.sizes);
   const meshes = useCase((s) => s.meshes);
   const known = useTissue((s) => s.known);
-  const { rows, needed, unread } = useMemo(() => {
+  const { rows, needed, unread, leftOut } = useMemo(() => {
     void meshes; // names and origins come from the case,
     void known; // and what surfaces are made of from the server
     return resections(data, stage, sizes);
@@ -87,6 +87,7 @@ function ExtentSection() {
             </div>
           );
         })}
+        {leftOut && <p className="text-xs text-warn">{leftOut}</p>}
         {outdated && <p className="text-xs text-warn">Steps up to this one are out of date. The figures may change when they are updated in the timeline.</p>}
         <Note>Of the segmented tumor volume in this simulation. Not a prediction of the surgical result.</Note>
       </div>

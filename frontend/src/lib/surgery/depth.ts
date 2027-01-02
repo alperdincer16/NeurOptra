@@ -50,6 +50,43 @@ export function firstWall(stretches: readonly (readonly [number, number])[]): [n
   return wall;
 }
 
+interface Capsule { a: Vec3; b: Vec3; radius: number }
+/** Where a line runs inside a capsule, by distance from its origin: through the balls at the ends and the cylinder between them */
+export function throughCapsule({ a, b, radius }: Capsule, origin: Vec3, direction: Vec3): [from: number, to: number] | null {
+  /** Where a moving point is within the radius of the point at 0 */
+  const within = (from: Vec3, way: Vec3): [number, number][] => {
+    const speed = dot(way, way);
+    const middle = -dot(from, way) / speed;
+    const room = radius * radius - dot(from, from) + speed * middle * middle;
+    return speed > 1e-12 && room > 0 ? [[middle - Math.sqrt(room / speed), middle + Math.sqrt(room / speed)]] : [];
+  };
+  const inside = [...within(sub(origin, a), direction), ...within(sub(origin, b), direction)];
+  const axis = sub(b, a);
+  const start = dot(sub(origin, a), axis);
+  const climb = dot(direction, axis);
+  const square = dot(axis, axis);
+  // Along the axis, the balls say it all. Seen along the axis, the cylinder is a circle.
+  if (square > 1e-12) {
+    const across = (v: Vec3): Vec3 => along(v, axis, -dot(v, axis) / square);
+    for (const [from, to] of within(across(sub(origin, a)), across(direction))) {
+      const ends = climb ? [-start / climb, (square - start) / climb] : start > 0 && start < square ? [-Infinity, Infinity] : [0, 0];
+      const [enters, leaves] = [Math.max(from, Math.min(...ends)), Math.min(to, Math.max(...ends))];
+      if (enters < leaves) inside.push([enters, leaves]);
+    }
+  }
+  // A capsule has no hollows, so the parts hang together.
+  return inside.length ? [Math.min(...inside.map(([from]) => from)), Math.max(...inside.map(([, to]) => to))] : null;
+}
+/** What is left of some stretches of a line beside the holes that capsules have made */
+export function beside(stretches: readonly (readonly [number, number])[], holes: readonly Capsule[], origin: Vec3, direction: Vec3): [number, number][] {
+  let left = stretches.map(([from, to]): [number, number] => [from, to]);
+  for (const capsule of holes) {
+    const hole = throughCapsule(capsule, origin, direction);
+    if (hole) left = left.flatMap(([from, to]): [number, number][] => [[from, Math.min(to, hole[0])], [Math.max(from, hole[1]), to]]).filter(([from, to]) => to - from > ON_MM);
+  }
+  return left;
+}
+
 interface Probe {
   depth: number;
   /** Out of the structure, where the line entered it; null for a point that is not inside */

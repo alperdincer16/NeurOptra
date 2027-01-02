@@ -642,8 +642,9 @@ def gather(
         else:
             general.append(picture)
 
-    recorded = tissue.recorded(db, case, shown)
-    resections, unknown = figures.resections(content, meshes, volumes, doubled, simulated, recorded)
+    recorded = tissue.recorded(db, case, content.versions)
+    resections, unknown, left_out = figures.resections(content, meshes, volumes, doubled, simulated, recorded)
+    models = [mesh.name for mesh in meshes if mesh.id in left_out]
     origins = {mesh.id: mesh.origin for mesh in meshes}
     steps = [
         StepReport(
@@ -697,6 +698,7 @@ def gather(
             *_checks(
                 content, bases, series, case, _not_in_model(db, case, bases), unknown, _misplaced(db, case)
             ),
+            *([f"Models of simulated surfaces, not counted as tumors: {_listed(models)}."] if models else []),
         ],
         limitations=limitations.listed(
             coarsest_mm=max((item.coarsest_mm for item in series), default=None),

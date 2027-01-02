@@ -245,29 +245,28 @@ const touchedBy = ({ changes, removed }: OperationResult): string[] => [...(chan
 /** What a surface is made of that was made from a version where that lies, and not as a step shows it. */
 const madeFrom = (meshId: string, versionId: string): Held => heldBy({ mesh_id: meshId, version_id: versionId, transform: IDENTITY });
 
-/** New geometry of a result as it was put into the store: a version for each change, null where the step lacks the structure, and what was created. */
-interface Stored { versions: (string | null)[]; created: StageObject[] }
+/** New geometry of a result as it was put into the store: a version for each change, null where the step lacks the structure, and what was created. `id` is that of the operation. */
+interface Stored { id: string; versions: (string | null)[]; created: StageObject[] }
 /** Stores new geometry for a step. The previous versions stay as they are, and so does the step. */
 async function store(stage: PlanStage, result: OperationResult, reuse: string[] = []): Promise<Stored> {
   const latest = new Map<string, Shown>(stage.objects.map((o) => [o.mesh_id, o]));
-  const cut = newId(); // of what is divided: what stays of a structure lies on side 0
+  const id = newId(); // also of the cut where a structure is divided: what stays of it lies on side 0
+  const sidesOf = (meshId: string): number => Number(!!result.changes?.some((change) => change.meshId === meshId)) + (result.created ?? []).filter((creation) => creation.partOf === meshId).length;
   const versions: Stored['versions'] = [];
   for (const { meshId, mesh, joins = [], overlapping: shared } of result.changes ?? []) {
     const from = latest.get(meshId);
-    // What was joined and stays in the step is there twice now. Like every copy, the one in here is no tissue that could be left.
-    const copied = joins.some((id) => !result.removed?.includes(id)) ? NO_TISSUE : [];
-    const isDivided = result.created?.some((creation) => creation.partOf === meshId);
-    const held = from && [...(isDivided ? heldOn(`${cut}.0`, from) : heldBy(from)), ...heldBy(...joins.flatMap((id) => latest.get(id) ?? [])), ...copied];
+    const sides = sidesOf(meshId);
+    const held = from && [...(sides > 1 ? heldOn(id, 0, sides, from) : heldBy(from)), ...heldBy(...joins.flatMap((other) => latest.get(other) ?? []))];
     const tissue = held && shared ? overlapping(held) : held;
-    const id = from ? await addVersion(meshId, mesh, { kind: 'simulated', label: result.label, parent: from.version_id, tissue }) : null;
-    if (id) latest.set(meshId, { mesh_id: meshId, version_id: id, transform: IDENTITY });
-    versions.push(id);
+    const versionId = from ? await addVersion(meshId, mesh, { kind: 'simulated', label: result.label, parent: from.version_id, tissue }) : null;
+    if (versionId) latest.set(meshId, { mesh_id: meshId, version_id: versionId, transform: IDENTITY });
+    versions.push(versionId);
   }
   const created: StageObject[] = [];
   for (const [i, creation] of (result.created ?? []).entries()) {
     const { mesh, fold, transform, hidden, material, partOf, ...spec } = creation;
     const whole = stage.objects.find((o) => o.mesh_id === partOf);
-    const tissue = whole ? heldOn(`${cut}.${i + 1}`, whole) : NO_TISSUE;
+    const tissue = whole ? heldOn(id, i + 1, sidesOf(whole.mesh_id), whole) : NO_TISSUE;
     // A step that is computed again keeps the objects it created before, with their colors and names.
     const known = reuse[i] && findMesh(reuse[i]) ? reuse[i] : null;
     let object: StageObject = known
@@ -281,10 +280,10 @@ async function store(stage: PlanStage, result: OperationResult, reuse: string[] 
     }
     created.push(object);
   }
-  return { versions, created };
+  return { id, versions, created };
 }
 /** A step with a stored result in it. Whatever the result does not touch stays as the step has it. */
-function withResult(stage: PlanStage, type: string, result: OperationResult, { versions, created }: Stored): PlanStage {
+function withResult(stage: PlanStage, type: string, result: OperationResult, { id: operationId, versions, created }: Stored): PlanStage {
   const changes: PlanStage['operations'][number]['changes'] = [];
   let { objects } = stage;
   for (const [i, change] of (result.changes ?? []).entries()) {
@@ -317,7 +316,7 @@ function withResult(stage: PlanStage, type: string, result: OperationResult, { v
     ...clearAdjusted(stage, changes.map((change) => change.mesh_id)),
     objects,
     updated_at: now(),
-    operations: [...stage.operations, { id: newId(), type, label: result.label, at: now(), params: result.params ?? {}, changes, metrics: result.metrics ?? [], ...(hand ? { hand } : {}) }],
+    operations: [...stage.operations, { id: operationId, type, label: result.label, at: now(), params: result.params ?? {}, changes, metrics: result.metrics ?? [], ...(hand ? { hand } : {}) }],
   };
 }
 function blankObject(meshId: string): StageObject {

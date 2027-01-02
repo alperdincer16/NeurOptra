@@ -21,7 +21,7 @@ import numpy.typing as npt
 
 from neuroptra.services.plans import Data, stages_of
 from neuroptra.services.values import one_line, several_lines
-from neuroptra.services.wording import STAGE, amount, humanize
+from neuroptra.services.wording import STAGE, amount, humanize, measurement
 
 Vec3 = tuple[float, float, float]
 
@@ -136,6 +136,15 @@ class Path:
 
 
 @dataclass(frozen=True, slots=True)
+class Change:
+    """A surface that an operation has made of another one."""
+
+    mesh_id: str
+    before: str | None  # the version. None for what the operation has created
+    after: str | None  # None for what it took out of the step
+
+
+@dataclass(frozen=True, slots=True)
 class Operation:
     label: str
     parameters: tuple[tuple[str, str], ...]
@@ -145,6 +154,8 @@ class Operation:
     removed: tuple[str, ...]
     placed: tuple[tuple[str, Any], ...] = ()  # mesh ids with the transforms set by hand before it
     type: str = ""
+    id: str = ""
+    changes: tuple[Change, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +209,13 @@ class PlanContent:
     steps: list[Step]
     midcommissural: tuple[Vec3, Vec3, Vec3] | None  # AC, PC and a point in the midsagittal plane
     critical: frozenset[str]  # ids of the meshes that are marked as critical
+
+    @property
+    def versions(self) -> set[str]:
+        """Those that a step shows, or that were there before or after an operation."""
+        shown = {item.version_id for step in self.steps for item in step.objects}
+        changes = [change for step in self.steps for item in step.operations for change in item.changes]
+        return shown | {name for change in changes for name in (change.before, change.after) if name}
 
     @property
     def measurements(self) -> list[Value]:
@@ -507,7 +525,7 @@ def _measurement(
     # A fiber tract is always critical. It has no surface, so its margin names none
     versions = tuple(_text(entry) for entry in _list(item.get("mesh_version_ids")))
     to = {_text(item.get("structure_id")), *(_text(on.get("mesh_id")) for on in _measured_on(item, stage))}
-    name = label or humanize(kind) or "Measurement"
+    name = label or measurement(kind) or "Measurement"
     return Value(
         label=name + _doubt(fits, reason),
         kind=kind,
@@ -612,6 +630,15 @@ def _operation(item: Data, step: Step) -> Operation:
             if "transform" in mark
         ),
         type=_text(item.get("type")),
+        id=_text(item.get("id")),
+        changes=tuple(
+            Change(
+                change["mesh_id"],
+                _text(change.get("before_version_id")) or None,
+                _text(change.get("after_version_id")) or None,
+            )
+            for change in changes
+        ),
     )
 
 

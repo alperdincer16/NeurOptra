@@ -11,7 +11,7 @@ import { changePlan, openPlan, usePlan } from './plan';
 import { isReadable } from './plan-check';
 import { adoptMeshes } from './plan-data';
 import { resetAcPc } from './stereotaxy';
-import { readTissue, tumorsLeft } from './tissue';
+import { noteRecords, readTissue, tumorsLeft } from './tissue';
 import { setView } from './view';
 
 /** A plan as the server has it, the structures that the server lists with it, and those that were here when it was asked */
@@ -29,6 +29,7 @@ export class UnreadablePlan extends Error {
 export async function readPlan(planId: string): Promise<Plan> {
   const plan = await api.plans.get(planId, useCase.getState().case?.reference_series_id);
   if (!isReadable(plan.data)) throw new UnreadablePlan(plan.name);
+  noteRecords(plan);
   return plan;
 }
 
@@ -80,9 +81,9 @@ export function showPlan(loaded: LoadedPlan, { name, stageId }: { name?: string;
   usePlan.setState({ status: 'saved' });
   setView({ selectedTrajectory: null, selectedMeasurement: null, isolated: null });
   sayMissing(plan?.data ?? null, meshes);
-  // Not only when a figure needs it: somebody can delete the plan, and with it what its surfaces say of the tumors.
+  // Not only when a figure needs it: somebody can delete the plan, and with it what its surfaces say of the tumors. Most of it has come with the plan.
   const { data } = usePlan.getState().document;
-  readTissue(data.stages.flatMap((stage) => tumorsLeft(data, stage, meshes).unread));
+  readTissue(tumorsLeft(data, data.stages[0], meshes).unread);
   if (plan && plan.reference_series_id === null && useCase.getState().case?.reference_series_id) toast.warn('This plan is older than the images', {
     description: 'The images of this case came in place of others that were deleted. Nothing confirms that the positions in this plan fit them.',
     durationMs: 15_000,

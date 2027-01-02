@@ -128,6 +128,24 @@ describe('the record that is stored with a surface', () => {
     expect(server.versions.get(shownVersion('tumor')!)).toMatchObject({ shape: 'rest', tissue: record(['tumor']) });
   });
 
+  it('comes along with a plan, so that nothing else is asked for when it is opened', async () => {
+    await openTumors();
+    for (const id of ['tumor', 'second', 'edema']) await commit('carve', { label: 'Aspirate', changes: [{ meshId: id, mesh: shape(`less of ${id}`) }] });
+    await save();
+    delete server.versions.get(shownVersion('edema')!)!.tissue; // as in an older plan
+    resetTissue();
+    server.state.requests = [];
+    showPlan(await loadPlan(planId()));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(server.state.requests).toEqual([`GET /plans/${planId()}`, 'GET /meshes']);
+    const said = () => ['tumor', 'second', 'edema'].map((id) => recordOf(useCase.getState().meshes.find((m) => m.id === id)!, shownVersion(id)!));
+    expect(said()).toEqual([record(['tumor']), record(['second']), null]);
+    // What is known stays known when the server no longer has it.
+    server.versions.delete(shownVersion('tumor')!);
+    await loadPlan(planId());
+    expect(said()[0]).toEqual(record(['tumor']));
+  });
+
   it('is left out for what was made from a surface without one, and is read before it is needed', async () => {
     await openTumors();
     await commit('carve', { label: 'Aspirate', changes: [{ meshId: 'tumor', mesh: shape('rest') }] });

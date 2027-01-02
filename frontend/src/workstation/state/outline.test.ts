@@ -12,7 +12,7 @@ import { session } from '../session';
 import { useCase } from './case';
 import { addStep, openBench, showStep } from './edit.fixtures';
 import { runOperation, updateFollowing } from './operations';
-import { applyOutline, drawOutline, lastIncision, moveControl, outlineDraft, placeShape, reflectLastIncision, refreshOutline, setDraft, type OutlineDraft } from './outline';
+import { applyOutline, drawOutline, lastIncision, lengthOf, moveControl, outlineDraft, placeShape, reflectLastIncision, refreshOutline, setDraft, type OutlineDraft } from './outline';
 import { changeData, currentStage, planData } from './plan';
 import { isOutdated, moveStage, removeStage } from './plan-data';
 import { planFigures } from './plans';
@@ -398,6 +398,18 @@ describe('the superficial layer of the muscle', () => {
 });
 
 describe('a cross on the dura', () => {
+  it('is as long as its arms together, without the way back to the middle', async () => {
+    await openBench({ dura: shell(75, 74) });
+    for (const sizeMm of [20, 30, 40, 60]) {
+      setOptions('dura', { ...DEFAULTS.dura, shape: 'cruciate', sizeMm });
+      placeShape('dura', 'dura', [0, 0, 75], [0, 0, 1]);
+      expect(lengthOf(outlineDraft()!) / (2 * sizeMm), `${sizeMm}`).toBeCloseTo(1, 1);
+    }
+    setOptions('dura', { ...DEFAULTS.dura, shape: 'circle', sizeMm: 40 });
+    placeShape('dura', 'dura', [0, 0, 75], [0, 0, 1]);
+    expect(lengthOf(outlineDraft()!) / (Math.PI * 40)).toBeCloseTo(1, 1);
+  });
+
   it('is placed only where all its arms lie on dura', async () => {
     const dura = (await createGeometryEngine().subtractTools(shell(75, 74), [{ kind: 'frustum', a: [0, 0, 85], b: [0, 0, 60], radiusA: 15, radiusB: 15 }])).mesh;
     await openBench({ dura });

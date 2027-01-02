@@ -6,7 +6,7 @@ The report and the table (services/exports.py) take the resections from here, so
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,13 +15,14 @@ from sqlalchemy import select
 from neuroptra.db import Session
 from neuroptra.models import Case, Mesh, MeshVersion
 from neuroptra.services import builds, surfaces, tissue
-from neuroptra.services.plan_content import Placed, PlanContent, Step, Vec3
+from neuroptra.services.plan_content import Operation, Placed, PlanContent, Step, Vec3
 from neuroptra.services.provenance import source_of, trace
-from neuroptra.services.tissue import Tissue
+from neuroptra.services.tissue import Piece, Tissue
 from neuroptra.services.wording import ANATOMY, VERSION_KIND, amount
 
 TWICE = "can count parts of it twice"  # said of a volume
 RESIZED = "in its size before it was resized by hand"  # the same
+NOT_COUNTED = "model of a simulated surface, not counted as a tumor"  # the same
 _PLANES = ("sagittal", "coronal", "axial")
 _IN_SCAN = re.compile(r"[\d.]+% (?:larger|smaller) than in the scan")  # from the words of masks.size_note
 
@@ -123,7 +124,7 @@ UNMARKED = "it was not marked as a tumor when it was operated on"
 JOINED = "another structure was joined with it"
 SIZES = "parts that overlap or have different sizes were joined"
 SHOWN_TWICE = "part of it is shown twice"
-MISSING = "no operation of this plan has taken it out, and it can be in another structure"
+MISSING = "some of it is in no structure of the step, and no operation of this plan has taken it out"
 OPEN = "its surface is open, which encloses no volume"
 
 
@@ -135,7 +136,7 @@ class _Part:
     tumors: tuple[str, ...]  # mesh ids
     scale: float | None  # how much larger its volume is than it was reconstructed
     doubt: str  # why it does not tell how much of it is left of them
-    pieces: tuple[tuple[str, ...], ...] = ()  # which parts of them it has, see ``Tissue``
+    pieces: tuple[Piece, ...] = ()  # which parts of them it has, see ``Tissue``
 
 
 def _is_tumor(mesh: Mesh) -> bool:
@@ -147,37 +148,100 @@ def _is_real(mesh: Mesh) -> bool:
     return mesh.origin != "simulation" or builds.was_built(mesh)
 
 
-def _held_before(content: PlanContent, meshes: Mapping[str, Mesh]) -> dict[str, set[str]]:
-    """The tumors that a surface can have tissue of if it was stored before that was recorded: its own, those
-    that it is a part or a copy of, and what an older plan has merged into it. One that was merged is gone
-    from the step, and would count as taken out."""
-    held: dict[str, set[str]] = {}
+def _pieces(known: Tissue, mesh: Mesh | None) -> tuple[Piece, ...]:
+    """What was never divided has all of its own structure, and of the tumors in it."""
+    own = (mesh.id,) if mesh is not None and _is_real(mesh) else ()
+    return known.pieces or tuple((name,) for name in dict.fromkeys((*own, *known.tumors)))
+
+
+_UNSURE = "?"  # begins the name of a side when nobody knows the others: more of it can be somewhere else
+
+
+def _as_all(piece: Piece) -> Piece:
+    """The same as if that was all of it."""
+    at = next((at for at, side in enumerate(piece) if side.startswith(_UNSURE)), len(piece))
+    return piece[:at]
+
+
+Held = Callable[[str, str], tuple[Piece, ...]]
+
+
+def _held_before(
+    content: PlanContent, meshes: Mapping[str, Mesh], recorded: Mapping[str, Tissue | None]
+) -> Held:
+    """The parts of tumors that a version of a mesh has. One that was stored before there were records has
+    what the operations of the plan tell: what was there before, on a side of its own when that was divided,
+    and everything that was merged. Where no operation tells how it was made, because that step was deleted,
+    it can have its own tumor, the one that it is a part or a copy of, and what was ever merged into that
+    structure. Nothing tells whether that is all of it then."""
+    operations = [operation for step in content.steps for operation in step.operations]
+    tumors = {name for name, mesh in meshes.items() if _is_tumor(mesh)}
+    can: dict[str, set[str]] = {}
 
     def of(mesh_id: str) -> set[str]:
-        if mesh_id not in held:
-            held[mesh_id] = set()
+        if mesh_id not in can:
+            can[mesh_id] = set()
             mesh = meshes.get(mesh_id)
-            if mesh is not None and _is_tumor(mesh):
-                held[mesh_id].add(mesh_id)
+            if mesh_id in tumors:
+                can[mesh_id].add(mesh_id)
             elif mesh is not None and not _is_real(mesh) and "tumor" in mesh.structure:
-                held[mesh_id] |= of(mesh.parent_mesh_id or "")
-        return held[mesh_id]
+                can[mesh_id] |= of(mesh.parent_mesh_id or "")
+        return can[mesh_id]
 
-    for operation in (operation for step in content.steps for operation in step.operations):
+    for operation in operations:
         if operation.type == "merge":
             gone = set[str]().union(*map(of, operation.removed))
             for mesh_id in operation.changed:
                 of(mesh_id).update(gone)
-    for mesh_id in meshes:
-        of(mesh_id)
-    return held
+    makers: dict[str, tuple[Operation, int]] = {}
+    for operation in operations:
+        for number, change in enumerate(operation.changes):
+            if change.after:
+                makers.setdefault(change.after, (operation, number))
+    held: dict[str, tuple[Piece, ...]] = {}
+
+    def before(mesh_id: str, version_id: str) -> tuple[Piece, ...]:
+        if version_id in held:
+            return held[version_id]
+
+        def unsure(names: Iterable[str]) -> list[Piece]:
+            return [(name, f"{_UNSURE}{version_id}.0") for name in sorted(names)]
+
+        # Operations can lead back to it, because equal surfaces are stored once
+        held[version_id] = tuple(unsure(of(mesh_id)))
+        # A reconstruction needs no record. Of a structure that the case has lost nothing is known
+        own = Tissue(tumors=(mesh_id,) if mesh_id in tumors else ()) if mesh_id in meshes else None
+        known = recorded.get(version_id, own)
+        if known is not None:
+            pieces = list(_pieces(known, meshes.get(mesh_id)))
+        elif version_id in makers:
+            operation, number = makers[version_id]
+            left = [change for change in operation.changes if change.after]
+            of_all = {"merge": operation.changes, "separate": left}
+            made_from = of_all.get(operation.type, [operation.changes[number]])
+            pieces = [piece for c in made_from if c.before for piece in before(c.mesh_id, c.before)]
+            if operation.type == "separate":
+                side = tissue.side_of(operation.id, number, len(left))
+                pieces = [(*piece, side) for piece in pieces]
+            elif operation.type == "optimize":
+                # What was united with it in the panel has stayed in the step. Nothing but the name of the
+                # operation tells what that was
+                for other in meshes.values():
+                    if operation.label.startswith(f"Unite {other.name} with "):
+                        pieces += unsure(of(other.id))
+        else:
+            return held[version_id]
+        held[version_id] = tuple(piece for piece in pieces if piece[0] in tumors)
+        return held[version_id]
+
+    return before
 
 
 def _parts(
     step: Step,
     meshes: Mapping[str, Mesh],
     recorded: Mapping[str, Tissue | None],
-    held_before: Mapping[str, set[str]],
+    has: Held,
 ) -> list[_Part]:
     """The surfaces of a step that have tissue of tumors. What a plan has separated from them counts as taken
     out when it is hidden."""
@@ -189,11 +253,10 @@ def _parts(
         own = (mesh.id,) if _is_tumor(mesh) else ()
         known = recorded.get(item.version_id, Tissue(tumors=own))
         if known is None:
-            part = _Part(item, tuple(sorted(held_before[mesh.id])), None, UNRECORDED)
+            names = dict.fromkeys(name for name, *_ in has(mesh.id, item.version_id))
+            part = _Part(item, tuple(names), None, UNRECORDED)
         else:
-            # What was never divided has all of its own structure, and of the tumors in it
-            whole = dict.fromkeys((*((mesh.id,) if _is_real(mesh) else ()), *known.tumors))
-            pieces = known.pieces or tuple((name,) for name in whole)
+            pieces = _pieces(known, mesh)
             # What was separated from a structure before that was marked as a tumor does not say so
             marked = [*own, *(name for name, *_ in pieces if name in meshes and _is_tumor(meshes[name]))]
             doubt = JOINED if known.other else SIZES if known.scale is None else ""
@@ -211,14 +274,19 @@ def _is_twice(parts: Iterable[_Part], tumors: Collection[str]) -> bool:
     return not tissue.are_apart([[piece for piece in part.pieces if piece[0] in tumors] for part in parts])
 
 
-def _is_vague(step: Step, meshes: Mapping[str, Mesh], recorded: Mapping[str, Tissue | None]) -> bool:
-    """Whether a surface of the step does not tell all that is in it, such as a tumor that an older plan has
-    merged, or that was merged before it was marked."""
-    for item in step.objects:
-        mesh, record = meshes.get(item.mesh_id), recorded.get(item.version_id, Tissue())
-        if mesh and (item.visible or _is_real(mesh)) and (record is None or record.other):
-            return True
-    return False
+def _taken_out(content: PlanContent, has: Held) -> tuple[set[Piece], set[Piece]]:
+    """What the operations have taken out, and every part that they know. An operation takes out what the
+    surfaces had that it removed, but not what it made or changed has. A merge takes out nothing."""
+    taken, known = set[Piece](), set[Piece]()
+    for operation in (operation for step in content.steps for operation in step.operations):
+        changes = operation.changes
+        made = [piece for change in changes if change.after for piece in has(change.mesh_id, change.after)]
+        had = [(change, has(change.mesh_id, change.before)) for change in changes if change.before]
+        known.update(made, *(pieces for _, pieces in had))
+        if operation.type != "merge":
+            gone = [piece for change, pieces in had if not change.after for piece in pieces]
+            taken.update(piece for piece in gone if tissue.are_apart([[piece], made]))
+    return taken, known
 
 
 def _together(sets: Iterable[Collection[str]]) -> list[set[str]]:
@@ -238,32 +306,44 @@ def resections(
     doubled: Collection[str],
     simulated: Collection[str],
     recorded: Mapping[str, Tissue | None],
-) -> tuple[list[list[Resection]], list[tuple[str, str]]]:
+) -> tuple[list[list[Resection]], list[tuple[str, str]], list[str]]:
     """What each step leaves of the tumors that the first one shows. ``simulated`` are the versions that do
-    not show the anatomy in the images, ``recorded`` what those of a plan say of the tumors.
+    not show the anatomy in the images, ``recorded`` what those of a plan say of the tumors: all of its
+    ``versions``.
 
     Every surface with tissue of a tumor counts, in the size that was reconstructed: a tumor that somebody has
     made smaller by hand is not resected. Tumors that one surface holds together cannot be told apart, so
-    they are one. The names are those of the tumors of which nothing tells how much is left, with the reason.
+    they are one. All of a tumor has to be in a surface of the step, shown or hidden, or an operation of the
+    plan has taken out the surface that had it. Otherwise nothing tells how much is left. The names are those
+    of the tumors of which that is so, with the reason. The last are the ids of tumors that steps show and
+    that do not count, because they were built from a simulated surface.
 
     This is the rule of the workstation (``tumorsLeft`` in ``frontend/src/workstation/state/tissue.ts``).
     """
     if not content.steps:
-        return [], []
+        return [], [], []
     by_id = {mesh.id: mesh for mesh in meshes}
-    held_before = _held_before(content, by_id)
-    shown = [_parts(step, by_id, recorded, held_before) for step in content.steps]
+    has = _held_before(content, by_id, recorded)
+    taken, known = _taken_out(content, has)
+    inside = [
+        {piece for item in step.objects for piece in has(item.mesh_id, item.version_id)}
+        for step in content.steps
+    ]
+    known.update(*inside)
+    shown = [_parts(step, by_id, recorded, has) for step in content.steps]
     first = shown[0]
     named = dict.fromkeys(name for part in first for name in part.tumors)
     tumors = [name for name in named if name in by_id and _is_tumor(by_id[name])]
     # A model of what a step has left of a tumor is no second one. It counts where the plan starts with such
     # models alone.
     tumors = [name for name in tumors if by_id[name].origin != "simulation"] or tumors
-    operations = [operation for step in content.steps for operation in step.operations]
-    taken_out = {name for operation in operations if operation.type != "merge" for name in operation.removed}
+    visible = {item.mesh_id for step in content.steps for item in step.objects if item.visible}
+    models = [mesh.id for mesh in meshes if mesh.origin == "simulation" and _is_tumor(mesh)]
+    left_out = [name for name in models if name in visible and tumors and name not in tumors]
     result: list[list[Resection]] = []
     unknown: list[tuple[str, str]] = []
-    for step, parts in zip(content.steps, shown, strict=True):
+    for parts, pieces in zip(shown, inside, strict=True):
+        there = taken | pieces
         rows: list[Resection] = []
         held = [set(part.tumors).intersection(tumors) for part in (*first, *parts)]
         for group in _together([*([name] for name in tumors), *filter(None, held)]):
@@ -289,8 +369,13 @@ def resections(
             reason = next(filter(None, map(doubt, (*left, *start))), "")
             if not reason and any(twice):
                 reason = SHOWN_TWICE
-            if not (reason or left or taken_out.issuperset(members)) and _is_vague(step, by_id, recorded):
-                reason = MISSING
+            if not reason:
+                began = [piece for part in start for piece in part.pieces if piece[0] in group]
+                lost = [piece for piece in began if not tissue.is_there(piece, there, known)]
+                if lost:
+                    possible = {_as_all(piece) for piece in there}
+                    unsure = all(tissue.is_there(piece, possible, known) for piece in lost)
+                    reason = UNRECORDED if unsure else MISSING
             reason = reason or (OPEN if open_ else "")
             if reason:
                 unknown.append((name, reason))
@@ -316,7 +401,7 @@ def resections(
                 )
             )
         result.append(sorted(rows, key=lambda row: tumors.index(row.tumors[0])))
-    return result, list(dict.fromkeys(unknown))
+    return result, list(dict.fromkeys(unknown)), left_out
 
 
 def _listed(names: Sequence[str]) -> str:
@@ -335,7 +420,10 @@ def changed(now: list[Resection], before: list[Resection]) -> list[Resection]:
         left = [row.residual_ml for row in known if row.residual_ml is not None]
         same = len(left) == len(known) and {name for row in known for name in row.tumors} == set(item.tumors)
         is_known_again = any(row.unknown for row in known)
-        if is_known_again or abs(item.residual_ml - (sum(left) if same else item.original_ml)) > 5e-4:
+        # A figure that other tumors share does not hold for these, unless nothing was missing of them
+        is_apart = not same and any(abs((row.residual_ml or 0.0) - row.original_ml) > 5e-4 for row in known)
+        was = sum(left) if same else item.original_ml
+        if is_known_again or is_apart or abs(item.residual_ml - was) > 5e-4:
             told.append(item)
     return told
 
@@ -363,10 +451,11 @@ def of_plan(db: Session, case: Case, content: PlanContent) -> list[Figure]:
     meshes = list(db.scalars(query))
     shown = {item.version_id for step in content.steps for item in step.objects}
     resized, doubled = about_sizes(db, case, shown)
+    left, left_out = _what_is_left(db, case, content, meshes, doubled)
     return [
         *_of_paths(content),
-        *_of_resections(db, case, content, meshes, doubled),
-        *_of_surfaces(db, case, content, {mesh.id: mesh for mesh in meshes}, resized, doubled),
+        *_of_resections(content, left),
+        *_of_surfaces(db, case, content, {mesh.id: mesh for mesh in meshes}, resized, doubled, left_out),
     ]
 
 
@@ -382,16 +471,21 @@ def _of_paths(content: PlanContent) -> Iterator[Figure]:
                 yield Figure(step, "Path", label, "Angle", angle, "°", path=name)
 
 
-def _of_resections(
+def _what_is_left(
     db: Session, case: Case, content: PlanContent, meshes: Sequence[Mesh], doubled: Collection[str]
-) -> Iterator[Figure]:
-    """What is left of each tumor after a step that takes something of it."""
+) -> tuple[list[list[Resection]], list[str]]:
+    """Of each tumor after each step, and the models that do not count as one."""
     of = MeshVersion
     versions = db.execute(select(of.id, of.volume_ml, of.kind).where(of.case_id == case.id)).all()
     made = {row.id for row in versions if row.kind == "simulated"}
     volumes = {row.id: row.volume_ml for row in versions}
-    recorded = tissue.recorded(db, case, made)
-    after, _ = resections(content, meshes, volumes, doubled, made, recorded)
+    recorded = tissue.recorded(db, case, content.versions)
+    after, _, left_out = resections(content, meshes, volumes, doubled, made, recorded)
+    return after, left_out
+
+
+def _of_resections(content: PlanContent, after: Sequence[list[Resection]]) -> Iterator[Figure]:
+    """What is left of each tumor after a step that takes something of it."""
     # Like everywhere else, a structure that was moved is no longer the one in the images. That somebody has
     # resized it is left out of these volumes
     begin = content.steps[0].objects if content.steps else []
@@ -416,6 +510,7 @@ def _of_surfaces(
     meshes: dict[str, Mesh],
     resized: dict[str, str],
     doubled: Collection[str],
+    left_out: Collection[str],
 ) -> Iterator[Figure]:
     """Each surface in the step that first shows it, and wherever a step shows another one or moves it."""
     shown = {item.version_id for step in content.steps for item in step.objects}
@@ -441,8 +536,9 @@ def _of_surfaces(
             volume = None if measured is None else measured * item.scale
             area = None if item.area_scale is None else version.area_cm2 * item.area_scale
             sizes = [state, resized.get(version.id, ""), TWICE if mesh.id in doubled else ""]
-            no_volume = without_volume(version.quality)
-            about_volume = no_volume if volume is None else ", ".join(filter(None, sizes))
+            no_volume = [without_volume(version.quality)]
+            no_tumor = [NOT_COUNTED] if mesh.id in left_out else []
+            about_volume = ", ".join(filter(None, [*(no_volume if volume is None else sizes), *no_tumor]))
             about_area = "stretched, not known" if area is None else ""
             for type_, value, unit, remark in (
                 ("Volume", volume, "mL", about_volume),

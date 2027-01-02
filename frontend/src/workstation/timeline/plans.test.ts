@@ -112,6 +112,9 @@ describe('the plans of a case in one table', () => {
     expect(signs({ extent: 52, residual: 9, outdated, inexact: { extent: [outdated] } })).toEqual([['4', outdated], ['52%', 'Not exact']]);
     expect(signs({ extent: 52, residual: 9 })).toEqual([['4', null], ['52%', null]]);
     expect(signs({ inexact: { extent: [JOINED_NOTICE] } })).toEqual([['4', null], ['–', 'Not known']]);
+    const leftOut = '“Model” is a model of a simulated surface. It is not counted as a tumor.';
+    expect(signs({ extent: 52, residual: 9, leftOut })).toEqual([['4', null], ['52%', 'Model not counted']]);
+    expect(signs({ inexact: { extent: [JOINED_NOTICE] }, leftOut })).toEqual([['4', null], ['–', 'Not known']]);
     for (const nothing of [undefined, 'failed'] as const) expect(signs(nothing)[0]).toEqual(['4', null]);
   });
 

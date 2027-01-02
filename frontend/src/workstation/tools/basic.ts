@@ -15,7 +15,7 @@ import { isNamed, nameOf } from '../views/names';
 import { drawDot, drawPlate, drawText, SANS, strokeLine } from '../views/pane';
 import { redrawOverlays } from '../views/panes';
 import { takenOn } from './measured';
-import { SURFACE_PATHS } from './surface-path';
+import { DEEP_MM, SURFACE_PATHS, type Across } from './surface-path';
 import { registerTool, type Tool, type ToolPointer } from './types';
 
 /** World position a click stands for: the slice point, or what is seen in 3D, a surface or the images drawn there. */
@@ -189,8 +189,14 @@ const HINTS: Record<string, string> = {
   area: 'Click or drag around the region. Double-click or Enter closes it, Backspace removes the last point.',
 };
 
-/** What an area is called whose surface ends within the outline. */
-const ENDS_AT = { opening: 'Surface around an opening', edge: 'Surface up to an edge' };
+/** What an area is called that is not that of the surface inside its outline, and why it is not. */
+const ACROSS = 'Area straight across';
+const WHY: Record<Across, string> = {
+  open: 'The surface inside this outline has an opening or an edge, or it goes on beside the outline',
+  deep: `The surface inside this outline goes deeper than ${DEEP_MM} mm`,
+  folded: 'The surface inside this outline folds back beneath itself',
+  ring: 'This outline runs around the structure like a ring',
+};
 
 function finish(): void {
   if (!draft) return;
@@ -211,8 +217,11 @@ function finish(): void {
   } else if (tool === 'area' && points.length > 2) {
     if (on === '3d' && mesh) {
       const patch = SURFACE_PATHS.patch(mesh, points);
-      if (patch) addMeasurement('surface_area', patch.areaMm2 / 100, 'cm²', patch.outline, { ...p, ...(patch.gap && { label: ENDS_AT[patch.gap] }) });
-      else toast.info('Nothing was measured', { description: 'The outline encloses no part of the surface. Draw it again.' });
+      if (!patch || patch === 'crosses') toast.info('Nothing was measured', { description: `The outline ${patch ? 'crosses itself' : 'encloses no part of the surface'}. Draw it again.` });
+      else if (patch.across) {
+        addMeasurement('image_area', outlineArea(patch.outline) / 100, 'cm²', patch.outline, { ...p, label: ACROSS });
+        toast.info(ACROSS, { description: `${WHY[patch.across]}, so this is the area straight across it.` });
+      } else addMeasurement('surface_area', patch.areaMm2 / 100, 'cm²', patch.outline, p);
     } else addMeasurement('image_area', outlineArea(points) / 100, 'cm²', points, p);
   } else return;
   draft = null;

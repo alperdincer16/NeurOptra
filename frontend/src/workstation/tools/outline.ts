@@ -6,7 +6,7 @@ import { add, cross, dist, dot, lerp, normalize, pathLength, perpendicular, resa
 import { aimAt } from '../engine/live';
 import { useCase } from '../state/case';
 import { sayLocked } from '../state/edit';
-import { applyOutline, drawOutline, isBase, isCruciate, isOnlyCut, layerObjects, layersAbove, LAYER_OF, lockedLayers, moveControl, outlineDraft, placeShape, setDraft, tissueNames, usesPreset, type OutlineTool } from '../state/outline';
+import { applyOutline, drawOutline, isBase, isCruciate, isOnlyCut, layerObjects, layersAbove, LAYER_OF, lengthOf, lockedLayers, moveControl, outlineDraft, placeShape, setDraft, tissueNames, usesPreset, type OutlineTool } from '../state/outline';
 import { options, setOptions, type ToolOptions } from '../state/tool-options';
 import { setView } from '../state/view';
 import { drawDot, drawPlate, strokeLine } from '../views/pane';
@@ -216,6 +216,6 @@ function drawDraft(ctx: CanvasRenderingContext2D, pane: ScenePane): void {
   ctx.globalAlpha = 1;
   if (line.length > 1 && !isBase(draft.tool)) {
     const s = projection.project(line[0]);
-    drawPlate(ctx, `${(pathLength(closed ? [...line, line[0]] : line) / 10).toFixed(1)} cm`, s.x + 34, s.y - 14, COLOR, true);
+    drawPlate(ctx, `${(lengthOf(draft) / 10).toFixed(1)} cm`, s.x + 34, s.y - 14, COLOR, true);
   }
 }

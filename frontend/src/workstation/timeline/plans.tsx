@@ -108,7 +108,7 @@ export function Row({ plan, current, readOnly, figures, columns }: { plan: Plan 
       {columns.map((c) => {
         const cell = known && figureCell(c.key, known);
         const replaced = cell?.notice === REPLACED_NOTICE;
-        const doubt = cell?.notice === RESIZED_NOTICE ? 'Tumor resized by hand' : cell?.text === '–' ? 'Not known' : 'Not exact';
+        const doubt = cell?.notice === RESIZED_NOTICE ? 'Tumor resized by hand' : cell?.notice && cell.notice === known?.leftOut ? 'Model not counted' : cell?.text === '–' ? 'Not known' : 'Not exact';
         return (
           <td key={c.key} className="num text-right text-xs">
             {!cell ? <span className="text-faint">{known ? '–' : figures ? 'not loaded' : '…'}</span> : cell.notice ? (

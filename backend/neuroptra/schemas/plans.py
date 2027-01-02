@@ -40,6 +40,12 @@ class PlanOut(Model):
     data: dict[str, Any] | None = None
 
 
+class PlanWithTissue(PlanOut):
+    # What the surfaces that the plan names say of the tumors, by the ids of their versions, see
+    # ``TissueRecord``. None for one without a record, and for one that the case no longer has
+    tissue: dict[str, dict[str, Any] | None]
+
+
 class PlanIn(Model):
     name: Name
     description: LongText | None = None

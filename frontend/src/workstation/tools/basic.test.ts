@@ -235,29 +235,50 @@ describe('what a measurement in 3D was taken on', () => {
     expect(last().value).toBeCloseTo(12.42, 2);
   });
 
-  it('says beside the figure that an outline goes around an opening', () => {
-    const outline = (): void => {
-      for (const point of [[0, 0, 0], [10, 0, 0], [0, 10, 0]] as Vec3[]) tool('area').down!(on3d('brain', point));
-      tool('area').key!({ key: 'Enter' } as KeyboardEvent);
+  describe('an outline on a surface', () => {
+    const OUTLINE: Vec3[] = [[0, 0, 0], [30, 0, 0], [30, 20, 0], [0, 20, 5]];
+    const draw = (): boolean | undefined => {
+      for (const point of OUTLINE) tool('area').down!(on3d('brain', point));
+      return tool('area').key!({ key: 'Enter' } as KeyboardEvent) as boolean | undefined;
     };
-    const patch = vi.spyOn(SURFACE_PATHS, 'patch');
-    for (const [gap, label] of [['opening', 'Surface around an opening'], ['edge', 'Surface up to an edge'], [null, '']] as const) {
-      patch.mockReturnValue({ areaMm2: 298, outline: [], faces: new Uint32Array(), gap });
-      outline();
-      expect(last()).toMatchObject({ type: 'surface_area', value: 2.98, label });
-    }
-    patch.mockRestore();
-  });
+    it('gives the area of the surface inside it', () => {
+      const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
+      const patch = vi.spyOn(SURFACE_PATHS, 'patch').mockReturnValue({ areaMm2: 798, outline: OUTLINE });
+      draw();
+      expect(last()).toMatchObject({ type: 'surface_area', value: 7.98, label: '', points: OUTLINE });
+      expect(info).not.toHaveBeenCalled();
+      patch.mockRestore();
+    });
 
-  it('says so when an outline encloses nothing of the surface', () => {
-    const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
-    const patch = vi.spyOn(SURFACE_PATHS, 'patch').mockReturnValue(null);
-    for (const point of [[0, 0, 0], [10, 0, 0], [0, 10, 0]] as Vec3[]) tool('area').down!(on3d('brain', point));
-    expect(tool('area').key!({ key: 'Enter' } as KeyboardEvent)).toBe(true);
-    expect(patch).toHaveBeenCalledOnce();
-    expect(currentStage().measurements).toEqual([]);
-    expect(info).toHaveBeenCalledWith('Nothing was measured', { description: 'The outline encloses no part of the surface. Draw it again.' });
-    patch.mockRestore();
+    it('gives the area straight across it where that of the surface cannot be told, under its own name and with the reason', () => {
+      const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
+      const patch = vi.spyOn(SURFACE_PATHS, 'patch');
+      for (const [across, why] of [
+        ['open', 'The surface inside this outline has an opening or an edge, or it goes on beside the outline'],
+        ['deep', 'The surface inside this outline goes deeper than 60 mm'],
+        ['folded', 'The surface inside this outline folds back beneath itself'],
+        ['ring', 'This outline runs around the structure like a ring'],
+      ] as const) {
+        patch.mockReturnValue({ outline: OUTLINE, across });
+        draw();
+        expect(last()).toMatchObject({ type: 'image_area', label: 'Area straight across', unit: 'cm²', points: OUTLINE, source: 'model' });
+        expect(last().value).toBeCloseTo(Math.hypot(600, 50, 75) / 100, 5);
+        expect(info).toHaveBeenLastCalledWith('Area straight across', { description: `${why}, so this is the area straight across it.` });
+      }
+      patch.mockRestore();
+    });
+
+    it('measures nothing where it encloses nothing of the surface, or crosses itself', () => {
+      const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
+      const patch = vi.spyOn(SURFACE_PATHS, 'patch');
+      for (const [found, why] of [[null, 'encloses no part of the surface'], ['crosses', 'crosses itself']] as const) {
+        patch.mockReturnValue(found);
+        expect(draw()).toBe(true);
+        expect(currentStage().measurements).toEqual([]);
+        expect(info).toHaveBeenLastCalledWith('Nothing was measured', { description: `The outline ${why}. Draw it again.` });
+      }
+      patch.mockRestore();
+    });
   });
 
   it('follows a new structure to the id it gets when it is stored', () => {

@@ -1591,21 +1591,78 @@ def test_a_part_of_a_dynamic_series_does_not_mix_points_in_time(tmp_path: Path, 
 
 
 @pytest.mark.parametrize("told", [*OF_A_VOLUME, "a time of every image"])
-def test_every_second_image_of_a_dynamic_series_does_not_mix_points_in_time(
+def test_every_second_image_of_a_dynamic_series_does_not_mix_points_in_time_without_a_word(
     tmp_path: Path, told: str
 ) -> None:
+    """Only the number of the point in time tells it. One of two echoes that was sent alone has the same
+    numbers and times if every second slice is taken first, and nothing is missing there."""
     tags = OF_A_VOLUME.get(told, lambda _: {})
     files = _part_of_volumes(tmp_path / "in", lambda n: n % 2 == 1, tags, volumes=4, slices=19)
     if told not in OF_A_VOLUME:
         _taken_at(files, lambda n, place: 5 * n + 0.2 * place, "AcquisitionTime", slices=19)
     volume = only(ingest(files, tmp_path / "work"))
-    assert _sources(volume) == [{0}] and volume.data.shape[2] == 10
-    assert "incomplete_frames" in codes(volume.warnings)
+    if told == "temporal position":
+        assert _sources(volume) == [{0}] and volume.data.shape[2] == 10
+        assert "incomplete_frames" in codes(volume.warnings)
+    else:
+        assert _sources(volume) == [{0, 1}, {2, 3}] and volume.data.shape[2] == 19
+        assert "incomplete_frames" not in codes(volume.warnings)
+        [note] = [warning for warning in volume.warnings if warning.code == "uncertain_frames"]
+        assert "each volume can hold images of two points in time" in note.message
+
+
+ONE_OF_SEVERAL: dict[str, tuple[int, int, int]] = {  # kinds of images in turn, slices, packages
+    "two": (2, 20, 2),
+    "two, one package longer": (2, 21, 2),
+    "ten": (10, 20, 2),
+    "three": (3, 20, 3),
+}
+
+
+@pytest.mark.parametrize("timed", ["every image", "every volume", "its acquisition", "nothing"])
+@pytest.mark.parametrize("kinds", ONE_OF_SEVERAL)
+def test_one_of_several_kinds_of_images_that_was_sent_alone_loses_no_volume(
+    tmp_path: Path, kinds: str, timed: str
+) -> None:
+    """Like one of two echoes that are numbered in turn. Every second or third slice is taken first."""
+    step, slices, packages = ONE_OF_SEVERAL[kinds]
+    order = [place for package in range(packages) for place in range(package, slices, packages)]
+    files = _part_of_volumes(
+        tmp_path / "in",
+        lambda _: True,
+        OF_A_VOLUME["acquisition"] if timed == "its acquisition" else lambda _: {},
+        volumes=4,
+        slices=slices,
+    )
+    for path in files:
+        image = pydicom.dcmread(path)
+        n, place = divmod(image.InstanceNumber - 1, slices)
+        image.InstanceNumber = step * (n * slices + order.index(place)) + 2
+        if timed in ("every image", "every volume"):
+            image.AcquisitionDate = "20200101"
+            image.AcquisitionTime = f"1012{3 * n + 0.1 * order.index(place) * (timed == 'every image'):09.6f}"
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{0}, {1}, {2}, {3}] and volume.data.shape[2] == slices
+    assert not codes(volume.warnings) & {"incomplete_frames", "extra_images"}
+    # These numbers are also those of every second image of a series. Only a time of each volume tells more
+    unclear = kinds in ("two, one package longer", "three") and timed in ("every image", "nothing")
+    assert ("uncertain_frames" in codes(volume.warnings)) == unclear
 
 
 @pytest.mark.parametrize("field", ["AcquisitionTime", "TriggerTime"])
-@pytest.mark.parametrize("numbered", ["by volumes", "by slices", "from 31", "as they were taken"])
-@pytest.mark.parametrize("taken", ["one after the other", "every second first"])
+@pytest.mark.parametrize(
+    ("taken", "numbered"),
+    [
+        ("one after the other", "by volumes"),
+        ("one after the other", "by slices"),
+        ("one after the other", "as they were taken"),
+        ("every second first", "by volumes"),
+        ("every second first", "by slices"),
+        ("every second first", "from 31"),
+        ("every second first", "as they were taken"),
+    ],
+)
 def test_a_time_of_every_image_does_not_hide_that_points_in_time_are_mixed(
     tmp_path: Path, taken: str, numbered: str, field: str
 ) -> None:
@@ -1646,6 +1703,55 @@ def test_a_part_of_a_series_says_so_where_no_time_tells_its_volumes_apart(tmp_pa
     [note] = [warning for warning in volume.warnings if warning.code == "uncertain_frames"]
     assert volume.data.shape[3] == 4 and note.severity == "warning"
     assert "each volume can hold images of two points in time" in note.message
+
+
+@pytest.mark.parametrize("field", ["AcquisitionTime", "TriggerTime", "no time"])
+@pytest.mark.parametrize("pause", [0.0, 5.0])
+@pytest.mark.parametrize("first", [0, 1])
+def test_a_part_of_a_series_in_two_packages_says_so_where_the_pauses_do_not_tell_its_volumes(
+    tmp_path: Path, first: int, pause: float, field: str
+) -> None:
+    """Images 11 to 90 in the order in which they were taken, every second slice first. The scanner paused
+    between the packages of a volume as long as between two volumes, or never."""
+
+    def turn(place: int) -> int:
+        return place // 2 + 10 * (place % 2 != first)
+
+    def kept(number: int) -> bool:
+        n, place = divmod(number - 1, 20)
+        return 10 <= 20 * n + turn(place) < 90
+
+    files = _part_of_volumes(tmp_path / "in", kept, lambda _: {}, volumes=5)
+    if field != "no time":
+        _taken_at(files, lambda n, k: (2 + 2 * pause) * n + 0.1 * turn(k) + pause * (turn(k) // 10), field)
+    for path in files:
+        image = pydicom.dcmread(path)
+        n, place = divmod(image.InstanceNumber - 1, 20)
+        image.InstanceNumber = 20 * n + turn(place) + 1
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    [note] = [warning for warning in volume.warnings if warning.code == "uncertain_frames"]
+    assert _sources(volume) == [{0, 1}, {1, 2}, {2, 3}, {3, 4}] and note.severity == "warning"
+    assert "each volume can hold images of two points in time" in note.message
+
+
+@pytest.mark.parametrize("told", [*OF_A_VOLUME, "the pauses between the volumes"])
+def test_a_complete_series_is_not_called_uncertain_where_something_tells_its_volumes(
+    tmp_path: Path, told: str
+) -> None:
+    """Its numbers look like those of the part above: they begin with 11, the odd slices first."""
+    tags = OF_A_VOLUME.get(told, lambda _: {})
+    files = _part_of_volumes(tmp_path / "in", lambda _: True, tags, volumes=4)
+    if told not in OF_A_VOLUME:
+        _taken_at(files, lambda n, k: 5 * n + 0.1 * (k // 2 + 10 * (k % 2 == 0)), "AcquisitionTime")
+    for path in files:
+        image = pydicom.dcmread(path)
+        n, place = divmod(image.InstanceNumber - 1, 20)
+        image.InstanceNumber = 11 + 20 * n + place // 2 + 10 * (place % 2 == 0)
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{0}, {1}, {2}, {3}]
+    assert not codes(volume.warnings) & {"incomplete_frames", "extra_images", "uncertain_frames"}
 
 
 @pytest.mark.parametrize("numbered", ["by volumes", "by slices"])
@@ -1756,6 +1862,51 @@ def test_a_pause_between_the_halves_of_every_volume_does_not_take_a_complete_ser
 
 
 @pytest.mark.parametrize("field", ["AcquisitionTime", "TriggerTime"])
+@pytest.mark.parametrize("step", [1, 2])
+def test_a_pause_within_the_volumes_alone_does_not_take_a_complete_series_apart(
+    tmp_path: Path, step: int, field: str
+) -> None:
+    """The upper half is scanned first. The lower one follows after a pause, and the next volume without one.
+    The images are numbered from 101, alone or in turn with those of another weighting that was not sent."""
+    files = _part_of_volumes(tmp_path / "in", lambda _: True, lambda _: {}, volumes=4)
+    _taken_at(files, lambda n, k: 40 * n + 30 * (k < 10) + 0.5 * ((k + 10) % 20), field)
+    for path in files:
+        image = pydicom.dcmread(path)
+        n, place = divmod(image.InstanceNumber - 1, 20)
+        image.InstanceNumber = 100 + step * (20 * n + (place + 10) % 20 + 1)
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{0}, {1}, {2}, {3}] and volume.data.shape[2] == 20
+    assert not codes(volume.warnings) & {"incomplete_frames", "extra_images"}
+    assert "uncertain_frames" in codes(volume.warnings)
+
+
+def test_times_alone_do_not_decide_where_the_numbers_can_begin_with_a_volume(tmp_path: Path) -> None:
+    """Images 41 to 120 of a series that is numbered from 31. They look like the complete series above."""
+    files = _part_of_volumes(tmp_path / "in", lambda n: 11 <= n <= 90, lambda _: {}, volumes=5)
+    _taken_at(files, lambda n, place: 5 * n + 0.2 * place, "AcquisitionTime")
+    for path in files:
+        image = pydicom.dcmread(path)
+        image.InstanceNumber += 30
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert volume.data.shape[3] == 4 and "incomplete_frames" not in codes(volume.warnings)
+    [note] = [warning for warning in volume.warnings if warning.code == "uncertain_frames"]
+    assert "each volume can hold images of two points in time" in note.message
+
+
+def test_a_number_that_two_images_share_does_not_stop_the_import(tmp_path: Path) -> None:
+    """The first number is 5, so that no volume begins with it. Number 9 is there twice, and 10 is missing."""
+    files = _part_of_volumes(tmp_path / "in", lambda _: True, lambda _: {}, volumes=3)
+    for path in files:
+        image = pydicom.dcmread(path)
+        image.InstanceNumber += 4 - (image.InstanceNumber == 6)
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{0}, {1}, {2}] and "uncertain_frames" not in codes(volume.warnings)
+
+
+@pytest.mark.parametrize("field", ["AcquisitionTime", "TriggerTime"])
 @pytest.mark.parametrize("first", [1, 2])
 def test_every_second_image_of_a_series_in_two_packages_loses_no_volume(
     tmp_path: Path, first: int, field: str
@@ -1833,6 +1984,26 @@ def test_a_volume_of_two_halves_says_that_it_can_hold_two_points_in_time(
     assert "If only a part of the series was uploaded, the volume holds images of two points" in note.message
 
 
+@pytest.mark.parametrize("taken", ["one after the other", "every second first"])
+@pytest.mark.parametrize(("first", "last"), [(11, 30), (31, 50), (11, 35)])
+def test_a_time_of_every_image_does_not_hide_that_two_acquisitions_are_joined(
+    tmp_path: Path, first: int, last: int, taken: str
+) -> None:
+    """The usual header of a dynamic series: the scanner did not pause between the volumes."""
+
+    def turn(place: int) -> int:
+        return place if taken == "one after the other" else place // 2 + 10 * (place % 2)
+
+    files = _part_of_volumes(
+        tmp_path / "in", lambda n: first <= n <= last, OF_A_VOLUME["acquisition"], volumes=5
+    )
+    _taken_at(files, lambda n, place: 2 * n + 0.1 * turn(place), "AcquisitionTime")
+    volume = only(ingest(files, tmp_path / "work"))
+    [note] = [warning for warning in volume.warnings if warning.code == "uncertain_frames"]
+    assert len(_sources(volume)[0]) == 2 and note.severity == "warning"
+    assert "If only a part of the series was uploaded, the volume holds images of two points" in note.message
+
+
 @pytest.mark.parametrize(("last", "told"), [(116, "acquisition"), (132, "nothing")])
 def test_a_part_of_a_series_that_begins_with_a_round_number_says_so(
     tmp_path: Path, last: int, told: str
@@ -1872,6 +2043,23 @@ def test_one_scan_in_two_halves_is_not_called_uncertain(tmp_path: Path, scan: st
         image.InstanceNumber = turn + (1 if scan == "upper half first" else 101)
         image.AcquisitionNumber, image.AcquisitionDate = half + 1, "20200101"
         image.AcquisitionTime = f"1012{30 * half + 0.5 * turn:09.6f}"
+        return image
+
+    series = Series(tmp_path / "in", rows=16, columns=12, offsets=[3.0 * n for n in range(20)])
+    volume = only(ingest(series.write(change), tmp_path / "work"))
+    assert volume.data.shape[2] == 20 and "uncertain_frames" not in codes(volume.warnings)
+
+
+@pytest.mark.parametrize("first", [1, 2])
+def test_one_echo_of_a_scan_in_two_packages_is_not_called_uncertain(tmp_path: Path, first: int) -> None:
+    """The second slice is taken first, and two echoes were numbered in turn. Only one of them was sent."""
+
+    def change(place: int, image: Dataset) -> Dataset:
+        package = 1 - place % 2
+        turn = place // 2 + 10 * package
+        image.InstanceNumber = 2 * turn + first
+        image.AcquisitionNumber, image.AcquisitionDate = package + 1, "20200101"
+        image.AcquisitionTime = f"1012{30 * package + 0.5 * turn:09.6f}"
         return image
 
     series = Series(tmp_path / "in", rows=16, columns=12, offsets=[3.0 * n for n in range(20)])
@@ -2028,6 +2216,8 @@ def test_one_scan_stays_whole_where_some_headers_lack_the_contrast_agent(
     assert volume.data.shape[2] == 20 and "missing_slices" not in codes(volume.warnings)
     assert volume.metadata["contrast_agent"] is True
     assert volume.sequence == ("T1C" if modality == "MR" else "CT")
+    # Without a time and a number of the acquisition, they could be of two scans
+    assert ("uncertain_frames" in codes(volume.warnings)) == (marked == "nothing")
 
 
 @pytest.mark.parametrize("numbers", [None, 1])
@@ -2044,6 +2234,67 @@ def test_halves_of_two_scans_are_told_apart_by_the_time_that_the_agent_took(
     _taken_at(files, lambda n, place: 30 * n + every * place, "AcquisitionTime")
     volumes = ingest(files, tmp_path / "work").volumes
     assert sorted(_sources(volume)[0] for volume in volumes) == [{0}, {1}]
+
+
+PARTS: dict[str, Callable[[int, int], bool]] = {  # of 5 volumes with 20 slices, by volume and slice
+    "halves": lambda n, place: 30 <= 20 * n + place < 50,
+    "slices in turn": lambda n, place: n == 1 + place % 2,
+}
+
+
+@pytest.mark.parametrize("numbered", ["through the volumes", "in each volume"])
+@pytest.mark.parametrize("kept", PARTS)
+@pytest.mark.parametrize("told", ["acquisition", "nothing"])
+def test_a_time_of_every_image_does_not_hide_that_the_agent_was_given_between_two_scans(
+    tmp_path: Path, told: str, kept: str, numbered: str
+) -> None:
+    """A dynamic series without a pause. The agent was given before its third volume."""
+
+    def tags(n: int) -> dict[str, Any]:
+        agent = {"ContrastBolusAgent": "GADAVIST"} if n >= 2 else {}
+        return agent | (OF_A_VOLUME["acquisition"](n) if told == "acquisition" else {})
+
+    files = _part_of_volumes(
+        tmp_path / "in",
+        lambda number: PARTS[kept](*divmod(number - 1, 20)),
+        tags,
+        volumes=5,
+        SeriesDescription="AX T1",
+    )
+    _taken_at(files, lambda n, place: 5 * n + 0.25 * place, "AcquisitionTime")
+    for path in files if numbered == "in each volume" else []:
+        image = pydicom.dcmread(path)
+        image.InstanceNumber = (image.InstanceNumber - 1) % 20 + 1
+        image.save_as(path)
+    volumes = ingest(files, tmp_path / "work").volumes
+    if told == "acquisition":
+        found = sorted(
+            (_sources(volume)[0] - {-1}, volume.description, volume.sequence) for volume in volumes
+        )
+        assert found == [
+            ({1}, "AX T1", "T1"),
+            ({2}, "AX T1 (with contrast agent)", "T1C"),
+        ]
+        assert all("uncertain_frames" not in codes(volume.warnings) for volume in volumes)
+    else:
+        [volume] = volumes
+        [note] = [warning for warning in volume.warnings if warning.code == "uncertain_frames"]
+        assert _sources(volume) == [{1, 2}] and note.severity == "warning"
+        assert "If only a part of the series was uploaded, the volume" in note.message
+
+
+def test_two_scans_in_packages_are_told_apart_by_their_acquisitions(tmp_path: Path) -> None:
+    """Every second slice is taken first, and the others 180 s later. The second scan begins 10 s after the
+    first one, which is no pause beside that. Every third image was uploaded."""
+    files = _part_of_volumes(
+        tmp_path / "in",
+        lambda number: number % 3 == 1,
+        lambda n: {"AcquisitionNumber": n + 1} | ({"ContrastBolusAgent": "GADAVIST"} if n else {}),
+        slices=25,
+    )
+    _taken_at(files, lambda n, place: 370 * n + 180 * (place % 2), "AcquisitionTime", slices=25)
+    volumes = ingest(files, tmp_path / "work").volumes
+    assert sorted(_sources(volume)[0] - {-1} for volume in volumes) == [{0}, {1}]
 
 
 @pytest.mark.parametrize("first", [1, 2])
@@ -2474,6 +2725,28 @@ def test_a_segment_with_the_number_zero_is_named_unless_it_is_the_background(tmp
     found = ingest([*files, tmp_path / "seg.dcm"], tmp_path / "work")
     [note] = [warning.message for warning in found.warnings if warning.code == "empty_mask"]
     assert len(found.masks) == 2 and "Brain" in note
+
+
+@pytest.mark.parametrize("described", [False, True])
+def test_a_label_map_can_have_another_value_than_zero_outside_of_its_segments(
+    tmp_path: Path, described: bool
+) -> None:
+    files = Series(tmp_path / "in", rows=32, columns=32, offsets=np.arange(0, 18, 3.0)).write()
+    labels = _label_map(files, tmp_path / "seg.dcm", ExplicitVRLittleEndian)
+    image = pydicom.dcmread(tmp_path / "seg.dcm")
+    image.PixelData = np.where(image.pixel_array == 0, 255, image.pixel_array - 1).astype(np.uint8).tobytes()
+    image.PixelPaddingValue = 255
+    for segment, number in zip(image.SegmentSequence, (255, 0, 1), strict=True):
+        segment.SegmentNumber = number
+    if described:
+        image.SegmentSequence[0].SegmentLabel = "Exterior"
+    else:
+        del image.SegmentSequence[0]
+    image.save_as(tmp_path / "seg.dcm")
+    found = ingest([*files, tmp_path / "seg.dcm"], tmp_path / "work", deidentify=False)
+    sizes = {item.mask.name: np.count_nonzero(item.mask.data) for item in found.masks}
+    assert sizes == {"Tumor": np.count_nonzero(labels == 1), "Edema": np.count_nonzero(labels == 2)}
+    assert "empty_mask" not in codes(found.warnings)
 
 
 # ------------------------------------------------------------------ what is no fault of the files

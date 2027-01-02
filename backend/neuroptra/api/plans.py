@@ -24,9 +24,10 @@ from neuroptra.schemas.plans import (
     PlanRestoreIn,
     PlanUpdate,
     PlanVersionOut,
+    PlanWithTissue,
     ReportRequest,
 )
-from neuroptra.services import masks, plans
+from neuroptra.services import masks, plans, tissue
 from neuroptra.services.placement import Placement, is_older, note_copy
 from neuroptra.services.quota import require_room_for_plans
 
@@ -115,7 +116,7 @@ def create_plan(ctx: CaseEdit, raw: Annotated[bytes, Depends(_new_plan)], reques
     return _with_data(ctx, plan, request, 201)
 
 
-@router.get("/plans/{plan_id}", response_model=PlanOut)
+@router.get("/plans/{plan_id}", response_model=PlanWithTissue)
 def read_plan(
     ctx: PlanView, request: Request, reference_series_id: Annotated[str | None, Query(max_length=32)] = None
 ) -> Response:
@@ -125,7 +126,10 @@ def read_plan(
         reference_series_id,
         "you opened it, so this plan would be shown in the wrong place. Open the case again to see it.",
     )
-    return _with_data(ctx, ctx.item, request)
+    data = plans.unpack(plans.current(ctx.db, ctx.item).data)
+    known = tissue.told(ctx.db, ctx.case, plans.version_references(data))
+    plan = plans.present(ctx.item, _fitting(ctx.item, _reference(ctx)), data)
+    return json_document(request, PlanWithTissue(**dict(plan), tissue=known))
 
 
 async def _changed_plan(request: Request, ctx: PlanEdit) -> bytes:

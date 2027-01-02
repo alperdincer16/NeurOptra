@@ -235,10 +235,13 @@ def _given_between(frames: list[Frame]) -> bool:
 def _are_two_scans(parts: list[list[Frame]], clocks: Sequence[Callable[[Frame], float | None]]) -> bool:
     """Whether two parts of a volume were scanned one by one.
 
-    The images of the second scan do not follow those of the first one like these follow each other. Where
-    the times tell nothing, the numbers of the acquisitions do, unless every image has its own.
+    The numbers of the acquisitions tell it, unless every image has its own. Otherwise the images of the
+    second scan do not follow those of the first one like these follow each other.
     """
     images = sum(map(len, parts))
+    first, second = ({frame.acquisition for frame in part} for part in parts)
+    if None not in first | second and images >= 2 * len(first | second) and first.isdisjoint(second):
+        return True
     for clock in clocks:
         times = [[time for frame in part if (time := clock(frame)) is not None] for part in parts]
         if sum(map(len, times)) < images:
@@ -248,9 +251,7 @@ def _are_two_scans(parts: list[list[Frame]], clocks: Sequence[Callable[[Frame], 
         step = max(later - one for part in (before, after) for one, later in pairwise([part[0], *part]))
         if pause > 1 or step > 0:  # they are often rounded to seconds
             return pause > max(1.0, 1.1 * step)
-    first, second = ({frame.acquisition for frame in part} for part in parts)
-    known = None not in first | second and images >= 2 * len(first | second)
-    return known and first.isdisjoint(second)
+    return False
 
 
 def _by(key: _Key, frames: list[Frame], name: str) -> list[tuple[list[Frame], str]]:
@@ -344,6 +345,14 @@ def _order(frame: Frame) -> tuple[Any, ...]:
     """The order of the images at one position, by time where their numbers are missing or the same."""
     numbers = (frame.b_value or 0.0, frame.temporal or 0.0, frame.acquisition or 0.0, frame.instance)
     return *numbers, _trigger(frame) or 0.0, _moment(frame) or ("", "")
+
+
+def are_told_apart(volumes: Sequence[list[Frame]]) -> bool:
+    """Whether the header tells the images at every position apart. If not, the files give their order."""
+    return all(
+        len({(_order(frame), frame.b_vector) for frame in images}) == len(images)
+        for images in zip(*volumes, strict=True)
+    )
 
 
 def _weighting(frame: Frame) -> tuple[float, tuple[float, ...] | None]:
@@ -446,9 +455,9 @@ def to_stack(frames: list[Frame]) -> Stack:
     stack.warnings += _about_packages(stack.frames[0])
     if len(stack.frames) > 1 and _hold_two_times(stack.frames) is None:
         text = (
-            "The numbers of the images do not begin with a whole volume, and no time tells which images "
-            "belong together. If only a part of the series was uploaded, each volume can hold images of two "
-            "points in time. Upload the complete series if you have it."
+            "The numbers and times of the images do not show for certain which of them belong together. If "
+            "only a part of the series was uploaded, each volume can hold images of two points in time. "
+            "Upload the complete series if you have it."
         )
         stack.warnings.append(DataWarning("uncertain_frames", "warning", text))
     elif len(stack.frames) == 1 and _joins_two(stack.frames[0]):
@@ -456,6 +465,13 @@ def to_stack(frames: list[Frame]) -> Stack:
             "The numbers of the images begin in the middle of the volume and go on from its other end, where "
             "a later scan began. If only a part of the series was uploaded, the volume holds images of two "
             "points in time. Upload the complete series if you have it."
+        )
+        stack.warnings.append(DataWarning("uncertain_frames", "warning", text))
+    elif _hold_an_agent_in_part(stack.frames):
+        text = (
+            "Only some of the images that form one volume name a contrast agent, and nothing tells whether "
+            "all of them are of one scan. If only a part of the series was uploaded, the volume can hold "
+            "images from before and after the agent was given. Upload the complete series if you have it."
         )
         stack.warnings.append(DataWarning("uncertain_frames", "warning", text))
     return stack
@@ -475,8 +491,40 @@ def _joins_two(volume: list[Frame]) -> bool:
     first, second = parts.values()
     if {id(first[-1]), id(second[0])} != {id(volume[0]), id(volume[-1])}:
         return False
+    place = {id(frame): n for n, frame in enumerate(volume)}
+    places = {number: [place[id(frame)] for frame in part] for number, part in parts.items()}
+    if _step(volume) > 1 and not _apart(places):  # one of two kinds of images of a scan in two packages
+        return False
     agents = [{_has_agent(frame) for frame in part} for part in (first, second)]
     return agents == [{False}, {True}] or _are_two_scans([first, second], (_seconds, _trigger_seconds))
+
+
+def _hold_an_agent_in_part(volumes: list[list[Frame]]) -> bool:
+    """Whether only some images of a volume name a contrast agent, and nothing tells that it is one scan.
+
+    It is one if those with the agent and those without take turns in time or have the same time, or if the
+    images are numbered from the first one on in the order in which they were taken.
+    """
+    if len(volumes) > 1 and _are_complete([frame for volume in volumes for frame in volume]):
+        return False
+    for volume in volumes:
+        given = [_has_agent(frame) for frame in volume]
+        if len(set(given)) == 1:
+            continue
+        taken = [(time, frame.turn) for frame in volume if (time := _seconds(frame)) is not None]
+        if len(taken) < len(volume):
+            return True
+        parts = [
+            [time for (time, _), one in zip(taken, given, strict=True) if one == agent]
+            for agent in (False, True)
+        ]
+        before, after = sorted(parts, key=min)
+        turns = [turn for _, turn in sorted(taken)]
+        # Two times alone are those of two parts, and not of the images
+        whole = _are_complete(volume) and turns == sorted(turns) and len({*before, *after}) > 2
+        if min(after) > max(before) and not whole:
+            return True
+    return False
 
 
 def _about_packages(volume: list[Frame]) -> list[DataWarning]:
@@ -605,31 +653,104 @@ def _numbered(sets: list[list[Frame]]) -> dict[int, int] | None:
 def _hold_two_times(sets: list[list[Frame]]) -> bool | None:
     """Whether volumes that were counted off hold the end of one volume and the beginning of the next.
 
-    The numbers of the images say so if they make up other volumes. It is true if the images of these lie
-    closer together in time, and not if they lie further apart. None if no time decides it.
+    The numbers of the images say so if they make up other volumes, or if they only begin within a volume. It
+    is true if the images of these other volumes lie closer together in time, and not if they lie further
+    apart. None if neither the numbers nor a time decide it.
     """
     images = [frame for volume in sets for frame in volume]
+    if _are_complete(images):
+        return False
     counted = {id(frame): number for number, volume in enumerate(sets) for frame in volume}
-    numbered = None if _are_complete(images) else _numbered(sets)
-    if numbered is None or _are_parts(numbered, sets):
+    numbered = _numbered(sets)
+    if _are_parts(numbered, sets) if numbered else not _begin_within(sets):
         return False
     for clock in (lambda frame: frame.temporal, _acquisition, _trigger, _seconds):
         times = {id(frame): time for frame in images if (time := clock(frame)) is not None}
         if len(times) < len(images):
             continue
+        told = {(counted[key], time) for key, time in times.items()}
+        if len(told) == len({time for _, time in told}) == len(sets):
+            return False  # every volume has one of its own
         rounding = 1.0 if clock is _seconds and all(time.is_integer() for time in times.values()) else 0.0
+        if numbered is None:
+            if _are_taken_apart(counted, times, rounding):
+                return False
+            continue
         longest, shortest = max(_spans(numbered, times)), min(_spans(counted, times))
         if longest + rounding < 0.9 * shortest and not _are_paused_between(counted, numbered, times):
-            return True
+            return None if _can_be_whole(sets, numbered, times) else True
         if longest > 1.1 * shortest + rounding:
             return False
-    return False if _begin_a_volume(images, len(sets[0])) else None
+    return False if numbered and _begin_a_volume(images, len(sets[0])) else None
+
+
+def _begin_within(sets: list[list[Frame]]) -> bool:
+    """Whether the numbers run on from one within a volume, if the volumes are counted from 1 or 0.
+
+    Then every volume has to begin where a scan does: at an end of the stack, or beside it if every second
+    slice is taken first. Otherwise the numbers were not counted from there and say nothing.
+    """
+    size, images = len(sets[0]), [frame for volume in sets for frame in volume if frame.index is None]
+    if len(images) < size * len(sets) or len({_weighting(frame) for frame in images}) > 1:
+        return False  # the number is the place in a file, or weightings can be numbered in turn
+    if not _run_on(images) or _begin_a_volume(images, size):
+        return False
+    places = {int(frame.instance): place for volume in sets for place, frame in enumerate(volume)}
+    steps = {number: abs(places[number + 1] - places[number]) for number in sorted(places)[:-1]}
+    usual = Counter(steps.values()).most_common(1)[0][0]
+    begun = [min(number for number in places if number % size == first) for first in (0, 1)]
+    return any(
+        min(places[number], size - 1 - places[number]) <= (usual == 2)
+        and steps[number] == usual != steps[number - 1]
+        for number in begun
+    )
+
+
+def _are_taken_apart(counted: dict[int, int], times: dict[int, float], rounding: float) -> bool:
+    """Whether the volumes were taken one by one, with longer pauses between them than within."""
+    taken = sorted(times, key=times.__getitem__)
+    gaps = [(counted[one] != counted[later], times[later] - times[one]) for one, later in pairwise(taken)]
+    between, within = ([gap for ended, gap in gaps if ended == which] for which in (True, False))
+    return len(between) < len(set(counted.values())) and min(between) > 1.1 * max(within) + rounding
+
+
+def _can_be_whole(sets: list[list[Frame]], numbered: dict[int, int], times: dict[int, float]) -> bool:
+    """Whether volumes that were counted off can be whole, although those of the numbers took less time.
+
+    The numbers can make up parts of volumes only, like those of one of two echoes that was sent alone. And a
+    scanner can pause between the halves of every volume and not between the volumes. That the pauses are the
+    ends of volumes is certain if numbers are missing in between, or if the next one begins a volume when the
+    numbers are counted from 1.
+    """
+    size, images = len(sets[0]), [frame for volume in sets for frame in volume]
+    [(whole, held)] = Counter(numbered.values()).most_common(1)
+    if held < size:
+        return True
+    halves = [max(Counter(numbered[id(frame)] for frame in volume).values()) for volume in sets]
+    spans = sorted((min(taken), max(taken)) for taken in ([times[id(f)] for f in volume] for volume in sets))
+    if 2 * max(halves) > size + 1 or any(one[1] > later[0] for one, later in pairwise(spans)):
+        return False
+    first = [frame for frame in images if numbered[id(frame)] == whole]
+    return _step(images) > 0 and not _begin_a_volume(first, size)
+
+
+def _step(images: list[Frame]) -> int:
+    """By how much the numbers of the images grow from one to the next, 0 if not always by the same."""
+    numbers = sorted(frame.turn for frame in images)
+    steps = {later - one for one, later in pairwise(numbers)}
+    return steps.pop() if len(steps) == 1 else 0
+
+
+def _run_on(images: list[Frame]) -> bool:
+    """Whether the numbers of the images run on without a gap."""
+    numbers = {frame.instance for frame in images}
+    first = int(min(numbers))
+    return numbers == set(range(first, first + len(images)))
 
 
 def _begin_a_volume(images: list[Frame], size: int) -> bool:
     """Whether the numbers run on from one with which a volume of ``size`` images begins."""
-    numbers = sorted({frame.instance for frame in images})
-    return numbers[-1] - numbers[0] == len(images) - 1 and numbers[0] % size in (0, 1)
+    return _run_on(images) and min(frame.instance for frame in images) % size in (0, 1)
 
 
 def _are_paused_between(counted: dict[int, int], numbered: dict[int, int], times: dict[int, float]) -> bool:
@@ -742,9 +863,9 @@ def _growing(images: list[_Image], numbers: dict[int, int]) -> dict[int, int] | 
         if growth != int(growth) or not growth:
             continue
         found = {id(frame): numbers[id(frame)] - int(growth) * place for place, frame in images}
-        volumes: dict[int, list[int]] = {}
-        for key, volume in found.items():
-            volumes.setdefault(volume, []).append(numbers[key])
+        # As far as each volume would reach with all slices. The packages of a scan overlap then
+        reach = [int(growth) * place for place in (min(slices), max(slices))]
+        volumes = {volume: [volume + number for number in reach] for volume in set(found.values())}
         if 2 * len(volumes) > len(images) or not (_apart(volumes) or _apart(slices)):
             continue
         begun = min(volumes) + min(0, int(growth) * max(slices)) >= 0  # none before the first image

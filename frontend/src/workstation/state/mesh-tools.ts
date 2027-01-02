@@ -32,6 +32,8 @@ interface Outcome {
   read?: Shown[];
   /** Those of them that are in it now */
   joins?: string[];
+  /** They share space with it, see `sharesSpace` */
+  overlapping?: boolean;
 }
 interface Options {
   /** Compare old and new surface afterwards */
@@ -105,12 +107,12 @@ async function change(label: string, busyLabel: string, run: (data: MeshData, fa
     // Work that another tool held back has been written by now, possibly onto this structure.
     startedOn(id, start);
     const data = inWorld(target.data, object.transform);
-    const { mesh, errorMm, note, doubt, read, joins } = await run(data, faces);
+    const { mesh, errorMm, note, doubt, read, joins, overlapping } = await run(data, faces);
     if (mesh === data) return void toast.info(note ?? 'Nothing had to be changed.');
     const moved = errorMm ?? (options.compare ? (await session().geometry.deviation(mesh, data)).maxMm : null);
     const far = moved !== null && moved > TOLERANCE_MM;
     const grown = moved === null || far ? null : await growth(data, mesh);
-    await commitEdit(id, mesh, `${label} ${name}${faces ? ' (region)' : ''}`, { type: 'optimize', keepSelection: options.keepSelection, simulated: options.simulated, start, placed: IDENTITY, read, joins });
+    await commitEdit(id, mesh, `${label} ${name}${faces ? ' (region)' : ''}`, { type: 'optimize', keepSelection: options.keepSelection, simulated: options.simulated, start, placed: IDENTITY, read, joins, overlapping });
     const entry = usePlan.getState().past.at(-1)?.id;
     const done = label.replace(/ of$/, '');
     const text = [note, moved === null ? null : moved < 0.005 ? 'The shape did not change.' : `The surface moved by up to ${formatMm(moved)}.`].filter(Boolean).join(' ');
@@ -295,13 +297,22 @@ export async function combineMeshes(otherId: string, kind: BooleanKind): Promise
   const other = stageObjectOf(otherId);
   const otherName = findMesh(otherId)?.name;
   if (!other) return;
-  await change(kind === 'subtract' ? `Subtract ${otherName} from` : `${VERBS[kind]} ${otherName} with`, 'Combining', async (data) => ({
-    mesh: await session().geometry.boolean(data, await secondSurface(other), kind),
+  await change(kind === 'subtract' ? `Subtract ${otherName} from` : `${VERBS[kind]} ${otherName} with`, 'Combining', async (data) => {
+    const second = await secondSurface(other);
+    const mesh = await session().geometry.boolean(data, second, kind);
     // The result holds for the second structure as it was read.
-    read: [other],
-    joins: kind === 'union' ? [other.mesh_id] : [],
+    return { mesh, read: [other], ...(kind === 'union' && { joins: [other.mesh_id], overlapping: await sharesSpace([data, second], mesh) }) };
     // As with a merge: no reconstruction has the tissue of two structures.
-  }), { simulated: kind === 'union' });
+  }, { simulated: kind === 'union' });
+}
+/** Uniting two surfaces rounds off less than this share of their volume */
+const ROUNDED_OFF = 0.001;
+/** Whether the volume of two surfaces that were united is less than that of both, or not known. Then it does not tell how much there is of each. */
+async function sharesSpace(parts: readonly MeshData[], united: MeshData): Promise<boolean> {
+  const { geometry } = session();
+  const [volume, ...volumes] = (await Promise.all([united, ...parts].map((mesh) => geometry.measure(mesh)))).map(({ volumeMm3 }) => volumeMm3);
+  const sum = volumes.reduce<number | null>((all, one) => (all === null || one === null ? null : all + one), 0);
+  return volume === null || sum === null || volume < sum * (1 - ROUNDED_OFF);
 }
 
 /** Less than this cannot be seen in any volume that is shown */
@@ -380,7 +391,8 @@ export async function mergeMeshes(otherId: string): Promise<void> {
         const read = [startedOn(a.id, start).object, startedOn(b.id, { ...start, versionId: other.version_id, transform: other.transform }).object];
         const locked = read.find((o) => o.locked);
         if (locked) return sayLocked(locked);
-        await join(`Unite ${b.name} with ${a.name}`, await session().geometry.boolean(parts[0], parts[1], 'union'), true);
+        const united = await session().geometry.boolean(parts[0], parts[1], 'union');
+        await join(`Unite ${b.name} with ${a.name}`, united, await sharesSpace(parts, united));
       });
       return void toast.warn(lost ? `${b.name} and ${a.name} meet at a cavity` : `${b.name} and ${a.name} overlap`, {
         description: lost ? `A cavity of one of them reaches out to where the other one is. Merged, ${formatShared(lost)} would be missing from the volume. Unite them instead.`

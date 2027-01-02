@@ -318,3 +318,9 @@ function release(done: Job): void {
   redrawScenes();
 }
 export const isCarving = (): boolean => job !== null;
+/** What strokes have taken out of a structure of the shown step that its stored surface still has */
+export const notStoredOn = (meshId: string): Capsule[] => {
+  const { id } = currentStage();
+  const made = job?.stageId === id ? (job.targets.get(meshId)?.made ?? []) : [];
+  return [...made, ...held.flatMap((stroke) => (stroke.stageId === id && stroke.meshIds.includes(meshId) ? [stroke.tool] : []))].flatMap(capsuleOf);
+};

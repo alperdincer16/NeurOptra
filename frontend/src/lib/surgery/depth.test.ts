@@ -4,9 +4,9 @@ import { createGeometryEngine } from '@/lib/geometry/engine';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, flipped, icosphere, warped } from '@/lib/geometry/testing/shapes';
-import { along, normalize } from '@/lib/vec';
+import { along, dist, dot, lerp, normalize, sub } from '@/lib/vec';
 import { solidIntervals } from './chart';
-import { burrDepth, depthFrom, leadingPoints, limitedBite } from './depth';
+import { beside, burrDepth, depthFrom, leadingPoints, limitedBite, throughCapsule } from './depth';
 
 /** Bone of 7 mm between z = -3.5 and z = 3.5, drilled from above. */
 const plate = box([60, 60, 7], 6);
@@ -227,5 +227,45 @@ describe('a bite under a depth limit', () => {
     // No feed: the burr is where the pointer is.
     expect(limitedBite(round(2), { center: [0, 0, -1], from: null }, DOWN, 0, 2, [thick])).toBeNull();
     expect(limitedBite(round(2), { center: [0, 0, 0.5], from: null }, DOWN, 0, 2, [thick])).toEqual({ center: [0, 0, 0.5], from: null });
+  });
+});
+
+describe('a line through what a round tool has removed', () => {
+  let seed = 7;
+  const random = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const point = (size: number): Vec3 => [0, 1, 2].map(() => (random() - 0.5) * size) as Vec3;
+  const fromAxis = (p: Vec3, a: Vec3, b: Vec3): number => dist(p, lerp(a, b, Math.min(1, Math.max(0, dot(sub(p, a), sub(b, a)) / Math.max(1e-12, dot(sub(b, a), sub(b, a)))))));
+
+  it('is inside exactly where it is nearer to the axis than the radius, from any side', () => {
+    const wrong: unknown[] = [];
+    const met = [0, 0];
+    for (let i = 0; i < 2000; i++) {
+      const a = point(20);
+      // A ball, a line along the axis, one across it, and any other; from near and from far away, as in a parallel view
+      const kind = i % 4;
+      const b = kind ? point(20) : a;
+      const way = normalize(kind === 1 ? sub(b, a) : kind === 2 ? [b[1] - a[1], a[0] - b[0], 0] : point(2));
+      const radius = 1 + 4 * random();
+      const away = i % 8 < 4 ? 0 : 2000;
+      const origin = along(point(20), way, -away);
+      const found = throughCapsule({ a, b, radius }, origin, way);
+      met[found ? 1 : 0]++;
+      for (let t = away - 40; t < away + 40; t += 0.7) {
+        const d = fromAxis(along(origin, way, t), a, b) - radius;
+        if (Math.abs(d) > 1e-6 && Boolean(found && t > found[0] && t < found[1]) !== d < 0) wrong.push([i, t, d]);
+      }
+      for (const end of found ?? []) if (Math.abs(fromAxis(along(origin, way, end), a, b) - radius) > 1e-6) wrong.push([i, end]);
+    }
+    expect(wrong).toEqual([]);
+    expect(Math.min(...met)).toBeGreaterThan(200);
+  });
+
+  it('leaves the stretches beside the holes', () => {
+    const hole = (at: number, radius: number) => ({ a: [at, 0, 0] as Vec3, b: [at, 0, 5] as Vec3, radius });
+    const left = (...holes: ReturnType<typeof hole>[]) => beside([[2, 10], [12, 20]], holes, [0, 0, 0], [1, 0, 0]);
+    expect(left()).toEqual([[2, 10], [12, 20]]);
+    expect(left(hole(6, 1))).toEqual([[2, 5], [7, 10], [12, 20]]);
+    expect(left(hole(11, 3), hole(1, 1.5))).toEqual([[2.5, 8], [14, 20]]);
+    expect(left(hole(6, 5), hole(16, 4))).toEqual([]);
   });
 });

@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Vec3 } from '@/lib/api/types';
-import { box } from '@/lib/geometry/testing/shapes';
+import { box, icosphere } from '@/lib/geometry/testing/shapes';
 import { openBench, scenePane } from '../state/edit.fixtures';
-import { outlineDraft, setDraft } from '../state/outline';
+import { outlineDraft, placeShape, setDraft } from '../state/outline';
 import { DEFAULTS, setOptions } from '../state/tool-options';
 import { setView, view } from '../state/view';
+import { recordingContext } from '../views/canvas.fixtures';
 import './outline';
 import { toolById } from './types';
 
@@ -62,5 +63,17 @@ describe('a line drawn on the muscle', () => {
     expect(line[0][0]).toBeLessThan(-30);
     expect(line[0][0]).toBeGreaterThan(-32);
     expect(line.at(-1)![0]).toBeCloseTo(15, 0);
+  });
+});
+
+describe('a cross on the dura', () => {
+  it('carries the length of its arms together', async () => {
+    await openBench({ dura: icosphere(75, 24) });
+    setOptions('dura', { ...DEFAULTS.dura, shape: 'cruciate', sizeMm: 40 });
+    setView({ mode: 'surgery', tool: 'dura' });
+    placeShape('dura', 'dura', [0, 0, 75], [0, 0, 1]);
+    const { ctx, texts } = recordingContext();
+    toolById('dura')!.drawScene!(ctx, scenePane([0, 0, 400], [0, 0, 0]).pane);
+    expect(texts).toContain('8.0 cm');
   });
 });

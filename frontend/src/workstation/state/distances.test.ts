@@ -108,7 +108,7 @@ describe('distance to or from what may not be in the right place', () => {
     const { cst, arteries } = await rows({ unaligned: true });
     expect([shown(cst), shown(arteries)]).toEqual([['warn', 'Not aligned'], ['warn', 'Not aligned']]);
     expect(placeOfDistance(cst)!.description).toBe('cst: It was imported for images that are not aligned with the reference series, so nothing confirms where it lies.');
-    expect(placeOfDistance(arteries)!.description).toMatch(/^Arteries: The structure was drawn on a series that is not aligned\./);
+    expect(placeOfDistance(arteries)!.description).toMatch(/^Arteries: The structure was drawn on a series that may not be aligned with the reference series\./);
     // So says what is kept of it for the report
     expect(keptAs(cst)!.label).toBe('Distance from Tumor to cst (not aligned)');
     const moved = await rows({ outdated: true }, { segmentation_id: null, outdated: true, left_behind: true });

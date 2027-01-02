@@ -12,7 +12,7 @@ import { changeStage, currentStage, localVersions, openPlan, usePlan } from './p
 import { adoptMeshes, initialPlanData, insertStage, updateStage } from './plan-data';
 import { branchFrom, deletePlan, figureCell, FIGURES, formatFigure, goToPlan, newPlan, openFigures, planFigures, restoreRevision, storedFigures, storedVolumes, tumorVersions, type Figures, type VolumeOf } from './plans';
 import { hasUnsaved, save, startAutosave } from './sync';
-import { JOINED_NOTICE, SIZES_NOTICE, UNRECORDED_NOTICE, useTissue } from './tissue';
+import { JOINED_NOTICE, MISSING_NOTICE, SIZES_NOTICE, UNRECORDED_NOTICE, useTissue } from './tissue';
 import { useUi } from './ui';
 import { switchPlan } from './workspace';
 
@@ -159,8 +159,10 @@ describe('figures of a plan', () => {
     // Hiding the tumor itself is not removing it.
     data = updateStage(data, data.stages[1].id, (s) => ({ ...s, objects: s.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, visible: false } : o)) }));
     expect(planFigures(data, [...MESHES, piece], volumeOf).extent).toBe(75);
-    // A tumor removed in one piece is gone from the step.
+    // A tumor removed in one piece is gone from the step. Without the operation that removed it, nothing tells where it is.
     data = updateStage(data, data.stages[1].id, (s) => ({ ...s, objects: s.objects.filter((o) => o.mesh_id === 'skull') }));
+    expect(figureCell('extent', planFigures(data, [...MESHES, piece], volumeOf))).toEqual({ text: '–', notice: MISSING_NOTICE });
+    data = updateStage(data, data.stages[1].id, (s) => ({ ...s, operations: [{ ...operation('resect', {}), changes: [{ mesh_id: 'tumor', before_version_id: 'tumor-v1', after_version_id: null }] }] }));
     expect(planFigures(data, [...MESHES, piece], volumeOf)).toMatchObject({ residual: 0, extent: 100 });
   });
 
@@ -349,7 +351,7 @@ describe('figures of a plan', () => {
     it('marks a stored plan as it is marked when it is opened', async () => {
       // Its step began with another surface than the one before it shows. Such plans were stored before the steps were marked for that.
       server.plans.set('old', { id: 'old', case_id: 'case', name: 'Old', revision: 1, data: planWith(resection('tumor-v0', 'tumor-v2')) } as unknown as Plan);
-      server.meshes = MESHES;
+      server.meshes = MESHES.map((m) => (m.id === 'tumor' ? { ...m, reconstruction_ids: ['tumor-v0', 'tumor-v1'] } : m));
       const figures = await storedFigures({ ...server.plans.get('old')!, data: null }, 'tumor-v1');
       expect([figures.outdated, figureCell('extent', figures)?.notice]).toEqual([OUTDATED, OUTDATED]);
     });
@@ -478,6 +480,20 @@ describe('figures of a plan', () => {
       // What is still being read is not said to be unknown.
       useTissue.setState({ known: {} });
       expect(planFigures(showingOnly({ tumor: 'merged' }), all, volumes)).toEqual({});
+    });
+
+    it('says of a model of a simulated surface that it is not counted beside the tumors', () => {
+      const built = mesh('built', 'tumor', 3, { name: 'Tumor (from surface)', origin: 'simulation', source_method: 'manual' });
+      const first = initialPlanData([...all, built]);
+      const figures = planFigures(first, [...all, built], volumes);
+      const leftOut = '“Tumor (from surface)” is a model of a simulated surface. It is not counted as a tumor.';
+      expect(figures).toEqual({ extent: 0, residual: 25, leftOut });
+      expect([figureCell('extent', figures), figureCell('residual', figures)]).toEqual([{ text: '0%', notice: leftOut }, { text: '25.0 mL', notice: leftOut }]);
+      expect(figureCell('path', figures)).toBeNull();
+      const shown = (visible: boolean, ...ids: string[]) => updateStage(first, first.stages[0].id, (s) => ({ ...s, objects: s.objects.filter((o) => ids.includes(o.mesh_id)).map((o) => ({ ...o, visible })) }));
+      expect(planFigures(shown(false, 'tumor', 'second', 'built'), [...all, built], volumes).leftOut).toBeUndefined();
+      // On its own it is the tumor.
+      expect(planFigures(shown(true, 'edema', 'built'), [...all, built], volumes).leftOut).toBeUndefined();
     });
 
     it('asks for what the surfaces of a stored plan are made of, also of structures that are no tumor', async () => {

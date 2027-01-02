@@ -43,7 +43,7 @@ from neuroptra.services.placement import Placement
 from neuroptra.services.provenance import Provenance, trace
 from neuroptra.services.tables import csv_stream
 from neuroptra.services.values import IDENTITY, file_name, matrix, same_matrix
-from neuroptra.services.wording import ANATOMY, METHOD, NOTICE, VERSION_KIND, humanize
+from neuroptra.services.wording import ANATOMY, METHOD, NOTICE, VERSION_KIND, measurement
 from neuroptra.storage.vault import CaseVault
 
 _TYPES = {
@@ -737,7 +737,7 @@ def measurements_csv(db: Session, case: Case, plan: Plan) -> Download:
                 value.step,
                 "Result of an operation" if result else "Measurement",
                 f"{value.operation}: {value.label}" if result else value.label,
-                "" if result else humanize(value.kind),
+                "" if result else measurement(value.kind),
                 None if value.number is None else round(value.number, 4),
                 value.unit,
                 ANATOMY[value.simulated],

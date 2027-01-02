@@ -5,7 +5,7 @@ import type { ToolSolid } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { segmentDistance } from '@/lib/geometry/segments';
 import { solidIntervals } from '@/lib/surgery/chart';
-import { BRIDGE_MM, firstWall, limitedBite, reachBelow, type Bite } from '@/lib/surgery/depth';
+import { beside, BRIDGE_MM, firstWall, limitedBite, reachBelow, throughCapsule, type Bite } from '@/lib/surgery/depth';
 import { along, dist, dot, frameMatrix, multiply, normalize, scale, sub, transformPoint } from '@/lib/vec';
 import { aimAt, live } from '../engine/live';
 import type { Capsule, HalfSpace, PickHit } from '../engine/scene-renderer';
@@ -13,7 +13,7 @@ import { session } from '../session';
 import { applyBox, applyCorridor, clearAccess, corridorPath, placeBox, setBox, showCorridor, useSpineBox } from '../state/access';
 import { tissueOf, type Tissue } from '../state/anatomy';
 import { findMesh, useCase } from '../state/case';
-import { carve, drop, finish, isCarving, rest } from '../state/carving';
+import { carve, drop, finish, isCarving, notStoredOn, rest } from '../state/carving';
 import { drillReference, referenceSurface } from '../state/drill-reference';
 import { sayLocked } from '../state/edit';
 import { currentStage, stageObjectOf } from '../state/plan';
@@ -50,7 +50,7 @@ function contact(pane: ScenePane, x: number, y: number, targets: string[]): Cont
         const p = along(ray.origin, ray.direction, at + 1e-3);
         const hole = removed.find((c) => dist(p, onAxis(c, p)) < c.radius);
         if (!hole) break;
-        at = leaveCapsule(hole, ray.origin, ray.direction, at);
+        at = (throughCapsule(hole, ray.origin, ray.direction)?.[1] ?? at) + 1e-3;
         const q = along(ray.origin, ray.direction, at);
         normal = normalize(sub(onAxis(hole, q), q));
       }
@@ -74,19 +74,8 @@ function onAxis({ a, b }: Capsule, p: Vec3): Vec3 {
   const ab = sub(b, a);
   return along(a, ab, Math.min(1, Math.max(0, dot(sub(p, a), ab) / Math.max(dot(ab, ab), 1e-9))));
 }
-function leaveCapsule(c: Capsule, origin: Vec3, direction: Vec3, from: number): number {
-  let [low, high] = [from, from + 2 * c.radius + dist(c.a, c.b) + 1];
-  for (let i = 0; i < 24; i++) {
-    const middle = (low + high) / 2;
-    const p = along(origin, direction, middle);
-    if (dist(p, onAxis(c, p)) < c.radius) low = middle;
-    else high = middle;
-  }
-  return high + 1e-3;
-}
-
 type Range = [from: number, to: number];
-interface Found { surface: MeshData; clips: readonly { normal: Vec3; constant: number }[] }
+interface Found { surface: MeshData; /** What earlier presses have taken out of it and is not stored yet */ holes: Capsule[]; clips: readonly { normal: Vec3; constant: number }[] }
 interface Held {
   p: ToolPointer;
   last: Vec3 | null;
@@ -205,7 +194,7 @@ function structuresNow(pane: ScenePane, targets: string[]): Found[] {
   const items = pane.items();
   return currentStage().objects.flatMap(({ mesh_id, version_id, transform }) => {
     const surface = targets.includes(mesh_id) ? referenceSurface({ versionId: version_id, transform, resumed: false }) : 'failed';
-    return typeof surface === 'string' ? [] : [{ surface, clips: items.find((item) => item.id === mesh_id)?.clips ?? [] }];
+    return typeof surface === 'string' ? [] : [{ surface, holes: notStoredOn(mesh_id), clips: items.find((item) => item.id === mesh_id)?.clips ?? [] }];
   });
 }
 /** Whether what the aspirator touches, at a distance from the viewer, lies behind a gap. Only a gap that this press has found is one: the tool hollows out what it is held on, and thin edges hang over the pit. */
@@ -213,7 +202,7 @@ function behindGapFound(p: ScenePointer, at: number, found: Found[]): boolean {
   const wallAt = (x: number, y: number, beyond = 0): Range | null => {
     const { origin, direction } = p.pane.projection().rayAt(x, y);
     const isShown = ({ normal, constant }: Found['clips'][number], ends: Range): boolean => ends.some((t) => dot(normal, along(origin, direction, t)) + constant > 0);
-    return firstWall(found.flatMap(({ surface, clips }) => solidIntervals(surface, origin, direction).filter((ends) => ends[1] > beyond && clips.every((clip) => isShown(clip, ends)))));
+    return firstWall(found.flatMap(({ surface, holes, clips }) => beside(solidIntervals(surface, origin, direction), holes, origin, direction).filter((ends) => ends[1] > beyond && clips.every((clip) => isShown(clip, ends)))));
   };
   return isApart(p, [at, wallAt(p.x, p.y, at)?.[1] ?? at], wallAt);
 }

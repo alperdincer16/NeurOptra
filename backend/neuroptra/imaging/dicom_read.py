@@ -52,6 +52,7 @@ from neuroptra.imaging.dicom_stack import (
     FEWEST_SLICES,
     Layout,
     Stack,
+    are_told_apart,
     blocks,
     count_others,
     distances,
@@ -977,6 +978,14 @@ def _describe(
         "orientation_source": "header",
         ORIGINAL_FRAME: None if options.deidentify else middle.file.frame_of_reference,
     }
+    told_apart = are_told_apart(sets)
+    if not told_apart:
+        text = (
+            f"The series has {len(sets)} images at every position, and their numbers and acquisition times "
+            "do not say which of them belong together. They are shown as frames, but each frame can hold "
+            "slices of several volumes. Upload the original series if you have it."
+        )
+        warnings.append(DataWarning("unexplained_images", "warning", text))
     if b_values and max(b_values) > 0:
         metadata["b_values"] = list(weights)  # None where the file does not state it
         if vectors:
@@ -984,13 +993,15 @@ def _describe(
                 [round(-v[0], 4), round(-v[1], 4), round(v[2], 4)] if (v := frames[0].b_vector) else [0, 0, 0]
                 for frames in sets
             ]
-    elif len(sets) > 1:
+    elif len(sets) > 1 and told_apart:
         spacing, dynamic = _time_between(sets, tr)
         metadata["frame_spacing_s"] = spacing
         if not dynamic:
+            numbered = all(one[0].instance < later[0].instance for one, later in pairwise(sets))
+            order = " in the order of their numbers" if numbered else ""
             text = (
                 f"The series has {len(sets)} images at every position, and its header does not say how they "
-                "differ. They are shown as frames in the order of their numbers; this is not a time series."
+                f"differ. They are shown as frames{order}; this is not a time series."
             )
             warnings.append(DataWarning("unexplained_images", "warning", text))
 

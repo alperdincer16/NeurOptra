@@ -399,6 +399,18 @@ def test_every_kind_of_value_on_the_model_is_judged_alike(planned, kind):
     assert fits() == "No"
 
 
+def test_an_area_straight_across_an_outline_is_not_called_a_surface_area(planned):
+    """The workstation gives it where the surface inside an outline has an opening (tools/basic.ts)."""
+    edge = planned.data["stages"][1]["measurements"][1]
+    edge |= {"type": "image_area", "unit": "cm²", "mesh_transforms": [IDENTITY]}
+    for label, told in (("Area straight across", "Area straight across"), ("", "Area")):
+        edge["label"] = label
+        [row] = [row for row in table(planned) if row["Unit"] == "cm²" and row["Kind"] == "Measurement"]
+        assert (row["Label"], row["Type"]) == (told, "Area")
+        text = written(planned, "pdf", "measurements")
+        assert told in text and "Surface area" not in text and "Image area" not in text
+
+
 def test_an_exposure_is_judged_by_what_can_be_in_the_way_as_well(planned):
     """A bone that was put back covers the tumor again, which itself is as it was."""
     step = planned.data["stages"][1]

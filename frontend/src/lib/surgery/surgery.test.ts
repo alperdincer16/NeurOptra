@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { boundsOf, transformMesh, type MeshData, type Vec3 } from '@/lib/geometry/mesh';
 import { enclosedVolume, measureMesh, surfaceArea } from '@/lib/geometry/measure';
+import { NearestPoint, TriangleTree } from '@/lib/geometry/bvh';
+import { windingNumber } from '@/lib/geometry/intersections';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, icosphere, tube } from '@/lib/geometry/testing/shapes';
 import { solidProblems } from '@/lib/geometry/testing/inspect';
 import { checkSolidity, signedVolume } from '@/lib/geometry/audit';
 import type { ToolSolid } from '@/lib/geometry/contract';
-import { booleanMeshes, subtractTools } from '@/lib/geometry/cut';
+import { booleanMeshes, splitByPlane, subtractTools } from '@/lib/geometry/cut';
 import { add, along, cross, dist, dot, normalize, scale, sub, translation } from '@/lib/vec';
 import { chartFor, directionAt, fromChart, solidIntervals, toChart } from './chart';
 import { corridorSolids, nearestOnPath, retractTissue } from './corridor';
@@ -705,6 +707,17 @@ describe('resection', () => {
   });
 });
 
+describe('a small remnant of a tumor', () => {
+  it('fits its cavity as long as it was not moved, although its wall is a small part of that of the cavity', async () => {
+    // The uppermost 3 mm of a ball with a radius of 20 mm
+    const { front: cap, back: taken } = await splitByPlane(icosphere(20, 30), { normal: [0, 0, 1], constant: -17 });
+    expect(enclosedVolume(cap)! / 1000).toBeCloseTo(0.53, 1);
+    expect(surfaceArea(cap) * 0.5).toBeLessThan(surfaceArea(taken) * 0.1);
+    expect((await debulk(cap, 0.8, [taken])).apart).toEqual([]);
+    for (const mm of [-2, -0.4, -0.15, 0.15, 0.4, 2]) expect((await debulk(transformMesh(cap, translation([0, 0, mm])), 0.8, [taken])).apart, `${mm}`).toEqual([0]);
+  });
+});
+
 describe('the rim of a tumor in two parts that touch', () => {
   // A rim of 15 mm around a core of 9 mm that fills it: one tumor, in which the wall between both is no outside
   const ring = mergeMeshes([icosphere(15, 24), flipped(icosphere(9, 16))]);
@@ -727,6 +740,23 @@ describe('the rim of a tumor in two parts that touch', () => {
     // A core of 8 mm leaves a gap of 1 mm, so the walls on both sides of it are outside
     const apart = await debulk(mergeMeshes([ring, icosphere(8, 16)]), 2);
     expect(apart.removedMm3 / (ball(13) - ball(11) + ball(6))).toBeCloseTo(1, 1);
+  });
+  it('leaves nothing behind that lies deeper, also beside a cleft as narrow as the gap between two parts', async () => {
+    // 40 x 30 x 30 mm with a cavity elsewhere, and a cleft of 0.3 mm from the top to the middle
+    const split = await booleanMeshes(box([40, 30, 30], 8), box([0.3, 40, 20], 1, [0, 0, 10]), 'subtract');
+    const whole = mergeMeshes([split, flipped(icosphere(3, 5, [12, 0, -3]))]);
+    const { mesh, removedMm3 } = await debulk(whole, 4);
+    expect(checkSolidity(mesh).problem).toBeNull();
+    expect(removedMm3).toBeLessThan(32 * 22 * 22 - ball(7));
+    const [before, left, near] = [new TriangleTree(whole), new TriangleTree(mesh), new NearestPoint()];
+    const [behind, deep]: Vec3[][] = [[], []];
+    for (let x = -19; x < 20; x += 1.3) for (let y = -14; y < 15; y += 1.3) for (let z = -14; z < 15; z += 1.3) {
+      if (windingNumber(before, x, y, z) < 1 || before.nearest(x, y, z, near).squaredDistance < 4.6 ** 2) continue;
+      deep.push([x, y, z]);
+      if (windingNumber(left, x, y, z) > 0) behind.push([x, y, z]);
+    }
+    expect(deep.length).toBeGreaterThan(3000);
+    expect(behind).toEqual([]);
   });
 });
 

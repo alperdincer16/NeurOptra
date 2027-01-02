@@ -211,7 +211,7 @@ export function shareGone(original: number, residual: number): number {
  * All figures are in the size that was reconstructed: a tumor that somebody has made smaller by hand
  * is not resected. `needed` and `unread` are what has to be measured and read for figures that lack.
  */
-export function resections(data: PlanData, stage: PlanStage, sizes: Record<string, Size>): { rows: Resection[]; needed: Placed[]; unread: ReturnType<typeof tumorsLeft>['unread'] } {
+export function resections(data: PlanData, stage: PlanStage, sizes: Record<string, Size>): { rows: Resection[]; needed: Placed[] } & Pick<ReturnType<typeof tumorsLeft>, 'unread' | 'leftOut'> {
   const needed: Placed[] = [];
   const sized = ({ object }: Part): Size | null => {
     const reconstructed = { ...object, transform: IDENTITY };
@@ -219,7 +219,7 @@ export function resections(data: PlanData, stage: PlanStage, sizes: Record<strin
     if (!isComplete(size)) needed.push(reconstructed);
     return size;
   };
-  const { groups, unread } = tumorsLeft(data, stage, useCase.getState().meshes);
+  const { groups, unread, leftOut } = tumorsLeft(data, stage, useCase.getState().meshes);
   const rows = groups.map((group): Resection => {
     const { tumors: [tumor, ...others], start, left, why } = group;
     const [began, remain] = [start, left].map((parts) => parts && parts.map((part) => ({ size: sized(part), scale: part.scale })));
@@ -239,7 +239,7 @@ export function resections(data: PlanData, stage: PlanStage, sizes: Record<strin
       ...([...(began ?? []), ...(remain ?? [])].some(({ size }) => size?.onlyHere) && { onlyHere: true }),
     };
   });
-  return { rows, needed, unread };
+  return { rows, needed, unread, leftOut };
 }
 
 // --------------------------------------------------------------- deviation

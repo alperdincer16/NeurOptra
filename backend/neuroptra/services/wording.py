@@ -78,6 +78,11 @@ def humanize(key: str) -> str:
     return text[:1].upper() + text[1:]
 
 
+def measurement(kind: str) -> str:
+    """As the workstation calls it: not every area in a plane was drawn on an image."""
+    return "Area" if kind == "image_area" else humanize(kind)
+
+
 def structure(key: str) -> str:
     info = engine.structure(key)
     return info.label if info else humanize(key)

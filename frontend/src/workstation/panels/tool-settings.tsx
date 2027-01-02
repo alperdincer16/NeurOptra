@@ -8,14 +8,14 @@ import type { StageObject } from '@/lib/api/types';
 import type { SculptBrush, SelectionMode } from '@/lib/geometry/contract';
 import { formatCount, formatMeasure, formatPercent, formatVolume } from '@/lib/format';
 import { incisionPreset, INCISIONS } from '@/lib/surgery/presets';
-import { isIdentity, pathLength, rotationAbout, scale, translation } from '@/lib/vec';
+import { isIdentity, rotationAbout, scale, translation } from '@/lib/vec';
 import { applyBox, applyCorridor, clearAccess, corridorPath, corridorSize, corridorTargets, currentCorridor, isLevelwise, placeBox, resizeCorridor, setBox, showCorridor, spineTargets, useSpineBox } from '../state/access';
 import { tissueOf } from '../state/anatomy';
 import { useCarving } from '../state/carving';
 import { findMesh, useCase } from '../state/case';
 import { applyCut, cancelCut, showCut, useCut } from '../state/cut';
 import { changeSelection, editable, sayLocked, setSelection, useEdit } from '../state/edit';
-import { applyOutline, coveredBy, heldOpenBy, isOnlyCut, lastIncision, lockedLayers, reflectLastIncision, refreshOutline, setDraft, useOutline, usesPreset, type OutlineTool } from '../state/outline';
+import { applyOutline, coveredBy, heldOpenBy, isOnlyCut, lastIncision, lengthOf, lockedLayers, reflectLastIncision, refreshOutline, setDraft, useOutline, usesPreset, type OutlineTool } from '../state/outline';
 import { PLAYING, runOperation, useBusy } from '../state/operations';
 import { usePlan, useStage } from '../state/plan';
 import { lockedAround, objectsOf, removalStep, resect, scalpFlaps, SPINE_LABELS, tissueAround } from '../state/surgery';
@@ -269,7 +269,7 @@ function OutlineActions({ tool, label, idle, closed }: { tool: OutlineTool; labe
           {covers.map((c) => <p key={c.meshId}>{formatPercent(c.share)} of the outline lies under {c.name}{c.closed ? ', still closed' : ''}.</p>)}
         </Banner>
       )}
-      {mine && mine.line.length > 1 && !(tool === 'dura' && mine.line.length < 12) && <Pair label={closed ? 'Circumference' : 'Length on the surface'}><span className="num text-xs">{formatMeasure(pathLength(closed ? [...mine.line, mine.line[0]] : mine.line), 'mm')}</span></Pair>}
+      {mine && mine.line.length > 1 && !(tool === 'dura' && mine.line.length < 12) && <Pair label={closed ? 'Circumference' : 'Length on the surface'}><span className="num text-xs">{formatMeasure(lengthOf(mine), 'mm')}</span></Pair>}
       <div className="mt-1 flex gap-1.5">
         <Apply variant="primary" className="flex-1" disabled={!ready || working} onClick={() => void applyOutline()}>{label}</Apply>
         <Button size="sm" disabled={!mine} onClick={() => setDraft(null)}>Clear</Button>

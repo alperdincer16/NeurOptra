@@ -42,6 +42,8 @@ export type Figures = Partial<Record<FigureKey, number>> & {
    * much it is, and figures that an update of the steps can change: what to tell the person.
    */
   inexact?: Partial<Record<FigureKey, string[]>>;
+  /** Models that the last step shows as tumors and that extent and residual leave out: what to tell the person */
+  leftOut?: string;
   /** Steps of the plan are out of date: what to tell the person */
   outdated?: string;
 };
@@ -71,8 +73,8 @@ export function formatFigure(key: FigureKey, figures: Figures): string | null {
  */
 export function figureCell(key: FigureKey, figures: Figures): { text: string; notice: string | null } | null {
   const text = formatFigure(key, figures);
-  const replaced = figures.replacedTumors && (key === 'extent' || key === 'residual');
-  const notice = [...(figures.inexact?.[key] ?? []), ...(replaced ? [REPLACED_NOTICE] : [])].join(' ') || null;
+  const ofTumors = key === 'extent' || key === 'residual';
+  const notice = [...(figures.inexact?.[key] ?? []), ...(ofTumors && figures.replacedTumors ? [REPLACED_NOTICE] : []), ...(ofTumors && figures.leftOut ? [figures.leftOut] : [])].join(' ') || null;
   return text === null && !notice ? null : { text: text ?? '–', notice };
 }
 
@@ -191,7 +193,8 @@ export function planFigures(data: PlanData, meshes: Mesh[], volumeOf: VolumeOf, 
     const volume = volumeOf(surface);
     return sum === null || volume === null ? null : sum + volume / scale;
   }, 0);
-  const { groups } = tumorsLeft(data, last, meshes);
+  const { groups, leftOut } = tumorsLeft(data, last, meshes);
+  if (leftOut) figures.leftOut = leftOut;
   for (const group of groups) {
     const [began, left] = [volumeIn(group.start), volumeIn(group.left)];
     original = original === null || began === null ? null : original + began;
