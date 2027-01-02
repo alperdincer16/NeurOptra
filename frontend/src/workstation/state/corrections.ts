@@ -91,7 +91,9 @@ export function newer(known: Mesh, listed: Mesh): Mesh {
   if (Date.parse(listed.updated_at) < Date.parse(known.updated_at)) return known;
   if (!unsure.has(known.id) || listed.current_version.id === known.current_version.id) return listed;
   withheld.add(known.id);
-  return { ...listed, current_version: known.current_version, updated_at: known.updated_at };
+  // What the list says about the place of its own current version says nothing about this one.
+  const left_behind = listed.left_behind_ids?.includes(known.current_version.id) ?? known.left_behind;
+  return { ...listed, current_version: known.current_version, left_behind, outdated: left_behind || listed.outdated, updated_at: known.updated_at };
 }
 
 /** Notes in `replaced` what saving made the reconstruction of a structure. */
@@ -280,8 +282,10 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
       wanted();
       const version = await change(mesh, (base) => api.meshes.addVersion(mesh.id, { kind: 'edited', label: info.label, plan_id: null, parent_version_id: parent, base_version_id: base }, bytes), () => checksum(bytes), gone);
       const now = findMesh(mesh.id) ?? mesh;
+      // When an earlier answer got lost, the case had it already. Nothing has changed then, and the next list is not older than this.
+      const updated_at = now.current_version.id === version.id ? now.updated_at : later(mesh.updated_at, version.created_at);
       const reconstructions = [...new Set([...now.reconstruction_ids, version.id])];
-      stored(new Map([[id, version.id]]), () => took({ ...withSurface(now, version), reconstruction_ids: reconstructions, version_count: mesh.version_count + 1, updated_at: later(mesh.updated_at, version.created_at) }, gone));
+      stored(new Map([[id, version.id]]), () => took({ ...withSurface(now, version), reconstruction_ids: reconstructions, version_count: mesh.version_count + 1, updated_at }, gone));
       // The server answered with the version only. Without the exact record nothing is wrong, only the count of versions.
       await look(mesh.id).catch(() => undefined);
     } else {

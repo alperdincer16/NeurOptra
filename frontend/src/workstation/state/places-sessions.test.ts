@@ -15,7 +15,7 @@ import { baseVersion, commitCorrection, defineOperation, runOperation, updateFol
 import { noteOf } from './places';
 import { changeData, changePlan, currentStage, planData, redo, undo, uploaded, usePlan } from './plan';
 import { duplicateStage, insertStage, removeStage } from './plan-data';
-import { closeWindow, note, open, otherPlan, startWorking } from './saving.fixtures';
+import { closeWindow, networkDown, note, open, otherPlan, startWorking } from './saving.fixtures';
 import { loadPlan, showPlan } from './show-plan';
 import { memory, nameIn, said, server, shape, they } from './stand-in.fixtures';
 import { resetToReconstruction, restoreVersion } from './mesh-tools';
@@ -108,6 +108,16 @@ const ACTIONS: Record<string, (which: number) => unknown> = {
   },
   'remove a piece': (which) => objects(true).length && removeObject(one(objects(true), which)!.mesh_id),
   save: store,
+  /** The connection breaks when the server has done what the first request of saving asks for. */
+  'lose an answer': async () => {
+    server.state.after = (request) => {
+      if (!/^(POST|PUT)/.test(request)) return;
+      server.state.after = null;
+      return networkDown();
+    };
+    await save();
+    server.state.after = null;
+  },
   /** From here on, pieces are stored without the surface that they were made from, as long as the server is not updated. */
   'use an older server': () => void (server.state.older = true),
   'update the server': async () => { await store(); server.state.older = false; await openStored(usePlan.getState().meta.id!); },
@@ -205,6 +215,8 @@ describe('what is said about the places of surfaces is true', () => {
     ['for one that was cut again, and of which only the changed shape was stored since', 'cut a piece, save, move to 30, build, take the tumor, update, sculpt a piece 0, add a step, go to step 1, delete the step, open, move to 0'],
     ['for the same one in the window in which that was stored', 'cut a piece, save, move to 30, build, take the tumor, update, sculpt a piece 0, add a step, go to step 1, delete the step, save, move to 0'],
     ['for a copy of a copy of a piece from before the plan was opened', 'cut a piece, open, move to 60, copy 1, copy 2'],
+    ['for a correction that the server has stored without an answer', 'correct, lose an answer, save, move to 30, move to 0'],
+    ['for one of which that is not known yet when there is a new surface', 'move to 60, correct, lose an answer, build, save, move to 0'],
     ['for a piece that does not tell where it was cut, from a surface that a later step keeps', 'use an older server, cut, move to 30, build, cut a piece, open, update the server'],
     ['for one that does not, in a plan that is kept as another one', 'use an older server, cut a piece, update the server, move to 60, build, keep as another plan'],
   ])('%s', async (_what, session) => {
