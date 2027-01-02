@@ -250,6 +250,40 @@ describe('what a measurement in 3D was taken on', () => {
       patch.mockRestore();
     });
 
+    it('waits for the reconstructed surface if the area depends on it, and takes no more points then', async () => {
+      const patch = vi.spyOn(SURFACE_PATHS, 'patch').mockReturnValue({ areaMm2: 798, outline: OUTLINE });
+      const area = tool('area');
+      const read: ((isOpen: boolean) => void)[] = [];
+      const prepare = vi.spyOn(SURFACE_PATHS, 'prepareOutline').mockImplementation(() => new Promise((resolve) => void read.push(resolve)));
+      const answer = async (isOpen: boolean) => { read.at(-1)!(isOpen); await new Promise((resolve) => setTimeout(resolve)); };
+      draw();
+      area.key!({ key: 'Enter' } as KeyboardEvent);
+      area.down!(on3d('brain', [90, 90, 90]));
+      area.move!(on3d('brain', [95, 90, 90]), 5, 5);
+      area.key!({ key: 'Backspace' } as KeyboardEvent);
+      expect([patch.mock.calls.length, currentStage().measurements.length]).toEqual([0, 0]);
+      await answer(true);
+      expect(patch.mock.calls).toEqual([['brain', OUTLINE]]);
+      expect(currentStage().measurements).toHaveLength(1);
+
+      // Given up in the meantime, by the user or because the case was left
+      draw();
+      area.key!({ key: 'Escape' } as KeyboardEvent);
+      await answer(true);
+      draw();
+      await answer(false);
+      expect([patch.mock.calls.length, currentStage().measurements.length]).toEqual([1, 1]);
+
+      // Read before the outline is closed: nothing to wait for
+      for (const point of OUTLINE) area.down!(on3d('brain', point));
+      await answer(true);
+      area.key!({ key: 'Enter' } as KeyboardEvent);
+      expect(currentStage().measurements).toHaveLength(2);
+      expect(prepare).toHaveBeenCalledTimes(4);
+      patch.mockRestore();
+      prepare.mockRestore();
+    });
+
     it('gives the area straight across it where that of the surface cannot be told, under its own name and with the reason', () => {
       const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
       const patch = vi.spyOn(SURFACE_PATHS, 'patch');
@@ -257,7 +291,7 @@ describe('what a measurement in 3D was taken on', () => {
         ['open', 'The surface inside this outline has an opening or an edge, or it goes on beside the outline'],
         ['deep', 'The surface inside this outline goes deeper than 60 mm'],
         ['folded', 'The surface inside this outline folds back beneath itself'],
-        ['ring', 'This outline runs around the structure like a ring'],
+        ['ring', 'This outline runs around the structure like a ring, or across the rim of a cavity'],
       ] as const) {
         patch.mockReturnValue({ outline: OUTLINE, across });
         draw();

@@ -131,7 +131,12 @@ function stillUnder(under: Under): StageObject | null {
  * `under` says for every point set in 3D what it lies on, and `mesh` is the structure a path or an outline stays on.
  * `drawn` counts the points that the pointer has added since the button was pressed.
  */
-let draft: { tool: string; points: Vec3[]; under: Under[]; on: 'slice' | '3d'; mesh: string | null; hover: Vec3 | null; drawn: number } | null = null;
+interface Draft {
+  tool: string; points: Vec3[]; under: Under[]; on: 'slice' | '3d'; mesh: string | null; hover: Vec3 | null; drawn: number;
+  /** As long as something is read that the area depends on. An outline drawn in one go can be closed before that is there. */
+  reading?: Promise<void>; closed?: boolean;
+}
+let draft: Draft | null = null;
 export const cancelDraft = (): boolean => {
   if (!draft) return false;
   draft = null;
@@ -195,12 +200,18 @@ const WHY: Record<Across, string> = {
   open: 'The surface inside this outline has an opening or an edge, or it goes on beside the outline',
   deep: `The surface inside this outline goes deeper than ${DEEP_MM} mm`,
   folded: 'The surface inside this outline folds back beneath itself',
-  ring: 'This outline runs around the structure like a ring',
+  ring: 'This outline runs around the structure like a ring, or across the rim of a cavity',
 };
 
 function finish(): void {
   if (!draft) return;
-  const { tool, points, on, mesh, under } = draft;
+  const mine = draft;
+  if (mine.reading) {
+    if (!mine.closed) void mine.reading.then(() => { mine.closed = false; if (draft === mine) finish(); });
+    mine.closed = true;
+    return;
+  }
+  const { tool, points, on, mesh, under } = mine;
   const touched = under.map(stillUnder);
   // An undo or another step in between: a number from points on a shape that is no longer shown would describe nothing.
   if (touched.includes(null)) {
@@ -258,8 +269,13 @@ for (const id of ['distance', 'angle', 'path', 'area']) {
         toast.info('This follows the surface of a structure', { description: 'A clip plane has cut through it here. Click on its surface, or measure on the slices.' });
         return true;
       }
+      if (draft?.closed) return true;
       if (!draft || draft.on !== p.on || draft.tool !== id) draft = { tool: id, points: [], under: [], on: p.on, mesh: p.on === '3d' ? (p.hit?.id ?? null) : null, hover: null, drawn: 0 };
       draft.drawn = 0;
+      if (id === 'area' && draft.mesh && !draft.points.length) {
+        const mine = draft;
+        mine.reading = SURFACE_PATHS.prepareOutline(draft.mesh)?.then((isOpen) => { mine.reading = undefined; if (!isOpen && draft === mine) draft = null; });
+      }
       // Picking the second point on another structure is fine for lines, but a path stays on one surface.
       if (strays(p)) return true;
       if (p.clicks > 1 && NEED[id] === Infinity) return finish();
@@ -270,7 +286,7 @@ for (const id of ['distance', 'angle', 'path', 'area']) {
     },
     move(p) {
       const found = spot(p);
-      if (!draft || !found) return;
+      if (!draft || draft.closed || !found) return;
       // Dragging draws freehand for outlines, and stretches the line for distances.
       if (id === 'area' || id === 'path') {
         const spacing = p.on === 'slice' ? (p.pane.plane()?.mmPerPixel ?? 1) * 4 : p.pane.projection().mmPerPixel(found.at) * 6;
@@ -289,13 +305,13 @@ for (const id of ['distance', 'angle', 'path', 'area']) {
       } else if (draft && id === 'area' && draft.drawn > 14) finish(); // drawn in one go; an outline of clicks is closed by the user
     },
     hover(p) {
-      if (!draft?.points.length) return;
+      if (!draft?.points.length || draft.closed) return;
       draft.hover = p.on === draft.on ? pointOf(p) : null;
       redrawOverlays();
     },
     key(event) {
       if (event.key === 'Enter') return finish(), true;
-      if (event.key === 'Backspace' && draft) {
+      if (event.key === 'Backspace' && draft && !draft.closed) {
         draft.points.pop();
         draft.under.pop();
         if (!draft.points.length) draft = null;

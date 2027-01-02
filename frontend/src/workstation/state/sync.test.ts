@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
 import { stageObject } from './anatomy';
 import { findMesh, useCase } from './case';
-import { baseVersion, canCorrect, commitCorrection, pending, useBusy } from './operations';
+import { removeObject } from './objects';
+import { baseVersion, canCorrect, commit, commitCorrection, pending, useBusy } from './operations';
 import { addMesh, addVersion, changeData, changeStage, currentStage, isSimulated, localVersions, redo, undo, usePlan } from './plan';
-import { adoptMeshes, initialPlanData, insertStage, referencedIds } from './plan-data';
+import { adoptMeshes, initialPlanData, insertStage, referencedIds, removeStage } from './plan-data';
 import { closeWindow, craniotomy, names, networkDown, note, open, otherPlan, planId, shown, startWorking, status, storedData } from './saving.fixtures';
 import { asked, server, shape, they } from './stand-in.fixtures';
 import { chooseCorrection, leavePlan, reloadPlan, save, saveAsBranch } from './sync';
@@ -54,6 +55,34 @@ describe('saving', () => {
     expect([...server.versions.values()].map((v) => v.shape).sort()).toEqual(['flap', 'opening', 'skull', 'turned']);
     const flap = stored.stages[0].objects[1];
     expect([server.versions.get(flap.version_id)!.shape, server.versions.get(flap.flap!.rest_version_id)!.shape]).toEqual(['turned', 'flap']);
+  });
+
+  it.each<[string, string | null, Record<string, string | null>]>([
+    ['only as it was later', null, { A: 'Tumor', B: 'A', C: 'B', D: 'A' }],
+    ['not at all any more', 'A', { B: 'Tumor', C: 'B', D: 'Tumor' }],
+    ['not at all any more, but the one behind it', 'B', { A: 'Tumor', C: 'A', D: 'A' }],
+  ])('stores the pieces of a piece that the plan needs %s', async (_what, removed, expected) => {
+    const PART = { structure: 'tumor', group: 'Tumor', color: '#ffffff', opacity: 1, label: 'Separated' };
+    await open(server.anatomy('tumor', 'Tumor'));
+    const idOf = (name: string) => currentStage().objects.find((o) => findMesh(o.mesh_id)?.name === name)!.mesh_id;
+    const separate = (from: string, rest: string, name: string) => commit('separate', { label: 'Separate', changes: [{ meshId: from, mesh: shape(rest) }], created: [{ ...PART, name, parentMeshId: from, partOf: from, mesh: shape(name) }] });
+    server.state.before = () => networkDown();
+    await separate('tumor', 'half', 'A');
+    await separate(idOf('A'), 'rest', 'B');
+    await separate(idOf('B'), 'rest of B', 'C');
+    await separate(idOf('A'), 'rest of the rest', 'D');
+    if (removed) await removeObject(idOf(removed));
+    const made = currentStage().id;
+    await save();
+    expect(status()).toBe('failed');
+    // The step that follows shows all of them, but not what was there in between.
+    changeData('Add step', (data) => insertStage(data, made, 'Next', 'custom'));
+    changeData('Delete step', (data) => removeStage(data, made));
+    server.state.before = null;
+    await save();
+    expect(status()).toBe('saved');
+    const wholes = Object.fromEntries([...server.meshes.values()].map(({ name, parent_mesh_id: from }) => [name, from && server.meshes.get(from)!.name]));
+    expect(wholes).toEqual({ Tumor: null, ...expected });
   });
 
   it('takes a stored correction back in the case when it is undone', async () => {

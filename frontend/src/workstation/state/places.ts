@@ -4,15 +4,15 @@
  * itself here: what the case says of a structure (`Mesh.left_behind`) holds for the surface that it has now, and for a piece
  * that a plan has made, it holds for the first version. An updated step cuts the piece again, from another surface.
  */
-import type { Mesh } from '@/lib/api/types';
-import { placeNote, placesItself, type PlaceNote } from './alignment';
+import type { Mesh, PlanStage } from '@/lib/api/types';
+import { outdatedNote, placeNote, placesItself, type PlaceNote } from './alignment';
 import { findMesh, fromImages, useCase } from './case';
 import { finalId } from './ids';
 import { beganWith } from './kept';
-import { currentStage, lineage, localVersions, uploaded } from './plan';
+import { currentStage, lineage, localVersions, planData, uploaded } from './plan';
 
 /** The structure that a piece was made from, by the version of it. Of a piece of a piece, that can be known of the one from the images only. */
-function madeFrom(piece: Mesh, from: string): Mesh | undefined {
+function wholeOf(piece: Mesh, from: string): Mesh | undefined {
   const root = fromImages(piece);
   return root?.reconstruction_ids.includes(from) ? root : findMesh(piece.parent_mesh_id ?? '');
 }
@@ -20,7 +20,7 @@ function madeFrom(piece: Mesh, from: string): Mesh | undefined {
 export function isLeftBehind(mesh: Mesh, versionId: string): boolean {
   for (const id of lineage(versionId)) {
     const { from } = localVersions.get(id) ?? uploaded.get(id) ?? {};
-    const whole = from && madeFrom(mesh, finalId(from));
+    const whole = from && wholeOf(mesh, finalId(from));
     if (whole) return isLeftBehind(whole, from);
     if (id === mesh.current_version.id) return mesh.left_behind || goesWithWhole(mesh);
     // What was made here since the case was read is not in this list.
@@ -28,13 +28,24 @@ export function isLeftBehind(mesh: Mesh, versionId: string): boolean {
   }
   return goesWithWhole(mesh);
 }
+/** What the steps of a plan tell of the surface that a piece was made from: the version that the operation began with which made the piece, or this version of it. */
+export function madeFromInPlan({ id, parent_mesh_id: from }: Mesh, versionId?: string, stages: readonly PlanStage[] = planData().stages): string | undefined {
+  for (const { operations, objects } of stages) {
+    const made = operations.find(({ changes }) => changes.some((change) => change.mesh_id === id && !change.before_version_id && (!versionId || change.after_version_id === versionId)));
+    if (made) return made.changes.find((change) => change.mesh_id === from)?.before_version_id ?? objects.find((o) => o.mesh_id === from)?.version_id;
+  }
+  return undefined;
+}
 /**
- * For a piece that does not tell where it was cut. That is so if it was stored by a workstation from before pieces kept it,
- * and its structure had been built in several places by then. It counts as made from what the plan began with.
+ * For a piece that does not tell where it was cut. That is so if nobody knew it when the piece was stored, and its structure
+ * had been built in several places by then. It counts as made from what the plan tells, and otherwise from what that began with.
  */
 function goesWithWhole(piece: Mesh): boolean {
   const root = fromImages(piece);
-  return !!root && root.id !== piece.id && !placesItself(piece) && isLeftBehind(root, beganWith(root));
+  if (!root || root.id === piece.id || placesItself(piece)) return false;
+  let from: string | undefined;
+  for (let one: Mesh | undefined = piece; one && one.id !== root.id; one = findMesh(one.parent_mesh_id ?? '')) from = madeFromInPlan(one);
+  return isLeftBehind(root, from ?? beganWith(root));
 }
 /** The version of a structure that counts: `versionId`, or the one that the current step shows if nothing is said. */
 const shownVersion = (mesh: Mesh, versionId?: string | null): string => versionId ?? currentStage().objects.find((o) => o.mesh_id === mesh.id)?.version_id ?? beganWith(mesh);
@@ -54,3 +65,5 @@ export function noteOf(mesh: Mesh, versionId?: string | null): PlaceNote | null 
   const { segmentations, series } = useCase.getState();
   return placeNote(pieceAs(mesh, versionId), sourceOf(mesh, versionId), segmentations, series);
 }
+/** Whether it is older than its mask or than the place of its series. `noteOf` says first that a series is not aligned, and then nothing of this. */
+export const ageOf = (mesh: Mesh, versionId?: string | null): PlaceNote | null => outdatedNote(pieceAs(mesh, versionId), sourceOf(mesh, versionId));

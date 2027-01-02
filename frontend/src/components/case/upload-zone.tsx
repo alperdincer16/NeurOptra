@@ -170,7 +170,7 @@ export function Review({ item, series, selection, onAdd, onDone, over }: { item:
           onChange={setDeidentify}
           label="Remove identifying header fields"
           description={deidentify
-            ? 'Only technical fields are kept. Names, dates, hospital numbers and free text are removed from the headers during the import, and only known technical words stay in the names of series and structures. Text burned into the images stays, and so does a face that can be reconstructed from the scan.'
+            ? 'Only technical fields are kept. Names, dates, hospital numbers and free text are removed from the headers during the import, and only known technical words and a side such as L or R stay in the names of series and structures. Text burned into the images stays, and so does a face that can be reconstructed from the scan.'
             : 'The files are stored as they are, with everything their headers say about the patient.'}
         />
         <div className="grid grid-cols-1 content-start gap-4 sm:grid-cols-2">

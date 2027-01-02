@@ -157,10 +157,11 @@ archived while a job is still working in it, so that nothing is added to it afte
   `middleware.py`
 - **De-identification** is on by default, and an institution can enforce it. In DICOM files, only
   attributes from a list of technical ones stay; everything else, also what is private or unknown, goes.
-  Descriptions are reduced to technical words, and the unique numbers are replaced. Free text in NIfTI and
-  NRRD headers is removed. The names of the files are replaced as soon as the import has used them or the upload
-  is given up. The stored original is the cleaned file. Text that is burned into the image and
-  **the face in a thin scan of the head stay**; the import warns about both where it can.
+  Descriptions are reduced to technical words from a list and to a side that is written as a letter between two of
+  them (L, R, lt, rt, lh, rh), and the unique numbers are replaced. Free text in NIfTI and NRRD headers is
+  removed. The names of the files are replaced as soon as the import has used them or the upload is given up. The
+  stored original is the cleaned file. Text that is burned into the image and **the face in a thin scan of the head
+  stay**; the import warns about both where it can.
   `imaging/dicom_deid.py`, `imaging/nifti.py`
 
 ### Audit trail

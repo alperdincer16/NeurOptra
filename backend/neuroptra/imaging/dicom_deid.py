@@ -142,7 +142,7 @@ def _clean_text(element: DataElement, keyword: str) -> bool:
     """Reduces a text attribute to what is safe. False if it has to go."""
     text = str(element.value or "")
     if keyword in _TEXT_CLEANED:
-        element.value = clean_name(text)[:64]
+        element.value = clean_name(text, 64)
     elif keyword == "ContrastBolusAgent":
         # Often typed in by hand, together with a dose, a remark or a name
         given = agent_given(text)

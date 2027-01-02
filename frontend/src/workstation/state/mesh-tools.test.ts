@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
-import type { Case, Matrix4Elements, MeshVersion, Segmentation, Series, Vec3 } from '@/lib/api/types';
+import type { Case, Matrix4Elements, Mesh, MeshVersion, Segmentation, Series, Vec3 } from '@/lib/api/types';
 import { decodeMesh, encodeMesh } from '@/lib/geometry/codec';
 import { GeometryError } from '@/lib/geometry/contract';
 import { enclosedVolume } from '@/lib/geometry/measure';
@@ -16,7 +16,7 @@ import { session } from '../session';
 import { useCase } from './case';
 import { cancelCut, previewCut, useCut } from './cut';
 import { editable, setSelection, useEdit } from './edit';
-import { addStep, openBench, place, shownIn, showStep } from './edit.fixtures';
+import { addStep, openBench, place, shownIn, showStep, structure } from './edit.fixtures';
 import { measureObject, useMeasures } from './measures';
 import { checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, mergeMeshes, remeshMesh, repairMesh, restoreVersion, smoothMesh, surfaceToMask, thickenMesh } from './mesh-tools';
 import { changeObject, changeStage, currentStage, undo, usePlan } from './plan';
@@ -576,6 +576,71 @@ describe('combining with a structure that is hidden and was never loaded', () =>
     expect(toast.warn).not.toHaveBeenCalled();
     expect(shownIn(stage.id, 'nodule')).toBeUndefined();
     expect(volume(stored(stage.id, 'brain'))).toBeCloseTo(volume(brain) + volume(nodule), 2);
+  });
+});
+
+describe('two structures of which only one lies where it belongs', () => {
+  const MOVED = { segmentation_id: 'mask', outdated: true, left_behind: true, left_behind_ids: ['nodule-v1'] };
+  const tools = { merge: mergeMeshes, union: (id: string) => combineMeshes(id, 'union'), subtract: (id: string) => combineMeshes(id, 'subtract'), intersect: (id: string) => combineMeshes(id, 'intersect') };
+  const both = async (...more: Partial<Mesh>[]) => {
+    await openBench({ tumor: icosphere(10, 8), nodule: icosphere(4, 8, [0, 0, 15]) }, ['tumor', 'nodule'].map((id, i) => structure(id, more[i])));
+    return addStep('Surgery');
+  };
+  const versions = (stageId: string) => ['tumor', 'nodule'].map((id) => shownIn(stageId, id)?.version_id);
+  afterEach(() => useCase.setState({ segmentations: [], series: [] }));
+
+  it.each(Object.entries(tools))('do not become one, and the message says what to do: %s', async (_what, tool) => {
+    const stage = await both({}, MOVED);
+    for (const [selected, other] of [['tumor', 'nodule'], ['nodule', 'tumor']]) {
+      setView({ selectedMesh: selected });
+      await tool(other);
+      expect(toast.warn).toHaveBeenLastCalledWith('“Nodule” is not in the right place', {
+        description: '“Tumor” is, so these two cannot be combined. Its series was moved after it was made or imported, so it lies where the series lay before. Create the surface again in Segment.', durationMs: 12_000,
+      });
+      expect(versions(stage.id)).toEqual(['tumor-v1', 'nodule-v1']);
+    }
+  });
+
+  /** The nodule was drawn on a CT that is not aligned, or of which nothing says so */
+  const unaligned = async (severity: 'warning' | 'info') => {
+    const stage = await both({}, { segmentation_id: 'mask' });
+    useCase.setState({ segmentations: [{ id: 'mask', series_id: 'ct' } as Segmentation], series: [{ id: 'ct', warnings: [{ code: 'unregistered', severity, message: 'Register it first.' }] } as unknown as Series] });
+    setView({ selectedMesh: 'tumor' });
+    return stage;
+  };
+
+  it('also where its series is not aligned', async () => {
+    const stage = await unaligned('warning');
+    await mergeMeshes('nodule');
+    expect(toast.warn).toHaveBeenCalledExactlyOnceWith('“Nodule” is not in the right place', { description: '“Tumor” is, so these two cannot be combined. The structure was drawn on a series that is not aligned. Register it first.', durationMs: 12_000 });
+    expect(versions(stage.id)).toEqual(['tumor-v1', 'nodule-v1']);
+  });
+
+  it.each(Object.entries(tools))('become one only after a question where nothing confirms the place: %s', async (what, tool) => {
+    const stage = await unaligned('info');
+    // What they share is needed for an intersection.
+    await session().meshes.put('nodule-v1', icosphere(4, 8, [0, 0, what === 'merge' ? 15 : 12]));
+    await tool('nodule');
+    expect(versions(stage.id)).toEqual(['tumor-v1', 'nodule-v1']);
+    const verb = { merge: 'Merge', union: 'Unite', subtract: 'Subtract', intersect: 'Intersect' }[what]!;
+    expect(toast.warn).toHaveBeenCalledExactlyOnceWith('“Nodule” may not be in the right place', {
+      description: 'The structure was drawn on a series that may not be aligned with the reference series. Register it first. The result would not show that any more.', durationMs: 12_000,
+      action: { label: `${verb} anyway`, run: expect.any(Function) as () => void },
+    });
+    // These two, whatever is selected by then
+    setView({ selectedMesh: 'nodule' });
+    vi.mocked(toast.warn).mock.lastCall![1]!.action!.run();
+    await vi.waitFor(() => expect(shownIn(stage.id, 'tumor')!.version_id).not.toBe('tumor-v1'));
+    expect(shownIn(stage.id, 'nodule')?.version_id).toBe(what === 'merge' ? undefined : 'nodule-v1');
+    expect(toast.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('become one where both lie at the former place', async () => {
+    const stage = await both({ ...MOVED, left_behind_ids: ['tumor-v1'] }, MOVED);
+    setView({ selectedMesh: 'tumor' });
+    await mergeMeshes('nodule');
+    expect(toast.warn).not.toHaveBeenCalled();
+    expect(shownIn(stage.id, 'nodule')).toBeUndefined();
   });
 });
 

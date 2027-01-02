@@ -8,10 +8,12 @@ import type { MeshData } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, icosphere, randomizer } from '@/lib/geometry/testing/shapes';
 import { openLayer } from '@/lib/surgery/open';
-import { add, cross, dot, lerp, norm, normalize, perpendicular, scale, sub } from '@/lib/vec';
+import { add, cross, dot, IDENTITY, lerp, norm, normalize, perpendicular, scale, sub } from '@/lib/vec';
 import { bvhOf } from '../engine/mesh-prep';
-import { openBench, structure } from '../state/edit.fixtures';
-import { follow, patch } from './surface-path';
+import { useCase } from '../state/case';
+import { openBench, place, structure } from '../state/edit.fixtures';
+import { planData } from '../state/plan';
+import { follow, patch, prepareOutline } from './surface-path';
 
 vi.mock('../session', async (original) => {
   const bench = { current: null as unknown };
@@ -149,12 +151,42 @@ describe('what an outline encloses', () => {
     }
   }, 120_000);
 
+  /** A plate of brain with a furrow 3 mm wide and 15 mm deep, a circle across it, and what the circle encloses in cm² */
+  const furrowed = () => bored(box([100, 60, 40], 50), [block([3, 200, 40], [0, 0, 25])]);
+  const acrossFurrow = (radius: number): [Vec3[], number] => [
+    Array.from({ length: 16 }, (_, i): Vec3 => { const [x, y] = [Math.cos((i * Math.PI) / 8), Math.sin((i * Math.PI) / 8)].map((v) => v * radius); return [x, y, Math.abs(x) < 1.4 ? 5 : 20]; }),
+    (Math.PI * radius ** 2 + 4 * 15 * Math.sqrt(radius ** 2 - 1.5 ** 2)) / 100,
+  ];
   it('goes down with an outline that runs across a furrow, beside which the gyri go on', async () => {
-    const mesh = await bored(box([100, 60, 40], 50), [block([3, 200, 40], [0, 0, 25])]);
-    for (const radius of [10, 14]) {
-      const across = Array.from({ length: 16 }, (_, i): Vec3 => { const [x, y] = [Math.cos((i * Math.PI) / 8), Math.sin((i * Math.PI) / 8)].map((v) => v * radius); return [x, y, Math.abs(x) < 1.4 ? 5 : 20]; });
-      await expectArea(mesh, across, (Math.PI * radius ** 2 + 4 * 15 * Math.sqrt(radius ** 2 - 1.5 ** 2)) / 100, `${radius} mm`, 'brain');
+    const mesh = await furrowed();
+    for (const radius of [10, 14]) await expectArea(mesh, ...acrossFurrow(radius), `${radius} mm`, 'brain');
+  }, 60_000);
+
+  it('does so on a brain that a step has changed or moved, where the outline runs on what the images show', async () => {
+    const mesh = await furrowed();
+    const bench = await openBench({ part: mesh }, [structure('part', { structure: 'brain' })]);
+    const [step] = planData().stages;
+    // With a pit of 8 mm, 30 mm beside the circles
+    await bench.meshes.put('beside', await bored(mesh, [{ kind: 'frustum', a: [38, 0, 40], b: [38, 0, 10], radiusA: 4, radiusB: 4 }]));
+    for (const shift of [0, 7]) for (const radius of [10, 14]) {
+      const [outline, cm2] = acrossFurrow(radius);
+      place(step.id, 'part', { version_id: shift ? 'part-v1' : 'beside', transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, shift, 0, 0, 1] });
+      const found = patch('part', outline.map(([x, y, z]): Vec3 => [x + shift, y, z])) as { areaMm2: number };
+      expect(found.areaMm2 / 100 / cm2, `${radius} mm, moved by ${shift} mm`).toBeCloseTo(1, 1);
     }
+    // As long as it is not known what the brain was like, it counts as changed everywhere. The tool reads that with the first click.
+    place(step.id, 'part', { version_id: 'beside', transform: [...IDENTITY] });
+    useCase.setState(({ meshes }) => ({ meshes: meshes.map((one) => ({ ...one, current_version: { ...one.current_version, id: 'part-v2' }, reconstruction_ids: ['part-v2'] })) }));
+    expect(patch('part', acrossFurrow(10)[0])).toMatchObject({ across: 'ring' });
+    const load = vi.spyOn(bench.meshes, 'load').mockRejectedValueOnce(new Error('offline')).mockResolvedValue(mesh);
+    for (const attempt of [1, 2]) {
+      expect(await prepareOutline('part'), `the case is still open, attempt ${attempt}`).toBe(true);
+      expect(load).toHaveBeenCalledTimes(attempt);
+      expect(load).toHaveBeenLastCalledWith({ id: 'part-v2', triangle_count: 0 }, 0);
+    }
+    await bench.meshes.put('part-v2', mesh);
+    expect(prepareOutline('part')).toBeNull();
+    expect(patch('part', acrossFurrow(10)[0])).toHaveProperty('areaMm2');
   }, 60_000);
 
   it('goes on into furrows and under their overhanging walls, and has no area on bone where it folds back beneath itself', async () => {
@@ -263,6 +295,38 @@ describe('what an outline encloses', () => {
     await expectArea(tumor.mesh, ...aroundAxis(tumor, [1, 0, 0], 85), 'seed 31', 'tumor');
   }, 60_000);
 
+  it('is never the larger part of a tumor with small holes, as an eraser or an imported file leaves them', async () => {
+    let measured = 0;
+    for (const seed of [10, 38, 42, 77]) {
+      const random = randomizer(seed * 31);
+      const way = (): Vec3 => normalize([random() - 0.5, random() - 0.5, random() - 0.5]);
+      const tumor = long([8 + 6 * random(), 8 + 8 * random(), 9 + 17 * random()], 1 + random(), 8 + 8 * random(), seed);
+      const hole = tumor.at(way());
+      const outlines = Array.from({ length: 6 }, (): [Vec3, number] => [way(), 76 + 18 * random()]);
+      const another = tumor.at(way());
+      const { positions, indices } = tumor.mesh;
+      const off = (v: number, from: Vec3): number => norm(sub([positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]], from));
+      const nearest = indices.reduce((best, v, i) => (off(v, hole) < off(indices[best], hole) ? i : best), 0);
+      const isNear = (f: number, from: Vec3, mm: number): boolean => [0, 1, 2].every((k) => off(indices[f * 3 + k], from) < mm);
+      const isGone = {
+        'a hole of one triangle': (f: number) => f === Math.floor(nearest / 3),
+        'a hole of 8 mm': (f: number) => isNear(f, hole, 4),
+        'two holes of 12 mm': (f: number) => isNear(f, hole, 6) || isNear(f, another, 6),
+      };
+      for (const [what, gone] of Object.entries(isGone)) {
+        const mesh = { positions, indices: indices.filter((_, i) => !gone(Math.floor(i / 3))) };
+        for (const [axis, degrees] of outlines) {
+          const [outline, smaller] = aroundAxis({ mesh, at: tumor.at }, axis, degrees);
+          const found = await patchOn(mesh, outline, 'tumor');
+          if (!found || found === 'crosses' || found.across) continue;
+          measured++;
+          expect(found.areaMm2 / 100 / smaller, `tumor ${seed} with ${what}, ${degrees} degrees around ${axis}`).toBeLessThan(1.1);
+        }
+      }
+    }
+    expect(measured).toBeGreaterThan(10);
+  }, 120_000);
+
   it('is not the larger part of a shell that the scan has cut off below its widest place', async () => {
     const thick = mergeMeshes([icosphere(50, 30), { positions: icosphere(44, 30).positions, indices: icosphere(44, 30).indices.toReversed() }]);
     const shell = await bored(thick, [block([200, 200, 100], [0, 0, -67])]);
@@ -297,7 +361,9 @@ describe('what an outline encloses', () => {
       });
       expect(outline.filter((p) => norm(p) < 19).length, 'points in the opening').toBeGreaterThan(1);
       for (const tissue of ['tumor', 'brain']) {
-        await openBench({ part: open }, [structure('part', { structure: tissue, origin: 'simulation' })]);
+        const bench = await openBench({ part: icosphere(20, 24) }, [structure('part', { structure: tissue })]);
+        await bench.meshes.put('opened', open);
+        place(planData().stages[0].id, 'part', { version_id: 'opened' });
         expect(patch('part', outline), `middle at ${x}, ${y} on ${tissue}`).toMatchObject({ across: 'ring' });
       }
     }

@@ -188,8 +188,19 @@ function storedParent(versionId: string | null): string | null {
   }
   return null;
 }
-/** The stored surface that a piece goes back to, as far as this window knows that: the reconstruction, because a step that is stored can go with its plan. */
-const storedSource = (versionId: string | undefined): string | undefined => lineage(versionId, ({ parent, from }) => parent ?? from).findLast((id) => !id.startsWith('local-'));
+/**
+ * The stored surface that a piece goes back to, as far as this window knows that: the reconstruction, because a step that is stored can go with its plan.
+ * A piece that an update has cut again has the version before it as its parent, but it was made from another surface.
+ */
+const storedSource = (versionId: string | undefined): string | undefined => lineage(versionId, ({ parent, from }) => from ?? parent).findLast((id) => !id.startsWith('local-'));
+/** The structures that a piece was made from and that the server does not have yet, nearest first, and the one behind them that it has */
+function wholesOf(piece: Mesh | undefined): { local: string[]; stored: string | null } {
+  const wholeOf = (one: Mesh | undefined): string | null => (one?.parent_mesh_id ? finalId(one.parent_mesh_id) : null);
+  const local: string[] = [];
+  let id = wholeOf(piece);
+  for (; id?.startsWith('local-') && !local.includes(id); id = wholeOf(findMesh(id))) local.push(id);
+  return { local, stored: id?.startsWith('local-') ? null : id };
+}
 /** A version made here, and those it was made from that are not stored either. */
 function lineOf(versionId: string | undefined): Set<string> {
   const line = new Set<string>();
@@ -222,8 +233,11 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
     if (JSON.stringify(live.corrected) !== JSON.stringify(state.corrected) || disputedIn(live)) throw new Again();
   };
 
-  // Insertion order of localVersions is creation order, so parents come before their children.
-  for (const id of [...localVersions.keys()].filter((key) => needed.has(key))) {
+  // Insertion order of localVersions is creation order, so a version comes after the one that it was made from. Of a structure that
+  // was divided, only the last version may still be needed, which is newer than its pieces: it has to be there before they are.
+  const depthOf = (id: string): number => wholesOf(findMesh(localVersions.get(id)!.mesh_id)).local.length;
+  const order = [...localVersions.keys()].filter((key) => needed.has(key)).map((id) => ({ id, depth: depthOf(id) })).sort((a, b) => a.depth - b.depth);
+  for (const { id } of order) {
     if (gone()) return null;
     const info = localVersions.get(id);
     if (!info) continue;
@@ -235,7 +249,8 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
     if (mesh.id.startsWith('local-')) {
       const created = await api.meshes.create(caseId(), {
         name: mesh.name, structure: mesh.structure, group: mesh.group, color: mesh.color, opacity: mesh.opacity, origin: 'simulation', plan_id: planId,
-        parent_mesh_id: mesh.parent_mesh_id && finalId(mesh.parent_mesh_id), made_from_version_id: storedSource(info.from), label: info.label, tissue,
+        // One that the plan does not need any more, the server never gets.
+        parent_mesh_id: wholesOf(mesh).stored, made_from_version_id: storedSource(info.from), label: info.label, tissue,
       }, bytes);
       uploaded.set(created.original_version.id, { ...info, mesh_id: created.id, parent: null });
       const { name, group } = findMesh(mesh.id) ?? mesh; // it can have been renamed on its way

@@ -64,7 +64,7 @@ from neuroptra.imaging.dicom_stack import (
 )
 from neuroptra.imaging.dicom_tags import number_of, text_of, value_of, vector_of
 from neuroptra.imaging.geometry import LPS_TO_RAS, canonicalize, plane_of
-from neuroptra.imaging.naming import body_part, clean_name
+from neuroptra.imaging.naming import body_part
 from neuroptra.imaging.types import (
     ORIGINAL_FRAME,
     Cancelled,
@@ -1019,7 +1019,7 @@ def _describe(
         modality,
         sequence,
         source,
-        description=_name(shown, options.deidentify, _content(sets), part),
+        description=_name(shown, _content(sets), part),
         unit=unit,
         source_format="dicom",
         window=window,
@@ -1037,9 +1037,9 @@ def _describe(
     return volume
 
 
-def _name(shown: pydicom.Dataset, deidentify: bool, content: Content | None, part: str) -> str:
+def _name(shown: pydicom.Dataset, content: Content | None, part: str) -> str:
     """What the series is called, and what it shows where the name does not tell."""
-    title, label = _title(shown, deidentify), ""
+    title, label = _title(shown), ""
     if content is not None and content.role != "part":
         label = content.label if described(title, content.label, content.said) != title else ""
     return described(title, ", ".join(word for word in (label, part) if word))
@@ -1073,10 +1073,10 @@ def _time_between(sets: list[list[Frame]], tr: float | None) -> tuple[float | No
     return None, False
 
 
-def _title(dataset: pydicom.Dataset, deidentify: bool) -> str:
-    """Series description, or the protocol name when there is none."""
+def _title(dataset: pydicom.Dataset) -> str:
+    """Series description, or the protocol name when there is none. What has to be cleaned of it is clean."""
     texts = (text_of(dataset, name) for name in ("SeriesDescription", "ProtocolName"))
-    return next((text for text in map(clean_name if deidentify else str.strip, texts) if text), "")
+    return next((text for text in map(str.strip, texts) if text), "")
 
 
 def _slice_axis(affine: npt.NDArray[np.float64], frames: list[Frame], data: Pixels) -> int | None:

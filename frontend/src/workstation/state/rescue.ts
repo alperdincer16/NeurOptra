@@ -11,6 +11,7 @@ import { session } from '../session';
 import { findMesh } from './case';
 import { dropStructure, putMeshes } from './corrections';
 import { finalId } from './ids';
+import { madeFromInPlan } from './places';
 import { applyIds, lineage, localVersions, uploaded, usePlan, type VersionInfo } from './plan';
 import { newId, referencedIds } from './plan-data';
 import { heldBy, noteVersions } from './tissue';
@@ -65,9 +66,11 @@ function rememberedVersions(mesh: Mesh, used: Iterable<string>): MeshVersion[] {
     return uploaded.get(id) ?? { label: operation?.label, parent: operation?.changes.find((change) => change.after_version_id === id)!.before_version_id };
   };
   const made = [...uploaded].filter(([, info]) => info.mesh_id === mesh.id).map(([id]) => id);
+  // An update can have cut a later version from another surface than the first one, so that one does not speak for it.
+  const { cut_from: _, ...quality } = mesh.original_version.quality ?? {};
   return [...new Set([mesh.original_version.id, ...made, ...used])].filter((id) => !id.startsWith('local-')).map((id, i) => {
     const { label = mesh.original_version.label, parent = null } = about(id);
-    return { ...mesh.original_version, id, number: i + 1, label, parent_version_id: parent };
+    return { ...mesh.original_version, id, number: i + 1, label, parent_version_id: parent, ...(i > 0 && { quality }) };
   });
 }
 
@@ -77,11 +80,21 @@ function rememberedVersions(mesh: Mesh, used: Iterable<string>): MeshVersion[] {
  */
 interface Renewed { mesh: Mesh; copy: string | null; versions: MeshVersion[]; there: ReadonlySet<string> }
 
-/** The version of a structure that a piece was cut from. `id`: as the server knew the piece */
-const cutFrom = ({ quality }: MeshVersion, id: string): string | undefined => {
-  const from = uploaded.get(id)?.from;
-  return from ? finalId(from) : (quality?.cut_from as { version_id?: string } | undefined)?.version_id;
-};
+/**
+ * The version of a structure that a version of a piece was cut from, as far as this window, the server or the plan tells it.
+ * One that was only changed lies where the one before it does. `versions`: all that are known of the piece
+ */
+function cutFrom(piece: Mesh, versionId: string, versions: readonly MeshVersion[]): string | undefined {
+  const passed = new Set<string>();
+  for (let id: string | null | undefined = versionId; id && !passed.has(id); ) {
+    passed.add(id);
+    const version = versions.find((one) => one.id === id);
+    const from = uploaded.get(id)?.from ?? (version?.quality?.cut_from as { version_id?: string } | undefined)?.version_id ?? madeFromInPlan(piece, id, states().flatMap((data) => data.stages));
+    if (from) return finalId(from);
+    id = version?.parent_version_id;
+  }
+  return undefined;
+}
 /** The plan refers to the new shapes from here on, in every state that undo and redo lead to. */
 function referTo(renewed: Map<string, Renewed>, shapes: Map<string, string>): void {
   // An object comes after the one it was made from, and stored surfaces before those made since: they are stored in this order.
@@ -106,7 +119,7 @@ function referTo(renewed: Map<string, Renewed>, shapes: Map<string, string>): vo
     const were = new Map(versions.map((version) => [shapes.get(version.id), version.id]));
     for (const version of own) {
       const id = were.get(version.id)!;
-      const from = cutFrom(version, id);
+      const from = cutFrom(mesh, id, versions);
       surfaces.push([version.id, { mesh_id: version.mesh_id, kind: 'simulated', label: version.label, parent: version.parent_version_id, tissue: heldBy({ mesh_id: mesh.id, version_id: id, transform: IDENTITY }), from: from && (shapes.get(from) ?? from) }]);
     }
     if (!copy) continue;

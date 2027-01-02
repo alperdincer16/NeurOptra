@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import time
 import warnings
@@ -459,19 +460,102 @@ def test_the_side_of_a_series_outlives_the_removal_of_names(text: str, kept: str
     assert clean_name(text) == kept
 
 
-def test_a_series_and_its_cleaned_copy_keep_their_side(tmp_path: Path) -> None:
-    """Two activation maps, of the left and of the right hand, had the same name afterwards."""
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("FMRI HAND R > HAND L", "FMRI, R and L"),
+        ("FMRI HAND L > HAND R", "FMRI, L and R"),
+        ("FMRI_L_hand+R_hand", "FMRI, L and R"),
+        ("DTI CST R & ARCUATE L", "DTI CST ARCUATE, R and L"),
+        ("DTI CST R-+-Left-arcuate", "DTI CST arcuate, left and R"),
+        ("BOLD left hand vs RH hand", "BOLD left hand, RH"),
+        ("T1 +C R temporal", "T1 +C temporal, R"),
+        ("T1 C+ R temporal", "T1 C+ temporal, R"),
+        ("T1 IAC L + C", "T1 IAC, L"),
+        ("CT HEAD R C-", "CT HEAD noncontrast, R"),
+        # Nothing tells whether the second letter belongs to a person
+        ("FMRI MOTOR R HAND L QUASTEL", "FMRI MOTOR"),
+        ("FLAIR TEMPORAL L MILLER R", "FLAIR TEMPORAL"),
+        ("t1 mprage miller rh", "t1 mprage"),
+        ("miller_lh_flair", "flair"),
+        ("HAND R CT HEAD", "CT HEAD"),
+        # How much faster it was
+        ("BOLD R=2", "BOLD"),
+        ("T2 TSE R=3 TEMPORAL", "T2 TSE TEMPORAL"),
+    ],
+)
+def test_a_name_keeps_both_sides_or_none_and_no_initials(text: str, kept: str) -> None:
+    assert clean_name(text) == kept
+
+
+def test_no_order_of_known_words_loses_one_of_two_sides() -> None:
+    draw = random.Random(5)
+    words = [
+        "FMRI",
+        "BOLD",
+        "motor",
+        "T1",
+        "FLAIR",
+        "tumor",
+        "temporal",
+        "CST",
+        "hand",
+        "foot",
+        "MCA",
+        "Kern",
+    ]
+    joining = [" ", "_", "-", " > ", " + ", " & ", " and ", " vs ", "/", ", ", " | ", "+", " - "]
+    for _ in range(3000):
+        name = draw.choice(words)
+        for side in draw.choice(["LR", "RL"]):
+            first, second = draw.choice(words), side.lower() if draw.random() < 0.2 else side
+            pair = [first, second] if draw.random() < 0.5 else [second, first]
+            name += draw.choice(joining) + draw.choice([" ", "_", "-"]).join(pair)
+        kept = clean_name(name)
+        assert set(re.findall(r"\b[LR]\b", kept.upper())) in (set(), {"L", "R"}), (name, kept)
+        assert clean_name(kept) == kept, name
+
+
+def test_a_long_name_loses_words_and_not_a_side() -> None:
+    """The name of a series is read from its copy, in which it can have 64 characters."""
+    for text in (
+        "AX T1 W/O CONTRAST TEMPORAL BONE HIGH RESOLUTION IAC L and R",
+        "AX T2 W/O CONTRAST TEMPORAL BONE THIN HIGH RESOLUTION L and R",
+    ):
+        kept = clean_name(text, 64)
+        assert len(kept) <= 64
+        assert kept.startswith("AX T")
+        assert kept.endswith(", L and R")
+        assert clean_name(kept, 64) == kept
+
+
+def test_two_activation_maps_keep_their_sides(tmp_path: Path) -> None:
+    """Those of the left and of the right hand had the same name afterwards."""
     for side in "LR":
         (tmp_path / f"Motor_hand_{side}_zstat.nii.gz").write_bytes(nifti(ord(side)))
     maps = ingest(sorted(tmp_path.glob("*.nii.gz")), tmp_path / "work", kind="activation")
     assert [volume.description for volume in maps.volumes] == ["Motor hand zstat, L", "Motor hand zstat, R"]
 
-    header = {"SeriesDescription": "T2 temporal R", "PatientName": "Smith^Robin"}
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("T2 temporal R", "T2 temporal, R"),
+        # Cleaned for a second time, these lost a side: beside a word that is not known, and behind the cut
+        ("TEMPORAL BONE L AX 0.6MM", "TEMPORAL BONE AX 0.6MM, L"),
+        (
+            "AX T1 W/O CONTRAST TEMPORAL BONE HIGH RESOLUTION IAC L and R",
+            "AX T1 without CONTRAST TEMPORAL BONE HIGH RESOLUTION, L and R",
+        ),
+    ],
+)
+def test_a_series_and_its_cleaned_copy_keep_their_side(tmp_path: Path, text: str, kept: str) -> None:
+    header = {"SeriesDescription": text, "PatientName": "Smith^Robin"}
     small = {"rows": 16, "columns": 16, "offsets": np.arange(0, 12, 3.0)}
     files = Series(tmp_path / "dicom", scene=ramp, header=header, **small).write()
-    volume = only(ingest(files, tmp_path / "again"))
+    volume = only(ingest(files, tmp_path / "work"))
     copy = pydicom.dcmread(volume.source_files[0], stop_before_pixels=True)
-    assert volume.description == copy.SeriesDescription == "T2 temporal, R"
+    assert volume.description == copy.SeriesDescription == kept
 
 
 @pytest.mark.parametrize(

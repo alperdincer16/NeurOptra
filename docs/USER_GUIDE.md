@@ -341,13 +341,15 @@ surface](#build-a-surface) says how to add these.
 Unless you turn it off, NeurOptra removes names, dates, numbers, institutions and free text from the headers of the
 files during the import. Of the names of series and structures it keeps the technical words that it knows, such as
 “arcuate”, “meningioma” or “PICA”. A side written as L, R, lt, rt, lh or rh stays as well, unless a word beside it is
-not known: then it can be an initial. If a name has none of these words, the structure is called “Imported mask”,
-“Imported model” or “Imported tracts”, with its side if the name of the file tells one: “Imported mask, L”. A mask
-from a file that names its masks itself, such as a DICOM SEG, is then called “Segment” with its number. Short forms
-that can be a surname, such as OR or VA, go as well. Of a part of a tumor only the word “Tumor” stays if a word beside
-it is not known or can leave the part out, as in “tumor except necrosis”. Equal names within one upload get a number.
-A note in the report gives up to four of the names that say little now. Compare all names with your files and rename
-the structures. The stored original is the cleaned file. Two things cannot be removed:
+not known: then it can be an initial. The name of a series keeps both of its sides or, if one of the letters can be an
+initial, none. In the name of a mask, a model or a tract file such a letter only goes itself, and lh and rh in small
+letters always stay, because programs such as FreeSurfer write them. If a name has none of these words, the structure is
+called “Imported mask”, “Imported model” or “Imported tracts”, with its side if the name of the file tells one:
+“Imported mask, L”. A mask from a file that names its masks itself, such as a DICOM SEG, is then called “Segment” with
+its number. Short forms that can be a surname, such as OR or VA, go as well. Of a part of a tumor only the word “Tumor”
+stays if a word beside it is not known or can leave the part out, as in “tumor except necrosis”. Equal names within one
+upload get a number. A note in the report gives up to four of the names that say little now. Compare all names with your
+files and rename the structures. The stored original is the cleaned file. Two things cannot be removed:
 
 * Text that is burned into the pixels, for example on screenshots and secondary captures.
 * The face. A person can be recognized from a thin-slice scan of the head.
@@ -396,7 +398,8 @@ series that was acquired. If the scanner stored several scans as one series, Neu
 the name says which is which, for example “(acquisition 2)”, “(kernel H70h)” or “(echo time 20 ms)”.
 
 A series is called what its file calls it: the description of the series, or the name of the protocol if there
-is no description. When identifying fields are removed, only words that describe images remain of it.
+is no description. When identifying fields are removed, only words that describe images remain of it, and a side
+written as a letter, as [De-identification](#de-identification) says.
 
 ### Notes on a series
 
@@ -932,6 +935,11 @@ millimeters in the case, also for a structure that you scaled.
   of one of them, because that space would be missing from the volume. The message then offers **Unite**, which
   leaves one structure. The button **Unite** in the panel keeps the second structure. A structure with a part
   that is inside out has to be repaired first.
+* Two structures are neither merged nor united, subtracted or intersected while only one of them is in the right
+  place. The series of the other one was moved after its surface was made, or is not aligned. The message says
+  which one that is and what to do. Otherwise, nothing would show that a part of the result lies elsewhere. If
+  nothing confirms the place of one of them, such as an implant that was imported without a series, the tool asks
+  first.
 * **Repair** never opens a closed surface. Where it would have to, it leaves the surface as it is and says so.
   The message counts loose pieces that were removed, and says how far the rest of the surface moved.
 * **Rebuild closed** makes a surface watertight. It says how far the new surface over an opening lies from the
@@ -1427,7 +1435,7 @@ not listed.
 | **Distance** | `D` | A straight line between two points, on slices or on the model |
 | **Angle** | `A` | Three points; the second one is the corner |
 | **Path length** | | Click along a curve, and double-click to finish. On the model it follows the surface. |
-| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. An outline that encloses nothing of the surface is not measured. On the model, furrows and pits count with their walls. The surface area is given where the surface inside the outline closes. An outline around the widest place of a structure divides it in two, and you get the area of the smaller part. If the surface has an opening or an edge, goes deeper than 60 mm, folds back beneath itself (skin, bone and dura), or if the outline runs around the structure like a ring, for example around a neck or a vessel, or around a part that is larger than the rest, you get the **Area straight across** the outline instead, and a message says why. An outline that crosses itself is not measured; a small loop where you drew over its beginning is ignored. |
+| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. An outline that encloses nothing of the surface is not measured. On the model, furrows and pits count with their walls. The surface area is given where the surface inside the outline closes. An outline around the widest place of a structure divides it in two, and you get the area of the smaller part. If the surface has an opening or an edge, goes deeper than 60 mm, folds back beneath itself (skin, bone and dura), or if the outline runs around the structure like a ring, for example around a neck or a vessel, around a part that is larger than the rest, or across the rim of a cavity, you get the **Area straight across** the outline instead, and a message says why. An outline that crosses itself is not measured; a small loop where you drew over its beginning is ignored. |
 | **Probe** | `I` | The value of the image and the position under the pointer |
 | **Note** | `N` | A text that is attached to a point |
 

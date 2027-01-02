@@ -42,6 +42,8 @@ const state = {
   role: 'surgeon',
   /** Whether the person still has access to the case */
   access: true,
+  /** Stores pieces as the server did before they kept the surface that they were made from */
+  older: false,
   /** The reference series of the case, for a test that has one. Any other lies elsewhere. */
   reference: null as string | null,
   /** The images and the masks of the case, for a test that has some */
@@ -78,6 +80,8 @@ function buildBehind({ id, mesh_id }: StoredVersion): StoredVersion | undefined 
   const builds = buildsOf(mesh_id);
   return builds.length === 1 ? builds[0] : undefined;
 }
+/** As it was stored before pieces kept the version: only where the structure had been built by then, and of later versions nothing */
+const forgetBuild = (cut: StoredVersion['cut']): StoredVersion['cut'] => cut && { places: cut.places };
 /** Where a version of a piece was cut: it says so itself, or it lies where the first one does */
 const cutOf = (version: StoredVersion): StoredVersion['cut'] => version.cut ?? versions.get(meshes.get(version.mesh_id)!.original)!.cut;
 /** What a piece keeps of the surface that it is made from. Without the version of that, it is what holds for all of its builds. */
@@ -158,7 +162,7 @@ const routes = {
     if (meta.parent_mesh_id && !meshes.has(meta.parent_mesh_id)) invalid('This case has no such mesh.', 'parent_mesh_id');
     checkTissue(meta.tissue);
     const [id, versionId] = [nextId('M'), nextId('V')];
-    versions.set(versionId, { id: versionId, mesh_id: id, number: 1, kind: 'simulated', label: meta.label, plan_id: meta.plan_id, parent_version_id: null, shape: nameOf(geometry), by, at: stamp(), tissue: meta.tissue, cut: cutFrom(versions.get(meta.made_from_version_id ?? ''), meta.parent_mesh_id) });
+    versions.set(versionId, { id: versionId, mesh_id: id, number: 1, kind: 'simulated', label: meta.label, plan_id: meta.plan_id, parent_version_id: null, shape: nameOf(geometry), by, at: stamp(), tissue: meta.tissue, cut: state.older ? forgetBuild(cutFrom(undefined, meta.parent_mesh_id)) : cutFrom(versions.get(meta.made_from_version_id ?? ''), meta.parent_mesh_id) });
     meshes.set(id, { id, plan_id: meta.plan_id, parent_mesh_id: meta.parent_mesh_id, name: meta.name, structure: meta.structure, group: meta.group ?? 'Group', origin: meta.origin, original: versionId, current: versionId, updated: stamp(), deleted: false });
     return present(meshes.get(id)!);
   },
@@ -173,7 +177,7 @@ const routes = {
     const own = ofMesh(id);
     const shape = nameOf(geometry);
     const from = versions.get(meta.made_from_version_id ?? '');
-    const cut = mesh.origin === 'simulation' ? (from ? cutFrom(from, null) : cutOf(versions.get(meta.parent_version_id)!)) : undefined;
+    const cut = mesh.origin === 'simulation' && !state.older ? (from ? cutFrom(from, null) : cutOf(versions.get(meta.parent_version_id)!)) : undefined;
     // The same shape that was cut elsewhere is another version.
     let version = own.find((v) => v.shape === shape && (edited ? v.kind !== 'simulated' : sameTissue(v, meta.tissue)) && JSON.stringify(cut && cutOf(v)) === JSON.stringify(cut));
     if (!version) {

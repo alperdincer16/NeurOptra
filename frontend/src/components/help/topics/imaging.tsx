@@ -70,7 +70,7 @@ export const imaging: HelpTopic = {
       body: (
         <>
           <p>Unless you turn it off, NeurOptra removes identifying information during the import: names, dates, numbers, institutions and free text in the file headers. The stored original is the cleaned file.</p>
-          <p>A file name can identify a patient, too. So only the technical words that NeurOptra knows stay in the names of series, masks, models and fiber tracts. Without any, a structure is called “Imported mask”, “Imported model” or “Imported tracts”, with its side if the file name tells one, or “Segment 1” and so on if it comes from a file that names its segments. Equal names get a number. The report may name only some of these: compare all new structures with your files, and rename them where needed.</p>
+          <p>A file name can identify a patient, too. So only the technical words that NeurOptra knows stay in the names of series, masks, models and fiber tracts, and a side such as L or R if no unknown word is beside it. Without any, a structure is called “Imported mask”, “Imported model” or “Imported tracts”, with its side if the file name tells one, or “Segment 1” and so on if it comes from a file that names its segments. Equal names get a number. The report may name only some of these: compare all new structures with your files, and rename them where needed.</p>
           <Caution>
             <p>Two things cannot be removed automatically. Text that is burned into the pixels stays visible, for example on screenshots and secondary captures. And a thin-slice scan of the head shows the face, from which a person can be recognized. Treat such images as identifiable.</p>
           </Caution>

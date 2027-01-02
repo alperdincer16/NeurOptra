@@ -5,9 +5,10 @@ import type { MeshData } from '@/lib/geometry/mesh';
 import { topologyOf } from '@/lib/geometry/topology';
 import { add, along, centroid, cross, dist, dot, invertAffine, lerp, norm, normalize, pathLength, perpendicular, resample, scale, sub, transformDirection, transformPoint } from '@/lib/vec';
 import { bvhOf } from '../engine/mesh-prep';
-import { session } from '../session';
+import { hasSession, session } from '../session';
 import { tissueOf } from '../state/anatomy';
-import { findMesh } from '../state/case';
+import { findMesh, fromImages } from '../state/case';
+import { beganWith } from '../state/kept';
 import { isSimulated, stageObjectOf } from '../state/plan';
 
 const target = new THREE.Vector3();
@@ -145,9 +146,32 @@ const TALL = 4;
 const BEYOND = 0.1;
 /** An outline around the widest place divides a closed surface in two. A part with more than this share of it is larger than the other one by more than a tenth */
 const HALF = 0.525;
+/** With an opening larger than this share of what the outline spans, a surface has no second part that closes. Smaller ones are holes in it. */
+const HOLE = 0.5;
+/** What lies nearer to a surface than this is as it was reconstructed there */
+const UNCHANGED_MM = 0.5;
 /** Roofs of cavities look more than 30 degrees downwards. Less than this share of a surface is its uneven edge */
 const ROOF = -0.5;
 const SPECK = 0.005;
+
+/** The surfaces that a structure was reconstructed as: the one that the plan began with, the one that the case has, and the one shown if no step has changed it */
+function reconstructed(meshId: string): string[] {
+  const root = fromImages(findMesh(meshId)!);
+  const shown = stageObjectOf(meshId)?.version_id;
+  return root ? [...new Set([beganWith(root), root.current_version.id, shown])].filter((id) => id !== undefined && root.reconstruction_ids.includes(id)) as string[] : [];
+}
+/**
+ * Reads what `patch` compares a brain with that a step has changed. Null if nothing has to be read, otherwise whether the
+ * case is still open when that is done. What cannot be read counts as changed everywhere.
+ */
+export function prepareOutline(meshId: string): Promise<boolean> | null {
+  const object = stageObjectOf(meshId);
+  if (!object || !isSimulated(object) || tissueOf(findMesh(meshId)?.structure ?? '') !== 'brain') return null;
+  const opened = session();
+  const missing = reconstructed(meshId).filter((id) => !opened.meshes.exact(id));
+  if (!missing.length) return null;
+  return Promise.allSettled(missing.map((id) => opened.meshes.load({ id, triangle_count: 0 }, 0))).then(() => hasSession() && session() === opened);
+}
 
 /** Why the area of a surface inside an outline cannot be told */
 export type Across = 'open' | 'deep' | 'folded' | 'ring';
@@ -188,8 +212,14 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
     return !leaves.length || !leaves.every(Boolean);
   };
   const tissue = tissueOf(findMesh(meshId)?.structure ?? '');
-  // As long as no step has changed it. What a step has opened can have a cavity, which goes on beyond an outline as well.
-  const isFurrowed = tissue === 'brain' && !isSimulated(stageObjectOf(meshId)!);
+  // As long as the outline runs where no step has changed it. What a step has opened can have a cavity, which goes on beyond an outline as well.
+  const isUnchanged = (): boolean => !isSimulated(stageObjectOf(meshId)!) || reconstructed(meshId).some((id) => {
+    const from = session().meshes.peek(id);
+    if (!from || from.preview) return false;
+    const bvh = bvhOf(from.data, from.gpu.prepared);
+    return hits.every(({ point }) => (bvh.closestPointToPoint(target.set(...transformPoint(surface.toLocal, point)), {} as never, 0, UNCHANGED_MM)?.distance ?? Infinity) < UNCHANGED_MM);
+  });
+  const isFurrowed = tissue === 'brain' && isUnchanged();
   const below = hits.filter(isBelow).length / hits.length;
   const isBeside = dot(centroid(outwards), axis) < BESIDE;
 
@@ -301,18 +331,21 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
     const first = at(isBeside ? 0.2 : 1);
     return first.closes || !isBeside ? first : at(1);
   };
-  /** The area of the whole surface that the outline is on. One with an edge has no second part that closes, however much lies on this side. */
+  /** The area of the whole surface that the outline is on. An open one has no second part that closes, however much lies on this side. */
   const whole = (): number => {
     const all = new Set(hits.map(({ face }) => face));
     let areaMm2 = 0;
+    let opening: Vec3 = [0, 0, 0]; // across its edges, as `spanned`. Of an edge where two parts touch, the two directions cancel each other out
     for (const f of all) {
       const [p, q, r] = [0, 1, 2].map((k) => transformPoint(surface.toWorld, vertex(indices[f * 3 + k])));
       areaMm2 += norm(cross(sub(q, p), sub(r, p))) / 2;
-      const neighbors = [0, 1, 2].map((k) => triangleNeighbors[f * 3 + k]);
-      if (neighbors.includes(0xffffffff)) return Infinity;
-      neighbors.forEach((next) => all.add(next));
+      for (let k = 0; k < 3; k++) {
+        const next = triangleNeighbors[f * 3 + k];
+        if (next !== 0xffffffff) all.add(next);
+        else opening = add(opening, cross(sub(vertex(indices[f * 3 + k]), middle), sub(vertex(indices[f * 3 + (k + 1) % 3]), middle)));
+      }
     }
-    return areaMm2;
+    return norm(opening) > HOLE * norm(spanned) ? Infinity : areaMm2;
   };
   /** The smaller part, where the outline runs around the widest place and only this side can be measured. Of two that are nearly equal, this one and the whole tell the other. Null where this is the larger one. */
   const smaller = (view: ReturnType<typeof fenced>): ReturnType<typeof fenced> | null => {
@@ -343,4 +376,4 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
   const hasCavities = ['skin', 'bone', 'dura'].includes(tissue);
   return hasCavities && view.roofMm2 > view.areaMm2 * SPECK ? { outline, across: 'folded' } : { outline, areaMm2: view.areaMm2 };
 }
-export const SURFACE_PATHS = { follow, patch };
+export const SURFACE_PATHS = { follow, patch, prepareOutline };

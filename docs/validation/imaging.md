@@ -203,8 +203,11 @@ stored files, the pixels are identical, and the files can be imported again.
 
 **What stays:** text drawn into the pixels (NeurOptra warns only if the header mentions it) and the face in
 thin-slice head scans (a note says so). Descriptions keep only technical words from a list, so an unusual
-sequence name may get lost. “No”, “not” and “without” are kept with the word they belong to, and a short side
-(L, R, lt, rt, lh, rh) beside a known word.
+sequence name may get lost. “No”, “not” and “without” are kept with the word they belong to, and so is a short side
+(L, R, lt, rt, lh, rh) if the words on both sides of it are known. This was tried with names made by chance: of 4,000
+with a surname and an initial, none kept the initial, and of 4,000 with one side, none got the other one. Of 4,000
+with both sides, 482 kept only one of them. In these, one side is a word and the other one a letter that can also be
+an initial or a treatment: “right foot LT Miller” becomes “right foot”.
 
 ### Known limits of the import
 

@@ -529,8 +529,8 @@ quality: object, deviation: {max_mm, mean_mm, tolerance_mm}|null, created_at, cr
   there, and every correction and surgical step that was made from one of them. A plan can go on showing one of these
   after the surface was built again. If the surface was built in several places, this includes a version of which
   nothing tells from which of them it comes. Of an object that a plan has cut from a surface, each version goes by what
-  it was cut from, see `cut_from` below. `current_version` of such an object is always its first one, and so `outdated`
-  and `left_behind` say nothing of the later ones.
+  it was cut from, see `cut_from` below. `current_version` of such an object is its first one, as long as nobody stores
+  an `edited` version of it, and so `outdated` and `left_behind` say nothing of its other versions.
 * The geometry must have triangles (422 `empty_mesh`) and may have up to 512 MB (`NEUROPTRA_MAX_GEOMETRY_MB`).
 * A new mesh, a new version and a mask made from a mesh need free storage (413 `quota_exceeded`).
 * A model built from a series that an affine registration has resized says so in `quality.notes`, like the mask,
@@ -561,11 +561,12 @@ from voxels and that the named one goes back to, and what the `built_from` of th
 What was cut from another such object gets the `cut_from` of that one. A later version whose request names no surface
 keeps the `cut_from` of its `parent_version_id`.
 
-If nobody has named a version, or the case does not have it any more, `cut_from` has no `version_id` and only what all
-builds of the surface with the `parent_mesh_id` have in common. If that was built in several places, `places` lists them
-in place of `to_world`, and the object counts as left behind once the series lies in none of them. Everything else about
-its origin comes from the surface then as long as that exists, and from `cut_from` afterwards. `cut_from` is missing if
-there is no `parent_mesh_id` either, and if the surface was itself created in a plan and comes from no other one.
+If nobody has named a version, or the case does not have it any more, `cut_from` has only what all builds of the surface
+with the `parent_mesh_id` have in common, and a `version_id` only if that was built once. If it was built in several
+places, `places` lists them in place of `to_world`, and the object counts as left behind once the series lies in none of
+them. Everything else about its origin comes from the surface then as long as that exists, and from `cut_from`
+afterwards. `cut_from` is missing if there is no `parent_mesh_id` either, and if the surface was itself created in a plan
+and comes from no other one.
 
 When their series is deleted, `built_from`, `placed_with` and every `cut_from` get `deleted: {to_world, aligned}`: where
 it lay last, and whether that place was known. If another series of its examination lies in the same place,

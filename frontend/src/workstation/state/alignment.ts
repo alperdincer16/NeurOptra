@@ -30,6 +30,9 @@ export const placesItself = ({ original_version: first, left_behind }: Partial<S
 export const seriesBehind = (source: Source, segmentations: Pick<Segmentation, 'id' | 'series_id'>[]): string | undefined =>
   segmentations.find(({ id }) => id === source.segmentation_id)?.series_id ?? keptOf(source)?.series_id;
 
+/** The titles of a note on something that surely lies elsewhere, and on something of which nothing confirms that it is in the right place */
+export const ELSEWHERE = 'Not in the right place';
+export const UNCONFIRMED = 'May not be in the right place';
 /** Said of a surface or a tract that no segmentation stands behind, once its series was moved */
 export const LEFT_BEHIND = 'Its series was moved after it was made or imported, so it lies where the series lay before.';
 
@@ -55,38 +58,43 @@ export function unalignedNote(source: Source, segmentations: Pick<Segmentation, 
   if (apart) {
     // Nothing contradicts the place of some images, and nothing confirms it either.
     const open = apart.severity === 'info';
-    return { label: 'Not aligned', title: open ? 'May not be in the right place' : 'Not in the right place', description: `${belongs} ${open ? 'may not be aligned with the reference series' : 'is not aligned'}. ${apart.message}` };
+    return { label: 'Not aligned', title: open ? UNCONFIRMED : ELSEWHERE, description: `${belongs} ${open ? 'may not be aligned with the reference series' : 'is not aligned'}. ${apart.message}` };
   }
-  if (isUnnamed(source)) return { label: 'Not aligned', title: 'May not be in the right place', description: UNNAMED };
+  if (isUnnamed(source)) return { label: 'Not aligned', title: UNCONFIRMED, description: UNNAMED };
   if (images || keptOf(source)?.deleted?.aligned !== false) return null;
-  return { label: 'Not aligned', title: 'May not be in the right place', description: `${belongs} was deleted, and nothing tells how that was aligned with the reference series. So nothing confirms where it lies.` };
+  return { label: 'Not aligned', title: UNCONFIRMED, description: `${belongs} was deleted, and nothing tells how that was aligned with the reference series. So nothing confirms where it lies.` };
 }
 /** What there is to say about the place of a fiber tract, which the server has compared with that of its series. */
 export function tractNote({ unaligned, outdated, series_id }: Pick<Tractogram, 'unaligned' | 'outdated'> & Partial<Pick<Tractogram, 'series_id'>>): PlaceNote | null {
   const said = [outdated && `${LEFT_BEHIND} Import it again.`, unaligned && whyUnaligned({ series_id })].filter(Boolean).join(' ');
-  return said ? { label: unaligned ? 'Not aligned' : 'Out of date', title: outdated ? 'Not in the right place' : 'May not be in the right place', description: said } : null;
+  return said ? { label: unaligned ? 'Not aligned' : 'Out of date', title: outdated ? ELSEWHERE : UNCONFIRMED, description: said } : null;
 }
+/** A structure that is shown. Of a piece, what it says itself counts first. */
+type Shown = Pick<Mesh, 'id'> & Partial<Source>;
 /**
  * What there is to say about the place of a structure: that the series it was drawn on is not aligned, or that the
  * surface was made before its series was moved or its mask was changed. `source` is the structure from the images that
  * it goes back to, with the place of the surface that is shown (`sourceOf` in places.ts). Null when there is nothing to
  * say, and for what has no images behind it.
  */
-export function placeNote(mesh: Pick<Mesh, 'id'> & Partial<Source>, source: Source | undefined, segmentations: Pick<Segmentation, 'id' | 'series_id'>[], series: Pick<Series, 'id' | 'warnings'>[]): PlaceNote | null {
+export const placeNote = (mesh: Shown, source: Source | undefined, segmentations: Pick<Segmentation, 'id' | 'series_id'>[], series: Pick<Series, 'id' | 'warnings'>[]): PlaceNote | null =>
+  noteOn(mesh, source, (one) => unalignedNote(one, segmentations, series));
+/** Only that the surface was made before its series was moved or its mask was changed, whether or not the series is aligned */
+export const outdatedNote = (mesh: Shown, source: Source | undefined): PlaceNote | null => noteOn(mesh, source, () => null);
+function noteOn(mesh: Shown, source: Source | undefined, apart: (source: Source) => PlaceNote | null): PlaceNote | null {
   if (!source) return null;
   if (source.id !== mesh.id && placesItself(mesh)) {
-    const said = placeNote(mesh, mesh as Source, segmentations, series);
+    const said = noteOn(mesh, mesh as Source, apart);
     // Of the structure behind it, a piece has the mask that was changed since, but not the place.
     if (said || source.left_behind) return said;
   }
-  const apart = unalignedNote(source, segmentations, series);
-  if (apart) return apart;
-  if (!source.outdated) return null;
+  const first = apart(source);
+  if (first || !source.outdated) return first;
   const own = source.id === mesh.id;
   if (!source.segmentation_id || source.left_behind) {
     const replaced = source.left_behind && mesh.left_behind === false;
     const more = !own ? ` This comes from “${source.name}”.` : replaced ? ANOTHER : source.segmentation_id ? ' Create the surface again in Segment.' : '';
-    return { label: 'Out of date', title: 'Not in the right place', description: `${LEFT_BEHIND}${more}` };
+    return { label: 'Out of date', title: ELSEWHERE, description: `${LEFT_BEHIND}${more}` };
   }
   const made = own ? 'this surface was made. Create the surface again in Segment.' : `the surface of “${source.name}” was made, from which this comes.`;
   return { label: 'Out of date', title: 'Out of date', description: `The mask was changed, or its series was moved, after ${made}` };

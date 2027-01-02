@@ -4060,6 +4060,8 @@ def test_a_surface_file_that_was_cut_is_called_incomplete(tmp_path: Path, part: 
         ("sub-01_L_mask", "Imported mask, L"),
         ("lh.pial", "Imported mask, lh"),
         ("rh.pial", "Imported mask, rh"),
+        ("lh.precuneus", "Imported mask, lh"),
+        ("ctx-rh-fusiform", "Imported mask, rh"),
         ("L_2_mask", "Imported mask"),  # a vertebra
         ("L_Miller_mask", "Imported mask"),
         ("Miller_L_v2", "Imported mask"),
@@ -4082,6 +4084,10 @@ def test_a_surface_file_that_was_cut_is_called_incomplete(tmp_path: Path, part: 
         # Both sides
         ("Tumor right and left", "Tumor, right and left"),
         ("Tumor R and L", "Tumor, R and L"),
+        ("Tumor R + cyst L", "Tumor cyst, R and L"),
+        ("Tumor_R+Tumor_L", "Tumor, R and L"),
+        # The other letter belongs to a person, and a mask is of one side
+        ("Miller_L_tumor_R", "Tumor, R"),
         ("left hippocampus lh", "left hippocampus"),
     ],
 )

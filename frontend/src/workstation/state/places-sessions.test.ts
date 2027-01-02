@@ -2,7 +2,7 @@
  * Where the surfaces lie over a whole session: the series is moved, structures are built again, steps cut, copy and are
  * updated, plans are saved, opened and stored as others. After every action, what is said about places is compared with where
  * the surfaces really lie. The name of a surface tells that: "tumor@30" was built while its series lay at 30, and whatever is
- * made of it begins with the same name.
+ * made of it begins with the same name. The page saves by itself a moment after every change; here it does so in half of the sessions.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
@@ -101,7 +101,15 @@ const ACTIONS: Record<string, (which: number) => unknown> = {
   'go to step': (which) => changeData('Go to step', (data) => ({ ...data, active_stage_id: one(data.stages, which)!.id }), { undoable: false }),
   update: () => updateFollowing(planData().stages[0].id),
   undo, redo,
+  'show a version of a piece': (which) => {
+    const piece = one(objects(true), which)?.mesh_id;
+    const version = one([...server.versions.values()].filter(({ mesh_id }) => mesh_id === piece), which);
+    return version && restoreVersion({ id: version.id, kind: 'simulated', number: version.number }, piece!);
+  },
   save: store,
+  /** From here on, pieces are stored without the surface that they were made from, as long as the server is not updated. */
+  'use an older server': () => void (server.state.older = true),
+  'update the server': async () => { await store(); server.state.older = false; await openStored(usePlan.getState().meta.id!); },
   open: async () => { await store(); await openStored(usePlan.getState().meta.id!); },
   'open the other plan': async () => {
     await store();
@@ -141,12 +149,13 @@ function wrong(): string[] {
     });
   });
 }
-/** Opens a case, does all of that and returns the first thing that is wrong then, with what has led to it. */
-async function outcome(actions: readonly string[]): Promise<string | null> {
+/** Opens a case, does all of that and returns the first thing that is wrong then, with what has led to it. `savesItself`: after every change */
+async function outcome(actions: readonly string[], savesItself = false): Promise<string | null> {
   closeWindow();
   startWorking();
   uploaded.clear();
   count = 0;
+  server.state.older = false;
   const series = { id: 'mr', warnings: [] };
   server.state.images = { series: [series], masks: ['tumor', 'arteries'].map((id) => ({ id: `${id}-mask`, series_id: 'mr' })) };
   const anatomy = ['tumor', 'arteries'].map((id) => {
@@ -161,6 +170,7 @@ async function outcome(actions: readonly string[]): Promise<string | null> {
   for (const [i, action] of actions.entries()) {
     said.length = 0;
     await run(action);
+    if (savesItself) await store();
     const found = [...said.filter((what) => what.startsWith('error')), ...wrong()];
     if (found.length) return `${actions.slice(0, i + 1).join(', ')}: ${found.join('; ')}`;
   }
@@ -182,8 +192,17 @@ describe('what is said about the places of surfaces is true', () => {
     ['for a copy of a copy in a plan that is opened and kept as another one', 'copy, copy 1, move to 30, open, keep as another plan'],
     ['for what remains of a plan that somebody has deleted', 'move to 30, build, sculpt, open, keep what another person deletes, move to 0, move to 30'],
     ['for the pieces of a plan that somebody has deleted', 'cut a piece, open, move to 30, build, keep what another person deletes, open, update'],
+    ['for a copy of a piece that was cut again', 'cut a piece, move to 30, build, take the tumor, update, copy 1, open, move to 0'],
+    ['for a piece that was cut from one that was cut again', 'cut a piece, move to 30, build, take the tumor, update, cut a piece 1, open, move to 0'],
+    ['for a piece that was cut again and changed, when somebody deletes the plan', 'cut a piece, move to 60, build, take the tumor, update, sculpt a piece 0, keep what another person deletes, move to 0'],
+    ['for what a later step shows of it then, when the step is gone that has made it', 'cut a piece, move to 60, build, take the tumor, update, sculpt a piece 0, add a step, go to step 1, delete the step, keep what another person deletes, move to 0'],
+    ['for one that was cut again before the plan was opened, when somebody deletes it', 'cut a piece, move to 60, build, take the tumor, update, open, keep what another person deletes, move to 0'],
+    ['for its first shape, which a step shows again then', 'cut a piece, move to 60, build, take the tumor, update, show a version of a piece 0, copy the step, show a version of a piece 1, open, keep what another person deletes, move to 0'],
+    ['for a piece that does not tell where it was cut, from a surface that a later step keeps', 'use an older server, cut, move to 30, build, cut a piece, open, update the server'],
+    ['for one that does not, in a plan that is kept as another one', 'use an older server, cut a piece, update the server, move to 60, build, keep as another plan'],
   ])('%s', async (_what, session) => {
     expect(await outcome(session.split(', '))).toBeNull();
+    expect(await outcome(session.split(', '), true), 'saved after every change').toBeNull();
   });
 
   it('in hundreds of sessions in which all of this happens in any order', async () => {
@@ -195,13 +214,13 @@ describe('what is said about the places of surfaces is true', () => {
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
       return ((t ^ (t >>> 14)) >>> 0) % below;
     };
-    const names = Object.keys(ACTIONS);
+    const names = Object.keys(ACTIONS).filter((name) => !name.endsWith(' server'));
     for (let n = 0; n < 400; n++) {
       const session = Array.from({ length: 10 }, () => {
         const name = names[random(names.length)];
         return name === 'move to' ? `${name} ${30 * random(3)}` : `${name} ${random(4)}`;
       });
-      expect(await outcome(session), `session ${n + 1}`).toBeNull();
+      expect(await outcome(session, n % 2 === 1), `session ${n + 1}`).toBeNull();
     }
   }, 60_000);
 });

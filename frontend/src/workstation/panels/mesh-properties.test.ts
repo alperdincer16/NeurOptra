@@ -1,7 +1,7 @@
 import { createElement, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { revealSection, toast, Tooltip } from '@/components/ui';
-import type { Case, FlapPose, Mesh, MeshVersion, Segmentation } from '@/lib/api/types';
+import type { Case, FlapPose, Mesh, MeshVersion, Segmentation, Series } from '@/lib/api/types';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, flipped, icosphere, withoutFaces } from '@/lib/geometry/testing/shapes';
 import { weldExact } from '@/lib/geometry/weld';
@@ -14,6 +14,7 @@ import { addStep, openBench, place, shownIn, structure } from '../state/edit.fix
 import { beforeFolding, measureObject, resetMeasures } from '../state/measures';
 import { checkSurface } from '../state/mesh-tools';
 import { CHANGED_FLAP, commitCorrection } from '../state/operations';
+import { noteOf } from '../state/places';
 import { changeStage, currentStage, planData, undo, usePlan } from '../state/plan';
 import { setView, view } from '../state/view';
 import { MeshProperties } from './mesh-properties';
@@ -550,6 +551,20 @@ describe('the sliders of a flap', () => {
     await settle();
     expect(toast.error).toHaveBeenCalledWith('The flap could not be folded', expect.any(Error));
     expect([values(), stored()]).toEqual([[30, 14], [30, 14]]);
+  });
+});
+
+describe('a surface that is older than its mask', () => {
+  it('says so also where its series is not aligned, and leads to the mask', async () => {
+    await open({ outdated: true });
+    const series = { id: 'mr', warnings: [{ code: 'unregistered', severity: 'warning', message: 'Register it first.' }] } as unknown as Series;
+    useCase.setState({ series: [series], segmentations: [{ ...MASK, series_id: 'mr' }] });
+    expect(noteOf(findMesh('tumor')!)?.label).toBe('Not aligned');
+    expect(read()).toMatch(/Out of date .*after this surface was made\. Create the surface again in Segment\. Open mask/);
+    await open({ outdated: true, left_behind: true, left_behind_ids: ['tumor-v1'], segmentation_id: null, original_version: { ...VERSION, quality: { placed_with: { series_id: 'mr' } } }, origin: 'imported' });
+    expect(noteOf(findMesh('tumor')!)?.label).toBe('Not aligned');
+    expect(read()).toMatch(/Not in the right place Its series was moved .* Import it again\./);
+    useCase.setState({ series: [] });
   });
 });
 

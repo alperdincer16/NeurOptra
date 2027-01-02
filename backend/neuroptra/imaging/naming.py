@@ -413,23 +413,39 @@ _SHIFT = re.compile(
 )
 _WHOLE = {"left": "left", "links": "left", "right": "right", "rechts": "right"}
 _BOTH = re.compile(r"(?<![a-z])([lr]|[lr][ht])[\s_]+and[\s_]+([lr]|[lr][ht])(?![a-z])", re.IGNORECASE)
-# What can stand beside the side in the name of an activation map, as in "Finger tapping R vs rest"
-_OF_A_TASK = re.compile(
-    r"vs|versus|minus|rest|task|hands?|foot|feet|arms?|legs?|fingers?|toes?|tongue|lips?|face|[zt]stat\d{0,3}|[zt]map",
+# What can stand beside the side in the name of an activation map, as in "Finger tapping R vs rest". The parts
+# of the body only where something else tells that it is one: "HAND R" can be a person
+_OF_A_TASK = re.compile(r"vs|versus|minus|gt|rest|task|[zt]stat\d{0,3}|[zt]map", re.IGNORECASE)
+_THAT_MOVES = re.compile(
+    r"hands?|foot|feet|arms?|legs?|fingers?|thumbs?|toes?|wrists?|elbows?|ankles?|knees?|tongue|lips?|mouth|jaw|face",
     re.IGNORECASE,
 )
+_SHOWS_A_TASK = re.compile(
+    r"(?<![a-z])(?:f-?mri|bold|motor|sensor[iy]|somato|activation|task|tapping|clench|vs(?![a-z])|versus|rest(?![a-z])"
+    r"|[zt]stat|[zt]map)",
+    re.IGNORECASE,
+)
+_ACCELERATION = re.compile(r"(?<![a-z0-9])[lr]\s*=\s*\d+", re.IGNORECASE)  # "R=2"
+# Contrast agent, with or without: "+C", "Gd+", "C-"
+_AGENT = re.compile(r"(?<![a-z0-9])(?:\+ ?(?:c|gd)|(?:c|gd)\+|c-)(?![a-z0-9+])", re.IGNORECASE)
+_SIGNS = re.compile(r"[+&<>|~*]")  # "R + L"
 # Behind them "RT" is a treatment and not the right side
 _BEFORE_RADIOTHERAPY = frozenset({"pre", "post", "before", "after", "prior", "during", "vor", "nach"})
 
 
-def sides_in(name: str, beside: Callable[[str], bool]) -> list[str]:
+def sides_in(name: str, beside: Callable[[str], bool], *, strict: bool = False) -> list[str]:
     """The side that the name of a structure tells, as it is written there: "left", "rechts", "L", "rt".
 
     Beside a word that is not known a letter can be the initial of a person. ``beside`` tells which ones are,
     apart from the technical terms. In "spinal tumor L 5" it is a level, and the "L spine" is the lumbar one.
-    There are two sides if the name tells both: "Tumor R and L".
+    There are two sides if the name tells both: "Tumor R and L", "Hand R > hand L".
+
+    With ``strict``, as for a series, it is never one of two: where a letter that can be an initial would be
+    the other side, the letters tell nothing. A mask is of one side, and "Smith_L_tumor_R" tells it.
     """
-    name = _SHIFT.sub(" ", name[:_LONGEST])
+    name = _AGENT.sub(" contrast ", name[:_LONGEST])
+    for pattern in (_SHIFT, _ACCELERATION, _SIGNS):
+        name = pattern.sub(" ", name)
     name = re.sub(r"([a-z]{2})([A-Z])", r"\1 \2", name)  # "TumorLeft", but not "rTumor"
     words = [word for part in _SEPARATORS.split(name) if (word := part.strip("-."))]
     numbered = [i for i, pair in enumerate(pairwise(words)) if re.fullmatch("[Ll] [1-6]", " ".join(pair))]
@@ -438,7 +454,9 @@ def sides_in(name: str, beside: Callable[[str], bool]) -> list[str]:
     level = _LEVEL.search(name) or more or (numbered and any(map(_OF_THE_SPINE.match, words)))
     inner = [word for word in words if not _OF_THE_FILE.fullmatch(word)]
     found = re.findall(r"(?<![a-z])(?:left|right|links|rechts)(?![a-z])", name.lower())
+    written_out = bool(found)
     found += re.findall(r"(?<![a-z])hemi-([lr])(?![a-z])", name, re.IGNORECASE)  # the BIDS way
+    unsure: set[str] = set()
 
     def is_known(part: list[str], index: int) -> bool:
         pairs = [" ".join(part[i : i + 2]).lower() for i in (index - 1, index) if i >= 0]
@@ -447,22 +465,25 @@ def sides_in(name: str, beside: Callable[[str], bool]) -> list[str]:
         known = file or is_vocabulary(part[index]) or any(map(_SAFE_PAIRS.fullmatch, pairs))
         return bool(known) or beside(part[index])
 
-    for part in () if found else (words, [] if level else inner):  # "Tumor_left_RT"
+    for part in () if found and not strict else (words, [] if level else inner):  # "Tumor_left_RT"
         for i, word in enumerate(part):
             near = [j for j in (i - 1, i + 1) if 0 <= j < len(part)]
             spine = i + 1 < len(part) and part[i + 1].lower() == "spine"
             treated = word.lower() == "rt" and i and part[i - 1].lower() in _BEFORE_RADIOTHERAPY
+            treated |= written_out and word.lower() == "rt"
             if word.lower() not in _LETTERS or not near or spine or treated:
                 continue
-            # FreeSurfer writes "lh.pial". Nobody writes initials in small letters
-            if word in ("lh", "rh") or all(is_known(part, j) for j in near):
+            # FreeSurfer writes "lh.precuneus". Few people write initials in small letters
+            if (word in ("lh", "rh") and not strict) or all(is_known(part, j) for j in near):
                 found.append(word)
+            else:
+                unsure.add(_LETTERS[word.lower()])
     if found and (both := _BOTH.search(name)):  # "Tumor L and R Miller" is not only the left one
         found += both.groups()
     sides: dict[str, str] = {}
     for word in found:
         sides.setdefault((_WHOLE | _LETTERS)[word.lower()], word)
-    return list(sides.values())
+    return [] if strict and unsure - set(sides) else list(sides.values())
 
 
 def _spelled(text: str) -> str:
@@ -513,12 +534,19 @@ def clean_description(text: str) -> str:
     return " ".join(kept)
 
 
-def clean_name(text: str) -> str:
-    """Like ``clean_description``, but a side that is only a letter stays: "Motor_hand_L", "Motor hand, L"."""
+def clean_name(text: str, most: int = _LONGEST) -> str:
+    """Like ``clean_description``, but a side that is only a letter stays: "Motor_hand_L", "Motor hand, L".
+
+    Of a name with more than ``most`` characters the last words go, and not the sides.
+    """
     shown = clean_description(text)
-    sides = sides_in(text, lambda word: _OF_A_TASK.fullmatch(word) is not None)
+    words = _OF_A_TASK.pattern + (f"|{_THAT_MOVES.pattern}" if _SHOWS_A_TASK.search(text) else "")
+    sides = sides_in(text, lambda word: re.fullmatch(words, word, re.IGNORECASE) is not None, strict=True)
     sides = [side for side in sides if side.lower() not in shown.lower().split()]
-    return f"{shown}, {' and '.join(sides)}" if shown and sides else shown
+    end = f", {' and '.join(sides)}" if shown and sides else ""
+    if len(shown) + len(end) > most:
+        shown = shown[: most - len(end) + 1].rpartition(" ")[0]
+    return shown + end
 
 
 def numbered(name: str, taken: Container[str]) -> str:

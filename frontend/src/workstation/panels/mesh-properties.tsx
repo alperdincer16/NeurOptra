@@ -22,7 +22,7 @@ import {
 } from '../state/mesh-tools';
 import { baseVersion, canCorrect, meshOptions, useBusy } from '../state/operations';
 import { currentSurfaceFor, focusOn, reserveMesh, setLocked, setObject, takeCurrentSurface, toggleIsolate } from '../state/objects';
-import { noteOf } from '../state/places';
+import { ageOf } from '../state/places';
 import { changeData, isSimulated, localVersions, stageObjectOf, usePlan, useStage } from '../state/plan';
 import { referencedIds } from '../state/plan-data';
 import { whyNotChange, whyNotCorrect } from '../state/protected';
@@ -81,11 +81,8 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
   const mask = useCase((s) => s.segmentations.find((m) => m.id === mesh.segmentation_id));
   const review = reviewOf(mesh, mask, { base, simulated, another, loaded: !!meshes.exact(object.version_id) });
   const replaced = usePlan(() => currentSurfaceFor(mesh.id) !== null);
-  // Of the surface that this step shows, as in the list of structures. The case can have another one.
-  const old = useCase(useShallow(() => {
-    const note = noteOf(mesh, object.version_id);
-    return note?.label === 'Out of date' ? note : null;
-  }));
+  // Of the surface that this step shows. The case can have another one. If its series is not aligned, the list of structures says only that.
+  const old = useCase(useShallow(() => ageOf(mesh, object.version_id)));
   const edited = another ? null : mesh.source_edited_fraction;
   const method = mesh.origin === 'simulation' ? null : methodBehind(mesh, object);
   const editing = useView((s) => s.mode === 'edit'); // the reason for a lock stands in place of the tools then

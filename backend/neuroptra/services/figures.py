@@ -361,9 +361,9 @@ def resections(
         {piece for item in step.objects for piece in has(item.mesh_id, item.version_id)}
         for step in content.steps
     ]
-    known = set[Piece]().union(*inside)
-    for operation in (operation for step in content.steps for operation in step.operations):
-        known.update(*(has(mesh_id, version) for mesh_id, version in operation.versions))
+    # Every version that the plan names, also what was there before something was set by hand. Together they
+    # tell into what the tumors were divided.
+    known = set[Piece]().union(*(has(mesh_id, version) for mesh_id, version in content.named))
     taken = _taken_out(content, by_id, has, known)
     shown = [_parts(step, by_id, recorded, has) for step in content.steps]
     first = shown[0]

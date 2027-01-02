@@ -758,6 +758,25 @@ def test_what_was_there_before_a_choice_by_hand_tells_what_a_step_has_taken_out(
     assert both.browser.put(f"/plans/{both.plan['id']}", body, 422).json()["missing"] == ["gone"]
 
 
+def test_what_was_there_before_a_choice_by_hand_tells_how_a_tumor_was_divided(both):
+    """Step 2 had divided the tumor. The last one reset it and removed it, and then its other part. Once step
+    2 was deleted, the report and the table said "not known" where the workstation gave 100%."""
+    first, _, last = both.data["stages"]
+    tumor = both.tumor["id"]
+    half = both.made(both.tumor, 10, record(tumor) | side(0, tumor))
+    more = {"origin": "simulation", "plan_id": both.plan["id"], "parent_mesh_id": tumor}
+    part = both.browser.mesh(both.case, **more, tissue=record(tumor) | side(1, tumor))
+    reset = {"mesh_id": tumor, "reconstruction": True, "before_version_id": half}
+    last["operations"] = [taken_out(both.tumor) | {"hand": [reset]}, taken_out(part)]
+    last["objects"] = [both.shows(both.second)]
+    last["based_on"] = {"stage_id": "deleted", "updated_at": "2026-05-01T12:00:00.000Z"}
+    both.data["stages"] = [first, last]
+    assert left_in(rows_of(both)) == ["2 | Falx tumor | 0", "2 | Second tumor | 1.0"]
+    # Nothing tells that the two were all of it where a plan of before names no version there
+    del reset["before_version_id"]
+    assert left_in(rows_of(both)) == ["2 | Falx tumor | ", "2 | Second tumor | 1.0"]
+
+
 def test_an_operation_tells_nothing_of_the_steps_before_it(both):
     """Both were taken out together in step 3. Then step 2, which had merged them, was set back to the
     anatomy: the second one was "100% resected" there, although nothing is done to it in that step."""
