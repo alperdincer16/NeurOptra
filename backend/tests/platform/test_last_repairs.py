@@ -163,6 +163,15 @@ def test_a_surface_that_belongs_to_the_reference_series_is_not_called_aligned(re
     assert browser.post(f"/meshes/{mesh['id']}/voxelize", body, 201).json()["method"] == "imported"
 
 
+def test_a_surface_that_was_moved_with_its_series_is_not_said_to_lie_as_in_its_file(registered):
+    mesh, _ = bring(registered, registered.moved)
+    entry = manifest_of(registered.browser, registered.case, mesh["current_version"])
+    assert entry["aligned"] is None and entry["outdated"] is None
+    assert entry["coordinates"].startswith(
+        "The coordinates of the imported file, moved in the same way as the series that it belongs to."
+    )
+
+
 # ------------------------------------------------- surfaces whose segmentation was deleted
 
 

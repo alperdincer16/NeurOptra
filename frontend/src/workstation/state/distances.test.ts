@@ -111,8 +111,24 @@ describe('distance to or from what may not be in the right place', () => {
     expect(placeOfDistance(arteries)!.description).toMatch(/^Arteries: The structure was drawn on a series that is not aligned\./);
     // So says what is kept of it for the report
     expect(keptAs(cst)!.label).toBe('Distance from Tumor to cst (not aligned)');
-    const moved = await rows({ outdated: true }, { segmentation_id: null, outdated: true });
+    const moved = await rows({ outdated: true }, { segmentation_id: null, outdated: true, left_behind: true });
     expect([shown(moved.cst), shown(moved.arteries)]).toEqual([['warn', 'Out of date'], ['warn', 'Out of date']]);
+  });
+
+  it('is never all right either for a surface whose series was moved after it was built, also with its mask there', async () => {
+    const { arteries } = await rows({}, { segmentation_id: 'on-t1', outdated: true, left_behind: true });
+    expect(shown(arteries)).toEqual(['warn', 'Out of date']);
+    expect(placeOfDistance(arteries)!.description).toBe('Arteries: Its series was moved after it was made or imported, so it lies where the series lay before. Create the surface again in Segment.');
+    expect(keptAs(arteries)!.label).toBe('Distance from Tumor to Arteries (out of date)');
+  });
+
+  it('is in doubt for a piece as for the structure it was cut from, also once that is gone', async () => {
+    const piece = (kept: object, more = {}) => ({ origin: 'simulation', segmentation_id: null, parent_mesh_id: 'gone', original_version: { id: 'arteries-v1', quality: { cut_from: kept } }, ...more });
+    const mark = async (...of: Parameters<typeof piece>) => shown((await rows({}, piece(...of))).arteries);
+    expect(await mark({ series_id: 't1' })).toEqual(['ok', '']);
+    expect(await mark({ series_id: 't2' })).toEqual(['warn', 'Not aligned']);
+    expect(await mark({ series_id: 't1' }, { outdated: true, left_behind: true })).toEqual(['warn', 'Out of date']);
+    expect(await mark({ series_id: 't9', deleted: { aligned: false } })).toEqual(['warn', 'Not aligned']);
   });
 
   it('is what it says for everything that is in its place, and for a surface whose mask alone has changed', async () => {

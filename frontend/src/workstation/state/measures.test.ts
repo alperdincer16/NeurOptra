@@ -199,7 +199,7 @@ describe('the volume of a surface whose parts overlap or are inside out', () => 
     const other = translated(solid, [30, 0, 0]);
     const measured = (await measureObject(await open(mergeMeshes([solid, translated(solid, [60, 0, 0]), flipped(other)]), { sha256: 'a', area_cm2: 72, volume_ml: 8 })))!;
     expect(measured.volumeMm3).toBeCloseTo(8000, 6);
-    expect(overlapNote(measured)).toBe('Parts of this surface are inside out and subtract from the volume. Use Repair to turn them the right way.');
+    expect(overlapNote(measured)).toBe('Parts of this surface are inside out, or cavities lie largely outside of it. They subtract from the volume. If they are parts, use Repair to turn them the right way.');
     expect(resections(planData(), currentStage(), useMeasures.getState().sizes).rows[0].overlapping).toBe(true);
     // everything the wrong way round: the figure is right
     expect(overlapNote((await measureObject(await open(flipped(mergeMeshes([solid, other])))))!)).toBeNull();
@@ -207,7 +207,7 @@ describe('the volume of a surface whose parts overlap or are inside out', () => 
 
   it('comes with the note first on what changes it most', async () => {
     const shares = 'Parts of this surface overlap by about 4.00 mL. This space is counted once.';
-    const turned = 'Parts of this surface are inside out and subtract from the volume. Use Repair to turn them the right way.';
+    const turned = 'Parts of this surface are inside out, or cavities lie largely outside of it. They subtract from the volume. If they are parts, use Repair to turn them the right way.';
     const beside = async (side: number) => (await measureObject(await open(mergeMeshes([cubes, flipped(box([side, side, side], 1, [60, 0, 0]))]))))!;
     const speck = await beside(0.8);
     expect([overlapNote(speck), isInexact(speck)]).toEqual([shares, false]);

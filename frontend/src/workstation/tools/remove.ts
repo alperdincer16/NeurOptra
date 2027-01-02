@@ -86,11 +86,14 @@ function leaveCapsule(c: Capsule, origin: Vec3, direction: Vec3, from: number): 
 }
 
 type Range = [from: number, to: number];
+interface Found { surface: MeshData; clips: readonly { normal: Vec3; constant: number }[] }
 interface Held {
   p: ToolPointer;
   last: Vec3 | null;
   /** The wall that the last bite was made in, by distance from the viewer, and where the pointer was */
   wall: { range: Range; x: number; y: number } | null;
+  /** What the press of the aspirator began on */
+  found: Found[] | null;
   timer: ReturnType<typeof setInterval>;
 }
 interface Handpiece { id: 'drill' | 'resect'; meant(): StageObject[]; radius(): number; label(meshId: string): string; shape(center: Vec3, last: Vec3 | null, axis: Vec3): ToolSolid; depth(): number; /** Stops when it is through, in the next press as well */ throughStops: boolean; missing: string }
@@ -197,14 +200,22 @@ function isApart(p: ScenePointer, range: Range, wallAt: (x: number, y: number) =
   held!.wall = { range, x: p.x, y: p.y };
   return false;
 }
-/** What the tool is at, as the structures are now: from what it touches to where the line of sight leaves that. */
-function wallTouched(pane: ScenePane, x: number, y: number, targets: string[], touch = contact(pane, x, y, targets)): Range | null {
-  if (!touch) return null;
-  const stretches = targets.flatMap((meshId) => {
-    const hits = pane.pickAll(x, y, [meshId]);
-    return hits.flatMap(({ back, distance }, i): Range[] => (back ? [] : [[distance, leavesAt(hits, i)]]));
+/** The structures as they are before a press, each with the clip planes that hide a part of it */
+function structuresNow(pane: ScenePane, targets: string[]): Found[] {
+  const items = pane.items();
+  return currentStage().objects.flatMap(({ mesh_id, version_id, transform }) => {
+    const surface = targets.includes(mesh_id) ? referenceSurface({ versionId: version_id, transform, resumed: false }) : 'failed';
+    return typeof surface === 'string' ? [] : [{ surface, clips: items.find((item) => item.id === mesh_id)?.clips ?? [] }];
   });
-  return [touch.at, firstWall(stretches.filter(([, to]) => to > touch.at))?.[1] ?? touch.at];
+}
+/** Whether what the aspirator touches, at a distance from the viewer, lies behind a gap. Only a gap that this press has found is one: the tool hollows out what it is held on, and thin edges hang over the pit. */
+function behindGapFound(p: ScenePointer, at: number, found: Found[]): boolean {
+  const wallAt = (x: number, y: number, beyond = 0): Range | null => {
+    const { origin, direction } = p.pane.projection().rayAt(x, y);
+    const isShown = ({ normal, constant }: Found['clips'][number], ends: Range): boolean => ends.some((t) => dot(normal, along(origin, direction, t)) + constant > 0);
+    return firstWall(found.flatMap(({ surface, clips }) => solidIntervals(surface, origin, direction).filter((ends) => ends[1] > beyond && clips.every((clip) => isShown(clip, ends)))));
+  };
+  return isApart(p, [at, wallAt(p.x, p.y, at)?.[1] ?? at], wallAt);
 }
 /**
  * Whether what the drill touches, at a distance from the viewer, lies behind a gap: behind the
@@ -271,7 +282,7 @@ function bite(tool: Handpiece): void {
         held.last = null;
         return void say(gap);
       }
-    } else if (isApart(p, wallTouched(p.pane, p.x, p.y, targets, touch)!, (x, y) => wallTouched(p.pane, x, y, targets))) {
+    } else if (behindGapFound(p, touch.at, (held.found ??= structuresNow(p.pane, targets)))) {
       held.last = null;
       return void say('behind');
     }
@@ -350,7 +361,7 @@ for (const piece of HANDPIECES) {
       if (!works() || useCase.getState().readOnly) return false;
       if (p.on === '3d' && !p.hit) return false;
       if (hasNone(piece)) return;
-      held = { p, last: null, wall: null, timer: setInterval(() => bite(piece), 110) };
+      held = { p, last: null, wall: null, found: null, timer: setInterval(() => bite(piece), 110) };
       bite(piece);
     },
     move(p) {

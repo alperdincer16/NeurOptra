@@ -7,7 +7,7 @@ import { checkAccess, findMesh, refreshImagery, refreshPlans, useCase } from './
 import { commitCorrection } from './operations';
 import { addMesh, addVersion, changeData, changeStage, currentStage, undo, usePlan } from './plan';
 import { adoptMeshes, insertStage } from './plan-data';
-import { describePlan, goToPlan, newPlan } from './plans';
+import { describePlan, goToPlan, leaveDeleted, newPlan } from './plans';
 import { closeWindow, craniotomy, names, networkDown, note, open, otherPlan, planId, shown, shownVersion, startWorking, status, storedData } from './saving.fixtures';
 import { readPlan } from './show-plan';
 import { asked, memory, said, server, shape, they } from './stand-in.fixtures';
@@ -713,5 +713,45 @@ describe('a plan of other coordinates', () => {
     await autosave();
     expect(usePlan.getState()).toMatchObject({ status: 'failed', saveError: SAYS, retrying: false });
     expect([currentStage().notes, storedData().stages[0].notes]).toEqual(['Mine as well', 'Mine']);
+  });
+
+  it('is not shown either after the server was asked what the person may do', async () => {
+    // The plan that is open was deleted, another reference series was chosen, and a plan was made for that one.
+    const first = await open(server.anatomy('skull', 'Skull'));
+    const other = await otherPlan();
+    they.removePlan(first);
+    reference('t1', 't2');
+    note('Mine');
+    await autosave();
+    expect(usePlan.getState().conflict).toEqual({ kind: 'deleted' });
+    await leaveDeleted();
+    expect(planId()).not.toBe(other);
+    expect(said).toEqual([expect.stringContaining(`error: No other plan could be opened (${SAYS}`)]);
+
+    said.length = 0;
+    await checkAccess(); // as after a mask that was not saved
+    expect(useCase.getState().case!.reference_series_id).toBe('t1');
+    expect(await goToPlan(other)).toBe(false);
+    expect(said).toEqual([`error: The plan was not opened (${SAYS})`]);
+    // With the images at their new places, it fits
+    await refreshImagery();
+    expect(useCase.getState().case!.reference_series_id).toBe('t2');
+    expect(await goToPlan(other)).toBe(true);
+    expect(planId()).toBe(other);
+  });
+
+  it('is shown with a word about its positions when it is older than the images', async () => {
+    const first = await open(server.anatomy('skull', 'Skull'));
+    reference('t2');
+    expect(await switchPlan(first)).toBe(true);
+    expect(said).toEqual([]);
+    server.state.older = first;
+    expect(await switchPlan(first)).toBe(true);
+    expect(said).toEqual([expect.stringMatching(/^warn: This plan is older than the images \(.*Nothing confirms that the positions in this plan fit them\.\)$/)]);
+    // Without any images there is nothing to compare it with
+    said.length = 0;
+    useCase.setState((s) => ({ case: { ...s.case!, reference_series_id: null } }));
+    expect(await switchPlan(first)).toBe(true);
+    expect(said).toEqual([]);
   });
 });

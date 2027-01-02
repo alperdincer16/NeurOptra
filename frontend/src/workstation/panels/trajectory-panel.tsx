@@ -140,7 +140,7 @@ export function TrajectoryPanel({ trajectory: t }: { trajectory: Trajectory }) {
         {present && outdated.length > 0 && (
           <div className="mb-2">
             <Banner tone="warn" title={renamed ? `${plural(outdated.length, 'kept margin has', 'kept margins have')} an earlier name` : `${plural(outdated.length, 'kept margin is', 'kept margins are')} out of date`} action={readOnly || !updatable.length ? undefined : <Button size="sm" onClick={() => updateMargins(t, present)}>Update</Button>}>
-              {renamed ? 'The path or the structure was renamed since. Reports and exports would still give the name of before.' : `The path or the anatomy has changed since. Reports and exports would still give the earlier ${outdated.length === 1 ? 'figure' : 'figures'}.`}
+              {renamed ? 'The path or the structure was renamed, or something else is said about it now. Reports and exports would still give the words of before.' : `The path or the anatomy has changed since. Reports and exports would still give the earlier ${outdated.length === 1 ? 'figure' : 'figures'}.`}
               {!readOnly && missing.length > 0 && ` Cannot be updated: ${missing.join(', ')}. ${missing.length === 1 ? 'It is hidden or no longer in this step. Show it, or delete the measurement.' : 'They are hidden or no longer in this step. Show them, or delete the measurements.'}`}
             </Banner>
           </div>

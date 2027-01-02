@@ -471,12 +471,12 @@ describe('checking a surface', () => {
     // Two balls of 10 mm, 10 mm apart, share 1.3 mL.
     const shared = expect.stringMatching(/^Parts overlap by about 1\.[23]\d mL\. The volume counts this space once\.$/) as string;
     expect(said.slice(0, 3)).toEqual([
-      ['1 part inside out. Repair turns it the right way.'],
+      ['1 part inside out, or a cavity that lies largely outside. Repair turns it as if it were a part.'],
       expect.arrayContaining([shared]),
       ['Closed, manifold, no defects'],
     ]);
-    expect(said[3].slice(0, 2)).toEqual([shared, '1 part inside out. Repair turns it the right way.']);
-    expect(said[4].slice(0, 2)).toEqual(['2 parts inside out. Repair turns them the right way.', shared]);
+    expect(said[3].slice(0, 2)).toEqual([shared, '1 part inside out, or a cavity that lies largely outside. Repair turns it as if it were a part.']);
+    expect(said[4].slice(0, 2)).toEqual(['2 parts inside out, or cavities that lie largely outside. Repair turns them as if they were parts.', shared]);
     // The two share half of 6 x 6 x 6 mm.
     expect(said[5][0]).toMatch(/^Cavities overlap or reach out of the surface by about 0\.11 mL\. The volume takes this into account\.$/);
     // Not where the volume that is shown counts it twice, or there is none

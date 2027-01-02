@@ -234,10 +234,11 @@ function shapesOf(wasm: ManifoldToplevel, mesh: MeshData, what = 'This surface')
   return made;
 }
 
-function asManifold(wasm: ManifoldToplevel, { positions, indices }: MeshData): Manifold {
+/** `runs` names the solid that triangles come from: the results of operations tell it as well */
+export function asManifold(wasm: ManifoldToplevel, { positions, indices }: MeshData, runs?: { runIndex: Uint32Array; runOriginalID: Uint32Array }): Manifold {
   const faceID = new Uint32Array(indices.length / 3);
   for (let t = 0; t < faceID.length; t++) faceID[t] = t;
-  return new wasm.Manifold(new wasm.Mesh({ numProp: 3, vertProperties: positions, triVerts: indices, faceID }));
+  return new wasm.Manifold(new wasm.Mesh({ numProp: 3, vertProperties: positions, triVerts: indices, faceID, ...(runs && { runIndex: runs.runIndex, runOriginalID: runs.runOriginalID }) }));
 }
 
 /** Both for parts that meet, null where they can stay as they are */

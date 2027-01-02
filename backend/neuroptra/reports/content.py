@@ -17,7 +17,7 @@ from neuroptra import clock, engine
 from neuroptra.db import Session
 from neuroptra.deps import ItemContext
 from neuroptra.errors import invalid
-from neuroptra.models import AuditEntry, Case, Mesh, Plan, Registration, Segmentation, Tractogram
+from neuroptra.models import AuditEntry, Case, Mesh, Plan, Registration, Segmentation, Series, Tractogram
 from neuroptra.reports import limitations
 from neuroptra.reports.pictures import (
     IMPORTED_MODELS,
@@ -31,7 +31,7 @@ from neuroptra.schemas.imaging import MeshOut, MeshVersionOut
 from neuroptra.services import builds, figures, plan_content, plans, surfaces, tissue, tracts
 from neuroptra.services.exports import cavities_of, mesh_names
 from neuroptra.services.figures import Resection, changed
-from neuroptra.services.placement import Placement
+from neuroptra.services.placement import Placement, is_older
 from neuroptra.services.plan_content import Path, PlanContent, Step, Value
 from neuroptra.services.provenance import Provenance, Version, source_of, trace, versions_of
 from neuroptra.services.wording import NOT_KNOWN, REGION, REVIEW, SEQUENCE, amount, plural, structure
@@ -282,7 +282,7 @@ def _volume(basis: _Basis, content: PlanContent, volumes: dict[str, float | None
     flap = next((item for item in flaps if item.version_id == basis.version.id), None)
     volume, state = figures.volume_as_cut(flap, volumes) if flap else (basis.version.volume_ml, "")
     if volume is None:
-        return "Open surface"
+        return _capital(figures.without_volume(basis.version.quality))
     remarks = [basis.resized, figures.TWICE if basis.doubled else ""]
     return ", ".join([f"{amount(volume, 'mL')} {state}".strip(), *filter(None, remarks)])
 
@@ -384,14 +384,22 @@ def _not_in_model(db: Session, case: Case, bases: Sequence[_Basis]) -> list[str]
     ]
 
 
-def _misplaced(db: Session, case: Case) -> tuple[list[str], list[str]]:
-    """The fiber tracts of series without a known place, and those that lie where their series lay before."""
+def _misplaced(db: Session, case: Case) -> tuple[list[str], list[str], list[str]]:
+    """The fiber tracts of series without a known place, those that lie where their series lay before, and
+    those for which no series was named."""
     query = select(Tractogram).where(Tractogram.case_id == case.id).order_by(Tractogram.created_at)
     found = db.scalars(query).all()
     unaligned, outdated = tracts.misplaced(found, Placement(db, case))
-    return [item.name for item in found if item.id in unaligned], [
-        item.name for item in found if item.id in outdated
-    ]
+    unnamed = tracts.unnamed(found)
+    unaligned -= unnamed
+    groups = [[item.name for item in found if item.id in ids] for ids in (unaligned, outdated, unnamed)]
+    return groups[0], groups[1], groups[2]
+
+
+_OLDER = (
+    "The plan is older than the images of this case, which came in place of others that were deleted. "
+    "Nothing confirms that its positions fit them."
+)
 
 
 def _checks(
@@ -401,11 +409,11 @@ def _checks(
     case: Case,
     absent: Sequence[str],
     unknown: Sequence[tuple[str, str]],
-    tracts: tuple[Sequence[str], Sequence[str]],
+    tracts: tuple[Sequence[str], Sequence[str], Sequence[str]],
 ) -> list[str]:
     """What has to be settled before anybody relies on this plan. ``unknown`` are the tumors of which nothing
-    tells how much is left, each with the reason, and ``tracts`` those of series without a known place and
-    those that were left behind when their series was moved."""
+    tells how much is left, each with the reason. ``tracts`` are those of series without a known place, those
+    that were left behind when their series was moved, and those for which nobody has named a series."""
     found = _out_of_date(content.steps)
     for reason in dict.fromkeys(reason for _, reason in unknown):
         names = _listed([name for name, why in unknown if why == reason])
@@ -442,7 +450,7 @@ def _checks(
     ):
         if old:
             found.append(f"{words}: {_listed([item.mesh.name for item in old])}.")
-    unaligned, outdated = tracts
+    unaligned, outdated, unnamed = tracts
     if outdated:
         found.append(
             "The series was moved after these fiber tracts were imported, so they lie at the earlier place. "
@@ -453,10 +461,16 @@ def _checks(
             "These fiber tracts were imported for images that are not aligned with the reference images, so "
             f"nothing confirms their place or the margins to them: {_listed(unaligned)}."
         )
-    if apart := [item.mesh.name for item in bases if item.known.aligned is False]:
+    unplaced = [item for item in bases if item.known.aligned is False]
+    if apart := [item.mesh.name for item in unplaced if not item.known.unnamed]:
         found.append(
             "Made from images that are not aligned with the reference images, so nothing confirms the place: "
             f"{_listed(apart)}."
+        )
+    if open_ := [*(item.mesh.name for item in unplaced if item.known.unnamed), *unnamed]:
+        found.append(
+            "No series was named for these files when they were imported, so nothing confirms their place or "
+            f"the margins to them: {_listed(open_)}."
         )
     if estimated := [item.mesh.name for item in anatomy if item.known.method == "estimated"]:
         found.append(
@@ -609,6 +623,8 @@ def gather(
     for mesh, present in zip(used, presented, strict=True):
         version, about = based[mesh.id], known[based[mesh.id].id]
         once = (mesh.id, versions[version.id].number) in approved
+        if versions[version.id].created_at < case.created_at:  # a copy of a case, without its audit trail
+            once = mesh.reviewed_version_id is not None or [version.id] != present.reconstruction_ids[-1:]
         review = _review(mesh, version.id, about, reviews, once)
         planned = mesh.origin == "simulation" and not builds.was_built(mesh)
         size, twice = resized.get(version.id, ""), mesh.id in doubled
@@ -676,9 +692,12 @@ def gather(
         simulated=[value for value in content.measurements if value.simulated],
         structures=_structures(bases, content, placements, volumes),
         series=series,
-        checks=_checks(
-            content, bases, series, case, _not_in_model(db, case, bases), unknown, _misplaced(db, case)
-        ),
+        checks=[
+            *([_OLDER] if is_older(plan.id, db.get(Series, case.reference_series_id or "")) else []),
+            *_checks(
+                content, bases, series, case, _not_in_model(db, case, bases), unknown, _misplaced(db, case)
+            ),
+        ],
         limitations=limitations.listed(
             coarsest_mm=max((item.coarsest_mm for item in series), default=None),
             registered=any(item.position.startswith("Registered") for item in series),

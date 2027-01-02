@@ -230,6 +230,31 @@ describe('drill and aspirator', () => {
     expect((volumeMm3 - second.volumeMm3) / volume(second.removed!)).toBeCloseTo(1, 5);
   });
 
+  it('takes nothing between the walls of a skull that have passed each other, also after a hole has joined them', async () => {
+    for (const out of [0.3, 2]) {
+      const [outer, inner] = [icosphere(85, 24), icosphere(75, 24, [0, 0, 10 + out])];
+      const bored = async (skull: MeshData): Promise<MeshData> => (await carver.carverCommit((await start(skull)).id, [{ kind: 'capsule', a: [95, 0, 0], b: [60, 0, 0], radius: 7 }])).mesh;
+      const [passed, asItIs] = [await bored(mergeMeshes([outer, flipped(inner)])), await bored(await booleanMeshes(outer, inner, 'subtract'))];
+      // Where the walls pass each other, and a ball of 60 mm that holds all of that place
+      const edge = Math.acos((85 ** 2 + (10 + out) ** 2 - 75 ** 2) / (2 * 85 * (10 + out)));
+      const ballAt = (angle: number, radius: number) => ball([85 * Math.sin(angle), 0, 85 * Math.cos(angle)], radius);
+      for (const [tool, isBone] of [[ballAt(edge, 3), true], [ballAt(edge + 0.1, 6), true], [ballAt(0, 30), edge < 0.3], [ballAt(0, 5), false]] as const) {
+        const what = `${out} mm out, ${JSON.stringify(tool)}`;
+        const [before, truly] = [await start(passed), await start(asItIs)];
+        const [{ mesh, volumeMm3, removed }, exact] = [await carver.carverCommit(before.id, [tool], true), await carver.carverCommit(truly.id, [tool], true)];
+        expect(exact.removed !== null, what).toBe(isBone);
+        expect(checkSolidity(mesh).problem, what).toBeNull();
+        expect(before.volumeMm3 - volumeMm3, what).toBeCloseTo(truly.volumeMm3 - exact.volumeMm3, 1);
+        if (!isBone) {
+          expect(removed, what).toBeNull();
+          continue;
+        }
+        expect(checkSolidity(removed!).problem, what).toBeNull();
+        expect(volume(removed!), what).toBeCloseTo(volume(exact.removed!), 1);
+      }
+    }
+  });
+
   it('refuses open surfaces and tools that were put away', async () => {
     const box = cube();
     await expect(carver.carverOpen({ positions: box.positions, indices: box.indices.slice(3) }, 'Skull')).rejects.toThrow(/Skull/);

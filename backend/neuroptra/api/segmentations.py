@@ -30,7 +30,7 @@ from neuroptra.schemas.imaging import (
     SegmentationPatch,
     SegmentationVersionOut,
 )
-from neuroptra.services import masks, removal, surfaces
+from neuroptra.services import builds, masks, removal, surfaces
 from neuroptra.services.masks import StoredMask
 from neuroptra.services.placement import Placement
 from neuroptra.services.plans import clone
@@ -219,6 +219,7 @@ def delete_segmentation(
         made = {"limitations": made.get("limitations", [])}  # what is said about that one stays
     detail = {"structure": segmentation.structure, "versions": segmentation.version, "method": began.method}
     detail |= {"made": made, "series_id": segmentation.series_id}
+    builds.name_series(ctx.db, [segmentation])
     removal.segmentation(ctx.db, ctx.vault, segmentation)
     ctx.audit("segmentation.deleted", "segmentation", segmentation.id, detail)
     ctx.touch()
@@ -415,8 +416,12 @@ def duplicate(ctx: SegmentationEdit) -> SegmentationOut:
     originals = [db.get_one(Blob, version.blob_id) for version in kept]
     db.commit()
     vault = ctx.storing()
-    copies = [_copied(vault, blob) for blob in originals]
-    ctx.lock_case()
+    try:
+        copies = [_copied(vault, blob) for blob in originals]
+    except BlobMissingError:
+        ctx.lock()  # which says so if somebody has just deleted it, or its case. If not, the file is lost
+        raise
+    ctx.lock()
     now = clock.utcnow()
     segmentation = clone(
         source,

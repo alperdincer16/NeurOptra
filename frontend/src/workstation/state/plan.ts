@@ -212,7 +212,7 @@ export async function addMesh(spec: NewMesh, mesh: Parameters<ReturnType<typeof 
     id, case_id: useCase.getState().case?.id ?? '', plan_id: usePlan.getState().meta.id ?? 'local', parent_mesh_id: spec.parentMeshId, segmentation_id: null,
     name: spec.name, structure: spec.structure, group: spec.group, color: spec.color, opacity: spec.opacity, origin: 'simulation', source_method: null, source_edited_fraction: null,
     review_status: null, changed_since_review: false, reviewed_by: null, reviewed_at: null, owner_only: false,
-    original_version: version, current_version: version, reconstruction_ids: [], version_count: 1, outdated: false, created_at: at, updated_at: at,
+    original_version: version, current_version: version, reconstruction_ids: [], version_count: 1, outdated: false, left_behind: false, created_at: at, updated_at: at,
   };
   useCase.setState((s) => ({ meshes: [...s.meshes, record] }));
   return stageObject(record);

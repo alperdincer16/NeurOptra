@@ -1,6 +1,7 @@
 /** Opening a tissue layer along lines drawn on it: incisions, flaps, bone flaps and burr holes. */
 import { componentVolumes } from '@/lib/geometry/audit';
 import { GeometryError } from '@/lib/geometry/contract';
+import { bodyInside, cutOut, insideOf } from '@/lib/geometry/cut-out';
 import { fromManifold, keepsWalls, volumeOf, withManifold, type Body, type Manifold, type ManifoldScope } from '@/lib/geometry/manifold';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { measureParts } from '@/lib/geometry/outward';
@@ -88,7 +89,6 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
       ...cut, beside: cut.burrHoles.flatMap((hole) => rimOf(hole)), base: cut.panels.flatMap((panel) => panel.closing ?? []),
     });
     if (layer.coverage < 0.05) throw new GeometryError('empty_result', `The line does not lie on ${name}.`);
-    const before = volumeOf(target.inside);
 
     const slits = cut.slits.flatMap((slit) => (!isOpenAlong(layer, slit) ? [slit] : slit.unlessOpen === 'mostly' ? closedParts(layer, slit) : []));
     const cutMm = slits.reduce((sum, slit) => sum + closedMm(layer, slit), 0);
@@ -97,21 +97,23 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     const bits = cut.burrHoles.map((hole) => bitFor(surface, hole, cut));
     for (const { center, normal, radiusMm, endMm } of bits) blades.push(scope.tool({ kind: 'frustum', a: along(center, normal, 5), b: along(center, normal, -endMm), radiusA: radiusMm, radiusB: radiusMm }));
     const blade = blades.length > 1 ? keep(wasm.Manifold.union(blades)) : blades[0];
-    let [rest] = blades.length ? apply([target], (solid) => [solid.subtract(blade)]) : [target];
-    if (blades.length && before - volumeOf(rest.inside) < 1e-3) {
+    const [lost, left] = blades.length ? apply([target], (solid) => solid.split(blade)) : [null, target];
+    let rest = left;
+    let lostMm3 = lost ? volumeOf(insideOf(scope, lost.inside, target.inside, blade)) : 0;
+    if (blades.length && lostMm3 < 1e-3) {
       // A blade that runs in a cut made before finds nothing to remove, and the pieces along it come free all the same.
       // The layer is then right beside its path; where it is not, the blade has not reached it.
       const beside = cut.panels.length ? slits.map((slit) => layerCutter(scope, layer, track(scope, flatten(chart, slit.points), slit.closed, slit.widthMm * 2))) : [];
-      if (!beside.some((wide) => keep(target.inside.intersect(wide)).volume() > 1e-3)) throw new GeometryError('empty_result', `The cut does not reach ${name}.`);
+      if (!beside.some((wide) => volumeOf(cutOut(scope, target.inside, wide)) > 1e-3)) throw new GeometryError('empty_result', `The cut does not reach ${name}.`);
     }
-    let lostMm3 = before - volumeOf(rest.inside);
 
     const regions = cut.panels.map((panel) => region(scope, flatten(chart, [...panel.line, ...(panel.closing ?? [])])));
     const pieces: LayerOpening['pieces'] = [];
     let crumbs = 0;
     for (const [i, panel] of cut.panels.entries()) {
       const cutter = layerCutter(scope, layer, regions[i]);
-      const [piece, others] = apply([rest], (solid) => solid.split(cutter));
+      const [within, others] = apply([rest], (solid) => solid.split(cutter));
+      const piece = bodyInside(scope, within, rest, cutter);
       const mm3 = volumeOf(piece.inside);
       // Where the same outline was cut out before, no more than splinters are left inside it.
       if (mm3 < (cut.crumbMm3 ?? 20)) throw new GeometryError('empty_result', `The outline does not reach ${name}.`);

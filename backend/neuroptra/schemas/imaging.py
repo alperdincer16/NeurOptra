@@ -274,6 +274,7 @@ class MeshOut(Model):
     reconstruction_ids: list[str]
     version_count: int
     outdated: bool
+    left_behind: bool  # outdated because its series was placed anew, so it lies where that lay before
     created_at: datetime
     updated_at: datetime
 

@@ -83,6 +83,10 @@ export function showPlan(loaded: LoadedPlan, { name, stageId }: { name?: string;
   // Not only when a figure needs it: somebody can delete the plan, and with it what its surfaces say of the tumors.
   const { data } = usePlan.getState().document;
   readTissue(data.stages.flatMap((stage) => tumorsLeft(data, stage, meshes).unread));
+  if (plan && plan.reference_series_id === null && useCase.getState().case?.reference_series_id) toast.warn('This plan is older than the images', {
+    description: 'The images of this case came in place of others that were deleted. Nothing confirms that the positions in this plan fit them.',
+    durationMs: 15_000,
+  });
 }
 
 const NAMED = 3;

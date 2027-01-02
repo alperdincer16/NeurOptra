@@ -44,6 +44,8 @@ const state = {
   access: true,
   /** The reference series of the case, for a test that has one. Any other lies elsewhere. */
   reference: null as string | null,
+  /** A plan from before the images of the case came in place of others */
+  older: null as string | null,
 };
 /** The time of the server: every change of a structure is later than the one before. */
 const stamp = (): string => new Date(Date.UTC(2026, 0, 1) + ++state.time * 1000).toISOString();
@@ -70,7 +72,7 @@ const present = (mesh: StoredMesh): Mesh => ({
 }) as unknown as Mesh;
 const presentPlan = (plan: StoredPlan, data: PlanData | null = null): Plan => ({
   id: plan.id, case_id: state.caseId, name: plan.name, revision: plan.revision, is_preferred: plan.preferred, description: plan.description, approach: plan.approach, parent_plan_id: null, parent_stage_id: null,
-  reference_series_id: state.reference, stage_count: plan.data.stages.length, created_by: personOf(plan.by)!, created_at: '', updated_at: `at-${plan.revision}`, data,
+  reference_series_id: plan.id === state.older ? null : state.reference, stage_count: plan.data.stages.length, created_by: personOf(plan.by)!, created_at: '', updated_at: `at-${plan.revision}`, data,
 }) as unknown as Plan;
 const meshOf = (id: string): StoredMesh => {
   const mesh = meshes.get(id);
@@ -186,7 +188,7 @@ export const server = {
   meshes, versions, plans, jobs, state, stamp,
   reset(): void {
     [meshes, versions, plans, jobs].forEach((stored) => stored.clear());
-    Object.assign(state, { caseId: 'case', count: 0, time: 0, requests: [], saves: [], before: null, after: null, permission: 'edit', archived: false, role: 'surgeon', access: true, reference: null });
+    Object.assign(state, { caseId: 'case', count: 0, time: 0, requests: [], saves: [], before: null, after: null, permission: 'edit', archived: false, role: 'surgeon', access: true, reference: null, older: null });
   },
   mesh: (id: string): Mesh => present(meshes.get(id)!),
   /** As GET /cases/{id}/meshes?plan_id= lists them: the anatomy and what the plan owns */

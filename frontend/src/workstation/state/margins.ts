@@ -55,7 +55,7 @@ export function marginAsKept(trajectory: Trajectory, c: Clearance): Omit<Measure
   const crosses = meetsLine(c);
   const room = trajectory.corridor.shape === 'none' ? trajectory.name : `Corridor of ${trajectory.name}`;
   const name = crosses ? `${trajectory.name} crosses ${c.name}` : c.marginMm < 0 ? `${room} cuts into ${c.name}` : `Margin of ${trajectory.name} to ${c.name}`;
-  const label = keptLabel(name, { estimated: isEstimated(c.id), open: openSurface(c), passing: c.crossing?.count ? passingText(c.crossing) : undefined, fibers: c.crossing });
+  const label = keptLabel(name, { estimated: isEstimated(c.id), open: openSurface(c), place: placeInDoubt(c.id), passing: c.crossing?.count ? passingText(c.crossing) : undefined, fibers: c.crossing });
   const object = c.kind === 'mesh' ? stageObjectOf(c.id) : undefined;
   return {
     type: 'clearance', label, kept_label: label,
@@ -107,7 +107,7 @@ export function keepMargin(trajectory: Trajectory, c: Clearance): void {
 export const outdatedMargins = (trajectory: Trajectory, rows: Clearance[], stage: Step): Measurement[] =>
   stage.measurements.filter((m) => m.trajectory_id === trajectory.id && !holds(m, trajectory, rows.find((c) => c.id === m.structure_id), stage));
 
-/** Whether all that is out of date in these is a name: the path or the structure was called otherwise when they were kept. */
+/** Whether all that is out of date in these is their name: the path or the structure was called otherwise when they were kept, or something else was said about it. */
 export const onlyRenamed = (margins: Measurement[], trajectory: Trajectory, rows: Clearance[], stage: Step): boolean =>
   margins.every((m) => {
     const row = rows.find((c) => c.id === m.structure_id);

@@ -44,6 +44,9 @@ let closing: Promise<void> = Promise.resolve();
  */
 export async function openWorkspace(caseId: string, planId: string | null, role: string, signal: AbortSignal): Promise<() => Promise<void>> {
   const nothing = async () => undefined;
+  // The page can close a visit and open the next one in the same moment, for example when the role of the account has
+  // changed. Only a turn later `closing` tells what is still being stored of the visit before.
+  await Promise.resolve();
   await closing;
   if (signal.aborted) return nothing;
   person = useAuth.getState().auth?.user?.id;

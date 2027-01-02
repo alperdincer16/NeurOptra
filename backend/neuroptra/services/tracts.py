@@ -5,6 +5,7 @@ from __future__ import annotations
 import struct
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -133,9 +134,33 @@ def remember_place(db: Session, series: Series, aligned: bool) -> None:
             row.length_mm = {**row.length_mm, builds.PLACED_WITH: kept}
 
 
-def misplaced(rows: Iterable[Tractogram], placement: Placement) -> tuple[set[str], set[str]]:
-    """The tracts that were imported for a series whose place in the case is not known, and those that lie
-    where their series lay before it was placed anew."""
+def forget_places(
+    db: Session, case_id: str, deleted_at: datetime | None, remaining: Iterable[Series]
+) -> bool:
+    """Once other images define the case world, see builds.py. Tracts can belong to a map that remains."""
+    placed = {item["tractogram_id"] for series in remaining for item in series.details.get(PLACED, ())}
+    found = False
+    for row in db.scalars(select(Tractogram).where(Tractogram.case_id == case_id)):
+        kept = row.length_mm.get(builds.PLACED_WITH)
+        if kept is not None and builds.DELETED in kept:
+            lost = builds.forgotten(kept)
+        elif kept is None and deleted_at is not None and row.created_at < deleted_at and row.id not in placed:
+            lost = {builds.UNNAMED: True}
+        else:
+            continue
+        row.length_mm = {**row.length_mm, builds.PLACED_WITH: lost}
+        found = True
+    return found
+
+
+def unnamed(rows: Iterable[Tractogram]) -> set[str]:
+    """The tracts that somebody imported without saying to which series they belong, where that matters."""
+    return {row.id for row in rows if builds.UNNAMED in row.length_mm.get(builds.PLACED_WITH, {})}
+
+
+def misplaced(rows: Sequence[Tractogram], placement: Placement) -> tuple[set[str], set[str]]:
+    """The tracts that were imported for a series whose place in the case is not known, or for none that
+    anybody named, and those that lie where their series lay before it was placed anew."""
     known = placement.aligned()
     lay = {
         item["tractogram_id"]: (item["to_world"], builds.Place(series.to_world, series.id in known))
@@ -147,7 +172,7 @@ def misplaced(rows: Iterable[Tractogram], placement: Placement) -> tuple[set[str
         # Unless another series of the examination has taken it over, whose place can change
         if row.id not in lay and (last := builds.last_place(kept)) is not None:
             lay[row.id] = kept["to_world"], last
-    unaligned = {key for key, (_, place) in lay.items() if not place.aligned}
+    unaligned = {key for key, (_, place) in lay.items() if not place.aligned} | unnamed(rows)
     return unaligned, {key for key, (then, place) in lay.items() if not same_matrix(then, place.to_world)}
 
 

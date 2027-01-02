@@ -70,6 +70,6 @@ export function modelOf(name: string, more: Partial<Mesh> = {}): Mesh {
   return {
     id, case_id: 'c1', plan_id: null, parent_mesh_id: null, segmentation_id: `${id}-mask`, name, structure: id, group: 'Anatomy', color: '#ffffff', opacity: 1, origin: 'imaging', source_method: 'automated', source_edited_fraction: null,
     review_status: 'unreviewed', changed_since_review: false, reviewed_by: null, reviewed_at: null, owner_only: false,
-    original_version: version, current_version: version, reconstruction_ids: [version.id], version_count: 1, outdated: false, created_at: '2026-01-05T08:00:00Z', updated_at: '2026-01-05T08:00:00Z', ...more,
+    original_version: version, current_version: version, reconstruction_ids: [version.id], version_count: 1, outdated: false, left_behind: false, created_at: '2026-01-05T08:00:00Z', updated_at: '2026-01-05T08:00:00Z', ...more,
   };
 }

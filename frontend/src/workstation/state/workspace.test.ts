@@ -846,6 +846,21 @@ describe('closing the workstation', () => {
     expect(useUi.getState()).toMatchObject({ panesOnly: false, dialog: null });
   });
 
+  it('stores first when the page opens the case again in the same moment, as after a change of the role', async () => {
+    const first = new AbortController();
+    const opened = openWorkspace('case', null, 'surgeon', first.signal);
+    await opened;
+    note('First');
+    await save();
+    note('Second');
+    // The page runs every clean-up and then every effect.
+    first.abort();
+    void opened.then((close) => close());
+    const close = await openWorkspace('case', null, 'resident', new AbortController().signal);
+    expect([storedData().stages[0].notes, currentStage().notes, useCase.getState().status, said]).toEqual(['Second', 'Second', 'ready', []]);
+    await close();
+  });
+
   it('stores what is there, with the last strokes, and has nothing to say then', async () => {
     const { id, close } = await openCase();
     note('Mine');

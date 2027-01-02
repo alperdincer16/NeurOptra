@@ -31,7 +31,9 @@ class PlanOut(Model):
     revision: int
     stage_count: int
     is_preferred: bool
-    reference_series_id: str | None  # that of the case now, which the positions in the plan belong to
+    # That of the case now, which the positions in the plan belong to. None if the case has no images, or if
+    # they came in place of those that the plan was made with
+    reference_series_id: str | None
     created_by: PersonRef
     created_at: datetime
     updated_at: datetime

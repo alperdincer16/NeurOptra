@@ -106,6 +106,23 @@ describe('structures that are listed again', () => {
     expect([meshIds(), said]).toEqual([['skull'], []]);
   });
 
+  it('comes with the reference series from before the images were listed, never with one that was chosen since', async () => {
+    // Else a plan for the new one would be shown on images that lie by the earlier one.
+    server.state.reference = 't1';
+    const list = vi.spyOn(api.series, 'list').mockImplementation(async () => {
+      server.state.reference = 't2';
+      return [];
+    });
+    await loadCase('case', 'surgeon');
+    expect(useCase.getState().case!.reference_series_id).toBe('t1');
+    server.state.reference = 't1';
+    await refreshImagery();
+    expect(useCase.getState().case!.reference_series_id).toBe('t1');
+    list.mockRestore();
+    await refreshImagery();
+    expect(useCase.getState().case!.reference_series_id).toBe('t2');
+  });
+
   it('takes nothing from a list that was asked for before a newer one', async () => {
     server.anatomy('skull', 'Skull');
     await loadCase('case', 'surgeon');

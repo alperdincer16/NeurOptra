@@ -13,7 +13,7 @@ import { mainScene, redrawAll, scenePanes, slicePanes } from '../views/panes';
 import { SCENE_BACKGROUND, type ScenePane } from '../views/scene-pane';
 import type { SlicePane } from '../views/slice-pane';
 import { releaseStills, stillCanvas } from '../views/still';
-import { unalignedNote } from './alignment';
+import { isUnnamed, unalignedNote } from './alignment';
 import { caseId, findMesh, findSeries, fromImages, useCase, withinCase } from './case';
 import { complete, imagesInScene, listed, masksOnTheirWay, tractsInView, type Parts } from './complete';
 import { finalId } from './ids';
@@ -23,6 +23,7 @@ import { currentStage, drawnFrom, isSimulated, localVersions, planData, usePlan 
 import { referencedIds } from './plan-data';
 import { loadPlan, readPlan } from './show-plan';
 import { ensureStored } from './sync';
+import { isTumorPart } from './tissue';
 import { SLICE_KINDS, view } from './view';
 
 const slug = (text: string) => text.normalize('NFKD').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'neuroptra';
@@ -36,12 +37,12 @@ export interface ExportItem { id: string; name: string; color: string; visible: 
 /** The server follows a model to its images in the same way, for the manifest of the file (`trace` in backend/neuroptra/services/provenance.py). */
 function placeOf(mesh: Mesh, source: ModelExport['source']): ExportItem['place'] {
   // What a plan has made lies where the structure does that it was made from.
-  const root = fromImages(mesh);
-  const mask = useCase.getState().segmentations.find((s) => s.id === root?.segmentation_id);
+  const root = fromImages(mesh) ?? mesh; // a piece speaks for itself once that is gone
+  const mask = useCase.getState().segmentations.find((s) => s.id === root.segmentation_id);
   const series = findSeries(mask?.series_id ?? null);
-  if (root?.outdated && !mask) return 'changed'; // its series was moved, and no segmentation stands behind it any more
-  if (root && unalignedNote(root, useCase.getState().segmentations, useCase.getState().series)) return 'unaligned';
-  if (!root || !series) return 'unknown';
+  if (root.outdated && !mask) return 'changed'; // its series was moved, and no segmentation stands behind it any more
+  if (!isUnnamed(root) && unalignedNote(root, useCase.getState().segmentations, useCase.getState().series)) return 'unaligned';
+  if (!series) return 'unknown';
   if (source === 'step' && !beganWithPresent(root)) return 'earlier';
   return root.outdated ? 'changed' : 'known';
 }
@@ -99,11 +100,14 @@ async function storedPlan(planId: string): Promise<StoredPlan | null> {
 }
 /** What the plan on the screen has of its own. It takes the rest over from the case: new structures, other surfaces, and what is out of date by them. */
 const ownPart = ({ stages, critical_mesh_ids }: PlanData, isCommon: (id: string) => boolean): unknown => [
-  critical_mesh_ids.filter(isCommon),
+  critical_mesh_ids.filter(isCommon).sort(),
   stages.map((stage) => ({ ...stage, based_on: null, objects: stage.objects.filter((o) => isCommon(o.mesh_id)).map((o) => ({ ...o, version_id: null })) })),
 ];
 /** The figures in a plan that somebody who may only look can change here */
-const figuresIn = ({ stages }: PlanData): unknown => stages.map(({ measurements, trajectories }) => [measurements, trajectories.map(({ name, points }) => [name, points])]);
+const figuresIn = ({ stages }: PlanData): unknown => stages.map(({ measurements, trajectories, objects }) => [
+  measurements, trajectories.map(({ name, points }) => [name, points]),
+  objects.flatMap((o) => { const mesh = findMesh(o.mesh_id); return mesh && !o.visible && isTumorPart(mesh) ? [mesh.id] : []; }).sort(),
+]);
 
 /** What is on the screen and not in a file that is made from the stored plan. Whatever is the same in both is not mentioned. */
 function remarkOn(file: 'report' | 'presentation' | 'table', { data, lacks, hasDeleted }: StoredPlan): Remark | null {

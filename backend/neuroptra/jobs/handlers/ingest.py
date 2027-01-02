@@ -50,7 +50,10 @@ NO_PLACE = (
     "Nothing confirms where the imported {} lie, because the series that they belong to is not aligned with "
     "the reference series. Register the series, then upload these files again."
 )
-NOT_NAMED = "No series was named for the imported {}, so nothing tells whether they lie in the right place."
+NOT_NAMED = (
+    "No series was named for the imported {}, so nothing tells whether they lie in the right place. Upload "
+    "these files again and choose the series that they belong to."
+)
 # Files that say nothing of the images they were made from, see looksLikeMesh and looksLikeTract of the page
 _OF_A_SERIES = {".stl", ".obj", ".ply", ".gltf", ".glb", ".trk", ".tck"}
 T = TypeVar("T")
@@ -387,7 +390,7 @@ class _Import:
             series.derived_from = origin.id
         if placement.reference is None and rows:
             candidates = rows[: len(self.images)] or rows
-            case.reference_series_id = images.choose_reference(candidates).id
+            placement.begin(images.choose_reference(candidates))
         if chosen is not None:
             for series in maps:
                 self._note(placement.follow(series, chosen, rows))
@@ -438,8 +441,14 @@ class _Import:
             return DataWarning("unregistered", "warning", NO_PLACE.format(what)) if missing else None
         # Where all series lie in one place, it makes no difference to which of them they belong
         series = placement.series.values()
-        together = all(item.id in known and same_matrix(item.to_world, IDENTITY) for item in series)
-        return None if together else DataWarning("unregistered", "info", NOT_NAMED.format(what))
+        if all(item.id in known and same_matrix(item.to_world, IDENTITY) for item in series):
+            return None
+        unnamed = {builds.PLACED_WITH: {builds.UNNAMED: True}}
+        for mesh in self.meshes:
+            mesh.version.quality = {**mesh.version.quality, **unnamed}
+        for tract in self.tractograms:
+            tract.row.length_mm = {**tract.row.length_mm, **unnamed}
+        return DataWarning("unregistered", "warning", NOT_NAMED.format(what))
 
     def _about_faults(self) -> DataWarning | None:
         """The notes on a series stand in the list of series. Nobody looks there after a check mark."""

@@ -64,7 +64,7 @@ describe('the list of fiber tracts', () => {
 describe('the marks of a structure', () => {
   const apart = { code: 'unregistered', severity: 'warning', message: 'Another frame of reference.' };
   const at = (list: Mesh[], ...warnings: object[]) => {
-    useCase.setState({ series: [{ id: 'ct', sequence: 'CT', description: '', metadata: {}, frames: 1, warnings }] as unknown as Series[], segmentations: list.map((m) => ({ id: m.segmentation_id, series_id: 'ct' })) as unknown as Segmentation[] });
+    useCase.setState({ series: [{ id: 'ct', sequence: 'CT', description: '', metadata: {}, frames: 1, warnings }] as unknown as Series[], segmentations: list.filter((m) => m.segmentation_id).map((m) => ({ id: m.segmentation_id, series_id: 'ct' })) as unknown as Segmentation[] });
     show(list);
     return markupOf(createElement(AnatomyPanel));
   };
@@ -79,6 +79,14 @@ describe('the marks of a structure', () => {
   it('are those of the structure it was cut from, for a piece that a step has made', () => {
     expect(at([mesh('skull', 'Skull', { outdated: true, source_method: 'estimated' }), flap]).split('aria-label="Out of date"')).toHaveLength(3);
     expect(wordsOf(at([mesh('skull', 'Skull', { source_method: 'estimated' }), flap])).split(' est.')).toHaveLength(3);
+  });
+  it('stay with a piece when the structure that it was cut from is gone', () => {
+    const piece = (cut_from: object, more: Partial<Mesh> = {}) => [{ ...flap, original_version: { id: 'flap-v1', quality: { cut_from } } as unknown as Mesh['original_version'], ...more }];
+    expect(at(piece({ series_id: 'ct', method: 'manual' }))).not.toMatch(/Not aligned|Out of date|est\./);
+    expect(at(piece({ series_id: 'ct' }), apart)).toContain('aria-label="Not aligned"');
+    expect(at(piece({ series_id: 'gone', deleted: { aligned: false } }))).toContain('aria-label="Not aligned"');
+    expect(at(piece({ series_id: 'gone' }, { outdated: true, left_behind: true }))).toContain('aria-label="Out of date"');
+    expect(wordsOf(at(piece({ method: 'estimated' })))).toContain(' est.');
   });
   it('stand after the buttons that appear with the pointer, so that these push nothing away', () => {
     const row = at([mesh('skull', 'Skull', { outdated: true })]);

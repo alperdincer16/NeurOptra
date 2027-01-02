@@ -11,9 +11,11 @@ from test_followup_exports import built, report_of, showing
 from test_followup_models import statements
 from test_last_masks import CHANGED, make, scanned
 from test_last_repairs import drawn
+from test_reports import Planned
 from test_review_exports_reports import registered
 
 from neuroptra.api import segmentations
+from neuroptra.storage.backends import BlobMissingError
 
 __all__ = ["registered", "scanned"]  # fixtures
 
@@ -119,6 +121,37 @@ def test_a_report_does_not_deny_an_approval_that_the_audit_trail_has(registered)
     assert said_of(later) == ("Unreviewed", True)
 
 
+def test_a_report_in_a_copy_of_a_case_does_not_deny_an_approval_either(registered):
+    """The audit trail stays with the original. So nothing tells whether an earlier version was approved."""
+    browser, case = registered.browser, registered.case
+    _, mesh = drawn(registered, registered.reference)
+    first, second = (
+        browser.mesh_version(mesh, cuboid((0, 0, 0), (3, 3, depth)), kind="edited") for depth in (3, 4)
+    )
+    plan = showing(browser, case, first).plan["id"]
+    cut = {"origin": "simulation", "plan_id": plan, "parent_mesh_id": mesh["id"]}  # never reviewed anyhow
+    piece = browser.mesh(case, cuboid((0, 0, 0), (1, 1, 1)), name="Piece", **cut)
+    showing(browser, case, second, piece["current_version"])
+
+    def in_a_copy() -> list[tuple[str, bool]]:
+        body = {"name": "Copy", "include_plans": True}
+        copy = browser.post(f"/cases/{case}/duplicate", body, 201).json()["id"]
+        found = []
+        for plan in browser.get(f"/cases/{copy}/plans").json():
+            planned = Planned.__new__(Planned)
+            planned.browser, planned.plan = browser, plan
+            found.append(said_of(planned))
+        return found
+
+    assert in_a_copy() == [("Not known", False), ("Unreviewed", True)]
+    for version in (first, second):
+        put_back(browser, mesh["id"], version["id"])
+        body = {"review_status": "approved", "reviewed_version_id": version["id"]}
+        browser.patch(f"/meshes/{mesh['id']}", body)
+    put_back(browser, mesh["id"], first["id"])
+    assert in_a_copy() == [("Not known", False), ("Approved", False)]
+
+
 # -------------------------------------------------------------- a case that is deleted meanwhile
 
 
@@ -154,3 +187,26 @@ def test_a_mask_for_a_case_that_is_deleted_meanwhile_is_refused_in_plain_words(s
         body["origin_id"] = origin["id"]
     answer = browser.post(f"/cases/{case}/segmentations", body, 404).json()
     assert answer["code"] == "not_found" and "does not exist" in answer["detail"]
+
+
+@pytest.mark.parametrize("gone", ["case", "series", "segmentation", None])
+def test_a_copy_of_a_mask_that_is_deleted_meanwhile_is_refused_in_plain_words(scanned, monkeypatch, gone):
+    """Whatever was deleted, the answer was that the file is damaged. That is so if it is missing alone."""
+    browser, case, series = scanned
+    origin = make(browser, case, series, "automated")
+    before = segmentations._copied
+    number = browser.get(f"/cases/{case}").json()["case_identifier"]
+    paths = {"case": f"/cases/{case}?confirm={number}", "series": f"/series/{series}?cascade=true"}
+    paths["segmentation"] = f"/segmentations/{origin['id']}"
+
+    def late(*given: Any) -> Any:
+        if gone is None:
+            raise BlobMissingError("lost")
+        monkeypatch.setattr(segmentations, "_copied", before)
+        browser.delete(paths[gone])
+        return before(*given)
+
+    monkeypatch.setattr(segmentations, "_copied", late)
+    path = f"/segmentations/{origin['id']}/duplicate"
+    answer = browser.post(path, None, 404 if gone else 500).json()
+    assert answer["code"] == ("not_found" if gone else "stored_file_damaged")

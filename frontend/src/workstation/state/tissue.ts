@@ -37,6 +37,8 @@ export const NO_TISSUE: Held = [{ scale: 1, tumors: [], other: false }];
 /** Made from voxels or a file, and not by a plan. A surface that was built from a mask of a simulated one is called simulated, too. */
 const isReal = (mesh: Mesh): boolean => mesh.origin !== 'simulation' || !!mesh.source_method;
 export const isTumor = (mesh: Mesh): boolean => isReal(mesh) && tissueOf(mesh.structure) === 'tumor';
+/** What a plan has separated from a tumor. It counts as left only while it is shown. */
+export const isTumorPart = (mesh: Mesh): boolean => !isReal(mesh) && tissueOf(mesh.structure) === 'tumor';
 /** A reconstruction needs no record. It has its own size, and its own tissue alone. */
 const own = (mesh: Mesh): TissueRecord => ({ scale: 1, tumors: isTumor(mesh) ? [mesh.id] : [], other: false });
 

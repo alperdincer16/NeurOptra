@@ -411,12 +411,13 @@ def _left_behind(
     db: Session, meshes: Sequence[Mesh], versions: builds.Versions, sources: dict[str, Source | None]
 ) -> set[str]:
     """The surfaces without a segmentation whose series was placed anew since they were built or imported,
-    also if it was deleted after that."""
+    also if it was deleted after that. Of a piece, what it was cut from counts."""
     lay = {}
     for mesh in meshes:
-        named = versions.rows[mesh.original_version_id].quality.get(builds.PLACED_WITH)
+        first = versions.rows[mesh.original_version_id].quality
+        named = first.get(builds.PLACED_WITH) or first.get(builds.CUT_FROM) or {}
         source = sources[mesh.id] if mesh.segmentation_id is None else None
-        if named is not None:
+        if "series_id" in named and "to_world" in named:
             lay[mesh.id] = named["series_id"], named["to_world"], builds.last_place(named)
         elif source is not None and source.series_id is not None:
             lay[mesh.id] = source.series_id, source.to_world, source.last
@@ -477,12 +478,13 @@ def present(db: Session, meshes: Sequence[Mesh]) -> list[MeshOut]:
     for mesh in meshes:
         current, source = versions.rows[mesh.current_version_id], sources[mesh.id]
         mask = masks.get(mesh.segmentation_id or "")
-        outdated = mesh.id in left_behind
+        outdated = moved = mesh.id in left_behind
         share = None
         if source is not None:  # the version knows the share, too, once the segmentation was deleted
             share = known_shares.get(voxels[mesh.id], source.edited_fraction)
             if mask is not None:
                 outdated = source.differs_from(mask.version, mask.series)
+                moved = bool(source.to_world) and not same_matrix(source.to_world, mask.series.to_world)
         review = _review_of(mesh, current, mask, outdated)
         result.append(
             MeshOut(
@@ -509,6 +511,7 @@ def present(db: Session, meshes: Sequence[Mesh]) -> list[MeshOut]:
                 reconstruction_ids=versions.reconstructions(mesh),
                 version_count=versions.count(mesh),
                 outdated=outdated,
+                left_behind=moved,
                 created_at=mesh.created_at,
                 updated_at=mesh.updated_at,
             )

@@ -1,5 +1,6 @@
 /** Corridors through tissue: removal along a path, or tissue pushed aside. */
 import { GeometryError, type ToolSolid } from '@/lib/geometry/contract';
+import { cutOut, insideOf } from '@/lib/geometry/cut-out';
 import { volumeOf, withManifold } from '@/lib/geometry/manifold';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { along, dist, dot, normalize, pathLength, sub } from '@/lib/vec';
@@ -122,7 +123,8 @@ export async function retractTissue(mesh: MeshData, spec: Retraction): Promise<{
   let channelMm3 = 0;
   let source = mesh;
   if (cut) {
-    source = await withManifold(({ body, apply, meshOf, tool, wasm, keep }) => {
+    source = await withManifold((scope) => {
+      const { body, apply, meshOf, tool, wasm, keep } = scope;
       const target = body(mesh);
       const united = (tools: ToolSolid[]) => {
         const parts = tools.map((part) => tool(part, 0.02));
@@ -132,10 +134,10 @@ export async function retractTissue(mesh: MeshData, spec: Retraction): Promise<{
       const bends = extended.slice(1, -1).map((bend): ToolSolid => ({ kind: 'capsule', a: bend, b: bend, radius: channel }));
       // The slit ends round, the corridor flat. What only those round ends would reach lies outside of the corridor and stays whole.
       const flat = united([...steps.map((step): ToolSolid => ({ kind: 'frustum', ...step, radiusA: channel, radiusB: channel })), ...bends]);
-      if (keep(target.inside.intersect(flat)).volume() < 1e-3) throw new GeometryError('empty_result', 'The corridor does not pass through this structure.');
+      if (volumeOf(cutOut(scope, target.inside, flat)) < 1e-3) throw new GeometryError('empty_result', 'The corridor does not pass through this structure.');
       const blade = keep(united(slitSolids(spec)).refineToLength(1.5));
-      const [rest] = apply([target], (solid) => [solid.subtract(blade)]);
-      channelMm3 = volumeOf(target.inside) - volumeOf(rest.inside);
+      const [gone, rest] = apply([target], (solid) => solid.split(blade));
+      channelMm3 = volumeOf(insideOf(scope, gone.inside, target.inside, blade));
       return meshOf(rest);
     });
   }

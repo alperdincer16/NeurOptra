@@ -18,7 +18,7 @@ from neuroptra.errors import conflict, invalid
 from neuroptra.imaging.types import MaskArray
 from neuroptra.models import Blob, Case, Mesh, MeshVersion, Segmentation, SegmentationVersion, Series
 from neuroptra.services import builds, images, masks, surfaces
-from neuroptra.services.builds import Source
+from neuroptra.services.builds import Place, Source
 from neuroptra.services.masks import StoredMask
 from neuroptra.services.placement import Placement
 from neuroptra.services.values import same_matrix
@@ -41,8 +41,12 @@ MOVED_FILE = (
     "place. Import the surface again first."
 )
 NEVER_ALIGNED = (
-    "The images that this surface belongs to were not aligned with the reference series, and they were "
-    "deleted. Nothing says where it lies in other images, so no mask can be made of it."
+    "The images that this surface belongs to were deleted, and nothing tells how they were aligned with the "
+    "images of this case. So no mask can be made of it."
+)
+NOT_NAMED = (
+    "No series was named for this surface when it was imported, so nothing tells where a mask of it would "
+    "belong. Import it again and choose its series."
 )
 UNSURE = (
     "It is not known whether the images were moved after this surface was built, so this mask can lie at the "
@@ -83,8 +87,10 @@ def describe(db: Session, case: Case, mesh: Mesh, version: MeshVersion, series: 
         cut = first.quality.get(builds.CUT_FROM)
         if cut is not None and "imported" not in cut:
             sources = [builds.source_in(cut)]
-        elif cut is not None and "series_id" in cut:
+        elif cut is not None and ("series_id" in cut or builds.UNNAMED in cut):
             named = cut
+    if named is not None and builds.UNNAMED in named:
+        raise conflict("not_aligned", NOT_NAMED)
     if named is not None:
         sources = [replace(builds.source_in(named), method="imported")]
     segmentation = db.get(Segmentation, root.segmentation_id) if root.segmentation_id else None
@@ -99,7 +105,7 @@ def describe(db: Session, case: Case, mesh: Mesh, version: MeshVersion, series: 
         raise conflict("series_moved", MOVED_FILE if named is not None else moved)
     if last and not last.aligned:
         raise conflict("not_aligned", NEVER_ALIGNED)
-    doubts = _doubts(placement, series, sources if named is None or own else [], own, moved)
+    doubts = _doubts(placement, series, sources if named is None or own else [], own, last, moved)
     if root.origin == "simulation" and not sources and cut is None:
         doubts = [UNSURE]  # the piece does not say either where the images of that structure lay
 
@@ -135,10 +141,15 @@ def describe(db: Session, case: Case, mesh: Mesh, version: MeshVersion, series: 
 
 
 def _doubts(
-    placement: Placement, series: Series, sources: Sequence[Source], own: Series | None, moved: str
+    placement: Placement,
+    series: Series,
+    sources: Sequence[Source],
+    own: Series | None,
+    last: Place | None,
+    moved: str,
 ) -> list[str]:
-    """What is not known about the place of a surface. ``own`` is the series whose voxels it shows, and
-    ``moved`` is said when that one lies elsewhere by now.
+    """What is not known about the place of a surface. ``own`` is the series whose voxels it shows, or
+    ``last`` where that lay when it was deleted. ``moved`` is said when it lies elsewhere by now.
 
     A surface without any lies in the coordinates of the case: it came with a file or was made in a plan.
     """
@@ -146,7 +157,8 @@ def _doubts(
     if series.id not in (placement.known_from(own) if own else placement.aligned()):
         raise conflict("not_aligned", NOT_ALIGNED)
     # A piece does not say from which build it was cut, and the oldest builds not where they were made
-    there = [same_matrix(item.to_world, own.to_world) if own and item.to_world else None for item in sources]
+    now = own or last
+    there = [same_matrix(item.to_world, now.to_world) if now and item.to_world else None for item in sources]
     if there and all(answer is False for answer in there):
         raise conflict("series_moved", moved)
     return [] if all(there) else [UNSURE]

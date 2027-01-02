@@ -80,6 +80,9 @@ describe('what the export dialog says about the files', () => {
       // Imported for that series, and drawn on one that was not aligned when it was deleted
       [{ origin: 'imported', segmentation_id: null, original_version: { id: 'tumor-1', quality: { placed_with: { series_id: 'flair' } } } as unknown as Mesh['original_version'] }, 'tumor is not aligned with the reference series.'],
       [{ segmentation_id: null, original_version: { id: 'tumor-1', quality: { built_from: { series_id: 'deleted', deleted: { aligned: false } } } } as unknown as Mesh['original_version'] }, 'tumor is not aligned with the reference series.'],
+      // Cut in a plan from a structure that is gone, and imported without a word about its series
+      [{ origin: 'simulation', segmentation_id: null, original_version: { id: 'tumor-1', quality: { cut_from: { series_id: 'flair' } } } as unknown as Mesh['original_version'] }, 'tumor is not aligned with the reference series.'],
+      [{ origin: 'imported', segmentation_id: null, original_version: { id: 'tumor-1', quality: { placed_with: { unnamed: true } } } as unknown as Mesh['original_version'] }, 'Nothing says whether tumor fits the images.'],
       [{ outdated: true }, 'tumor was built before the segmentation or the place of the series changed.'],
       [{ outdated: true, segmentation_id: null }, 'tumor was built before the segmentation or the place of the series changed.'],
       [{ segmentation_id: 'deleted' }, 'Nothing says whether tumor fits the images.'],

@@ -307,7 +307,7 @@ function StructureRow({ mesh, object }: { mesh: Mesh; object: StageObject }) {
   const failed = meshes.error(object.version_id);
   const simulated = isSimulated(object);
   const source = useCase(() => fromImages(mesh));
-  const place = useCase(useShallow((s) => placeNote(mesh, source, s.segmentations, s.series)));
+  const place = useCase(useShallow((s) => placeNote(mesh, source ?? mesh, s.segmentations, s.series)));
   const reserved = useCase(() => isReserved(mesh));
   const kept = reserved ? OWNER_ONLY : undefined;
   const stays = useCase(() => whyNotDelete(mesh)) ?? undefined;
@@ -339,7 +339,7 @@ function StructureRow({ mesh, object }: { mesh: Mesh; object: StageObject }) {
       </span>
       <RowMenu label={`Actions for ${mesh.name}`} items={items} />
       {simulated && <Tooltip title="Simulated" description="Changed or created by a surgical step. This is not the patient’s anatomy."><span className="size-1.5 shrink-0 rounded-full bg-sim" aria-label="Simulated" /></Tooltip>}
-      {source && isEstimated(mesh.id, object) && <Tooltip title="Estimated" description={`${source.id === mesh.id ? 'Inferred' : `Made from “${source.name}”, which was inferred`} from an atlas or a geometric rule, not directly seen in the images.`}><span className="shrink-0 text-[11px] text-warn">est.</span></Tooltip>}
+      {isEstimated(mesh.id, object) && <Tooltip title="Estimated" description={`${!source || source.id === mesh.id ? 'Inferred' : `Made from “${source.name}”, which was inferred`} from an atlas or a geometric rule, not directly seen in the images.`}><span className="shrink-0 text-[11px] text-warn">est.</span></Tooltip>}
       {place && <Tooltip title={place.title} description={place.description}><AlertCircle size={13} className="shrink-0 text-warn" aria-label={place.label} /></Tooltip>}
       {failed ? (
         <LoadAgain name={mesh.name} title="Surface not loaded" reason={failed} onClick={() => requestSurface(object, true)} />

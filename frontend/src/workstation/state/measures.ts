@@ -149,7 +149,7 @@ export const hasWallsInside = ({ sharedMm3 = 0, sharedCavityMm3 = 0, takenOffMm3
 /** What to say next to a volume about parts that overlap or are inside out, as far as that changes the figure: what changes it most comes first. Only with `isInexact` something is wrong. */
 export function overlapNote({ volumeMm3, overlapMm3 = 0, insideOut, sharedMm3 = 0, sharedCavityMm3 = 0 }: Size): string | null {
   const about = (mm3: number): string => `about ${Math.abs(mm3) < 10 ? `${Math.abs(mm3).toFixed(1)} mm³` : formatVolume(Math.abs(mm3))}`;
-  const wrong = insideOut ? 'Parts of this surface are inside out and subtract from the volume. Use Repair to turn them the right way.'
+  const wrong = insideOut ? 'Parts of this surface are inside out, or cavities lie largely outside of it. They subtract from the volume. If they are parts, use Repair to turn them the right way.'
     : overlapMm3 > 0 ? `Parts of this surface overlap: ${about(overlapMm3)} counts more than once in the volume.`
     : `Cavities of this surface overlap or reach out of it: the volume is ${about(overlapMm3)} too small.`;
   const notes: [number, string][] = [

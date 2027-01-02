@@ -22,9 +22,9 @@ from neuroptra.schemas.imaging import (
     SeriesOut,
     SeriesPatch,
 )
-from neuroptra.services import exports, images, removal
+from neuroptra.services import builds, exports, images, removal
 from neuroptra.services.companions import Companions
-from neuroptra.services.placement import Placement
+from neuroptra.services.placement import WORLD, Placement
 from neuroptra.services.wording import plural
 
 router = APIRouter(tags=["Imaging"])
@@ -87,11 +87,11 @@ def delete_series(ctx: SeriesEdit, cascade: bool = False) -> None:
     if meshes:
         ctx.require("owner")  # like deleting such a model by itself
         removal.meshes(db, meshes)
-    Placement(db, ctx.case).remove(series)
+    builds.name_series(db, segmentations)
+    world = Placement(db, ctx.case).remove(series)
     removal.series(db, ctx.vault, series)
-    ctx.audit(
-        "series.deleted", "series", series.id, {"segmentations": len(segmentations), "meshes": len(meshes)}
-    )
+    detail = {"segmentations": len(segmentations), "meshes": len(meshes)}
+    ctx.audit("series.deleted", "series", series.id, detail | ({WORLD: world} if world else {}))
     ctx.touch()
 
 

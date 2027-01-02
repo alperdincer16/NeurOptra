@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { boundsOf, transformMesh, type MeshData, type Vec3 } from '@/lib/geometry/mesh';
-import { enclosedVolume, surfaceArea } from '@/lib/geometry/measure';
+import { enclosedVolume, measureMesh, surfaceArea } from '@/lib/geometry/measure';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, icosphere, tube } from '@/lib/geometry/testing/shapes';
 import { solidProblems } from '@/lib/geometry/testing/inspect';
@@ -705,6 +705,31 @@ describe('resection', () => {
   });
 });
 
+describe('the rim of a tumor in two parts that touch', () => {
+  // A rim of 15 mm around a core of 9 mm that fills it: one tumor, in which the wall between both is no outside
+  const ring = mergeMeshes([icosphere(15, 24), flipped(icosphere(9, 16))]);
+  const ball = (radius: number) => (4 / 3) * Math.PI * radius ** 3;
+
+  it('is measured from the outside, also when it is hollowed out further', async () => {
+    // Surfaces that were built from two masks side by side do not touch everywhere
+    for (const [coreMm, rimMm] of [[9, 2], [9, 5], [8.85, 3]] as const) {
+      const both = mergeMeshes([ring, icosphere(coreMm, 16)]);
+      const { mesh, removedMm3, core } = await debulk(both, rimMm);
+      expect(checkSolidity(mesh).problem).toBeNull();
+      expect(removedMm3 / ball(15 - rimMm), `core of ${coreMm} mm, rim of ${rimMm} mm`).toBeCloseTo(1, 1);
+      expect(removedMm3 + measureMesh(mesh).volumeMm3!).toBeCloseTo(measureMesh(both).volumeMm3!, 0);
+      if (rimMm !== 5) continue;
+      const further = await debulk(mesh, 2, [core]);
+      expect((removedMm3 + further.removedMm3) / ball(13)).toBeCloseTo(1, 1);
+    }
+  });
+  it('is measured from both sides of a wall that has a gap behind it', async () => {
+    // A core of 8 mm leaves a gap of 1 mm, so the walls on both sides of it are outside
+    const apart = await debulk(mergeMeshes([ring, icosphere(8, 16)]), 2);
+    expect(apart.removedMm3 / (ball(13) - ball(11) + ball(6))).toBeCloseTo(1, 1);
+  });
+});
+
 describe('a structure with a cavity that reaches out of it', () => {
   it('loses as much as one that is open there, and is not opened', async () => {
     const [outer, inner] = [icosphere(40, 16), icosphere(33, 16, [7.3, 0, 0])];
@@ -724,6 +749,27 @@ describe('a structure with a cavity that reaches out of it', () => {
     const walls = ({ positions, indices }: MeshData) => Array.from({ length: indices.length / 3 }, (_, t) => [0, 1, 2].every((k) => positions[3 * indices[3 * t + k]] > 38)).filter(Boolean).length;
     for (const { rest } of [{ rest: hole.rest }, { rest: channel.mesh }, { rest: core.mesh }]) expect(walls(rest)).toBe(walls(reaching));
     expect(walls(hole.rest)).toBeGreaterThan(walls(holeInOpen.rest));
+  });
+
+  it('loses as much at the thin place, also after a hole elsewhere has joined both walls', async () => {
+    const [outer, inner] = [icosphere(85, 24), icosphere(75, 24, [0, 0, 10.3])];
+    const bore: ToolSolid = { kind: 'capsule', a: [95, 0, 0], b: [60, 0, 0], radius: 7 };
+    const [passed, open] = [(await subtractTools(mergeMeshes([outer, flipped(inner)]), [bore])).mesh, (await subtractTools(await booleanMeshes(outer, inner, 'subtract'), [bore])).mesh];
+    const ball: ToolSolid = { kind: 'capsule', a: [0, 0, 85], b: [0, 0, 85], radius: 30 };
+    expect((await subtractTools(passed, [ball])).removedMm3).toBeCloseTo((await subtractTools(open, [ball])).removedMm3, 1);
+    const [part, partOfOpen] = [(await removeTools([passed], [ball])).parts[0], (await removeTools([open], [ball])).parts[0]] as { removed: MeshData; removedMm3: number }[];
+    expect(part.removedMm3).toBeCloseTo(partOfOpen.removedMm3, 1);
+    closed(part.removed);
+    expect(enclosedVolume(part.removed)!).toBeCloseTo(partOfOpen.removedMm3, 1);
+    // A flap of bone is there only at its edge
+    const circle = onSphere(openingOutline('circle', 80, 80), 85, normalize([1e-3, 0, 1]));
+    const cut: LayerCut = { ...circle, slits: [{ points: circle.points, closed: true, widthMm: 2 }], panels: [{ line: circle.points, hinged: false }], burrHoles: [], ...layer, crumbMm3: 0.5 };
+    const [flap, flapOfOpen] = [await openLayer(passed, cut), await openLayer(open, cut)];
+    expect(flapOfOpen.pieces[0].volumeMm3).toBeGreaterThan(1000);
+    expect(flap.pieces[0].volumeMm3 / flapOfOpen.pieces[0].volumeMm3).toBeCloseTo(1, 2);
+    expect(flap.lostMm3 / flapOfOpen.lostMm3).toBeCloseTo(1, 2);
+    closed(flap.pieces[0].mesh);
+    expect(enclosedVolume(flap.pieces[0].mesh)!).toBeCloseTo(flap.pieces[0].volumeMm3, 1);
   });
 });
 

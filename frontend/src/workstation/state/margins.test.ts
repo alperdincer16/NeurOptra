@@ -6,8 +6,8 @@ import { icosphere, withoutFaces } from '@/lib/geometry/testing/shapes';
 import { along, dist, IDENTITY } from '@/lib/vec';
 import { analyzeTrajectory, useAnalysis, type Clearance } from './analysis';
 import { fiber, openBench, resetBench, showAs, streamlines } from './analysis.fixtures';
-import { useCase } from './case';
-import { canalBreach, isMarginKept, keepMargin, marginAsKept, marginTone, outdatedMargins, updateMargins } from './margins';
+import { findMesh, putMesh, useCase } from './case';
+import { canalBreach, isMarginKept, keepMargin, marginAsKept, marginTone, onlyRenamed, outdatedMargins, updateMargins } from './margins';
 import { addTrajectory, updateTrajectory } from './objects';
 import { changeStage, currentStage, undo } from './plan';
 
@@ -102,6 +102,19 @@ describe('a margin that is kept in the step', () => {
     // The line that is drawn for it is as long as the margin: from the wall of the corridor to the artery
     expect(dist(margin.points[0], margin.points[1])).toBeCloseTo(margin.value, 6);
     expect(margin.points[1][0]).toBeCloseTo(2, 1);
+  });
+
+  it('says in its label that the structure may not be in the right place, as the panel and the picture do', async () => {
+    await openBench({ arteries: ARTERY });
+    expect((await kept('arteries', { corridor: tube(1.5) })).label).toBe('Margin of Approach to Arteries');
+    keepMargin(present(), await rowOf('arteries'));
+    // Its series was moved since. What is kept says so as soon as it is brought up to date, with the same figure.
+    putMesh({ ...findMesh('arteries')!, outdated: true, left_behind: true });
+    const row = await rowOf('arteries');
+    expect(marginAsKept(present(), row).label).toBe('Margin of Approach to Arteries (out of date)');
+    expect(onlyRenamed(outdatedMargins(present(), [row], currentStage()), present(), [row], currentStage())).toBe(true);
+    updateMargins(present(), [row]);
+    expect(currentStage().measurements.map((m) => m.label)).toEqual(['Margin of Approach to Arteries (out of date)']);
   });
 
   it('says in its label when the corridor, the implant or the path itself meets the structure', async () => {

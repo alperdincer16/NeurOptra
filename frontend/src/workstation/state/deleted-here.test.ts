@@ -82,6 +82,28 @@ describe('the deletion of a surface whose answer is lost', () => {
     loses(true, async () => void (server.state.before = () => networkDown()));
     await deleteFromCase(tumor());
     expect([listed(), said]).toEqual([['skull', 'tumor'], ['warn: The server did not answer (It is not known whether the surface was deleted. Look at the list when the connection is back.)']]);
+    // Then the list tells it, without another word.
+    server.state.before = null;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect([listed(), shown(), said.length]).toEqual([['skull'], ['Skull'], 1]);
+  });
+});
+
+describe('the deletion of a surface that is not found', () => {
+  const refuses = () => Object.assign(api.meshes, { remove: async () => { throw new ApiError(404, 'not_found', 'This mesh does not exist.'); } });
+
+  it('is done: somebody else was faster', async () => {
+    they.removeMesh('tumor');
+    refuses();
+    await deleteFromCase(tumor());
+    expect([listed(), shown(), said]).toEqual([['skull'], ['Skull'], []]);
+  });
+
+  it('has failed when the whole case is out of reach', async () => {
+    refuses();
+    server.state.before = () => new ApiError(404, 'not_found', 'This case does not exist.');
+    await deleteFromCase(tumor());
+    expect([listed(), said]).toEqual([['skull', 'tumor'], ['error: The surface was not deleted (This mesh does not exist.)']]);
   });
 });
 

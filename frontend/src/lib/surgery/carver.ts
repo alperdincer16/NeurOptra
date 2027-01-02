@@ -3,6 +3,7 @@
  * computed and shown; the whole structure follows when the hand rests.
  */
 import { GeometryError, type ToolSolid } from '@/lib/geometry/contract';
+import { cutOut, isPlain } from '@/lib/geometry/cut-out';
 import { fromManifold, isSpace, keepsWalls, loadManifold, manifoldGeneration, toManifold, toSpace, volumeOf, withManifold, type Manifold, type ManifoldScope } from '@/lib/geometry/manifold';
 import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { prepareMesh, type PreparedMesh } from '@/workstation/engine/mesh-prep';
@@ -71,9 +72,9 @@ function reached(work: Work, tools: ToolSolid[]): void {
   }
 }
 /** What all tools have taken of the space inside. Uniting some hundred of them takes a second */
-function takenOf(work: Work, { wasm, tool, keep }: ManifoldScope): Manifold {
-  const solids = work.tools.map((t) => tool(t, TOLERANCE_MM));
-  return keep((work.space ?? work.opened).intersect(solids.length === 1 ? solids[0] : keep(wasm.Manifold.union(solids))));
+function takenOf(work: Work, scope: ManifoldScope): Manifold {
+  const solids = work.tools.map((t) => scope.tool(t, TOLERANCE_MM));
+  return cutOut(scope, work.space ?? work.opened, solids.length === 1 ? solids[0] : scope.keep(scope.wasm.Manifold.union(solids)));
 }
 /** How much is left inside of the structure. The kernel would subtract what a cavity has outside of it. */
 const volumeLeft = (work: Work): Promise<number> =>
@@ -92,22 +93,24 @@ async function surfaceLeft(work: Work, volumeMm3: number): Promise<MeshData> {
 /**
  * What the tools have removed since the structure was opened, as one solid. Only the part of the
  * structure near the tools is compared: taking a large structure from its former self as a whole
- * takes seconds, because nearly all of their surfaces coincide.
+ * takes seconds, because nearly all of their surfaces coincide. `mm3` is given where the volumes before and after do
+ * not tell how much it is.
  */
-const removedFrom = (work: Work): Promise<MeshData | null> =>
+const removedFrom = (work: Work): Promise<{ part: MeshData | null; mm3: number | null }> =>
   withManifold((scope) => {
     const { wasm, keep } = scope;
     const { reach } = work;
-    if (!reach || work.whole === work.opened) return null;
+    if (!reach || work.whole === work.opened) return { part: null, mm3: null };
     const near = reach === 'everywhere'
       ? work.opened
       : keep(work.opened.intersect(keep(keep(wasm.Manifold.cube([reach.max[0] - reach.min[0], reach.max[1] - reach.min[1], reach.max[2] - reach.min[2]])).translate(reach.min))));
     let gone = work.space ? takenOf(work, scope) : keep(near.subtract(work.whole));
-    // A part that runs into itself has that space twice (own-parts.ts). The difference leaves pieces there that
-    // face inwards, and what lies inside the tools does not.
+    // A part that runs into itself has that space twice (own-parts.ts), and less than nothing where its walls have passed
+    // each other (cut-out.ts). The difference leaves pieces there that face inwards, and what lies inside the tools does not.
     const lost = volumeOf(work.opened) - volumeOf(work.whole);
-    if (!work.space && Math.abs(volumeOf(gone) - lost) > Math.min(1, lost / 100)) gone = takenOf(work, scope);
-    return gone.isEmpty() ? null : fromManifold(gone);
+    const isExact = !!work.space || (Math.abs(volumeOf(gone) - lost) <= Math.min(1, lost / 100) && isPlain(gone));
+    if (!isExact) gone = takenOf(work, scope);
+    return { part: gone.isEmpty() ? null : fromManifold(gone), mm3: isExact ? null : volumeOf(gone) };
   });
 
 export const carver = {
@@ -155,8 +158,9 @@ export const carver = {
       work.whole = next;
       reached(work, tools);
     }
-    const volumeMm3 = await volumeLeft(work);
-    return { mesh: await surfaceLeft(work, volumeMm3), volumeMm3, removed: removed ? await removedFrom(work) : null };
+    const gone = removed ? await removedFrom(work) : null;
+    const volumeMm3 = gone?.mm3 == null ? await volumeLeft(work) : volumeOf(work.opened) - gone.mm3;
+    return { mesh: await surfaceLeft(work, volumeMm3), volumeMm3, removed: gone?.part ?? null };
   },
   async carverClose(id: number): Promise<void> {
     const work = works.get(id);

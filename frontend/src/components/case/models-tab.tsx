@@ -13,7 +13,7 @@ import { loadResource, refreshResources, setResource, useResource, type Query } 
 import { describeSeries } from '@/lib/series';
 import { useStructures } from '@/lib/structures';
 import { useDownload } from '@/lib/use-download';
-import { TRACT_UNALIGNED, unalignedNote } from '@/workstation/state/alignment';
+import { unalignedNote, whyUnaligned } from '@/workstation/state/alignment';
 import { NameDialog } from './name-dialog';
 import { Block, GroupedList, Loaded, PhiReminder, Swatch, type CaseTabProps } from './parts';
 
@@ -307,7 +307,7 @@ function Tractograms({ item, mayEdit, list }: CaseTabProps & { list: Tractogram[
             <div className="min-w-0 flex-1 sm:grid sm:grid-cols-2 sm:items-center sm:gap-6">
               <p className="truncate font-medium">{tract.name}</p>
               <p className="num text-xs text-dim">{formatCount(tract.streamline_count)} streamlines, {tract.length_mm.min.toFixed(0)} to {tract.length_mm.max.toFixed(0)} mm, {tract.source_format.toUpperCase()}</p>
-              {tract.unaligned && <p className="text-[13px] text-warn">Not aligned. {TRACT_UNALIGNED}</p>}
+              {tract.unaligned && <p className="text-[13px] text-warn">Not aligned. {whyUnaligned(tract)}</p>}
               {tract.outdated && <p className="text-[13px] text-warn">Its series was moved after the import, so it lies where the series lay before. Import it again.</p>}
             </div>
             <Menu

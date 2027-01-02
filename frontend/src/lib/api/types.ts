@@ -364,6 +364,8 @@ export interface Mesh {
   reconstruction_ids: string[];
   version_count: number;
   outdated: boolean;
+  /** Out of date because its series was moved, so it lies where the series lay before */
+  left_behind: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -378,7 +380,7 @@ export interface Tractogram {
   length_mm: { min: number; mean: number; max: number };
   /** The series that was named for it, which can have been deleted since */
   series_id: string | null;
-  /** That series is not aligned with the reference series, or was not when it was deleted. */
+  /** That series is not aligned with the reference series, or was not when it was deleted. Or nobody named one, where that matters. */
   unaligned: boolean;
   /** That series was moved after the import, so the tract lies where the series lay before. */
   outdated: boolean;
@@ -557,7 +559,7 @@ export interface Plan {
   revision: number;
   stage_count: number;
   is_preferred: boolean;
-  /** That of the case when the server answered, which the positions in the plan belong to */
+  /** That of the case when the server answered, which the positions in the plan belong to. Null if the case has no images, or if they came in place of those that the plan was made with. */
   reference_series_id: string | null;
   created_by: PersonRef;
   created_at: string;

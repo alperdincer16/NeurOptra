@@ -4,7 +4,7 @@ import { api } from '@/lib/api/client';
 import type { Measurement, StageObject } from '@/lib/api/types';
 import { refreshImagery, useCase } from './case';
 import { exportMeasurements, exportModels, exportReport } from './exports';
-import { changeObject, changeStage, currentStage, planData, undo, usePlan } from './plan';
+import { changeObject, changePlan, changeStage, currentStage, planData, undo, usePlan } from './plan';
 import { closeWindow, networkDown, open, shownVersion, startWorking, status, storedData } from './saving.fixtures';
 import { loadPlan, showPlan } from './show-plan';
 import { asked, said, server, they } from './stand-in.fixtures';
@@ -72,6 +72,29 @@ describe('what is said of a file that is made from the stored plan', () => {
     show('skull', { visible: false });
     undo();
     expect([status(), await report()]).toEqual(['dirty', null]);
+  });
+
+  it('is nothing when a structure was taken off the critical ones, and put back', async () => {
+    const critical = (...ids: string[]) => changePlan('Critical', (d) => ({ ...d, data: { ...d.data, critical_mesh_ids: ids } }));
+    server.plans.get(id)!.data.critical_mesh_ids = ['skull', 'tumor'];
+    showPlan(await loadPlan(id));
+    critical('tumor');
+    expect(await report()).not.toBeNull();
+    critical('tumor', 'skull');
+    expect([status(), await report()]).toEqual(['dirty', null]);
+  });
+
+  it('is for the table that a part of a tumor was hidden, which changes what is left of it', async () => {
+    server.anatomy('part', 'Tumor, part');
+    Object.assign(server.meshes.get('part')!, { origin: 'simulation', structure: 'tumor' });
+    await refreshImagery();
+    changeStage('Divide', (stage) => ({ ...stage, objects: [...stage.objects.filter((o) => o.mesh_id !== 'part'), { ...stage.objects[0], mesh_id: 'part', version_id: 'part-v1', visible: true }] }));
+    server.plans.get(id)!.data = structuredClone(planData());
+    showPlan(await loadPlan(id));
+    show('skull', { visible: false });
+    expect(await exportMeasurements()).toBeNull();
+    show('part', { visible: false });
+    expect(await exportMeasurements()).toMatchObject({ description: 'What you changed here is not stored, and so it is not in the table.' });
   });
 
   it('is that it does not have what this person has changed', async () => {

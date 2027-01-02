@@ -12,6 +12,7 @@ import math
 import re
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -27,17 +28,26 @@ from neuroptra.services.wording import METHOD, NOT_KNOWN
 _IMPORTED = (
     "The coordinates of the imported file. Nothing says whether they are those of the images of this case."
 )
+_MOVED_ALONG = (
+    "The coordinates of the imported file, moved in the same way as the series that it belongs to. Nothing "
+    "else says whether it lies where the images of this case show it."
+)
 _PLANNED = "Made in a plan. Nothing says whether it comes from the images of this case."
 _DELETED = (
     "The segmentation it was built from was deleted. Nothing says where its images lie in the case world."
 )
+_GONE = "Its series was deleted. It lies where the series lay then."
 _OWN = "In the coordinates of its own series, which is not aligned with the reference series."
 _NOT_CONFIRMED = (
     "Its series is not aligned with the reference series, so its place in the case world is not confirmed."
 )
 _NEVER_CONFIRMED = (
-    "Its series was not aligned with the reference series, and was deleted since. So its place in the case "
-    "world is not confirmed."
+    "Its series was deleted since, and nothing tells how that was aligned with the reference series. So its "
+    "place in the case world is not confirmed."
+)
+_UNNAMED = (
+    "The coordinates of the imported file. No series was named for it when it was imported, so its place in "
+    "the case world is not confirmed."
 )
 _BEFORE = "It lies where its series lay when it was built. The series has been placed anew since."
 _IMPORTED_BEFORE = "It lies where its series lay when it was imported. The series has been placed anew since."
@@ -68,6 +78,7 @@ class Provenance:
     moved: bool | None = None  # or its series was placed anew
     edited: Edited | None = None  # also None if nobody has edited its segmentation
     corrected: bool = False  # the surface itself was changed since it was built, by a person or a plan
+    unnamed: bool = False  # not aligned, because nobody has said to which series an imported surface belongs
 
 
 def _of_the_voxels(share: float) -> str:
@@ -99,6 +110,8 @@ class Version:
     parent_version_id: str | None
     bounds: list[list[float]]
     number: int
+    created_at: datetime
+    quality: dict[str, Any]
 
     @property
     def center(self) -> tuple[float, ...]:
@@ -115,6 +128,8 @@ def versions_of(db: Session, case_id: str) -> dict[str, Version]:
         MeshVersion.parent_version_id,
         MeshVersion.bounds,
         MeshVersion.number,
+        MeshVersion.created_at,
+        MeshVersion.quality,
     )
     return {row.id: Version(*row) for row in db.execute(columns.where(MeshVersion.case_id == case_id))}
 
@@ -297,6 +312,8 @@ def trace(db: Session, case: Case, version_ids: Iterable[str]) -> dict[str, Prov
     sources = _sources(db, case, list(imaged.values()), series, behind)
 
     def imported(kept: dict[str, Any], corrected: bool) -> Provenance:
+        if builds.UNNAMED in kept:
+            return Provenance("imported", False, coordinates=_UNNAMED, corrected=corrected, unnamed=True)
         words = _IMPORTED if has_images else ""
         here = placement.series.get(kept.get("series_id", ""))
         place = builds.Place(here.to_world, here.id in aligned) if here else builds.last_place(kept)
@@ -306,6 +323,8 @@ def trace(db: Session, case: Case, version_ids: Iterable[str]) -> dict[str, Prov
         # the surface lies in the wrong place
         moved = not same_matrix(kept["to_world"], place.to_world)
         apart = _NOT_CONFIRMED if here else _NEVER_CONFIRMED
+        if has_images and not same_matrix(kept["to_world"], IDENTITY):
+            words = _MOVED_ALONG
         words = _IMPORTED_BEFORE if moved else words if place.aligned else apart
         return Provenance(
             "imported",
@@ -341,7 +360,8 @@ def trace(db: Session, case: Case, version_ids: Iterable[str]) -> dict[str, Prov
         moved = _agreed(source.moved for source in possible)
         if place is None:
             apart = _agreed(source.aligned for source in possible) is False
-            words, known = (_NEVER_CONFIRMED, False) if apart else (_BEFORE if moved else _DELETED, None)
+            there = {True: _BEFORE, False: _GONE, None: _DELETED}[moved]
+            words, known = (_NEVER_CONFIRMED, False) if apart else (there, None)
             return Provenance(method, known, moved or None, words, None, moved, edited, corrected)
         if place.id not in aligned:
             there = moved is False and same_matrix(place.to_world, IDENTITY)

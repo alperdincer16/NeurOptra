@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import select
 
@@ -46,6 +47,13 @@ def volume_as_cut(item: Placed, volumes: Mapping[str, float | None]) -> tuple[fl
     if item.folded and item.unfolded in volumes:
         return volumes[item.unfolded], "before folding"
     return volumes.get(item.version_id), "as folded" if item.folded else ""
+
+
+def without_volume(quality: Mapping[str, Any]) -> str:
+    """Why a surface has no volume. A closed one has none either where its parts share edges."""
+    if quality.get("boundary_edges") != 0:
+        return "open surface"
+    return "no volume, parts share edges" if quality.get("non_manifold_edges") else "no volume"
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,7 +420,7 @@ def _of_surfaces(
     """Each surface in the step that first shows it, and wherever a step shows another one or moves it."""
     shown = {item.version_id for step in content.steps for item in step.objects}
     of = MeshVersion
-    query = select(of.id, of.kind, of.volume_ml, of.area_cm2).where(of.case_id == case.id)
+    query = select(of.id, of.kind, of.volume_ml, of.area_cm2, of.quality).where(of.case_id == case.id)
     rows = list(db.execute(query))
     versions = {row.id: row for row in rows if row.id in shown}
     volumes = {row.id: row.volume_ml for row in rows}
@@ -433,7 +441,8 @@ def _of_surfaces(
             volume = None if measured is None else measured * item.scale
             area = None if item.area_scale is None else version.area_cm2 * item.area_scale
             sizes = [state, resized.get(version.id, ""), TWICE if mesh.id in doubled else ""]
-            about_volume = "open surface" if volume is None else ", ".join(filter(None, sizes))
+            no_volume = without_volume(version.quality)
+            about_volume = no_volume if volume is None else ", ".join(filter(None, sizes))
             about_area = "stretched, not known" if area is None else ""
             for type_, value, unit, remark in (
                 ("Volume", volume, "mL", about_volume),

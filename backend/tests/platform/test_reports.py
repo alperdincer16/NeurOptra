@@ -9,8 +9,9 @@ import struct
 import zlib
 from typing import Any
 
+import numpy as np
 import pytest
-from fake_imaging import cuboid
+from fake_imaging import MeshGeometry, cuboid
 from PIL import Image
 from pptx import Presentation
 from pypdf import PdfReader
@@ -390,9 +391,29 @@ def test_an_open_surface_has_no_volume(planned, rt):
         for version_id in (planned.tumor["original_version"]["id"], planned.rest):
             row = db.get(MeshVersion, version_id)
             assert row is not None
-            row.volume_ml = None
+            row.volume_ml, row.quality = None, row.quality | {"boundary_edges": 4}
     text = " ".join(planned.pages("pdf"))
     assert "Open surface" in text and "% resected" not in text and "Extent of resection" not in text
+
+
+def test_a_closed_surface_without_a_volume_is_not_called_open(planned):
+    # Two boxes that share an edge, where four triangles meet
+    one, other = cuboid((0, 0, 0), (10, 10, 10)), cuboid((10, 10, 0), (20, 20, 10))
+    corners = np.concatenate([one.vertices, other.vertices])
+    points, index = np.unique(corners, axis=0, return_inverse=True)
+    faces = index.reshape(-1)[np.concatenate([one.faces, other.faces + len(one.vertices)])]
+    joined = MeshGeometry(points, faces.astype(np.uint32))
+    boxes = planned.browser.mesh(planned.case, joined, name="Two boxes", structure="other")
+    version = boxes["original_version"]
+    assert version["volume_ml"] is None and version["quality"]["boundary_edges"] == 0
+    for stage in planned.data["stages"]:
+        placed = {"mesh_id": boxes["id"], "version_id": version["id"], "transform": IDENTITY}
+        stage["objects"].append(placed | {"visible": True})
+    planned.save()
+    text = " ".join(planned.pages("pdf"))
+    assert "No volume, parts share edges" in text and "Open surface" not in text
+    table = planned.browser.get(f"/plans/{planned.plan['id']}/measurements.csv").text
+    assert "Two boxes: Volume (no volume, parts share edges)" in table and "open surface" not in table
 
 
 # --------------------------------------------------------------------------------- the request
@@ -514,6 +535,17 @@ def test_a_plan_without_steps(alice, kind):
     else:
         text = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(response.content)).pages)
         assert "This plan has no steps yet." in text and "The case has no models yet." in text
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_plan_without_steps_can_have_pictures(alice, kind):
+    """They follow the heading of the summary directly, which wants to stay with them."""
+    plan = alice.plan(alice.case(case_identifier="E-1", name="Empty"), name="Nothing yet")
+    body = {"images": [{"png": picture(), "caption": "Axial slice"}], "sections": []}
+    content = alice.post(f"/plans/{plan['id']}/{KINDS[kind]}", body, 200).content
+    if kind == "pdf":
+        text = " ".join(page.extract_text() for page in PdfReader(io.BytesIO(content)).pages)
+        assert "This plan has no steps yet." in text and "Axial slice" in text
 
 
 @pytest.mark.parametrize("kind", KINDS)

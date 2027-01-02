@@ -1,11 +1,11 @@
 /** Changes to single objects that several panels and shortcuts share. */
 import { Unknown } from '@/components/case/remove-plan';
 import { confirm, toast } from '@/components/ui';
-import { api } from '@/lib/api/client';
+import { api, ApiError } from '@/lib/api/client';
 import type { Mesh, StageObject, Trajectory } from '@/lib/api/types';
 import { session } from '../session';
 import { shownScene } from '../views/panes';
-import { findMesh, isReserved, OWNER_ONLY, putMesh, updateMesh, useCase, whyNotDelete } from './case';
+import { caseId, findMesh, isReserved, OWNER_ONLY, putMesh, untilAnswered, updateMesh, useCase, whileOpen, whyNotDelete } from './case';
 import { noAnswer, sayUnsaved } from './corrections';
 import { sayLocked } from './edit';
 import { finalId } from './ids';
@@ -110,12 +110,14 @@ export async function removeObject(meshId: string): Promise<void> {
   await commit('remove', { label: `Remove ${mesh.name}`, params: { mesh_id: meshId }, removed: [meshId] });
   if (view().selectedMesh === meshId) setView({ selectedMesh: null });
 }
-/** After a lost answer the surface is asked for again: the case may not have it any more. */
+/** After a lost answer, or when it is not found, the surface is asked for again: the case may not have it any more. */
 async function removeMesh(id: string): Promise<void> {
   try {
     await api.meshes.remove(id);
   } catch (error) {
-    if (!noAnswer(error)) throw error;
+    const isNotFound = error instanceof ApiError && error.status === 404;
+    if (!noAnswer(error) && !isNotFound) throw error;
+    if (isNotFound) await api.cases.get(caseId(), true).catch(() => { throw error; }); // or is it the whole case?
     const now = await api.meshes.get(id).catch(absent).catch(() => {
       throw new Unknown('the surface was deleted');
     });
@@ -133,13 +135,19 @@ export async function deleteFromCase(mesh: Mesh): Promise<void> {
     danger: true,
   });
   if (!ok) return;
-  try {
-    await removeMesh(mesh.id);
+  const isOpen = whileOpen();
+  const leaveList = () => {
     useCase.setState((s) => ({ meshes: s.meshes.filter((m) => m.id !== mesh.id) }));
     if (view().selectedMesh === mesh.id) setView({ selectedMesh: null });
+  };
+  try {
+    await removeMesh(mesh.id);
+    leaveList();
   } catch (error) {
-    if (error instanceof Unknown) toast.warn('The server did not answer', { description: error.message });
-    else toast.error('The surface was not deleted', error);
+    if (!(error instanceof Unknown)) return void toast.error('The surface was not deleted', error);
+    toast.warn('The server did not answer', { description: error.message });
+    // The list tells it as soon as there is a connection again.
+    void untilAnswered(isOpen, () => api.meshes.get(mesh.id).catch(absent)).then((now) => now === null && isOpen() && leaveList(), () => undefined);
   }
 }
 

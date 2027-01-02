@@ -172,6 +172,19 @@ describe('the list of tractograms', () => {
     expect(text).toMatch(/CST .*Not aligned\. It was imported for images that are not aligned with the reference series, so nothing confirms where it lies\./);
     expect(await shown(false)).not.toMatch(/Not aligned/);
   });
+
+  it('marks what was imported without a word about its series, where that matters', async () => {
+    const quality = { placed_with: { unnamed: true } };
+    const model = modelOf('Tumor', { origin: 'imported', segmentation_id: null });
+    await rowsOf([{ ...model, original_version: { ...model.original_version, quality } }]);
+    for (const list of ['segmentations', 'series']) await loadResource({ key: `/cases/c1/${list}`, load: async () => [] }, true);
+    const tract = { id: 't3', name: 'CST', source_format: 'trk', color: '#ffffff', streamline_count: 5, length_mm: { min: 1, mean: 2, max: 3 }, outdated: false, unaligned: true, series_id: null };
+    await loadResource({ key: '/cases/c1/tractograms', load: async () => [tract] }, true);
+    const text = textOf(createElement(ModelsTab, { item: caseOf({ permission: 'owner' }), mayEdit: true, isOwner: true }));
+    expect(text.split('Tractograms')[0]).toContain('Not aligned');
+    expect(text).toContain('Not aligned. No series was named for it when it was imported, so nothing confirms where it lies.');
+    expect(text).not.toContain('images that are not aligned');
+  });
 });
 
 describe('restoring an earlier version', () => {

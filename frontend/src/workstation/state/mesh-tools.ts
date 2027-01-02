@@ -486,6 +486,13 @@ export async function checkSurface(object: StageObject): Promise<void> {
     useMeasures.setState((s) => ({ quality: { ...s.quality, [checkKey({ ...object, version_id: finalId(object.version_id) })]: quality } }));
   });
 }
+/** Nothing but the place tells a part that is inside out from a cavity that lies largely outside. Repair takes both for a part. */
+const insideOut = ({ insideOutParts: count, overlapMm3 }: MeshQuality): string => {
+  const isOne = count === 1;
+  // As a whole it can be no cavity, and then nothing is wrong in the volume
+  if (!(overlapMm3 < 0)) return `${plural(count, 'part')} inside out. Repair turns ${isOne ? 'it' : 'them'} the right way.`;
+  return isOne ? '1 part inside out, or a cavity that lies largely outside. Repair turns it as if it were a part.' : `${count} parts inside out, or cavities that lie largely outside. Repair turns them as if they were parts.`;
+};
 /** What is wrong with a surface, in words, worst first. `size` is what is shown as its size: its volume can still count what parts share more than once, or be missing. */
 export function findings(q: MeshQuality, size: Size | null): { tone: 'ok' | 'warn' | 'danger'; text: string }[] {
   const allowed = (text: string): string => (size && size.volumeMm3 !== null && size.sharedMm3 !== undefined ? ` ${text}` : '');
@@ -495,7 +502,7 @@ export function findings(q: MeshQuality, size: Size | null): { tone: 'ok' | 'war
   if (q.misorientedEdges) list.push({ tone: 'danger', text: `${plural(q.misorientedEdges, 'edge')} with turned triangles` });
   // What these do to the volume decides which of them comes first.
   const space: [number, (typeof list)[number]][] = [];
-  if (q.insideOutParts) space.push([-q.overlapMm3, { tone: 'danger', text: `${plural(q.insideOutParts, 'part')} inside out. Repair turns ${q.insideOutParts === 1 ? 'it' : 'them'} the right way.` }]);
+  if (q.insideOutParts) space.push([-q.overlapMm3, { tone: 'danger', text: insideOut(q) }]);
   if (q.sharedMm3 > SHARED_MM3) space.push([q.sharedMm3, { tone: 'warn', text: `Parts overlap by about ${formatShared(q.sharedMm3)}.${allowed('The volume counts this space once.')}` }]);
   if (q.sharedCavityMm3 > SHARED_MM3) space.push([q.sharedCavityMm3, { tone: 'warn', text: `Cavities overlap or reach out of the surface by about ${formatShared(q.sharedCavityMm3)}.${allowed('The volume takes this into account.')}` }]);
   list.push(...space.sort(([a], [b]) => b - a).map(([, finding]) => finding));

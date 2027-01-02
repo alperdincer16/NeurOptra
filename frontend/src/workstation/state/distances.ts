@@ -207,11 +207,12 @@ function standing(id: string): { doubt: PlaceNote | null; series?: string | null
   const tract = tractograms.find((t) => t.id === id);
   if (tract) return { doubt: tractNote(tract), series: tract.outdated ? null : tract.series_id };
   const mesh = findMesh(id);
-  const source = mesh && fromImages(mesh);
-  if (!source) return { doubt: null };
-  // With a segmentation, "out of date" can also mean that only the mask has changed.
-  const doubt = unalignedNote(source, segmentations, series) ?? (source.segmentation_id ? null : placeNote(mesh, source, segmentations, series));
-  return { doubt, series: source.outdated ? null : seriesBehind(source, segmentations) };
+  if (!mesh) return { doubt: null };
+  // A piece speaks for itself once the structure that it was cut from is gone.
+  const source = fromImages(mesh) ?? mesh;
+  // "Out of date" can also mean that only the mask has changed, which moves nothing.
+  const doubt = source.left_behind ? placeNote(mesh, source, segmentations, series) : unalignedNote(source, segmentations, series);
+  return { doubt, series: source.left_behind ? null : seriesBehind(source, segmentations) };
 }
 /** Why a structure or a tract may not be in the right place. How far it is from a path then says nothing about the patient. */
 export const placeInDoubt = (id: string): PlaceNote | null => standing(id).doubt;

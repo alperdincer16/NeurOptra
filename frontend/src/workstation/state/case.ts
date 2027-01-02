@@ -114,13 +114,16 @@ export async function checkAccess(): Promise<void> {
     if (!(error instanceof ApiError) || error.status !== 404) throw error;
   }
   if (!isOpen()) return;
-  useCase.setState((s) => (record ? asOf(record, givenRole, s) : { readOnly: true, ended: NO_ACCESS }));
+  // Its reference series stays the one that the images here lie by. Another one comes with the series, or the server could not tell that plans for it do not fit these.
+  useCase.setState((s) => (record ? asOf({ ...record, reference_series_id: s.case!.reference_series_id }, givenRole, s) : { readOnly: true, ended: NO_ACCESS }));
 }
 
 /** Reads a case and shows it, unless it was left meanwhile (`signal`): another one can be open by then. */
 export async function loadCase(id: string, role: string, signal?: AbortSignal): Promise<void> {
-  const [record, series, segmentations, meshes, tractograms, registrations, plans, structures, system, jobs] = await Promise.all([
-    api.cases.get(id), api.series.list(id), api.segmentations.list(id), api.meshes.list(id), api.tractograms.list(id), api.series.registrations(id),
+  // The case first: its reference series is never one that was chosen after the images were listed, see `checkAccess`.
+  const record = await api.cases.get(id);
+  const [series, segmentations, meshes, tractograms, registrations, plans, structures, system, jobs] = await Promise.all([
+    api.series.list(id), api.segmentations.list(id), api.meshes.list(id), api.tractograms.list(id), api.series.registrations(id),
     api.plans.list(id), api.system.structures(), api.system.capabilities(), api.cases.jobs(id, true),
   ]);
   if (signal?.aborted) return;
@@ -144,7 +147,7 @@ export const uncovered = (): Promise<void> => new Promise((resolve) => {
   });
 });
 /** Asks until the server answers, as long as the case is open and the same person is here. What it refuses is thrown. */
-async function untilAnswered<R>(isOpen: () => boolean, ask: () => Promise<R>, unanswered: (error: ApiError) => void = () => undefined): Promise<R | null> {
+export async function untilAnswered<R>(isOpen: () => boolean, ask: () => Promise<R>, unanswered: (error: ApiError) => void = () => undefined): Promise<R | null> {
   const person = useAuth.getState().auth?.user?.id;
   for (let wait = 1000; ; wait = Math.min(wait * 2, 15_000)) {
     try {
@@ -212,9 +215,10 @@ export async function refreshImagery(): Promise<void> {
   const id = caseId();
   const isOpen = whileOpen();
   const turn = ++asked;
+  const record = await api.cases.get(id, true);
   const before = useCase.getState();
-  const [record, series, segmentations, meshes, tractograms, registrations] = await Promise.all([
-    api.cases.get(id, true), api.series.list(id), api.segmentations.list(id), api.meshes.list(id), api.tractograms.list(id), api.series.registrations(id),
+  const [series, segmentations, meshes, tractograms, registrations] = await Promise.all([
+    api.series.list(id), api.segmentations.list(id), api.meshes.list(id), api.tractograms.list(id), api.series.registrations(id),
   ]);
   if (!isOpen() || turn < taken) return;
   taken = turn;
@@ -286,6 +290,8 @@ export async function refreshPlans(): Promise<void> {
     return { plans: marked ? plans.map((plan) => (plan === marked ? plan : { ...plan, is_preferred: false })) : plans };
   });
 }
+/** The answer about a plan of the list. One that was deleted here while it was on its way does not come back with it. */
+export const updatePlan = (plan: Plan): void => void (useCase.getState().plans.some((other) => other.id === plan.id) && putPlan(plan));
 /** What the server says about a plan, unless something newer is known here. At most one is preferred: when this one is, the others are not any more. */
 export const putPlan = (plan: Plan): void =>
   useCase.setState((s) => {

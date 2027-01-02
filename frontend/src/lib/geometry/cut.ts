@@ -1,5 +1,6 @@
 /** Boolean surgery on closed solids. */
 import { GeometryError, type Plane, type ToolSolid } from './contract';
+import { cutOut } from './cut-out';
 import { volumeOf, withManifold, type Body } from './manifold';
 import type { MeshData } from './mesh';
 import { buildToolMesh } from './tools';
@@ -38,10 +39,11 @@ export async function booleanMeshes(a: MeshData, b: MeshData, operation: Boolean
 export async function subtractTools(target: MeshData, tools: ToolSolid[]): Promise<{ mesh: MeshData; removedMm3: number }> {
   assertMesh(target);
   if (tools.length === 0) throw new GeometryError('no_selection', 'No tool was placed.');
-  return withManifold(({ wasm, body, space, apply, meshOf, tool, keep }) => {
+  return withManifold((scope) => {
+    const { wasm, body, space, apply, meshOf, tool, keep } = scope;
     const solids = tools.map((shape) => tool(shape));
     const removed = solids.length === 1 ? solids[0] : keep(wasm.Manifold.union(solids));
-    const removedMm3 = volumeOf(keep(space(target).intersect(removed)));
+    const removedMm3 = volumeOf(cutOut(scope, space(target), removed));
     if (removedMm3 < NOISE_MM3) throw new GeometryError('empty_result', 'The tool does not touch this object, so nothing was removed.');
     const [after] = apply([body(target)], (solid) => [solid.subtract(removed)]);
     if (after.inside.isEmpty()) throw new GeometryError('empty_result', NOTHING_LEFT);

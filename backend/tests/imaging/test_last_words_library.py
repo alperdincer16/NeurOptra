@@ -32,12 +32,13 @@ def test_what_makes_a_place_wrong_is_in_every_stl_header():
     for kind, source, (aligned, outdated) in product(KINDS, SOURCES, places):
         marks = {"KIND": kind, "SOURCE": source, "VERSION": "12", "ALIGNED": aligned, "OUTDATED": outdated}
         said = header(marks | {"EDITED": "yes"})
-        assert "research only; SPACE=RAS" in said and len(said) <= 80
+        assert "SPACE=RAS" in said and len(said) <= 80
+        assert "research only; " in said or "SOURCE=estimated" in said  # which makes room for nothing else
         for key in ("ALIGNED", "OUTDATED"):
             assert (f"; {key}={marks[key]}" in said) == (marks[key] is not None), marks
-        # Beside it the kind of the surface is always said, and that it is an estimate where one of both holds
+        # Beside it the kind of the surface is always said, and that it is an estimate
         assert f"; KIND={kind}" in said or ("+" in kind and "; KIND=simulated+" in said), marks
-        if "estimated" in source and not (aligned and outdated) and "+" not in kind:
+        if "estimated" in source and "+" not in kind:
             assert "SOURCE=estimated" in said or "SOURCE=automated+estimated" in said, marks
 
 
@@ -48,6 +49,8 @@ def test_the_name_of_the_program_gives_way_only_where_that_helps():
     assert some == "research only; SPACE=RAS; UNIT=mm; KIND=original; SOURCE=automated; OUTDATED=yes"
     both = header(marks | {"ALIGNED": "no", "OUTDATED": "yes"}, "LPS")
     assert both == "research only; SPACE=LPS; UNIT=mm; KIND=original; ALIGNED=no; OUTDATED=yes"
+    estimate = header(marks | {"SOURCE": "estimated", "ALIGNED": "no", "OUTDATED": "yes"})
+    assert estimate == "SPACE=RAS; UNIT=mm; KIND=original; SOURCE=estimated; ALIGNED=no; OUTDATED=yes"
     # No header has room for the source of this one
     two = header({"KIND": "original+edited", "SOURCE": "manual+edited", "OUTDATED": "yes"})
     assert two == "NeurOptra, research only; SPACE=RAS; UNIT=mm; KIND=original+edited; OUTDATED=yes"

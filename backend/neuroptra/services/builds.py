@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -22,6 +23,8 @@ from neuroptra.services.values import same_matrix
 BUILT_FROM = "built_from"  # in MeshVersion.quality
 # Also there, in the first version of a surface that was imported: where the series lay that was named for it
 PLACED_WITH = "placed_with"
+# There instead of that, if nobody named one while the series of the case did not all lie in one place
+UNNAMED = "unnamed"
 # And in the first version of a piece of a surface: what that was built from or imported for. The surface can
 # be gone before the piece is
 CUT_FROM = "cut_from"
@@ -131,6 +134,35 @@ def remember_place(db: Session, series: Series, aligned: bool) -> None:
                 version.quality = {**version.quality, key: {**kept, **last}}
 
 
+def forgotten(kept: dict[str, Any]) -> dict[str, Any]:
+    """The record of a deleted series once other images define the case world: nobody knows its place now."""
+    return {**kept, DELETED: {**kept[DELETED], "aligned": False}}
+
+
+def forget_places(db: Session, case_id: str, deleted_at: datetime | None) -> bool:
+    """Says so of everything that was made from deleted series. False if there is nothing of the kind.
+
+    The last one was ``deleted_at`` this time. A file from before it that came with its series, so that nobody
+    had to name one, belongs to none now.
+    """
+    found = False
+    imported = select(Mesh.original_version_id).where(Mesh.case_id == case_id, Mesh.origin == "imported")
+    files = set(db.scalars(imported))
+    for version in db.scalars(select(MeshVersion).where(MeshVersion.case_id == case_id)):
+        lost = {
+            key: forgotten(version.quality[key])
+            for key in (BUILT_FROM, PLACED_WITH, CUT_FROM)
+            if DELETED in (version.quality.get(key) or {})
+        }
+        open_ = version.id in files and PLACED_WITH not in version.quality
+        if open_ and deleted_at is not None and version.created_at < deleted_at:
+            lost[PLACED_WITH] = {UNNAMED: True}
+        if lost:
+            version.quality = {**version.quality, **lost}
+            found = True
+    return found
+
+
 @dataclass(frozen=True, slots=True)
 class Source:
     """The voxels behind a version. None stands for what nothing tells."""
@@ -226,6 +258,25 @@ class Versions:
         """The voxels behind all builds of a surface. A piece of it does not say from which one it was cut."""
         found = (self.source(mesh, version_id) for version_id in self._builds[mesh.id])
         return [source for source in found if source is not None]
+
+
+def name_series(db: Session, segmentations: Sequence[Segmentation]) -> None:
+    """Before segmentations are deleted: the first versions did not keep what they were built from, or not the
+    series. Their mesh knows the one and the segmentation the other, and nothing leads from one to the other
+    any more once that is gone."""
+    series = {item.id: item.series_id for item in segmentations}
+    meshes = db.scalars(select(Mesh).where(Mesh.segmentation_id.in_(series))).all()
+    versions = Versions(db, meshes)
+    for mesh in meshes:
+        builds = versions.builds(mesh)
+        for build in builds:
+            kept = build.quality.get(BUILT_FROM)
+            if kept is None and len(builds) == 1 and mesh.source_to_world:
+                kept = {"mask_sha256": mesh.source_mask_sha256, "to_world": mesh.source_to_world}
+                kept |= {"method": mesh.source_method} if mesh.source_method else {}
+            if kept is not None and "series_id" not in kept:
+                named = {**kept, "series_id": series[str(mesh.segmentation_id)]}
+                build.quality = {**build.quality, BUILT_FROM: named}
 
 
 def for_piece(db: Session, parent: Mesh) -> dict[str, Any]:

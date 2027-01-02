@@ -233,6 +233,7 @@ const phrases: Record<string, (value: unknown, text: string, all: AuditEntry['de
   versions: counted('version', 'versions'),
   width: (value, _, all) => (isNumber(value) && isNumber(all.height) ? `${value} × ${all.height} pixels` : null),
   with_plans: either('with plans', 'without plans'),
+  world: () => false, // how the server recognizes the deleted images when they are added again
 };
 
 /** The order in which details are read, where the alphabet would be confusing. */

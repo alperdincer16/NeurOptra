@@ -14,7 +14,7 @@ describe('the place of a structure', () => {
   it('is in doubt when the series it was drawn on is not aligned, also when nobody knows', () => {
     expect(note(surface('tumor'))).toBeNull();
     expect(note(surface('skull'))).toEqual({ label: 'Not aligned', title: 'Not in the right place', description: `The structure was drawn on a series that is not aligned. ${apart.message}` });
-    expect(note(surface('edema'))).toMatchObject({ label: 'Not aligned', title: 'May not be in the right place' });
+    expect(note(surface('edema'))).toEqual({ label: 'Not aligned', title: 'May not be in the right place', description: `The structure was drawn on a series that may not be aligned with the reference series. ${unknown.message}` });
   });
   it('is that of an earlier state when the series was moved or the mask was changed since', () => {
     // After a registration was accepted, the series is aligned, but the surface still stands where it was made.
@@ -44,11 +44,21 @@ describe('the place of a structure', () => {
   });
   it('stays in doubt when the series was not aligned and was deleted since', () => {
     const last = (aligned: boolean) => ({ series_id: 'gone', deleted: { to_world: [], aligned } });
-    for (const [key, words] of [['built_from', 'was drawn on'], ['placed_with', 'belongs to']]) {
+    for (const [key, words] of [['built_from', 'was drawn on'], ['placed_with', 'belongs to'], ['cut_from', 'belongs to']]) {
       const left = (aligned: boolean) => ({ ...surface(null), original_version: { quality: { [key]: last(aligned) } } }) as never;
-      expect(placeNote({ id: 'x' }, left(false), segmentations, series)).toEqual({ label: 'Not aligned', title: 'May not be in the right place', description: `The structure ${words} a series that was not aligned with the reference series, and that was deleted since. Nothing confirms where it lies.` });
+      expect(placeNote({ id: 'x' }, left(false), segmentations, series)).toEqual({ label: 'Not aligned', title: 'May not be in the right place', description: `The structure ${words} a series that was deleted, and nothing tells how that was aligned with the reference series. So nothing confirms where it lies.` });
       expect(placeNote({ id: 'x' }, left(true), segmentations, series)).toBeNull();
     }
+  });
+  it('is not where the images are once their series was moved, which a mask that was changed does not do', () => {
+    const left = { ...surface('tumor', true), left_behind: true };
+    expect(note(left)).toEqual({ label: 'Out of date', title: 'Not in the right place', description: 'Its series was moved after it was made or imported, so it lies where the series lay before. Create the surface again in Segment.' });
+    expect(placeNote({ id: 'flap' }, left, segmentations, series)!.description).toMatch(/where the series lay before\. This comes from “Skull”\.$/);
+  });
+  it('is not confirmed for a file that came without a word about its series', () => {
+    const words = { label: 'Not aligned', title: 'May not be in the right place', description: 'No series was named for it when it was imported, so nothing confirms where it lies. Import it again and choose its series.' };
+    for (const key of ['placed_with', 'cut_from']) expect(note({ ...surface(null), original_version: { quality: { [key]: { unnamed: true } } } } as never)).toEqual(words);
+    expect(tractNote({ unaligned: true, outdated: false, series_id: null })).toEqual(words);
   });
   it('is said of a tract as of a surface', () => {
     expect(tractNote({ unaligned: false, outdated: false })).toBeNull();

@@ -7,7 +7,7 @@ import { useAuth } from '@/lib/auth';
 import { formatExtent, formatMeasure } from '@/lib/format';
 import { IDENTITY, pathLength } from '@/lib/vec';
 import { tissueOf } from './anatomy';
-import { caseId, ofOpenCase, putPlan, refreshPlans, useCase, whileOpen } from './case';
+import { caseId, ofOpenCase, putPlan, refreshPlans, updatePlan, useCase, whileOpen } from './case';
 import { noAnswer } from './corrections';
 import { finalId } from './ids';
 import { isResized, REPLACED_NOTICE, RESIZED_NOTICE, shareGone, volumeScale } from './measures';
@@ -428,7 +428,7 @@ async function describeStored(plan: Plan, { name, approach, preferred }: Descrip
   const listed = () => useCase.getState().plans.find((other) => other.id === plan.id);
   const { revision } = listed() ?? plan;
   try {
-    putPlan(await api.plans.save(plan.id, { revision, name, approach, is_preferred: preferred }));
+    updatePlan(await api.plans.save(plan.id, { revision, name, approach, is_preferred: preferred }));
   } catch (error) {
     // The list is older than the plan, or the answer was lost.
     const isRead = ofOpenCase(plan) && (await refreshPlans().then(() => true, () => false));

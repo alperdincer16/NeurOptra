@@ -407,7 +407,7 @@ class _Document(BaseDocTemplate):
             elif isinstance(item, Paragraph):
                 needed += min(item.wrap(INNER, HEIGHT)[1], 3 * item.style.leading)
             else:
-                needed += item.wrap(INNER, HEIGHT)[1]
+                needed += item.wrapOn(self.canv, INNER, HEIGHT)[1]  # a group measures its parts on the canvas
             if not isinstance(item, Spacer):
                 break
         flowables.insert(0, CondPageBreak(min(needed, HEIGHT / 2)))

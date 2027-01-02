@@ -33,7 +33,9 @@ function methodOf(mesh: Mesh, version: string): SegmentationMethod | null {
  */
 export function methodBehind(mesh: Mesh, object?: StageObject): SegmentationMethod | null {
   const root = fromImages(mesh);
-  return root ? methodOf(root, object && root === mesh && !isSimulated(object) ? object.version_id : beganWith(root)) : null;
+  if (root) return methodOf(root, object && root === mesh && !isSimulated(object) ? object.version_id : beganWith(root));
+  // Once that structure is gone, a piece of it still keeps what it was cut from.
+  return (mesh.original_version.quality?.cut_from as { method?: SegmentationMethod } | undefined)?.method ?? null;
 }
 /** Inferred from an atlas or a geometric rule, not seen in the images */
 export function isEstimated(meshId: string, object?: StageObject): boolean {

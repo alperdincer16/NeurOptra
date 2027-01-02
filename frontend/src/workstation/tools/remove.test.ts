@@ -573,6 +573,27 @@ describe('the aspirator', () => {
     expect(left()).toEqual([[307, 320]]);
   });
 
+  it('does not take the pit that the same press has made for a gap', async () => {
+    await openTumor(icosphere(20, 10));
+    setOptions('resect', { diameterMm: 16 });
+    const pane = scenePane([0, 300, 0], [0, 0, 0]);
+    const stops: number[] = [];
+    // To and fro over the ball, lower each time
+    for (let k = 0; k < 140; k++) {
+      if (k) await new Promise((done) => setTimeout(done));
+      const at = pane.at([17 * Math.sin(k / 5), 0, -16 + k / 5]);
+      if (k) drill.move!(at, 0, 0);
+      else drill.down!(at);
+      if (at.hit && view().hint === BEHIND) stops.push(k);
+    }
+    drill.up!(pane.at([0, 0, 12]));
+    await finish();
+    expect(stops).toEqual([]);
+    expect(currentStage().operations).toHaveLength(1);
+    // Most of the 33 mL: nothing was left out on the way
+    expect(enclosedVolume(now())!).toBeLessThan(9000);
+  });
+
   it('follows a surface that slopes away, and does not change to another part on the way', async () => {
     await openTumor(mergeMeshes([icosphere(25, 10), icosphere(25, 10, [30, -90, 0])]));
     const pane = scenePane([0, 300, 0], [0, 0, 0]);

@@ -64,6 +64,8 @@ describe('details that belong to another entry', () => {
     expect(describeAction('share.refused')).toBe('Sharing refused');
     const made = { limitations: ['Only the bright part.'], edited_fraction: 0.2 };
     expect(describeDetail(entry('segmentation.deleted', { structure: 'tumor', versions: 2, method: 'estimated', made })).details).not.toMatch(/made|bright|object/i);
+    const world = { examination: '6f1ed002ab5595859014ebf0951522d9', older_plans: [PLAN] };
+    expect(describeDetail(entry('series.deleted', { segmentations: 1, meshes: 0, world })).details).toBe('1 segmentation');
     expect(describeDetail(entry('share.refused', { reason: 'no_such_user' })).details).toBe('Reason: no such user');
   });
 });

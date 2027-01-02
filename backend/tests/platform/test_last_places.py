@@ -5,16 +5,24 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from fake_imaging import cuboid
+from fake_imaging import cuboid, image_file
 from sqlalchemy import select
 from support import plan_with
 from test_followup_exports import IDENTITY, built, report_of, showing
 from test_followup_geo import deformed
 from test_followup_models import statements
-from test_last_positions import add_functional_images, registration_of, review
+from test_last_masks import CHANGED
+from test_last_positions import add_functional_images, add_map, registration_of, review
 from test_last_positions import register as register_again
 from test_last_repairs import bring, checks_of, is_marked, manifest_of, tract_file
-from test_review_exports_reports import Registered, export, file_name_of, registered, stl_header
+from test_review_exports_reports import (
+    OTHER_GRID,
+    Registered,
+    export,
+    file_name_of,
+    registered,
+    stl_header,
+)
 
 from neuroptra import engine
 from neuroptra.meshing.codec import encode_npmg
@@ -185,7 +193,7 @@ def test_an_import_says_that_nothing_confirms_the_place_of_what_it_brings(regist
         # Where somebody leaves open to which series it belongs, as the page allows it for an activation map
         open_ = f"No series was named for the imported {what}, so nothing tells whether they lie in the right"
         [(severity, message)] = said(None, files)
-        assert severity == "info" and message.startswith(open_)
+        assert severity == "warning" and message.startswith(open_)
     # With a single series, or none, nobody is asked
     other = browser.case(case_identifier="C-2")
     for _ in range(2):
@@ -205,7 +213,14 @@ def test_a_series_in_its_place_leaves_no_mark_when_it_is_deleted(registered):
         after = said_of(browser, case, planned, item, item["current_version"]["id"])
         assert after["file"] == "C-1 Tumor.stl" and after["outdated"] is False
         assert after["ply"] == after["report"] == [] and after["manifest"] == (None, None)
-    browser.post(f"/meshes/{other['id']}/voxelize", {"series_id": registered.reference, "name": "Mask"}, 201)
+    # The voxels of the reference series do not reach to the tumor that was drawn
+    around = browser.series(case, "FLAIR", seed=2, frame="1.1", affine=OTHER_GRID)["id"]
+    for item, series in ((mesh, around), (other, registered.reference)):
+        body = {"series_id": series, "name": "Mask"}
+        made = browser.post(f"/meshes/{item['id']}/voxelize", body, 201).json()
+        assert not [line for line in made["limitations"] if "not known whether the images were moved" in line]
+    words = "Its series was deleted. It lies where the series lay then."
+    assert manifest_of(browser, case, mesh["current_version"])["coordinates"] == words
     assert tract_of(browser, case) == (False, False)
 
 
@@ -242,6 +257,29 @@ def test_versions_from_before_this_was_kept_open_and_export_as_they_did(register
     assert after["report"] == [NOT_ALIGNED, EARLIER_MODEL]
 
 
+@pytest.mark.parametrize("first", ["segmentation", "series"])
+@pytest.mark.parametrize("record", ["none", "without the series"])
+def test_a_surface_from_before_this_was_kept_keeps_its_marks_as_well(registered, rt, record, first):
+    """Its mesh knows where the images lay, and only the segmentation leads to these."""
+    browser, case = registered.browser, registered.case
+    segmentation, mesh = drawn(registered, registered.moved)
+    with rt.db.write() as db:
+        row = db.get_one(MeshVersion, mesh["current_version"]["id"])
+        kept = {key: value for key, value in row.quality["built_from"].items() if key != "series_id"}
+        others = {key: value for key, value in row.quality.items() if key != "built_from"}
+        row.quality = others | ({} if record == "none" else {"built_from": kept})
+    planned = showing(browser, case, mesh["current_version"])
+    review(registered, registration_of(registered), "rejected")
+    before = said_of(browser, case, planned, mesh, mesh["current_version"]["id"])
+    assert before["outdated"] and before["file"] == "C-1 Tumor_not_aligned_outdated.stl"
+    if first == "segmentation":
+        browser.delete(f"/segmentations/{segmentation}")
+        assert said_of(browser, case, planned, mesh, mesh["current_version"]["id"]) == before
+    browser.delete(f"/series/{registered.moved}?cascade=true")
+    after = said_of(browser, case, planned, mesh, mesh["current_version"]["id"])
+    assert after == before | {"outdated": after["outdated"]}
+
+
 def test_deleting_a_series_asks_as_often_with_many_versions(registered, rt):
     browser, case = registered.browser, registered.case
     counts = []
@@ -264,6 +302,143 @@ def test_deleting_a_series_asks_as_often_with_many_versions(registered, rt):
         assert len(named) == 1 + more and all("deleted" in item for item in named)
         browser.delete(f"/meshes/{mesh['id']}")
     assert counts[0] == counts[1]
+
+
+# ------------------------------------------------- other images in place of those that were deleted
+
+
+@pytest.mark.parametrize("with_map", [False, True])
+def test_other_images_confirm_no_place_of_what_belonged_to_deleted_ones(registered, with_map):
+    """They define the case world anew. Nothing was said, and a mask of the old tumor was made on them."""
+    browser, case = registered.browser, registered.case
+    browser.delete(f"/series/{registered.moved}")
+    if with_map:  # which does not take over as the reference series
+        add_map(registered, registered.reference)
+    segmentation, mesh = drawn(registered, registered.reference)
+    browser.delete(f"/segmentations/{segmentation}")
+    other, _ = bring(registered, registered.reference)
+    shown = {item["id"]: showing(browser, case, item["current_version"]) for item in (mesh, other)}
+
+    def said(item: dict[str, Any]) -> dict[str, Any]:
+        return said_of(browser, case, shown[item["id"]], item, item["current_version"]["id"])
+
+    before = [said(item) for item in (mesh, other)]
+    browser.delete(f"/series/{registered.reference}")
+    for again in (False, True):  # as long as there are none, and with the same file once more
+        if again:
+            browser.series(case, "T1C", frame="1.1")
+        for item, then in zip((mesh, other), before, strict=True):
+            assert said(item) == then | {"manifest": (None, None)}
+            assert then["file"] == "C-1 Tumor.stl" and then["report"] == []
+        assert tract_of(browser, case) == (False, False)
+    series = browser.get(f"/cases/{case}").json()["reference_series_id"]
+    browser.post(f"/meshes/{other['id']}/voxelize", {"series_id": series, "name": "Mask"}, 201)
+
+    browser.delete(f"/series/{series}?cascade=true")
+    new = browser.series(case, "T2", seed=9, frame="9.9", affine=OTHER_GRID)["id"]
+    for item in (mesh, other):
+        after = said(item)
+        assert after["file"] == "C-1 Tumor_not_aligned.stl" and after["outdated"] is False
+        assert after["header"] == after["ply"] == ["ALIGNED=no"] and after["manifest"] == (False, None)
+        assert after["report"] == [NOT_ALIGNED, TRACTS_APART]
+        assert refused(browser, item, new) == "not_aligned"
+    assert tract_of(browser, case) == (True, False)
+    # What is made with the new images has its place
+    _, fresh = drawn(registered, new)
+    assert name_of(browser, case, fresh["current_version"]["id"]) == "C-1 Tumor.stl"
+
+
+def test_files_that_came_with_images_say_so_as_well_once_others_take_their_place(alice):
+    """One upload brought them all, so nobody was asked to which series they belong."""
+    case = alice.case()
+    surface = encode_npmg(cuboid((0, 0, 0), (10, 10, 10)))
+    images = {"t1.npz": image_file("T1C", frame="1.1")}
+    alice.upload(case, images | {"Tumor.npmg": surface, "CST.npz": tract_file()})
+    mesh = tumor_of(alice, case)
+
+    def marked() -> tuple[bool, bool]:
+        name = name_of(alice, case, mesh["current_version"]["id"])
+        return name == "C-1 Tumor_not_aligned.stl", tract_of(alice, case)[0]
+
+    for file in (images, {"t2.npz": image_file("T2", seed=9, frame="9.9", affine=OTHER_GRID)}):
+        assert marked() == (False, False)
+        alice.delete(f"/series/{alice.get(f'/cases/{case}').json()['reference_series_id']}")
+        assert marked() == (False, False)
+        alice.upload(case, file)
+    assert marked() == (True, True)
+    # Not what was there before the first images, or came after the others were deleted: that is as it was
+    other = alice.case(case_identifier="C-2")
+    alice.upload(other, {"Tumor.npmg": surface})
+    alice.upload(other, images)
+    version = tumor_of(alice, other)["current_version"]["id"]
+    assert name_of(alice, other, version) == "C-2 Tumor.stl"
+
+
+# ---------------------------------------------------- a file for which nobody has named a series
+
+
+def test_what_no_series_was_named_for_says_so_later_on(registered):
+    """The import did, in one line. Then a tract and a surface looked like ones in the right place."""
+    browser, case = registered.browser, registered.case
+    surface = encode_npmg(cuboid((0, 0, 0), (10, 10, 10)))
+    files = {"Tumor.npmg": surface, "CST.npz": tract_file()}
+    browser.upload(case, files)
+    mesh, version = tumor_of(browser, case), tumor_of(browser, case)["current_version"]["id"]
+    planned = showing(browser, case, mesh["current_version"])
+    words = "No series was named for these files when they were imported, so nothing confirms their place"
+    after = said_of(browser, case, planned, mesh, version)
+    assert after["file"] == "C-1 Tumor_not_aligned.stl" and after["outdated"] is False
+    assert after["ply"] == ["ALIGNED=no"] and after["manifest"] == (False, None)
+    assert after["report"] == []  # nobody knows of which images it was made
+    assert f"{words} or the margins to them: Tumor, CST." in checks_of(report_of(planned))
+    assert "No series was named" in manifest_of(browser, case, {"id": version})["coordinates"]
+    [tract] = browser.get(f"/cases/{case}/tractograms").json()
+    assert (tract["series_id"], tract["unaligned"], tract["outdated"]) == (None, True, False)
+    body = {"series_id": registered.reference, "name": "Mask"}
+    said = browser.post(f"/meshes/{mesh['id']}/voxelize", body, 409).json()
+    assert said["code"] == "not_aligned" and "choose its series" in said["detail"]
+    # So does a piece of it
+    planned, [piece] = pieces_of(registered, mesh, "Piece")
+    assert name_of(browser, case, piece["current_version"]["id"]).endswith("_not_aligned.stl")
+    assert f"{words} or the margins to them: Piece, CST." in checks_of(report_of(planned))
+    # Where all series lie in one place, there was nothing to name
+    other = browser.case(case_identifier="C-2")
+    browser.series(other, "T1C")
+    browser.upload(other, files)
+    mesh = tumor_of(browser, other)
+    assert name_of(browser, other, mesh["current_version"]["id"]) == "C-2 Tumor.stl"
+    assert tract_of(browser, other) == (False, False)
+
+
+# ------------------------------------------------------------ a surface that was left behind
+
+
+def test_a_surface_says_whether_its_series_or_only_its_mask_has_changed(registered):
+    """Both make it out of date. Only the first puts it in the wrong place."""
+    browser = registered.browser
+    segmentation = registered.mask(registered.moved, "Tumor")
+    mesh = built(browser, segmentation)
+
+    def marks(item: dict[str, Any]) -> tuple[bool, bool]:
+        now = browser.get(f"/meshes/{item['id']}").json()
+        return now["outdated"], now["left_behind"]
+
+    _, [piece] = pieces_of(registered, mesh, "Piece")
+    assert marks(mesh) == marks(piece) == (False, False)
+    browser.draw(segmentation, CHANGED)
+    assert marks(mesh) == (True, False)
+    mesh = built(browser, segmentation)
+    assert marks(mesh) == (False, False)
+    corrected = browser.mesh_version(mesh, cuboid((0, 0, 0), (9, 9, 9)))
+    review(registered, registration_of(registered), "rejected")
+    now = browser.get(f"/meshes/{mesh['id']}").json()
+    assert now["current_version"]["id"] == corrected["id"]
+    assert (now["outdated"], now["left_behind"]) == marks(piece) == (True, True)
+    other, _ = bring(registered, registered.moved)
+    assert marks(other) == (False, False)
+    register_again(registered, registered.moved)
+    # The correction was made from the first build, which shows the mask of before
+    assert marks(other) == (True, True) and marks(mesh) == (True, False)
 
 
 # ------------------------------------------------------------- a piece that a plan has made
