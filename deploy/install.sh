@@ -395,10 +395,19 @@ take_turn() {
 
 # ------------------------------------------------------------------------------------------------- start
 
+# What this downloads from can be out of reach for a moment.
+twice() {
+    "$@" && return
+    note "That did not work, see above. It is tried once more in 30 seconds ..."
+    sleep 30
+    "$@"
+}
+
 start() {
     step "Building and starting NeurOptra. This takes 5 to 15 minutes."
-    compose build --pull || fail "NeurOptra could not be built, see above. Run this script again to repeat it."
-    compose pull --ignore-buildable || fail "a part of NeurOptra could not be downloaded, see above. Run this script again."
+    twice compose build --pull || fail "NeurOptra could not be built, see above. Run this script again to repeat it."
+    twice compose pull --ignore-buildable \
+        || fail "a part of NeurOptra could not be downloaded, see above. Run this script again."
     note "Starting ..."
     "$directory/deploy/neuroptra" restart || fail "run this script again when the reason above is gone."
     mkdir -p /var/lib/neuroptra
