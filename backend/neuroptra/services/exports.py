@@ -176,6 +176,19 @@ class _Model:
         return self.provenance.method or _UNKNOWN
 
     @property
+    def method(self) -> str | None:
+        """How the voxels behind it were found, for what a plan has made those of the structure that it was
+        cut from. None for what was imported, and for a piece of which nothing tells."""
+        if self.mesh.origin == "imaging":
+            return self.source
+        found = self.provenance.method
+        return None if found == "imported" else found
+
+    @property
+    def estimated(self) -> bool:
+        return self.provenance.estimated
+
+    @property
     def drawn(self) -> bool:
         """Whether a person has edited the segmentation behind it: an estimate is still called one then."""
         return self.source == "edited" or (
@@ -222,7 +235,7 @@ def _label(models: Sequence[_Model]) -> str:
     file have the number of ``_state`` as well. After the kind stands what keeps a model from fitting the
     images: ", not aligned" and ", outdated".
     """
-    words = _which("estimated", [model.source == "estimated" for model in models])
+    words = _which("estimated", [model.estimated for model in models])
     words += _which(f"source {_UNKNOWN}", [model.source == _UNKNOWN for model in models])
     words += _which("edited", [model.drawn or model.kind == "edited" for model in models])
     words += _which("simulated", [model.kind == "simulated" for model in models])
@@ -247,6 +260,8 @@ def _marks(models: Sequence[_Model], fmt: str = "") -> dict[str, str]:
     """What the header of a file says about its surfaces, the most important first."""
     marks: dict[str, str] = {}
     sources = {model.source for model in models}
+    if any(model.estimated for model in models):  # a flap of an estimated skull is one, too
+        sources.add("estimated")
     for key, order, found in (
         ("KIND", (*VERSION_KIND,), {model.kind for model in models}),
         ("SOURCE", (*METHOD, "simulation"), sources),
@@ -394,8 +409,7 @@ def _model_entry(
         "stored_kind": version.kind,
         "version": version.number,
         "version_label": version.label,
-        # Null for what no image shows
-        "source_method": model.source if model.mesh.origin == "imaging" else None,
+        "source_method": model.method,
         # How much of the voxels a person has changed. Null if nobody has, or if nothing tells
         "source_edited_fraction": edited.share if edited and model.mesh.origin == "imaging" else None,
         "volume_ml": volume,

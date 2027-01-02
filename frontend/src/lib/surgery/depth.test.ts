@@ -39,10 +39,16 @@ describe('depth of a point from the bone behind it', () => {
     expect(depthFrom([[2.01, 5]], BRIDGE_MM, 2)).toBe(0);
     // From there the way back is the same as from a point in the bone.
     expect(depthFrom([[0.5, 1.5], [3, 5], [14, 20]], BRIDGE_MM, 2)).toBe(5);
-    // A wall farther back is in the way of a burr that is long enough to cut it.
-    expect(depthFrom([[0, 1], [14, 20]], BRIDGE_MM, 13)).toBe(1);
-    expect(depthFrom([[0, 1], [14, 20]], BRIDGE_MM, 15)).toBe(20);
     expect(depthFrom([], BRIDGE_MM, 2)).toBe(0);
+  });
+
+  it('is the thickness of a wall in front of a wide space for a burr that is long enough to cut that wall', () => {
+    expect(depthFrom([[0, 1], [14, 20]], BRIDGE_MM, 13)).toBe(1);
+    expect(depthFrom([[0, 1], [14, 20]], BRIDGE_MM, 15)).toBe(6);
+    expect(depthFrom([[14, 20]], BRIDGE_MM, 15)).toBe(6);
+    // The deeper of the two counts, and the space between them never.
+    expect(depthFrom([[0, 2.5], [14, 16]], BRIDGE_MM, 15)).toBe(2.5);
+    expect(depthFrom([[0, 2], [14, 16], [17, 18.5]], BRIDGE_MM, 15)).toBe(4.5);
   });
 
   it('goes on across diploe and air cells, and not across a wide space', () => {

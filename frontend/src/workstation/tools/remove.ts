@@ -373,7 +373,7 @@ for (const piece of HANDPIECES) {
     down(p) {
       if (!works() || useCase.getState().readOnly) return false;
       if (p.on === '3d' && !p.hit) {
-        if (cutFaceAt(p, targets()) !== null) say(piece.cutFace);
+        say(cutFaceAt(p, targets()) === null ? null : piece.cutFace);
         return false;
       }
       if (hasNone(piece)) return;

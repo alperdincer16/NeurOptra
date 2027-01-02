@@ -22,6 +22,7 @@ from skimage.segmentation import watershed
 from neuroptra.imaging.geometry import Affine, apply_affine, bounding_box, spacing_of
 from neuroptra.imaging.types import Companion, Progress, Volume
 from neuroptra.segmentation import atlas as template
+from neuroptra.segmentation import orientation
 from neuroptra.segmentation.atlas import Placement, atlas, cavity_shape
 from neuroptra.segmentation.collect import Algorithm, Collector
 from neuroptra.segmentation.fields import (
@@ -50,7 +51,9 @@ from neuroptra.segmentation.fields import (
 from neuroptra.segmentation.vault import ANGLE, DARK_FAT, MOVED, THINNEST, Vault
 
 COARSE = 3.0  # voxel size for laying the average head over the scan
-DOUBTFUL = 0.5  # below this agreement other directions of the head are tried
+DOUBTFUL = 0.5  # below this agreement the head is tilted and tried again
+TURNED_BELOW = 0.55  # below this the head may lie another way than the image names
+CLEARLY = 0.1  # by so much more the edges have to agree for a position that does not come from the brain
 LAYERED = ("T1", "T1C")  # sequences that show bone as a dark layer under bright fat
 THICK = 3.0  # mm; where thicker slices lie flat on the head, scalp, bone and brain run into each other
 THICK_OTHER = 7.0  # mm; for other images, which only count where their slices do not lie flat on the head
@@ -98,9 +101,7 @@ def rough_brain(work: Work, values: Field, head: Bits, bright_fluid: bool) -> tu
     """
     step, index = work.step, np.argwhere(head)
     places = work.points(index)
-    top = float(np.percentile(places[:, 2], 99.7))
-    upper = places[places[:, 2] > top - 130]
-    middle = np.array([np.median(upper[:, 0]), (upper[:, 1].min() + upper[:, 1].max()) / 2, top - 75])
+    middle = _middle_of(places)
     central = tuple(index[np.linalg.norm(places - middle, axis=1) < 45].T)
     even = _evened(values, head, step)
     usual = float(np.median(even[central])) if central[0].size else 1.0
@@ -121,6 +122,13 @@ def rough_brain(work: Work, values: Field, head: Bits, bright_fluid: bool) -> tu
         if found.sum() * step**3 < 1_750_000:  # a larger piece is not the brain alone
             break
     return found, middle
+
+
+def _middle_of(places: Points) -> Points:
+    """About where the middle of the brain is in a head that fills these places and has its top up."""
+    top = float(np.percentile(places[:, 2], 99.7))
+    upper = places[places[:, 2] > top - 130]
+    return np.array([np.median(upper[:, 0]), (upper[:, 1].min() + upper[:, 1].max()) / 2, top - 75])
 
 
 def _evened(values: Field, head: Bits, step: float, sigma: float = 20.0) -> Field:
@@ -149,6 +157,13 @@ def _model(bright_fluid: bool, evened: bool) -> npt.NDArray[np.uint8]:
     return even[tuple(slice(0, n) for n in image.shape)].astype(np.uint8)
 
 
+@lru_cache(maxsize=2)
+def _softened(bright_fluid: bool) -> Field:
+    """The image of the average head without its finest detail."""
+    image = atlas().t2 if bright_fluid else atlas().t1
+    return ndimage.gaussian_filter(image.astype(np.float32), 1.0)
+
+
 def _slopes(values: Field, step: float) -> npt.NDArray[np.float32]:
     turns = np.eye(3, dtype=int)
     return np.stack([ndimage.gaussian_filter(values, 3.0 / step, order=tuple(turn)) for turn in turns])
@@ -161,13 +176,12 @@ def agreement(work: Work, values: Field, head: Bits, matrix: Affine, bright_flui
     alignment that was found by comparing brightness.
     """
     placed = Placement(work, matrix)
-    source = atlas()
-    image = ndimage.gaussian_filter((source.t2 if bright_fluid else source.t1).astype(np.float32), 1.0)
     shape = cavity_shape()
     zone = head & (placed.carry(shape.values, shape.affine, fill=99.0) < 8)
     if zone.sum() * work.step**3 < 200_000:
         return 0.0
-    here, there = _slopes(values, work.step), _slopes(placed.carry(image, source.affine), work.step)
+    other_head = placed.carry(_softened(bright_fluid), atlas().affine)
+    here, there = _slopes(values, work.step), _slopes(other_head, work.step)
     size, other = (here**2).sum(axis=0)[zone], (there**2).sum(axis=0)[zone]
     size, other = size + 1e-12, other + 1e-12
     share, share_there = size / (size + np.median(size)), other / (other + np.median(other))
@@ -185,6 +199,7 @@ class Head:
     place: Placement
     matrix: Affine  # the affine part of the placement
     agreement: float
+    turned: float  # degrees between the directions that the image names and those of the head
     bright_fluid: bool
 
 
@@ -197,29 +212,60 @@ def analyze(scan: Scan, bright_fluid: bool, step: float | None = None) -> Head |
     head = outline(values, COARSE)
     if head.sum() * COARSE**3 < 800_000:  # less than 0.8 liters
         return None
-    brain, middle = rough_brain(coarse, values, head, bright_fluid)
-    if not brain.any():
-        return None
-    edge = np.pad(np.ones([n - 2 for n in coarse.dims], dtype=bool), 1)
-    matrix = template.fit_cavity(
-        coarse, signed_distance(brain, COARSE), -signed_distance(edge, COARSE), middle
-    ).to_template
-    fits = agreement(coarse, values, head, matrix, bright_fluid)
     images = [_scaled(part, head) for part in (values, _evened(values, head, COARSE))]
-    # A brain that was not found as a whole can turn the head, and nothing tells. Mostly it lies upright.
-    nods = [_upright(middle) @ _tilted(nod, middle) for nod in np.linspace(-0.5, 0.3, 9)]
-    upright = max(nods, key=lambda one: agreement(coarse, values, head, one, bright_fluid))
-    others = [matrix @ _tilted(tilt, middle) for tilt in (-0.2, 0.2)]
-    for number, start in enumerate((matrix, upright, *others)):
-        if number > 1 and fits > DOUBTFUL:
-            break
-        # With wrong headers neither fits well. The upright one counts only if it is clearly better.
-        least = fits + 0.1 if number == 1 else 0.0
-        for evened, image in enumerate(images):
-            other, _ = template.align(coarse, image, head, _model(bright_fluid, bool(evened)), start)
-            likely = agreement(coarse, values, head, other, bright_fluid)
-            if likely > max(fits, least):
-                fits, matrix = likely, other
+    edge = np.pad(np.ones([n - 2 for n in coarse.dims], dtype=bool), 1)
+    unseen = -signed_distance(edge, COARSE)
+    known: dict[bytes, float] = {}
+
+    def fit(placed: Affine) -> float:
+        if (key := placed.tobytes()) not in known:
+            known[key] = agreement(coarse, values, head, placed, bright_fluid)
+        return known[key]
+
+    def follow(start: Affine) -> Affine:
+        """Where the average head comes to lie when it is moved, turned and stretched from a start."""
+        models = [_model(bright_fluid, evened) for evened in (False, True)]
+        ends = [
+            template.align(coarse, image, head, model, start)[0]
+            for image, model in zip(images, models, strict=True)
+        ]
+        return max(ends, key=fit)
+
+    def lay(turn: orientation.Turn, tilts: Sequence[float] = ()) -> Affine | None:
+        """The average head over the image, when that is turned first."""
+        about = orientation.turning(turn)
+        lying = Work(coarse.dims, about @ coarse.affine, COARSE)
+        brain, middle = rough_brain(lying, values, head, bright_fluid)
+        if not brain.any():
+            return None
+        first = template.fit_cavity(lying, signed_distance(brain, COARSE), unseen, middle).to_template
+        found = max(first @ about, follow(first @ about), key=fit)
+        # A brain that was not found as a whole can turn the head, and nothing tells. Mostly it lies upright.
+        # With wrong headers neither fits well. So the upright one counts only if it is clearly better.
+        nods = [_upright(middle) @ _tilted(nod, middle) @ about for nod in np.linspace(-0.5, 0.3, 9)]
+        other = follow(max(nods, key=fit))
+        if fit(other) > fit(found) + CLEARLY:
+            found = other
+        for tilt in tilts:
+            if fit(found) <= DOUBTFUL:
+                found = max(found, follow(first @ _tilted(tilt, middle) @ about), key=fit)
+        return found
+
+    matrix = lay(np.eye(3), tilts=(-0.2, 0.2))
+    if matrix is None:
+        return None
+    if fit(matrix) <= TURNED_BELOW:
+        # The headers can name wrong directions, for example when LPS was taken for RAS
+        places = coarse.points(np.argwhere(head))
+
+        def glance(turn: orientation.Turn) -> float:
+            return fit(_upright(_middle_of(places @ turn.T)) @ orientation.turning(turn))
+
+        ways = sorted(orientation.quarter_turns(), key=glance, reverse=True)[: orientation.TRIED]
+        others = [other for turn in ways if (other := lay(turn)) is not None]
+        best = max(others, key=fit, default=matrix)
+        if fit(best) > fit(matrix) + CLEARLY:
+            matrix = best
 
     # Uneven brightness is measured inside the brain, where the tissue is known
     cavity = cavity_shape()
@@ -244,7 +290,8 @@ def analyze(scan: Scan, bright_fluid: bool, step: float | None = None) -> Head |
         work.within(scan.affine, scan.dims),
         Placement(work, matrix, fine),
         matrix,
-        fits,
+        fit(matrix),
+        orientation.turned_by(matrix),
         bright_fluid,
     )
 
@@ -657,8 +704,8 @@ PARTS: dict[str, tuple[int, ...]] = {
 STRUCTURES = ("scalp", "skull", "brain", "ventricles", *PARTS)
 AGREES = 0.36  # below this the average head does not lie where it should
 # Below this it may lie the wrong way round, and the parts that it places do not show that to anybody.
-# Right matches reached 0.49 to 0.73 on 34 series. Wrong ones reached 0.40 to 0.47, in 15 tests with
-# headers that named a wrong direction on purpose.
+# Right matches reached 0.49 to 0.73 on 34 series. Wrong ones reached 0.35 to 0.46, in five of 36 tests with
+# headers that named a wrong direction on purpose. These five were of one head with a large tumor.
 AGREES_WELL = 0.48
 NO_HEAD = (
     "The average head could not be matched with this image. The image must show most of the head, "
@@ -669,6 +716,10 @@ NO_PARTS = (
     "Check that front, back, top and bottom of the image are where its markers say. If they are, outline "
     "the parts by hand."
 )
+NO_SIDES = (
+    "A head does not show whether its image is mirrored as well, so nothing tells left from right, and no "
+    "parts of the brain are placed. Import this series again with the right directions."
+)
 WEAK_MATCH = (
     "The average head fits this image only weakly. Check that front, back, top and bottom of the image are "
     "where its markers say before you use this mask."
@@ -676,8 +727,13 @@ WEAK_MATCH = (
 
 
 def _caution(head: Head) -> list[str]:
-    """What comes first among the limits of a mask when the average head may lie the wrong way round."""
-    return [WEAK_MATCH] if head.agreement < AGREES_WELL else []
+    """What comes first among the limits of a mask when the average head may lie the wrong way round, or when
+    it does not lie the way that the image names."""
+    turned = orientation.lies_turned(head.turned)
+    return [
+        *([WEAK_MATCH] if head.agreement < AGREES_WELL else []),
+        *([f"{turned} Check left and right, front and back."] if turned else []),
+    ]
 
 
 def segment_head(
@@ -701,9 +757,10 @@ def segment_head(
                 key, f"The image covers only about {covered:.0%} of the brain. At least 60% are needed."
             )
         return
-    if head.agreement < AGREES_WELL:
+    turned = orientation.lies_turned(head.turned)
+    if head.agreement < AGREES_WELL or turned:
         for key in collector.open(*PARTS):
-            collector.skip(key, NO_PARTS)
+            collector.skip(key, NO_PARTS if head.agreement < AGREES_WELL else f"{turned} {NO_SIDES}")
     thick = float(scan.spacing.max())
     notes = []
     if covered < 0.98:
@@ -716,6 +773,8 @@ def segment_head(
         "edges_agree_with_average_head": round(head.agreement, 2),
         "brightness": {"fluid": fluid, "gray_matter": gray, "white_matter": white},
     }
+    if turned:
+        params["head_turned_deg"] = round(head.turned)
 
     around = params
     if collector.open("scalp", "skull", "brain", *PARTS):

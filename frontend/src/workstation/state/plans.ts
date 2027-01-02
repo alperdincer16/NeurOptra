@@ -254,11 +254,11 @@ export function storedFigures(plan: Plan, tumors: string): Promise<Figures> {
       const needed = meshes.filter((m) => tissueOf(m.structure) === 'tumor' || (m.structure === 'bone_flap' && drilled.has(m.id)) || shown.some((o) => o.mesh_id === m.id && recordOf(m, o.version_id)?.tumors.length !== 0));
       const versions = (await Promise.all(needed.map((m) => api.meshes.versions(m.id)))).flat();
       noteVersions(versions);
-      // Opening the plan marks steps that began with another surface than the one before them shows (state/show-plan.ts). It is marked here already.
-      const { stages } = adoptMeshes(data, meshes);
-      const marked = { ...data, stages: data.stages.map((stage, i) => ({ ...stage, based_on: stages[i].based_on })) };
+      // As the plan is once it is open (state/show-plan.ts): every step has what the case got since, such as a second tumor, and steps that began with
+      // another surface than the one before them shows are marked.
+      const opened = adoptMeshes(data, meshes);
       const unmeasured = new Set(versions.filter((v) => v.quality.overlap_mm3 === null).map((v) => v.id));
-      return planFigures(marked, meshes, storedVolumes(versions), { caveat: (object) => (unmeasured.has(object.version_id) ? OVERLAP_UNKNOWN : null) });
+      return planFigures(opened, meshes, storedVolumes(versions), { caveat: (object) => (unmeasured.has(object.version_id) ? OVERLAP_UNKNOWN : null) });
     })();
     loaded.set(key, figures);
     figures.catch(() => loaded.delete(key));

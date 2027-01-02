@@ -80,6 +80,11 @@ class Provenance:
     corrected: bool = False  # the surface itself was changed since it was built, by a person or a plan
     unnamed: bool = False  # not aligned, because nobody has said to which series an imported surface belongs
 
+    @property
+    def estimated(self) -> bool:
+        """Whether it is an estimate, or was cut from one: no image shows it."""
+        return self.method == "estimated"
+
 
 def _of_the_voxels(share: float) -> str:
     """Rounded, but never to none of them or to all."""

@@ -192,6 +192,14 @@ def test_a_long_text_beside_an_image_does_not_stall_the_import(tmp_path: Path, l
         ("TOF sat veins", "MRA"),
         ("TOF_veins_suppressed", "MRA"),
         ("tof_venous_sat", "MRA"),
+        ("3D TOF SAT VEINS AX", "MRA"),
+        # Something else was saturated: fat, the arteries, or what flows in from below
+        ("TOF fat sat veins", "MRV"),
+        ("3D PC FAT SAT VENOUS", "MRV"),
+        ("2D TOF art sat veins", "MRV"),
+        ("TOF veno sat art", "MRV"),
+        ("AX 2D TOF INF SAT VEINS", "MRV"),
+        ("2D TOF venous sat inf", "MRV"),
         ("TOF vein of Galen", "MRA"),  # a malformation with this name, shown with its arteries
         ("TOF_3D", "MRA"),
         ("MRAHead", "MRA"),

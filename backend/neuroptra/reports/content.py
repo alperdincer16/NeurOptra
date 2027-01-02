@@ -34,7 +34,16 @@ from neuroptra.services.figures import Resection, changed
 from neuroptra.services.placement import Placement
 from neuroptra.services.plan_content import Path, PlanContent, Step, Value
 from neuroptra.services.provenance import Provenance, Version, source_of, trace, versions_of
-from neuroptra.services.wording import NOT_KNOWN, REGION, REVIEW, SEQUENCE, amount, plural, structure
+from neuroptra.services.wording import (
+    FROM_ESTIMATE,
+    NOT_KNOWN,
+    REGION,
+    REVIEW,
+    SEQUENCE,
+    amount,
+    plural,
+    structure,
+)
 
 SECTIONS = (
     "summary",
@@ -230,8 +239,11 @@ class _Basis:
 
     @property
     def source(self) -> str:
-        """Where the structure comes from."""
-        return "Simulation" if self.created else source_of(self.known, self.version.kind)
+        """Where the structure comes from. Of what the simulation has made, only that it was made from an
+        estimate, which no image shows."""
+        if self.created:
+            return _capital(FROM_ESTIMATE) if self.known.estimated else ""
+        return source_of(self.known, self.version.kind)
 
 
 def _once_approved(db: Session, case: Case) -> set[tuple[str | None, int | None]]:
@@ -280,7 +292,7 @@ def _review(
 def _volume(basis: _Basis, content: PlanContent, volumes: dict[str, float | None]) -> str:
     flaps = [item for step in content.steps for item in step.objects if item.folded]
     flap = next((item for item in flaps if item.version_id == basis.version.id), None)
-    volume, state = figures.volume_as_cut(flap, volumes) if flap else (basis.version.volume_ml, "")
+    volume, state = figures.as_cut(flap, volumes) if flap else (basis.version.volume_ml, "")
     if volume is None:
         return _capital(figures.without_volume(basis.version.quality))
     remarks = [basis.resized, figures.TWICE if basis.doubled else ""]
@@ -466,7 +478,7 @@ def _checks(
             "No series was named for these files when they were imported, so nothing confirms their place or "
             f"the margins to them: {_listed(open_)}."
         )
-    if estimated := [item.mesh.name for item in anatomy if item.known.method == "estimated"]:
+    if estimated := [item.mesh.name for item in anatomy if item.known.estimated]:
         found.append(
             f"Estimated from an average anatomy, not seen in the images: {_listed(estimated)}. "
             "A mass or edema can displace the real structure."
@@ -568,7 +580,7 @@ def _shown(
     if kinds == {"imported"}:
         return IMPORTED_MODELS
     words = RECONSTRUCTION
-    if any(known[item.version_id].method == "estimated" for item in visible if item.version_id in known):
+    if any(known[item.version_id].estimated for item in visible if item.version_id in known):
         words += PARTLY_ESTIMATED
     if "imported" in kinds:
         words += WITH_IMPORTED_MODELS
@@ -681,7 +693,8 @@ def gather(
         chapters=wanted,
         steps=steps,
         pictures=general,
-        resections=[item for item in resections[-1] if item.share != 0] if resections else [],
+        # A tumor of which nothing is taken is told, too, once something is taken of another one
+        resections=resections[-1] if any(item.share != 0 for row in resections[-1:] for item in row) else [],
         trajectories=trajectories,
         original=[value for value in content.measurements if not value.simulated],
         simulated=[value for value in content.measurements if value.simulated],

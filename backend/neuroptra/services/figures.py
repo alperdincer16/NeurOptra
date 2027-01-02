@@ -18,7 +18,7 @@ from neuroptra.services import builds, surfaces, tissue
 from neuroptra.services.plan_content import Operation, Placed, PlanContent, Step, Vec3
 from neuroptra.services.provenance import source_of, trace
 from neuroptra.services.tissue import Piece, Tissue
-from neuroptra.services.wording import ANATOMY, VERSION_KIND, amount
+from neuroptra.services.wording import ANATOMY, FROM_ESTIMATE, VERSION_KIND, amount
 
 TWICE = "can count parts of it twice"  # said of a volume
 RESIZED = "in its size before it was resized by hand"  # the same
@@ -42,12 +42,12 @@ def about_sizes(db: Session, case: Case, ids: Collection[str]) -> tuple[dict[str
     return resized, doubled
 
 
-def volume_as_cut(item: Placed, volumes: Mapping[str, float | None]) -> tuple[float | None, str]:
-    """The volume of a surface and, for a folded flap, what it is the volume of. A fold changes it, so the
-    flap has the volume that it was cut with, as in the workstation."""
-    if item.folded and item.unfolded in volumes:
-        return volumes[item.unfolded], "before folding"
-    return volumes.get(item.version_id), "as folded" if item.folded else ""
+def as_cut(item: Placed, sizes: Mapping[str, float | None]) -> tuple[float | None, str]:
+    """The volume or the area of a surface and, for a folded flap, what it is the size of. A fold changes
+    both, so the flap has those that it was cut with, as in the workstation."""
+    if item.folded and item.unfolded in sizes:
+        return sizes[item.unfolded], "before folding"
+    return sizes.get(item.version_id), "as folded" if item.folded else ""
 
 
 def without_volume(quality: Mapping[str, Any]) -> str:
@@ -508,13 +508,15 @@ def _what_is_left(
 
 
 def _of_resections(content: PlanContent, after: Sequence[list[Resection]]) -> Iterator[Figure]:
-    """What is left of each tumor after a step that takes something of it."""
+    """What is left of each tumor after a step that takes something of it, and of all after the first one."""
     # Like everywhere else, a structure that was moved is no longer the one in the images. That somebody has
     # resized it is left out of these volumes
     begin = content.steps[0].objects if content.steps else []
     moved = {item.mesh_id for item in begin if item.moved and item.scale == 1.0}
+    is_first = True  # where all tumors are told, also those that are left as they were
     for step, now, before in zip(content.steps, after, [[], *after], strict=False):
-        for item in changed(now, before):
+        told = changed(now, before)
+        for item in now if told and is_first else told:
             unreal = item.simulated or not moved.isdisjoint(item.tumors)
             doubt = [f"not known: {item.unknown}"] if item.unknown else []
             for words, type_, value, unit, simulated, remarks in (
@@ -524,6 +526,7 @@ def _of_resections(content: PlanContent, after: Sequence[list[Resection]]) -> It
             ):
                 label = f"{item.name}: {words}" + (f" ({', '.join(remarks)})" if remarks else "")
                 yield Figure(step, "Resection", label, type_, value, unit, ANATOMY[simulated], item.name)
+        is_first = is_first and not told
 
 
 def _of_surfaces(
@@ -542,6 +545,7 @@ def _of_surfaces(
     rows = list(db.execute(query))
     versions = {row.id: row for row in rows if row.id in shown}
     volumes = {row.id: row.volume_ml for row in rows}
+    areas = {row.id: row.area_cm2 for row in rows}
     known = trace(db, case, shown)
     before: dict[str, tuple[str, float, bool]] = {}
     for step in content.steps:
@@ -554,15 +558,18 @@ def _of_surfaces(
             simulated = item.moved or version.kind == "simulated"
             kind = VERSION_KIND["simulated" if simulated else version.kind]
             created = mesh.origin == "simulation"
-            source = "Simulation" if created else source_of(known[version.id], version.kind)
-            measured, state = volume_as_cut(item, volumes)
+            source = source_of(known[version.id], version.kind)
+            if created:
+                source = f"Simulation, {FROM_ESTIMATE}" if known[version.id].estimated else "Simulation"
+            measured, state = as_cut(item, volumes)
             volume = None if measured is None else measured * item.scale
-            area = None if item.area_scale is None else version.area_cm2 * item.area_scale
+            surface, _ = as_cut(item, areas)
+            area = None if surface is None or item.area_scale is None else surface * item.area_scale
             sizes = [state, resized.get(version.id, ""), TWICE if mesh.id in doubled else ""]
             no_volume = [without_volume(version.quality)]
             no_tumor = [NOT_COUNTED] if mesh.id in left_out else []
             about_volume = ", ".join(filter(None, [*(no_volume if volume is None else sizes), *no_tumor]))
-            about_area = "stretched, not known" if area is None else ""
+            about_area = "stretched, not known" if area is None else state
             for type_, value, unit, remark in (
                 ("Volume", volume, "mL", about_volume),
                 ("Surface area", area, "cm²", about_area),

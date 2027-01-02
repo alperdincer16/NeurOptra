@@ -133,9 +133,11 @@ CONTENTS = (
 
 # Not the series that one is calculated from, such as "TOF 3D for MIP" or "MIP source"
 _PROJECTION = re.compile(
-    r"(?<!\bfor )\b(?:m|max|min|mn) ?ips?\b(?! (?:source|src|raw)\b)|\bprojections?\b(?! fib)|\bpjn\b|"
-    r"\bcollapsed?\b"
+    r"(?<!\bfor )\b(?:m|max|min|mn) ?ips?\b(?! (?:source|src|raw)\b)|\bpjn\b|"
+    r"\b(?:intensity|max(?:imum)?|min(?:imum)?) projections?\b"
 )
+# Of vessels. Otherwise it can be a fiber tract, a CT, or what was measured in several slices at once
+_OF_VESSELS = re.compile(r"(?<!\bback )\bprojections?\b(?! fib)|\bcollapsed?\b")
 _AVERAGE = _content(
     "average", "average", "mean of all directions", r"ISOTROPIC", r"\btrace\w*|\bisotropic\b|\bmean\b"
 )
@@ -147,10 +149,14 @@ def average_of_directions(b_value: float | None) -> Content:
     return replace(_AVERAGE, label=f"{_AVERAGE.label}, b {b_value:g}") if b_value else _AVERAGE
 
 
-def is_projection(text: str, image_type: tuple[str, ...] = ()) -> bool:
-    """Whether every slice shows a thick slab at once, by the name of an image or by its type."""
+def is_projection(text: str, image_type: tuple[str, ...] = (), *, vessels: bool = True) -> bool:
+    """Whether every slice shows a thick slab at once, by the name of an image or by its type.
+
+    ``vessels`` says whether it is an angiogram or a susceptibility-weighted image.
+    """
     content = content_of(image_type) if image_type else None
-    return bool(_PROJECTION.search(_plain(text))) or (content is not None and content.role == "projection")
+    named = _PROJECTION.search(_plain(text)) or (vessels and _OF_VESSELS.search(_plain(text)))
+    return bool(named) or (content is not None and content.role == "projection")
 
 
 def says_isotropic(text: str) -> bool:

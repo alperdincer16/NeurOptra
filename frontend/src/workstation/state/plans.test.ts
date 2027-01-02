@@ -403,6 +403,21 @@ describe('figures of a plan', () => {
     expect((await storedFigures(plan, 'tumor-v2')).replacedTumors).toEqual(['tumor']);
   });
 
+  it('counts a tumor that the case has got since, as the plan shows it once it is open', async () => {
+    const data = planWith({ ...operation('resect', {}), changes: [{ mesh_id: 'tumor', before_version_id: 'tumor-v1', after_version_id: null }] });
+    const last = data.stages[1];
+    server.plans.set('before', { id: 'before', case_id: 'case', name: 'Before', revision: 1, data: updateStage(data, last.id, (s) => ({ ...s, objects: s.objects.filter((o) => o.mesh_id !== 'tumor') })) } as unknown as Plan);
+    const plan = { ...server.plans.get('before')!, data: null };
+    server.meshes = [...MESHES];
+    expect(await storedFigures(plan, tumorVersions(server.meshes))).toMatchObject({ extent: 100, residual: 0 });
+    server.meshes = [...MESHES, mesh('second', 'tumor', 5)];
+    const figures = await storedFigures(plan, tumorVersions(server.meshes));
+    expect(figures).toMatchObject({ extent: 80, residual: 5 });
+    useCase.setState({ meshes: server.meshes });
+    const open = adoptMeshes(server.plans.get('before')!.data!, server.meshes);
+    expect(openFigures({ data: open, corrected: {} }, server.meshes, (object) => (object.version_id === 'second-v1' ? 5 : volumeOf(object)))).toEqual(figures);
+  });
+
   it('reads the volumes of a bone flap that a stored plan drilled and took away', async () => {
     const flap = (id: string) => ({ ...mesh(id, 'bone_flap', 12, { origin: 'simulation', parent_mesh_id: 'skull' }), current_version: { id: `${id}-v2`, volume_ml: 11.8, quality: {} } }) as unknown as Mesh;
     const made = (id: string) => ({ mesh_id: id, before_version_id: null, after_version_id: `${id}-v1` });

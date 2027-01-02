@@ -20,22 +20,25 @@ export const BRIDGE_MM = 8;
 const ON_MM = 1e-3;
 
 /**
- * Which of the stretches behind a point ends where the drill entered the structure: `back` holds
- * the parts of the line from the point against the drill that lie inside the structure, by
- * distance from the point and nearest first. The burr takes up the first `lengthMm` of that line.
- * So a point that has left a wall on its far side counts as long as the burr is still in that wall.
- * -1 where nothing of the structure is in the burr, as for a point beside it.
+ * How deep a point lies in the walls behind it, and which of the stretches ends where the drill entered the wall that
+ * tells it: `back` holds the parts of the line from the point against the drill that lie inside the structure, by distance
+ * from the point and nearest first. The burr takes up the first `lengthMm` of that line. So a point that has left a wall
+ * on its far side counts as long as the burr is still in that wall. But a wall in front of a wide space is another one:
+ * the burr has gone through it, and is as deep in it as it is thick. 0 and -1 where nothing of the structure is in the
+ * burr, as for a point beside it.
  */
-function entered(back: readonly (readonly [number, number])[], bridgeMm: number, lengthMm: number): number {
-  let i = -1;
-  while (i + 1 < back.length && back[i + 1][0] <= Math.max(lengthMm, i < 0 ? ON_MM : back[i][1] + bridgeMm)) i++;
-  return i;
+function entered(back: readonly (readonly [number, number])[], bridgeMm: number, lengthMm: number): { depth: number; at: number } {
+  let deepest = { depth: 0, at: -1 };
+  for (let i = 0; i < back.length && back[i][0] <= Math.max(lengthMm, ON_MM); i++) {
+    const [near] = back[i];
+    while (i + 1 < back.length && back[i + 1][0] <= back[i][1] + bridgeMm) i++;
+    const depth = back[i][1] - (near > bridgeMm ? near : 0);
+    if (depth > deepest.depth) deepest = { depth, at: i };
+  }
+  return deepest;
 }
 /** Depth of a point from the stretches behind it. 0 where nothing of the structure is in the burr that ends in the point. */
-export function depthFrom(back: readonly (readonly [number, number])[], bridgeMm = BRIDGE_MM, lengthMm = 0): number {
-  const i = entered(back, bridgeMm, lengthMm);
-  return i < 0 ? 0 : back[i][1];
-}
+export const depthFrom = (back: readonly (readonly [number, number])[], bridgeMm = BRIDGE_MM, lengthMm = 0): number => entered(back, bridgeMm, lengthMm).depth;
 
 /**
  * The first wall on a line of sight: from where the line enters the first of the structures to
@@ -97,17 +100,18 @@ interface Probe {
 }
 function probe(surface: MeshData, point: Vec3, back: Vec3, lengthMm: number): Probe {
   const stretches = solidStretches(surface, point, back);
-  const i = entered(stretches.map(({ from, to }) => [from, to] as const), BRIDGE_MM, lengthMm);
-  if (i < 0) return { depth: 0, outward: null, gaps: 0 };
+  const { depth, at } = entered(stretches.map(({ from, to }) => [from, to] as const), BRIDGE_MM, lengthMm);
+  if (at < 0) return { depth: 0, outward: null, gaps: 0 };
   const { positions: p, indices: t } = surface;
-  const [a, b, c] = [0, 1, 2].map((k) => { const v = t[stretches[i].face * 3 + k] * 3; return [p[v], p[v + 1], p[v + 2]] as Vec3; });
-  return { depth: stretches[i].to, outward: normalize(cross(sub(b, a), sub(c, a)), back), gaps: i };
+  const [a, b, c] = [0, 1, 2].map((k) => { const v = t[stretches[at].face * 3 + k] * 3; return [p[v], p[v + 1], p[v + 2]] as Vec3; });
+  return { depth, outward: normalize(cross(sub(b, a), sub(c, a)), back), gaps: at };
 }
 
 /** An end is probed this far out, as a share of its radius. The wall of an older hole that a flat end fits into is no bone below it */
 const RIM = { flat: 0.98, round: 0.996 };
-/** A bump of the bone must not lie between the probed points. This is how far apart they are, about */
+/** A bump of the bone must not lie between the probed points. This is how far apart they are, about, and the rings of a round end */
 const SPACING_MM = 1;
+const ROUND_RING_MM = 0.8;
 /** From how many of the deepest points the deepest place is looked for, and how closely */
 const STARTS = 6;
 const EDGE_MM = 0.02;
@@ -128,21 +132,27 @@ function lengthAt({ center, backMm }: End, point: Vec3, drill: Vec3): number {
   const forward = dot(sub(point, center), drill);
   return forward + (backMm ?? forward);
 }
+/** How far beside the middle an end is probed. On a round one the places lie evenly along the curve: near its side it falls away steeply. */
+function ringsOf({ radius, round }: End): number[] {
+  const widest = round ? Math.asin(RIM.round) : RIM.flat;
+  const rings = Math.max(LEAST_RINGS, Math.ceil((radius * widest) / (round ? ROUND_RING_MM : SPACING_MM)));
+  return Array.from({ length: rings }, (_, i) => (widest * (i + 1)) / rings).map((part) => radius * (round ? Math.sin(part) : part));
+}
 /** Points on the leading side of one end of a burr. */
-function pointsOf({ center, radius, round, way }: End, drill: Vec3): Vec3[] {
-  const reach = radius * (round ? RIM.round : RIM.flat);
-  const rings = Math.max(LEAST_RINGS, Math.ceil(radius / SPACING_MM));
+function pointsOf(end: End, drill: Vec3): Vec3[] {
+  const { center, radius, round, way } = end;
+  const rings = ringsOf(end);
   const forward = (sideways: number): number => (round ? Math.sqrt(radius ** 2 - sideways ** 2) : 0);
   if (way) {
     const across = cross(way, drill);
     // Moved along the drill, a burr leads with its end.
     if (norm(across) < 1e-3) return [];
     const down = normalize(cross(across, way));
-    return Array.from({ length: 2 * rings + 1 }, (_, i) => (reach * (i - rings)) / rings).map((sideways) => along(along(center, down, forward(sideways)), normalize(across), sideways));
+    return [0, ...rings, ...rings.map((sideways) => -sideways)].map((sideways) => along(along(center, down, forward(sideways)), normalize(across), sideways));
   }
   const u = perpendicular(drill);
   const v = cross(drill, u);
-  return [along(center, drill, forward(0)), ...Array.from({ length: rings }, (_, ring) => (reach * (ring + 1)) / rings).flatMap((sideways, ring) => {
+  return [along(center, drill, forward(0)), ...rings.flatMap((sideways, ring) => {
     const places = Math.max(LEAST_PER_RING, Math.round((2 * Math.PI * sideways) / SPACING_MM));
     return Array.from({ length: places }, (_, i) => ((i + ring / 2) / places) * 2 * Math.PI)
       .map((turn) => along(along(along(center, drill, forward(sideways)), u, sideways * Math.cos(turn)), v, sideways * Math.sin(turn)));

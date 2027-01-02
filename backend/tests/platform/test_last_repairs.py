@@ -495,7 +495,7 @@ def test_two_tumors_of_one_name_are_told_apart(planned):
     told = short(
         [row for row in rows_of(planned) if row["Label"].endswith("Volume left")], "Step number", "Value"
     )
-    assert told == ["3 | 2.0", "4 | 0.5"]
+    assert told == ["3 | 2.0", "3 | 1.0", "4 | 0.5"]  # the other one is as it was in step 3
 
 
 def test_a_report_does_not_read_every_ancestor_of_a_step_by_itself(planned, rt):

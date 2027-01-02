@@ -90,6 +90,8 @@ def test_the_volume_of_a_flap_is_that_before_folding(alice, rt, kind):
     assert "6.30 mL" not in text
     assert text.count("before folding") == 1  # and of nothing else
     assert volumes_of_the_flap(planned) == {("Skin flap: Volume (before folding)", "4.5")}
+    # 2 x 30 x 30 and 4 x 30 x 5 mm², not the 26.4 cm² of the folded one
+    assert sizes_of_the_flap(planned, "Surface area") == {("Skin flap: Surface area (before folding)", "24")}
 
     # Once an operation has changed the folded shape, only the volume with the fold is known.
     trimmed = alice.mesh_version(flap, cuboid((0, 0, 0), (30, 20, 7)), kind="simulated", **of_plan)["id"]
@@ -104,10 +106,14 @@ def test_the_volume_of_a_flap_is_that_before_folding(alice, rt, kind):
     assert volumes_of_the_flap(planned) == {("Skin flap: Volume (as folded)", "4.2")}
 
 
-def volumes_of_the_flap(planned: Planned) -> set[tuple[str, str]]:
+def sizes_of_the_flap(planned: Planned, type_: str) -> set[tuple[str, str]]:
     """As the table of the plan gives them, which has to say the same as the report."""
     rows = [row for row in rows_of(planned) if row["Surface"] and row["Structures"] == "Skin flap"]
-    return {(row["Label"], f"{float(row['Value']):g}") for row in rows if row["Type"] == "Volume"}
+    return {(row["Label"], f"{float(row['Value']):g}") for row in rows if row["Type"] == type_}
+
+
+def volumes_of_the_flap(planned: Planned) -> set[tuple[str, str]]:
+    return sizes_of_the_flap(planned, "Volume")
 
 
 def test_an_export_gives_the_volume_of_a_folded_flap_before_folding_as_well(alice, rt):

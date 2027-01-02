@@ -151,19 +151,24 @@ class _Job:
     def reject(self, item: InputFile, reason: str) -> None:
         self.result.rejected.append(Refused(item.name, reason, [item]))
 
-    def tell_apart(self, items: Sequence[Piece | ImportedMesh | ImportedTractogram], known: set[str]) -> None:
+    def tell_apart(
+        self, items: Sequence[Piece | ImportedMesh | ImportedTractogram], known: set[str]
+    ) -> list[str]:
         """Gives a number to those with a name that is among the ``known`` ones of this upload.
 
-        Different names become equal when only known words are kept of them.
+        Different names become equal when only known words are kept of them. Returns the names that say little
+        since then.
         """
+        unclear: list[str] = []
         if not self.options.deidentify:
-            return
+            return unclear
         for item in items:
             name = item.name
             item.name = numbered(name, known)
             known.add(item.name)
             if item.name != name or _NAMELESS.match(name):
-                self.unclear.append(item.name)
+                unclear.append(item.name)
+        return unclear
 
     def copy_path(self, item: InputFile, extension: str, prefix: str = "image") -> Path:
         """A new neutral file name for a cleaned copy."""
@@ -551,7 +556,8 @@ def _volume(job: _Job, raw: RawImage) -> Volume:
                 )
             )
     names = [str(sidecar.get(key) or "") for key in ("SeriesDescription", "ProtocolName")]
-    if is_projection(f"{stem} {names[0]}", as_strings(sidecar.get("ImageType"))):
+    vessels = sequence in ("CTA", "MRA", "MRV", "SWI")
+    if is_projection(f"{stem} {names[0]}", as_strings(sidecar.get("ImageType")), vessels=vessels):
         metadata["role"] = "projection"
         warnings.append(projection_warning(metadata.get("slice_thickness_mm")))
     shown = next((text for text in map(clean_description, (*names, stem)) if text), "")
@@ -680,9 +686,11 @@ def _preserve(job: _Job, raw: RawImage) -> list[Path]:
 def _add_masks(job: _Job, read: Callable[[], LabelMap]) -> None:
     """Attaches masks to their series, once all series of the upload are known."""
     label_map = read()
-    job.tell_apart(label_map.pieces, {item.mask.name for item in job.result.masks})
+    unclear = job.tell_apart(label_map.pieces, {item.mask.name for item in job.result.masks})
     found = fit(label_map, job.references, job.options.preferred_reference, job.result.volumes)
     job.result.masks += found
+    names = {item.mask.name for item in found}
+    job.unclear += [name for name in unclear if name in names]
     if label_map.guess is None:
         job.result.warnings += label_map.warnings
     else:  # said once for all masks that were put onto the same image
@@ -711,7 +719,7 @@ def _read_surfaces(job: _Job, progress: Progress) -> None:
         def read(item: InputFile = item, kind: MeshKind = kind) -> None:
             meshes, used = read_meshes(item, kind, job.partners, job.options, job.references or volumes)
             job.used.update(used)
-            job.tell_apart(meshes, {mesh.name for mesh in job.result.meshes})
+            unclear = job.tell_apart(meshes, {mesh.name for mesh in job.result.meshes})
             if job.options.deidentify:
                 extension = ".glb" if kind == "gltf" else f".{kind}"
                 copy = job.copy_path(item, extension, "model")
@@ -719,6 +727,7 @@ def _read_surfaces(job: _Job, progress: Progress) -> None:
                 for mesh in meshes:
                     mesh.source_file = copy
             job.result.meshes += meshes
+            job.unclear += unclear
 
         _guard(job, item, read)
 
@@ -730,12 +739,13 @@ def _read_tractograms(job: _Job, progress: Progress) -> None:
 
         def read(item: InputFile = item) -> None:
             tractogram = read_tractogram(item, job.options.deidentify)
-            job.tell_apart([tractogram], {other.name for other in job.result.tractograms})
+            unclear = job.tell_apart([tractogram], {other.name for other in job.result.tractograms})
             if job.options.deidentify:
                 copy = job.copy_path(item, f".{tractogram.source_format}", "tracts")
                 scrub_tractogram(tractogram, item.path, copy)
                 tractogram.source_file = copy
             job.result.tractograms.append(tractogram)
+            job.unclear += unclear
 
         _guard(job, item, read)
 

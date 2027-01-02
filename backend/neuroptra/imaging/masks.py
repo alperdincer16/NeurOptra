@@ -22,7 +22,7 @@ from neuroptra.imaging.geometry import (
     same_grid,
     spacing_of,
 )
-from neuroptra.imaging.naming import clean_description, parts_in, short_side
+from neuroptra.imaging.naming import clean_description, parts_in, sides_in
 from neuroptra.imaging.nifti import Label, RawImage
 from neuroptra.imaging.types import (
     ANATOMICAL,
@@ -201,6 +201,8 @@ def stem_of(name: str) -> str:
 
 
 _SIDES = frozenset({"left", "right", "links", "rechts"})
+# The optic radiation and two arteries, or somebody. They are not shown, but the side beside them is
+_ALSO_NAMES = frozenset({"or", "ba", "va"})
 _SAYS_NOTHING = frozenset(
     {"mask", "seg", "segmentation", "label", "labels", "roi", "rois", "region", "regions", "volume", "vol"}
 )
@@ -210,26 +212,28 @@ def display_name(name: str, structure: str, deidentify: bool, fallback: str) -> 
     """A name to show. When de-identifying, nothing of a free file name survives but known words."""
     if not deidentify:
         return re.sub(r"[_\s]+", " ", name).strip()[:120] or fallback
-    side = re.search(r"(?<![a-z])(left|right|links|rechts)(?![a-z])", name, re.IGNORECASE)
-    short = "" if side else short_side(name)
+    sides = sides_in(name, _tells_a_structure)
     if structure == "custom":
         shown = clean_description(without_number_sign(name))
         words = shown.lower().split()
         if set(words) <= _SAYS_NOTHING | _SIDES:  # "left" alone does not tell what lies there
-            return ", ".join([fallback, *(word for word in words if word in _SIDES)])
-        return f"{shown}, {short}" if short else shown
-    label = BY_KEY[structure].label
-    named = label + _more_precisely(name, label)
-    if side and side.group(1).lower() not in label.lower():
-        return f"{named}, {side.group(1).lower()}"
-    return f"{named}, {short}" if short and not label.startswith(("Left ", "Right ")) else named
+            shown, words = fallback, []
+            sides = sides or sides_in(name, lambda word: word.lower() in _ALSO_NAMES)
+        sides = [side for side in sides if side.lower() not in words]
+    else:
+        label = BY_KEY[structure].label
+        shown = label + _more_precisely(name, label)
+        sides = [] if label.startswith(("Left ", "Right ")) else sides
+    return f"{shown}, {' and '.join(sides)}" if sides else shown
+
+
+def _tells_a_structure(word: str) -> bool:
+    return structure_from_name(word) != "custom"
 
 
 def _more_precisely(name: str, label: str) -> str:
     """What a name says beyond the structure that it was taken for: " (lesion)", " (optic)"."""
-    known = label.lower().split()
-    parts = parts_in(without_number_sign(name))
-    more = [word for word in parts if not any(term.startswith(word.lower()[:4]) for term in known)]
+    more = parts_in(without_number_sign(name), label, _tells_a_structure)
     words = [word.lower() if len(word) > 4 else word for word in more if word.lower() != "oedema"]
     return f" ({' '.join(words)})" if words else ""
 

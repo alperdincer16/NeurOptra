@@ -410,6 +410,17 @@ describe('two versions of one plan', () => {
     expect([...server.versions.values()].filter((v) => v.plan_id === first).map((v) => v.shape).sort()).toEqual(['flap', 'opening', 'turned']);
   });
 
+  it('makes one new plan, also when the same answer is given again while it is being stored', async () => {
+    await conflict();
+    const before = server.plans.size;
+    const keeping = saveAsBranch('Mine');
+    await vi.waitFor(() => expect(status()).not.toBe('conflict'));
+    await saveAsBranch('Mine again');
+    await keeping;
+    await saveAsBranch('Mine again');
+    expect([status(), usePlan.getState().meta.name, server.plans.size]).toEqual(['saved', 'Mine', before + 1]);
+  });
+
   it('keeps the plan as it is when an object of the old plan cannot be read', async () => {
     const first = await conflict();
     const { document, past } = usePlan.getState();

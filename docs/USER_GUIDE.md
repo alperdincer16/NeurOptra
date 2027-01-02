@@ -342,9 +342,11 @@ Unless you turn it off, NeurOptra removes names, dates, numbers, institutions an
 headers of the files during the import. Of the names of series and structures it keeps the technical words
 that it knows, such as “arcuate”, “meningioma” or “PICA”; beside one of them, a side written as L, R, lt, rt, lh or rh
 stays as well. If a name has none of these words, the structure is called “Imported mask”, “Imported model” or
-“Imported tracts”. A mask from a file that names its masks itself, such as a DICOM SEG, is then called “Segment”
-with its number. Equal names within one upload get a number. A note in the report gives up to four of the names
-that say little now. Compare all names with your files and rename the structures. The stored original is the
+“Imported tracts”, with its side if the name of the file tells one: “Imported mask, L”. A mask from a file that names its
+masks itself, such as a DICOM SEG, is then called “Segment” with its number. Short forms that can be a surname, such as
+OR or VA, go as well. Of a part of a tumor only the word “Tumor” stays if a word beside it is not known or can
+leave the part out, as in “tumor except necrosis”. Equal names within one upload get a number. A note in the report
+gives up to four of the names that say little now. Compare all names with your files and rename the structures. The stored original is the
 cleaned file. Two things cannot be removed:
 
 * Text that is burned into the pixels, for example on screenshots and secondary captures.
@@ -414,7 +416,7 @@ Errors come first, then warnings. Notes without a warning sign are for informati
 | The series has a gap in which images are missing | Its parts were imported one by one, as “part 1 of 2” and so on. Upload the complete series. |
 | Slices that lie apart were left out | Fewer than four slices do not form a volume. |
 | The slices were taken in several acquisitions and lie between each other | If the patient moved in the meantime, neighboring slices do not fit together. |
-| Volumes or images were left out | Images of a diffusion or dynamic series were missing or there twice, or a place was scanned twice. NeurOptra shows only images that belong together. Upload the whole series if you have it. |
+| Volumes or images were left out | Images of a diffusion or dynamic series were missing or there twice, or a place was scanned twice. NeurOptra shows images that belong together. If neither the numbers nor the times of the images prove that, the report says so, and one image for each position stays; these can be of two points in time. Upload the whole series if you have it. |
 | It is not certain which images belong to one point in time | The numbers and times of the images do not show it for certain, for example because the images are numbered as if the series began in the middle of a volume, or because every second number is missing. A volume can then hold images of two points in time, or from before and after contrast agent was given. If you uploaded only a part of the series, upload all of it. |
 | The header does not say how the images at one position differ | They are shown as several volumes. Do not read changes over time from them. If the note says that the numbers and times of the images do not tell which of them belong together, each volume can hold slices of several. Upload the original series if you have it. |
 | The file with the diffusion weightings or directions was not used | It lists another number of values than the series has volumes. Upload the file that belongs to the series. |
@@ -721,11 +723,16 @@ on the head. Scalp and skull are then not offered, and the note at the brain say
 lie several millimeters off.
 
 Hemispheres, lobes, cerebellum and brainstem are placed with the help of an average head that is
-matched with your MRI. If it fits only weakly, these parts are refused, and brain, ventricles, scalp
-and skull ask you, as the first of their limits, to check that front, back, top and bottom of the
-image are where its markers say. Wrong directions in the headers of an image are the usual cause.
-If the directions are right, outline the parts by hand. If the average head does not fit at all,
-nothing is made from that series.
+matched with your MRI. If it fits only weakly, NeurOptra also tries the other ways in which the head could
+lie. Directions can be wrong, for example, when a program that wrote a NIfTI file took LPS for RAS. If the head
+clearly fits another way, brain, ventricles, scalp and skull are made where they are in the images, and the first of
+their limits says by how much the head lies turned. Its parts are refused then, because the image can be mirrored as
+well, and nothing in a head tells its left from its right. Do not plan on such a series: every marker of the views is
+wrong in it. Correct the directions in the file, or upload the original DICOM files.
+
+If the average head fits no way well, the parts are refused as well, and the other masks ask you, as the first of their
+limits, to check that front, back, top and bottom of the image are where its markers say. If they are, outline the
+parts by hand. If the average head does not fit at all, nothing is made from that series.
 
 Tumor, edema, vessels other than these arteries, cranial nerves and all structures of the spine have to be
 drawn or imported, and fiber tracts imported. The person who runs your server can add trained models that find more;
@@ -1063,9 +1070,9 @@ Each skin incision has its own point of reference:
 | **Midline** | The middle of the incision, in the midline of the back |
 
 The shapes are starting points to adjust, not recommendations. To turn a flap farther back or to
-close it again, select it and change **Turned back by** on the right. The fold changes the volume of a flap, so
-the panel and the report give the volume before folding, or **as folded** when another tool has changed the
-folded flap. Such a flap cannot be turned again, because it would lose that change: undo the change, turn the flap,
+close it again, select it and change **Turned back by** on the right. The fold changes the volume and the surface
+of a flap, so the panel, the report and the table give both as they were before folding, or **as folded** when another
+tool has changed the folded flap. Such a flap cannot be turned again, because it would lose that change: undo the change, turn the flap,
 and then make the change. **Reflect a flap along the last incision** is offered only when that line goes around an
 area and is not held open.
 
@@ -1104,8 +1111,10 @@ diameter and a depth limit are on the right. Choose there what you are drilling,
 The depth limit counts in the 3D view, along your line of sight, from the surface as it was before you
 drilled; with 0 the drill goes on until it is through. No place of the pit gets deeper than the limit, so a wall that is
 thicker is not opened. All of the burr counts, also its body: at the edge of an opening, on a slope or with a wide burr,
-the drill can stop before the middle of the pit has reached the limit. A smaller burr gets farther there. Parts of the
-bone that overlap count as one bone. The limit does not apply on a slice, where the drill cuts wherever you hold it.
+the drill can stop before the middle of the pit has reached the limit. A smaller burr gets farther there. In a pit that
+an earlier step drilled at another slant, single places under its rim can get up to about 0.6 mm deeper than the limit.
+Parts of the bone that overlap count as one bone. The limit does not apply on a slice, where the drill cuts wherever you
+hold it.
 
 On the cut face that a clip plane makes, the drill removes nothing, and the line at the bottom says so. Turn the plane
 off or move it to drill there. While a surface is still loading, drill and aspirator wait for it. If the surface of a
@@ -1366,8 +1375,9 @@ The steps made from the old one are then out of date. You can undo this.
    it is.
 2. Do the rest of the operation in the other way.
 3. Open the tab **Plans** below the views. It compares the figures of all plans: length of the
-   incision, area of the bone opening, removed bone and tissue, extent of resection. The bone opening counts
-   burr holes without an outline, too, and only bone that was not open before. A warning sign beside
+   incision, area of the bone opening, removed bone and tissue, extent of resection. Every plan is counted
+   with the structures that the case has now, also with a tumor that was added after the plan was made. The
+   bone opening counts burr holes without an outline, too, and only bone that was not open before. A warning sign beside
    a figure means that it may not be right; point at it to see why. Steps can be out of date, the plan can have
    begun with another surface of the tumor than the case has now, the tumor can have been resized by hand, parts
    of its surface can overlap, the last step can show a model of a simulated surface, which is not counted as
@@ -1524,7 +1534,7 @@ For surfaces, choose the coordinates **RAS** for research software and **LPS** f
 follows DICOM. The file states the choice, and 3D Slicer reads it. The header also says that the surface is
 for research only. Name and header say when a surface or its mask was edited, when it was simulated or
 estimated, which version of a changed surface it is, whether the plan has moved it, and whether it is
-outdated. **source unknown** means that nothing tells how the surface was made; it may be an estimate. The
+outdated. A flap or another piece that was cut from an estimated structure is called estimated as well. **source unknown** means that nothing tells how the surface was made; it may be an estimate. The
 name of a surface that the plan has moved contains a six-digit number that differs for every position, and so
 does that of a file with several surfaces if one of them was moved, edited or simulated. An STL header is
 short, so there only the name has all of it, and the header of an estimate can lack the words “research only”.

@@ -133,7 +133,7 @@ swapped axis, a mirrored image or a shift by one voxel makes them fail.
 | Many slices missing (more than a fifth), or uneven distances between slices | Resampled to even distances, with a warning |
 | Thin slices through the base of the skull and thicker ones above, up to 10 mm | One volume over the whole length, resampled to the thin distance, with a warning. A slice that is missing besides is named, and its place stays empty |
 | A diffusion or dynamic series that lacks an image | The volume it belongs to is left out, with a warning. If the header does not tell the volumes apart, one volume is kept and the warning says so |
-| A part of a series with several volumes | Only whole volumes are kept; images of different volumes are not joined |
+| A part of a series with several volumes | Only whole volumes are kept. If the numbers and times of the images do not tell for certain which of them belong together, a warning says that the volume can hold images of two points in time. Of 4,000 random series with lost, repeated or renumbered images, 22 held such a volume without this warning |
 | An image of a diffusion or dynamic series that is there twice | The second copy is left out, with a warning |
 | A table position of a CT that was scanned twice | One volume; the second images are left out, with a warning |
 | A CT that comes back to a region, or scans it again with contrast agent, in one series | A series of its own for each scan |

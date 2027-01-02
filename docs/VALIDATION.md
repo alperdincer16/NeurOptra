@@ -137,7 +137,9 @@ Tests compare these figures with shapes for which they can be calculated by hand
   is not touched and not warned about.
 * In the 3D view, the drill removes only the first wall of bone on the line of sight. Parts of the bone that
   overlap, or that follow each other within 8 mm, count as one wall, so that diploe and air cells do not end it. The
-  depth limit counts from the surface of this wall. The aspirator also stops in front of a gap of more than 8 mm
+  depth limit counts from the surface of this wall. On computed plates, shells, uneven skulls and edges of openings,
+  no place of a pit was deeper than the limit by more than 0.02 mm. Where an older pit was drilled again at another
+  slant, single places were up to 0.6 mm deeper. The aspirator also stops in front of a gap of more than 8 mm
   that was there when it was pressed, but only until it is pressed again. None of this applies on slices.
 * Muscle and scalp flaps are single layers. Fascial planes are not modeled: the superficial layer of the
   interfascial technique has a constant thickness that the user sets, and is not a plane found in the images.

@@ -595,6 +595,8 @@ const sayLeft = ({ left, measurements }: LeftOut): void => {
  * belong to the plan they were stored with, so the new plan gets copies of its own.
  */
 export async function saveAsBranch(name: string): Promise<void> {
+  // A second answer to the same question would make the plan twice.
+  if (usePlan.getState().status !== 'conflict') return;
   const working = useBusy.getState().label;
   // Running work still knows the objects by the ids they have now.
   if (working) throw new Error(`“${working}” is still running. Try again when it has finished.`);

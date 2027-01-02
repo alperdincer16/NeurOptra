@@ -136,18 +136,23 @@ def _summary(deck: Deck, report: Report) -> None:
         slide = deck.slide("Summary", report.title)
         y = TOP
         if report.description:
-            room = ROOM - (len(report.resections) * 62 + 50 if report.resections else 0)
+            room = ROOM - (min(len(report.resections), 4) * 62 + 50 if report.resections else 0)
             words = _paragraphs(shortened(report.description, 13, COLUMN, max(room, 60), 6))
             slide.write(words, SIDE, y, COLUMN, height_of(words, 13, COLUMN), 13, gap=6)
             y += height_of(words, 13, COLUMN) + 6 * len(words) + 14
             slide.notes(report.description)
         if report.resections:
             panel: list[Runs] = [[Run("Extent of resection", SIMULATED, bold=True)]]
-            for item in report.resections[:4]:
+            # There is room for four. Those that the plan leaves as they were come last
+            told = sorted(report.resections, key=lambda item: item.share == 0)
+            shown = told if len(told) <= 4 else told[:3]
+            for item in shown:
                 panel.append(
                     [Run(f"{item.extent}  ", SIMULATED, bold=True, scale=1.8), Run(item.name, bold=True)]
                 )
                 panel.append([Run(item.volumes)])
+            if rest := len(told) - len(shown):
+                panel.append([Run(f"{rest} more tumors: the report as PDF lists them all.")])
             note = "Of the segmented volume, in this simulation. Not a prediction of the surgical result."
             panel.append([Run(note, SIMULATED, scale=0.8)])
             slide.panel(panel, SIDE, y, COLUMN, 13, SIMULATED, SIMULATED_TINT)
@@ -395,7 +400,11 @@ def _structure(item: Structure) -> list[Cell]:
         name.append(Run(f"  {item.anatomy}", DIM, scale=0.9))
     colors = {"Approved": OK, "Rejected": DANGER, "Unreviewed": WARN, NOT_KNOWN: WARN}
     return [
-        _cell(name, Run("Critical structure", DANGER, scale=0.9) if item.critical else ""),
+        _cell(
+            name,
+            Run(item.source, DIM, scale=0.9) if item.created and item.source else "",
+            Run("Critical structure", DANGER, scale=0.9) if item.critical else "",
+        ),
         _cell(item.source),
         _cell(Run(item.review, colors.get(item.review, DIM), bold=True)),
         _cell(item.volume, right=True),

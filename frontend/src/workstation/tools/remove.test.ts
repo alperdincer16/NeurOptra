@@ -235,6 +235,26 @@ describe('a wall and the depth limit', () => {
     expect(solidIntervals(shown(), [-15.5, 0.3, 50], [0, 0, -1])[0]).toEqual([expect.closeTo(50, 3), expect.closeTo(55, 3)]);
   });
 
+  it('does not count the space behind the edge of an opening in a thin wall as bone', async () => {
+    // The back wall of an opened sinus: bone of 6 mm that begins 9 or 12 mm behind a wall that the limit lets the drill open.
+    for (const [thick, spaceMm] of [[1.5, 12], [2.5, 9]] as const) {
+      const opened = (await createGeometryEngine().subtractTools(flat(thick), [{ kind: 'frustum', a: [0, 0, 10], b: [0, 0, -9], radiusA: 15, radiusB: 15 }])).mesh;
+      const top = -thick - spaceMm;
+      const bone = mergeMeshes([opened, boxMesh([56, 56, 6], 7, [0, 0, top - 3])]);
+      for (const burr of ['round', 'cylinder', 'matchhead'] as const) {
+        const what = `${burr}, wall of ${thick} mm`;
+        const { at, sight } = await openAt(bone, 0, burr);
+        setOptions('drill', { diameterMm: 4 });
+        const told = await stroke(Array.from({ length: 12 }, () => at([-14, 0, top])), true);
+        expect([...told][0], what).not.toMatch(OVER);
+        const [behind] = solidIntervals(shown(), [-13.9, 0.1, 0], [0, 0, -1]);
+        expect(-behind[0] - top, what).toBeLessThan(-1);
+        expect(-behind[0] - top, what).toBeGreaterThan(-LIMIT - 0.05);
+        expect(pit(bone, sight).opened, what).toBeLessThanOrEqual(thick);
+      }
+    }
+  });
+
   it('is kept at the edge of an opening on a slope, where a line of sight just beside the edge is the longest in the burr', async () => {
     // Bone of 7 mm that ends at x = 0
     const bone = boxMesh([28, 56, 7], 7, [-14, 0, -3.5]);
@@ -265,8 +285,23 @@ describe('a wall and the depth limit', () => {
         await stroke(Array.from({ length: 12 }, () => slanted.at([x, 0, 0])), true);
         removedMl += useCarving.getState().lastRemovedMl ?? 0;
       }
-      // The rim of the older pit, which the burr touches on the way in, does not stop it after the first bite.
-      expect(removedMl, burr).toBeGreaterThan(0.02);
+      // The rim of the older pit, which the burr touches on the way in, does not stop it after the first bite. But what lies under that rim is as
+      // deep as the lines of sight through the rim say, and a round end has most of its surface there.
+      expect(removedMl, burr).toBeGreaterThan(burr === 'cylinder' ? 0.02 : 0.01);
+    }
+  });
+
+  it('holds below the rim of an older pit that hangs over its floor', async () => {
+    // A pit of 6 mm was drilled at 20 degrees, 3 mm deep. Seen from the front, its floor reaches under the bone on one side.
+    const [sin, cos] = [Math.sin(Math.PI / 9), Math.cos(Math.PI / 9)];
+    const pitted = (await createGeometryEngine().subtractTools(flat(9), [{ kind: 'frustum', a: [-20 * sin, 0, 20 * cos], b: [3 * sin, 0, -3 * cos], radiusA: 3, radiusB: 3 }])).mesh;
+    for (const burr of ['round', 'matchhead'] as const) {
+      const { at, sight } = await openAt(pitted, 0, burr);
+      await stroke(Array.from({ length: 20 }, () => at([1, 0.1, 0])), true);
+      const { deepest, opened } = pit(pitted, sight);
+      expect(opened, burr).toBeLessThan(LIMIT); // the thin edge of the rim can go
+      expect(deepest, burr).toBeLessThan(LIMIT + 0.05);
+      expect(useCarving.getState().lastRemovedMl ?? 0, burr).toBeGreaterThan(0.005);
     }
   });
 
@@ -458,9 +493,25 @@ describe('the cut face of a clip plane', () => {
     changeStage('Clip', (stage) => ({ ...stage, clips: [...stage.clips, { ...stage.clips[0], id: 'second', normal: [0, 0, -1], constant: 60 }] }));
     setView({ hint: null });
     expect(drill.down!(at([40, 0, 71]))).toBe(false);
-    expect(view().hint).toBeNull();
+    expect(view().hint ?? '').not.toContain('clip plane');
     // In the hollow of the skull there is no cut face, and what is seen behind it can be drilled.
     expect(await click(at([40, 0, 0]))).toBeGreaterThan(0);
+    expect(view().hint).toMatch(/^Hold on the bone/);
+  });
+
+  it('is no longer named once the drill is pressed beside the bone, also after the plane was turned off', async () => {
+    await open(0);
+    clip([-1, 0, 0], 40);
+    const { at } = scenePane([420, 0, 0], [0, 0, 0], 800, 600, { up: [0, 0, 1] });
+    const beside = at([40, 0, 130]);
+    expect(drill.down!(at([40, 0, 71]))).toBe(false);
+    expect(view().hint).toBe(BONE);
+    expect(drill.down!(beside)).toBe(false);
+    expect(view().hint).toMatch(/^Hold on the bone/);
+    drill.down!(at([40, 0, 71]));
+    expect(view().hint).toBe(BONE);
+    changeStage('Clip', (stage) => ({ ...stage, clips: [] }));
+    drill.down!(beside);
     expect(view().hint).toMatch(/^Hold on the bone/);
   });
 

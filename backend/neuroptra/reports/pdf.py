@@ -836,7 +836,8 @@ def _structures(report: Report) -> list[Any]:
         if created:
             # Only a model that was built from the mask of a simulated surface has a review
             review = "Review" if any(item.review for item in items) else ""
-            labels = ("", "Structure", "", review, "Volume", "In this plan")
+            source = "Source" if any(item.source for item in items) else ""
+            labels = ("", "Structure", source, review, "Volume", "In this plan")
         rows = [_heads(*labels, right=(4,)), *map(_structure, items)]
         roomy = ("RIGHTPADDING", (4, 0), (4, -1), 18)
         story += [_Section(title, H3, 1), _table(rows, (13, 158, 86, 70, 80, INNER - 407), roomy)]
@@ -856,7 +857,7 @@ def _structure(item: Structure) -> list[Any]:
     return [
         _Dot(item.color),
         Paragraph(name, CELL),
-        Paragraph("" if item.created else text(item.source), CELL),
+        Paragraph(text(item.source), CELL),
         Paragraph(review, CELL),
         Paragraph(text(item.volume), CELL_RIGHT),
         Paragraph(text(item.state), CELL),

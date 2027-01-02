@@ -67,6 +67,7 @@ METHOD = {
     "imported": "Imported",
 }
 NOT_KNOWN = "Not known"
+FROM_ESTIMATE = "made from an estimate"  # said of what a plan has cut from a structure that no image shows
 REVIEW = {"unreviewed": "Unreviewed", "approved": "Approved", "rejected": "Rejected"}
 VERSION_KIND = {"original": "Original", "edited": "Edited", "simulated": "Simulated"}
 ANATOMY = {False: "Original", True: "Simulated"}

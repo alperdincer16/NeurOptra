@@ -258,6 +258,7 @@ def test_a_plan_comes_with_the_records_of_the_surfaces_that_it_names(both):
 
 
 def left_in(rows: list[dict[str, str]]) -> list[str]:
+    """All tumors are told in the first step that changes one of them, and then those that a step changes."""
     found = [row for row in rows if row["Kind"] == "Resection" and "Volume left" in row["Label"]]
     return [f"{row['Step number']} | {row['Structures']} | {row['Value']}" for row in found]
 
@@ -328,9 +329,10 @@ def test_a_tumor_that_was_merged_into_other_tissue_has_no_extent(both, kind):
     for stage in (second, last):
         stage["objects"] = [both.shows(both.tumor), both.shows(both.edema, mixed, visible=False)]
     text = text_of(both, kind, "summary", "stages")
-    assert "100%" not in text and "mL left" not in text
+    assert "100%" not in text and "1.00 mL left" not in text
     assert "1.00 mL originally, what is left is not known: another structure was joined with it" in text
-    assert "8.00 mL" not in text  # nothing has happened to the other one
+    # Nothing has happened to the other one, which the summary says, and no step
+    assert text.count("8.00 mL originally, 8.00 mL left") == 1
 
 
 def test_merged_tumors_of_different_size_have_no_extent(both):
@@ -528,12 +530,13 @@ def test_a_structure_that_was_marked_as_a_tumor_after_it_was_divided_is_not_gone
     )
     both.browser.patch(f"/meshes/{both.edema['id']}", {"structure": "tumor"})
     last["objects"] = [both.shows(mesh) for mesh in (both.tumor, both.second, part, copy)]
-    assert left_in(rows_of(both)) == ["3 | Edema | "]
+    untouched = ["3 | Falx tumor | 8.0", "3 | Second tumor | 1.0"]
+    assert left_in(rows_of(both)) == [*untouched, "3 | Edema | "]
     unknown = "what is left is not known: it was not marked as a tumor when it was operated on"
     assert unknown in text_of(both, "pdf", "stages")
     last["objects"].remove(both.shows(part))
     last["operations"] = [taken_out(both.edema)]
-    assert left_in(rows_of(both)) == ["3 | Edema | 0"]
+    assert left_in(rows_of(both)) == [*untouched, "3 | Edema | 0"]
 
 
 def test_a_tumor_that_is_known_again_is_told(both):
@@ -541,11 +544,11 @@ def test_a_tumor_that_is_known_again_is_told(both):
     _, second, last = both.data["stages"]
     mixed = both.made(both.tumor, 30, record(both.tumor["id"], other=True))
     second["objects"] = [both.shows(both.tumor, mixed), both.shows(both.second)]
-    assert left_in(rows_of(both)) == ["2 | Falx tumor | ", "3 | Falx tumor | 8.0"]
+    assert left_in(rows_of(both)) == ["2 | Falx tumor | ", "2 | Second tumor | 1.0", "3 | Falx tumor | 8.0"]
     text = text_of(both, "pdf", "stages")
     assert "Falx tumor after this step: 0% resected, simulated (8.00 mL originally, 8.00 mL left)" in text
     last["objects"] = second["objects"]
-    assert left_in(rows_of(both)) == ["2 | Falx tumor | "]
+    assert left_in(rows_of(both)) == ["2 | Falx tumor | ", "2 | Second tumor | 1.0"]
 
 
 # ----------------------------------------------------------------------- what nothing has taken out
@@ -581,7 +584,7 @@ def test_a_tumor_is_not_resected_when_the_surface_that_it_was_merged_into_is_exc
     second["operations"] = [both.merge(both.tumor, whole)]
     second["objects"] = [both.shows(both.tumor, whole), both.shows(both.edema)]
     for version, rows in (
-        (None, ["3 | Second tumor | "]),  # as reconstructed
+        (None, ["3 | Falx tumor | 8.0", "3 | Second tumor | "]),  # as reconstructed
         (both.made(both.tumor, 10, record(names[0])), ["3 | Falx tumor | 4.0", "3 | Second tumor | "]),
     ):
         last["objects"] = [both.shows(both.tumor, version), both.shows(both.edema)]
@@ -610,15 +613,15 @@ def test_a_tumor_is_not_resected_when_it_is_removed_because_another_surface_has_
     second["operations"] = [operation("boolean", "Unite", {}, [], [change]), removed]
     second["objects"] = [both.shows(both.tumor, whole), both.shows(both.edema)]
     last["objects"] = [both.shows(both.tumor), both.shows(both.edema)]
-    assert left_in(rows_of(both)) == ["3 | Second tumor | "]
+    assert left_in(rows_of(both)) == ["3 | Falx tumor | 8.0", "3 | Second tumor | "]
     text = text_of(both, "pdf", "stages")
     assert f"1.00 mL originally, what is left is not known: {MISSING}" in text and "100%" not in text
     # The same with the united surface in another structure, or exchanged in the step itself
     second["objects"][0] = both.shows(both.tumor)
-    assert left_in(rows_of(both)) == ["2 | Second tumor | "]
+    assert left_in(rows_of(both)) == ["2 | Falx tumor | 8.0", "2 | Second tumor | "]
     # Put back by hand before the second one was removed, it does not have that one any more
     removed["hand"] = [{"mesh_id": names[0], "reconstruction": True}]
-    assert left_in(rows_of(both)) == ["2 | Second tumor | 0"]
+    assert left_in(rows_of(both)) == ["2 | Falx tumor | 8.0", "2 | Second tumor | 0"]
 
 
 def test_an_operation_tells_nothing_of_the_steps_before_it(both):
@@ -631,7 +634,8 @@ def test_an_operation_tells_nothing_of_the_steps_before_it(both):
     second["objects"] = [both.shows(both.tumor), both.shows(both.edema)]
     last["operations"], last["objects"] = [taken_out(both.tumor, whole)], [both.shows(both.edema)]
     gone = ["Falx tumor | 0", "Second tumor | 0"]
-    assert left_in(rows_of(both)) == ["2 | Second tumor | ", *(f"3 | {row}" for row in gone)]
+    before = ["2 | Falx tumor | 8.0", "2 | Second tumor | "]
+    assert left_in(rows_of(both)) == [*before, *(f"3 | {row}" for row in gone)]
     # A step that was made from the resection goes on without them, also where it was moved in front of it
     closure = last | {"id": "closure", "name": "Closure", "kind": "custom", "operations": []}
     closure["based_on"] = {"stage_id": last["id"], "updated_at": last["updated_at"]}
@@ -722,14 +726,18 @@ def test_an_older_plan_has_no_figure_for_what_its_surfaces_do_not_tell(both):
     _, second, last = both.data["stages"]
     old = both.made(both.tumor, 4, None)
     last["objects"][0]["version_id"] = old
-    assert left_in(rows_of(both)) == ["3 | Falx tumor | "]
-    for kept, name in ((both.tumor, "Falx tumor and Second tumor"), (both.edema, "Second tumor")):
+    assert left_in(rows_of(both)) == ["3 | Falx tumor | ", "3 | Second tumor | 1.0"]
+    untouched = ["2 | Falx tumor | 8.0"]
+    for kept, name, others in (
+        (both.tumor, "Falx tumor and Second tumor", []),
+        (both.edema, "Second tumor", untouched),
+    ):
         joined = both.made(kept, 22.5, None)
         second["operations"] = [both.merge(kept, joined)]
         for stage in (second, last):
             shown = [both.shows(mesh) for mesh in (both.tumor, both.edema) if mesh is not kept]
             stage["objects"] = [*shown, both.shows(kept, joined)]
-        assert left_in(rows_of(both)) == [f"2 | {name} | "], name
+        assert left_in(rows_of(both)) == [*others, f"2 | {name} | "], name
         said = f"of {name} are not known: the surface was stored before NeurOptra recorded"
         assert said in text_of(both, "pdf", "summary"), name
 
@@ -776,26 +784,26 @@ def test_the_operations_of_an_older_plan_tell_what_was_united_and_divided(both):
     second["operations"].append(taken_out(both.tumor, old))
     for stage in (second, last):
         stage["objects"] = [both.shows(both.second), both.shows(both.edema)]
-    assert left_in(rows_of(both)) == ["2 | Falx tumor | "]
+    assert left_in(rows_of(both)) == ["2 | Falx tumor | ", "2 | Second tumor | 1.0"]
     second["operations"].append(taken_out(piece))
-    assert left_in(rows_of(both)) == ["2 | Falx tumor | 0"]
+    assert left_in(rows_of(both)) == ["2 | Falx tumor | 0", "2 | Second tumor | 1.0"]
 
 
 def test_a_tumor_that_is_gone_without_an_operation_that_took_it_out_has_no_figure(both):
     """The step that merged it was deleted, in a plan from before the surfaces told it. Or it was merged when
     it was no tumor yet."""
     last = both.data["stages"][2]
-    others = [both.shows(mesh) for mesh in (both.tumor, both.edema)]
+    others, untouched = [both.shows(mesh) for mesh in (both.tumor, both.edema)], "3 | Falx tumor | 8.0"
     for mixed, name in ((None, "older"), (record(other=True), "marked later")):
         last["objects"] = [others[0], both.shows(both.edema, both.made(both.edema, 20, mixed))]
-        assert left_in(rows_of(both)) == ["3 | Second tumor | "], name
+        assert left_in(rows_of(both)) == [untouched, "3 | Second tumor | "], name
     assert f"1.00 mL originally, what is left is not known: {MISSING}" in text_of(both, "pdf", "stages")
     for type_, left in (("merge", ""), ("resect", "0")):
         last["operations"] = [taken_out(both.second, type_=type_)]
-        assert left_in(rows_of(both)) == [f"3 | Second tumor | {left}"], type_
+        assert left_in(rows_of(both)) == [untouched, f"3 | Second tumor | {left}"], type_
     # Also where every surface tells what is in it, and none has it
     last["operations"], last["objects"] = [], others
-    assert left_in(rows_of(both)) == ["3 | Second tumor | "]
+    assert left_in(rows_of(both)) == [untouched, "3 | Second tumor | "]
 
 
 def test_a_plan_file_without_objects_or_operations_is_still_read(planned):

@@ -349,14 +349,28 @@ def test_registration_repeats_exactly(sagittal):
 
 
 @pytest.mark.slow
-def test_no_parts_when_the_headers_turn_the_head_upside_down(sagittal):
-    """The average head fits to some degree in every direction. Its parts would be in the wrong places."""
-    affine = np.diag([-1.0, 1.0, -1.0, 1.0]) @ sagittal.volume.affine
-    outcome = run(dataclasses.replace(sagittal.volume, affine=affine), [*LAYERS, *PARTS])
-    why = dict(outcome.skipped)
-    refused = {why.get(key) for key in PARTS}
-    assert refused == {mr.NO_PARTS} or (refused == {mr.NO_HEAD} and not outcome.masks)
-    assert all(mask.limitations[0] == mr.WEAK_MATCH for mask in outcome.masks)
+@pytest.mark.parametrize(
+    ("signs", "degrees"),
+    [((-1, -1, 1), 170), ((-1, 1, -1), 175)],
+    ids=["back to front, as LPS for RAS", "upside down"],
+)
+def test_a_head_is_found_the_way_it_lies_and_not_the_way_its_headers_say(sagittal, signs, degrees):
+    """The average head fits to some degree in every direction. Brain and fluid would be looked for in the
+    wrong places. Its parts are not placed: with its slices in reverse order the image would be mirrored."""
+    affine = np.diag([*signs, 1.0]) @ sagittal.volume.affine
+    outcome = run(dataclasses.replace(sagittal.volume, affine=affine), ["ventricles", "brain", *PARTS])
+    turned = (
+        f"In this image the head lies turned by about {degrees} degrees against the directions that the "
+        "image names."
+    )
+    assert sorted(outcome.skipped) == sorted((key, f"{turned} {mr.NO_SIDES}") for key in PARTS)
+    usual = {mask.structure: mask for mask in sagittal.outcome.masks}
+    assert sorted(mask.structure for mask in outcome.masks) == ["brain", "ventricles"]
+    for mask in outcome.masks:
+        assert dice(mask.data, usual[mask.structure].data) > 0.97, mask.structure
+        assert mask.algorithm["params"]["head_turned_deg"] == pytest.approx(degrees, abs=3)
+        assert mask.limitations[0] == f"{turned} Check left and right, front and back."
+        assert not any("lies turned" in said for said in usual[mask.structure].limitations)
 
 
 @pytest.mark.slow

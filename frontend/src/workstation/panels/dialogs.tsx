@@ -92,7 +92,10 @@ const ToolRow = ({ tool }: { tool: ToolInfo }) => (
 /** What to do when somebody else changed or deleted the open plan, or changed a structure that was corrected here. */
 function ConflictDialog({ onClose }: { onClose: () => void }) {
   const conflict = usePlan((s) => s.conflict);
-  return conflict?.kind === 'correction' ? <CorrectionConflict key={conflict.meshId} meshId={conflict.meshId} onClose={onClose} /> : <PlanConflict key={conflict?.kind} deleted={conflict?.kind === 'deleted'} onClose={onClose} />;
+  // The conflict is over before what was chosen is stored. Until then it is the same question, and not a new one that could be answered again.
+  const [asked, setAsked] = useState(conflict);
+  if (conflict && conflict !== asked) setAsked(conflict);
+  return asked?.kind === 'correction' ? <CorrectionConflict key={asked.meshId} meshId={asked.meshId} onClose={onClose} /> : <PlanConflict key={asked?.kind} deleted={asked?.kind === 'deleted'} onClose={onClose} />;
 }
 /** Runs what was chosen. One question can follow another: the dialog stays open for it. */
 function useChoice<Which extends string>(failed: string, onClose: () => void) {

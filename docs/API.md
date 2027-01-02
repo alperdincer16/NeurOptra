@@ -291,7 +291,7 @@ reference_series_id?: string, mesh_space: "auto"|"RAS"|"LPS" = "auto", mesh_unit
   `incomplete_frames`, `extra_images`, `uncertain_frames`, `unexplained_images`). The notes themselves are in `warnings`
   of the series.
 * When names are removed (`deidentify`), masks, models and tracts of one upload whose names became equal get a number.
-  One without a known word is called "Imported mask", "Imported model" or "Imported tracts", but a segment of a file with
+  One without a known word is called "Imported mask", "Imported model" or "Imported tracts", with its side if the name tells one ("Imported mask, L"), but a segment of a file with
   named segments goes by its number, as in "Segment 3". The note `names_shortened` (`info`) names them, of many the first
   four, except the segments that have only their own number.
 * A full disk or a lack of memory during the import is not the fault of a file: the job fails, and the uploaded
@@ -737,7 +737,7 @@ prescribes otherwise.
 |---|---|---|
 | POST | /cases/{id}/exports/models | `{items: [{mesh_version_id, name?, color?, opacity?: 0 to 1, transform?: number[16] column-major}], format: "stl"\|"obj"\|"ply"\|"glb", space: "RAS"\|"LPS", combined: bool}` → one file, or a ZIP with `manifest.json`. Too many triangles for one export: 422 `export_too_large` |
 | POST | /cases/{id}/exports/segmentations | `{segmentation_ids, format: "nifti"\|"nrrd"\|"dicom-seg", combined: bool}` → file or ZIP. `dicom-seg` needs a series that was imported from DICOM (422 `no_dicom_source`) |
-| GET | /plans/{id}/measurements.csv | CSV. The first column has the identifier of the case, and another one tells original from simulated anatomy. Besides measurements and results it has rows of the kinds `Path` (length, angles), `Resection` (volume at the start, volume left, extent) and `Surface` (volume, area). The volume at the start is that of the images, and `Simulated` if a step had already cut or moved the tumor; a size that was set by hand is left out of all three. Tumors that one surface holds together are one structure there. A tumor has these rows in each step that changes what is left of it, and none at all if the first step already shows it twice, joined with something else, in parts of different size or with a surface that has no volume. Where nothing tells how much is left, volume left and extent have no value, and their label ends with the reason, as in `(not known: …)`. `Still fits` is `Yes`, `No` or `Not known`, and empty for values on images, for results and for the rows of these three kinds |
+| GET | /plans/{id}/measurements.csv | CSV. The first column has the identifier of the case, and another one tells original from simulated anatomy. Besides measurements and results it has rows of the kinds `Path` (length, angles), `Resection` (volume at the start, volume left, extent) and `Surface` (volume, area). The volume at the start is that of the images, and `Simulated` if a step had already cut or moved the tumor; a size that was set by hand is left out of all three. Tumors that one surface holds together are one structure there. All tumors have these rows in the first step that takes something of one, and after that a tumor has them in each step that changes what is left of it. A tumor has none at all if the first step already shows it twice, joined with something else, in parts of different size or with a surface that has no volume. Where nothing tells how much is left, volume left and extent have no value, and their label ends with the reason, as in `(not known: …)`. `Still fits` is `Yes`, `No` or `Not known`, and empty for values on images, for results and for the rows of these three kinds |
 | POST | /cases/{id}/exports/log | `{kind: "screenshot"\|"video", detail?}` → 204, audits exports produced in the browser. Of `detail` it keeps `format`, `view`, `content` (`3d`, `panes`, `turn` or `plan`), the numbers `width`, `height`, `seconds`, `frames`, `count`, `steps` and `step` (the position of the step, from 1), and `plan_id` and `stage_id`. For a picture with a second step beside the first, `compared_plan_id`, `compared_stage_id` and `compared_step` name that one. Everything else is dropped, free text above all |
 
 **Models** lie in case world, the coordinates of the reference series. Those of a series that is not aligned lie
@@ -745,8 +745,9 @@ where NeurOptra has placed that series, which nobody has confirmed. GLB is writt
 format requires, with a root node transform from RAS millimetres. It keeps `opacity` as the alpha of the color, OBJ as
 `d` in the MTL file, and a joined PLY the color of each part. STL, OBJ and PLY say in their header or
 comment `NeurOptra, research only; SPACE=RAS; UNIT=mm; KIND=…; SOURCE=…`, with `SPACE=RAS` or `SPACE=LPS`.
-`KIND` is `original`, `edited` or `simulated`, and `SOURCE` how the structure was found; a file with several
-structures joins the words with `+`. Where they apply, more marks follow: `EDITED=yes` if a person has edited the mask
+`KIND` is `original`, `edited` or `simulated`, and `SOURCE` how the structure was found, or `simulation` for what a
+plan has made; a file with several structures joins the words with `+`. A piece that was cut from an estimated
+structure has both words: `SOURCE=estimated+simulation`. Where they apply, more marks follow: `EDITED=yes` if a person has edited the mask
 behind the surface, `VERSION=n` for an edited or simulated surface, `MOVED=yes`, `ALIGNED=no` and `OUTDATED=yes`
 (`EDITED`, `ALIGNED` and `OUTDATED` say `partly` in a joined file if they hold for some of its surfaces). `STATE=nnnnnn` is a number that differs for every state and place of the surfaces; a moved surface has it, and
 a joined file that is not all original. `SOURCE=unknown` means that nothing tells how a surface was made.
@@ -766,8 +767,9 @@ reconstruction that the plan has only moved is `simulated` with `stored_kind: "o
 `transform_rows`. `aligned` and `outdated` are true, false, or null where nothing tells, as for surfaces from
 before each version kept what it was built from. A sentence `coordinates` is there if a model does not lie in
 case world, or if nothing says whether it does. `source_method` is that of the exported version, `unknown`
-where nothing tells, and null for imported surfaces and for those that a simulation has created. A surgical
-step on a reconstruction has the one of the reconstruction. `source_edited_fraction` is the share of the
+where nothing tells, and null for imported surfaces. A surgical step on a reconstruction has the one of the
+reconstruction, and so has a piece that was cut from it, such as a bone flap; where nothing tells that of a
+piece, or where it was cut from an imported surface, it is null. `source_edited_fraction` is the share of the
 voxels behind it that a person has changed, null if nobody has or nothing tells. A flap that its plan has turned
 back has `folded: true` and `volume_before_folding_ml`, which is null if the flap was changed after it was turned
 back. If the plan no longer shows a simulated surface, the first 20 revisions that were saved after it was made are

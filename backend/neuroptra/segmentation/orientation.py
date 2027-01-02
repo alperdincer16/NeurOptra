@@ -1,6 +1,6 @@
-"""Which way a head lies in a CT, when that is not the way the image names.
+"""Which way a head lies in an image, when that is not the way the image names.
 
-:func:`neuroptra.segmentation.atlas.fit_cavity` starts from the directions of the image and finds
+In a CT, :func:`neuroptra.segmentation.atlas.fit_cavity` starts from the directions of the image and finds
 heads that are tilted by up to about 60 degrees. A head that lies on its side, or an image whose
 directions were lost, ends in a match that is wrong but looks like any other one: the skull base
 then begins at the wrong place and the ventricles are looked for in the wrong place. So every other
@@ -9,6 +9,8 @@ skull is clearly closer to the average head that way.
 
 Nothing here judges a match by its distance alone. How close a head comes to the average head
 depends on its shape, and no limit is known that tells a right match from a wrong one.
+
+In MR, the brightness of the tissue tells more than the shape, see :func:`neuroptra.segmentation.mr.analyze`.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from neuroptra.segmentation.fields import Field, Points, Work
 
 CLEARLY = 0.85  # another direction counts when it leaves at most this share of the distance
 TRIED = 3  # directions that get a full match after a short look at all of them
+TURNED = 45.0  # degrees; beyond half a quarter turn, other names for the directions would fit the head better
 _MIDDLE = np.array([0.0, -20.0, 5.0])  # of the inside of the average head
 
 Turn = npt.NDArray[np.float64]
@@ -65,11 +68,12 @@ def _glance(
     return float(np.median(np.abs(found.fun)))
 
 
-def _about(turn: Turn, center: Points) -> Affine:
-    """A turn about a point, as a matrix for RAS positions."""
+def turning(turn: Turn, center: Points | None = None) -> Affine:
+    """A turn about a point or the origin, as a matrix for RAS positions."""
     matrix = np.eye(4)
     matrix[:3, :3] = turn
-    matrix[:3, 3] = center - turn @ center
+    if center is not None:
+        matrix[:3, 3] = center - turn @ center
     return matrix
 
 
@@ -77,6 +81,16 @@ def turned_by(to_template: Affine) -> float:
     """Degrees between the directions that an image names and those of the average head laid over it."""
     u, _, vt = np.linalg.svd(to_template[:3, :3])
     return float(np.degrees(np.arccos(np.clip((np.trace(u @ vt) - 1) / 2, -1.0, 1.0))))
+
+
+def lies_turned(degrees: float) -> str | None:
+    """Says so of a head that lies another way than its image names."""
+    if degrees <= TURNED:
+        return None
+    return (
+        f"In this image the head lies turned by about {5 * round(degrees / 5)} degrees against the "
+        "directions that the image names."
+    )
 
 
 def match(work: Work, distance: Field, unseen: Field, center: Points) -> Fit:
@@ -95,7 +109,7 @@ def match(work: Work, distance: Field, unseen: Field, center: Points) -> Fit:
     shape, turns = cavity_shape(), quarter_turns()
     left = [_glance(shape, places, target, center, turn) for turn in turns]
     for number in np.argsort(left, kind="stable")[:TRIED]:
-        about = _about(turns[number], center)
+        about = turning(turns[number], center)
         found = fit_cavity(Work(work.dims, about @ work.affine, work.step), distance, unseen, center)
         if found.error < CLEARLY * first.error and found.error < best.error:
             best = Fit(found.to_template @ about, found.error)

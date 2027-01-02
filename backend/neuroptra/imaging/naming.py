@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Container
+from collections.abc import Callable, Container
 from itertools import pairwise
 
 from neuroptra.imaging.types import Sequence_
@@ -99,10 +99,13 @@ _FORMAT = re.compile(
 _T1 = _any(r"\bt1\w*", r"mprage|\bmp\s?rage\b|\bmp2rage\b", r"bravo|spgr\b|\bvibe\b|\btfl(?:3?d)?\b")
 _T2 = re.compile(r"\bt2\w*")
 _FLAIR = re.compile(r"flair|\bt2f\b|\bdark\s?fluid\b")
-# The vein of Galen is the name of a malformation, and a name can say that the veins were suppressed
+# The vein of Galen is the name of a malformation, and a name can say that the veins were suppressed. With
+# "sat" it does so only between words that are not saturated themselves: not in "FAT SAT VEINS"
+_NOT_SATURATED = r"(?:tof|mra|angio\w*|pca?|ax\w*|tra\w*|cor\w*|sag\w*|with|w|mit|and|und|plus|\d\w*)"
 _VENOUS = (
-    r"(?<!\bno\s)(?<!\bsat\s)(?<!\bohne\s)(?<!\bwithout\s)(?:ven(?:o|ous|en)|veins|vein(?!\sof\b))"
-    r"(?!\s(?:sat\b|satur|suppr))"
+    rf"(?:(?<!\bno\s)(?<!\bsat\s)(?<!\bohne\s)(?<!\bwithout\s)|\b(?!{_NOT_SATURATED}\b)\w+\ssat\s)"
+    r"(?:ven(?:o|ous|en)|veins|vein(?!\sof\b))"
+    rf"(?!\s(?:suppr|sat(?:ur\w*)?(?=$|\s{_NOT_SATURATED}\b)))"
 )
 _FLOW = r"(?:tof|pca?|mra|phase\scontrast|(?<!chol)angio(?!ma)\w*)"
 _RULES: tuple[tuple[re.Pattern[str], Sequence_], ...] = (
@@ -255,7 +258,7 @@ _VOCABULARY = (
     # What a functional series, a calibration or a stored screen shows
     "resting rest state task motor sensory language visual auditory verb generation finger tapping",
     "fingertapping naming memory calibration calib asset hardi screen save report field",
-    "region regions interest roi rois",
+    "region regions interest roi rois gtv ctv ptv hemisphere hemispheres",
 )
 # What masks, models and fiber tracts are called: parts of the head, and findings in it
 _PARTS = (
@@ -292,10 +295,19 @@ _PARTS = (
 )
 _PART_WORDS = frozenset(word for line in _PARTS for word in line.split())
 _SAFE_WORDS = _PART_WORDS.union(word for line in _VOCABULARY for word in line.split())
-_NEGATIONS = frozenset({"no", "not", "non", "without", "wo", "minus"})
+# A part is not meant if one of these stands right before it, or right behind it: "necrosis: no"
+_NOT_BEFORE = frozenset(
+    {"no", "not", "non", "without", "wo", "minus", "0"}
+    | {"exclude", "excludes", "excluded", "excluding", "excl", "excision", "removed"}
+)
+_NOT_BEHIND = frozenset({"no", "not", "0", "excluded", "removed"})
+# Each of these can be a minus, but not in "CN-VII"
+_HYPHEN = re.compile(r"[-\u2010-\u2015\u2212]+(?![ivx]+(?![a-z]))", re.IGNORECASE)
 # They join two words and say nothing when one of these was left out
 _JOINING = frozenset({"of", "and"})
-_BESIDE_A_SIDE = r"(?:af|uf|or|cc|ba|va|cn|m1|s1)"  # a tract, a vessel, an area, or the initials of somebody
+# Tracts, vessels and areas. Not the optic radiation and the basilar and vertebral artery: with an initial
+# beside them, OR, BA and VA can be the names of people
+_BESIDE_A_SIDE = r"(?:af|uf|cc|cn|m1|s1)"
 _A_SIDE = r"(?:left|right|links|rechts|lh|rh|lt|rt|l|r)"
 # These words can be names of people as well. Beside the other one they are not
 _SAFE_PAIRS = re.compile(
@@ -372,12 +384,13 @@ def is_vocabulary(word: str) -> bool:
     return word.lower() in _SAFE_WORDS
 
 
-# What stands before or after the name of a structure: "ICA_L_seg", "Tumor_L_v2", "1_Tumor_L"
+# What is said about a file and not about its structure: "ICA_L_seg", "Tumor_v2_L", "1_Tumor_L"
 _OF_THE_FILE = re.compile(
-    r"masks?|seg|segmentation|labels?|rois?|final|copy|new|old|manual|auto|edited|corrected|smooth(?:ed)?|v?\d+",
+    r"masks?|seg|segmentation|labels?|rois?|final|copy|new|old|manual|auto|edited|corrected|smooth(?:ed)?|v?\d+"
+    r"|mri|mrt|nii|nifti|dicom",
     re.IGNORECASE,
 )
-_LEVEL = re.compile(r"(?<![a-z0-9-])l-\d", re.IGNORECASE)
+_LEVEL = re.compile(r"(?<![a-z0-9-])l-[1-6](?!\d)", re.IGNORECASE)
 # What the spine has. A metastasis and the dura are in the head as well, so beside them "L 4" tells nothing
 _OF_THE_SPINE = re.compile(
     r"vertebra|spin(?:e|al)|lumbar|lumbal|sacr|dis[ck]|nerve|roots?$|cauda|cord|conus|myel|canal|intradural"
@@ -387,33 +400,53 @@ _OF_THE_SPINE = re.compile(
 )
 
 
-def short_side(name: str) -> str:
-    """The side at one end of the name of a structure, as it is written there: "Optic nerve L", "lt ICA".
+_LETTERS = {"l": "left", "lt": "left", "lh": "left", "r": "right", "rt": "right", "rh": "right"}
+_WHOLE = {"left": "left", "links": "left", "right": "right", "rechts": "right"}
 
-    Beside a word that is not known it can be the initial of a person. In "spinal tumor L 5" it is a level.
+
+def sides_in(name: str, beside: Callable[[str], bool]) -> list[str]:
+    """The side that the name of a structure tells, as it is written there: "left", "rechts", "L", "rt".
+
+    Beside a word that is not known a letter can be the initial of a person. ``beside`` tells which ones are,
+    apart from the technical terms. In "spinal tumor L 5" it is a level, and the "L spine" is the lumbar one.
+    There are two sides if the name tells both: "Tumor R and L".
     """
-    name = name[:_LONGEST]
+    name = re.sub(r"([a-z]{2})([A-Z])", r"\1 \2", name[:_LONGEST])  # "TumorLeft", but not "rTumor"
     words = [word for part in _SEPARATORS.split(name) if (word := part.strip("-."))]
-    numbered = [i for i, (a, b) in enumerate(pairwise(words)) if a.lower() == "l" and b.isdigit()]
-    several = any(words[i + 2].isdigit() for i in numbered if i + 2 < len(words))  # "L 4-5"
-    level = _LEVEL.search(name) or several or (numbered and any(map(_OF_THE_SPINE.match, words)))
-    inner = list(words)
-    while inner and _OF_THE_FILE.fullmatch(inner[-1]):
-        inner.pop()
-    while inner and _OF_THE_FILE.fullmatch(inner[0]):
-        inner.pop(0)
+    numbered = [i for i, pair in enumerate(pairwise(words)) if re.fullmatch("[Ll] [1-6]", " ".join(pair))]
+    behind = [word for i in numbered for word in words[i + 2 :]]
+    more = any(word.isdigit() or not _OF_THE_FILE.fullmatch(word) for word in behind)  # "L 4-5", "L 2 tumor"
+    level = _LEVEL.search(name) or more or (numbered and any(map(_OF_THE_SPINE.match, words)))
+    inner = [word for word in words if not _OF_THE_FILE.fullmatch(word)]
+    found = re.findall(r"(?<![a-z])(?:left|right|links|rechts)(?![a-z])", name.lower())
+    found += re.findall(r"(?<![a-z])hemi-([lr])(?![a-z])", name, re.IGNORECASE)  # the BIDS way
+
+    def is_known(part: list[str], index: int) -> bool:
+        pairs = [" ".join(part[i : i + 2]).lower() for i in (index - 1, index) if i >= 0]
+        return is_vocabulary(part[index]) or any(map(_SAFE_PAIRS.fullmatch, pairs)) or beside(part[index])
+
     for part in (words, [] if level else inner):
-        for side, beside in (part[:2], part[:-3:-1]) if len(part) > 1 else ():
-            if side.lower() in ("l", "r", "lt", "rt", "lh", "rh") and is_vocabulary(beside):
-                return side
-    return ""
+        for i, word in enumerate(part):
+            near = [j for j in (i - 1, i + 1) if 0 <= j < len(part)]
+            spine = i + 1 < len(part) and part[i + 1].lower() == "spine"
+            if word.lower() in _LETTERS and near and not spine and all(is_known(part, j) for j in near):
+                found.append(word)
+    sides: dict[str, str] = {}
+    for word in found:
+        sides.setdefault((_WHOLE | _LETTERS)[word.lower()], word)
+    return list(sides.values())
 
 
-def clean_description(text: str) -> str:
-    """Keeps only technical vocabulary, so that no name, number or remark slips through."""
+def _spelled(text: str) -> str:
+    """A text with one spelling for what can be written in many ways."""
     text = _JOINED.sub(r"\1 ", _FORMAT.sub(" ", text[:_LONGEST]))
     for pattern, spelling in _SPELLINGS:
         text = pattern.sub(spelling, text)
+    return text
+
+
+def _read(text: str) -> tuple[list[str], list[bool]]:
+    """The words of a text, and for each one whether it is known."""
     words = [word.strip("-.") for word in _SEPARATORS.split(text)]
     words = [part for word in words for part in _parts(word)]
     plain = [word.lower() for word in words]
@@ -421,6 +454,13 @@ def clean_description(text: str) -> str:
     for index, pair in enumerate(pairwise(plain)):
         if _SAFE_PAIRS.fullmatch(" ".join(pair)):
             told[index] = told[index + 1] = True
+    return words, told
+
+
+def clean_description(text: str) -> str:
+    """Keeps only technical vocabulary, so that no name, number or remark slips through."""
+    words, told = _read(_spelled(text))
+    plain = [word.lower() for word in words]
     for index, word in enumerate(plain):
         if word in ("no", "not", "before", "after"):
             then = [
@@ -447,7 +487,7 @@ def clean_description(text: str) -> str:
 
 def numbered(name: str, taken: Container[str]) -> str:
     """The name, with the next free number behind it if it is taken: "Tumor 2", "Label 1 (2)"."""
-    form = "{} ({})" if name[-1:].isdigit() else "{} {}"
+    form = "{} ({})" if re.search(r"(?:\d|\b[Ll])$", name) else "{} {}"  # "Tumor, L 2" would name a vertebra
     number, free = 1, name
     while free in taken:
         number += 1
@@ -455,19 +495,38 @@ def numbered(name: str, taken: Container[str]) -> str:
     return free
 
 
-def parts_in(text: str) -> list[str]:
-    """The words of a name that say which part of the head or which finding it is, in their order.
+def parts_in(text: str, label: str, beside: Callable[[str], bool]) -> list[str]:
+    """The words of a name that say more than its label which part of the head or which finding it is.
 
-    There are none if the name says that one of them is not meant: "no enhancing core".
+    There are none if one of them may not be meant: "no enhancing core", "GTV-necrosis", "tumor except
+    necrosis". So no word that is not known must stand beside them. ``beside`` tells which ones are, apart
+    from the technical terms.
     """
-    words = clean_description(text).split()
+    text = re.sub(r"contrast[\s_-]+(?=enhanc)", "", _spelled(text), flags=re.IGNORECASE)
+    read = [pair for pair in zip(*_read(_HYPHEN.sub(" minus ", text)), strict=True) if pair[0]]
+    plain = [word.lower() for word, _ in read]
+
+    def is_known(index: int, others: str) -> bool:
+        word = plain[index]
+        file = _OF_THE_FILE.fullmatch(word) or _SAFE_PATTERN.fullmatch(word)
+        return bool(read[index][1] or file or word in _LETTERS or re.fullmatch(others, word) or beside(word))
+
     found = []
-    for before, word, then in zip(["", *words], words, [*words[1:], ""], strict=False):
-        sinus = _DIRECTION.fullmatch(word) and then.lower().startswith("sinus")  # else a slice lies that way
-        if word.lower() in _PART_WORDS or sinus:
-            if before.lower() in _NEGATIONS:
-                return []
-            found.append(word)
+    for index, (word, _) in enumerate(read):
+        before = [i for i in range(index) if plain[i] not in _JOINING][-1:]
+        rest = range(index + 1, len(read))
+        behind = [i for i in rest if plain[i] not in _JOINING and plain[i] != "minus"][:1]
+        sinus = _DIRECTION.fullmatch(word) and any(plain[i].startswith("sinus") for i in behind)
+        said = any(term.startswith(plain[index][:4]) for term in label.lower().split())
+        if said or not (plain[index] in _PART_WORDS or sinus):  # without "sinus" a slice lies that way
+            continue
+        if any(plain[i] in _NOT_BEFORE or not is_known(i, "") for i in before):
+            return []
+        if any(plain[i] in _NOT_BEHIND or not is_known(i, "[a-h]") for i in behind):  # "lesion B"
+            return []
+        if not behind and "minus" in plain[index + 1 :]:  # "necrosis (-)"
+            return []
+        found.append(word)
     return found
 
 

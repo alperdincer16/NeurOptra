@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +17,13 @@ from fake_imaging import box, cuboid, tract_file
 from support import plan_with
 from test_followup_geo import deformed
 from test_followup_plans import scaling
-from test_reports import IDENTITY, KINDS, Planned
+from test_reports import IDENTITY, KINDS, Planned, operation
+from test_review_exports_reports import export, file_name_of
 from test_review_geo_backend import OTHER_GRID, register, review
 
 from neuroptra import engine
 from neuroptra.meshing import overlap
-from neuroptra.models import MeshVersion
+from neuroptra.models import Mesh, MeshVersion
 from neuroptra.services import plan_content
 from neuroptra.services.wording import amount
 
@@ -193,6 +196,99 @@ def test_the_table_has_the_paths_the_resection_and_the_surfaces_of_the_report(pl
     text = text_of(planned, "pdf", "summary", "trajectories", "structures")
     for figure in ("70.0 mm", "90.0°", "8.00 mL originally, 2.00 mL left", "75%", "210.0 mL"):
         assert figure in text, figure
+
+
+def second_tumor(planned: Planned, *, up_to: int = 3) -> dict[str, Any]:
+    """One of 1 mL that the plan shows in its first steps."""
+    mesh = planned.browser.mesh(
+        planned.case, cuboid((100, 0, 0), (110, 10, 10)), name="Metastasis", structure="tumor"
+    )
+    shown = {"mesh_id": mesh["id"], "version_id": mesh["original_version"]["id"], "visible": True}
+    for stage in planned.data["stages"][:up_to]:
+        stage["objects"] = [*stage["objects"], shown | {"transform": IDENTITY}]
+    return mesh
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_tumor_that_is_left_as_it_was_is_told_beside_one_that_is_resected(planned, kind):
+    """The summary had the resected one alone, so a reader could take the resection for complete."""
+    second_tumor(planned)
+    text = text_of(planned, kind, "summary")
+    for words in ("8.00 mL originally, 2.00 mL left", "1.00 mL originally, 1.00 mL left"):
+        assert words in text, words
+    assert re.search(r"75% ?\s*Falx tumor", text) and re.search(r"0% ?\s*Metastasis", text)
+    # As long as nothing is taken of any, there is no such chapter
+    planned.data["stages"][2] |= {"operations": [], "objects": planned.data["stages"][1]["objects"]}
+    assert "Extent of resection" not in text_of(planned, kind, "summary")
+
+
+def test_the_table_has_each_tumor_once_one_is_resected(planned):
+    second = second_tumor(planned, up_to=3)
+    rows = [row for row in rows_of(planned) if row["Kind"] == "Resection"]
+    assert short(rows[3:], "Step number", "Label", "Value", "Anatomy") == [
+        "3 | Metastasis: Volume at the start | 1.0 | Original",
+        "3 | Metastasis: Volume left | 1.0 | Simulated",
+        "3 | Metastasis: Extent of resection | 0.0 | Simulated",
+    ]
+    # A later step has those alone that it changes
+    version = second["original_version"]["id"]
+    change = {"mesh_id": second["id"], "before_version_id": version, "after_version_id": None}
+    later = planned.data["stages"][2] | {"id": "s4", "name": "Second tumor", "updated_at": "4"}
+    later |= {"objects": later["objects"][:2], "based_on": {"stage_id": "s3", "updated_at": "3"}}
+    later |= {"operations": [operation("resect", "Remove the metastasis", {}, [], [change])]}
+    planned.data["stages"].append(later)
+    rows = [row for row in rows_of(planned) if row["Kind"] == "Resection"]
+    assert short(rows[6:], "Step number", "Label", "Value") == [
+        "4 | Metastasis: Volume at the start | 1.0",
+        "4 | Metastasis: Volume left | 0",
+        "4 | Metastasis: Extent of resection | 100.0",
+    ]
+
+
+def test_a_presentation_has_room_for_four_tumors_and_says_when_there_are_more(planned):
+    for number in range(4):
+        second_tumor(planned)["name"] = f"Metastasis {number}"
+    text = text_of(planned, "pptx", "summary")
+    assert "75%" in text and "2 more tumors: the report as PDF lists them all." in text
+    assert text_of(planned, "pdf", "summary").count("1.00 mL originally, 1.00 mL left") == 4
+
+
+@pytest.mark.parametrize("method", ["estimated", "automated"])
+def test_what_is_cut_from_an_estimate_is_called_one(planned, rt, method):
+    """No image shows that bone. The workstation says so of its flap, the files and the report did not."""
+    browser, plan = planned.browser, planned.plan["id"]
+    with rt.db.write() as db:
+        skull = db.get(Mesh, planned.skull["id"])
+        assert skull is not None
+        skull.source_method = method
+    flap = browser.mesh(
+        planned.case,
+        name="Bone flap",
+        structure="bone_flap",
+        origin="simulation",
+        plan_id=plan,
+        parent_mesh_id=planned.skull["id"],
+    )
+    version = flap["original_version"]["id"]
+    shown = {"mesh_id": flap["id"], "version_id": version, "visible": True, "transform": IDENTITY}
+    for stage in planned.data["stages"][1:]:
+        stage["objects"] = [*stage["objects"], shown]
+    is_estimate = method == "estimated"
+
+    [source] = {row["Source"] for row in rows_of(planned) if row["Structures"] == "Bone flap"}
+    assert source == ("Simulation, made from an estimate" if is_estimate else "Simulation")
+    for kind in KINDS:
+        assert ("Made from an estimate" in text_of(planned, kind, "structures")) is is_estimate
+
+    single = export(browser, planned.case, {"mesh_version_id": version})
+    estimated = "_estimated" if is_estimate else ""
+    assert file_name_of(single) == f"A-17 Bone_flap{estimated}_simulated_v1.stl"
+    header = single.content[:80].decode()
+    assert "KIND=simulated" in header and ("SOURCE=estimated+" in header) is is_estimate
+    both = [{"mesh_version_id": item} for item in (version, planned.opened)]
+    with zipfile.ZipFile(io.BytesIO(export(browser, planned.case, *both).content)) as archive:
+        models = json.loads(archive.read("manifest.json"))["models"]
+    assert [(item["kind"], item["source_method"]) for item in models] == [("simulated", method)] * 2
 
 
 def test_the_table_says_what_a_plan_has_moved_or_resized(planned):

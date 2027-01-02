@@ -460,7 +460,7 @@ def to_stack(frames: list[Frame]) -> Stack:
             "Upload the complete series if you have it."
         )
         stack.warnings.append(DataWarning("uncertain_frames", "warning", text))
-    elif len(stack.frames) == 1 and _joins_two(stack.frames[0]):
+    elif len(stack.frames) == 1 and _joins_two(stack.frames[0], bool(found.extra)):
         text = (
             "The numbers of the images begin in the middle of the volume and go on from its other end, where "
             "a later scan began. If only a part of the series was uploaded, the volume holds images of two "
@@ -477,10 +477,11 @@ def to_stack(frames: list[Frame]) -> Stack:
     return stack
 
 
-def _joins_two(volume: list[Frame]) -> bool:
+def _joins_two(volume: list[Frame], more: bool = False) -> bool:
     """Whether a volume can be the end of one and the beginning of the next, as of a part of a series.
 
-    The images reach one end of it and go on from the other one, in a second scan or with contrast agent.
+    The images reach one end of it and go on from the other one, in a second scan or with contrast agent. Or
+    there are ``more`` of them than positions, and no time says that they are of one scan.
     """
     numbered = None if _begin_a_volume(volume, len(volume)) else _by_number(list(enumerate(volume)))
     if numbered is None and _begin_within([volume]):  # every second slice first, numbered as they were taken
@@ -503,7 +504,9 @@ def _joins_two(volume: list[Frame]) -> bool:
     if step > 1 and begun // step % len(volume) == 0 and not _apart(places):
         return False
     agents = [{_has_agent(frame) for frame in part} for part in (first, second)]
-    return agents == [{False}, {True}] or _are_two_scans([first, second], (_seconds, _trigger_seconds))
+    if agents == [{False}, {True}] or _are_two_scans([first, second], (_seconds, _trigger_seconds)):
+        return True
+    return more and all(_seconds(frame) is None and _trigger_seconds(frame) is None for frame in volume)
 
 
 def _halves(volume: list[Frame], first: int) -> tuple[list[Frame], list[Frame]]:
@@ -536,7 +539,7 @@ def _hold_an_agent_in_part(volumes: list[list[Frame]]) -> bool:
             taken = [(time, frame.turn) for frame in volume if (time := clock(frame)) is not None]
             if len(taken) < len(volume):
                 continue
-            timed = True
+            timed |= clock is _seconds  # a trigger time can begin anew in every scan, so it joins none
             parts = [
                 [time for (time, _), one in zip(taken, given, strict=True) if one == agent]
                 for agent in (False, True)
@@ -828,18 +831,22 @@ def _spans(volumes: dict[int, int], times: dict[int, float]) -> list[float]:
     return [max(one) - min(one) for one in found.values()]
 
 
-def _by_number(images: list[_Image]) -> dict[int, int] | None:
-    """The volume of every image, by its id, as its number and its slice tell it. None if they do not."""
+def _by_number(images: list[_Image], sure: bool = False) -> dict[int, int] | None:
+    """The volume of every image, by its id, as its number and its slice tell it. None if they do not.
+
+    ``sure`` asks for proof, see ``_are_kept``.
+    """
     if any(frame.index is not None for _, frame in images):
         return None  # the index is the place in a file
-    return _counted_through(images) or _counted_from_one(images)
+    return _counted_through(images, sure) or _counted_from_one(images)
 
 
 def _counted_from_one(images: list[_Image]) -> dict[int, int] | None:
     """The volume of every image, if they were numbered from 1 or 0 on, in the order in which they were taken.
 
     A volume then has as many numbers as there are slices. The times have to confirm it: the scanner paused
-    only where a volume ended. Pauses alone do not tell it, as every second slice can be taken after one.
+    at every end of a volume and nowhere else. Pauses alone do not tell it, as every second slice can be taken
+    after one. A lost image leaves one as well.
     """
     size, levels = len({level for level, _ in images}), {id(frame): level for level, frame in images}
     for clock in (_trigger, _seconds):
@@ -853,14 +860,14 @@ def _counted_from_one(images: list[_Image]) -> dict[int, int] | None:
         longer = 2 * float(np.median(gaps))
         begun = [number for (_, number, _), gap in zip(taken[1:], gaps, strict=True) if gap > longer]
         for first in (1, 0):
-            if begun and all((number - first) % size == 0 for number in begun):
+            if begun and begun == [number for _, number, _ in taken[1:] if (number - first) % size == 0]:
                 found = {key: (number - first) // size for _, number, key in taken}
                 once = len({(volume, levels[key]) for key, volume in found.items()}) == len(images)
                 return found if once else None
     return None
 
 
-def _counted_through(images: list[_Image]) -> dict[int, int] | None:
+def _counted_through(images: list[_Image], sure: bool) -> dict[int, int] | None:
     """The volume of every image, if they are numbered through their volumes or through their slices.
 
     That is, through the slices of one volume after the other, or through the images of one slice after the
@@ -879,13 +886,13 @@ def _counted_through(images: list[_Image]) -> dict[int, int] | None:
     # Slices that were not uploaded leave a gap in the numbers as well. The gap between two slabs does not
     grid = {level: round((place - lowest) / step) for level, place in levels.items()}
     ways = [
-        _growing([(places[level], frame) for level, frame in images], numbers)
+        _growing([(places[level], frame) for level, frame in images], numbers, sure)
         for places in ((order, grid) if slabs * FEWEST_SLICES <= len(levels) else (grid,))
     ]
     return min((way for way in ways if way), key=lambda way: len(set(way.values())), default=None)
 
 
-def _growing(images: list[_Image], numbers: dict[int, int]) -> dict[int, int] | None:
+def _growing(images: list[_Image], numbers: dict[int, int], sure: bool) -> dict[int, int] | None:
     slices: dict[int, list[int]] = {}
     for place, frame in images:
         slices.setdefault(place, []).append(numbers[id(frame)])
@@ -901,12 +908,39 @@ def _growing(images: list[_Image], numbers: dict[int, int]) -> dict[int, int] | 
         # As far as each volume would reach with all slices. The packages of a scan overlap then
         reach = [int(growth) * place for place in (min(slices), max(slices))]
         volumes = {volume: [volume + number for number in reach] for volume in set(found.values())}
-        if 2 * len(volumes) > len(images) or not (_apart(volumes) or _apart(slices)):
+        # Counted through one slice after the other, each has the same numbers for its volumes
+        by_slices = _apart(slices) and max(volumes) - min(volumes) < abs(growth)
+        if 2 * len(volumes) > len(images) or not (_apart(volumes) or by_slices):
             continue
-        begun = min(volumes) + min(0, int(growth) * max(slices)) >= 0  # none before the first image
-        if begun and (best is None or len(volumes) < len(set(best.values()))):
+        begun = min(volumes) + min(0, int(growth) * max(slices))
+        if begun < 0 or (sure and not _are_kept(numbers, sorted(volumes), int(growth), sorted(slices))):
+            continue  # there is none before the first image
+        if best is None or len(volumes) < len(set(best.values())):
             best = found
     return best
+
+
+def _are_kept(numbers: dict[int, int], volumes: list[int], growth: int, places: list[int]) -> bool:
+    """Whether the images still have the numbers that the scanner gave them, and these count its volumes.
+
+    Where images are missing, only these numbers tell which. But a series can be numbered anew after it lost
+    one, and then nothing shows whose place the next image took. And where the upper half of a volume is taken
+    first, its lower half and the upper half of the next one are numbered like one volume. Scanners count from
+    1, seldom from 0: then it is known with which numbers the volumes begin, or the images of a slice. It is
+    known as well if the first volume lacks less than a quarter of its slices before the first image.
+    """
+    taken = set(numbers.values())
+    first, last = min(taken), max(taken)
+    begun = volumes[0] + min(0, growth * places[-1])  # what the first volume or slice begins with
+    if _apart({volume: [volume, volume + growth * places[-1]] for volume in volumes}):
+        size, step = abs(growth) * (places[-1] + 1), abs(growth)
+        between = any((later - one) % size for one, later in pairwise(volumes))  # numbers nobody has
+        return between or begun % size <= step or 4 * (first - begun) < size
+    size, step = abs(growth), min((later - one for one, later in pairwise(volumes)), default=1)
+    every = {volume + growth * place for volume in volumes for place in places}
+    gaps = any(first < number < last for number in every - taken)
+    whole = first <= step or 1 <= first % size <= step  # a slice begins with the first number
+    return gaps or (begun % size <= step and not whole)
 
 
 def _apart(groups: dict[int, list[int]]) -> bool:
@@ -926,7 +960,8 @@ def _is_mixture(volume: list[Frame]) -> bool:
 
 def _parts(images: list[_Image], mark: _Mark) -> list[list[_Image]]:
     """The images by what the header says of them; all together if it does not say it of each."""
-    numbered = (_by_number(images) or {}) if mark is _number else None
+    uneven = mark is _number and len(set(Counter(level for level, _ in images).values())) > 1
+    numbered = (_by_number(images, sure=uneven) or {}) if mark is _number else None
     if (
         numbered
         and (owners := _whole_times(images))
@@ -936,11 +971,26 @@ def _parts(images: list[_Image], mark: _Mark) -> list[list[_Image]]:
         )
     ):
         numbered = {}  # the times of the volumes contradict the numbers
+    if mark is _moment and _can_share_seconds(images):
+        return [images]
     parts: dict[Hashable, list[_Image]] = {}
     for image in images:
         told = mark(image[1]) if numbered is None else numbered.get(id(image[1]))
         parts.setdefault(told, []).append(image)
     return [images] if None in parts or len(parts) == 1 else list(parts.values())
+
+
+def _can_share_seconds(images: list[_Image]) -> bool:
+    """Whether a time can be that of the end of one volume and of the start of the next: in whole seconds.
+
+    It is that of one volume if there are no more times than images at a position, and none has two there.
+    """
+    taken = Counter((time, level) for level, frame in images if (time := _seconds(frame)) is not None)
+    times = sorted({time for time, _ in taken})
+    if not all(time.is_integer() for time in times) or all(b - a > 1 for a, b in pairwise(times)):
+        return False
+    most = max(Counter(level for level, _ in images).values())
+    return len(times) != most or max(taken.values()) > 1
 
 
 def _whole_times(images: list[_Image]) -> dict[int, float]:
@@ -966,8 +1016,11 @@ def _fullest(images: list[_Image], count: int, marks: Sequence[_Mark]) -> list[_
         parts = _parts(images, mark)
         parts.sort(key=lambda part: min(_order(frame) for _, frame in part))
         best = max(parts, key=reach)
+        places = sorted({level for level, _ in best})
+        # Every second slice can be a package of a volume, if one of two kinds of images was sent alone
+        package = mark is _number and {later - one for one, later in pairwise(places)} == {2}
         # A number that never reaches over half of the positions counts slabs or slices, not volumes
-        if mark is _weighting or 2 * reach(best) > count:
+        if mark is _weighting or (2 * reach(best) > count and not package):
             images = best
     return images
 

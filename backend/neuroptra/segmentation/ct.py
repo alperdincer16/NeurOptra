@@ -563,7 +563,6 @@ STRUCTURES = (
     "dura",
 )
 OPEN_MM2 = 500.0  # a burr hole has 150 mm², a small bone flap 1000 mm²
-TURNED = 45.0  # degrees; beyond half a quarter turn, other names for the directions would fit the head better
 NO_SKULL = (
     "No closed skull was found in this CT. The image must show a large part of the inside of the skull, "
     "surrounded by bone."
@@ -618,7 +617,7 @@ def segment_head(scan: Scan, collector: Collector, progress: Progress) -> None:
         "working_grid_mm": round(head.work.step, 2),
         "distance_to_template_mm": round(head.fit.error, 2),
     }
-    if head.turned > TURNED:
+    if head.turned > orientation.TURNED:
         params["head_turned_deg"] = round(head.turned)
     is_open = head.opening_mm2 > OPEN_MM2
     missing = f"A part of the skull is missing (about {head.opening_mm2 / 100:.0f} cm²)"
@@ -813,12 +812,9 @@ def too_thick_for_dura(spacing_mm: float) -> str | None:
 
 def _notes(head: Head, thick: float) -> list[str]:
     notes = []
-    if head.turned > TURNED:
-        notes.append(
-            f"In this image the head lies turned by about {5 * round(head.turned / 5)} degrees against the "
-            "directions that the image names. Where its parts lie was taken from the shape of the skull. "
-            "Check left and right, front and back."
-        )
+    if turned := orientation.lies_turned(head.turned):
+        taken = "Where its parts lie was taken from the shape of the skull."
+        notes.append(f"{turned} {taken} Check left and right, front and back.")
     edge = head.inside & ~ndimage.binary_erosion(head.known, border_value=0)
     if edge.sum() * head.work.step**2 > 300:
         notes.append("The image does not cover the whole head. The mask ends where the image ends.")

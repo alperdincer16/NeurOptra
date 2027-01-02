@@ -26,7 +26,13 @@ from imaging_helpers import ball, codes, errors, ingest, only
 from pydicom.dataset import Dataset
 from pydicom.encaps import encapsulate, get_frame
 from pydicom.sr.codedict import codes as dicom_codes
-from pydicom.uid import ExplicitVRLittleEndian, JPEG2000Lossless, JPEGLSLossless, RLELossless
+from pydicom.uid import (
+    ExplicitVRLittleEndian,
+    JPEG2000Lossless,
+    JPEGLSLossless,
+    RLELossless,
+    generate_uid,
+)
 
 from neuroptra.imaging import archive, dicom_headers, dicom_read, dicom_seg, naming, nrrdfile, registration
 from neuroptra.imaging import ingest as ingest_module
@@ -1298,6 +1304,27 @@ def test_names_without_a_known_word_can_be_told_apart(tmp_path: Path) -> None:
     for some, removed in (([files[2], files[4]], True), (files, False)):
         found = ingest(some, tmp_path / "again", deidentify=removed)
         assert "names_shortened" not in codes(found.warnings)
+
+
+def test_the_note_on_shortened_names_holds_only_what_was_imported(tmp_path: Path) -> None:
+    """It asked to rename masks that were refused."""
+    label = np.zeros(SHAPE, dtype=np.uint8)
+    label[5:9, 5:9, 5:9] = 1
+    away = GRID.copy()
+    away[:3, 3] += 500
+    files = [tmp_path / "Kx1.nii.gz", tmp_path / "Kx2.nii.gz"]
+    for path, grid in zip(files, (away, GRID), strict=True):
+        nib.save(nib.Nifti1Image(label, grid), path)
+    first, second = (
+        GridReference(SHAPE, GRID, f"1.2.{n}", f"1.2.{n}.1", name=name) for n, name in ((3, "T1"), (4, "T2"))
+    )
+    found = ingest(files, tmp_path / "work", [first], kind="mask", preferred_reference=0)
+    assert [item.mask.name for item in found.masks] == ["Imported mask"] and len(found.rejected) == 1
+    [note] = [warning.message for warning in found.warnings if warning.code == "names_shortened"]
+    assert "These say little now: 'Imported mask'. Compare" in note
+    found = ingest(files[1:], tmp_path / "again", [first, second])  # images of two examinations fit
+    assert not found.masks and len(found.rejected) == 1
+    assert "names_shortened" not in codes(found.warnings)
 
 
 def test_labels_of_several_files_can_be_told_apart(tmp_path: Path) -> None:
@@ -2579,6 +2606,226 @@ def test_slices_of_two_acquisitions_between_each_other_are_named(tmp_path: Path)
     assert note.message.startswith("Its slices were taken in 2 acquisitions and lie between each other.")
 
 
+Image = tuple[int, int]  # volume and slice, both counted from 0
+
+
+def _in_order(
+    folder: Path,
+    order: Sequence[Image | None],
+    slices: int,
+    *,
+    first: int = 1,
+    step: int = 1,
+    seconds: Callable[[int, int], float] | None = None,
+    **common: Any,
+) -> list[Path]:
+    """The images of a series in the order of their numbers. None stands for one that was not uploaded."""
+    volumes = 1 + max(image[0] for image in order if image)
+    files = _part_of_volumes(folder, lambda _: True, lambda _: {}, volumes=volumes, slices=slices, **common)
+    if seconds is not None:
+        _taken_at(files, seconds, "AcquisitionTime", slices)
+    found = {}
+    for path in files:
+        image = pydicom.dcmread(path)
+        path.unlink()
+        found[divmod(image.InstanceNumber - 1, slices)] = image
+    paths = []
+    for number, which in enumerate(order):
+        if which is not None:
+            image = found[which]
+            image.InstanceNumber = first + step * number
+            image.SOPInstanceUID = image.file_meta.MediaStorageSOPInstanceUID = generate_uid()
+            paths.append(folder / f"{number * 37 % 1000:04d}")
+            image.save_as(paths[-1])
+    return paths
+
+
+def _notes(volume: Volume) -> list[str]:
+    """What is said about images that were left out, or that may not belong together."""
+    kinds = ("incomplete_frames", "extra_images", "uncertain_frames")
+    return [warning.message for warning in volume.warnings if warning.code in kinds]
+
+
+CROWDED = (
+    "Positions of this series hold different numbers of images, and the header does not say which of them "
+    "belong together. One image per position was kept. Images left out: {}. Upload the complete series if "
+    "you have it."
+)
+EVERY_VOLUME: dict[str, Callable[[int, int], float] | None] = {
+    "no time": None,
+    "1 s": lambda n, _: 1.0 * n,
+    "3 s": lambda n, _: 3.0 * n,
+}
+
+
+@pytest.mark.parametrize(
+    ("what", "timed", "kept", "note"),
+    [
+        ("the scan was stopped", "no time", 1, CROWDED.format(53)),
+        ("the scan was stopped", "1 s", 5, "1 of 6 volumes of this series is incomplete and was left out."),
+        ("one is there twice", "no time", 1, CROWDED.format(61)),
+        ("one is there twice", "3 s", 6, "1 further image of this series was left out. Its position was "),
+        ("one of the first slice is missing", "no time", 1, CROWDED.format(59)),
+        ("one of the last slice is missing", "no time", 1, CROWDED.format(59)),
+    ],
+)
+def test_images_numbered_slice_by_slice_are_not_mixed_if_one_slice_has_more_of_them(
+    tmp_path: Path, what: str, timed: str, kept: int, note: str
+) -> None:
+    """The numbers run on without a gap, so they do not show which image is missing. Each frame held slices of
+    two points in time or more, and nothing said so."""
+    order: list[Image | None] = [(n, place) for place in range(12) for n in range(6)]
+    if what == "the scan was stopped":
+        order = [(n, place) for place in range(12) for n in range(6 if place < 5 else 5)]
+    elif what == "one is there twice":
+        order.insert(order.index((0, 7)), (0, 7))
+    else:
+        order.remove((3, 0 if "first" in what else 11))
+    files = _in_order(tmp_path / "in", order, 12, seconds=EVERY_VOLUME[timed])
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{n} for n in range(kept)] and volume.data.shape[2] == 12
+    [said] = _notes(volume)
+    assert said.startswith(note)
+
+
+@pytest.mark.parametrize("lost", [[(3, 0)], [(3, 6)], [(3, 6), (5, 11)], [(0, 0), (1, 0)]])
+def test_images_numbered_slice_by_slice_keep_their_volumes_if_the_numbers_show_what_is_missing(
+    tmp_path: Path, lost: list[Image]
+) -> None:
+    """Of the series above with its own numbers. The first ones are missing, or some in between."""
+    order = [(n, place) if (n, place) not in lost else None for place in range(12) for n in range(6)]
+    volume = only(ingest(_in_order(tmp_path / "in", order, 12), tmp_path / "work"))
+    gone = {n for n, _ in lost}
+    assert _sources(volume) == [{n} for n in range(6) if n not in gone]
+    said = "is incomplete and was" if len(gone) == 1 else "are incomplete and were"
+    assert _notes(volume) == [f"{len(gone)} of 6 volumes of this series {said} left out."]
+
+
+@pytest.mark.parametrize("lost", [(2, 0), (1, 11)], ids=["the first of a volume", "the last of a volume"])
+def test_the_pause_that_a_lost_image_leaves_is_not_taken_for_the_end_of_a_volume(
+    tmp_path: Path, lost: Image
+) -> None:
+    """A slice every 98 ms without a pause. The images were numbered without the lost one, so that each slice
+    behind it seemed to belong to the volume before."""
+    order = [(n, place) for n in range(5) for place in range(12) if (n, place) != lost]
+    files = _in_order(tmp_path / "in", order, 12, seconds=lambda n, place: 1.2 * n + 0.098 * place)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{0}] and volume.data.shape[2] == 12
+    assert _notes(volume) == [CROWDED.format(47)]
+
+
+def test_pauses_at_every_end_of_a_volume_tell_the_volumes_of_a_part_of_a_series(tmp_path: Path) -> None:
+    """Images 13 to 66. Every second slice is taken first, so that the numbers alone do not tell it."""
+    order = [(n, place) for n in range(6) for place in (*range(0, 12, 2), *range(1, 12, 2))]
+    files = _in_order(
+        tmp_path / "in",
+        [None] * 12 + order[12:66],
+        12,
+        seconds=lambda n, place: 3 * n + 0.1 * (place // 2 + 6 * (place % 2)),
+    )
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{1}, {2}, {3}, {4}]
+    assert _notes(volume) == ["1 of 5 volumes of this series is incomplete and was left out."]
+
+
+@pytest.mark.parametrize("timed", ["nothing", "every image"])
+def test_the_lower_half_of_a_volume_is_not_joined_with_the_upper_half_of_the_next_one(
+    tmp_path: Path, timed: str
+) -> None:
+    """The upper half is taken first, and the numbers begin with 37: then those of a lower half and of the
+    next upper half run through the stack like those of one volume. An image is missing."""
+    order = [(n, (turn + 6) % 12) if (n, turn) != (2, 4) else None for n in range(4) for turn in range(12)]
+    seconds = None if timed == "nothing" else lambda n, place: 1.2 * n + 0.1 * ((place + 6) % 12)
+    files = _in_order(tmp_path / "in", order, 12, first=37, seconds=seconds)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{0}] and _notes(volume) == [CROWDED.format(35)]
+
+
+@pytest.mark.parametrize("kept", [range(13, 36), range(18, 39)])
+def test_a_volume_of_two_points_in_time_says_so_also_when_images_were_left_out(
+    tmp_path: Path, kept: range
+) -> None:
+    """The end of one volume and the beginning of the next one cover some positions twice. Without times,
+    the notes said only that images of these positions were left out."""
+    for name, tags in (("without", lambda _: {}), ("with", _clock)):
+        files = _part_of_volumes(tmp_path / name, lambda n: n in kept, tags, volumes=4)
+        volume = only(ingest(files, tmp_path / f"{name} times"))
+        assert _sources(volume) == [{0, 1}], name
+        left_out, uncertain = _notes(volume)
+        assert left_out.startswith(f"{len(kept) - 20} further image"), name
+        assert "the volume holds images of two points in time" in uncertain, name
+
+
+def test_a_part_of_a_series_keeps_its_volumes_if_it_begins_with_one(tmp_path: Path) -> None:
+    """Images 139 to 191: the first volume lacks two slices, and the last one five."""
+    order = [(n, place) for n in range(5) for place in range(12)][2:55]
+    volume = only(ingest(_in_order(tmp_path / "in", order, 12, first=139), tmp_path / "work"))
+    assert _sources(volume) == [{1}, {2}, {3}]
+    assert _notes(volume) == ["2 of 5 volumes of this series are incomplete and were left out."]
+
+
+@pytest.mark.parametrize("what", ["one is missing", "one is there twice"])
+def test_every_second_slice_of_one_of_two_echoes_is_not_taken_for_a_volume(tmp_path: Path, what: str) -> None:
+    """Every second slice of 13 is taken first. The other echo was numbered in turn and is not there."""
+    taken = (*range(0, 13, 2), *range(1, 13, 2))
+    order: list[Image | None] = [(n, place) for n in range(4) for place in taken]
+    if what == "one is missing":
+        order[order.index((2, 7))] = None
+    else:
+        order += [None, (2, 7)]
+    files = _in_order(tmp_path / "in", order, 13, first=2, step=2, EchoTime=30.0)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert volume.data.shape[2] == 13 and abs(volume.affine[2, 2]) == pytest.approx(3)
+    assert _sources(volume) == [{0}] and _notes(volume) == [CROWDED.format(len(files) - 13)]
+
+
+@pytest.mark.parametrize("numbered", ["each from 1", "every second image"])
+def test_volumes_are_not_joined_because_they_share_a_whole_second(tmp_path: Path, numbered: str) -> None:
+    """The time of every image in whole seconds: one holds the end of a volume and the start of the next."""
+    if numbered == "each from 1":
+        slices, every, order = 10, 1.0, [(n, place) for n in range(5) for place in range(10)]
+        order.remove((3, 2))
+    else:
+        slices, every, order = 9, 0.8, [(n, place) for n in range(3) for place in range(9)][::2]
+    files = _in_order(
+        tmp_path / "in",
+        order,
+        slices,
+        step=1 if numbered == "each from 1" else 2,
+        seconds=lambda n, place: int(every * n + (0.5 + 0.1 * place if every == 1.0 else 0.08 * place)),
+    )
+    for path in files if numbered == "each from 1" else []:
+        image = pydicom.dcmread(path)
+        image.InstanceNumber = 1 + round(float(image.ImagePositionPatient[2]) / 3)
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _notes(volume) == [CROWDED.format(len(files) - slices)] and volume.data.shape[2] == slices
+    assert numbered == "every second image" or _sources(volume) == [{0}]
+
+
+@pytest.mark.parametrize("kept", ["halves", "slices in turn"])
+@pytest.mark.parametrize("trigger", ["0 in every image", "counted anew in every scan"])
+def test_a_trigger_time_does_not_say_that_two_scans_are_one(tmp_path: Path, trigger: str, kept: str) -> None:
+    """The agent was given between them. There is no other time in the header."""
+    agents = ({}, {"ContrastBolusAgent": "GADAVIST"})
+    files = _part_of_volumes(
+        tmp_path / "in",
+        lambda number: (
+            (number - 1) // 20 == (number - 1) % 20 % 2
+            if kept == "slices in turn"
+            else (number - 1) // 20 == (number - 1) % 20 // 10
+        ),
+        lambda n: agents[n],
+        AcquisitionNumber=1,
+    )
+    counted = trigger == "counted anew in every scan"
+    _taken_at(files, lambda _, place: 0.5 * place * counted, "TriggerTime")
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{0, 1}]
+    [note] = _notes(volume)
+    assert note.startswith("Only some of the images that form one volume name a contrast agent")
+
+
 # ------------------------------------------------------------------------------- units of length
 
 
@@ -3728,11 +3975,134 @@ def test_a_surface_file_that_was_cut_is_called_incomplete(tmp_path: Path, part: 
         ("Tumor_links", "Tumor, links"),
         ("Tumor_rechts_2", "Tumor, rechts"),
         ("ICA links", "ICA links"),
+        # Nothing else is left of the name
+        ("mask_L", "Imported mask, L"),
+        ("ROI_rh", "Imported mask, rh"),
+        ("lt_mask", "Imported mask, lt"),
+        ("R seg", "Imported mask, R"),
+        ("mask_left", "Imported mask, left"),
+        # The side stands beside two words that are only known together, or is a part of them
+        ("CN_V_L", "CN V, L"),
+        ("CN_XII_R", "CN XII, R"),
+        ("nerve_V_lh", "nerve V, lh"),
+        ("SLF_I_L", "SLF I, L"),
+        ("M1_hand_R", "M1 hand, R"),
+        ("hand_knob_rt", "hand knob, rt"),
+        ("temporal_horn_L", "temporal horn, L"),
+        ("L CN V", "L CN V"),
+        ("AF_L", "AF L"),
+        ("UF_rechts", "UF rechts"),
+        # It stands between two words that are known, or is told apart only by a capital letter
+        ("aneurysm L MCA", "aneurysm MCA, L"),
+        ("STN_rt_motor", "STN motor, rt"),
+        ("GTV_L", "Tumor, L"),
+        ("GTV_lh_frontal", "Tumor (frontal), lh"),
+        ("CTV_R", "CTV, R"),
+        ("tumor L hemisphere", "Tumor, L"),
+        ("Tumor_v2_L", "Tumor, L"),
+        ("Tumor_L_2024_01_05", "Tumor, L"),
+        ("Tumor_L-2024", "Tumor, L"),
+        ("MRI_R_frontal_tumor", "Tumor (frontal), R"),
+        ("sub-01_hemi-L_label-tumor_mask", "Tumor, L"),
+        ("TumorLeft", "Tumor, left"),
+        ("HippocampusR", "Imported mask, R"),
+        ("Tumor_L_Miller_final", "Tumor"),
+        ("rTumor", "Tumor"),  # a program puts this letter before the name when it resamples the file
+        ("L spine tumor", "Spinal tumor"),
+        ("L 2 tumor", "Tumor"),
+        ("tumor_L_spine", "Tumor"),
+        # Both sides
+        ("Tumor right and left", "Tumor, right and left"),
+        ("Tumor R and L", "Tumor, R and L"),
+        ("left hippocampus lh", "left hippocampus"),
     ],
 )
 def test_the_side_of_a_structure_outlives_the_removal_of_names(name: str, shown: str) -> None:
     structure = structure_from_name(name)
     assert display_name(name, structure, True, "Imported mask") == shown
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        *(
+            (name, "Tumor")
+            for name in (
+                "GTV-necrosis",
+                "tumor -necrosis",
+                "tumor \u2212 necrosis",
+                "tumor necrosis (-)",
+                "tumor except necrosis",
+                "tumor w/out necrosis",
+                "tumor free of necrosis",
+                "Tumor ohne necrosis",
+                "tumor necrosis absent",
+                "tumor necrosis=0",
+                "enhancing tumor, necrosis no",
+                "Tumor, nicht enhancing",
+                "tumor never enhancing",
+                "tumor poorly enhancing",
+                "tumor, non-enhancing",
+                "tumor without contrast enhancing core",
+                "tumor outside sinus",
+                "tumor, sparing optic nerve",
+                "tumor_necrosis_Miller",
+            )
+        ),
+        ("tumor ohne edema", "Peritumoral edema"),
+        # Nothing beside the part says so
+        ("tumor necrosis", "Tumor (necrosis)"),
+        ("tumor_necrosis", "Tumor (necrosis)"),
+        ("tumor_necrosis_seg_v2", "Tumor (necrosis)"),
+        ("GTV_necrosis", "Tumor (necrosis)"),
+        ("necrotic tumor core", "Tumor (necrotic core)"),
+        ("enhancing tumor", "Tumor (enhancing)"),
+        ("contrast-enhancing tumor", "Tumor (enhancing)"),
+        ("tumor, cystic and necrotic", "Tumor (cystic necrotic)"),
+        ("Miller_tumor_L_frontal", "Tumor (frontal), L"),
+        ("optic-nerve", "Cranial nerves (optic)"),
+        ("Cranial nerve-VII_L", "Cranial nerves (VII), L"),
+        ("superior_sagittal_sinus", "Dural venous sinuses (superior sagittal)"),
+    ],
+)
+def test_a_part_is_only_named_if_nothing_beside_it_can_leave_it_out(name: str, shown: str) -> None:
+    """A word that is not known was dropped, and a hyphen as well. So a mask without the necrosis was called
+    "Tumor (necrosis)"."""
+    assert display_name(name, structure_from_name(name), True, "Imported mask") == shown
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("Ba_L_hippocampus", "hippocampus"),
+        ("BA_L_HIPPOCAMPUS", "HIPPOCAMPUS"),
+        ("L. Or hippocampus", "hippocampus"),
+        ("Ba_left_hippocampus", "left hippocampus"),
+        ("Ba_L_T1", "T1"),
+        ("R. VA T1", "T1"),
+        # The optic radiation and the arteries are not shown either, but their side is
+        ("OR_L", "Imported mask, L"),
+        ("OR_rh_seg", "Imported mask, rh"),
+        ("VA_R", "Imported mask, R"),
+        ("BA_left", "Imported mask, left"),
+        ("AF_R", "AF R"),
+    ],
+)
+def test_a_short_surname_beside_a_side_does_not_outlive_the_removal_of_names(name: str, shown: str) -> None:
+    assert display_name(name, structure_from_name(name), True, "Imported mask") == shown
+
+
+def test_sides_and_surnames_in_the_names_of_an_upload(tmp_path: Path) -> None:
+    image = np.random.default_rng(3).integers(1, 900, SHAPE).astype(np.int16)
+    label = np.zeros(SHAPE, dtype=np.uint8)
+    label[5:9, 5:9, 5:9] = 1
+    paths = [tmp_path / f"{name}.nii.gz" for name in ("Ba_L_T1", "mask_L", "mask_R", "L_mask_2")]
+    for path, data in zip(paths, (image, label, label, label), strict=True):
+        nib.save(nib.Nifti1Image(data, GRID), path)
+    found = ingest(paths, tmp_path / "work")
+    assert [volume.description for volume in found.volumes] == ["T1"]
+    names = ["Imported mask, L", "Imported mask, L (2)", "Imported mask, R"]  # "L 2" is a vertebra
+    assert sorted(item.mask.name for item in found.masks) == names
 
 
 @pytest.mark.parametrize("sources", [0, 2])
