@@ -134,7 +134,7 @@ describe('a plan that shows an earlier surface than the case has', () => {
 describe('what a step has made of an earlier surface', () => {
   const smaller = (x: number) => translated(icosphere(9, 4), [x, 0, 0]);
   const cut = (x: number, created = false) => commit('cut', {
-    label: 'Cut', changes: [{ meshId: 'tumor', mesh: smaller(x), label: 'Cut' }],
+    label: 'Cut', changes: [{ meshId: 'tumor', mesh: smaller(x) }],
     created: created ? [{ name: 'Tumor (part)', structure: 'tumor', group: 'Tumor', color: '#ffffff', opacity: 1, parentMeshId: 'tumor', label: 'Cut', mesh: smaller(x) }] : [],
   });
   const marks = async () => (await rows()).map((row) => row.replace(/ to Arteries [\d.]+ mm, \w+/, ''));
