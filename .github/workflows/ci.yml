@@ -6,7 +6,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "claude/**"]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -18,10 +18,10 @@ on:
 permissions:
   contents: read
 
-# A new commit in a pull request ends the run for the one before
+# A new commit ends the run for the one before, but not on main: servers wait for the result of each version there
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   backend:
@@ -176,10 +176,10 @@ jobs:
           sudo neuroptra logs || true
           sudo tail -n 60 /var/lib/neuroptra/build.log || true
 
-  # Only on request, because it takes long: Actions > CI > Run workflow
+  # They take long, so they run before something comes to main, and there only on request: Actions > CI > Run workflow
   browser:
     name: Browser tests
-    if: inputs.browser
+    if: inputs.browser || (github.event_name == 'push' && github.ref != 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:

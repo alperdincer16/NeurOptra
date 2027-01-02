@@ -175,12 +175,12 @@ development server recompiles pages while they run. The run takes several minute
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` runs for every pull request and every push to `main`: the backend checks
-(`ruff`, the default suite on SQLite, `tests/platform` on PostgreSQL 16, the slow tests) and the
-frontend checks (types, lint, unit tests, production build). The browser tests run only when the
-workflow is started by hand with that option. The workflow has read permission only and uses no
-secrets. Its commands were run as written in a clean checkout; a run on GitHub itself had not
-happened when this was written.
+`.github/workflows/ci.yml` runs for every pull request and for every push to `main` or to a branch below
+`claude/`: the backend checks (`ruff`, the default suite on SQLite, `tests/platform` on PostgreSQL 16, the slow
+tests), the frontend checks (types, lint, unit tests, production build), and an installation with
+`deploy/install.sh` on an empty server, with an update, a backup and its restoration. The browser tests run for the
+branches below `claude/`, and otherwise when the workflow is started by hand with that option. The workflow has
+read permission only and uses no secrets. Servers that update themselves wait until it has passed.
 
 ## Extending
 

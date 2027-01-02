@@ -18,8 +18,8 @@ decision.
 | The whole application | Browser tests against a running installation, and the workflows listed below by hand | Below |
 
 Automated tests cover the platform, the imaging library and the frontend; browser tests in `frontend/e2e` go
-through the whole application. The browser tests, and those that take long or need the network, run only on
-request.
+through the whole application. Those and the tests that take long or need the network are started separately, see
+[DEVELOPER.md](DEVELOPER.md#tests).
 
 ## Data
 
