@@ -189,17 +189,31 @@ function storedParent(versionId: string | null): string | null {
   return null;
 }
 /**
- * The stored surface that a piece goes back to, as far as this window knows that: the reconstruction, because a step that is stored can go with its plan.
- * A piece that an update has cut again has the version before it as its parent, but it was made from another surface.
+ * The stored surfaces that a version of a piece goes back to, the nearest first, as far as this window knows them. One that was only
+ * changed was cut where the version before it was. That one is not always stored, and then nothing else would tell where that was.
+ * One that an update has cut again has the version before it as its parent, but it was made from another surface.
  */
-const storedSource = (versionId: string | undefined): string | undefined => lineage(versionId, ({ parent, from }) => from ?? parent).findLast((id) => !id.startsWith('local-'));
-/** The structures that a piece was made from and that the server does not have yet, nearest first, and the one behind them that it has */
+function cutFrom(versionId: string): string[] {
+  const source = [...lineOf(versionId)].map((id) => localVersions.get(id)?.from).find(Boolean);
+  return lineage(source, ({ parent, from }) => from ?? parent).filter((id) => !id.startsWith('local-'));
+}
+/**
+ * The structures that a piece was made from and that the server does not have yet, nearest first, and the one behind them that it
+ * has: one of the open plan or of the case. A piece of another plan goes with that, or has gone, and is no origin for one that stays.
+ */
 function wholesOf(piece: Mesh | undefined): { local: string[]; stored: string | null } {
-  const wholeOf = (one: Mesh | undefined): string | null => (one?.parent_mesh_id ? finalId(one.parent_mesh_id) : null);
+  const open = usePlan.getState().meta.id;
+  const passed = new Set<string>();
   const local: string[] = [];
-  let id = wholeOf(piece);
-  for (; id?.startsWith('local-') && !local.includes(id); id = wholeOf(findMesh(id))) local.push(id);
-  return { local, stored: id?.startsWith('local-') ? null : id };
+  for (let whole = piece; whole?.parent_mesh_id; ) {
+    const id = finalId(whole.parent_mesh_id);
+    if (passed.has(id)) break;
+    passed.add(id);
+    whole = findMesh(id);
+    if (id.startsWith('local-')) local.push(id);
+    else if (!whole || whole.plan_id === null || whole.plan_id === open) return { local, stored: id };
+  }
+  return { local, stored: null };
 }
 /** A version made here, and those it was made from that are not stored either. */
 function lineOf(versionId: string | undefined): Set<string> {
@@ -243,6 +257,9 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
     if (!info) continue;
     const bytes = await encode(id);
     const tissue = await recordFor(info.tissue);
+    const sources = cutFrom(id);
+    const from = sources[0] ?? info.from;
+    const made_from_version_id = sources.at(-1); // the reconstruction: a step that is stored can go with its plan
     const mesh = findMesh(info.mesh_id);
     if (gone()) return null;
     if (!mesh) throw new Again(); // it was deleted just now
@@ -250,9 +267,9 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
       const created = await api.meshes.create(caseId(), {
         name: mesh.name, structure: mesh.structure, group: mesh.group, color: mesh.color, opacity: mesh.opacity, origin: 'simulation', plan_id: planId,
         // One that the plan does not need any more, the server never gets.
-        parent_mesh_id: wholesOf(mesh).stored, made_from_version_id: storedSource(info.from), label: info.label, tissue,
+        parent_mesh_id: wholesOf(mesh).stored, made_from_version_id, label: info.label, tissue,
       }, bytes);
-      uploaded.set(created.original_version.id, { ...info, mesh_id: created.id, parent: null });
+      uploaded.set(created.original_version.id, { ...info, from, mesh_id: created.id, parent: null });
       const { name, group } = findMesh(mesh.id) ?? mesh; // it can have been renamed on its way
       stored(new Map([[mesh.id, created.id], [id, created.original_version.id]]), () => putRecord({ ...created, name, group }, mesh.id));
       if (name !== mesh.name || group !== mesh.group) await rename(created, { name, group });
@@ -269,10 +286,10 @@ export async function storeGeometry(document: PlanDocument, gone: () => boolean)
       await look(mesh.id).catch(() => undefined);
     } else {
       // A correction that the plan does not ask for any more, but an operation began with, does not become current.
-      const version = await about(mesh.id, api.meshes.addVersion(mesh.id, { kind: 'simulated', label: info.label, plan_id: planId, parent_version_id: parent, made_from_version_id: storedSource(info.from), tissue }, bytes));
+      const version = await about(mesh.id, api.meshes.addVersion(mesh.id, { kind: 'simulated', label: info.label, plan_id: planId, parent_version_id: parent, made_from_version_id, tissue }, bytes));
       noteVersions([version]);
       // The server gives back an earlier version if that has the same shape. What was made from that one cannot be what it was made from.
-      uploaded.set(version.id, { ...info, kind: 'simulated', parent: version.parent_version_id === undefined ? parent : version.parent_version_id });
+      uploaded.set(version.id, { ...info, from, kind: 'simulated', parent: version.parent_version_id === undefined ? parent : version.parent_version_id });
       stored(new Map([[id, version.id]]));
     }
   }

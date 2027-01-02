@@ -485,7 +485,8 @@ def test_the_side_of_a_series_outlives_the_removal_of_names(text: str, kept: str
         ("CISS KERN L, CN V R", "CISS CN V"),
         ("DTI AF L/R", "DTI AF"),
         ("fMRI M1 R and L", "fMRI M1, R and L"),
-        ("DTI AF L", "DTI AF, L"),
+        ("DTI AF L FA", "DTI AF L FA"),
+        ("t-map hand R", "map, R"),
         # How much faster it was, and what was to be ruled out
         ("BOLD R=2", "BOLD"),
         ("T2 TSE R=3 TEMPORAL", "T2 TSE TEMPORAL"),
@@ -541,9 +542,8 @@ def test_a_long_name_loses_words_and_not_a_side() -> None:
         assert clean_name(kept, 64) == kept
     written = "AX T1 W/O CONTRAST TEMPORAL BONE HIGH RESOLUTION LEFT AND RIGHT"
     assert clean_name(written, 64) == "AX T1 without CONTRAST TEMPORAL BONE HIGH RESOLUTION LEFT RIGHT"
-    assert clean_name("LEFT TEMPORAL BONE HIGH RESOLUTION THIN W/O CONTRAST", 46) == (
-        "LEFT TEMPORAL BONE HIGH RESOLUTION THIN"
-    )
+    written = "CT TEMPORAL BONE HIGH RESOLUTION THIN W/O CONTRAST RIGHT"
+    assert clean_name(written, 50) == "CT TEMPORAL BONE HIGH without CONTRAST RIGHT"
 
 
 def test_two_activation_maps_keep_their_sides(tmp_path: Path) -> None:

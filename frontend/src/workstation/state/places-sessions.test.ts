@@ -10,7 +10,7 @@ import type { Mesh } from '@/lib/api/types';
 import { findMesh, refreshImagery, useCase } from './case';
 import { placeInDoubt, placeOfDistance } from './distances';
 import { exportable } from './exports';
-import { duplicateObject, setLocked, takeCurrentSurface } from './objects';
+import { duplicateObject, removeObject, setLocked, takeCurrentSurface } from './objects';
 import { baseVersion, commitCorrection, defineOperation, runOperation, updateFollowing } from './operations';
 import { noteOf } from './places';
 import { changeData, changePlan, currentStage, planData, redo, undo, uploaded, usePlan } from './plan';
@@ -106,6 +106,7 @@ const ACTIONS: Record<string, (which: number) => unknown> = {
     const version = one([...server.versions.values()].filter(({ mesh_id }) => mesh_id === piece), which);
     return version && restoreVersion({ id: version.id, kind: 'simulated', number: version.number }, piece!);
   },
+  'remove a piece': (which) => objects(true).length && removeObject(one(objects(true), which)!.mesh_id),
   save: store,
   /** From here on, pieces are stored without the surface that they were made from, as long as the server is not updated. */
   'use an older server': () => void (server.state.older = true),
@@ -198,6 +199,12 @@ describe('what is said about the places of surfaces is true', () => {
     ['for what a later step shows of it then, when the step is gone that has made it', 'cut a piece, move to 60, build, take the tumor, update, sculpt a piece 0, add a step, go to step 1, delete the step, keep what another person deletes, move to 0'],
     ['for one that was cut again before the plan was opened, when somebody deletes it', 'cut a piece, move to 60, build, take the tumor, update, open, keep what another person deletes, move to 0'],
     ['for its first shape, which a step shows again then', 'cut a piece, move to 60, build, take the tumor, update, show a version of a piece 0, copy the step, show a version of a piece 1, open, keep what another person deletes, move to 0'],
+    ['for a piece of a piece that was never stored', 'cut, cut a piece 0, cut a piece 1, remove a piece 0, add a step, go to step 1, delete the step, save, move to 30'],
+    ['for a piece of a piece that is in no step any more, when somebody deletes the plan', 'cut a piece 0, cut a piece 1, save, remove a piece 0, add a step, go to step 1, delete the step, open, keep what another person deletes, move to 30'],
+    ['for a piece of which only the changed shape was stored', 'move to 30, build, cut a piece 0, sculpt a piece 0, add a step, go to step 1, delete the step, save, move to 0, build'],
+    ['for one that was cut again, and of which only the changed shape was stored since', 'cut a piece, save, move to 30, build, take the tumor, update, sculpt a piece 0, add a step, go to step 1, delete the step, open, move to 0'],
+    ['for the same one in the window in which that was stored', 'cut a piece, save, move to 30, build, take the tumor, update, sculpt a piece 0, add a step, go to step 1, delete the step, save, move to 0'],
+    ['for a copy of a copy of a piece from before the plan was opened', 'cut a piece, open, move to 60, copy 1, copy 2'],
     ['for a piece that does not tell where it was cut, from a surface that a later step keeps', 'use an older server, cut, move to 30, build, cut a piece, open, update the server'],
     ['for one that does not, in a plan that is kept as another one', 'use an older server, cut a piece, update the server, move to 60, build, keep as another plan'],
   ])('%s', async (_what, session) => {

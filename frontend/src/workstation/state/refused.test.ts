@@ -4,7 +4,8 @@ import { api } from '@/lib/api/client';
 import type { Measurement } from '@/lib/api/types';
 import { IDENTITY } from '@/lib/vec';
 import { checkAccess, findMesh, refreshImagery, refreshPlans, useCase } from './case';
-import { commitCorrection } from './operations';
+import { duplicateObject, removeObject } from './objects';
+import { commit, commitCorrection } from './operations';
 import { addMesh, addVersion, changeData, changeStage, currentStage, undo, usePlan } from './plan';
 import { adoptMeshes, insertStage } from './plan-data';
 import { describePlan, goToPlan, leaveDeleted, newPlan } from './plans';
@@ -80,6 +81,27 @@ describe('a plan that was deleted by somebody else', () => {
     expect(objects.map((o) => server.versions.get(o.version_id)!.shape)).toEqual(['opening', 'turned']);
     expect(server.versions.get(objects[1].flap!.rest_version_id)!.shape).toBe('flap');
     expect(said).toEqual([]);
+  });
+
+  it('keeps a copy of a piece also when that piece is in no step any more', async () => {
+    const first = await open(server.anatomy('skull', 'Skull'));
+    const flap = { name: 'Bone flap', structure: 'bone_flap', group: 'Simulation', color: '#eeeeee', opacity: 1, label: 'Craniotomy', parentMeshId: 'skull', mesh: shape('flap') };
+    await commit('craniotomy', { label: 'Craniotomy', changes: [{ meshId: 'skull', mesh: shape('opening') }], created: [flap] });
+    changeData('Add step', (data) => insertStage(data, currentStage().id, 'Closure', 'custom'));
+    await duplicateObject(currentStage().objects[1].mesh_id);
+    await removeObject(currentStage().objects[1].mesh_id);
+    await save();
+    // Opened anew: no undo leads back to what a step has shown before, and only what this step shows is loaded.
+    expect(await switchPlan(first)).toBe(true);
+    memory.clear();
+    for (const { version_id } of currentStage().objects) memory.set(version_id, shape(server.versions.get(version_id)!.shape));
+    they.removePlan(first);
+    note('Mine');
+    await autosave();
+    await saveAsBranch('Plan 1');
+    expect(usePlan.getState()).toMatchObject({ status: 'saved', saveError: null });
+    expect(opened(planId()).at(-1)).toEqual(['Skull', 'Bone flap (copy)']);
+    expect(server.list(planId()).find((mesh) => mesh.name === 'Bone flap (copy)')!.parent_mesh_id).toBe('skull');
   });
 
   it('keeps the work also when a structure is deleted from the case before its shapes are stored again', async () => {

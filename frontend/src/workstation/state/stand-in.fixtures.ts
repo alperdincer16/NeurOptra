@@ -172,6 +172,7 @@ const routes = {
     if (!edited && (!meta.plan_id || !plans.has(meta.plan_id))) invalid('This case has no such plan.', 'plan_id');
     if (versions.get(meta.parent_version_id)?.mesh_id !== id) invalid('This mesh has no such version.', 'parent_version_id');
     checkTissue(meta.tissue);
+    if (meta.made_from_version_id && mesh.origin !== 'simulation') invalid('Only an object that a plan makes is cut from a surface.', 'made_from_version_id');
     if (edited && meta.tissue) invalid('Only a surface that a plan has made says what it is made of.', 'tissue');
     if (edited) refuseStale(mesh, meta.base_version_id);
     const own = ofMesh(id);

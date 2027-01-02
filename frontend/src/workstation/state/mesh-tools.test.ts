@@ -17,10 +17,12 @@ import { useCase } from './case';
 import { cancelCut, previewCut, useCut } from './cut';
 import { editable, setSelection, useEdit } from './edit';
 import { addStep, openBench, place, shownIn, showStep, structure } from './edit.fixtures';
+import { noteFinalIds } from './ids';
 import { measureObject, useMeasures } from './measures';
 import { checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, mergeMeshes, remeshMesh, repairMesh, restoreVersion, smoothMesh, surfaceToMask, thickenMesh } from './mesh-tools';
-import { changeObject, changeStage, currentStage, undo, usePlan } from './plan';
-import { setView } from './view';
+import { duplicateObject } from './objects';
+import { applyIds, changeObject, changeStage, currentStage, undo, usePlan } from './plan';
+import { setView, view } from './view';
 
 vi.mock('../session', async (original) => {
   const bench = { current: null as unknown };
@@ -633,6 +635,85 @@ describe('two structures of which only one lies where it belongs', () => {
     await vi.waitFor(() => expect(shownIn(stage.id, 'tumor')!.version_id).not.toBe('tumor-v1'));
     expect(shownIn(stage.id, 'nodule')?.version_id).toBe(what === 'merge' ? undefined : 'nodule-v1');
     expect(toast.warn).toHaveBeenCalledTimes(1);
+  });
+
+  /** Structures drawn on series of these names, and what the server says of their alignment */
+  const images = (series: Record<string, 'warning' | 'info' | null>) => useCase.setState({
+    segmentations: Object.keys(series).map((id) => ({ id: `${id}-mask`, series_id: id }) as Segmentation),
+    series: Object.entries(series).map(([id, severity]) => ({ id, warnings: severity ? [{ code: 'unregistered', severity, message: 'Register it first.' }] : [] }) as unknown as Series),
+  });
+  const asked = () => vi.mocked(toast.warn).mock.lastCall![1]!.action!;
+
+  it.each([
+    ['of another series', 'mr', 'info', 'is'],
+    ['of the same one', 'ct', 'info', 'may lie elsewhere'],
+    ['of the same one, which is surely not aligned', 'ct', 'warning', 'lies elsewhere'],
+  ] as const)('do not become one when a series that is not aligned has left one of them behind, and the other is %s', async (_what, tumor, severity, where) => {
+    const stage = await both({ segmentation_id: `${tumor}-mask` }, { ...MOVED, segmentation_id: 'ct-mask' });
+    images({ mr: null, ct: severity });
+    setView({ selectedMesh: 'tumor' });
+    await mergeMeshes('nodule');
+    expect(toast.warn).toHaveBeenCalledExactlyOnceWith('“Nodule” is not in the right place', {
+      description: `“Tumor” ${where}, so these two cannot be combined. Its series was moved after it was made or imported, so it lies where the series lay before. Create the surface again in Segment.`, durationMs: 12_000,
+    });
+    expect(versions(stage.id)).toEqual(['tumor-v1', 'nodule-v1']);
+  });
+
+  it('become one without a question where both belong to one series, aligned or not', async () => {
+    const stage = await both({ segmentation_id: 'ct-mask' }, { segmentation_id: 'ct-mask' });
+    images({ ct: 'warning' });
+    setView({ selectedMesh: 'tumor' });
+    await mergeMeshes('nodule');
+    expect(toast.warn).not.toHaveBeenCalled();
+    expect(shownIn(stage.id, 'nodule')).toBeUndefined();
+  });
+
+  it.each(['warning', 'info'] as const)('become one only after a question where two series are not aligned: %s', async (severity) => {
+    const stage = await both({ segmentation_id: 'ct-mask' }, { segmentation_id: 'pet-mask' });
+    images({ ct: severity, pet: severity });
+    setView({ selectedMesh: 'tumor' });
+    await mergeMeshes('nodule');
+    expect(toast.warn).toHaveBeenCalledExactlyOnceWith('“Tumor” and “Nodule” may not fit together', expect.objectContaining({
+      description: 'Neither is known to be in the right place, and they do not come from the same series. The result would say so only of “Tumor”.',
+    }));
+    expect(versions(stage.id)).toEqual(['tumor-v1', 'nodule-v1']);
+    asked().run();
+    await vi.waitFor(() => expect(shownIn(stage.id, 'nodule')).toBeUndefined());
+  });
+
+  it('are asked about without a warning that would be wrong: what is said of the first one still holds for the result', async () => {
+    await both({ segmentation_id: 'ct-mask' });
+    images({ ct: 'info' });
+    setView({ selectedMesh: 'tumor' });
+    await mergeMeshes('nodule');
+    expect(toast.warn).toHaveBeenCalledExactlyOnceWith('“Tumor” may not be in the right place', expect.objectContaining({
+      description: 'The structure was drawn on a series that may not be aligned with the reference series. Register it first.',
+    }));
+  });
+
+  it('become one in the step in which that was asked, or nowhere', async () => {
+    const stage = await unaligned('info');
+    await mergeMeshes('nodule');
+    const later = addStep('Later');
+    asked().run();
+    expect(toast.warn).toHaveBeenLastCalledWith('Another step is shown now', { description: 'Open “Surgery” to combine these two there.' });
+    await new Promise((resolve) => setTimeout(resolve));
+    for (const { id } of [stage, later]) expect(versions(id)).toEqual(['tumor-v1', 'nodule-v1']);
+  });
+
+  it('become one that stays selected, also when the first one got its final id since the question', async () => {
+    await unaligned('info');
+    await duplicateObject('tumor');
+    const copy = currentStage().objects.at(-1)!;
+    setView({ selectedMesh: copy.mesh_id });
+    await mergeMeshes('nodule');
+    const stored = new Map([[copy.mesh_id, 'M1'], [copy.version_id, 'V1']]);
+    noteFinalIds(stored);
+    useCase.setState((s) => ({ meshes: s.meshes.map((mesh) => (mesh.id === copy.mesh_id ? { ...mesh, id: 'M1' } : mesh)) }));
+    applyIds(stored);
+    asked().run();
+    await vi.waitFor(() => expect(shownIn(currentStage().id, 'nodule')).toBeUndefined());
+    expect(view().selectedMesh).toBe('M1');
   });
 
   it('become one where both lie at the former place', async () => {

@@ -5,16 +5,21 @@
  * that a plan has made, it holds for the first version. An updated step cuts the piece again, from another surface.
  */
 import type { Mesh, PlanStage } from '@/lib/api/types';
-import { outdatedNote, placeNote, placesItself, type PlaceNote } from './alignment';
+import { outdatedNote, placeNote, placesItself, seriesBehind, tractNote, unalignedNote, type PlaceNote } from './alignment';
 import { findMesh, fromImages, useCase } from './case';
 import { finalId } from './ids';
 import { beganWith } from './kept';
 import { currentStage, lineage, localVersions, planData, uploaded } from './plan';
 
-/** The structure that a piece was made from, by the version of it. Of a piece of a piece, that can be known of the one from the images only. */
+/**
+ * The structure that a piece was made from, by the version of it. Of a piece of a piece, that can be known of the one from the images
+ * only. And one that no step shows any more is not stored: the piece then has the nearest one behind it as its parent.
+ */
 function wholeOf(piece: Mesh, from: string): Mesh | undefined {
   const root = fromImages(piece);
-  return root?.reconstruction_ids.includes(from) ? root : findMesh(piece.parent_mesh_id ?? '');
+  if (root?.reconstruction_ids.includes(from)) return root;
+  const made = localVersions.get(from) ?? uploaded.get(from);
+  return (made && findMesh(made.mesh_id)) ?? findMesh(piece.parent_mesh_id ?? '');
 }
 /** Whether a version lies where its series lay before: it was built there, or it was made or cut from one that was. */
 export function isLeftBehind(mesh: Mesh, versionId: string): boolean {
@@ -67,3 +72,18 @@ export function noteOf(mesh: Mesh, versionId?: string | null): PlaceNote | null 
 }
 /** Whether it is older than its mask or than the place of its series. `noteOf` says first that a series is not aligned, and then nothing of this. */
 export const ageOf = (mesh: Mesh, versionId?: string | null): PlaceNote | null => outdatedNote(pieceAs(mesh, versionId), sourceOf(mesh, versionId));
+
+/** A structure or a tract, as far as its place is concerned: why it may not be in the right one, and the series that it lies with, wherever that is. */
+export function standing(id: string, versionId?: string | null): { doubt: PlaceNote | null; series?: string | null } {
+  const { segmentations, series, tractograms } = useCase.getState();
+  const tract = tractograms.find((t) => t.id === id);
+  if (tract) return { doubt: tractNote(tract), series: tract.outdated ? null : tract.series_id };
+  const found = findMesh(id);
+  if (!found) return { doubt: null };
+  const mesh = pieceAs(found, versionId);
+  // A piece speaks for itself, and has to once the structure is gone that it was cut from.
+  const source = placesItself(mesh) ? mesh : sourceOf(found, versionId);
+  // "Out of date" can also mean that only the mask has changed, which moves nothing.
+  const doubt = source.left_behind ? placeNote(mesh, source, segmentations, series) : unalignedNote(source, segmentations, series);
+  return { doubt, series: source.left_behind ? null : seriesBehind(source, segmentations) };
+}

@@ -16,8 +16,8 @@ import { finalId } from './ids';
 import { withLids } from './lids';
 import { TOLERANCE_MM, useMeasures, type Size } from './measures';
 import { baseVersion, busy, commit, placeInStep, replaceReconstruction } from './operations';
-import { noteOf } from './places';
-import { isSimulated, setByHand, stageObjectOf, undo, usePlan } from './plan';
+import { ageOf, standing } from './places';
+import { currentStage, isSimulated, setByHand, stageObjectOf, undo, usePlan } from './plan';
 import { hasUnsaved, save } from './sync';
 import { CHANGED, objectIn, startedOn, stepHere, type Shown } from './target';
 import { heldBy, recordFor } from './tissue';
@@ -302,24 +302,41 @@ const VERBS: Record<BooleanKind, string> = { union: 'Unite', subtract: 'Subtract
 const secondSurface = async ({ version_id, transform }: Shown): Promise<MeshData> =>
   inWorld(await session().meshes.load({ id: version_id, triangle_count: 0 }, 0), transform);
 /**
- * Says so, and is true, when two structures do not fit together: only one of them lies where it belongs, or nothing confirms that
- * of only one. What becomes of both would have the place of the first one, and nothing would tell any more that a part of it lies,
- * or was cut, somewhere else. In the second case, the user can go on with `anyway`.
+ * Says so, and is true, when two structures do not fit together, or nothing tells whether they do. What becomes of both would have
+ * the place of the first one, and nothing would tell any more that a part of it lies, or was cut, somewhere else. They fit when both
+ * are in the right place, belong to one series, or were both left behind. Where nothing is certain the user can go on with `anyway`,
+ * which is null when that was chosen.
  */
-function lieApart([first, other]: [StageObject, StageObject], verb: string, anyway: () => Promise<void>): boolean {
-  const places = [first, other].map(({ mesh_id, version_id }) => ({ name: findMesh(mesh_id)!.name, note: noteOf(findMesh(mesh_id)!, version_id) }));
-  for (const title of [ELSEWHERE, UNCONFIRMED]) {
-    const [off, more] = places.filter(({ note }) => note?.title === title);
-    if (!off || more) continue;
-    const { description } = off.note!;
-    if (title === ELSEWHERE) toast.warn(`“${off.name}” is not in the right place`, { description: `“${places.find((one) => one !== off)!.name}” is, so these two cannot be combined. ${description}`, durationMs: 12_000 });
-    else toast.warn(`“${off.name}” may not be in the right place`, {
-      description: `${description} The result would not show that any more.`, durationMs: 12_000,
-      action: { label: `${verb} anyway`, run: () => { setView({ selectedMesh: first.mesh_id }); void anyway(); } },
-    });
+function lieApart([first, other]: [StageObject, StageObject], verb: string, anyway: (() => Promise<void>) | null): boolean {
+  const places = [first, other].map(({ mesh_id, version_id }) => {
+    const { doubt, series } = standing(mesh_id, version_id);
+    // A series that is not aligned either does not hide that its surface was left behind.
+    const left = series === null ? ageOf(findMesh(mesh_id)!, version_id) : null;
+    return { name: findMesh(mesh_id)!.name, series, left, doubt: left ?? doubt };
+  });
+  const [a, b] = places;
+  const isOneLeft = !a.left !== !b.left;
+  if (!isOneLeft && (a.left || (!a.doubt === !b.doubt && (!a.doubt || a.series === b.series)))) return false;
+  const [off, more] = places.filter(({ left, doubt }) => (isOneLeft ? left : doubt?.title === ELSEWHERE));
+  if (off && !more) {
+    const on = off === a ? b : a;
+    toast.warn(`“${off.name}” is not in the right place`, { description: `“${on.name}” ${!on.doubt ? 'is' : on.doubt.title === UNCONFIRMED ? 'may lie elsewhere' : 'lies elsewhere'}, so these two cannot be combined. ${off.doubt!.description}`, durationMs: 12_000 });
     return true;
   }
-  return false;
+  if (!anyway) return false;
+  const { id, name } = currentStage();
+  const action = {
+    label: `${verb} anyway`,
+    run: () => {
+      if (currentStage().id !== id) return void toast.warn('Another step is shown now', { description: `Open “${name}” to combine these two there.` });
+      setView({ selectedMesh: finalId(first.mesh_id) });
+      void anyway();
+    },
+  };
+  if (a.doubt && b.doubt) toast.warn(`“${a.name}” and “${b.name}” may not fit together`, { description: `Neither is known to be in the right place, and they do not come from the same series. The result would say so only of “${a.name}”.`, durationMs: 12_000, action });
+  // The result keeps what is said of the first one.
+  else toast.warn(`“${(a.doubt ? a : b).name}” may not be in the right place`, { description: a.doubt ? a.doubt.description : `${b.doubt!.description} The result would not show that any more.`, durationMs: 12_000, action });
+  return true;
 }
 /**
  * Whether a combination belongs to the step and corrects no reconstruction: none has the tissue of two structures, or a shape that
@@ -330,7 +347,7 @@ export async function combineMeshes(otherId: string, kind: BooleanKind, anyway =
   const other = stageObjectOf(otherId);
   const otherName = findMesh(otherId)?.name;
   const first = stageObjectOf(view().selectedMesh ?? '');
-  if (!other || (first && !anyway && lieApart([first, other], VERBS[kind], () => combineMeshes(otherId, kind, true)))) return;
+  if (!other || (first && lieApart([first, other], VERBS[kind], anyway ? null : () => combineMeshes(otherId, kind, true)))) return;
   await change(kind === 'subtract' ? `Subtract ${otherName} from` : `${VERBS[kind]} ${otherName} with`, 'Combining', async (data) => {
     const second = await secondSurface(other);
     const mesh = await session().geometry.boolean(data, second, kind);
@@ -398,7 +415,7 @@ export async function mergeMeshes(otherId: string, anyway = false): Promise<void
   // The second structure goes: it becomes a part of the first one.
   if (other.locked) return sayLocked(other);
   const { object, data, start } = target;
-  if (!anyway && lieApart([object, other], 'Merge', () => mergeMeshes(otherId, true))) return;
+  if (lieApart([object, other], 'Merge', anyway ? null : () => mergeMeshes(otherId, true))) return;
   const [a, b] = [findMesh(object.mesh_id)!, findMesh(otherId)!];
   /** Writes one surface in place of both, into the step both were read in. */
   const join = async (label: string, mesh: MeshData, overlapping = false): Promise<void> => {

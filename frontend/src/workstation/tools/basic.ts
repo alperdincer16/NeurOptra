@@ -7,15 +7,16 @@ import { angleAt, dist, formatPoint, pathLength } from '@/lib/vec';
 import { gridOf } from '../engine/volume';
 import { session } from '../session';
 import { findMesh, findSeries, useCase } from '../state/case';
-import { finalId } from '../state/ids';
-import { changeStage, isSimulated, stageObjectOf } from '../state/plan';
+import { finalId, withFinalIds } from '../state/ids';
+import { changeStage, currentStage, isSimulated, planData, stageObjectOf, usePlan } from '../state/plan';
 import { newId, now } from '../state/plan-data';
+import { sayWhere, stageNow } from '../state/target';
 import { frameOf, setView, setWindow, view, windowOf } from '../state/view';
 import { isNamed, nameOf } from '../views/names';
 import { drawDot, drawPlate, drawText, SANS, strokeLine } from '../views/pane';
 import { redrawOverlays } from '../views/panes';
 import { takenOn } from './measured';
-import { DEEP_MM, SURFACE_PATHS, type Across } from './surface-path';
+import { DEEP_MM, SURFACE_PATHS, type Across, type Patch } from './surface-path';
 import { registerTool, type Tool, type ToolPointer } from './types';
 
 /** World position a click stands for: the slice point, or what is seen in 3D, a surface or the images drawn there. */
@@ -133,16 +134,25 @@ function stillUnder(under: Under): StageObject | null {
  */
 interface Draft {
   tool: string; points: Vec3[]; under: Under[]; on: 'slice' | '3d'; mesh: string | null; hover: Vec3 | null; drawn: number;
-  /** As long as something is read that the area depends on. An outline drawn in one go can be closed before that is there. */
-  reading?: Promise<void>; closed?: boolean;
+  /** As long as something is read that the area depends on: whether the case is still open when that is done */
+  reading?: Promise<boolean>;
 }
 let draft: Draft | null = null;
+/** Outlines that were closed before what their area depends on was there. Each one belongs to the step in which it was drawn, and is measured by itself. */
+const waiting: { points: Vec3[]; stageId: string }[] = [];
 export const cancelDraft = (): boolean => {
   if (!draft) return false;
   draft = null;
   redrawOverlays();
   return true;
 };
+
+/** Drops the last outline that is still waiting. */
+function giveUp(): boolean {
+  if (!waiting.pop()) return false;
+  redrawOverlays();
+  return true;
+}
 
 /** The point under the pointer and, in 3D, what it lies on. Null where the step has nothing to measure on. */
 function spot(p: ToolPointer): { at: Vec3; under: Under | null } | null {
@@ -169,11 +179,11 @@ function provenance(on: 'slice' | '3d', touched: StageObject[]): Provenance {
   if (on === 'slice') return { basis: 'original', source: 'image', mesh_version_ids: [] };
   return { basis: touched.some(isSimulated) ? 'simulated' : 'original', source: 'model', ...takenOn(touched) };
 }
-export function addMeasurement(type: MeasurementType, value: number, unit: MeasurementUnit, points: Vec3[], options: Provenance & { label?: string }): void {
+export function addMeasurement(type: MeasurementType, value: number, unit: MeasurementUnit, points: Vec3[], options: Provenance & { label?: string }, stageId = currentStage().id): void {
   const { label = '', ...rest } = options;
   const measurement: Measurement = { id: newId(), type, label, points, value, unit, created_at: now(), ...rest };
-  changeStage(`Measure ${formatMeasure(value, unit)}`, (stage) => ({ ...stage, measurements: [...stage.measurements, measurement] }));
-  setView({ selectedMeasurement: measurement.id });
+  changeStage(`Measure ${formatMeasure(value, unit)}`, (stage) => ({ ...stage, measurements: [...stage.measurements, measurement] }), { stageId });
+  if (stageId === currentStage().id) setView({ selectedMeasurement: measurement.id });
 }
 
 /** Area of a planar outline. */
@@ -194,6 +204,8 @@ const HINTS: Record<string, string> = {
   area: 'Click or drag around the region. Double-click or Enter closes it, Backspace removes the last point.',
 };
 
+const DRAWN = '#f2d06b';
+
 /** What an area is called that is not that of the surface inside its outline, and why it is not. */
 const ACROSS = 'Area straight across';
 const WHY: Record<Across, string> = {
@@ -203,15 +215,36 @@ const WHY: Record<Across, string> = {
   ring: 'This outline runs around the structure like a ring, or across the rim of a cavity',
 };
 
+/** Writes the area inside an outline into the step in which it was drawn. */
+function keepArea(patch: Patch | 'crosses' | null, from: Provenance, stageId: string): void {
+  if (!patch || patch === 'crosses') return void toast.info('Nothing was measured', { description: `The outline ${patch ? 'crosses itself' : 'encloses no part of the surface'}. Draw it again${patch ? ', with points closer together across furrows' : ''}.` });
+  if (patch.across) {
+    addMeasurement('image_area', outlineArea(patch.outline) / 100, 'cm²', patch.outline, { ...from, label: ACROSS }, stageId);
+    toast.info(ACROSS, { description: `${WHY[patch.across]}, so this is the area straight across it.` });
+  } else addMeasurement('surface_area', patch.areaMm2 / 100, 'cm²', patch.outline, from, stageId);
+}
+/** The same once everything is there that the area depends on. By then, the user can have gone on to anything else. */
+async function keepLater(reading: Promise<boolean>, enclosed: ReturnType<typeof SURFACE_PATHS.outlined>, points: Vec3[], from: Provenance): Promise<void> {
+  const { id: planId } = usePlan.getState().meta;
+  const mine = { points, stageId: currentStage().id };
+  waiting.push(mine);
+  const isOpen = await reading;
+  const at = waiting.indexOf(mine);
+  if (at < 0) return; // given up
+  waiting.splice(at, 1);
+  redrawOverlays();
+  if (!isOpen) return;
+  // A copy of a plan has the same steps.
+  const isThere = (planId === null || planId === usePlan.getState().meta.id) && planData().stages.some(({ id }) => id === mine.stageId);
+  if (!isThere) return void toast.info('Nothing was measured', { description: 'The step in which the outline was drawn was closed or deleted before the original surface was there. Draw the outline again.' });
+  // The surface can have been stored in the meantime.
+  keepArea(enclosed(), withFinalIds(from), mine.stageId);
+  sayWhere(stageNow(mine.stageId), mine.stageId);
+}
+
 function finish(): void {
   if (!draft) return;
-  const mine = draft;
-  if (mine.reading) {
-    if (!mine.closed) void mine.reading.then(() => { mine.closed = false; if (draft === mine) finish(); });
-    mine.closed = true;
-    return;
-  }
-  const { tool, points, on, mesh, under } = mine;
+  const { tool, points, on, mesh, under, reading } = draft;
   const touched = under.map(stillUnder);
   // An undo or another step in between: a number from points on a shape that is no longer shown would describe nothing.
   if (touched.includes(null)) {
@@ -227,12 +260,9 @@ function finish(): void {
     addMeasurement('path', pathLength(curve), 'mm', curve, p);
   } else if (tool === 'area' && points.length > 2) {
     if (on === '3d' && mesh) {
-      const patch = SURFACE_PATHS.patch(mesh, points);
-      if (!patch || patch === 'crosses') toast.info('Nothing was measured', { description: `The outline ${patch ? 'crosses itself' : 'encloses no part of the surface'}. Draw it again${patch ? ', with points closer together across furrows' : ''}.` });
-      else if (patch.across) {
-        addMeasurement('image_area', outlineArea(patch.outline) / 100, 'cm²', patch.outline, { ...p, label: ACROSS });
-        toast.info(ACROSS, { description: `${WHY[patch.across]}, so this is the area straight across it.` });
-      } else addMeasurement('surface_area', patch.areaMm2 / 100, 'cm²', patch.outline, p);
+      const enclosed = SURFACE_PATHS.outlined(mesh, points);
+      if (reading) void keepLater(reading, enclosed, points, p);
+      else keepArea(enclosed(), p, currentStage().id);
     } else addMeasurement('image_area', outlineArea(points) / 100, 'cm²', points, p);
   } else return;
   draft = null;
@@ -249,11 +279,11 @@ function preview(): string | null {
 function drawDraft(ctx: CanvasRenderingContext2D, project: (p: Vec3) => { x: number; y: number }): void {
   if (!draft) return;
   const points = (draft.hover ? [...draft.points, draft.hover] : draft.points).map(project);
-  strokeLine(ctx, points, '#f2d06b', { closed: draft.tool === 'area' && points.length > 2, dash: [5, 4] });
-  if (points.length <= 14) points.forEach((p) => drawDot(ctx, p.x, p.y, '#f2d06b', 3));
+  strokeLine(ctx, points, DRAWN, { closed: draft.tool === 'area' && points.length > 2, dash: [5, 4] });
+  if (points.length <= 14) points.forEach((p) => drawDot(ctx, p.x, p.y, DRAWN, 3));
   const text = preview();
   const last = points.at(-1);
-  if (text && last) drawPlate(ctx, text, last.x + 34, last.y - 16, '#f2d06b', true);
+  if (text && last) drawPlate(ctx, text, last.x + 34, last.y - 16, DRAWN, true);
 }
 
 for (const id of ['distance', 'angle', 'path', 'area']) {
@@ -269,12 +299,15 @@ for (const id of ['distance', 'angle', 'path', 'area']) {
         toast.info('This follows the surface of a structure', { description: 'A clip plane has cut through it here. Click on its surface, or measure on the slices.' });
         return true;
       }
-      if (draft?.closed) return true;
       if (!draft || draft.on !== p.on || draft.tool !== id) draft = { tool: id, points: [], under: [], on: p.on, mesh: p.on === '3d' ? (p.hit?.id ?? null) : null, hover: null, drawn: 0 };
       draft.drawn = 0;
       if (id === 'area' && draft.mesh && !draft.points.length) {
         const mine = draft;
-        mine.reading = SURFACE_PATHS.prepareOutline(draft.mesh)?.then((isOpen) => { mine.reading = undefined; if (!isOpen && draft === mine) draft = null; });
+        mine.reading = SURFACE_PATHS.prepareOutline(draft.mesh)?.then((isOpen) => {
+          mine.reading = undefined;
+          if (!isOpen && draft === mine) draft = null;
+          return isOpen;
+        });
       }
       // Picking the second point on another structure is fine for lines, but a path stays on one surface.
       if (strays(p)) return true;
@@ -286,7 +319,7 @@ for (const id of ['distance', 'angle', 'path', 'area']) {
     },
     move(p) {
       const found = spot(p);
-      if (!draft || draft.closed || !found) return;
+      if (!draft || !found) return;
       // Dragging draws freehand for outlines, and stretches the line for distances.
       if (id === 'area' || id === 'path') {
         const spacing = p.on === 'slice' ? (p.pane.plane()?.mmPerPixel ?? 1) * 4 : p.pane.projection().mmPerPixel(found.at) * 6;
@@ -305,26 +338,26 @@ for (const id of ['distance', 'angle', 'path', 'area']) {
       } else if (draft && id === 'area' && draft.drawn > 14) finish(); // drawn in one go; an outline of clicks is closed by the user
     },
     hover(p) {
-      if (!draft?.points.length || draft.closed) return;
+      if (!draft?.points.length) return;
       draft.hover = p.on === draft.on ? pointOf(p) : null;
       redrawOverlays();
     },
     key(event) {
       if (event.key === 'Enter') return finish(), true;
-      if (event.key === 'Backspace' && draft && !draft.closed) {
+      if (event.key === 'Backspace' && draft) {
         draft.points.pop();
         draft.under.pop();
         if (!draft.points.length) draft = null;
         redrawOverlays();
         return true;
       }
-      return event.key === 'Escape' && cancelDraft();
+      return event.key === 'Escape' && (cancelDraft() || giveUp());
     },
     drawSlice: (ctx, pane) => draft?.on === 'slice' && drawDraft(ctx, (p) => pane.toPane(p)),
     drawScene: (ctx, pane) => {
-      if (draft?.on !== '3d') return;
       const projection = pane.projection();
-      drawDraft(ctx, (p) => projection.project(p));
+      for (const { points, stageId } of waiting) if (stageId === currentStage().id) strokeLine(ctx, points.map((p) => projection.project(p)), DRAWN, { closed: true, dash: [5, 4] });
+      if (draft?.on === '3d') drawDraft(ctx, (p) => projection.project(p));
     },
   } satisfies Tool);
 }

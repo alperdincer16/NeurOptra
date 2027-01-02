@@ -283,14 +283,16 @@ def test_an_empty_database(run, tmp_path):
 
 
 def test_a_database_of_a_later_version(run, rt):
+    change = text("UPDATE alembic_version SET version_num = :number")
     with rt.db.write() as db:
-        db.execute(text("UPDATE alembic_version SET version_num = '9999'"))
+        number = db.scalar(text("SELECT version_num FROM alembic_version"))
+        db.execute(change, {"number": "9999"})
     try:
         status, _, problem = run("migrate")
         assert status == 1 and "newer version" in problem and "Traceback" not in problem
     finally:
-        with rt.db.write() as db:
-            db.execute(text("UPDATE alembic_version SET version_num = '0001'"))
+        with rt.db.write() as db:  # the tests that follow can have the same database
+            db.execute(change, {"number": number})
 
 
 def test_a_test_message(run):

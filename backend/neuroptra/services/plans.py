@@ -439,7 +439,16 @@ def copy_objects(db: Session, source_plan_id: str, plan: Plan, data: Data) -> Da
     copied = [item for item in versions if item.mesh_id in in_use and (item.id in used or item.id in fixed)]
     ids = {item.id: new_id() for item in (*kept, *copied)}
 
-    parents = {ids[mesh.id]: ids.get(mesh.parent_mesh_id or "", mesh.parent_mesh_id) for mesh in kept}
+    before = {mesh.id: mesh.parent_mesh_id for mesh in meshes}
+
+    def origin(mesh_id: str) -> str | None:
+        """What an object was cut from. One that the copy does not have goes with the other plan."""
+        parent = before[mesh_id]
+        while parent in before and parent not in ids:
+            parent = before[parent]
+        return ids.get(parent or "", parent)
+
+    parents = {ids[mesh.id]: origin(mesh.id) for mesh in kept}
     new_meshes = [
         clone(
             mesh,

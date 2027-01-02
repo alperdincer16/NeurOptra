@@ -237,6 +237,7 @@ two rounds another one then tried to refute every report.
 | 8 | The finished program in a browser, along the user guide; another reviewer repeated each report | 40 (of 40 reported) |
 | 9 | The same as in rounds 3 to 7 for the corrections from rounds 7 and 8, in three passes | 69 new ones |
 | 10 | The same for the last corrections from round 9; another reviewer tried to refute each report | 16 (of 17 reported) |
+| 11 | The same for the corrections from round 10 | 14 (of 15 reported) |
 
 The installation of a server had reviews of its own: one for security (10 defects) and one by a reader who followed
 the instructions as a beginner would (31 defects).

@@ -937,9 +937,10 @@ millimeters in the case, also for a structure that you scaled.
   that is inside out has to be repaired first.
 * Two structures are neither merged nor united, subtracted or intersected while only one of them is in the right
   place. The series of the other one was moved after its surface was made, or is not aligned. The message says
-  which one that is and what to do. Otherwise, nothing would show that a part of the result lies elsewhere. If
-  nothing confirms the place of one of them, such as an implant that was imported without a series, the tool asks
-  first.
+  which one that is and what to do. Otherwise, nothing would show that a part of the result lies elsewhere. Two
+  structures of one series fit together wherever that lies, but not if only one of them was made before it was
+  moved. If nothing confirms the place of one of them, such as an implant that was imported without a series, or
+  if the two belong to different series that are not aligned, the tool asks first.
 * **Repair** never opens a closed surface. Where it would have to, it leaves the surface as it is and says so.
   The message counts loose pieces that were removed, and says how far the rest of the surface moved.
 * **Rebuild closed** makes a surface watertight. It says how far the new surface over an opening lies from the
@@ -1435,7 +1436,7 @@ not listed.
 | **Distance** | `D` | A straight line between two points, on slices or on the model |
 | **Angle** | `A` | Three points; the second one is the corner |
 | **Path length** | | Click along a curve, and double-click to finish. On the model it follows the surface. |
-| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. An outline that encloses nothing of the surface is not measured. On the model, furrows and pits count with their walls. The surface area is given where the surface inside the outline closes. An outline around the widest place of a structure divides it in two, and you get the area of the smaller part. If the surface has an opening or an edge, goes deeper than 60 mm, folds back beneath itself (skin, bone and dura), or if the outline runs around the structure like a ring, for example around a neck or a vessel, around a part that is larger than the rest, or across the rim of a cavity, you get the **Area straight across** the outline instead, and a message says why. An outline that crosses itself is not measured; a small loop where you drew over its beginning is ignored. |
+| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. On a brain that a step has changed, the area can take a moment to appear; until then, the outline stays dashed. An outline that encloses nothing of the surface is not measured. On the model, furrows and pits count with their walls. The surface area is given where the surface inside the outline closes. An outline around the widest place of a structure divides it in two, and you get the area of the smaller part. If the surface has an opening or an edge, goes deeper than 60 mm, folds back beneath itself (skin, bone and dura), or if the outline runs around the structure like a ring, for example around a neck or a vessel, around a part that is larger than the rest, or across the rim of a cavity, you get the **Area straight across** the outline instead, and a message says why. An outline that crosses itself is not measured; a small loop where you drew over its beginning is ignored. |
 | **Probe** | `I` | The value of the image and the position under the pointer |
 | **Note** | `N` | A text that is attached to a point |
 

@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
-import type { Measurement, Mesh, StageObject, Vec3 } from '@/lib/api/types';
+import type { Measurement, Mesh, Plan, StageObject, Vec3 } from '@/lib/api/types';
 import { IDENTITY } from '@/lib/vec';
 import { useCase } from '../state/case';
 import { noteFinalIds, remapIds } from '../state/ids';
-import { changeStage, currentStage, openPlan, undo } from '../state/plan';
+import { changeData, changeStage, currentStage, openPlan, planData, undo } from '../state/plan';
+import { insertStage, removeStage } from '../state/plan-data';
 import { cancelDraft } from './basic';
 import { measuredOn } from './measured';
 import { SURFACE_PATHS } from './surface-path';
@@ -243,57 +244,95 @@ describe('what a measurement in 3D was taken on', () => {
     };
     it('gives the area of the surface inside it', () => {
       const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
-      const patch = vi.spyOn(SURFACE_PATHS, 'patch').mockReturnValue({ areaMm2: 798, outline: OUTLINE });
+      const patch = vi.spyOn(SURFACE_PATHS, 'outlined').mockReturnValue(() => ({ areaMm2: 798, outline: OUTLINE }));
       draw();
       expect(last()).toMatchObject({ type: 'surface_area', value: 7.98, label: '', points: OUTLINE });
       expect(info).not.toHaveBeenCalled();
       patch.mockRestore();
     });
 
-    it('waits for the reconstructed surface if the area depends on it, and takes no more points then', async () => {
-      const patch = vi.spyOn(SURFACE_PATHS, 'patch').mockReturnValue({ areaMm2: 798, outline: OUTLINE });
-      const area = tool('area');
+    describe('whose area depends on a surface that is still being read', () => {
       const read: ((isOpen: boolean) => void)[] = [];
-      const prepare = vi.spyOn(SURFACE_PATHS, 'prepareOutline').mockImplementation(() => new Promise((resolve) => void read.push(resolve)));
-      const answer = async (isOpen: boolean) => { read.at(-1)!(isOpen); await new Promise((resolve) => setTimeout(resolve)); };
-      draw();
-      area.key!({ key: 'Enter' } as KeyboardEvent);
-      area.down!(on3d('brain', [90, 90, 90]));
-      area.move!(on3d('brain', [95, 90, 90]), 5, 5);
-      area.key!({ key: 'Backspace' } as KeyboardEvent);
-      expect([patch.mock.calls.length, currentStage().measurements.length]).toEqual([0, 0]);
-      await answer(true);
-      expect(patch.mock.calls).toEqual([['brain', OUTLINE]]);
-      expect(currentStage().measurements).toHaveLength(1);
+      beforeEach(() => {
+        read.length = 0;
+        vi.spyOn(toast, 'info').mockImplementation(() => undefined);
+        vi.spyOn(SURFACE_PATHS, 'outlined').mockImplementation((_mesh, points) => () => ({ areaMm2: points.length * 100, outline: points }));
+        vi.spyOn(SURFACE_PATHS, 'prepareOutline').mockImplementation(() => new Promise((resolve) => void read.push(resolve)));
+      });
+      afterEach(() => vi.restoreAllMocks());
+      const answer = async (isOpen = true) => { read.splice(0).forEach((arrived) => arrived(isOpen)); await new Promise((resolve) => setTimeout(resolve)); };
+      const areas = () => planData().stages.map((stage) => stage.measurements.map((m) => m.value));
+      const press = (key: string) => tool('area').key!({ key } as KeyboardEvent);
 
-      // Given up in the meantime, by the user or because the case was left
-      draw();
-      area.key!({ key: 'Escape' } as KeyboardEvent);
-      await answer(true);
-      draw();
-      await answer(false);
-      expect([patch.mock.calls.length, currentStage().measurements.length]).toEqual([1, 1]);
+      it('is measured as soon as that is there, and the next one can be drawn meanwhile', async () => {
+        draw();
+        for (const point of OUTLINE.slice(1)) tool('area').down!(on3d('skull', point));
+        press('Enter');
+        // Choosing the next tool gives up only what is not closed yet.
+        tool('area').down!(on3d('brain', OUTLINE[0]));
+        tool('area').deactivate!();
+        expect(areas()).toEqual([[]]);
+        await answer();
+        expect(areas()).toEqual([[4, 3]]);
+        expect(toast.info).not.toHaveBeenCalled();
+      });
 
-      // Read before the outline is closed: nothing to wait for
-      for (const point of OUTLINE) area.down!(on3d('brain', point));
-      await answer(true);
-      area.key!({ key: 'Enter' } as KeyboardEvent);
-      expect(currentStage().measurements).toHaveLength(2);
-      expect(prepare).toHaveBeenCalledTimes(4);
-      patch.mockRestore();
-      prepare.mockRestore();
+      it('has nothing to wait for when that is there before it is closed', async () => {
+        for (const point of OUTLINE) tool('area').down!(on3d('brain', point));
+        await answer();
+        press('Enter');
+        expect(areas()).toEqual([[4]]);
+      });
+
+      it('is given up with Escape, or when the case is left', async () => {
+        draw();
+        expect(press('Escape')).toBe(true);
+        await answer();
+        draw();
+        await answer(false);
+        expect(areas()).toEqual([[]]);
+        expect(toast.info).not.toHaveBeenCalled();
+        expect(press('Escape')).toBe(false);
+      });
+
+      it('belongs to the step in which it was drawn, whichever one is shown by then', async () => {
+        const { id } = currentStage();
+        draw();
+        changeData('Add step', (data) => insertStage(data, id, 'Resection', 'custom'));
+        changeStage('Resection', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === 'brain' ? { ...o, version_id: 'brain-resected' } : o)) }));
+        await answer();
+        expect(areas()).toEqual([[4], []]);
+        expect(planData().stages[0].measurements[0]).toMatchObject({ type: 'surface_area', mesh_version_ids: ['brain-v1'] });
+        expect(toast.info).toHaveBeenCalledExactlyOnceWith(`The change was made in “${planData().stages[0].name}”`, { description: 'That is the step the tool was started in.' });
+      });
+
+      it('goes into no other plan, also into none with the same steps, and into no step that is gone', async () => {
+        const plan = (id: string, data = planData()) => openPlan({ id, name: id, description: null, approach: null, revision: 1, is_preferred: false, data: structuredClone(data), updated_at: '' } as unknown as Plan, MESHES);
+        plan('first');
+        draw();
+        plan('copy');
+        await answer();
+        expect(areas()).toEqual([[]]);
+        const { id } = currentStage();
+        changeData('Add step', (data) => insertStage(data, id, 'Resection', 'custom'));
+        draw();
+        changeData('Delete step', (data) => removeStage(data, currentStage().id));
+        await answer();
+        expect(areas()).toEqual([[]]);
+        expect(vi.mocked(toast.info).mock.calls.map(([title]) => title)).toEqual(['Nothing was measured', 'Nothing was measured']);
+      });
     });
 
     it('gives the area straight across it where that of the surface cannot be told, under its own name and with the reason', () => {
       const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
-      const patch = vi.spyOn(SURFACE_PATHS, 'patch');
+      const patch = vi.spyOn(SURFACE_PATHS, 'outlined');
       for (const [across, why] of [
         ['open', 'The surface inside this outline has an opening or an edge, or it goes on beside the outline'],
         ['deep', 'The surface inside this outline goes deeper than 60 mm'],
         ['folded', 'The surface inside this outline folds back beneath itself'],
         ['ring', 'This outline runs around the structure like a ring, or across the rim of a cavity'],
       ] as const) {
-        patch.mockReturnValue({ outline: OUTLINE, across });
+        patch.mockReturnValue(() => ({ outline: OUTLINE, across }));
         draw();
         expect(last()).toMatchObject({ type: 'image_area', label: 'Area straight across', unit: 'cm²', points: OUTLINE, source: 'model' });
         expect(last().value).toBeCloseTo(Math.hypot(600, 50, 75) / 100, 5);
@@ -304,9 +343,9 @@ describe('what a measurement in 3D was taken on', () => {
 
     it('measures nothing where it encloses nothing of the surface, or crosses itself', () => {
       const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
-      const patch = vi.spyOn(SURFACE_PATHS, 'patch');
+      const patch = vi.spyOn(SURFACE_PATHS, 'outlined');
       for (const [found, why] of [[null, 'encloses no part of the surface. Draw it again.'], ['crosses', 'crosses itself. Draw it again, with points closer together across furrows.']] as const) {
-        patch.mockReturnValue(found);
+        patch.mockReturnValue(() => found);
         expect(draw()).toBe(true);
         expect(currentStage().measurements).toEqual([]);
         expect(info).toHaveBeenLastCalledWith('Nothing was measured', { description: `The outline ${why}` });

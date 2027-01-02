@@ -22,7 +22,7 @@ from neuroptra.imaging.geometry import (
     same_grid,
     spacing_of,
 )
-from neuroptra.imaging.naming import clean_description, parts_in, sides_in
+from neuroptra.imaging.naming import clean_description, parts_in, sides_in, with_sides_only
 from neuroptra.imaging.nifti import Label, RawImage
 from neuroptra.imaging.types import (
     ANATOMICAL,
@@ -214,7 +214,7 @@ def display_name(name: str, structure: str, deidentify: bool, fallback: str) -> 
         return re.sub(r"[_\s]+", " ", name).strip()[:120] or fallback
     sides = sides_in(name, _tells_a_structure)
     if structure == "custom":
-        shown = clean_description(without_number_sign(name))
+        shown = with_sides_only(clean_description(without_number_sign(name)), sides)
         words = shown.lower().split()
         if set(words) <= _SAYS_NOTHING | _SIDES:  # "left" alone does not tell what lies there
             shown, words = fallback, []

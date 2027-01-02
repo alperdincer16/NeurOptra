@@ -240,6 +240,22 @@ def test_a_branch_departs_from_a_stage(alice, surgery):
     assert twin["parent_plan_id"] is None and len(twin["data"]["stages"]) == 3
 
 
+def test_a_part_of_a_part_keeps_its_origin_in_a_copied_plan(alice, surgery):
+    """Also when the part that it was cut from is in no step any more, and then goes with the first plan."""
+    case, anatomy, resected, _, plan = surgery
+    made = {"origin": "simulation", "plan_id": plan["id"]}
+    half = alice.mesh(case, name="Half", parent_mesh_id=anatomy["id"], **made)
+    quarter = alice.mesh(case, name="Quarter", parent_mesh_id=half["id"], **made)
+    chip = alice.mesh(case, name="Chip", parent_mesh_id=quarter["id"], **made)
+    shown = stage(2, *((item, item["original_version"]) for item in (quarter, chip)))
+    plan = save(alice, plan, data=plan_with(stage(1, (anatomy, resected)), shown))
+    twin = alice.post(f"/plans/{plan['id']}/duplicate", {"name": "Twin"}, 201).json()
+    copies = [item["mesh_id"] for item in twin["data"]["stages"][1]["objects"]]
+    alice.delete(f"/plans/{plan['id']}?revision={plan['revision']}")
+    parents = [alice.get(f"/meshes/{mesh_id}").json()["parent_mesh_id"] for mesh_id in copies]
+    assert parents == [anatomy["id"], copies[0]]
+
+
 def test_deleting_a_plan_takes_its_objects_along(alice, surgery, rt):
     case, anatomy, resected, flap, plan = surgery
     branch = alice.post(f"/plans/{plan['id']}/branch", {"name": "Branch"}, 201).json()

@@ -184,14 +184,25 @@ export type Across = 'open' | 'deep' | 'folded' | 'ring';
 export type Patch = { outline: Vec3[]; areaMm2: number; across?: undefined } | { outline: Vec3[]; across: Across };
 
 /**
+ * What an outline encloses of a surface as the step shows it now, also when the answer is taken later: what `prepareOutline`
+ * reads can still be on its way, and the user can have gone on to another step.
+ */
+export function outlined(meshId: string, points: Vec3[]): () => Patch | 'crosses' | null {
+  const surface = surfaceOf(meshId);
+  if (!surface || points.length < 3) return () => null;
+  const drawn = follow(meshId, points, true);
+  const tissue = tissueOf(findMesh(meshId)?.structure ?? '');
+  const compared = isSimulated(stageObjectOf(meshId)!) ? reconstructed(meshId) : null;
+  return () => patchOf(surface, drawn, tissue, compared);
+}
+export const patch = (meshId: string, points: Vec3[]): Patch | 'crosses' | null => outlined(meshId, points)();
+/**
  * The surface are the triangles reached from the outline on the inside without crossing the "fence"
  * that goes down from it to a point below it. Triangles on the fence count by the share that lies inside.
+ * `compared`: the reconstructions of a surface that a step has changed
  */
-export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null {
-  const surface = surfaceOf(meshId);
-  if (!surface || points.length < 3) return null;
+function patchOf(surface: Surface, drawn: Vec3[], tissue: ReturnType<typeof tissueOf>, compared: string[] | null): Patch | 'crosses' | null {
   const around = (line: Vec3[]): Vec3 => { const o = centroid(line); return line.reduce((sum, p, i) => add(sum, cross(sub(p, o), sub(line[(i + 1) % line.length], o))), [0, 0, 0] as Vec3); };
-  const drawn = follow(meshId, points, true);
   // Loops that run the other way take away from the sum over the sides. Around a neck it is the normals that cancel out.
   const facing = centroid(drawn.map((p) => surface.closest(p).normal));
   const outline = untangled(drawn, normalize(norm(facing) > 0.3 ? facing : around(drawn)));
@@ -211,9 +222,8 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
     const leaves = surface.leaves(along(lerp(transformPoint(surface.toLocal, point), middle, 0.001), outwards[i], -0.05), axis, reach);
     return !leaves.length || !leaves.every(Boolean);
   };
-  const tissue = tissueOf(findMesh(meshId)?.structure ?? '');
   // As long as the outline runs where no step has changed it. What a step has opened can have a cavity, which goes on beyond an outline as well.
-  const isUnchanged = (): boolean => !isSimulated(stageObjectOf(meshId)!) || reconstructed(meshId).some((id) => {
+  const isUnchanged = (): boolean => !compared || compared.some((id) => {
     const from = session().meshes.peek(id);
     if (!from || from.preview) return false;
     const bvh = bvhOf(from.data, from.gpu.prepared);
@@ -376,4 +386,4 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
   const hasCavities = ['skin', 'bone', 'dura'].includes(tissue);
   return hasCavities && view.roofMm2 > view.areaMm2 * SPECK ? { outline, across: 'folded' } : { outline, areaMm2: view.areaMm2 };
 }
-export const SURFACE_PATHS = { follow, patch, prepareOutline };
+export const SURFACE_PATHS = { follow, outlined, prepareOutline };

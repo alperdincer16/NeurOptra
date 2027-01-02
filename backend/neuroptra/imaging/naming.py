@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Container
+from collections.abc import Callable, Container, Iterable
 from itertools import pairwise
 
 from neuroptra.imaging.types import Sequence_
@@ -308,6 +308,7 @@ _NOT_BEHIND = frozenset({"no", "not", "0", "excluded", "removed"})
 _HYPHEN = re.compile(r"[-\u2010-\u2015\u2212]+(?![ivx]+(?![a-z]))", re.IGNORECASE)
 # They join two words and say nothing when one of these was left out
 _JOINING = frozenset({"of", "and"})
+_BEFORE_A_WORD = frozenset({"no", "not", "non", "with", "without", "wo", "before", "after"})
 # A "not" before one of these is said of the word behind it: "not in frontal lobe"
 _BETWEEN = _JOINING | {"in", "at", "on", "the", "a", "near", "within", "into", "involving", "reaching"}
 # Tracts, vessels and areas. Not the optic radiation and the basilar and vertebral artery: with an initial
@@ -422,7 +423,7 @@ _THAT_MOVES = re.compile(
 )
 _SHOWS_A_TASK = re.compile(
     r"(?<![a-z])(?:(?:rs|rt|[rt])?f-?mri|bold|ep2d|epi(?![a-z])|motor|sensor[iy]|somato|activation|task|tapping"
-    r"|clench|vs(?![a-z])|versus|rest(?![a-z])|[zt]stat|[zt]map|spm)",
+    r"|clench|vs(?![a-z])|versus|rest(?![a-z])|[zt][\s_-]?(?:stat|map)|spm)",
     re.IGNORECASE,
 )
 # "R=2", "GRAPPA R 2", "R/O", which means "rule out", and "rt-fMRI", in real time
@@ -508,8 +509,7 @@ def _read(text: str) -> tuple[list[str], list[bool]]:
     told = [word in _SAFE_WORDS for word in plain]
     for index, pair in enumerate(pairwise(plain)):
         if _SAFE_PAIRS.fullmatch(" ".join(pair)):
-            # Whether a letter is a side is for ``sides_in`` to tell: that of "Kern L AF R" can be an initial
-            told[index], told[index + 1] = (word not in _LETTERS for word in pair)
+            told[index] = told[index + 1] = True
     return words, told
 
 
@@ -547,25 +547,35 @@ def clean_name(text: str, most: int = _LONGEST, *, activation: bool = False) -> 
     Of a name with more than ``most`` characters the last words go that are no side. In the name of an
     ``activation`` map "Foot_L" is a part of the body, and not a person.
     """
-    shown = clean_description(text)
     moves = activation or _SHOWS_A_TASK.search(text)
     words = _OF_A_TASK.pattern + (f"|{_THAT_MOVES.pattern}" if moves else "")
     sides = sides_in(text, lambda word: re.fullmatch(words, word, re.IGNORECASE) is not None, strict=True)
+    shown = with_sides_only(clean_description(text), sides)
     sides = [side for side in sides if side.lower() not in shown.lower().split()]
     end = f", {' and '.join(sides)}" if shown and sides else ""
     return _shortened(shown, most - len(end)) + end
 
 
+def with_sides_only(shown: str, sides: Iterable[str]) -> str:
+    """A description whose letters, as in "AF L", tell just these sides. Otherwise one of them may be an
+    initial, as in "Kern L AF R", and it comes back without any."""
+    words = shown.lower().split()
+    there = {_LETTERS[word] for word in words if word in _LETTERS}
+    told = {(_WHOLE | _LETTERS)[side.lower()] for side in sides}
+    if there == told - {_WHOLE[word] for word in words if word in _WHOLE}:
+        return shown
+    return " ".join(word for word in shown.split() if word.lower() not in _LETTERS)
+
+
 def _shortened(shown: str, most: int) -> str:
-    """Leaves out the last words, but no side, and no "without" of which the rest is missing."""
-    opening = _JOINING | {"no", "not", "with", "without", "before", "after"}
+    """Leaves out the last words, but no side, and nothing that belongs together like "without contrast"."""
     words = shown.split()
     while len(" ".join(words)) > most:
-        last = max((i for i, word in enumerate(words) if word.lower() not in _WHOLE), default=len(words) - 1)
-        del words[last]
-        while last and words[last - 1].lower() in opening:
-            last -= 1
-            del words[last]
+        bound = {at for i, word in enumerate(words) if word.lower() in _BEFORE_A_WORD for at in (i, i + 1)}
+        loose = [i for i, word in enumerate(words) if i not in bound and word.lower() not in _WHOLE]
+        del words[loose[-1] if loose else -1]
+    while words and words[-1].lower() in _JOINING:
+        words.pop()
     return " ".join(words)
 
 
