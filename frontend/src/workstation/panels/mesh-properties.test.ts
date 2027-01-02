@@ -83,7 +83,7 @@ const REVIEWED = { segmentation_id: 'mask', review_status: 'approved' as const, 
 /** A version that a person made of the tumor, as the server has it. It is the current one. */
 const corrected = (more: Partial<MeshVersion> = {}): Partial<Mesh> => {
   const version = { ...VERSION, id: 'tumor-v2', number: 2, kind: 'edited' as const, label: 'Smooth', deviation: { max_mm: 0.6, mean_mm: 0.1, tolerance_mm: 1 }, ...more };
-  return { current_version: version, reconstruction_ids: [VERSION.id, version.id] };
+  return { current_version: version, left_behind_ids: [], reconstruction_ids: [VERSION.id, version.id] };
 };
 
 /** A tumor that is selected, in a case of this person or one that is shared with them */
@@ -149,6 +149,15 @@ describe('where a surface comes from', () => {
     await open({ source_edited_fraction: 0.55 });
     useCase.setState((s) => ({ meshes: s.meshes.map((mesh) => ({ ...mesh, ...corrected() })) }));
     expect(share(read())).toBeUndefined();
+  });
+  it('is another place than that of the surface which the case has by now, once the series was moved in between', async () => {
+    await open();
+    const again = (left_behind_ids: string[]) => useCase.setState((s) => ({ meshes: s.meshes.map((mesh) => ({ ...mesh, ...corrected(), left_behind: false, left_behind_ids })) }));
+    again([]);
+    expect(read()).not.toContain('Not in the right place');
+    again(['tumor-v1']);
+    expect(read()).toContain('Not in the right place Its series was moved after it was made or imported, so it lies where the series lay before. The case has another surface by now, which was made where the series lies.');
+    expect(buttons('Use the current surface')).toHaveLength(1);
   });
   it('has a badge that is about the segmentation, and does not call the surface edited', async () => {
     await open({ source_method: 'edited' });

@@ -9,9 +9,9 @@ import type { Measurement, Mesh, MeshVersion, PlanData, PlanStage } from '@/lib/
 import { IDENTITY } from '@/lib/vec';
 import { session } from '../session';
 import { findMesh } from './case';
-import { dropStructure, putMeshes, uploaded } from './corrections';
+import { dropStructure, putMeshes } from './corrections';
 import { finalId } from './ids';
-import { applyIds, localVersions, usePlan, type VersionInfo } from './plan';
+import { applyIds, localVersions, uploaded, usePlan, type VersionInfo } from './plan';
 import { newId, referencedIds } from './plan-data';
 import { heldBy, noteVersions } from './tissue';
 

@@ -10,7 +10,7 @@ import { markupOf, wordsOf } from './panel.fixtures';
 
 vi.mock('../hooks', async (original) => ({ ...(await original<typeof import('../hooks')>()), useMeshes: () => ({ error: () => null, peek: () => null }), useImages: () => ({ state: () => null, peek: () => null }) }));
 
-const mesh = (id: string, name: string, more: Partial<Mesh> = {}): Mesh => ({ id, name, group: 'Brain', structure: id, origin: 'imaging', source_method: 'automated', review_status: 'approved', segmentation_id: `${id}-mask`, original_version: { id: `${id}-v1` }, current_version: { id: `${id}-v1` }, reconstruction_ids: [`${id}-v1`], ...more }) as unknown as Mesh;
+const mesh = (id: string, name: string, more: Partial<Mesh> = {}): Mesh => ({ id, name, group: 'Brain', structure: id, origin: 'imaging', source_method: 'automated', review_status: 'approved', segmentation_id: `${id}-mask`, original_version: { id: `${id}-v1` }, current_version: { id: `${id}-v1` }, left_behind_ids: [], reconstruction_ids: [`${id}-v1`], ...more }) as unknown as Mesh;
 const info = (key: string, group: string, region: StructureInfo['region'] = 'cranial') => ({ key, group, region, label: key }) as StructureInfo;
 function show(meshes: Mesh[]): string {
   useCase.setState({ meshes, readOnly: false });
@@ -75,6 +75,11 @@ describe('the marks of a structure', () => {
     expect(at(list)).not.toMatch(/Not aligned|Out of date/);
     expect(at(list, apart)).toContain('aria-label="Not aligned"');
     expect(at([mesh('skull', 'Skull', { outdated: true })])).toContain('aria-label="Out of date"');
+  });
+  it('say it of an earlier surface that the plan still shows, and of a piece of one, although the case has another one in the right place', () => {
+    const again = (left_behind_ids: string[]) => mesh('skull', 'Skull', { left_behind: false, left_behind_ids, current_version: { id: 'skull-v2' } as Mesh['current_version'] });
+    expect(at([again([]), flap])).not.toContain('Out of date');
+    expect(at([again(['skull-v1']), flap]).split('aria-label="Out of date"')).toHaveLength(3);
   });
   it('are those of the structure it was cut from, for a piece that a step has made', () => {
     expect(at([mesh('skull', 'Skull', { outdated: true, source_method: 'estimated' }), flap]).split('aria-label="Out of date"')).toHaveLength(3);

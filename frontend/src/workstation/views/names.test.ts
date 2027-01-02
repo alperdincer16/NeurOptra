@@ -149,7 +149,7 @@ describe('names beside the model', () => {
 });
 
 describe('names in the 3D view', () => {
-  const mesh = (id: string, name: string, more: Partial<Mesh> = {}) => ({ id, name, origin: 'imaging', source_method: 'automated', original_version: { id: `${id}-v1` }, current_version: { id: `${id}-v1` }, reconstruction_ids: [`${id}-v1`], ...more }) as unknown as Mesh;
+  const mesh = (id: string, name: string, more: Partial<Mesh> = {}) => ({ id, name, origin: 'imaging', source_method: 'automated', original_version: { id: `${id}-v1` }, current_version: { id: `${id}-v1` }, left_behind_ids: [], reconstruction_ids: [`${id}-v1`], ...more }) as unknown as Mesh;
   const scene = [ball('tumor', [-20, 0, 0], 10), ball('ventricle', [25, 0, 0], 10), ball('inside', [25, 0, 0], 4)];
   const object = (id: string, version = `${id}-v1`) => ({ mesh_id: id, version_id: version, transform: IDENTITY }) as unknown as StageObject;
   const pane = (more: Partial<NamedPane> = {}): NamedPane => ({ width: WIDTH, height: HEIGHT, resting: true, source: null, items: () => scene, objects: () => scene.map(({ id }) => object(id)), volume: () => null, ...more });

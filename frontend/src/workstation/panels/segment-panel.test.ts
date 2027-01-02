@@ -464,7 +464,7 @@ describe('building a surface', () => {
   });
 
   it('again is left to the owner who keeps the surface, and waits for a step that has it locked', async () => {
-    const mesh = { id: 'skull', name: 'Skull', structure: 'skull', group: '', origin: 'segmentation', color: '#ffffff', opacity: 1, current_version: { id: 'skull-v1', quality: { built_from: { segmentation_version: 1 } } }, reconstruction_ids: ['skull-v1'] } as unknown as Mesh;
+    const mesh = { id: 'skull', name: 'Skull', structure: 'skull', group: '', origin: 'segmentation', color: '#ffffff', opacity: 1, current_version: { id: 'skull-v1', quality: { built_from: { segmentation_version: 1 } } }, left_behind_ids: [], reconstruction_ids: ['skull-v1'] } as unknown as Mesh;
     await open({ skull: filled(FIRST) });
     putSegmentation({ ...row('skull')!, mesh_id: mesh.id });
     const shows = (change: Partial<Mesh>, permission: Case['permission'], locked = false): void => {

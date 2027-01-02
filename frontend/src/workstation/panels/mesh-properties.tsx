@@ -3,13 +3,14 @@
 import clsx from 'clsx';
 import { Boxes, Check, Focus, Lock, LockOpen, Undo2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Badge, Banner, Button, ColorPicker, Datum, IconButton, KindBadge, MethodBadge, NumberField, ReviewBadge, Section, SelectField, Segmented, Slider, Spinner, Switch, Tooltip } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Mesh, MeshVersion, StageObject } from '@/lib/api/types';
 import { formatArea, formatCount, formatDateTime, formatMm, formatPercent, formatRelative, formatVolume } from '@/lib/format';
 import { IDENTITY, isIdentity } from '@/lib/vec';
 import { useMeshes } from '../hooks';
-import { LEFT_BEHIND } from '../state/alignment';
+import { LEFT_BEHIND, placeNote } from '../state/alignment';
 import { materialOf } from '../state/anatomy';
 import { isReserved, OWNER_ONLY, putMesh, useCase } from '../state/case';
 import { useEdit } from '../state/edit';
@@ -22,6 +23,7 @@ import {
 } from '../state/mesh-tools';
 import { baseVersion, canCorrect, meshOptions, useBusy } from '../state/operations';
 import { currentSurfaceFor, focusOn, reserveMesh, setLocked, setObject, takeCurrentSurface, toggleIsolate } from '../state/objects';
+import { sourceOf } from '../state/places';
 import { changeData, isSimulated, localVersions, stageObjectOf, usePlan, useStage } from '../state/plan';
 import { referencedIds } from '../state/plan-data';
 import { whyNotChange, whyNotCorrect } from '../state/protected';
@@ -80,6 +82,11 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
   const mask = useCase((s) => s.segmentations.find((m) => m.id === mesh.segmentation_id));
   const review = reviewOf(mesh, mask, { base, simulated, another, loaded: !!meshes.exact(object.version_id) });
   const replaced = usePlan(() => currentSurfaceFor(mesh.id) !== null);
+  // The case can have a surface in the right place while this step shows one that is not, or a piece of one.
+  const behind = useCase(useShallow((s) => {
+    const source = sourceOf(mesh, object.version_id);
+    return source.left_behind && !mesh.left_behind ? placeNote(mesh, source, s.segmentations, s.series) : null;
+  }));
   const edited = another ? null : mesh.source_edited_fraction;
   const method = mesh.origin === 'simulation' ? null : methodBehind(mesh, object);
   const editing = useView((s) => s.mode === 'edit'); // the reason for a lock stands in place of the tools then
@@ -100,6 +107,7 @@ function Overview({ mesh, object, readOnly, stored }: { mesh: Mesh; object: Stag
       {typeof edited === 'number' && <p className="mb-2 text-xs text-dim">Built from a segmentation that was edited by hand ({edited < 0.01 ? 'less than 1%' : formatPercent(edited)} of the voxels)</p>}
       {mesh.outdated && !mesh.segmentation_id && <div className="mb-2"><Banner tone="warn" title="Not in the right place">{LEFT_BEHIND}{mesh.origin === 'imported' && ' Import it again.'}</Banner></div>}
       {mesh.outdated && mesh.segmentation_id && <div className="mb-2"><Banner tone="warn" title="Out of date" action={<Button size="sm" onClick={() => { chooseMode('segment'); setView({ selectedSegmentation: mesh.segmentation_id }); }}>Open mask</Button>}>The mask was changed, or its series was moved, after this surface was made. Create the surface again to bring both together.</Banner></div>}
+      {behind && <div className="mb-2"><Banner tone="warn" title={behind.title}>{behind.description}</Banner></div>}
       {error && <div className="mb-2"><Banner tone="danger" title="Surface not loaded">{error}</Banner></div>}
       <SizeTable now={size} original={original} examined={isExamined(size, version) && !!first && isExamined(original, first)} simulated={simulated} state={object.flap ? (flat ? ' before folding' : ' as folded') : ''} />
       {sizeNotes(size, version).map(({ text, warn }) => <p key={text} className={clsx('mt-1 text-xs', warn ? 'text-warn' : 'text-dim')}>{text}</p>)}

@@ -63,7 +63,7 @@ describe('how the voxels of a structure were found', () => {
   const version = (id: string, method: SegmentationMethod) => ({ id, triangle_count: 20, quality: { built_from: { method } } });
   /** The skull was estimated, corrected on the slices and built again. The plan began with the estimate. */
   const skull = (source_method: SegmentationMethod, more: Partial<Mesh> = {}) =>
-    ({ origin: 'imaging', source_method, original_version: version('skull-v1', 'estimated'), current_version: version('skull-v3', source_method), reconstruction_ids: ['skull-v1', 'skull-v2', 'skull-v3'], ...more }) as unknown as Partial<Mesh>;
+    ({ origin: 'imaging', source_method, original_version: version('skull-v1', 'estimated'), current_version: version('skull-v3', source_method), left_behind_ids: [], reconstruction_ids: ['skull-v1', 'skull-v2', 'skull-v3'], ...more }) as unknown as Partial<Mesh>;
   const open = (meshes: Record<string, Partial<Mesh>>) => openBench(Object.fromEntries(Object.keys(meshes).map((id) => [id, icosphere(10, 1)])), { meshes });
   const shown = (id: string) => currentStage().objects.find((o) => o.mesh_id === id)!;
   beforeEach(resetBench);
@@ -80,7 +80,7 @@ describe('how the voxels of a structure were found', () => {
   });
 
   it('holds for what a step has changed or made of it, and for a correction that is not stored yet', async () => {
-    const flap = { origin: 'simulation', source_method: null, parent_mesh_id: 'skull', reconstruction_ids: [] } as Partial<Mesh>;
+    const flap = { origin: 'simulation', source_method: null, parent_mesh_id: 'skull', left_behind_ids: [], reconstruction_ids: [] } as Partial<Mesh>;
     await open({ skull: skull('edited'), flap });
     expect(isEstimated('flap', shown('flap'))).toBe(false);
     localVersions.set('local-1', { mesh_id: 'skull', kind: 'edited', label: 'Smoothed', parent: 'skull-v3' } as never);

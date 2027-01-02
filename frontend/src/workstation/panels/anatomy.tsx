@@ -14,6 +14,7 @@ import { alignmentWarning, placeNote, tractNote } from '../state/alignment';
 import { SEE_THROUGH, tissueOf } from '../state/anatomy';
 import { fromImages, isReserved, OWNER_ONLY, useCase, whyNotDelete } from '../state/case';
 import { isEstimated } from '../state/kept';
+import { sourceOf } from '../state/places';
 import { changeData, changeStage, isSimulated, usePlan, useStage } from '../state/plan';
 import {
   deleteFromCase, duplicateObject, focusOn, preferTrajectory, regroupMesh, removeObject, removeTrajectory, renameMesh, selectMesh, setLocked, setObject, setVisible, toggleIsolate, updateTrajectory,
@@ -307,7 +308,7 @@ function StructureRow({ mesh, object }: { mesh: Mesh; object: StageObject }) {
   const failed = meshes.error(object.version_id);
   const simulated = isSimulated(object);
   const source = useCase(() => fromImages(mesh));
-  const place = useCase(useShallow((s) => placeNote(mesh, source ?? mesh, s.segmentations, s.series)));
+  const place = useCase(useShallow((s) => placeNote(mesh, sourceOf(mesh, object.version_id), s.segmentations, s.series)));
   const reserved = useCase(() => isReserved(mesh));
   const kept = reserved ? OWNER_ONLY : undefined;
   const stays = useCase(() => whyNotDelete(mesh)) ?? undefined;

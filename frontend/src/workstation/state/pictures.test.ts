@@ -80,7 +80,7 @@ function caseHas(change: (meshes: Mesh[]) => Mesh[]): void {
   followCase(useCase.getState().meshes, before);
 }
 /** A structure like the skull that has just been reconstructed */
-const arrives = (id: string): void => caseHas((meshes) => [...meshes, { ...meshes[0], id, name: id, structure: id, current_version: { ...meshes[0].current_version, id: `${id}-v1` }, original_version: { ...meshes[0].original_version, id: `${id}-v1` }, reconstruction_ids: [`${id}-v1`] }]);
+const arrives = (id: string): void => caseHas((meshes) => [...meshes, { ...meshes[0], id, name: id, structure: id, current_version: { ...meshes[0].current_version, id: `${id}-v1` }, original_version: { ...meshes[0].original_version, id: `${id}-v1` }, left_behind_ids: [], reconstruction_ids: [`${id}-v1`] }]);
 /** Holds back the next surface that the server is asked for. Returns the function that waits for the request, does something in between, and lets the surface go. */
 function heldBack(): (meanwhile: () => void) => Promise<void> {
   const { geometry } = api.meshes;

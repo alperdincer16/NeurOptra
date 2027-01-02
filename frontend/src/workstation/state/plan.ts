@@ -175,6 +175,8 @@ export interface VersionInfo {
 }
 /** Versions made here and not stored yet. The surfaces themselves are in the MeshStore. */
 export const localVersions = new Map<string, VersionInfo>();
+/** Those stored from here since the plan was opened, for copies when the server has lost them */
+export const uploaded = new Map<string, VersionInfo>();
 
 function versionStub(id: string, meshId: string, info: Omit<VersionInfo, 'mesh_id'>, triangles: number, vertices: number): MeshVersion {
   return {
@@ -212,7 +214,7 @@ export async function addMesh(spec: NewMesh, mesh: Parameters<ReturnType<typeof 
     id, case_id: useCase.getState().case?.id ?? '', plan_id: usePlan.getState().meta.id ?? 'local', parent_mesh_id: spec.parentMeshId, segmentation_id: null,
     name: spec.name, structure: spec.structure, group: spec.group, color: spec.color, opacity: spec.opacity, origin: 'simulation', source_method: null, source_edited_fraction: null,
     review_status: null, changed_since_review: false, reviewed_by: null, reviewed_at: null, owner_only: false,
-    original_version: version, current_version: version, reconstruction_ids: [], version_count: 1, outdated: false, left_behind: false, created_at: at, updated_at: at,
+    original_version: version, current_version: version, reconstruction_ids: [], version_count: 1, outdated: false, left_behind: false, left_behind_ids: [], created_at: at, updated_at: at,
   };
   useCase.setState((s) => ({ meshes: [...s.meshes, record] }));
   return stageObject(record);

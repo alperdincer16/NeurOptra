@@ -845,11 +845,11 @@ that still matches, the button in the workstation is called **Build again**, for
 smoothing, or **Build again without corrections** if it was corrected by hand. The plan that is open takes
 over the new surface, also when somebody else built or corrected it. If a step that shows the structure as
 reconstructed has it locked, the plan goes on showing the earlier surface, and a message says so: unlock the
-structure there and choose **Use the current surface**. A lock cannot hold a surface that lies in another place
-than the images have now. So if the series was moved in between, or if nothing tells whether both surfaces lie in
-one place, all steps show the new one, and a message says that. Other plans keep the one that they show. A
-surface that is built again contains nothing that was corrected by hand on the one before. NeurOptra says so when
-it takes the place of such a version, and the corrected version stays in the list of versions.
+structure there and choose **Use the current surface**. A lock cannot hold a surface that lies where its series
+lay before it was moved. So if that happened in between, all steps show the new one, and a message says that.
+Other plans keep the one that they show. A surface that is built again contains nothing that was corrected by hand
+on the one before. NeurOptra says so when it takes the place of such a version, and the corrected version stays in
+the list of versions.
 
 An imported surface or fiber tract is marked as well when the series it belongs to has been moved since.
 Import it again then. Surfaces and fiber tracts are marked **Not aligned** if their series is not aligned with
@@ -1192,10 +1192,10 @@ point.
 If one of the two surfaces is open, the row says **open surface** beside the number and is never green: nobody can
 tell what lies inside an open surface. If one of the two is not known to be aligned, the row says **not aligned**
 before the number and is never green either, unless both belong to the same series. If the series of one of them was
-moved after that one was made or imported, the row says **out of date** there and is not green. The row does not tell
-when only a mask was changed: look for the warning sign in the list of structures, and update the surface before you
-rely on the distance. Nor does it tell when the plan keeps an earlier surface than the case has: that one can lie
-where its series lay before, although the number is green. See [Change an earlier step](#change-an-earlier-step).
+moved after that one was made or imported, the row says **out of date** there and is not green. It also says so when
+the case has a newer surface in the right place and the plan still shows the one from before: see
+[Change an earlier step](#change-an-earlier-step). The row does not tell when only a mask was changed: look for the
+warning sign in the list of structures, and update the surface before you rely on the distance.
 Structures that were not segmented but fitted carry the mark **Estimated**. **Keep in this step** adds the distance to
 the measurements, and so to the report. Its name says what the row says, and also when only a part of the fibers was
 analyzed.
@@ -1372,11 +1372,15 @@ NeurOptra names these steps. Look at all later steps again afterwards. If you de
 the flap that was reflected along it makes the cut itself at the update.
 
 A plan that is open takes over what is built again or corrected in the case, also by somebody else. A plan that
-was not open then, or that has the structure locked, keeps the surface that it began with. The list of structures
-does not mark this; the panel on the right says so when you
-select the structure. **Use the current surface** there, or for a tumor under **Extent of resection**, puts
+was not open then, or that has the structure locked, keeps the surface that it began with. The panel on the right says
+so when you select the structure. **Use the current surface** there, or for a tumor under **Extent of resection**, puts
 the newer one into the plan. If a step that shows the old one has the structure locked, unlock it there first.
 The steps made from the old one are then out of date. You can undo this.
+
+If the series was moved in between, the surface that the plan keeps lies where the series lay before. The list of
+structures marks it with a warning sign, also what the steps have cut from it, and distances and margins to it
+say **out of date**. Use the current surface of every structure of that series then: otherwise they do not fit each
+other.
 
 ### Alternatives
 

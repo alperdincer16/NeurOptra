@@ -65,7 +65,7 @@ const present = (mesh: StoredMesh): Mesh => ({
   id: mesh.id, case_id: state.caseId, plan_id: mesh.plan_id, parent_mesh_id: mesh.parent_mesh_id, segmentation_id: null, name: mesh.name, structure: mesh.structure, group: mesh.group,
   color: '#ffffff', opacity: 1, origin: mesh.origin, source_method: null, source_edited_fraction: null, review_status: mesh.review_status ?? null, changed_since_review: false, reviewed_by: null, reviewed_at: null, owner_only: !!mesh.reserved,
   original_version: presentVersion(versions.get(mesh.original)!), current_version: presentVersion(versions.get(mesh.current)!),
-  reconstruction_ids: [...versions.values()].filter((v) => v.mesh_id === mesh.id && v.kind !== 'simulated').map((v) => v.id),
+  left_behind_ids: [], reconstruction_ids: [...versions.values()].filter((v) => v.mesh_id === mesh.id && v.kind !== 'simulated').map((v) => v.id),
   version_count: [...versions.values()].filter((v) => v.mesh_id === mesh.id).length, outdated: false, created_at: '', updated_at: mesh.updated,
 }) as unknown as Mesh;
 const presentPlan = (plan: StoredPlan, data: PlanData | null = null): Plan => ({

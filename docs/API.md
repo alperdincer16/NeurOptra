@@ -496,7 +496,7 @@ source_method: Segmentation.method|null, source_edited_fraction: number|null,
 review_status: "unreviewed"|"approved"|"rejected"|null, changed_since_review: bool,
 reviewed_by: {id, full_name}|null, reviewed_at, owner_only: bool, original_version: MeshVersion,
 current_version: MeshVersion, reconstruction_ids: string[], version_count, outdated: bool, left_behind: bool,
-created_at, updated_at}`
+left_behind_ids: string[], created_at, updated_at}`
 
 `MeshVersion = {id, mesh_id, number, kind: "original"|"edited"|"simulated", label, plan_id, parent_version_id, sha256,
 vertex_count, triangle_count, volume_ml: number|null, area_cm2, watertight, manifold, bounds: [[x,y,z],[x,y,z]],
@@ -525,6 +525,10 @@ quality: object, deviation: {max_mm, mean_mm, tolerance_mm}|null, created_at, cr
   lay before. The place is also told after the segmentation or the series was deleted, for an imported surface for which
   a series was named with the upload, and for an object that a plan has cut from one of these. `left_behind` says whether
   the place is a reason: the series was moved since. It is false when only the mask was changed, and when nothing tells.
+* `left_behind_ids` are all versions that lie where their series no longer does, oldest first: those that were built
+  there, and every correction and surgical step that was made from one of them. A plan can go on showing one of these
+  after the surface was built again. If the surface was built in several places, this includes a version of which
+  nothing tells from which of them it comes.
 * The geometry must have triangles (422 `empty_mesh`) and may have up to 512 MB (`NEUROPTRA_MAX_GEOMETRY_MB`).
 * A new mesh, a new version and a mask made from a mesh need free storage (413 `quota_exceeded`).
 * A model built from a series that an affine registration has resized says so in `quality.notes`, like the mask,

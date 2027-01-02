@@ -30,7 +30,7 @@ const holder = (sessionModule as unknown as { bench: { current: Bench | null } }
 export const structure = (id: string, more: Partial<Mesh> = {}): Mesh =>
   ({
     id, name: id[0].toUpperCase() + id.slice(1), structure: id, group: 'anatomy', plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null,
-    current_version: { id: `${id}-v1`, triangle_count: 0 }, original_version: { id: `${id}-v1` }, reconstruction_ids: [`${id}-v1`], version_count: 1, ...more,
+    current_version: { id: `${id}-v1`, triangle_count: 0 }, original_version: { id: `${id}-v1` }, left_behind_ids: [], reconstruction_ids: [`${id}-v1`], version_count: 1, ...more,
   }) as unknown as Mesh;
 
 /**

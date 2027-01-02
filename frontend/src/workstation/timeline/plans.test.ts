@@ -37,7 +37,7 @@ vi.mock('../state/workspace', async (original) => ({
 
 /** The tumor of the case, with the surface it has now. The plan was made with `tumor-v1`. */
 const tumor = (version: string): Mesh =>
-  ({ id: 'tumor', name: 'Tumor', structure: 'tumor', plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, original_version: { id: 'tumor-v1' }, current_version: { id: version }, reconstruction_ids: ['tumor-v1', version] }) as unknown as Mesh;
+  ({ id: 'tumor', name: 'Tumor', structure: 'tumor', plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, original_version: { id: 'tumor-v1' }, current_version: { id: version }, left_behind_ids: [], reconstruction_ids: ['tumor-v1', version] }) as unknown as Mesh;
 const size = (volumeMm3: number): Size => ({ areaMm2: 0, volumeMm3 });
 
 interface Cell { text: string; marked: boolean; inexact: boolean; sign: string | null }

@@ -955,7 +955,7 @@ describe('a version that is being restored', () => {
 
 describe('whether the surface of a mask is out of date', () => {
   // Surfaces were built from two versions of the mask, and the first one was chosen again. The segmentation only knows about the one built last.
-  const SURFACE = { id: 'surface', case_id: 'case', plan_id: null, segmentation_id: 'tumor', name: 'Tumor', structure: 'tumor', origin: 'imaging', color: '#ffffff', opacity: 1, review_status: 'unreviewed', original_version: { id: 'first' }, current_version: { id: 'first' }, reconstruction_ids: ['first', 'last'], updated_at: '2026-01-05T08:00:00Z' };
+  const SURFACE = { id: 'surface', case_id: 'case', plan_id: null, segmentation_id: 'tumor', name: 'Tumor', structure: 'tumor', origin: 'imaging', color: '#ffffff', opacity: 1, review_status: 'unreviewed', original_version: { id: 'first' }, current_version: { id: 'first' }, left_behind_ids: [], reconstruction_ids: ['first', 'last'], updated_at: '2026-01-05T08:00:00Z' };
   const outdated = () => useCase.getState().meshes[0].outdated;
   async function built(lastIsOutdated: boolean, chosenIsOutdated: boolean): Promise<void> {
     await open({ tumor: filled(FIRST) });

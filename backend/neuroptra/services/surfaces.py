@@ -407,11 +407,23 @@ def _edited_shares(db: Session, wanted: set[tuple[str, str]]) -> dict[tuple[str,
     return {(row[0], row[1]): row[2] for row in found}
 
 
-def _left_behind(
+@dataclass(frozen=True, slots=True)
+class _Lay:
+    """The series that a surface without a segmentation was built from or imported for."""
+
+    then: list[list[list[float]]]  # where it can have lain when that was done
+    now: list[list[float]]  # or where it lay when it was deleted
+
+    @property
+    def moved(self) -> bool:
+        return not any(same_matrix(one, self.now) for one in self.then)
+
+
+def _without_mask(
     db: Session, meshes: Sequence[Mesh], versions: builds.Versions, sources: dict[str, Source | None]
-) -> set[str]:
-    """The surfaces without a segmentation whose series was placed anew since they were built or imported,
-    also if it was deleted after that. Of a piece, what it was cut from counts."""
+) -> dict[str, _Lay]:
+    """Where the series of the surfaces without a segmentation lie, as far as these name one. Of a piece, what
+    it was cut from counts."""
     lay = {}
     for mesh in meshes:
         first = versions.rows[mesh.original_version_id].quality
@@ -422,16 +434,15 @@ def _left_behind(
         elif source is not None and source.series_id is not None:
             lay[mesh.id] = source.series_id, [source.to_world], source.last
     if not lay:
-        return set()
+        return {}
     query = select(Series.id, Series.to_world)
     wanted = Series.id.in_({series_id for series_id, _, _ in lay.values()})
     now = {row[0]: row[1] for row in db.execute(query.where(wanted))}
-    behind = set()
+    found = {}
     for mesh_id, (series_id, then, last) in lay.items():
-        place = now.get(series_id) or (last and last.to_world)
-        if place and not any(same_matrix(one, place) for one in then):
-            behind.add(mesh_id)
-    return behind
+        if place := now.get(series_id) or (last and last.to_world):
+            found[mesh_id] = _Lay(then, place)
+    return found
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,18 +484,22 @@ def present(db: Session, meshes: Sequence[Mesh]) -> list[MeshOut]:
         if (source := sources[mesh.id]) is not None
     }
     known_shares = _edited_shares(db, set(voxels.values()))
-    left_behind = _left_behind(db, meshes, versions, sources)
+    without_mask = _without_mask(db, meshes, versions, sources)
     result = []
     for mesh in meshes:
         current, source = versions.rows[mesh.current_version_id], sources[mesh.id]
         mask = masks.get(mesh.segmentation_id or "")
-        outdated = moved = mesh.id in left_behind
-        share = None
+        lay = without_mask.get(mesh.id)
+        outdated = moved = lay is not None and lay.moved
+        share, place = None, mask.series.to_world if mask else lay and lay.now
         if source is not None:  # the version knows the share, too, once the segmentation was deleted
             share = known_shares.get(voxels[mesh.id], source.edited_fraction)
             if mask is not None:
                 outdated = source.differs_from(mask.version, mask.series)
                 moved = bool(source.to_world) and not same_matrix(source.to_world, mask.series.to_world)
+            behind = versions.elsewhere(mesh, place) if place else []
+        else:  # an imported surface lies in one place only, and so does a piece
+            behind = versions.every(mesh) if moved else []
         review = _review_of(mesh, current, mask, outdated)
         result.append(
             MeshOut(
@@ -509,9 +524,10 @@ def present(db: Session, meshes: Sequence[Mesh]) -> list[MeshOut]:
                 original_version=present_version(versions.rows[mesh.original_version_id]),
                 current_version=present_version(current),
                 reconstruction_ids=versions.reconstructions(mesh),
-                version_count=versions.count(mesh),
+                version_count=len(versions.every(mesh)),
                 outdated=outdated,
                 left_behind=moved,
+                left_behind_ids=behind,
                 created_at=mesh.created_at,
                 updated_at=mesh.updated_at,
             )

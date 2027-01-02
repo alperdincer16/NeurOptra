@@ -192,7 +192,7 @@ export function modelNote(format: ModelFormat, images: boolean, models: ExportIt
   return `${size}${!models.length || models.some((model) => model.place === 'known') ? ', in the coordinates of the reference series' : ''}.`
     + say('unaligned', (names, many) => `${names} ${many ? 'are' : 'is'} not aligned with the reference series.`)
     + say('changed', (names, many) => `${names} ${many ? 'were' : 'was'} built before the segmentation or the place of the series changed.`)
-    + say('earlier', (names, many) => `${names} ${many ? 'are earlier versions of their models' : 'is an earlier version of its model'}, and the place of the series can have changed since.`)
+    + say('earlier', (names, many) => `${names} ${many ? 'are earlier versions of their models' : 'is an earlier version of its model'}, and the segmentation can have changed since.`)
     + say('unknown', (names, many) => `Nothing says whether ${names} ${many ? 'fit' : 'fits'} the images.`);
 }
 

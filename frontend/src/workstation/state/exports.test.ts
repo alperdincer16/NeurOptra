@@ -20,7 +20,7 @@ vi.mock('../timeline/recorder', async (original) => ({ ...(await original<typeof
 vi.mock('../views/still', async (original) => ({ ...(await original<typeof import('../views/still')>()), releaseStills: vi.fn(), stillCanvas: vi.fn(() => canvas) }));
 
 const mesh = (id: string, current: string, more: Partial<Mesh> = {}): Mesh =>
-  ({ id, name: id[0].toUpperCase() + id.slice(1), structure: id, plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: current }, original_version: { id: `${id}-v1` }, reconstruction_ids: [`${id}-v1`, current], ...more }) as unknown as Mesh;
+  ({ id, name: id[0].toUpperCase() + id.slice(1), structure: id, plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: current }, original_version: { id: `${id}-v1` }, left_behind_ids: [], reconstruction_ids: [`${id}-v1`, current], ...more }) as unknown as Mesh;
 /** The tumor was corrected after its first reconstruction; the skull is as first reconstructed. */
 const MESHES = [mesh('skull', 'skull-v1'), mesh('tumor', 'tumor-v2')];
 const sent = () => vi.mocked(api.exports.models).mock.calls.at(-1)![1];

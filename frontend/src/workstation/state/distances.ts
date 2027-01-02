@@ -12,8 +12,9 @@ import { dist, isIdentity } from '@/lib/vec';
 import { hasSession, session } from '../session';
 import { placeNote, placesItself, seriesBehind, tractNote, unalignedNote, type PlaceNote } from './alignment';
 import { isLoose, tissueOf } from './anatomy';
-import { findMesh, fromImages, useCase } from './case';
+import { findMesh, useCase } from './case';
 import { isEstimated, keptLabel, onSameSurfaces } from './kept';
+import { sourceOf } from './places';
 import { changeStage, isSimulated } from './plan';
 import { newId, now } from './plan-data';
 import { placedMesh, reasonOf } from './surfaces';
@@ -202,23 +203,23 @@ export function groupDistances(rows: StepDistance[]): DistanceGroup[] {
 }
 
 /** A structure or a tract, as far as its place is concerned: why it may not be in the right one, and the series that it lies with, wherever that is. */
-function standing(id: string): { doubt: PlaceNote | null; series?: string | null } {
+function standing(id: string, versionId?: string | null): { doubt: PlaceNote | null; series?: string | null } {
   const { segmentations, series, tractograms } = useCase.getState();
   const tract = tractograms.find((t) => t.id === id);
   if (tract) return { doubt: tractNote(tract), series: tract.outdated ? null : tract.series_id };
   const mesh = findMesh(id);
   if (!mesh) return { doubt: null };
   // A piece speaks for itself, and has to once the structure is gone that it was cut from.
-  const source = (!placesItself(mesh) && fromImages(mesh)) || mesh;
+  const source = placesItself(mesh) ? mesh : sourceOf(mesh, versionId);
   // "Out of date" can also mean that only the mask has changed, which moves nothing.
   const doubt = source.left_behind ? placeNote(mesh, source, segmentations, series) : unalignedNote(source, segmentations, series);
   return { doubt, series: source.left_behind ? null : seriesBehind(source, segmentations) };
 }
-/** Why a structure or a tract may not be in the right place. How far it is from a path then says nothing about the patient. */
+/** Why a structure, as the step shows it, or a tract may not be in the right place. How far it is from a path then says nothing about the patient. */
 export const placeInDoubt = (id: string): PlaceNote | null => standing(id).doubt;
 /** The same for a distance between two. What belongs to one series lies right to each other, also where that is not aligned. */
 export function placeOfDistance({ from, to }: Pick<StepDistance, 'from' | 'to'>): PlaceNote | null {
-  const [a, b] = [standing(from.meshId), standing(to.id)];
+  const [a, b] = [standing(from.meshId, from.versionId), standing(to.id, to.versionId)];
   if (a.series && a.series === b.series) return null;
   const found = [{ name: from.name, doubt: a.doubt }, { name: to.name, doubt: b.doubt }].filter(({ doubt }) => doubt);
   return found.length ? { ...found[0].doubt!, description: found.map(({ name, doubt }) => `${name}: ${doubt!.description}`).join(' ') } : null;

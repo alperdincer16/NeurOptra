@@ -243,7 +243,7 @@ function Tools() {
     if (tool !== 'navigate') bar.current?.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [tool, small, right]);
   return (
-    <div ref={bar} role="toolbar" aria-label="Tools" className="group/tools scroll-slim flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2">
+    <div ref={bar} role="toolbar" aria-label="Tools" className="group/tools scroll-slim flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden px-2">
       {groups.map((group, i) => (
         <div key={group[0].group} className="flex shrink-0 items-center gap-0.5">
           {i > 0 && <span className="mx-1.5 h-5 w-px bg-line" />}

@@ -81,7 +81,7 @@ vi.mock('@/components/ui', async (original) => ({
 }));
 
 const mesh = (id: string, structure: string, volume_ml: number, more: Partial<Mesh> = {}): Mesh =>
-  ({ id, structure, plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: `${id}-v1`, volume_ml, quality: {} }, original_version: { id: `${id}-v1`, volume_ml, quality: {} }, reconstruction_ids: [`${id}-v1`], ...more }) as unknown as Mesh;
+  ({ id, structure, plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: `${id}-v1`, volume_ml, quality: {} }, original_version: { id: `${id}-v1`, volume_ml, quality: {} }, left_behind_ids: [], reconstruction_ids: [`${id}-v1`], ...more }) as unknown as Mesh;
 const MESHES = [mesh('skull', 'skull', 600), mesh('brain', 'brain', 1200), mesh('tumor', 'tumor', 20)];
 const VOLUMES: Record<string, number> = { 'skull-v1': 600, 'brain-v1': 1200, 'tumor-v1': 20, 'tumor-v2': 5, 'piece-v1': 4 };
 const volumeOf: VolumeOf = ({ version_id }) => VOLUMES[version_id] ?? null;

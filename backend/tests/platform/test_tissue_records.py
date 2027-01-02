@@ -701,6 +701,28 @@ def test_a_tumor_is_not_resected_when_only_a_choice_by_hand_tells_that_another_s
     assert told[whole] == record(*names)
 
 
+def test_a_tumor_stays_resected_when_a_structure_without_any_of_it_is_reset(both):
+    """The edema was reset after the tumor was removed, and then the step before was changed. Nothing tells
+    any more what the edema was at the start, and the extent was "not known"."""
+    first, second, last = both.data["stages"]
+    last["operations"] = [taken_out(both.tumor)]
+    last["objects"] = [both.shows(both.second), both.shows(both.edema)]
+    last["based_on"] = {"stage_id": second["id"], "updated_at": second["updated_at"]}
+    last["adjusted"] = [{"mesh_id": both.edema["id"], "reset": True}]
+    rows = ["3 | Falx tumor | 0", "3 | Second tumor | 1.0"]
+    assert left_in(rows_of(both)) == rows
+    second["updated_at"] = "2026-07-01T12:00:00.000Z"
+    assert left_in(rows_of(both)) == rows
+    # It can have had some of the tumor then if it has some anywhere in the plan, or if the step is gone
+    unknown = ["2 | Falx tumor | ", "2 | Second tumor | 1.0"]  # and the same in the step after it, if any
+    mixed = both.made(both.edema, 20, record(both.tumor["id"], other=True))
+    shown, second["objects"] = second["objects"], [both.shows(both.edema, mixed), both.shows(both.second)]
+    assert left_in(rows_of(both)) == unknown
+    second["objects"] = shown
+    both.data["stages"] = [first, last]
+    assert left_in(rows_of(both)) == unknown
+
+
 def test_an_operation_tells_nothing_of_the_steps_before_it(both):
     """Both were taken out together in step 3. Then step 2, which had merged them, was set back to the
     anatomy: the second one was "100% resected" there, although nothing is done to it in that step."""

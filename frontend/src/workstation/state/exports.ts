@@ -14,11 +14,12 @@ import { SCENE_BACKGROUND, type ScenePane } from '../views/scene-pane';
 import type { SlicePane } from '../views/slice-pane';
 import { releaseStills, stillCanvas } from '../views/still';
 import { isUnnamed, placesItself, unalignedNote } from './alignment';
-import { caseId, findMesh, findSeries, fromImages, useCase, withinCase } from './case';
+import { caseId, findMesh, findSeries, useCase, withinCase } from './case';
 import { complete, imagesInScene, listed, masksOnTheirWay, tractsInView, type Parts } from './complete';
 import { finalId } from './ids';
 import { beganWith, isEstimated } from './kept';
 import { baseVersion } from './operations';
+import { sourceOf } from './places';
 import { currentStage, drawnFrom, isSimulated, localVersions, planData, usePlan } from './plan';
 import { referencedIds } from './plan-data';
 import { readAsOpened, readPlan } from './show-plan';
@@ -35,9 +36,9 @@ export interface ModelExport { source: 'step' | 'original'; meshIds: string[]; f
 /** A structure of an export: the shape that goes into the file, what kind of shape that is, and whether it is known to lie in the coordinates of the reference series. */
 export interface ExportItem { id: string; name: string; color: string; visible: boolean; version: string; kind: MeshVersion['kind']; /** Most of it is derived from an average anatomy, not seen in the images */ estimated: boolean; place: 'known' | 'unaligned' | 'changed' | 'earlier' | 'unknown' }
 /** The server follows a model to its images in the same way, for the manifest of the file (`trace` in backend/neuroptra/services/provenance.py). */
-function placeOf(mesh: Mesh, source: ModelExport['source']): ExportItem['place'] {
+function placeOf(mesh: Mesh, version: string, source: ModelExport['source']): ExportItem['place'] {
   // What a plan has made lies where the structure does that it was made from, unless it says itself where it was cut.
-  const root = fromImages(mesh) ?? mesh; // a piece speaks for itself once that is gone
+  const root = sourceOf(mesh, version); // a piece speaks for itself once that is gone
   const placed = placesItself(mesh) ? mesh : root;
   const mask = useCase.getState().segmentations.find((s) => s.id === root.segmentation_id);
   const series = findSeries(mask?.series_id ?? null);
@@ -45,12 +46,12 @@ function placeOf(mesh: Mesh, source: ModelExport['source']): ExportItem['place']
   if (!isUnnamed(placed) && unalignedNote(placed, useCase.getState().segmentations, useCase.getState().series)) return 'unaligned';
   if (!series) return 'unknown';
   if (placed !== root) return root.outdated && !root.left_behind ? 'changed' : 'known';
-  if (source === 'step' && !beganWithPresent(root)) return 'earlier';
+  if (source === 'step' && !root.left_behind && !beganWithPresent(root)) return 'earlier';
   return root.outdated ? 'changed' : 'known';
 }
 /**
  * Whether the plan began with a structure as it was built last: with its current version, or with the one that a person
- * has corrected into it. A model that was built again since can have been moved with its series in between.
+ * has corrected into it. A model that was built again since shows another state of its segmentation.
  */
 function beganWithPresent(mesh: Mesh): boolean {
   const { current_version: current } = mesh;
@@ -67,7 +68,7 @@ function exportItem(source: ModelExport['source'], object: StageObject): ExportI
   if (!mesh || (source === 'original' && mesh.origin === 'simulation')) return null;
   const version = source === 'step' ? object.version_id : (baseVersion(mesh.id) ?? mesh.current_version.id);
   const kind = source === 'step' && isSimulated(object) ? 'simulated' : version === mesh.original_version.id ? 'original' : 'edited';
-  return { id: mesh.id, name: mesh.name, color: object.color, visible: object.visible, version, kind, estimated: isEstimated(mesh.id, source === 'step' ? object : { ...object, version_id: version }), place: placeOf(mesh, source) };
+  return { id: mesh.id, name: mesh.name, color: object.color, visible: object.visible, version, kind, estimated: isEstimated(mesh.id, source === 'step' ? object : { ...object, version_id: version }), place: placeOf(mesh, version, source) };
 }
 /** What a step has. As reconstructed there is more: also what this step no longer has, because it was taken out. */
 const objectsFor = (source: ModelExport['source'], stage: PlanStage): StageObject[] =>

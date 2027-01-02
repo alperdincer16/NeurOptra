@@ -201,8 +201,9 @@ class Versions:
             if is_build(by_id[version.mesh_id], version):
                 self._builds[version.mesh_id][version.id] = version
 
-    def count(self, mesh: Mesh) -> int:
-        return len(self._listed[mesh.id])
+    def every(self, mesh: Mesh) -> list[str]:
+        """All versions, oldest first."""
+        return [row.id for row in self._listed[mesh.id]]
 
     def builds(self, mesh: Mesh) -> list[MeshVersion]:
         """The versions that were made from voxels, oldest first."""
@@ -244,6 +245,18 @@ class Versions:
         """The series whose voxels a surface shows, by what its builds have kept. Empty if nothing tells."""
         kept = (build.quality.get(BUILT_FROM) or {} for build in self.builds(mesh))
         return next((found["series_id"] for found in kept if found.get("series_id")), "")
+
+    def elsewhere(self, mesh: Mesh, place: list[list[float]]) -> list[str]:
+        """The versions of every kind that go back to voxels which did not lie here, oldest first. One counts
+        as such also if nothing tells where its voxels lay, or to which of several builds it goes back."""
+        here = {}
+        for version_id in self._builds[mesh.id]:
+            source = self.source(mesh, version_id)
+            here[version_id] = source is not None and same_matrix(source.to_world, place)
+        if all(here.values()):
+            return []
+        behind = ((version_id, self.build_behind(mesh, version_id)) for version_id in self.every(mesh))
+        return [version_id for version_id, build in behind if build is None or not here[build.id]]
 
     def sources(self, mesh: Mesh) -> list[Source]:
         """The voxels behind all builds of a surface. A piece of it does not say from which one it was cut."""

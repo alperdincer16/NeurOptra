@@ -253,27 +253,27 @@ describe('corrections by two people', () => {
     });
 
     describe('and that is built again from its images', () => {
-      /** What the server says of a surface that was built while its series lay this far to the side. The stand-in knows no images. */
-      const builtAt = (x: number) => ({ built_from: { series_id: 'ct', to_world: [[1, 0, 0, x], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]] } });
+      /** How far to the side the series lay when each version was made, a correction with the surface that it was made from. The stand-in knows no images. */
+      const madeAt = new Map<string, number>();
+      /** The surface is built, or corrected from one that was, while its series lies this far to the side. */
       const build = (id: string, x: number, by = THEM): void => {
         const { current_version: was, ...mesh } = findMesh('tumor')!;
-        putMesh({ ...mesh, current_version: { ...was, id, number: was.number + 1, parent_version_id: was.id, quality: builtAt(x), created_by: by }, reconstruction_ids: [...mesh.reconstruction_ids, id], updated_at: server.stamp() });
+        madeAt.set(id, x);
+        putMesh({
+          ...mesh, left_behind: false, left_behind_ids: [...madeAt].filter(([, at]) => at !== x).map(([version]) => version), reconstruction_ids: [...mesh.reconstruction_ids, id], updated_at: server.stamp(),
+          current_version: { ...was, id, number: was.number + 1, parent_version_id: was.id, created_by: by },
+        });
       };
       const shows = () => planData().stages.map((stage) => stage.objects[0].version_id);
-      /** The first surface was built where the images lay when the case was opened. */
-      const first = (): void => {
-        const { original_version: was, current_version: now, ...mesh } = findMesh('tumor')!;
-        const original = { ...was, quality: builtAt(0) };
-        putMesh({ ...mesh, original_version: original, current_version: now.id === was.id ? original : now });
-      };
       beforeEach(async () => {
+        madeAt.clear();
+        madeAt.set('tumor-v1', 0);
         await open(server.anatomy('tumor', 'Tumor'));
-        first();
       });
 
       it('do not change the plan as long as its series lies where it did', () => {
         lock();
-        build('tumor-v2', 1e-9);
+        build('tumor-v2', 0);
         expect([shows(), said]).toEqual([['tumor-v1'], [`warn: “Tumor” was changed by Dr. Lund (${KEEPS('This structure is locked in this step. Unlock it')})`]]);
       });
 
@@ -305,25 +305,29 @@ describe('corrections by two people', () => {
         await correct('by hand');
         lock();
         await save();
-        first();
         const own = shownVersion('tumor')!;
+        madeAt.set(own, 0);
         build('tumor-v3', x, ME);
         expect([shows(), usePlan.getState().document.corrected]).toEqual([[x ? 'tumor-v3' : own], {}]);
         expect(said).toEqual([`warn: “Tumor” was changed by Dr. Reed (${x ? 'The plan shows that surface now. Your correction is still in the list of versions of the structure.' : KEEPS('This structure is locked in this step. Unlock it')})`]);
       });
 
-      it.each([0, 30])('do the same when several came at once and nothing here knows all versions, with its series %i mm to the side now', (x) => {
-        const correctedTo = (id: string, parent: string, to: number): void => {
-          const mesh = findMesh('tumor')!;
-          useCase.setState({ series: [{ id: 'ct', warnings: [], to_world: builtAt(to).built_from.to_world }] as never });
-          putMesh({ ...mesh, left_behind: false, current_version: { ...mesh.current_version, id, number: mesh.current_version.number + 2, parent_version_id: parent, quality: {}, created_by: THEM }, updated_at: server.stamp() });
-        };
-        correctedTo('tumor-v3', 'tumor-v2', 0);
+      it.each([0, 30])('do the same when the plan has kept neither the first nor the last surface, with its series %i mm to the side now', (x) => {
+        build('tumor-v2', 0);
+        lock();
+        build('tumor-v3', 0);
+        said.length = 0;
+        build('tumor-v4', x);
+        expect(shows()).toEqual([x ? 'tumor-v4' : 'tumor-v2']);
+        expect(said).toEqual(x ? ['warn: “Tumor” was changed by Dr. Lund (The plan shows that surface now.)'] : []);
+      });
+
+      it('keep a surface that lies with its series when the case goes back to one that does not', () => {
+        build('tumor-v2', 30);
         lock();
         said.length = 0;
-        correctedTo('tumor-v5', 'tumor-v4', x);
-        expect(shows()).toEqual([x ? 'tumor-v5' : 'tumor-v3']);
-        expect(said).toEqual([`warn: “Tumor” was changed by Dr. Lund (${x ? 'The plan shows that surface now.' : KEEPS('This structure is locked in this step. Unlock it')})`]);
+        putMesh({ ...findMesh('tumor')!, left_behind: true, outdated: true, current_version: findMesh('tumor')!.original_version, updated_at: server.stamp() });
+        expect([shows(), said]).toEqual([['tumor-v2'], [`warn: “Tumor” was changed elsewhere (${KEEPS('This structure is locked in this step. Unlock it')})`]]);
       });
 
       it.each([0, 30])('leave a correction that is not stored yet, with its series %i mm to the side now: what becomes of it is asked with the next save', async (x) => {

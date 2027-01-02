@@ -353,11 +353,14 @@ export function tumorsLeft(data: PlanData, stage: PlanStage, meshes: readonly Me
   // Those of the steps before this one count, and of the steps that it was made from, wherever these are now.
   // A surface can have been exchanged by hand after the operation, or used up by a later one. So those count that the step has at its end
   // and those that it had at its start. Where nothing tells what these were, nothing tells what was taken out, either.
+  // A structure that never has any tissue of a tumor in the plan had none then, either, as long as the step is there that this one was made from.
+  const holders = new Set([...versions].flatMap(([id, meshId]) => (has(meshId, id).length ? [meshId] : [])));
   const made = new Set<string>();
   for (let one: PlanStage | undefined = stage; one && !made.has(one.id); one = data.stages.find(({ id }) => id === one!.based_on?.stage_id)) made.add(one.id);
   const at = data.stages.findIndex(({ id }) => id === stage.id);
   const taken = data.stages.filter(({ id }, i) => i <= at || made.has(id)).flatMap((one) => {
     const states = [new Map<string, string | null>(one.objects.map((object) => [object.mesh_id, object.version_id])), versionsAtStart(one, data.stages)];
+    const isThere = data.stages.some(({ id }) => id === one.based_on?.stage_id);
     return one.operations.flatMap(({ type, changes, hand }): readonly Piece[] => {
       for (const shown of states) {
         for (const { mesh_id, version_id, reconstruction } of hand ?? []) { const id = reconstruction ? byId.get(mesh_id)?.current_version.id : version_id; if (id) shown.set(mesh_id, id); }
@@ -365,7 +368,8 @@ export function tumorsLeft(data: PlanData, stage: PlanStage, meshes: readonly Me
       }
       const versionsBeside = states.flatMap((shown) => [...shown]);
       const beside = versionsBeside.flatMap(([meshId, id]) => (id ? has(meshId, id) : []));
-      const gone = type === 'merge' || versionsBeside.some(([, id]) => !id) ? [] : changes.flatMap((c) => (c.before_version_id && !c.after_version_id ? has(c.mesh_id, c.before_version_id) : []));
+      const isUnknown = versionsBeside.some(([meshId, id]) => !id && (!isThere || holders.has(meshId)));
+      const gone = type === 'merge' || isUnknown ? [] : changes.flatMap((c) => (c.before_version_id && !c.after_version_id ? has(c.mesh_id, c.before_version_id) : []));
       return gone.flatMap((piece) => known.filter((one) => piece.every((side, i) => one[i] === side) && areApart([[one], beside])));
     });
   });

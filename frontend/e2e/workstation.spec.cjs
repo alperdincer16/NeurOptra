@@ -64,6 +64,19 @@ test.describe('a planning session', () => {
     await expect(page.getByRole('region', { name: 'Tools of this mode' }).getByRole('toolbar', { name: 'Tools' })).toBeVisible();
   });
 
+  test('no tool lies outside of its row in a smaller window', async () => {
+    const before = page.viewportSize();
+    const row = page.getByRole('toolbar', { name: 'Tools' });
+    for (const width of [1280, 1024]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const mode of ['Segment', 'Edit model', 'Surgery', 'Review']) {
+        await chooseMode(mode);
+        await expect.poll(() => row.evaluate((bar) => bar.scrollWidth - bar.clientWidth), { message: `${mode} at ${width} px` }).toBeLessThanOrEqual(0);
+      }
+    }
+    await page.setViewportSize(before);
+  });
+
   test('a point chosen in one view is shown in all, and distances are true to size', async () => {
     await clickIn('Axial', 0.45, 0.4);
     const first = await crosshair();

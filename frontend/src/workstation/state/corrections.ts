@@ -5,13 +5,13 @@
  */
 import { toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
-import type { Mesh, MeshVersion, Series } from '@/lib/api/types';
+import type { Mesh } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
 import { session } from '../session';
-import { seriesBehind } from './alignment';
 import { caseId, findMesh, isJustBuilt, isReserved, OWNER_ONLY, putMesh, updateMesh, useCase, withSurface } from './case';
 import { finalId, noteFinalIds, remapIds } from './ids';
-import { applyIds, caseVersion, localVersions, onFinalIds, replaced, usePlan, type HistoryEntry, type PlanDocument, type VersionInfo } from './plan';
+import { isLeftBehind } from './places';
+import { applyIds, caseVersion, localVersions, onFinalIds, replaced, uploaded, usePlan, type HistoryEntry, type PlanDocument } from './plan';
 import { adoptMeshes, referencedIds } from './plan-data';
 import { whyNotEverywhere } from './protected';
 import { noteVersions, recordFor } from './tissue';
@@ -75,8 +75,6 @@ const withheld = new Set<string>();
 const sent = new Map<string, Set<string>>();
 /** The corrections that belong to the plan as it is stored */
 let kept: Record<string, string> = {};
-/** Surfaces stored from here, for copies when the server has lost them */
-export const uploaded = new Map<string, VersionInfo>();
 /** The first surface of structures that were deleted from the case */
 const firstOf = new Map<string, string>();
 
@@ -84,7 +82,6 @@ const firstOf = new Map<string, string>();
 export function forgetCorrections(): void {
   for (const memory of [replaced, unsure, withheld, sent, disputed, uploaded, firstOf]) memory.clear();
   kept = {};
-  lay = useCase.getState().series;
 }
 export const noteStored = ({ corrected }: PlanDocument): void => void (kept = corrected);
 
@@ -396,39 +393,8 @@ function followEverywhere(follow: (document: PlanDocument) => PlanDocument): voi
   });
 }
 
-/** The series as they lay when the case got the surfaces that it has now */
-let lay: Series[] = [];
-const builtAt = (version?: MeshVersion): number[] | undefined => (version?.quality?.built_from as { to_world?: number[][] } | undefined)?.to_world?.flat();
-/**
- * Whether the surface that a plan shows of a structure lies for sure where the new one of the case does. What was built lies where its series lay then, and
- * a correction where the surface does that it was made from. Where nothing known here leads to that, a surface lies with its series if that has not left it behind.
- * Null if nothing tells.
- */
-function lieAlike(shown: string, was: Mesh, mesh: Mesh, before: Series[]): boolean | null {
-  if (mesh.origin === 'imported') return true; // is never built
-  const { segmentations, series } = useCase.getState();
-  const versions = [was, mesh].flatMap((one) => [one.current_version, one.original_version]);
-  const [a, b] = [shown, mesh.current_version.id].map((version) => {
-    const line = new Set<string>();
-    let withSeries: number[] | undefined;
-    for (let id = version; ; ) {
-      line.add(id);
-      const known = versions.find((v) => v.id === id);
-      const [one, all] = id === mesh.current_version.id ? [mesh, series] : [was, before];
-      if (id === one.current_version.id && !one.left_behind && builtAt(one.original_version)) withSeries ??= all.find((images) => images.id === seriesBehind(one, segmentations))?.to_world.flat();
-      const parent = finalId((known ? known.parent_version_id : (localVersions.get(id) ?? uploaded.get(id))?.parent) ?? '');
-      if (builtAt(known) || known?.quality?.algorithm || !parent || line.has(parent)) return { id, place: builtAt(known) ?? withSeries };
-      id = parent;
-    }
-  });
-  if (a.id === b.id) return true;
-  return a.place && b.place ? a.place.every((value, i) => Math.abs(value - b.place![i]) < 1e-6) : null;
-}
-
 /** The surfaces of the case changed: the open plan follows. */
 export function followCase(listed: Mesh[], before: Mesh[]): void {
-  const seriesBefore = lay;
-  lay = useCase.getState().series;
   // What saving the plan changed in the case is what the plan asked for. It is not a change to follow.
   if (storing) return;
   const known = new Map(before.map((mesh) => [mesh.id, mesh]));
@@ -456,20 +422,21 @@ export function followCase(listed: Mesh[], before: Mesh[]): void {
 
   // Nothing changes what a step shows of a structure that it has locked, and all steps with that surface stay alike.
   const held = new Map<string, string>();
-  // But not where its series lies elsewhere by now, or nothing tells that: the surface would stay behind, and nothing that is measured to it would say so.
+  // But not a surface that lies where its series lay before once the case has one where it lies now: how far that is from everything else says nothing any more.
   const released = new Set<string>();
   const behind = new Map<string, Mesh>();
   for (const { was, mesh } of theirs) {
     const shown = document.corrected[was.id] ?? caseVersion(was, document);
     const why = whyNotEverywhere(was, shown);
-    if (why && lieAlike(shown, was, mesh, seriesBefore)) {
+    const stays = (version: string): boolean => mesh.left_behind || !isLeftBehind(mesh, version);
+    if (why && stays(shown)) {
       held.set(was.id, why);
       continue;
     }
     if (why) released.add(was.id);
     // One that was kept at an earlier change does not stay behind either.
     for (const { objects } of document.data.stages) for (const { mesh_id, version_id, locked } of objects) {
-      if (mesh_id === was.id && locked && version_id !== shown && was.reconstruction_ids.includes(version_id) && lieAlike(version_id, was, mesh, seriesBefore) === false) behind.set(version_id, was);
+      if (mesh_id === was.id && locked && version_id !== shown && was.reconstruction_ids.includes(version_id) && !stays(version_id)) behind.set(version_id, was);
     }
   }
   const yields = new Map(theirs.map(({ was }) => [was.id, (own: string) => own === was.current_version.id]));

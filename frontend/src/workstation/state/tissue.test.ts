@@ -631,6 +631,27 @@ describe('a tumor that is not in the step any more', () => {
     }
   });
 
+  it('stays resected when a structure without any of it is reset, and then the step before changes', async () => {
+    const before = addStep('Before');
+    await commit('cut', { label: 'Cut', changes: [{ meshId: 'edema', mesh: box([30, 30, 20], 2, [0, 50, 0]) }] });
+    const resection = addStep('Resection');
+    const gone = () => said(planData().stages.find(({ id }) => id === resection.id));
+    await removeObject('tumor');
+    resetToReconstruction('edema');
+    expect(gone()).toEqual([['Tumor', 8, 0], ['Second', 1, 1]]);
+    showStep(before.id);
+    await duplicateObject('second');
+    expect(gone()).toEqual([['Tumor', 8, 0], ['Second', 1, 1]]);
+    // It can have had some of the tumor then if it has some anywhere in the plan.
+    choose('edema');
+    await combineMeshes('tumor', 'union');
+    expect(gone()).toEqual([lost('Tumor', 8), ['Second', 1, 1]]);
+    undo();
+    expect(gone()).toEqual([['Tumor', 8, 0], ['Second', 1, 1]]);
+    changeData('Delete step', (data) => removeStage(data, before.id));
+    expect(gone()).toEqual([lost('Tumor', 8), ['Second', 1, 1]]);
+  });
+
   it('was not resected when nothing but the choice before the operation tells that another surface had it', async () => {
     await combineMeshes('second', 'union');
     const [first, unite] = planData().stages;
@@ -951,7 +972,7 @@ describe('a surface whose record is not read yet', () => {
 });
 
 describe('what is stored with a surface', () => {
-  const part = (id: string, versionId: string, more: Partial<Mesh> = {}): Mesh => structure(id, { origin: 'simulation', structure: 'tumor', reconstruction_ids: [], current_version: { id: versionId } as MeshVersion, original_version: { id: versionId } as MeshVersion, ...more });
+  const part = (id: string, versionId: string, more: Partial<Mesh> = {}): Mesh => structure(id, { origin: 'simulation', structure: 'tumor', left_behind_ids: [], reconstruction_ids: [], current_version: { id: versionId } as MeshVersion, original_version: { id: versionId } as MeshVersion, ...more });
 
   it('follows from where it comes, also after the structures have got their final ids', async () => {
     await openBench({ ...PARTS, tumor: joined([box([20, 20, 10], 2, [0, 0, -5]), box([20, 20, 10], 2, [0, 0, 15])]) }, MESHES);

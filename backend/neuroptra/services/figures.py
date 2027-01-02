@@ -285,6 +285,10 @@ def _taken_out(
     A surface can have been exchanged by hand after the operation, or used up by a later one. So those count
     that the step has at its end and those that it had at its start. Where nothing tells what these were,
     nothing tells what was taken out, either."""
+    named = [(item.mesh_id, item.version_id) for step in content.steps for item in step.objects]
+    named += [version for step in content.steps for item in step.operations for version in item.versions]
+    holders = {name for name, version in named if has(name, version)}
+    there = {step.id for step in content.steps}
     taken: dict[str, set[Piece]] = {}
     for step in content.steps:
         out = taken.setdefault(step.id, set())
@@ -299,9 +303,12 @@ def _taken_out(
                     state[change.mesh_id] = change.after
                 else:
                     state.pop(change.mesh_id, None)
-            if operation.type == "merge" or None in began.values():
+            unknown = {name for name, version in began.items() if version is None}
+            if step.based_on in there:
+                unknown &= holders  # what never has tissue of a tumor in the plan had none then, either
+            if operation.type == "merge" or unknown:
                 continue
-            both = {*shown.items(), *began.items()}
+            both = {(name, version) for name, version in (*shown.items(), *began.items()) if version}
             beside = [piece for name, version in both for piece in has(name, version)]
             removed = [change for change in operation.changes if change.before and not change.after]
             gone = {piece for change in removed for piece in has(change.mesh_id, change.before)}

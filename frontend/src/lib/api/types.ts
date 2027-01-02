@@ -371,6 +371,8 @@ export interface Mesh {
   outdated: boolean;
   /** Out of date because its series was moved, so it lies where the series lay before */
   left_behind: boolean;
+  /** The versions of every kind of which the same holds, oldest first. A plan can show an earlier one than the case has. */
+  left_behind_ids: string[];
   created_at: string;
   updated_at: string;
 }

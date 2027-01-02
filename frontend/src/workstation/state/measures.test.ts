@@ -26,7 +26,7 @@ vi.mock('../session', async (original) => {
 });
 
 const mesh = (id: string, structure: string, versionId: string, more: Partial<Mesh> = {}): Mesh =>
-  ({ id, name: id, structure, plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: versionId, sha256: '' }, original_version: { id: `${id}-v1`, sha256: '' }, reconstruction_ids: [`${id}-v1`, versionId], ...more }) as unknown as Mesh;
+  ({ id, name: id, structure, plan_id: null, origin: 'segmentation', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: versionId, sha256: '' }, original_version: { id: `${id}-v1`, sha256: '' }, left_behind_ids: [], reconstruction_ids: [`${id}-v1`, versionId], ...more }) as unknown as Mesh;
 const size = (ml: number, overlapMl = 0): Size => ({ areaMm2: 0, volumeMm3: ml * 1000, overlapMm3: overlapMl * 1000 });
 /** Version 1 of the tumor has 20 mL. The plan resects it to 4 mL. Version 2, 30 mL, came later. */
 const SIZES: Record<string, Size> = { 'tumor-v1': size(20), 'tumor-v2': size(30), 'tumor-resected': size(4) };

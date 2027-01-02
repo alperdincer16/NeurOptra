@@ -33,6 +33,9 @@ export const seriesBehind = (source: Source, segmentations: Pick<Segmentation, '
 /** Said of a surface or a tract that no segmentation stands behind, once its series was moved */
 export const LEFT_BEHIND = 'Its series was moved after it was made or imported, so it lies where the series lay before.';
 
+/** Said with it of a surface that a plan goes on showing after the structure was built again */
+export const ANOTHER = ' The case has another surface by now, which was made where the series lies.';
+
 /** Said of a tract whose series is not aligned, or was not when it was deleted */
 const TRACT_UNALIGNED = 'It was imported for images that are not aligned with the reference series, so nothing confirms where it lies.';
 /** Said of a surface or a tract that somebody imported without choosing its series */
@@ -66,7 +69,8 @@ export function tractNote({ unaligned, outdated, series_id }: Pick<Tractogram, '
 /**
  * What there is to say about the place of a structure: that the series it was drawn on is not aligned, or that the
  * surface was made before its series was moved or its mask was changed. `source` is the structure from the images that
- * it goes back to. Null when there is nothing to say, and for what has no images behind it.
+ * it goes back to, with the place of the surface that is shown (`sourceOf` in places.ts). Null when there is nothing to
+ * say, and for what has no images behind it.
  */
 export function placeNote(mesh: Pick<Mesh, 'id'> & Partial<Source>, source: Source | undefined, segmentations: Pick<Segmentation, 'id' | 'series_id'>[], series: Pick<Series, 'id' | 'warnings'>[]): PlaceNote | null {
   if (!source) return null;
@@ -80,7 +84,8 @@ export function placeNote(mesh: Pick<Mesh, 'id'> & Partial<Source>, source: Sour
   if (!source.outdated) return null;
   const own = source.id === mesh.id;
   if (!source.segmentation_id || source.left_behind) {
-    const more = !own ? ` This comes from “${source.name}”.` : source.segmentation_id ? ' Create the surface again in Segment.' : '';
+    const replaced = source.left_behind && mesh.left_behind === false;
+    const more = !own ? ` This comes from “${source.name}”.` : replaced ? ANOTHER : source.segmentation_id ? ' Create the surface again in Segment.' : '';
     return { label: 'Out of date', title: 'Not in the right place', description: `${LEFT_BEHIND}${more}` };
   }
   const made = own ? 'this surface was made. Create the surface again in Segment.' : `the surface of “${source.name}” was made, from which this comes.`;

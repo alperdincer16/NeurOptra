@@ -13,7 +13,7 @@ import { setView, view } from '../state/view';
 import { toolById, type ToolPointer } from './types';
 
 const mesh = (id: string, structure: string): Mesh =>
-  ({ id, name: structure[0].toUpperCase() + structure.slice(1), structure, plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: `${id}-v1` }, original_version: { id: `${id}-v1` }, reconstruction_ids: [`${id}-v1`] }) as unknown as Mesh;
+  ({ id, name: structure[0].toUpperCase() + structure.slice(1), structure, plan_id: null, origin: 'imaging', color: '#ffffff', opacity: 1, parent_mesh_id: null, current_version: { id: `${id}-v1` }, original_version: { id: `${id}-v1` }, left_behind_ids: [], reconstruction_ids: [`${id}-v1`] }) as unknown as Mesh;
 const MESHES = [mesh('brain', 'brain'), mesh('skull', 'skull'), mesh('tumor', 'tumor')];
 
 const pane = { projection: () => ({ mmPerPixel: () => 0.5 }), plane: () => ({ mmPerPixel: 0.5 }) };

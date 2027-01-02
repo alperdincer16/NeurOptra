@@ -270,14 +270,15 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
     }
     return { areaMm2, closes: Math.abs(1 - covered / Math.abs(twiceArea(polygon))) < OPEN, deep: false, roofMm2, goesOn: depth === FAR_MM && goesOn(onFence, parts, areaMm2 * BEYOND) };
   };
-  /** Whether more than this area lies beyond the fence and above the part of the outline that is nearest to it, joined to what lies within */
+  /** Whether more than this area lies beyond the fence and above the highest point of the outline, joined to what lies within. Where the outline dips into a furrow, the gyrus beside it is no neck that goes on. */
   const goesOn = (onFence: number[], parts: Map<number, [number, number]>, limitMm2: number): boolean => {
     const beyond = new Set<number>();
+    const highest = Math.max(...local.map(height));
     let areaMm2 = 0;
     const enter = (f: number): void => {
       const corners = [0, 1, 2].map((k) => vertex(indices[f * 3 + k]));
       const mid = centroid(corners);
-      if (beyond.has(f) || height(mid) < height(local.reduce((best, q) => (dist(q, mid) < dist(best, mid) ? q : best))) + 1) return;
+      if (beyond.has(f) || height(mid) < highest + 1) return;
       const [p, q, r] = corners.map((v) => transformPoint(surface.toWorld, v));
       areaMm2 += norm(cross(sub(q, p), sub(r, p))) / 2 - (parts.get(f)?.[0] ?? 0);
       beyond.add(f);
@@ -289,8 +290,23 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
     }
     return areaMm2 > limitMm2;
   };
-  // Towards a point as far below as the outline is wide, or a fifth of that where the surface beside it stands upright. Where this fence meets the surface at the outline only, nothing else is counted with it.
-  const near = (): ReturnType<typeof fenced> => fenced(((isBeside ? 0.2 : 1) * norm(spanned)) / pathLength([...local, local[0]]) - lowest());
+  // Towards a point as far below as the outline is wide, or first a fifth of that where the surface beside it stands upright. Where this fence meets the surface at the outline only, nothing else is counted with it.
+  const near = (): ReturnType<typeof fenced> => {
+    const at = (share: number): ReturnType<typeof fenced> => fenced((share * norm(spanned)) / pathLength([...local, local[0]]) - lowest());
+    const first = at(isBeside ? 0.2 : 1);
+    return first.closes || !isBeside ? first : at(1);
+  };
+  /** The area of the whole surface that the outline is on */
+  const whole = (): number => {
+    const all = new Set(hits.map(({ face }) => face));
+    let areaMm2 = 0;
+    for (const f of all) {
+      const [p, q, r] = [0, 1, 2].map((k) => transformPoint(surface.toWorld, vertex(indices[f * 3 + k])));
+      areaMm2 += norm(cross(sub(q, p), sub(r, p))) / 2;
+      for (let k = 0; k < 3; k++) if (triangleNeighbors[f * 3 + k] !== 0xffffffff) all.add(triangleNeighbors[f * 3 + k]);
+    }
+    return areaMm2;
+  };
   /** Whether it goes on like a tube, or has a vessel, which folds back beneath itself */
   const isPart = ({ areaMm2, roofMm2 }: ReturnType<typeof fenced>): boolean => areaMm2 > (TALL * norm(around(outline))) / 2 || roofMm2 > areaMm2 * SPECK;
   let view = near();
@@ -301,6 +317,8 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
       [axis, y] = [scale(axis, -1), scale(y, -1)];
       const other = near();
       if (other.closes && other.areaMm2 < view.areaMm2) view = other;
+      // The other side is the smaller one, and that cannot be measured.
+      if (!other.closes && view.areaMm2 > whole() / 2) return { outline, across: 'ring' };
       if (isPart(view) && below > BELOW.other) return { outline, across: 'ring' };
     }
   } else {

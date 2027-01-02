@@ -24,7 +24,7 @@ const faces = (): number => wordsOf(markup()).split(FACE).length - 1;
 
 /** A structure from the T2, which was registered to the T1 */
 const mesh = (id: string, structure: string, more: Partial<Mesh> = {}): Mesh =>
-  ({ id, name: id, structure, origin: 'imaging', segmentation_id: 'mask', parent_mesh_id: null, outdated: false, current_version: { id: `${id}-1` }, original_version: { id: `${id}-1` }, reconstruction_ids: [`${id}-1`], ...more }) as unknown as Mesh;
+  ({ id, name: id, structure, origin: 'imaging', segmentation_id: 'mask', parent_mesh_id: null, outdated: false, current_version: { id: `${id}-1` }, original_version: { id: `${id}-1` }, left_behind_ids: [], reconstruction_ids: [`${id}-1`], ...more }) as unknown as Mesh;
 const series = (id: string, ...warnings: string[]): Series => ({ id, warnings: warnings.map((code) => ({ code, severity: 'info', message: '' })) }) as unknown as Series;
 const mask = (id: string, series_id: string): Segmentation => ({ id, name: 'Tumor', series_id, color: '#ffffff', volume_ml: 3 }) as Segmentation;
 const show = (id: string, visible = true): StageObject => ({ mesh_id: id, version_id: `${id}-1`, visible, opacity: 1, color: '#ffffff', wireframe: false, locked: false, transform: IDENTITY, flap: null });
@@ -108,8 +108,8 @@ describe('what the export dialog says about the files', () => {
     };
     const size = 'True to size, in millimeters';
     const again = { parent_version_id: 'tumor-1', quality: { algorithm: 'surface nets' } };
-    expect(note(again, 'tumor')).toBe(`${size}. tumor is an earlier version of its model, and the place of the series can have changed since.`);
-    expect(note(again, 'tumor', 'part')).toBe(`${size}. tumor and part are earlier versions of their models, and the place of the series can have changed since.`);
+    expect(note(again, 'tumor')).toBe(`${size}. tumor is an earlier version of its model, and the segmentation can have changed since.`);
+    expect(note(again, 'tumor', 'part')).toBe(`${size}. tumor and part are earlier versions of their models, and the segmentation can have changed since.`);
     // Corrected by a person since: it lies where it lay.
     expect(note({ parent_version_id: 'tumor-1', quality: {} }, 'tumor', 'part')).toBe(`${size}, in the coordinates of the reference series.`);
     // Several versions later nothing here tells how the last one came about.

@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Vec3 } from '@/lib/api/types';
 import { createGeometryEngine } from '@/lib/geometry/engine';
+import { extractSurface } from '@/lib/geometry/isosurface';
 import { surfaceArea } from '@/lib/geometry/measure';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
-import { box, icosphere } from '@/lib/geometry/testing/shapes';
+import { box, icosphere, randomizer } from '@/lib/geometry/testing/shapes';
 import { openLayer } from '@/lib/surgery/open';
 import { add, cross, dot, lerp, norm, normalize, perpendicular, scale, sub } from '@/lib/vec';
 import { openBench, structure } from '../state/edit.fixtures';
@@ -146,6 +147,14 @@ describe('what an outline encloses', () => {
     }
   }, 120_000);
 
+  it('goes down with an outline that runs across a furrow, beside which the gyri go on', async () => {
+    const mesh = await bored(box([100, 60, 40], 50), [block([3, 200, 40], [0, 0, 25])]);
+    for (const radius of [10, 14]) {
+      const across = Array.from({ length: 16 }, (_, i): Vec3 => { const [x, y] = [Math.cos((i * Math.PI) / 8), Math.sin((i * Math.PI) / 8)].map((v) => v * radius); return [x, y, Math.abs(x) < 1.4 ? 5 : 20]; });
+      await expectArea(mesh, across, (Math.PI * radius ** 2 + 4 * 15 * Math.sqrt(radius ** 2 - 1.5 ** 2)) / 100, `${radius} mm`, 'brain');
+    }
+  }, 60_000);
+
   it('goes on into furrows and under their overhanging walls, and has no area on bone where it folds back beneath itself', async () => {
     // A plate of 12 mm with a furrow of 24 mm that is 3 mm wide at the top and 9 mm wide beneath
     const plate = box([100, 60, 12], 50);
@@ -218,6 +227,35 @@ describe('what an outline encloses', () => {
     const skull = mergeMeshes([outside.mesh, { positions: inside.positions, indices: inside.indices.toReversed() }]);
     for (const degrees of [70, 80, 90]) await expectArea(skull, ...aroundAxis(outside, AXES[degrees / 10 - 7], degrees), `skull, ${degrees} degrees`);
   }, 120_000);
+
+  /** A tumor that is longer than wide, with bumps of about this height, as it comes from images with voxels of 0.9 mm */
+  const long = (half: Vec3, bump: number, wave: number, seed: number): ReturnType<typeof uneven> => {
+    const random = randomizer(seed);
+    const waves = Array.from({ length: 12 }, (): [Vec3, number] => { const [z, turn] = [2 * random() - 1, 2 * Math.PI * random()]; const r = Math.sqrt(1 - z * z); return [scale([r * Math.cos(turn), r * Math.sin(turn), z], (2 * Math.PI) / wave), 2 * Math.PI * random()]; });
+    const field = (p: Vec3): number => (Math.hypot(...p.map((v, k) => v / half[k])) - 1) * Math.min(...half) - (bump * waves.reduce((sum, [k, phase]) => sum + Math.cos(dot(k, p) + phase), 0)) / Math.sqrt(6);
+    const dims = half.map((h) => Math.ceil((2 * (h + 5)) / 0.9) + 3) as Vec3;
+    const at = (...voxel: Vec3): number => field(voxel.map((v, k) => (v - (dims[k] - 1) / 2) * 0.9) as Vec3);
+    const inside = Uint8Array.from({ length: dims[0] * dims[1] * dims[2] }, (_, i) => (at(i % dims[0], Math.floor(i / dims[0]) % dims[1], Math.floor(i / dims[0] / dims[1])) < 0 ? 1 : 0));
+    const { points, indices } = extractSurface(inside, dims, (i, j, k, axis) => {
+      const [from, to] = [at(i, j, k), at(i + +(axis === 0), j + +(axis === 1), k + +(axis === 2))];
+      return Math.min(0.95, Math.max(0.05, from / (from - to)));
+    });
+    return {
+      mesh: { positions: points.finish().map((v, i) => (v - (dims[i % 3] - 1) / 2) * 0.9), indices: indices.slice() },
+      at: (way) => { let [low, high] = [0, 60]; while (high - low > 1e-6) { const mid = (low + high) / 2; if (field(scale(way, mid)) < 0) low = mid; else high = mid; } return scale(way, low); },
+    };
+  };
+
+  it('is never the larger part of a tumor that is longer than wide, and is found between its bumps', async () => {
+    const slant = normalize([0.6, 0.3, 0.7]);
+    for (const [half, wave, seed] of [[[10, 14, 19], 11, 1], [[11, 14, 27], 11, 6]] as [Vec3, number, number][]) {
+      const tumor = long(half, 1.2, wave, seed);
+      await expectAcross(tumor.mesh, aroundAxis(tumor, slant, 85)[0], 'ring', `seed ${seed}`, 'tumor');
+      await expectArea(tumor.mesh, ...aroundAxis(tumor, slant, 30), `seed ${seed}`, 'tumor');
+    }
+    const tumor = long([13, 11, 27], 0.6, 12, 31);
+    await expectArea(tumor.mesh, ...aroundAxis(tumor, [1, 0, 0], 85), 'seed 31', 'tumor');
+  }, 60_000);
 
   it('has none around a part that goes on like a tube, however uneven that is', async () => {
     const tube = await engine.toolMesh({ kind: 'capsule', a: [0, 0, -30], b: [0, 0, 30], radius: 3 });
