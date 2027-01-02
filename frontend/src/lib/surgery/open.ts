@@ -67,7 +67,7 @@ export interface LayerOpening {
   slits: number;
   /** Length along these where the layer was still closed: where an earlier cut has opened it, nothing is cut */
   cutMm: number;
-  /** How far the edges were drawn apart where the opening is narrowest, in the middle of the line. Left out when they were not */
+  /** How far apart the edges are where they were drawn apart, square to the line in its middle */
   openMm?: number;
 }
 /** What is needed to fold a flap; the angle and bend are chosen later. */
@@ -431,6 +431,8 @@ export interface AcrossCut {
 }
 /** As deep as an incision goes below its line at most */
 const CUT_MM = 30;
+/** What an earlier cut has separated is a cuff from this volume on, however narrow. Less is a crumb. */
+const CUFF_MM3 = 10;
 
 /** Detaches everything on one side of a line drawn across a structure, e.g. the temporalis above its base. `apart`: earlier cuts have separated a part that stays */
 export async function detachAbove(mesh: MeshData, cut: AcrossCut, name = 'This structure'): Promise<{ rest: MeshData; flap: MeshData; volumeMm3: number; apart: boolean; fold: Hinge }> {
@@ -502,7 +504,7 @@ function nearBase(scope: ManifoldScope, solid: Manifold, base: Vec3, separated: 
   if (!others.length) return { near: solid, others: null, apart: false };
   // Cavities are parts of their own, turned inside out. Meshes can simply be put together again; a union would fill them.
   const join = (list: Manifold[]) => scope.space(mergeMeshes(list.map(fromManifold)));
-  return { near: join(parts.filter((_, i) => close[i])), others: join(others), apart: [...apart].some((i) => parts[i].volume() > enough) };
+  return { near: join(parts.filter((_, i) => close[i])), others: join(others), apart: [...apart].some((i) => parts[i].volume() > CUFF_MM3) };
 }
 function outwardSamples({ positions: p, indices: t }: MeshData, outward: Vec3): { points: Vec3[]; normals: Vec3[] } {
   const points: Vec3[] = [];

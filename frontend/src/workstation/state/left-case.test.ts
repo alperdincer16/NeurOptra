@@ -2,14 +2,14 @@
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api/client';
-import type { Segmentation } from '@/lib/api/types';
+import type { Job, Segmentation } from '@/lib/api/types';
 import { markupOf, wordsOf } from '../panels/panel.fixtures';
 import { Workstation } from '../workstation';
 import { checkAccess, refreshImagery, refreshPlans, useCase } from './case';
 import { currentStage, usePlan } from './plan';
 import { putAnswer } from './masks';
 import { deletePlan, goToPlan, newPlan, restoreRevision } from './plans';
-import { closeWindow, craniotomy, note, openWindow, planId, shown, status, storedData } from './saving.fixtures';
+import { closeWindow, craniotomy, networkDown, note, openWindow, planId, shown, status, storedData } from './saving.fixtures';
 import { asked, said, server, they } from './stand-in.fixtures';
 import { ensureStored, reloadPlan, save } from './sync';
 import { tractLines, useTracts } from './tracts';
@@ -104,6 +104,60 @@ describe('a case that is left while it is being opened', () => {
     expect(storedData(id).stages[0].objects).toHaveLength(2);
     await close();
     expect(said).toEqual([]);
+  });
+
+  describe('with a job that is still running', () => {
+    const JOB = { id: 'job', case_id: 'case', kind: 'mesh', status: 'running' } as unknown as Job;
+    /** The case has a plan, which is loaded after everything else. */
+    const begun = () => they.createPlan('Plan 1', { schema: 1, stages: [], active_stage_id: null, viewpoints: [], critical_mesh_ids: [] });
+    /** How often the server is asked about the job in ten seconds */
+    async function askedFor(): Promise<number> {
+      server.state.requests.length = 0;
+      await vi.advanceTimersByTimeAsync(10_000);
+      return server.state.requests.filter((request) => request === 'GET /jobs/job').length;
+    }
+    /** The job ends, and somebody has deleted the tumor since. */
+    async function ends(): Promise<void> {
+      they.removeMesh('tumor');
+      server.jobs.set('job', { ...JOB, status: 'done' });
+      await vi.advanceTimersByTimeAsync(5000);
+    }
+    beforeEach(() => {
+      server.anatomy('skull', 'Skull');
+      server.anatomy('tumor', 'Tumor');
+      server.jobs.set('job', JOB);
+      vi.spyOn(api.cases, 'jobs').mockImplementation(async () => [JOB] as never);
+    });
+    afterEach(() => vi.mocked(api.cases.jobs).mockRestore());
+
+    it('does not follow it on the next page', async () => {
+      const answer = await leaveWhile(`GET /plans/${begun().id}`);
+      answer();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect([useCase.getState().case, await askedFor()]).toEqual([null, 0]);
+      await ends();
+      expect(said).toEqual([]);
+    });
+
+    it('does not follow it when its plan could not be loaded', async () => {
+      const { id } = begun();
+      server.state.before = (request) => (request === `GET /plans/${id}` ? networkDown() : undefined);
+      await enter();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(useCase.getState()).toMatchObject({ status: 'error', error: 'The server cannot be reached. Check the connection.', case: null });
+      expect(await askedFor()).toBe(0);
+    });
+
+    it('is asked about it once, however often it was opened', async () => {
+      for (let i = 0; i < 2; i++) await (await enter())();
+      const close = await enter();
+      await vi.advanceTimersByTimeAsync(2000); // what had asked already hears the answer
+      expect(await askedFor()).toBe(10);
+      server.state.requests.length = 0;
+      await ends();
+      expect([server.state.requests.filter((request) => request === 'GET /meshes').length, useCase.getState().jobs, said]).toEqual([1, [], ['warn: “Tumor” was deleted from the case (The plan goes on without it.)']]);
+      await close();
+    });
   });
 
   it('shows nothing of a case at the address of another one', () => {

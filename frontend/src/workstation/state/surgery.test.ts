@@ -284,7 +284,8 @@ describe('resection cavity', () => {
     const rim = (mm: number) => (4 / 3) * Math.PI * (20 ** 3 - (20 - mm) ** 3);
     const innermost = ({ positions: p }: MeshData) => Math.min(...Array.from({ length: p.length / 3 }, (_, i) => Math.hypot(p[i * 3], p[i * 3 + 1], p[i * 3 + 2])));
     const twice = after(whole, await debulk(whole, 10));
-    const thinner = after(twice, await debulk(twice, 3));
+    const { notes: thinnerNotes, ...changed } = await debulk(twice, 3);
+    const thinner = after(twice, changed as OperationResult);
     expect(volume(thinner.tumor.mesh) / rim(3)).toBeCloseTo(1, 1);
     // One rim, and not another one that floats in the cavity: all of it lies in the outer 3 mm.
     expect(innermost(thinner.tumor.mesh)).toBeGreaterThan(16.5);
@@ -294,7 +295,9 @@ describe('resection cavity', () => {
     const moved = after({ ...twice, tumor: { ...twice.tumor, mesh: transformMesh(twice.tumor.mesh, [...IDENTITY.slice(0, 12), 10, 0, 0, 1]) } }, { changes: [] } as unknown as OperationResult);
     const beside = await debulk(moved, 3);
     expect(volume(after(moved, beside).tumor.mesh)).toBeGreaterThan(rim(3) * 1.2);
-    expect(beside.notes).toEqual(['tumor does not border on Resection cavity where it lies now. The rim is left on all its sides, beside a hollow in it as well.']);
+    const APART = 'tumor and Resection cavity do not fit together where they lie now. The rim is left beside the hollow in tumor as well, so more of it stays.';
+    expect(beside.notes).toEqual([APART]);
+    expect(thinnerNotes).toEqual([]);
 
     // After a pit from the outside to the middle, the rim is left where the surface of the tumor was, and not along the pit.
     const pit = after(whole, await carveAgain.run(step(whole), strokes(ball([0, 0, 20], 5), ball([0, 0, 12], 5), ball([0, 0, 4], 5))));

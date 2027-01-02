@@ -11,6 +11,7 @@ import { changePlan, openPlan, usePlan } from './plan';
 import { isReadable } from './plan-check';
 import { adoptMeshes } from './plan-data';
 import { resetAcPc } from './stereotaxy';
+import { readTissue, tumorsLeft } from './tissue';
 import { setView } from './view';
 
 /** A plan as the server has it, the structures that the server lists with it, and those that were here when it was asked */
@@ -79,6 +80,9 @@ export function showPlan(loaded: LoadedPlan, { name, stageId }: { name?: string;
   usePlan.setState({ status: 'saved' });
   setView({ selectedTrajectory: null, selectedMeasurement: null, isolated: null });
   sayMissing(plan?.data ?? null, meshes);
+  // Not only when a figure needs it: somebody can delete the plan, and with it what its surfaces say of the tumors.
+  const { data } = usePlan.getState().document;
+  readTissue(data.stages.flatMap((stage) => tumorsLeft(data, stage, meshes).unread));
 }
 
 const NAMED = 3;

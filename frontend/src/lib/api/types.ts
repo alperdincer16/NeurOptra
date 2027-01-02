@@ -301,12 +301,17 @@ export interface StructureInfo {
 
 /** What a surface that a plan has made can have of the reconstructed tumors. Stored in `quality.tissue` of the version, and never changed. */
 export interface TissueRecord {
-  /** By how much its volume is larger than it was reconstructed. Null when parts of different size were joined. */
+  /** By how much its volume is larger than it was reconstructed. Null when parts that overlap or have different sizes were joined. */
   scale: number | null;
   /** The tumors: ids of meshes */
   tumors: string[];
   /** Something that is no tumor was joined with it. */
   other: boolean;
+  /**
+   * Once something was divided: the parts of structures that it has. Each is the id of a mesh, and then the sides of the cuts
+   * that it lies on, as `<cut>.<side>`. Surfaces with the same structure have different tissue if one cut lies between them.
+   */
+  pieces?: string[][];
 }
 export interface MeshVersion {
   id: string;

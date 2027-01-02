@@ -61,6 +61,7 @@ describe('what is asked before an upload starts', () => {
     const { 'Belongs to series': choice } = await review(['zstat1.nii.gz'], images, 'activation');
     expect(choice.value).toBe('');
     expect(choice.hint).toMatch(/calculated from.*Leave this open if the series is not in the case/);
+    expect(choice.hint).toContain('A map in DICOM format lies where its header says instead.');
     expect(shown.blocked).toBeFalsy(); // without a series, the server finds the place or says that nothing tells it
     shown.buttons.get('Start upload')!();
     expect(vi.mocked(startUpload).mock.calls[0][2]).toMatchObject({ kind: 'activation' });

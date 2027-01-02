@@ -218,6 +218,19 @@ describe('plans that are listed again', () => {
     expect(preferred()).toEqual([second.id]);
   });
 
+  it('keeps a newer row when an older answer about the plan arrives after it', async () => {
+    const { id } = they.createPlan('Left side', EMPTY);
+    await loadCase('case', 'surgeon');
+    const answer = server.hold(`PUT /plans/${id}`, 'after');
+    const marking = api.plans.save(id, { revision: 1, is_preferred: true });
+    await answer.arrived;
+    await api.plans.save(id, { revision: 2, name: 'Left side, prone', is_preferred: false });
+    await refreshPlans();
+    answer.release();
+    putPlan(await marking);
+    expect(useCase.getState().plans.map(({ name, revision, is_preferred }) => [name, revision, is_preferred])).toEqual([['Left side, prone', 3, false]]);
+  });
+
   it('keeps what was stored, made and deleted here while the list was on its way', async () => {
     const [stored, deleted] = [they.createPlan('Left side', EMPTY), they.createPlan('Right side', EMPTY)];
     await loadCase('case', 'surgeon');

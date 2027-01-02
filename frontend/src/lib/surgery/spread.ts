@@ -37,8 +37,8 @@ function centerOf(line: Point2[]): Point2 {
  * its thickness and slides over what lies under it.
  *
  * `mesh` is the layer with the slit in it, `widthMm` the distance of the edges in the middle of the line. `floor`: where the layer
- * ends in a filled body. The bottom that the cut has there stays under it. `openMm` is the narrowest way across the wound through
- * the middle of the line: less than `widthMm` where the line does not run square to the way its edges go there.
+ * ends in a filled body. The bottom that the cut has there stays under it. `openMm` is how far apart the edges are square to the
+ * line in its middle: less than `widthMm` where the line does not run square to the way its edges go.
  */
 export function spreadWound({ positions, indices }: MeshData, chart: Chart, { points: line, closed, widthMm: bladeMm }: Slit, widthMm: number, floor?: MeshData): { mesh: MeshData; openMm: number } {
   if (closed) throw new GeometryError('invalid_input', 'A closed line cannot be held open. Set “Held open by” to 0.');
@@ -130,26 +130,23 @@ export function spreadWound({ positions, indices }: MeshData, chart: Chart, { po
     const to = side * (bladeMm / 2 / Math.max(0.2, square) + Math.max(0, opened(angles[i])));
     return [u + x * to, v + y * to];
   });
-  return { mesh: { positions: moved, indices }, openMm: narrowest(flat[line.length >> 1], edge(1), edge(-1), ([u, v]) => fromChart(chart, u, v, radius)) };
+  const k = line.length >> 1;
+  const [back, ahead] = [flat[Math.max(0, k - 1)], flat[Math.min(flat.length - 1, k + 1)]];
+  return { mesh: { positions: moved, indices }, openMm: across(flat[k], [back[1] - ahead[1], ahead[0] - back[0]], edge(1), edge(-1), ([u, v]) => fromChart(chart, u, v, radius)) };
 }
-/** The shortest straight way from one edge of an opening through a point in it to the other edge. */
-function narrowest([mu, mv]: Point2, one: Point2[], other: Point2[], place: (p: Point2) => Vec3): number {
-  /** Where the edge is met in a direction, the nearest place */
-  const meets = (edge: Point2[], x: number, y: number): Point2 | null => {
+/** How far apart the edges of an opening are on the straight way through a point in it. */
+function across([mu, mv]: Point2, [x, y]: Point2, one: Point2[], other: Point2[], place: (p: Point2) => Vec3): number {
+  /** Where the way meets an edge, in lengths of its direction and nearest to the point */
+  const meets = (edge: Point2[]): number => {
     let nearest = Infinity;
     for (let i = 1; i < edge.length; i++) {
-      const [a, b] = [edge[i - 1], edge[i]].map(([u, v]) => ({ along: (u - mu) * x + (v - mv) * y, aside: (v - mv) * x - (u - mu) * y }));
+      const [a, b] = [edge[i - 1], edge[i]].map(([u, v]) => ({ along: ((u - mu) * x + (v - mv) * y) / (x * x + y * y), aside: (v - mv) * x - (u - mu) * y }));
       if (a.aside > 0 === b.aside > 0) continue;
       const along = a.along + ((b.along - a.along) * a.aside) / (a.aside - b.aside);
-      if (along > 0) nearest = Math.min(nearest, along);
+      if (Math.abs(along) < Math.abs(nearest)) nearest = along;
     }
-    return Number.isFinite(nearest) ? [mu + x * nearest, mv + y * nearest] : null;
+    return nearest;
   };
-  let least = Infinity;
-  for (let degrees = 0; degrees < 360; degrees += 2) {
-    const [x, y] = [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)];
-    const [from, to] = [meets(one, x, y), meets(other, -x, -y)];
-    if (from && to) least = Math.min(least, dist(place(from), place(to)));
-  }
-  return least;
+  const [from, to] = [meets(one), meets(other)];
+  return Number.isFinite(from + to) ? dist(place([mu + x * from, mv + y * from]), place([mu + x * to, mv + y * to])) : Infinity;
 }

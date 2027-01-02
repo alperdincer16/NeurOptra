@@ -56,7 +56,7 @@ def describe(
 ) -> None:
     """Keeps what a surface was built from, see ``builds.record``."""
     stored.built_from = builds.record(segmentation, version, series, **known)
-    if builds.is_simulated(segmentation):  # what is said about the mask goes wherever its surface goes
+    if builds.is_called_simulated(segmentation):  # what is said about the mask goes wherever its surface goes
         stored.notes = (*segmentation.limitations, *stored.notes)
 
 
@@ -70,7 +70,7 @@ def mesh_of(
 ) -> NewMesh:
     """The first mesh of a segmentation. ``series`` as it was when the surface was built."""
     describe(stored, segmentation, version, series, **known)
-    simulated = builds.is_simulated(segmentation)
+    simulated = builds.is_called_simulated(segmentation)
     mesh = surfaces.create(
         stored,
         case_id=segmentation.case_id,

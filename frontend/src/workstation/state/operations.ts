@@ -23,7 +23,7 @@ import { addMesh, addVersion, caseVersion, changePlan, currentStage, planData, s
 import { clearAdjusted, createStage, exchangeVersion, handOf, isReshaped, markAdjusted, mergeUpdated, newId, now, placeByHand, STAGE_KINDS, stageIndex, updateObject, updateStage } from './plan-data';
 import { whyNotChange, whyNotEverywhere } from './protected';
 import { CHANGED, objectIn, sayWhere, stageNow, stepHere, stillShown, type Shown } from './target';
-import { heldBy, NO_TISSUE, type Held } from './tissue';
+import { heldBy, heldOn, NO_TISSUE, overlapping, type Held } from './tissue';
 import { useUi } from './ui';
 import { view } from './view';
 import { mainScene } from '../views/panes';
@@ -37,6 +37,8 @@ export interface MeshChange {
   solid?: boolean;
   /** Structures that were joined with it. One that stays in the step is joined as a copy */
   joins?: readonly string[];
+  /** They share space, which the result has only once */
+  overlapping?: boolean;
 }
 export interface MeshCreation extends Omit<NewMesh, 'tissue'> {
   mesh: MeshData;
@@ -248,12 +250,15 @@ interface Stored { versions: (string | null)[]; created: StageObject[] }
 /** Stores new geometry for a step. The previous versions stay as they are, and so does the step. */
 async function store(stage: PlanStage, result: OperationResult, reuse: string[] = []): Promise<Stored> {
   const latest = new Map<string, Shown>(stage.objects.map((o) => [o.mesh_id, o]));
+  const cut = newId(); // of what is divided: what stays of a structure lies on side 0
   const versions: Stored['versions'] = [];
-  for (const { meshId, mesh, joins = [] } of result.changes ?? []) {
+  for (const { meshId, mesh, joins = [], overlapping: shared } of result.changes ?? []) {
     const from = latest.get(meshId);
     // What was joined and stays in the step is there twice now. Like every copy, the one in here is no tissue that could be left.
     const copied = joins.some((id) => !result.removed?.includes(id)) ? NO_TISSUE : [];
-    const tissue = from && [...heldBy(from, ...joins.flatMap((id) => latest.get(id) ?? [])), ...copied];
+    const isDivided = result.created?.some((creation) => creation.partOf === meshId);
+    const held = from && [...(isDivided ? heldOn(`${cut}.0`, from) : heldBy(from)), ...heldBy(...joins.flatMap((id) => latest.get(id) ?? [])), ...copied];
+    const tissue = held && shared ? overlapping(held) : held;
     const id = from ? await addVersion(meshId, mesh, { kind: 'simulated', label: result.label, parent: from.version_id, tissue }) : null;
     if (id) latest.set(meshId, { mesh_id: meshId, version_id: id, transform: IDENTITY });
     versions.push(id);
@@ -262,7 +267,7 @@ async function store(stage: PlanStage, result: OperationResult, reuse: string[] 
   for (const [i, creation] of (result.created ?? []).entries()) {
     const { mesh, fold, transform, hidden, material, partOf, ...spec } = creation;
     const whole = stage.objects.find((o) => o.mesh_id === partOf);
-    const tissue = whole ? heldBy(whole) : NO_TISSUE;
+    const tissue = whole ? heldOn(`${cut}.${i + 1}`, whole) : NO_TISSUE;
     // A step that is computed again keeps the objects it created before, with their colors and names.
     const known = reuse[i] && findMesh(reuse[i]) ? reuse[i] : null;
     let object: StageObject = known

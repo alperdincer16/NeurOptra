@@ -1,17 +1,19 @@
 /** Changes to single objects that several panels and shortcuts share. */
+import { Unknown } from '@/components/case/remove-plan';
 import { confirm, toast } from '@/components/ui';
 import { api } from '@/lib/api/client';
 import type { Mesh, StageObject, Trajectory } from '@/lib/api/types';
 import { session } from '../session';
 import { shownScene } from '../views/panes';
 import { findMesh, isReserved, OWNER_ONLY, putMesh, updateMesh, useCase, whyNotDelete } from './case';
-import { sayUnsaved } from './corrections';
+import { noAnswer, sayUnsaved } from './corrections';
 import { sayLocked } from './edit';
 import { finalId } from './ids';
 import { changeObject, changeStage, currentStage, planData, stageObjectOf } from './plan';
 import { isOutdated, newId, now, startingVersion, updateObject } from './plan-data';
 import { baseVersion, commit, contextFor, busy, pending, replaceReconstruction, storing } from './operations';
 import { whyNotEverywhere } from './protected';
+import { absent } from './rescue';
 import { CHANGED, objectIn, stepHere } from './target';
 import { setView, view } from './view';
 
@@ -108,6 +110,18 @@ export async function removeObject(meshId: string): Promise<void> {
   await commit('remove', { label: `Remove ${mesh.name}`, params: { mesh_id: meshId }, removed: [meshId] });
   if (view().selectedMesh === meshId) setView({ selectedMesh: null });
 }
+/** After a lost answer the surface is asked for again: the case may not have it any more. */
+async function removeMesh(id: string): Promise<void> {
+  try {
+    await api.meshes.remove(id);
+  } catch (error) {
+    if (!noAnswer(error)) throw error;
+    const now = await api.meshes.get(id).catch(absent).catch(() => {
+      throw new Unknown('the surface was deleted');
+    });
+    if (now) throw error;
+  }
+}
 /** Deletes a surface with all its versions from the case. */
 export async function deleteFromCase(mesh: Mesh): Promise<void> {
   const why = whyNotEverywhere(mesh) ?? whyNotDelete(mesh);
@@ -120,11 +134,12 @@ export async function deleteFromCase(mesh: Mesh): Promise<void> {
   });
   if (!ok) return;
   try {
-    await api.meshes.remove(mesh.id);
+    await removeMesh(mesh.id);
     useCase.setState((s) => ({ meshes: s.meshes.filter((m) => m.id !== mesh.id) }));
     if (view().selectedMesh === mesh.id) setView({ selectedMesh: null });
   } catch (error) {
-    toast.error('The surface was not deleted', error);
+    if (error instanceof Unknown) toast.warn('The server did not answer', { description: error.message });
+    else toast.error('The surface was not deleted', error);
   }
 }
 

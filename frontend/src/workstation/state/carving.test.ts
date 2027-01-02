@@ -317,6 +317,19 @@ describe('aspirating a tumor', () => {
     }
   }, 60_000);
 
+  it('is known to the tumor as its hollow also when both were moved together', async () => {
+    await open({ tumor });
+    const debulk = (rimMm: number) => runOperation(resect, { meshId: 'tumor', method: 'debulk', rimMm, corridor: null, around: [] }, 'Debulking');
+    await debulk(8);
+    const [cavity] = cavitiesOf(currentStage());
+    for (const mesh_id of ['tumor', cavity.mesh_id]) setByHand('Move', { mesh_id, transform: translation([0.5, 0, 6]) });
+    await debulk(3);
+    // A rim around a ball with a radius of 15 mm, and none around its hollow
+    expect(volume(shown(currentStage(), 'tumor')) / ((4 / 3) * Math.PI * (15 ** 3 - 12 ** 3))).toBeCloseTo(1, 1);
+    expect(vi.mocked(toast.info).mock.calls.flat()).not.toContainEqual(expect.stringContaining('fit together'));
+    expect(toast.error).not.toHaveBeenCalled();
+  }, 60_000);
+
   it('keeps the strokes when the brain cannot be opened, and leaves a locked or hidden one alone', async () => {
     // Not closed: a surface with a hole in it is no solid.
     const whole = icosphere(30, 20);

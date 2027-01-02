@@ -244,7 +244,7 @@ describe('a surface that only the owner of the case may change', () => {
     expect([whyNotChange(mesh), whyNotEverywhere(mesh), whyNotCorrect(mesh)]).toEqual([null, null, OWNER_ONLY]);
     const before = usePlan.getState().document;
     setSelection(currentStage().objects[0], { mode: 'face', elements: Uint32Array.of(0, 1, 2) });
-    const ways = [() => smoothMesh('taubin', 5, 0.5), () => repairMesh({ holesMm: 0, fragmentsMm3: 0 }), () => extrudeRegion(2), () => combineMeshes('nodule', 'union'), () => restoreVersion({ id: 'tumor-v0', kind: 'edited', number: 1 }, 'tumor')];
+    const ways = [() => smoothMesh('taubin', 5, 0.5), () => repairMesh({ holesMm: 0, fragmentsMm3: 0 }), () => extrudeRegion(2), () => combineMeshes('nodule', 'subtract'), () => restoreVersion({ id: 'tumor-v0', kind: 'edited', number: 1 }, 'tumor')];
     for (const way of ways) await way();
     expect(told()).toEqual(ways.map(() => REFUSED));
     await expect(commitCorrection('tumor', smaller, 'Smooth')).rejects.toThrow(OWNER_ONLY);

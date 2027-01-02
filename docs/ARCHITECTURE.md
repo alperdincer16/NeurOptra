@@ -39,7 +39,7 @@ Alembic migrations that create and change it. The tables, by what they are for:
 | Cases | `cases`, `case_keys`, `case_user_state`, `shares`, `comments` | A case belongs to one user and, through that user, to an institution if there is one. `case_keys` holds its data key, wrapped by the master key; destroying it makes the case's files unreadable. |
 | Files | `blobs`, `uploads`, `upload_files`, `upload_chunks` | Every stored file is a blob of one case, encrypted with that case's key. Uploads are resumable by chunk. |
 | Imaging | `series`, `series_frames`, `registrations`, `tractograms` | A series has a voxel-to-patient matrix and a `to_world` matrix that an accepted registration sets. |
-| Reconstruction | `segmentations`, `segmentation_versions`, `meshes`, `mesh_versions` | Versions are immutable. A mesh version is `original`, `edited` or `simulated` and records what it was made from. |
+| Reconstruction | `segmentations`, `segmentation_versions`, `meshes`, `mesh_versions` | Versions are immutable. A mesh version is `original`, `edited` or `simulated` and records what it was made from. A simulated one also records what it has of the tumors; residual volume and extent of resection come from this. |
 | Planning | `plans`, `plan_versions`, `plan_geometry` | The plan is one JSON document with revisions; `plan_geometry` links all mesh versions that any of its revisions refers to. |
 | Work | `jobs` | Background work with progress, result and error. |
 | Audit | `audit_entries`, `audit_chains` | Entries are chained by hashes: one chain per institution, one per individual account and one for the installation. Database triggers refuse changes and deletions. |

@@ -48,9 +48,9 @@ beforeEach(() => {
 it('says what a file does not have beside the message that it is there', () => {
   const messages = (['success', 'warn'] as const).map((kind) => vi.spyOn(toast, kind).mockImplementation(() => undefined));
   sayExported('Report');
-  sayExported('2 structures', { title: '“Tumor” is not in the file', description: 'The case got it later.', made: '1 structure' });
+  sayExported('Report', { title: '“Tumor” is not in the report', description: 'The case got it later.' });
   const there = { description: 'The file is in your downloads folder.' };
-  expect(messages.map(({ mock }) => mock.calls)).toEqual([[['Report exported', there], ['1 structure exported', there]], [['“Tumor” is not in the file', { description: 'The case got it later.', durationMs: 0 }]]]);
+  expect(messages.map(({ mock }) => mock.calls)).toEqual([[['Report exported', there], ['Report exported', there]], [['“Tumor” is not in the report', { description: 'The case got it later.', durationMs: 0 }]]]);
   messages.forEach((message) => message.mockRestore());
 });
 

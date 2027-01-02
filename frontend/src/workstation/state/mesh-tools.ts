@@ -39,6 +39,8 @@ interface Options {
   /** Works on the selected triangles if there are some */
   region?: boolean;
   keepSelection?: boolean;
+  /** Belongs to the step, and corrects no reconstruction */
+  simulated?: boolean;
 }
 
 /**
@@ -93,7 +95,7 @@ function undoOnly(entryId: string | undefined): void {
 
 /** Runs a tool on the selected structure, stores the result and says what it did to the shape. */
 async function change(label: string, busyLabel: string, run: (data: MeshData, faces: Uint32Array | undefined) => Promise<Outcome>, options: Options = {}): Promise<void> {
-  const target = correctable();
+  const target = options.simulated ? editable() : correctable();
   if (!target) return;
   const { object, start } = target;
   const { mesh_id: id } = object;
@@ -108,7 +110,7 @@ async function change(label: string, busyLabel: string, run: (data: MeshData, fa
     const moved = errorMm ?? (options.compare ? (await session().geometry.deviation(mesh, data)).maxMm : null);
     const far = moved !== null && moved > TOLERANCE_MM;
     const grown = moved === null || far ? null : await growth(data, mesh);
-    await commitEdit(id, mesh, `${label} ${name}${faces ? ' (region)' : ''}`, { type: 'optimize', keepSelection: options.keepSelection, start, placed: IDENTITY, read, joins });
+    await commitEdit(id, mesh, `${label} ${name}${faces ? ' (region)' : ''}`, { type: 'optimize', keepSelection: options.keepSelection, simulated: options.simulated, start, placed: IDENTITY, read, joins });
     const entry = usePlan.getState().past.at(-1)?.id;
     const done = label.replace(/ of$/, '');
     const text = [note, moved === null ? null : moved < 0.005 ? 'The shape did not change.' : `The surface moved by up to ${formatMm(moved)}.`].filter(Boolean).join(' ');
@@ -298,7 +300,8 @@ export async function combineMeshes(otherId: string, kind: BooleanKind): Promise
     // The result holds for the second structure as it was read.
     read: [other],
     joins: kind === 'union' ? [other.mesh_id] : [],
-  }));
+    // As with a merge: no reconstruction has the tissue of two structures.
+  }), { simulated: kind === 'union' });
 }
 
 /** Less than this cannot be seen in any volume that is shown */
@@ -353,8 +356,8 @@ export async function mergeMeshes(otherId: string): Promise<void> {
   const { object, data, start } = target;
   const [a, b] = [findMesh(object.mesh_id)!, findMesh(otherId)!];
   /** Writes one surface in place of both, into the step both were read in. */
-  const join = async (label: string, mesh: MeshData): Promise<void> => {
-    await commit('merge', { label, params: { mesh_id: a.id, other_id: b.id }, changes: [{ meshId: a.id, mesh, joins: [b.id] }], removed: [b.id] }, start.stageId, [object, other]);
+  const join = async (label: string, mesh: MeshData, overlapping = false): Promise<void> => {
+    await commit('merge', { label, params: { mesh_id: a.id, other_id: b.id }, changes: [{ meshId: a.id, mesh, joins: [b.id], overlapping }], removed: [b.id] }, start.stageId, [object, other]);
   };
   await busy('Merging', async () => {
     const { geometry } = session();
@@ -377,7 +380,7 @@ export async function mergeMeshes(otherId: string): Promise<void> {
         const read = [startedOn(a.id, start).object, startedOn(b.id, { ...start, versionId: other.version_id, transform: other.transform }).object];
         const locked = read.find((o) => o.locked);
         if (locked) return sayLocked(locked);
-        await join(`Unite ${b.name} with ${a.name}`, await session().geometry.boolean(parts[0], parts[1], 'union'));
+        await join(`Unite ${b.name} with ${a.name}`, await session().geometry.boolean(parts[0], parts[1], 'union'), true);
       });
       return void toast.warn(lost ? `${b.name} and ${a.name} meet at a cavity` : `${b.name} and ${a.name} overlap`, {
         description: lost ? `A cavity of one of them reaches out to where the other one is. Merged, ${formatShared(lost)} would be missing from the volume. Unite them instead.`

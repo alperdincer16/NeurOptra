@@ -21,7 +21,8 @@ _EVENT = (
     r"(?:op|sur|proc|stent|coil|embol|clip|bypass|treat|therap|interv|resect|craniot|craniec|biops|shunt"
     r"|evd|trauma|angio|radi(?:at|o)|rt\b|xrt|chemo|gamma)"
 )
-_UNLISTED = r"(?:km|ce|multihance|dotarem|clariscan|prohance)"  # names of contrast agent that are not kept
+_BRANDS = "multihance|dotarem|clariscan|prohance|magnevist|omniscan|vueway|elucirem"
+_UNLISTED = rf"(?:km|ce|{_BRANDS})"  # names of contrast agent that are not kept
 _AGENT = rf"(?:contrast|gad[a-z0-9]*|gd|{_UNLISTED})"
 _INTO_A_VEIN = r"(?:(?:i[.\s_]?v\.?|intraven[a-z]*)[\s_-]+)?"  # "no IV contrast", "ohne i.v. KM"
 _CONTRAST = _any(
@@ -29,7 +30,7 @@ _CONTRAST = _any(
     r"\+\s?c\b|\bc\s?\+",
     r"\bgad\w*|\bgd\b|\bce\b|\bkm\b|\benhanced\b|\bcontrast\b",
     r"\bt1\s?(?:c(?!\s?sp)|ce|gd|km)\b",
-    r"\b(?:multihance|dotarem|gadavist|clariscan|prohance)\b",
+    rf"\b(?:{_BRANDS}|gadavist)\b",
 )
 _NO_CONTRAST = _any(
     rf"\bpre(?!\s*{_EVENT})\b(?:\s*(?:contrast|gad\w*|gd|km))?",
@@ -53,14 +54,26 @@ _TAKEN_OUT = re.compile(r"\b(?:w\s?o|without)\s(?:bones?|skull|mask|table)\b")
 _NAMED = rf"(?:c|kontrast[a-z]*|{_AGENT}(?:[\s_-](?:agent|medi(?:um|a)|material))?)"
 _BEGIN, _END = r"(?:(?<![a-z0-9+])|(?<=t1))", r"(?=\s*(?:$|[)\],;]))"
 _PLANE = r"(?:ax(?:ial|i)?|tra(?:ns[a-z]*)?|sag(?:ittal)?|cor(?:onal)?|[23]d)(?![a-z0-9])"
+# Words before the agent that say already whether it was given. A hyphen behind it only separates then, as in
+# "WITH CONTRAST- AXIAL"
+_TOLD_BEFORE = "".join(
+    rf"(?<!{word})"
+    for word in (
+        *(rf"{word}[\s_]" for word in ("with", r"with[\s_]iv", r"with[\s_]i\.v\.", "w", "w/", "mit", "post")),
+        *(rf"{word}[\s_]" for word in ("nach", "after", "without", "w/o", "wo", "no", "non", "ohne", "vor")),
+        *(rf"{word}[\s_]" for word in ("pre", "sans", "before")),
+        "w/",
+        r"\+",
+    )
+)
 _NOT_TWO_PHASES = r"(?<![a-z])(?<!pre[\s_])(?<!nativ[\s_])(?<!native[\s_])"  # before "minus Gd"
 _MINUS = re.compile(
     "|".join(
         (
-            rf"{_BEGIN}{_NAMED}(?:-(?![a-z0-9-])(?!\s*(?:sp|dtpa|dota|bopta|eob|do3a))|\s?[(\[]\s?-\s?[)\]])",
+            rf"{_BEGIN}{_TOLD_BEFORE}{_NAMED}(?:-(?![a-z0-9-])(?!\s*(?:sp|dtpa|dota|bopta|eob|do3a))|\s?[(\[]\s?-\s?[)\]])",
             rf"{_BEGIN}(?<!post\s){_NAMED}\s-{_END}",
             rf"{_BEGIN}{_NAMED}[\s_:=(\[-]{{0,8}}"
-            rf"(?:none|nein|kein[a-z]?|neg(?:ative?)?|no{_END}|minus(?:{_END}|(?=[\s_]{_PLANE})))(?![a-z0-9])",
+            rf"(?:none|nein|kein[a-z]?|neg(?:ative?)?|no{_END}|minus(?:{_END}|(?=[\s_]{_PLANE}[\s_]*$)))(?![a-z0-9])",
             rf"{_BEGIN}{_NAMED}[\s_]not[\s_](?:given|used|injected|administered)(?![a-z])",
             rf"(?:^|(?<=[\s(_]))(?<!post\s)-{_NAMED}(?![a-z0-9+])",
             rf"(?:[(\[]\s?-\s?[)\]]\s?|{_NOT_TWO_PHASES}minus[\s_]){_NAMED}(?![a-z0-9+])",
@@ -234,7 +247,7 @@ _VOCABULARY = (
     "meningioma glioma excision of previous removed excluded excluding excludes exclude excl minus defect",
     "cyst burr hole",
     "metastasis schwannoma plate screw implant electrode catheter shunt craniotomy ventricle ventricles",
-    "cerebellum brainstem vertebra disc cord canal tumor tumour edema oedema angio carotid",
+    "cerebellum brainstem vertebra vertebrae disc cord canal tumor tumour edema oedema angio carotid",
     "chest thorax lung abdomen liver pelvis body whole kernel atten attenuation corrected correction",
     "stent stents stenting coil coils coiling embolization embolisation clip clips clipping bypass biopsy",
     "treatment therapy intervention evd trauma",
@@ -332,7 +345,8 @@ _LEVEL = re.compile(r"(?<![a-z0-9-])l-\d", re.IGNORECASE)
 # What the spine has. A metastasis and the dura are in the head as well, so beside them "L 4" tells nothing
 _OF_THE_SPINE = re.compile(
     r"vertebra|spin(?:e|al)|lumbar|lumbal|sacr|dis[ck]|nerve|roots?$|cauda|cord|conus|myel|canal|intradural"
-    r"|extradural|epidural|dura|metasta|pedic|screw|facet|lamina|ligament|herniat|fractur",
+    r"|extradural|epidural|dura|metasta|pedic|screw|facet|lamina|ligament|herniat|fractur|filum|meningiom"
+    r"|schwannom|neurinom|neurofibrom|ependymom|implant|cage|rods?$",
     re.IGNORECASE,
 )
 
@@ -344,8 +358,9 @@ def short_side(name: str) -> str:
     """
     name = name[:_LONGEST]
     words = [word for part in _SEPARATORS.split(name) if (word := part.strip("-."))]
-    numbered = any(a.lower() == "l" and b.isdigit() for a, b in pairwise(words))
-    level = _LEVEL.search(name) or (numbered and any(map(_OF_THE_SPINE.match, words)))
+    numbered = [i for i, (a, b) in enumerate(pairwise(words)) if a.lower() == "l" and b.isdigit()]
+    several = any(words[i + 2].isdigit() for i in numbered if i + 2 < len(words))  # "L 4-5"
+    level = _LEVEL.search(name) or several or (numbered and any(map(_OF_THE_SPINE.match, words)))
     inner = list(words)
     while inner and _OF_THE_FILE.fullmatch(inner[-1]):
         inner.pop()
@@ -371,9 +386,15 @@ def clean_description(text: str) -> str:
         if _SAFE_PAIRS.fullmatch(" ".join(pair)):
             told[index] = told[index + 1] = True
     for index, word in enumerate(plain):
-        if word in ("not", "before", "after"):
-            then = next((i for i in range(index + 1, len(plain)) if plain[i] not in _JOINING), None)
-            told[index] = then is not None and told[then]  # they belong to a word that may not be shown
+        if word in ("no", "not", "before", "after"):
+            then = [
+                known
+                for known, other in zip(told[index + 1 :], plain[index + 1 :], strict=True)
+                if other not in _JOINING
+            ]
+            # They belong to a word that may not be shown. But "no IV contrast" must not become "contrast",
+            # and a "no" at the end belongs to what is before it
+            told[index] = (any(then) if then else True) if word == "no" else any(then[:1])
     if not any(known and word not in _JOINING for word, known in zip(plain, told, strict=True)):
         return ""
     kept = [

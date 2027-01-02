@@ -40,7 +40,8 @@ def is_simulated(segmentation: Segmentation) -> bool:
 
 
 def is_called_simulated(segmentation: Segmentation) -> bool:
-    """The same for a file that leaves, also if only the name of its own file has said so."""
+    """The same for a file that leaves and for the surface that is built from it, also if only the name of
+    its own file has said so."""
     return is_simulated(segmentation) or CALLED_SIMULATED in segmentation.limitations
 
 
@@ -78,7 +79,7 @@ def record(
         kept["aligned"] = aligned
     if version.edited_fraction is not None:
         kept |= {"edited_fraction": version.edited_fraction, "began": began}
-    return kept | {"simulated": True} if is_simulated(segmentation) else kept
+    return kept | {"simulated": True} if is_called_simulated(segmentation) else kept
 
 
 def was_built(mesh: Mesh) -> bool:

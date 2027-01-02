@@ -8,7 +8,7 @@ import { weldExact } from '@/lib/geometry/weld';
 import { session } from '../session';
 import { openBench, resetBench } from '../state/analysis.fixtures';
 import { useCase } from '../state/case';
-import { measureObject, ONLY_HERE_NOTICE, OVERLAP_NOTICE, REPLACED_NOTICE, resections, resetMeasures, RESIZED_NOTICE, useMeasures } from '../state/measures';
+import { measureObject, ONLY_HERE_NOTICE, OVERLAP_NOTICE, REPLACED_NOTICE, resections, resetMeasures, RESIZED_NOTICE, SIMULATED_START_NOTICE, useMeasures } from '../state/measures';
 import { combineMeshes, mergeMeshes as merge } from '../state/mesh-tools';
 import { takeCurrentSurface } from '../state/objects';
 import { placeInStep, runOperation, updateFollowing } from '../state/operations';
@@ -146,6 +146,18 @@ describe('extent of resection of a tumor that was resized by hand', () => {
     expect(text).toMatch(/Tumor ?– ?Original/i);
     expect(text).not.toContain('%');
     expect(/Original [\d.]+ mL/.exec(text)![0]).toBe(/Original [\d.]+ mL/.exec(before)![0]);
+  });
+});
+
+describe('extent of resection in a plan that starts with a model of a simulated surface', () => {
+  it('says that the original is not the reconstructed tumor', async () => {
+    await openBench({ tumor: icosphere(10, 5) });
+    const before = await said();
+    expect(before).not.toContain(SIMULATED_START_NOTICE);
+    useCase.setState((s) => ({ meshes: s.meshes.map((m) => ({ ...m, origin: 'simulation' as const, source_method: 'manual' as const })) }));
+    const text = await said();
+    expect(text).toContain(SIMULATED_START_NOTICE);
+    expect(text.replace(` ${SIMULATED_START_NOTICE}`, '')).toBe(before);
   });
 });
 

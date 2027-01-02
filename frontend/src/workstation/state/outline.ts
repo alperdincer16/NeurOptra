@@ -182,7 +182,12 @@ export function placeShape(tool: OutlineTool, meshId: string, center: Vec3, norm
   let controls = place(1);
   const draft = (): OutlineDraft => derive({ tool, meshId, placed: { center, normal }, controls, closing: shape.closing ? lay(meshId, center, normal, shape.closing, shape.fromAbove) : null, closed: shape.closed, line: [], normals: [], burrHoles: [], free: [0, 0, 1] });
   // A cross needs all its arms.
-  if (controls.length < (tool === 'dura' && options().dura.shape === 'cruciate' ? shape.points.length : Math.min(3, shape.points.length))) return void toast.info('The shape does not fit there', { description: 'Click closer to the middle of the structure, or make it smaller.' });
+  if (controls.length < (tool === 'dura' && options().dura.shape === 'cruciate' ? shape.points.length : Math.min(3, shape.points.length))) {
+    // What was placed before is not what the settings say. Only its place is kept: the shape is back as soon as it fits.
+    controls = [];
+    setDraft({ ...draft(), closing: null });
+    return void toast.info('The shape does not fit there', { description: 'Click closer to the middle of the structure, or make it smaller.' });
+  }
   // Laying out assumes a round surface. The length of a straight cut is exact also along a tube.
   if (tool === 'dura' && options().dura.shape === 'straight') {
     for (let factor = 1, i = 0; i < 4; i++) {
@@ -308,7 +313,7 @@ const doneSoFar = (): Operation[] => planData().stages.slice(0, planData().stage
 
 export async function applyOutline(): Promise<boolean> {
   const draft = outlineDraft();
-  if (!draft) return false;
+  if (!draft || !(draft.line.length || draft.burrHoles.length)) return false;
   const { tool, meshId, line, normals, closed, closing } = draft;
   const target = stageObjectOf(meshId);
   if (target?.locked) return sayLocked(target), false;

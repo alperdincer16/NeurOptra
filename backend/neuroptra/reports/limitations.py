@@ -28,10 +28,11 @@ REGISTRATION = (
 SIMULATION = (
     "The simulation changes geometry. Flaps are folded, pieces of bone are lifted off, hinged arches are "
     "opened, and retracted brain and the edges of an open wound are pushed aside, by geometric rules. "
-    "Vessels, nerves and fluid spaces in the retracted brain move with it. Elasticity, tension and pressure "
-    "are not calculated. Brain shift, swelling, bleeding, perfusion and function are not simulated. A path "
-    "that is free in the model is not known to be safe in the patient: structures that were not segmented "
-    "are not taken into account."
+    "Vessels, nerves, fluid spaces and functional areas in the retracted brain move with it if they are "
+    "shown and not locked. A tumor, the dura, fiber tracts, and whatever is hidden or locked stay where they "
+    "are. Elasticity, tension and pressure are not calculated. Brain shift, swelling, bleeding, perfusion "
+    "and function are not simulated. A path that is free in the model is not known to be safe in the "
+    "patient: structures that were not segmented are not taken into account."
 )
 IMPLANTS = "Implants are simplified shapes. Bone quality and screw hold are not assessed."
 MEASUREMENTS = (

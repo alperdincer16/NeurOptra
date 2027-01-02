@@ -17,9 +17,9 @@ decision.
 | Accounts, access, encryption, audit, jobs, exports | Tests of the HTTP interface, on SQLite and PostgreSQL | [SECURITY.md](SECURITY.md) and below |
 | The whole application | Browser tests against a running installation, and the workflows listed below by hand | Below |
 
-Automated tests at the time of writing: 897 for the backend (411 platform, 486 imaging library, of
-which 39 run only on request because they are slow), 329 for the frontend, and the browser tests in
-`frontend/e2e`.
+Automated tests cover the platform, the imaging library and the frontend; browser tests in `frontend/e2e` go
+through the whole application. The browser tests, and those that take long or need the network, run only on
+request.
 
 ## Data
 
@@ -57,7 +57,8 @@ cases.
   crossing parts) went through 23 operations without an exception and without invalid numbers.
 * Boolean operations use Manifold and require closed surfaces; an open surface, or one with a part that
   is inside out, is refused with a message instead of being cut wrongly. **Repair** turns such a part the
-  right way.
+  right way. A cavity that lies largely outside of its solid cannot be told from such a part: the message
+  names both, and **Repair** would make a part of the cavity.
 * An edited surface is compared with its original. The largest and the mean distance are stored with
   every version, and a version that is more than 1 mm away somewhere is marked.
 * The tools of the workstation are tested on structures that were moved, turned and scaled by hand: every
@@ -84,13 +85,13 @@ Time for a surface of 200,000 triangles on one core of a shared computer, in mil
 | Remesh | Costs thin vessels 4 to 11 % of their volume. |
 | Make watertight | Rounds edges and can lose walls thinner than one voxel of its grid. Openings are closed with interpolated surface; the tool names its distance from the old one from 0.05 mm on and warns above 1 mm. |
 | Fill holes | Closes an opening with a patch that continues the slope of the surface around it. At the cut end of a vessel it is flat. On a sphere of 40 mm the patch is 0.04 mm off for an opening of 20°, 0.7 mm for 40° and 5.5 mm for 60°. |
-| Repair | Finds self-intersections but does not remove them. A closed surface stays closed and keeps the space inside: where a repair would open it, nothing is changed. Of 1,232 random solids none was opened. Loose pieces with a rim of their own are removed if they make up at most 1 % of the area. Parts that overlap and have edges in common are left as they are when nothing tells them apart; the message then names **Rebuild closed**. It turns parts that are inside out. A part that faces inwards is taken for a cavity, and left as it is, while at least two thirds of it lie in the solid around it; what lies in another cavity is left out of this count. |
+| Repair | Finds self-intersections but does not remove them. A closed surface stays closed and keeps the space inside: where a repair would open it or change its volume, at most the parts that are inside out are turned. Of 1,232 random solids none was opened. A loose piece with a rim of its own is removed if it encloses nothing and has less than 1 % of the area of the closed surface beside it; the message gives the number and the area of such pieces. Parts that overlap and have edges in common are left as they are when nothing tells them apart. Where nothing is changed for one of these two reasons, the message names **Rebuild closed**. **Repair** turns parts that are inside out. A part that faces inwards is taken for a cavity, and left as it is, while at least two thirds of it lie in the solid around it; what lies in another cavity is left out of this count. |
 | Simplify | May keep more triangles than asked when fewer would change the shape. |
 | Extrude | Can cross itself in hollows. |
 | Thicken | Becomes thinner in tight grooves without saying so. |
 | Mask from a surface | Within 6 % of the volume for thin vessels at 1 mm voxels. The mask of a structure that was moved lies where the step shows it. |
-| Merge | Does not join surfaces. Solids that share more than 1 mm³ are refused, because each would keep its surface inside the other, and so is a structure with a part that is inside out. Unite is offered instead. If the overlap cannot be calculated, the structures are merged with a warning to check the surface. |
-| Volume | The space inside a closed surface, in the browser and on the server. What several parts share counts once, and what cavities share or have outside of the solid is taken off once. How much that is, is an estimate on a grid: in a structure as large as a head, an overlap of a few cubic millimeters can be missed. Parts that are inside out subtract from the volume until **Repair** turns them; a surface that is inside out as a whole has the right volume. The panel says beside the volume when one of this is the case. Cuts, Boolean operations and the drill take such a surface for the space inside it as well, so what two parts share is removed and counted once. Where a cavity reaches out of the solid, tools leave that place as it is and count only what is inside. The area includes the walls that parts have inside of each other. A single part that runs into itself is not looked for, and counts that space twice. |
+| Merge | Does not join surfaces. Solids that share more than 1 mm³ are refused, because each would keep its surface inside the other. So are solids that would lack more than 1 mm³ of their volume, because a cavity of one reaches out to where the other one is. Unite is offered instead. A structure with a part that is inside out is refused as well. If the overlap cannot be calculated, the structures are merged with a warning to check the surface. |
+| Volume | The space inside a closed surface, in the browser and on the server. If parts of it share edges, only the panel gives a volume; reports, exports and the comparison of plans give none. What several parts share counts once. What cavities share is taken off once, and what a cavity has outside of the solid is not taken off. How much that is, is an estimate on a grid: in a structure as large as a head, an overlap of a few cubic millimeters can be missed. Parts that are inside out subtract from the volume until **Repair** turns them; a surface that is inside out as a whole has the right volume. The panel says beside the volume when one of these is the case. Cuts, Boolean operations and the drill take such a surface for the space inside it as well, so what two parts share is removed and counted once. Where a cavity reaches out of the solid, tools count only what is inside. They keep the walls that it has outside of the solid, unless a tool reaches them or the result would measure wrong with them; then the result is the space inside. The area includes the walls that parts have inside of each other. If one of two compared surfaces has such walls, no change of the area is shown, and none of the volume below 0.1 %. The server and the tools do not look for a single part that runs into itself, and count that space twice, also in reports and exports. The panel does look for it, and says about how much counts more than once. Where the inner wall of a single part lies outside of its outer wall, also after a hole elsewhere has joined the two, an operation right there counts too little. |
 
 Smoothing, remeshing, making watertight, repairing, simplifying and subdividing say how far the surface moved.
 Where that is no more than 1 mm, they also name the change of the volume when it is more than 5 %. Filling
@@ -111,12 +112,12 @@ What the figures mean:
 | Figure | Definition |
 |---|---|
 | Extent of resection | Removed share of the segmented tumor volume in this simulation. It depends on the segmentation and predicts nothing. |
-| Residual volume | Volume of what is left of the tumor surface after the removal. |
+| Residual volume | Volume of what is left of the tumor surface after the removal. A part that was separated from it counts while it is visible, and tumors that one surface holds together count as one. Where nothing tells how much is left, for example because another structure was joined with the tumor, neither a residual volume nor an extent of resection is given. |
 | Bone removed | Volume of the intersection of the bone with the tool, kerf and burr holes included. Bone that two overlapping structures share counts once. In the comparison of plans, a bone flap that is taken away counts as well, one that is put back does not. |
 | Opening area | Area of bone that the cut opens on the outer and on the inner surface, kerf and burr holes included, also for burr holes alone. Bone that was open before does not count. |
 | Trajectory length, angles | Between entry and target, against the anatomical planes. |
-| Margin to a structure | Smallest gap between the corridor (or the line) and the surface of the structure. It is measured at a right angle to the wall of the corridor, whose width changes evenly from the entry to the target. A negative margin says how far the structure reaches in behind that wall. The corridor has the shape that **Open corridor** removes: it starts in front of the entry, at 1.5 times its radius there but at least 6 mm. A corridor ends flat, as it is opened, and so does the tip of a screw; the tip of an electrode is round. Where an end cuts into a structure, the figure counts that end as rounded, so it can be too deep, never too small. A retraction cuts nothing of a structure that lies wholly in front of the corridor or beyond its target. An open surface is named beside the number, because the path may run inside it. For a fiber tract it is the gap to the nearest analyzed fiber. |
-| Distance to critical structures | Shortest distance between the surface of the tumor, of what is left of it or of the cavity, and that of the structure, as the step places them. 0 means that they touch or cross. If one lies inside the other, there is no distance, and the panel says "inside"; this is only decided for closed surfaces. An open one is named beside the number, which is then never shown as all right. |
+| Margin to a structure | Smallest gap between the corridor (or the line) and the surface of the structure. It is measured at a right angle to the wall of the corridor, whose width changes evenly from the entry to the target. A negative margin says how far the structure reaches in behind that wall. The corridor has the shape that **Open corridor** removes: it starts in front of the entry, at 1.5 times its radius there but at least 6 mm. A corridor ends flat, as it is opened, and so does the tip of a screw; the tip of an electrode is round. Where an end cuts into a structure, the figure counts that end as rounded, so it can be too deep, never too small. A retraction cuts nothing of a structure that lies wholly in front of the corridor or beyond its target. An open surface is named beside the number, because the path may run inside it, and so is a structure or fiber tract whose place is in doubt, for example because its series is not aligned. The margin is then never shown as all right. A surface that still has its segmentation is not named when the segmentation was changed or its series was moved after the surface was built: the margin can then be shown as all right, although the list of structures calls the surface out of date and the report names it. For a fiber tract it is the gap to the nearest analyzed fiber. |
+| Distance to critical structures | Shortest distance between the surface of the tumor, of what is left of it or of the cavity, and that of the structure, as the step places them. 0 means that they touch or cross. If one lies inside the other, there is no distance, and the panel says "inside"; this is only decided for closed surfaces. An open one is named beside the number, which is then never shown as all right. The same holds where the place of one of the two is in doubt, unless both belong to the same series. A surface that is out of date is treated as for the margin. |
 | Fibers of a tract | How many of the analyzed fibers pass through the corridor, the tumor or the cavity. Hidden tracts count as well. Of a tract with more than 20,000 fibers, 20,000 spread evenly over the file are analyzed, and the panel says so. |
 | Pedicle screw breach | Largest distance from the shaft of the screw back to the bone, along the whole shaft and not only in the pedicle, graded A to E after Gertzbein and Robbins. |
 | Spinal canal | Diameters and area of the canal on the segmented surfaces, square to the canal. |
@@ -136,11 +137,15 @@ Tests compare these figures with shapes for which they can be calculated by hand
   is not touched and not warned about.
 * In the 3D view, the drill removes only the first wall of bone on the line of sight. Parts of the bone that
   overlap, or that follow each other within 8 mm, count as one wall, so that diploe and air cells do not end it. The
-  depth limit counts from the surface of this wall. On slices there is neither.
+  depth limit counts from the surface of this wall. The aspirator also stops in front of a gap of more than 8 mm,
+  but only until it is pressed again. None of this applies on slices.
 * Muscle and scalp flaps are single layers. Fascial planes are not modeled: the superficial layer of the
   interfascial technique has a constant thickness that the user sets, and is not a plane found in the images.
 * Where a surface curves much more across an incision than along it, as on the neck, the skin beside a wound that
   is held open can stand off or sink in by a few millimeters. This is an estimate and was not measured.
+* Where the line of an incision runs at an angle to the way its edges are drawn apart, as in the middle of an S,
+  the wound is narrower than the distance that was set. If more than a tenth of it is missing, the step and the
+  report give the width at the narrowest.
 * Implants are simple shapes with the given dimensions, not the products of a manufacturer.
 
 ## Platform

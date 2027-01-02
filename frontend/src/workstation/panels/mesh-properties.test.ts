@@ -32,12 +32,13 @@ vi.mock('../hooks', async () => {
 
 // The elements are kept as they are made, to press them and to read their tooltips.
 type Made = ReactElement<Record<string, unknown>>;
-const stand = vi.hoisted(() => ({ made: [] as unknown[] }));
+const stand = vi.hoisted(() => ({ made: [] as unknown[], onMade: null as ((element: { props: Record<string, unknown> }) => void) | null }));
 vi.mock('react/jsx-dev-runtime', async (original) => {
   const real = await original<{ jsxDEV: (...given: unknown[]) => unknown }>();
   return { ...real, jsxDEV: (...given: unknown[]) => {
     const element = real.jsxDEV(...given);
     stand.made.push(element);
+    stand.onMade?.(element as Made);
     return element;
   } };
 });
@@ -107,6 +108,7 @@ function answer(...answers: [number, unknown][]): [string, string, unknown][] {
 beforeEach(() => {
   resetMeasures();
   setSelection(null, null);
+  stand.onMade = null;
   revealSection('ws-combine');
   for (const kind of ['info', 'success', 'warn', 'error'] as const) vi.spyOn(toast, kind).mockImplementation(() => undefined);
 });
@@ -350,6 +352,22 @@ describe('a surface that only the owner may change', () => {
     expect(CHANGING.flatMap(isOff)).toEqual(CHANGING.map(() => true));
     expect([isOff('Extrude'), isOff('Delete triangles'), isOff('Use')]).toEqual([[true], [true], [true]]);
     expect([isOff('Check surface'), isOff('Make separate structure'), isOff('Split into loose parts'), isOff('Create mask from surface')]).toEqual([[false], [false], [false], [false]]);
+  });
+
+  it('can be united and merged with another one by everybody: that belongs to the step, and the surface stays as it is', async () => {
+    const others = { ...VERSION, id: 'second-v1' };
+    await openBench({ tumor: icosphere(10, 8), second: icosphere(5, 4, [12, 0, 0]) }, [
+      structure('tumor', { original_version: VERSION, current_version: VERSION, owner_only: true }), structure('second', { original_version: others, current_version: others }),
+    ]);
+    useCase.setState({ case: { id: 'case', permission: 'edit' } as Case, readOnly: false });
+    setView({ mode: 'edit' });
+    // What is chosen while the panel is drawn counts, also without a browser.
+    stand.onMade = ({ props }) => void (props.ariaLabel === 'Second structure' && props.value !== 'second' && (props.onChange as (id: string) => void)('second'));
+    expect(['Unite', 'Subtract', 'Intersect', 'Merge'].map((text) => isOff(text).at(-1))).toEqual([false, true, true, false]);
+    ((stand.made as Made[]).filter(({ props }) => props.size === 'sm' && props.children === 'Unite').at(-1)!.props.onClick as () => void)();
+    await vi.waitFor(() => expect(planData().stages.map((stage) => stage.operations.map((operation) => operation.label))).toEqual([[], ['Unite Second with Tumor']]), { timeout: 20_000 });
+    expect(shownIn(planData().stages[0].id, 'tumor')!.version_id).toBe('tumor-v1');
+    expect(usePlan.getState().document.corrected).toEqual({});
   });
 
   it('can be given back the version that the case has, unless the structure is locked', async () => {

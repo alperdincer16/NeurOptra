@@ -277,25 +277,28 @@ their names and structures.
 A DICOM segmentation belongs to the examination that it was drawn on. If no series of that examination is in
 the case, the mask is kept on a grid of its own, which is listed as a series. It stays there when you upload
 that series later: upload the mask again then, as a segmentation mask, and choose the series. If you choose a
-series of another examination yourself, the mask is placed by its coordinates and may be displaced. An image
-of the same upload goes before the ones that were there already. A mask that fits the images of several
-examinations is refused: upload it again as a segmentation mask and choose the series. If several images fit
-it that name no examination, it is put onto one of them, and a note says so. If the file of an image does not
-say how the patient lies in it, a mask from another program is not laid onto it. A mask whose file gives no
-position is only laid onto an image with exactly its voxel grid.
+series of another examination yourself, the mask is placed by its coordinates and may be displaced. A note
+says so, and it names both series if the mask has exactly the voxel grid of another one. A mask in NIfTI or NRRD
+format does not name its examination. For such a mask the note comes only if it has the voxel grid of another
+series, so compare it with the images. An image of the same upload goes before the ones that were there already.
+A mask that fits the images of several examinations is refused: upload it again as a segmentation mask and choose
+the series. If several images fit it that name no examination, it is put onto one of them, and a note says so. If
+the file of an image does not say how the patient lies in it, a mask from another program is not laid onto it. A
+mask whose file gives no position is only laid onto an image with exactly its voxel grid.
 
 If such a file has no outline on some slices between others, for example because somebody drew on every second
 one, those slices stay empty. The report of the import says so, and a note on the mask says how many there are.
 Complete the mask then: until you do, its volume is too small. The report also says when a mask reaches beyond its
 series and was cut off there.
 
-Pictures such as JPEG or PNG are refused, because they carry no position and no scale. Unless the operator of
-your server set other limits, one file may have up to 8 GB, and one upload up to 20 GB and 20,000 files. The
-ZIP archives of one upload may contain up to 12 GB and 60,000 files together once they are unpacked. One image
-may take up to 2 GB of memory, and the masks of one file up to 3 GB together: one byte for every voxel of the
-image in each mask. Of a NIfTI or NRRD label map with more than 64 labels, only the 64 largest structures are
-imported. A surface file may have up to 8 million triangles and 1,000 separate surfaces, and a tract file up
-to 5 million fibers with 60 million points. A file with more is refused, and the report says why.
+Pictures such as JPEG or PNG are refused, because they carry no position and no scale. So is a NIfTI or NRRD
+file that does not give the size of its voxels. Unless the operator of your server set other limits, one file
+may have up to 8 GB, and one upload up to 20 GB and 20,000 files. The ZIP archives of one upload may contain
+up to 12 GB and 60,000 files together once they are unpacked. One image may take up to 2 GB of memory, and the
+masks of one file up to 3 GB together: one byte for every voxel of the image in each mask. Of a NIfTI or NRRD
+label map with more than 64 labels, only the 64 largest structures are imported. A surface file may have up to
+8 million triangles and 1,000 separate surfaces, and a tract file up to 5 million fibers with 60 million
+points. A file with more is refused, and the report says why.
 
 Upload only images that you are allowed to use for your purpose, for example under an ethics
 approval or with the consent of the patient.
@@ -311,8 +314,8 @@ approval or with the consent of the patient.
    |---|---|
    | **Remove identifying header fields** | It is on. Turn it off only if you are allowed to store identifying data and need them. Your institution may not allow it. |
    | **Read as** | A NIfTI or NRRD file is a segmentation mask or an activation map, and you want to be sure that it is taken for one. **Segmentation mask** also lets you name the series of a DICOM segmentation that the import could not match. |
-   | **Drawn on series** | Appears when you choose **Segmentation mask**: the series that the mask belongs to. Upload that series first. |
-   | **Belongs to series** | Appears with surfaces and fiber tracts, and when you choose **Activation map**, because these files do not say to which images they belong: the series in whose space they were made. If that series was aligned with the reference series, they are moved with it. For an activation map no series is suggested: choose the one it was calculated from, or leave this open if that one is not in the case. The map also moves along when the series is registered later. Surfaces and fiber tracts are placed once, at the import. If their series is moved later, they are marked and have to be imported again. |
+   | **Drawn on series** | Appears when you choose **Segmentation mask**: the series that the mask belongs to. Upload that series first. If the case has several series, this starts with **Found by its grid**: the import takes the series that the file names, or one with the same voxel grid. Choose the series yourself if the report asks for it. |
+   | **Belongs to series** | Appears with surfaces and fiber tracts, and when you choose **Activation map**, because these files do not say to which images they belong: the series in whose space they were made. If that series was aligned with the reference series, they are moved with it. No series is suggested for an activation map, nor for surfaces and fiber tracts once a series of the case was moved or may not be aligned. Choose the right one, for a map the one it was calculated from, or leave this open if it is not in the case: the report then says that nothing tells whether surfaces and fiber tracts lie in the right place. A map also moves along when its series is registered later. A map in DICOM format lies where its header says, and the report tells you if the series you chose was not used. Surfaces and fiber tracts are placed once, at the import, so align their series first. If it is moved later, they are marked and have to be imported again. |
    | **Sequence** | The files do not say what they show, as with most NIfTI files, and you know it. |
    | **Surface coordinates**, **Surface unit** | Appear with a surface file; see [Import a surface](#import-a-surface). |
 
@@ -355,8 +358,10 @@ Treat such images as identifiable.
 
 ### What the report says
 
-After the import, a report says what was added to the case. A check mark means that nothing needs
-your attention. Files that were not used are in two lists, with the reason:
+After the import, a report says what was added to the case. A check mark means that it gives no warning and that no
+file is missing. Read its notes all the same. If a series has a serious note, for example that slices are missing or
+that left and right are not known, the report says so, and the note itself is in the list of series. Files that were
+not used are in two lists, with the reason:
 
 * **Not imported**: files that you may miss, for example damaged images, a series of only a few
   slices, or a ZIP archive with a password.
@@ -400,12 +405,13 @@ Errors come first, then warnings. Notes without a warning sign are for informati
 | The registration that deformed these images has not been accepted yet | Compare the images with the series they were fitted to, then choose **Accept** or **Reject** under **Registrations**. Until then, you can look at the copy, but it is not used for segmentation or as the reference series. |
 | Projection through thick slabs | Each slice sums up a block of tissue. Do not measure, segment or plan on it. |
 | Missing slices, uneven spacing | Every slice is at its true position, but the gaps are empty or were filled in from the neighboring slices. Do not rely on surfaces and measurements there. Export the study again, completely. A head CT with thicker slices above the base of the skull is complete; only the values between its slices are interpolated. |
-| The series may be incomplete at its beginning or end | The header speaks of more images than arrived. Compare the number of images with the source, and upload the complete series. If only a part was exported on purpose, the note does not matter. |
+| The series may be incomplete at its beginning or end | The header speaks of more images than arrived. Compare the number of images with the source, and upload the complete series. If only a part was exported on purpose, the note does not matter. Images can also be missing without this note. |
 | The first image does not have the number 1 | Images before it may be missing. Check that the series begins where it should. |
 | The series has a gap in which images are missing | Its parts were imported one by one, as “part 1 of 2” and so on. Upload the complete series. |
 | Slices that lie apart were left out | Fewer than four slices do not form a volume. |
 | The slices were taken in several acquisitions and lie between each other | If the patient moved in the meantime, neighboring slices do not fit together. |
 | Volumes or images were left out | Images of a diffusion or dynamic series were missing or there twice, or a place was scanned twice. NeurOptra shows only images that belong together. Upload the whole series if you have it. |
+| It is not certain which images belong to one point in time | The images are numbered as if the series began in the middle of a volume, and no time tells which of them belong together. A volume can then hold images of two points in time. If you uploaded only a part of a dynamic series, upload all of it. |
 | The file with the diffusion weightings or directions was not used | It lists another number of values than the series has volumes. Upload the file that belongs to the series. |
 | The file does not say where the image lies | It was placed at 0, 0, 0. Check that masks, models and other series fit it. |
 | Values are not Hounsfield units | Thresholds for bone and soft tissue do not work on this CT. |
@@ -585,14 +591,14 @@ To keep a view, open the tab **Views** below and choose **Save this view**.
 
 Every row under **Structures** has an eye to hide the structure, its color, its name, a slider for the
 opacity, and a lock. A lock belongs to the step: no tool changes the structure there, and the settings of a
-tool name what it leaves as it is for that reason. Strokes of the drill or the aspirator that you made before
-you pressed the lock are kept. Double-click a name to rename the structure. The menu of a row can also
-duplicate it, and mark it as **Critical structure**, so that trajectories warn about it. **Remove from this
-step** takes it out of the step that you see; **Delete from the case** deletes the surface with all its
-versions, for everybody. Only the owner of the case can delete a surface that was built from its images.
-**Isolate** hides everything else, fiber tracts too, and brings the structure into view; **Show the others
-again** leads back. **Reset the appearance** gives back the color and the opacity that the structure had at
-first.
+tool name what it leaves as it is for that reason. Strokes of the drill, the aspirator, **Sculpt** and the
+**Surface eraser** that you made before you pressed the lock are kept, and so is a region that you moved.
+Double-click a name to rename the structure. The menu of a row can also duplicate it, and mark it as **Critical
+structure**, so that trajectories warn about it. **Remove from this step** takes it out of the step that you
+see; **Delete from the case** deletes the surface with all its versions, for everybody. Only the owner of the
+case can delete a surface that was built from its images. **Isolate** hides everything else, fiber tracts too,
+and brings the structure into view; **Show the others again** leads back. **Reset the appearance** gives back
+the color and the opacity that the structure had at first.
 
 The list is ordered in groups. **Move to a group** puts a structure into another one, or into a new one
 that you name. Groups belong to the case, so everybody who works on it sees them. They cannot be renamed;
@@ -604,7 +610,7 @@ A row says what you should know about its structure:
 |---|---|
 | Dot | A surgical step has changed or created it. This is not the anatomy of the patient. |
 | **est.** | It is an estimate, or was made from one: not seen directly in the images. |
-| Warning sign | The structure was drawn on a series that is not aligned with the reference series, or its mask was changed or its series moved after the surface was made. Point at the sign to read which. |
+| Warning sign | The structure or fiber tract belongs to a series that is not known to be aligned with the reference series, or its mask was changed or its series moved after it was made or imported. Point at the sign to read which. |
 
 Above the list, a line counts the structures of the step that nobody has compared with the images, or
 that somebody rejected. **Review** next to it opens the mask of the first one, or the surface itself if it was
@@ -657,10 +663,10 @@ additional models it offers this:
 
 | Images | Found in the images | Only estimated |
 |---|---|---|
-| CT of the head | Skull, scalp, subcutaneous tissue, temporalis muscle, brain, ventricles; with contrast agent and slices of 1.5 mm or thinner also arteries and veins, in one mask | Skull base, dura |
-| MRI of the head, T1 with or without contrast | Brain, ventricles; scalp if the slices are 3 mm or thinner; with contrast agent and slices of 2 mm or thinner also the large venous sinuses | Hemispheres, lobes, cerebellum, brainstem; skull without its base if the slices are 3 mm or thinner |
+| CT of the head | Skull, scalp, subcutaneous tissue, temporalis muscle, brain, ventricles | Skull base, dura |
+| MRI of the head, T1 with or without contrast | Brain, ventricles; scalp if the slices are 3 mm or thinner | Hemispheres, lobes, cerebellum, brainstem; skull without its base if the slices are 3 mm or thinner |
 | MRI of the head, T2 or FLAIR | Brain, ventricles | Hemispheres, lobes, cerebellum, brainstem |
-| MR angiogram of the head, slices of 2 mm or thinner, at least 3 cm of the head | Arteries | |
+| MR angiogram of the head (time of flight), slices of 2 mm or thinner, at least 3 cm of the head | Arteries | |
 
 The dura is only estimated from a CT with slices of 2 mm or thinner.
 
@@ -668,22 +674,20 @@ MRI does not show bone. The skull that is estimated from a T1 is the dark layer 
 and the brain, and its thickness is uncertain. Use a CT for any work on the bone.
 
 On a CT with contrast agent, vessels next to the bone count as bone, because they are as dense. If the
-images do not say whether contrast agent was given, the note at the skull tells you. If it was, set the
-**Sequence** of the series to CT angiography and segment again. Only then are the vessels offered as well.
+images do not say whether contrast agent was given, the note at the skull tells you.
 
-A vessel that is missing in such a mask may still be there:
+An artery that is missing in the mask of an MR angiogram may still be there:
 
-* An MR angiogram shows only blood that flows fast. Slow blood and clot are missing, and that can be most of a
-  large aneurysm. Small arteries are missing, too.
-* In a CT, both arteries and veins are filled, and the mask does not tell them apart. Vessels in bone and
-  right next to it are missing, such as the carotid arteries in the skull base. A dense tumor or fresh blood
-  can be included.
-* In a T1 with contrast agent, only the sagittal, straight, transverse and sigmoid sinuses are looked for, where an
-  average head has them. A gap does not mean that a sinus is closed, and a bright tumor that touches a sinus
-  can be included.
+* The images show only blood that flows fast. Slow blood and clot are missing, and that can be most of a large
+  aneurysm. Where a wide gray area touches a marked artery, the mask says so.
+* Small arteries, those within about 13 mm of the skin, and parts of larger ones can be missing. Fat, bone marrow,
+  the pituitary gland and veins with fast flow can be included.
+* The border of the mask is not the wall of the artery, which can lie about 1 mm further out. So a path can be closer
+  to an artery than a distance says.
 
-The border of these masks is not the wall of the vessel. In an MR angiogram, an artery of 1 mm looks about 1.5 mm
-wide. Do not take a distance to a vessel, or its width, from the mask alone.
+Choose the original time-of-flight series. A venogram, a projection (MIP) and an angiogram from which the tissue was
+subtracted are refused. For vessels on a CT, veins and venous sinuses no automatic method was reliable enough. Mark
+them by hand with **Region growing** and **Threshold**.
 
 In many T1 images with contrast agent the fat under the skin is dark, so that scalp and bone look
 alike. NeurOptra then needs a second T1 of the case with bright fat, from the same examination or
@@ -701,8 +705,8 @@ image are where its markers say. Wrong directions in the headers of an image are
 If the directions are right, outline the parts by hand. If the average head does not fit at all,
 nothing is made from that series.
 
-Tumor, edema, veins, cranial nerves and all structures of the spine have to be drawn or imported,
-and fiber tracts imported. The person who runs your server can add trained models that find more;
+Tumor, edema, vessels other than these arteries, cranial nerves and all structures of the spine have to be
+drawn or imported, and fiber tracts imported. The person who runs your server can add trained models that find more;
 NeurOptra comes without any.
 
 A **Functional area**, for speech or movement, comes from an activation map: show the map on the left, make a new
@@ -808,13 +812,17 @@ on the page of the case, on the tab **Models** under **Know before you use it**.
 When a mask changes or its series is moved, its surface no longer matches and is marked as outdated. **Update
 surface** in the workstation, or **Rebuild 3D model** on the page of the case, builds it again. For a surface
 that still matches, the button in the workstation is called **Build again**, for example to try another
-smoothing, or **Build again without corrections** if it was corrected by hand. Existing plans keep the surface
-they were made with. A surface that is built again contains nothing that was corrected by hand on the one
-before. NeurOptra says so when it takes the place of such a version, and the corrected version stays in the
-list of versions.
+smoothing, or **Build again without corrections** if it was corrected by hand. The plan that is open takes over
+the new surface; other plans keep the one they were made with. A surface that is built again contains nothing
+that was corrected by hand on the one before. NeurOptra says so when it takes the place of such a version, and
+the corrected version stays in the list of versions.
 
-An imported surface or fiber tract is marked as well when the series it belongs to has been moved since. Import it
-again then.
+An imported surface or fiber tract is marked as well when the series it belongs to has been moved since. Import
+it again then. Surfaces and fiber tracts are marked **Not aligned** if their series is not aligned with the
+reference series, or if the files do not say whether it is. This mark stays until a registration of the series has
+been accepted, even if the images fit without one. Imported surfaces and fiber tracts keep both marks when the
+series is deleted. If no series was chosen for them at the import, they get neither mark, although nothing tells
+whether they lie in the right place.
 
 ### Import a surface
 
@@ -883,10 +891,11 @@ millimeters in the case, also for a structure that you scaled.
   strokes of the drill or the aspirator that you made meanwhile are kept.
   Loading, saving and work of the server, such as making a mask, cannot be stopped. After 10 minutes
   without an answer the geometry engine is started again, and the tool says so.
-* **Merge** puts two structures into one without joining their surfaces. Solids that overlap are not
-  merged, because each would keep its surface inside the other. The message then offers **Unite**, which
-  leaves one structure. The button **Unite** in the panel keeps the second structure. A structure with a part that
-  is inside out has to be repaired first.
+* **Merge** puts two structures into one without joining their surfaces. Solids that overlap are not merged,
+  because each would keep its surface inside the other. Neither are solids that meet where a cavity reaches out
+  of one of them, because that space would be missing from the volume. The message then offers **Unite**, which
+  leaves one structure. The button **Unite** in the panel keeps the second structure. A structure with a part
+  that is inside out has to be repaired first.
 * **Repair** never opens a closed surface. Where it would have to, it leaves the surface as it is and says so.
 * **Rebuild closed** makes a surface watertight. It says how far the new surface over an opening lies from the
   old one, when that is 0.05 mm or more. That surface is interpolated; it is not anatomy. Separate parts that
@@ -926,16 +935,20 @@ is something else: it belongs to a step of the plan, and holds for everybody.
 
 Volume is only defined for a closed surface. If a surface has holes, NeurOptra shows no volume
 instead of a wrong one. **Fill holes** closes them. The outline of a flat sheet is no hole: **Thicken** gives a
-sheet a volume. A small loose piece with a rim of its own beside a closed surface takes away the volume too;
-**Repair** removes it and says so. Lines below the figures say what limits them, for example how far an
-edited surface lies from the original, or that parts overlap.
+sheet a volume. A small loose piece with a rim of its own beside a closed surface takes away the volume too.
+**Repair** removes such pieces, and says how many there were and how large their area was. If parts of a closed
+surface share edges, only the panel on the right gives a volume. Reports, exports, the comparison of plans and
+the tab **Models** give none; **Rebuild closed** makes one surface of such parts. Lines below the figures say
+what limits them, for example how far an edited surface lies from the original, or that parts overlap.
 
 The volume is the space inside the surface, so what several of its parts share counts once. **Check surface**
 names parts and cavities that overlap, and parts that are inside out. Those subtract from the volume until
-**Repair** turns them. **Repair** never opens a closed surface; what it would open stays as it was. **Rebuild
-closed** makes one solid of overlapping parts, and it removes places where a surface runs through itself,
-which **Repair** only names. The area includes the walls that overlapping parts have inside of each other. If
-only the original or only the present surface has such walls, no change of the area is shown.
+**Repair** turns them. A cavity that lies largely outside of its solid looks the same, and **Check surface** calls
+it a part that is inside out, too. Use **Repair** only if it is a part, because it turns a cavity into a part.
+**Repair** never opens a closed surface; what it would open stays as it was. **Rebuild closed** makes one solid
+of overlapping parts, and it removes places where a surface runs through itself, which **Repair** only names. The
+area includes the walls that lie inside where parts overlap or touch. If the original or the present surface has
+such walls, no change of the area is shown, and no change of the volume below 0.1%.
 
 ## Simulate a cranial operation
 
@@ -998,7 +1011,7 @@ when it hangs over the outline. This is a hint and not a barrier: you can cut al
 
 | Tool | What you can choose |
 |---|---|
-| **Skin incision** | A common incision, its size, whether a flap is reflected and how far, and whether the muscle goes with it. An incision without a flap can be held open: **Held open by** says how far its edges are apart. |
+| **Skin incision** | A common incision, its size, whether a flap is reflected and how far, and whether the muscle goes with it. An incision without a flap can be held open: **Held open by** sets how far its edges are drawn apart. |
 | **Muscle** | **Detach and reflect**: draw a line across the lower part of the muscle, where the flap stays attached. The technique can be submuscular, interfascial or subfascial. **Cut along a line** only divides the muscle, along its fibers or from edge to edge. |
 | **Craniotomy** | Shape and size of the bone flap, burr holes, the width of the saw cut, and whether the flap is lifted, taken away or left in place |
 | **Dura** | A C-shaped flap, a straight cut with two flaps, a cruciate cut, or a round excision |
@@ -1022,10 +1035,14 @@ and then make the change. **Reflect a flap along the last incision** is offered 
 area and is not held open.
 
 Holding a wound open is geometry only: the tissue beside it is pushed together, and its volume falls. A wound
-cannot be held open wider than its line is long. To leave a
-cuff of muscle on the bone, cut from one edge of the muscle to the other first, and detach it then: what the
-cut has separated from the base stays on the bone. Where the line ends short of an edge, a bridge remains, and the
-whole muscle is reflected.
+cannot be held open wider than its line is long. Where the line runs at an angle to the way its edges are drawn
+apart, as in an S-shaped incision, the wound stays narrower. If more than a tenth of the width is missing, the
+step and the report give the width at the narrowest.
+
+To leave a cuff of muscle on the bone, cut from one edge of the muscle to the other first, alone or together
+with the skin, and detach it then: what the cut has separated from the base stays on the bone. Where the line
+ends short of an edge, a bridge remains, the whole muscle is reflected, and a message says that nothing stays on
+the bone as a cuff.
 
 The interfascial and the subfascial technique turn a superficial layer of the muscle back together with the
 scalp flap that lay over most of it. Without such a flap the layer turns about the line, and the message says which of
@@ -1041,16 +1058,18 @@ estimated layer, if its slices are 2 mm or thinner, or by hand.
 ### Drill bone
 
 Hold the **Drill** (`B`) on the bone; if you keep still, it goes deeper. It removes only the first wall of bone
-on your line of sight: once it is through, it stops, and the line at the bottom says so. To drill what lies behind
-a gap, such as the far side of the skull, add a step first. Where an earlier step has made an opening, let go and press again
-to go on behind it. The shape of the burr, its diameter and a depth limit are on the right. Choose there what you are
-drilling, for example **Sphenoid wing** or **Mastoidectomy**: the name goes into the step and the report, together
-with the removed volume.
+on your line of sight: once it is through, it stops, and the line at the bottom says so. Bone that follows within
+8 mm counts as the same wall, so the drill goes on through it, for example through both walls of an air cell or
+of a shallow sinus. To drill what lies behind a wider gap, such as the far side of the skull, add a step first.
+Where an earlier step has made an opening, let go and press again to go on behind it. The shape of the burr, its
+diameter and a depth limit are on the right. Choose there what you are drilling, for example **Sphenoid wing** or
+**Mastoidectomy**: the name goes into the step and the report, together with the removed volume.
 
 The depth limit counts in the 3D view, along your line of sight, from the surface as it was before you
 drilled; with 0 the drill goes on until it is through. Parts of the bone that overlap count as one bone. The limit does
 not apply on a slice, where the drill cuts wherever you hold it. While a surface is still loading, drill and aspirator
-wait for it.
+wait for it. If the surface of a bone from before drilling cannot be loaded, the drill does not cut that bone in
+the 3D view, and the line at the bottom says so: hold it there to try again. Other bones can be drilled meanwhile.
 
 With **All bone** the drill cuts nothing else, and it does not warn you about what lies behind the
 bone: watch the slices. With **Selected** it cuts the structure that you have selected, whatever that is; the
@@ -1063,16 +1082,17 @@ A **Corridor** follows a trajectory, so place that first. It runs along the appr
 along an electrode or a screw. **Corticectomy** removes the brain inside
 the corridor. **Retraction** opens a narrow slit and pushes the tissue around it aside. What the slit
 takes is counted in the step, in the report and in the comparison of plans. Where the path bends, a retraction can
-leave tissue in the corridor, and a message says how much. Vessels and
-nerves inside the corridor are never cut. The figures for brain and edema leave out the place of a tumor and of its
-cavity.
+leave tissue in the corridor, and a message says how much. Vessels, nerves, fluid spaces and functional areas in the
+retracted brain move with it if they are shown and not locked. Everything else stays where it is, such as a tumor, the
+dura and fiber tracts. Vessels and nerves inside the corridor are never cut. The figures for brain and edema leave out
+the place of a tumor and of its cavity.
 
 **Resect** (`R`) removes tumor in one of four ways:
 
 | Choice | What it does |
 |---|---|
-| **Aspirator** | Removes tumor under the tip while you hold it there |
-| **Debulk from inside** | Hollows the tumor out and leaves a rim. It is measured from the border that the tumor had before anything was taken out |
+| **Aspirator** | Removes tumor under the tip while you hold it there. In the 3D view it stops in front of a gap of more than 8 mm, and the line at the bottom says so: let go and press again to remove what lies behind it |
+| **Debulk from inside** | Hollows the tumor out and leaves a rim. It is measured from the border that the tumor had before anything was taken out. If the tumor was moved by hand after it was hollowed out, the rim is left beside the hollow as well, and a message says so |
 | **What the corridor reaches** | Removes the part of the tumor that lies inside the corridor. With a wide one this can be all of it |
 | **Remove completely** | Removes the whole segmented tumor |
 
@@ -1080,11 +1100,17 @@ What is removed is also cut out of brain and edema that are shown and not locked
 nothing is left goes out of the step. Where structures overlap, the shared tissue counts once.
 
 The border of the tumor is the one that was segmented. **Extent of resection** compares the residual volume
-with the original one, which is that of the first step. Resizing a tumor by hand is no resection: both volumes
-are given in the size that was reconstructed, and a line below them says so. Where the plan does not tell in
-which size the tumor was operated on, no residual volume and no extent are given. It reads “> 99%” as long as
-something is left, and “< 1%” when less than that was removed. It describes this simulation, not what can be
-achieved in a patient.
+with the original one, which is that of the first step. It reads “> 99%” as long as something is left, and
+“< 1%” when less than that was removed. It describes this simulation, not what can be achieved in a patient.
+
+Resizing a tumor by hand is no resection: both volumes are given in the size that was reconstructed, and a line
+below them says so. Tumors that you merge count as one, under the names of all. A part that was separated from a
+tumor counts as left until you hide it or take it out of the step; a copy of a tumor does not count. No residual
+volume and no extent are given if nothing tells how much of a tumor is left, and a line says why: another
+structure was joined with the tumor, or another tumor with the button **Unite** in the panel, which keeps that
+one as well; parts were joined of which only one had been resized by hand, or each by a different amount; the
+structure was not marked as a tumor when it was operated on; or a surface was stored without a record of what it
+is made of.
 
 **Distance to critical structures** on the right lists how far the tumor, what is left of it and the
 cavity are from each critical structure and each fiber tract, shown or hidden, measured between the
@@ -1093,9 +1119,14 @@ says how many of its fibers pass through or, if none does, how many come within 
 point.
 
 If one of the two surfaces is open, the row says **open surface** beside the number and is never green:
-nobody can tell what lies inside an open surface. Structures that were not segmented but fitted carry
-the mark **Estimated**. **Keep in this step** adds the distance to the measurements, and so to the
-report. Its name says all this too, and also when only a part of the fibers was analyzed.
+nobody can tell what lies inside an open surface. If one of the two belongs to a series that is not known to be
+aligned, the row says **not aligned** before the number and is never green either, unless both belong to the same
+series. For a fiber tract, an imported surface or a surface whose mask was deleted, it says **out of date** there
+once the series was moved, and is not green. For a surface that still has its mask, the row does not tell when the
+mask was changed or the series was moved: look for the warning sign in the list of structures, and update the
+surface before you rely on the distance. Structures that were not segmented but fitted carry the mark
+**Estimated**. **Keep in this step** adds the distance to the measurements, and so to the report. Its name says
+what the row says, and also when only a part of the fibers was analyzed.
 
 ### Measure what is exposed
 
@@ -1133,10 +1164,10 @@ which structures the path crosses. The corridor starts in front of the entry, as
 What it meets there counts as well. The list warns when the path cuts into a critical structure.
 Vessels, ventricles, fiber tracts, the brainstem, nerves, functional areas, and the spinal cord and canal are
 marked as critical from the start; you can change this in the menu of each structure. Critical structures and
-fiber tracts are compared also while they are hidden, and **open surface** and **Estimated** mean the
-same as above. For a tract, the list says how many of its fibers pass through the corridor. Of a
-large tract at most 20,000 fibers are analyzed, and the panel says so. What could not be compared is
-named under **Not checked**: the margins then say nothing about it. **Not part of the model** names important
+fiber tracts are compared also while they are hidden, and **open surface**, **Estimated**, **Not aligned** and
+**Out of date** mean the same as above. For a tract, the list says how many of its fibers pass through the
+corridor. Of a large tract at most 20,000 fibers are analyzed, and the panel says so. What could not be compared
+is named under **Not checked**: the margins then say nothing about it. **Not part of the model** names important
 structures that the case does not have at all. While the path is being measured again, the figures of before
 stay in the list and are dimmed.
 
@@ -1151,8 +1182,8 @@ or a crossing as a warning, and a path without an up-to-date margin is named.
 
 The 3D view draws the smallest margins of the selected path to critical structures as dashed lines,
 from the wall of the corridor or implant to the structure, in the colors of the list. A label also says what
-limits its figure: an open surface, an estimated structure, or how many of the fibers were analyzed. The lines
-appear once the analysis has finished, and only for the step that is open.
+limits its figure: an open surface, an estimated structure, a place in doubt, or how many of the fibers were
+analyzed. The lines appear once the analysis has finished, and only for the step that is open.
 
 **Views along the path** shows what a probe, a microscope or an endoscope would see from there.
 
@@ -1160,7 +1191,8 @@ Only structures that exist as a model can be checked. Brain shift and the inaccu
 and of the registration are not part of the distances.
 
 If a step has several trajectories, **Compare trajectories** lists the length, the smallest margin and the
-conflicts of each, and **open surface** where a critical structure is not closed. Mark the best one with the
+conflicts of each. It says **open surface** where a critical structure is not closed, and **place in doubt**
+where a critical structure or a fiber tract is **Not aligned** or **Out of date**. Mark the best one with the
 star, **Mark as preferred**; a step has one at most. The comparison of plans shows its length if the last step
 has this mark. If you delete a trajectory, the margins that were kept for it are deleted with it. Undo brings
 both back.
@@ -1259,15 +1291,17 @@ were made from a surface that has been corrected or built again since.
 **Update** repeats their operations on the changed anatomy, so there is no need to do them again. A
 flap that you turned by hand keeps its angle, and a structure that you moved stays where you put it. If an operation
 cannot be repeated, no step is updated, and the message names the operation and its step: move that step, or delete
-it and make it again, then update.
+it and make it again, then update. A flap that was changed in one step and turned further in a later one would lose
+that change: undo the change, or delete the later step and leave the flap as it is, then update.
 
 Work that cannot be repeated, such as sculpting or cutting a structure apart, is left as it is, and
 NeurOptra names these steps. Look at all later steps again afterwards. If you delete the step of an incision,
 the flap that was reflected along it makes the cut itself at the update.
 
-A plan keeps the surface that it began with. If the tumor of the case has a newer one, **Use the current
-surface** under **Extent of resection** puts it into the plan. The steps made from the old one are then out of
-date. You can undo this.
+A plan that was not open when a surface was built again or corrected keeps the one that it began with. The list
+of structures does not mark this; the panel on the right says so when you select the structure. **Use the current
+surface** there, or for a tumor under **Extent of resection**, puts the newer one into the plan. The steps made
+from the old one are then out of date. You can undo this.
 
 ### Alternatives
 
@@ -1282,7 +1316,8 @@ date. You can undo this.
    begun with another surface of the tumor than the case has now, the tumor can have been resized by hand, parts
    of its surface can overlap, or a step was made with an earlier version of NeurOptra that did not store all of
    it. A dash means that the plan has no such figure, or that it is not known. If a dash carries the sign, the
-   plan removes something, but it is not known how much.
+   figure is not known: the plan removes something and does not say how much, or nothing tells how much of a
+   tumor is left.
 4. Choose **Compare steps** in the menu **Layout** to see two of them side by side.
 5. Mark the plan you settled on with the star, **Mark as preferred**. The lists of plans show this mark, and
    the report of the plan says that it is the preferred one.
@@ -1295,8 +1330,9 @@ independent copy.
 
 The tab **History** below the views lists your changes since you opened the plan, and the saved
 versions of the plan. **Restore** brings an older version back as the newest one, so nothing is
-overwritten. If somebody else has stored a newer version of the plan that you have open, NeurOptra shows you that
-one first: look at it, then restore, export or make an alternative again.
+overwritten. If a newer version of the plan that you have open was stored elsewhere, by somebody else or by you
+in another window, NeurOptra shows you that one first: look at it, then restore, export or make an alternative
+again.
 
 Every save is kept for 24 hours. After that the last version of each hour remains, and after 30 days
 the last one of each day. A version without any step, which only made room for the first surfaces of the plan, is
@@ -1309,7 +1345,7 @@ not listed.
 | **Distance** | `D` | A straight line between two points, on slices or on the model |
 | **Angle** | `A` | Three points; the second one is the corner |
 | **Path length** | | Click along a curve, and double-click to finish. On the model it follows the surface. |
-| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. An outline that encloses nothing of the surface is not measured. |
+| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. An outline that encloses nothing of the surface is not measured. On the model, furrows and pits count with their walls. At an opening through the structure, or where the outline runs over an edge to the other side of a wall, the area ends: neither the wall of the opening nor the other side counts, and the figure is named **Surface around an opening** or **Surface up to an edge**. |
 | **Probe** | `I` | The value of the image and the position under the pointer |
 | **Note** | `N` | A text that is attached to a point |
 
@@ -1338,12 +1374,12 @@ The workstation saves your work a few seconds after each change. The top bar say
 | **Saved** | Everything is stored on the server. |
 | **Unsaved** | The last change will be saved in a few seconds. `Ctrl`+`S` saves it now. |
 | **Not saved** | The server cannot be reached. Your work stays in the window and is saved as soon as possible. Leave the window open. It is also shown when the server refuses to store something, for example because the storage is full or your access has ended: point at the words to see the reason, and click them to try again once that is settled. And it is shown when a segmentation was changed elsewhere while you edited it: your edits are then stored only when you decide what to do with them, see [Go back to an earlier version](#go-back-to-an-earlier-version). |
-| **Conflict** | Somebody else has changed the same plan. **Keep mine as a new plan** keeps both versions, **Discard mine, open theirs** drops yours. It is also shown when the plan was deleted, when a surface that you corrected here was changed elsewhere, or when the owner of the case keeps it for themselves now. Nothing of the plan is stored until you have decided; a click on the words opens the question again. |
+| **Conflict** | The same plan was changed elsewhere, by somebody else or by you in another window. **Keep mine as a new plan** keeps both versions, **Discard mine, open theirs** drops yours. It is also shown when the plan was deleted, when a surface that you corrected here was changed elsewhere, or when the owner of the case keeps it for themselves now. Nothing of the plan is stored until you have decided; a click on the words opens the question again. |
 | **View only: changes are not saved** | You may only view this case. You can look around and measure, but nothing is stored. |
 
 When you leave the workstation with the arrow at the top left or with the Back button of the browser, your
 changes are saved first. If something cannot be saved, or the server does not answer, you are asked before the
-page closes.
+page closes. The question closes by itself once everything is stored.
 
 When you open the case again, it shows the plan, the step and the views where you stopped. If that plan was
 deleted in the meantime, the one that was changed last is open, and a message says so. If a stored plan
@@ -1380,21 +1416,27 @@ that is simulated, planned, estimated or imported, and the words below the slice
 An export waits until everything it shows has been loaded: surfaces, fiber tracts, images and masks. If one
 of them cannot be loaded, nothing is exported; the message names it, and you can try again.
 
+If you can only view a case, reports, presentations, the table of measurements and the models of a step show the
+plan as it is stored, without what you changed yourself. They also lack structures that the case got since. A
+message names these, except after the table; the plan takes them in when somebody who may edit opens it and
+changes something. Pictures and videos show what is on your screen.
+
 Before you export a report, models or masks with a structure that nobody has compared with the images, or
 that somebody rejected, the window says so. **Review** leads to the first one. The button is then called
 **Create report anyway** or **Export … anyway**.
 
 Every report and every presentation has a chapter **Before you rely on this plan**, whatever else you choose,
 unless there is nothing to name in it. It names structures that nobody reviewed or that were rejected,
-estimates, series that are not aligned, every step from the first one that is out of date, and structures of
-which the plan shows another reconstruction than the case has now. It also names structures of which nothing
-says how they were made or whether they were reviewed and, in a case that has no images any more, those whose
-images have been deleted. A tumor that was resized by hand is named if the plan does not tell in which size it
-was operated on: no extent of resection is given for it then. Measurements that no longer fit are named there,
-too, and so are the critical structures that the model does not have: distances and conflicts say nothing
-about them. Source and review in a report are those of the reconstruction that the plan shows. How much of a
-mask a person has edited stands beside its source, and a note beside the volume says when a registration has
-changed the size. The report also says in which step a structure was moved or resized by hand.
+estimates, series that are not aligned, surfaces and fiber tracts that belong to such a series or whose series
+was moved since, surfaces whose mask was changed since, every step from the first one that is out of date, and
+structures of which the plan shows another reconstruction than the case has now. It also names structures of
+which nothing says how they were made or whether they were reviewed and, in a case that has no images any more,
+those whose images have been deleted. A tumor is named, with the reason, if nothing tells how much of it is left:
+no residual volume and no extent of resection are given for it then. Measurements that no longer fit are named
+there, too, and so are the critical structures that the model does not have: distances and conflicts say nothing
+about them. Source and review in a report are those of the reconstruction that the plan shows. How much of a mask
+a person has edited stands beside its source, and a note beside the volume says when a registration has changed
+the size. The report also says in which step a structure was moved or resized by hand.
 
 You can also export without opening the workstation: masks on the tab **Segmentation** of the case,
 surfaces on the tab **Models**, and reports in the menu of a plan on the tab **Plans**. Reports made
@@ -1415,7 +1457,8 @@ exported on the tab **Models** as well.
 The file of a mask says how the mask was made and whether somebody reviewed it. Its name ends with
 `_estimated` or `_simulated` where that is so. With all masks in one NIfTI file, the list
 `segmentation_labels.json` says it for each of them. When you import such a file again, the mask counts as
-imported. Its name or its notes keep that it was estimated, simulated or made automatically.
+imported. Its name or its notes keep that it was estimated, simulated or made automatically, and the file says so
+again when you export the mask.
 
 For surfaces, choose the coordinates **RAS** for research software and **LPS** for software that
 follows DICOM. The file states the choice, and 3D Slicer reads it. The header also says that the surface is for
@@ -1426,13 +1469,14 @@ surface was made; it may be an estimate. The name of a surface that the plan has
 number that differs for every position, and so does that of a file with several surfaces if one of them was
 moved, edited or simulated. An STL header is short, so there only the name has all of it.
 
-Surfaces are exported in the coordinates of the reference series, with two exceptions. Surfaces of a series
+Surfaces are exported in the coordinates of the reference series, with three exceptions. Surfaces of a series
 that is not aligned lie where that series says, and nobody has confirmed that this fits; the name of the file
-says **not aligned**. Imported surfaces keep the coordinates of their file, and nothing says whether they fit
-the images. In the workstation, the tab **Models** of the export names every chosen surface to which this
-applies. Masks and images are exported on the grid and in the coordinates of their own series. If such a
-series was registered, you get a ZIP file: its `manifest.json` has the matrix that leads to the reference
-series, where the surfaces are.
+says **not aligned**. A surface that was built or imported before its series was moved lies where the series lay
+then, and the name says **outdated**: update it, or import it again, before you export it. Imported surfaces lie
+where the import has placed them, and nothing says whether they fit the images. In the workstation, the tab
+**Models** of the export names every chosen surface to which this applies. Masks and images are exported on the
+grid and in the coordinates of their own series. If such a series was registered, you get a ZIP file: its
+`manifest.json` has the matrix that leads to the reference series, where the surfaces are.
 
 Exported files leave the protection of NeurOptra. The shape of a head can identify a person, so
 think of this before you pass on a surface or a picture.
@@ -1500,8 +1544,9 @@ Single items are deleted where they are listed: a series on the tab **Imaging**,
 **Segmentation**, a surface on the tab **Models**, a plan on the tab **Plans**. A series takes its masks and
 the surfaces built from them with it. Only the owner of the case can delete a surface that was built from the
 images, or a series with such surfaces. Deleting a plan also deletes the simulated surfaces that belong to it.
-Alternatives that were made from it stay. If somebody else has saved the plan in the meantime, NeurOptra says
-who it was and asks once more.
+Alternatives that were made from it stay. If the plan was saved elsewhere in the meantime, NeurOptra says who
+saved it and asks once more. When you delete the plan that is open in the workstation, the one that was changed
+last takes its place.
 
 A deleted surface leaves the list at once, and plans that show it lose it the next time they are opened.
 It counts toward the storage until the server removes its files: after a day, or later if a plan or an
@@ -1612,7 +1657,9 @@ Every mask, surface and number says where it comes from.
 A structure can carry several labels at once. An automatic mask that nobody checked is **Automated**
 and **Unreviewed**. A surface carries the labels of the mask that it was built from: the one built from this
 mask is **Original**, **Automated** and **Unreviewed**. If a person had changed the mask, the surface says
-**Mask edited**. An estimate that was corrected stays **Estimated** as long as anything of it is left.
+**Mask edited**. An estimate that was corrected stays **Estimated** as long as anything of it is left. A mask
+from a file is **Imported**, also when its file says that it was estimated or made automatically. The surface
+that is built from it then says **Estimated** or **Automated**.
 
 ## Units and coordinates
 
@@ -1726,8 +1773,9 @@ adult measures. Muscles and organs appear in the images only.
 
 * *A structure cannot be found automatically.* The tab **Segmentation** gives the reason. Often the
   sequence is wrong in the details of the series, or the slices are too thick.
-* *A structure shows no volume.* Its surface has a hole. Close it with **Fill holes** in the mode
-  **Edit model**, or build the surface again.
+* *A structure shows no volume.* Its surface has a hole, or parts of it share edges. Close a hole with **Fill
+  holes** in the mode **Edit model**, or build the surface again. For parts that share edges, use **Rebuild
+  closed**.
 * *A surface is marked as outdated.* Its mask was changed, or its series was moved, after it was made. Choose
   **Update surface**, or import it again if it came from a file.
 

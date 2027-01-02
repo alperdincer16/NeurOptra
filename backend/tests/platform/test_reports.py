@@ -317,7 +317,7 @@ def test_the_extent_of_resection_goes_by_the_size_in_which_the_tumor_was_operate
     ("tissue", "reason"),
     [
         (None, "the surface was stored before NeurOptra recorded what it is made of"),
-        ({"scale": None}, "parts of different size were joined"),
+        ({"scale": None}, "parts that overlap or have different sizes were joined"),
         ({"other": True}, "another structure was joined with it"),
         ({"tumors": []}, "it was not marked as a tumor when it was operated on"),
     ],
@@ -356,10 +356,13 @@ def test_a_removed_piece_counts_until_it_is_taken_out(planned):
         origin="simulation",
         plan_id=plan,
         parent_mesh_id=planned.tumor["id"],
-        tissue={"scale": 1, "tumors": [planned.tumor["id"]], "other": False},
+        tissue={"scale": 1, "tumors": [planned.tumor["id"]], "other": False}
+        | {"pieces": [[planned.tumor["id"], "cut.1"]]},
     )
     placed = {"mesh_id": piece["id"], "version_id": piece["original_version"]["id"], "transform": IDENTITY}
     last = planned.data["stages"][-1]
+    rest = planned.left(cuboid((0, 0, 0), (20, 20, 5)), pieces=[[planned.tumor["id"], "cut.0"]])
+    last["objects"][0]["version_id"] = rest
     last["objects"].append(placed | {"visible": True})
     planned.save()
     assert "8.00 mL left" not in " ".join(planned.pages("pdf"))  # nothing is gone, so there is no result

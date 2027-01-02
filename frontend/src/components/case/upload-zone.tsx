@@ -120,7 +120,7 @@ function BelongsTo({ kind, series, apart, referenceId, value, onChange }: { kind
     const found = { value: '', label: 'Found by its grid', description: 'The series that the file names, or one with the same voxel grid' };
     return <SelectField label="Drawn on series" value={value} onChange={onChange} placeholder={found.label} options={options.length > 1 ? [found, ...options] : options} />;
   }
-  if (kind === 'activation') return <SelectField label="Belongs to series" hint="The series it was calculated from. The map lies where that series lies and moves with it. Leave this open if the series is not in the case." value={value} onChange={onChange} options={options} />;
+  if (kind === 'activation') return <SelectField label="Belongs to series" hint="The series it was calculated from. The map lies where that series lies and moves with it. A map in DICOM format lies where its header says instead. Leave this open if the series is not in the case." value={value} onChange={onChange} options={options} />;
   return <SelectField label="Belongs to series" hint={`The series in whose space it was made. If that series was aligned with the reference series, this file is moved with it. If the series is aligned later, the file stays where it is. Upload it again then.${apart ? ' Leave this open if the series is not in the case. Nothing tells then whether the file lies in the right place.' : ''}`} value={value} onChange={onChange} options={options} />;
 }
 

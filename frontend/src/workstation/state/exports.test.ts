@@ -6,6 +6,7 @@ import { recordVideo } from '../timeline/recorder';
 import { stillCanvas } from '../views/still';
 import { useCase } from './case';
 import { exportable, exportModels, exportPicture, exportReport, exportVideo } from './exports';
+import { noteFinalIds, withFinalIds } from './ids';
 import { changeData, changeStage, currentStage, localVersions, openPlan, planData, usePlan } from './plan';
 import { createStage } from './plan-data';
 import { ensureStored } from './sync';
@@ -92,6 +93,34 @@ describe('models as reconstructed', () => {
   });
 });
 
+describe('structures that leave the case while the plan is stored', () => {
+  const models = (...meshIds: string[]) => exportModels({ source: 'step', meshIds, format: 'stl', space: 'RAS', combined: false });
+  /** What the plan is when it was stored: these structures have left it, and a new one has got its final id. */
+  const storedWithout = (...gone: string[]) => vi.mocked(ensureStored).mockImplementation(async () => {
+    noteFinalIds(new Map([['local-flap', 'flap']]));
+    useCase.setState((s) => ({ meshes: s.meshes.filter((m) => !gone.includes(m.id)).map((m) => (m.id === 'local-flap' ? { ...m, id: 'flap' } : m)) }));
+    usePlan.setState(({ document }) => ({ document: { ...document, data: withFinalIds({ ...document.data, stages: document.data.stages.map((stage) => ({ ...stage, objects: stage.objects.filter((o) => !gone.includes(o.mesh_id)) })) }) } }));
+    return 'plan1';
+  });
+  beforeEach(() => {
+    const flap = mesh('local-flap', 'flap-v1', { name: 'Flap', plan_id: 'plan1', origin: 'simulation' });
+    useCase.setState({ meshes: [...MESHES, flap] });
+    changeStage('Cut', (stage) => ({ ...stage, objects: [...stage.objects, { ...stage.objects[0], mesh_id: 'local-flap', version_id: 'flap-v1' }] }));
+  });
+
+  it('do not put another one in the place of those that were chosen', async () => {
+    storedWithout('skull');
+    await models('tumor', 'local-flap');
+    expect(sent().items.map((item) => [item.name, item.mesh_version_id])).toEqual([['Tumor', 'tumor-resected'], ['Flap', 'flap-v1']]);
+  });
+
+  it('stop the export when they were chosen themselves', async () => {
+    storedWithout('skull');
+    await expect(models('skull', 'tumor')).rejects.toThrow('The structures have changed while the plan was being stored. Look at the list and choose again.');
+    expect([vi.mocked(api.exports.models).mock.calls, vi.mocked(saveFile).mock.calls]).toEqual([[], []]);
+  });
+});
+
 describe('the models of a step, for somebody who may only look at the case', () => {
   const models = (...meshIds: string[]) => exportModels({ source: 'step', meshIds, format: 'glb', space: 'RAS', combined: true });
   beforeEach(() => {
@@ -104,18 +133,10 @@ describe('the models of a step, for somebody who may only look at the case', () 
   });
   afterEach(() => useCase.setState({ readOnly: false }));
 
-  it('are those of the stored plan, and what it does not have yet is named', async () => {
-    expect(await models('skull', 'tumor')).toEqual({
-      title: '“Tumor” is not in the file', made: '1 structure',
-      description: 'The case got it after this plan was stored. The plan takes it in when somebody who may edit opens the plan and changes something.',
-    });
-    expect(sent().items).toEqual([{ mesh_version_id: 'skull-v1', name: 'Skull', color: '#ffffff' }]);
-    expect(await models('skull')).toBeNull();
-  });
-
-  it('are not made when the stored plan has none of them', async () => {
-    await expect(models('tumor')).rejects.toThrow('“Tumor” is not in the file. The case got it after this plan was stored.');
-    expect(api.exports.models).not.toHaveBeenCalled();
+  it('are those on the screen, as this person has them there, with what the stored plan does not have yet', async () => {
+    await models('skull', 'tumor');
+    expect(sent().items).toEqual([{ mesh_version_id: 'skull-v1', name: 'Skull', color: '#ffffff', opacity: 0.4 }, { mesh_version_id: 'tumor-resected', name: 'Tumor', color: '#ffffff', opacity: 0.4 }]);
+    expect(api.plans.get).not.toHaveBeenCalled();
   });
 
   it('are not needed for the structures as they were reconstructed', async () => {

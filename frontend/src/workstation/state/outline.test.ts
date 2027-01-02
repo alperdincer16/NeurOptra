@@ -12,7 +12,7 @@ import { session } from '../session';
 import { useCase } from './case';
 import { addStep, openBench, showStep } from './edit.fixtures';
 import { runOperation, updateFollowing } from './operations';
-import { applyOutline, drawOutline, lastIncision, moveControl, outlineDraft, placeShape, reflectLastIncision, setDraft, type OutlineDraft } from './outline';
+import { applyOutline, drawOutline, lastIncision, moveControl, outlineDraft, placeShape, reflectLastIncision, refreshOutline, setDraft, type OutlineDraft } from './outline';
 import { changeData, currentStage, planData } from './plan';
 import { isOutdated, moveStage, removeStage } from './plan-data';
 import { planFigures } from './plans';
@@ -294,12 +294,15 @@ describe('an incision that is meant to be opened', () => {
     expect(skin().positions).toEqual(before.positions);
   }, 30_000);
 
-  it('says how wide it really is where its line bends both ways', async () => {
-    /** Straight across the middle, in the direction in which the wound is narrowest */
-    const narrowestMm = (): number => {
+  it('says how wide it really is where its line bends both ways, and nothing where it is as wide as it was set', async () => {
+    /** Straight across the middle, square to the line */
+    const acrossMm = ({ params }: Operation): number => {
+      const line = params.line as Vec3[];
+      const [before, after] = [line[(line.length >> 1) - 1], line[(line.length >> 1) + 1]];
+      const square = Math.atan2(after[0] - before[0], before[1] - after[1]);
       const open = (way: number, mm: number) => !solidIntervals(skin(), [0, 0, 0], [Math.cos(way) * Math.sin(mm / 92), Math.sin(way) * Math.sin(mm / 92), Math.cos(mm / 92)]).length;
       const edge = (way: number): Vec3 => { let mm = 0; while (mm < 90 && open(way, mm)) mm += 0.1; return scale([Math.cos(way) * Math.sin(mm / 92), Math.sin(way) * Math.sin(mm / 92), Math.cos(mm / 92)], 92); };
-      return Math.min(...Array.from({ length: 60 }, (_, i) => dist(edge((i * Math.PI) / 60), edge((i * Math.PI) / 60 + Math.PI))));
+      return dist(edge(square), edge(square + Math.PI));
     };
     for (const [sizeMm, spreadMm] of [[60, 60], [100, 60], [60, 30]]) {
       await placed({ preset: 's-shape', sizeMm, spreadMm });
@@ -307,15 +310,20 @@ describe('an incision that is meant to be opened', () => {
       const [incision] = currentStage().operations;
       const told = value(incision, 'open_width')!;
       expect(told, `${sizeMm}, ${spreadMm}`).toBeLessThan(spreadMm * 0.9);
-      expect(Math.abs(told - narrowestMm()), `${told} and ${narrowestMm()}`).toBeLessThan(1);
-      expect(toast.info).toHaveBeenCalledWith(`The wound is ${Math.round(told)} mm wide at its narrowest and not ${spreadMm} mm: the line runs at an angle to the way its edges are drawn apart.`);
+      expect(Math.abs(told - acrossMm(incision)), `${told} and ${acrossMm(incision)}`).toBeLessThan(1);
+      expect(toast.info).toHaveBeenCalledWith(`Square to its line the wound is ${Math.round(told)} mm wide and not ${spreadMm} mm: the line runs at an angle to the way its edges are drawn apart.`);
     }
-    for (const preset of ['linear', 'curvilinear'] as const) {
-      await placed({ preset, sizeMm: 90, spreadMm: 40 });
+    // Held open by as much as it is long, a wound is nearly round: the shortest way through its middle is a slanting one.
+    for (const [preset, sizeMm, spreadMm] of [['linear', 60, 60], ['linear', 40, 40], ['retrosigmoid', 40, 35], ['linear', 90, 40], ['curvilinear', 90, 40]] as const) {
+      await placed({ preset, sizeMm, spreadMm });
+      vi.mocked(toast.info).mockClear();
       expect(await applyOutline()).toBe(true);
-      expect(value(currentStage().operations[0], 'open_width'), preset).toBeUndefined();
+      const [incision] = currentStage().operations;
+      expect(acrossMm(incision), `${preset}, ${sizeMm}`).toBeGreaterThan(spreadMm - 1);
+      expect(value(incision, 'open_width'), `${preset}, ${sizeMm}`).toBeUndefined();
+      expect(toast.info).not.toHaveBeenCalledWith(expect.stringMatching(/ mm wide and not /));
     }
-  }, 60_000);
+  }, 120_000);
 
   it('can be turned into a flap afterwards only if it goes around one, and is not held open', async () => {
     const offered: Record<string, boolean> = {};
@@ -401,11 +409,35 @@ describe('a cross on the dura', () => {
     // One arm ends in the opening that is there.
     for (const mm of [20, 26, 32]) {
       place(mm);
-      expect(outlineDraft(), `${mm} mm`).toBeNull();
+      expect(outlineDraft()!.controls, `${mm} mm`).toEqual([]);
       expect(toast.info).toHaveBeenLastCalledWith('The shape does not fit there', expect.anything());
     }
     place(60);
     expect(outlineDraft()!.controls).toHaveLength(5);
+    expect(await applyOutline()).toBe(true);
+    expect(toast.error).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('takes the place of another shape only if it fits there, and is not cut in a size that the settings no longer say', async () => {
+    const dura = (await createGeometryEngine().subtractTools(shell(75, 74), [{ kind: 'frustum', a: [0, 0, 85], b: [0, 0, 60], radiusA: 15, radiusB: 15 }])).mesh;
+    await openBench({ dura });
+    const normal: Vec3 = [Math.sin(26 / 75), 0, Math.cos(26 / 75)];
+    const set = (change: Partial<typeof DEFAULTS.dura>) => { setOptions('dura', change); refreshOutline(); };
+    const before = currentStage().objects[0].version_id;
+    for (const [shape, sizeMm, next] of [['circle', 16, { shape: 'cruciate', sizeMm: 40 }], ['straight', 16, { shape: 'cruciate', sizeMm: 40 }], ['cruciate', 12, { sizeMm: 40 }]] as [typeof DEFAULTS.dura.shape, number, Partial<typeof DEFAULTS.dura>][]) {
+      setDraft(null);
+      setOptions('dura', { ...DEFAULTS.dura, shape, sizeMm, widthMm: 6 });
+      placeShape('dura', 'dura', scale(normal, 75), normal);
+      expect(outlineDraft()!.line.length, shape).toBeGreaterThan(1);
+      set(next);
+      expect(toast.info).toHaveBeenLastCalledWith('The shape does not fit there', expect.anything());
+      expect(outlineDraft(), shape).toMatchObject({ controls: [], line: [] });
+      expect(await applyOutline(), shape).toBe(false);
+      expect(currentStage().objects[0].version_id).toBe(before);
+      // Made smaller again, it is back at its place.
+      set({ sizeMm: 12 });
+      expect(outlineDraft()!.controls, shape).toHaveLength(5);
+    }
     expect(await applyOutline()).toBe(true);
     expect(toast.error).not.toHaveBeenCalled();
   }, 30_000);

@@ -49,7 +49,12 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
   person = useAuth.getState().auth?.user?.id;
   const current = openSession();
   let ready = false;
-  signal.addEventListener('abort', () => ready || closeSession(current), { once: true });
+  signal.addEventListener('abort', () => {
+    if (ready) return;
+    // The case can have arrived already. It goes with the session, and nobody follows its jobs on the next page.
+    if (hasSession() && session() === current) resetCase();
+    closeSession(current);
+  }, { once: true });
   resetCase();
   resetPlan();
   resetView();
@@ -95,7 +100,10 @@ export async function openWorkspace(caseId: string, planId: string | null, role:
     ready = true;
   } catch (error) {
     stop.forEach((f) => f());
-    if (!signal.aborted) useCase.setState({ status: 'error', error: error instanceof Error ? error.message : 'The case could not be opened.' });
+    if (!signal.aborted) {
+      resetCase();
+      useCase.setState({ status: 'error', error: error instanceof Error ? error.message : 'The case could not be opened.' });
+    }
     closeSession(current);
     return nothing;
   }

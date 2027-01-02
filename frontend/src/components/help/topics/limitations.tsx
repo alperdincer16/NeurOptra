@@ -33,7 +33,7 @@ export const limitations: HelpTopic = {
           <li>Estimated structures come from an average anatomy that was fitted to the patient. A mass, edema or large ventricles displace the real structure, but not reliably the estimate.</li>
           <li>MRI does not show bone. A skull that was estimated from an MRI has an uncertain thickness and no base. Plan work on the bone on a CT.</li>
           <li>Cranial nerves, small perforating arteries, and nerve roots are usually not visible in standard sequences. Their absence in a model does not mean that they are absent in the patient.</li>
-          <li>The same holds for vessels. An MR angiogram does not show slow blood and clot, so most of a large aneurysm can be missing in the mask, and a mask from a CT leaves out the vessels in the skull base.</li>
+          <li>The same holds for arteries. An MR angiogram does not show slow blood and clot, so most of a large aneurysm can be missing in the mask, and so can parts of other arteries.</li>
           <li>A visible tumor border is not the border of its infiltration.</li>
           <li>Fiber tracts are computed models of diffusion data. They depend on the software that made them and can miss or invent connections.</li>
         </ul>
@@ -58,7 +58,7 @@ export const limitations: HelpTopic = {
         <>
           <p>The simulation changes geometry. It does not know physics or physiology:</p>
           <ul>
-            <li>Flaps are folded, wounds are held open and retracted brain is pushed aside by geometric rules. Elasticity, tension, pressure and injury are not calculated. Nothing else moves: brain shift, swelling and loss of cerebrospinal fluid are not simulated.</li>
+            <li>Flaps are folded, pieces of bone are lifted off, hinged arches are opened, wounds are held open and retracted brain is pushed aside by geometric rules. Vessels, nerves, fluid spaces and functional areas in the retracted brain move with it if they are shown and not locked. Everything else stays where it is, such as a tumor, the dura and fiber tracts. Elasticity, tension, pressure and injury are not calculated. Brain shift, swelling and loss of cerebrospinal fluid are not simulated.</li>
             <li>There is no bleeding, no perfusion and no function. The software does not know which tissue can be removed without harm.</li>
             <li>A path that is free in the model is not known to be safe in the patient. Structures that were not segmented are not taken into account.</li>
             <li>Implants are simplified shapes. The check of a pedicle screw compares it with the model of the bone. Bone quality and screw hold are not assessed.</li>

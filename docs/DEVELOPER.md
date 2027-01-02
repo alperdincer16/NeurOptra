@@ -90,11 +90,18 @@ and shares the types in `imaging/types.py` with it. The platform tests replace t
   reason. What is derived from an average head is `estimated`.
 - **The plan is a document.** `workstation/state/plan-data.ts` holds pure functions on it; undo is a
   snapshot of the document. Mask edits have their own history. What a readable plan is, `plan-check.ts` decides in
-  the browser and `check_document` in `services/plans.py` on the server: change both together.
+  the browser and `check_document` in `services/plans.py` on the server: change both together. Somebody who may only
+  look can see more than is stored, so the pictures of their reports are drawn from the stored plan, with
+  `drawnFrom()` (`workstation/state/plan.ts`). Nothing in it may wait, because whatever asks for the plan meanwhile
+  gets that one.
 - **Nothing leaves the workstation unsaved.** The link back and the Back button go through the same question
   (`state/workspace.ts`). `lib/history-steps.ts` has to hear of a step in the history before the router does, so
   the root layout loads it. `lib/leaving.ts` knows which page has to be asked before it is left, for links in
   messages too. When the session ends while that page has work that is not stored, it is covered and not closed.
+- **An answer can arrive after its case was left.** What goes on after an `await` asks `whileOpen()` or `withinCase()`
+  (`workstation/state/case.ts`), or looks at the signal of the session that it began in. What the server answers
+  about a structure of the list goes through `updateMesh()` there, so that one that was deleted here meanwhile does
+  not come back.
 - **Heavy geometry never runs on the main thread.** Use the worker client in `lib/geometry`. Arguments are
   copied and results are moved, so a function in the worker must not keep arrays that it has returned. A call
   ends after 10 minutes at the latest (`rpc.ts`). Run it in `busy()` (`workstation/state/operations.ts`),
@@ -213,18 +220,24 @@ Both compare it with the plan as it is by then (`state/target.ts`), also when sa
 meantime. They put the result into the step in which the tool was started, or into a new one after it
 (`startsStep()`), or refuse it when something the tool had read was changed. Everything else that waits
 between reading and writing the plan uses the same module. A tool works on the surface as it lies in the case,
-so that every length is in millimeters also for a structure that was scaled. `resizedBefore()`
-(`state/measures.ts`) and the same walk on the server (`services/figures.py`) decide in which size a resection
-is measured: change them together.
+so that every length is in millimeters also for a structure that was scaled.
+
+An operation states what its results are made of: `joins` names the structures that a change has in it now, and
+`partOf` the one that a new object was separated from. Everything else that is created is no tissue of a tumor.
+A structure that is joined and leaves the step has to be in `removed` too. One that stays in the step, as after
+**Unite**, counts as a copy, and then nothing tells how much of a tumor in the result is left. Each surface is
+stored with this as its record (`state/tissue.ts`, `tissue` in `docs/API.md`). `tumorsLeft()` there and
+`resections()` in `services/figures.py` work out from the records what is left of a tumor: change them together.
 
 A tool that corrects the reconstruction uses `correctable()` instead. It also asks `whyNotCorrect(mesh,
 versionId)` (`state/protected.ts`), which knows the locks of the steps that show the reconstruction and the
 surfaces that only the owner may change; the version that the case has can always be used. `commit()` refuses
 what is locked in its step, and puts a simulated change of the first step into a new one. A position or a
 version that is set by hand goes through `placeInStep()`. A lock is set with `setLocked()`
-(`state/objects.ts`), which stores strokes that are still held back first. When the server refuses to take a
-stored correction back, `bring()` (`state/corrections.ts`) leaves it in the case and stores the plan as it is
-shown.
+(`state/objects.ts`), which first stores strokes that are still held back and waits for changes by hand that are
+still being stored. A tool registers such a change with `whileStored()` (`state/operations.ts`). When the server
+refuses to take a stored correction back, `bring()` (`state/corrections.ts`) leaves it in the case and stores the
+plan as it is shown.
 
 ### A geometry operation
 

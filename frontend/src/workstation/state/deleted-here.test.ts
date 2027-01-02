@@ -1,12 +1,12 @@
 /** A surface that was deleted here stays away, whichever answer about it arrives after that. */
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/lib/api/client';
 import type { Segmentation } from '@/lib/api/types';
 import { findMesh, useCase } from './case';
 import { putAnswer } from './masks';
 import { deleteFromCase, regroupMesh, renameMesh } from './objects';
 import { closeWindow, networkDown, open, shown, startWorking, storedData } from './saving.fixtures';
-import { asked, server, they } from './stand-in.fixtures';
+import { asked, said, server, they } from './stand-in.fixtures';
 import { reviewSurface } from './surface-review';
 
 vi.mock('@/lib/api/client', async (original) => (await import('./stand-in.fixtures')).withStandIn(await original<typeof import('@/lib/api/client')>()));
@@ -56,6 +56,33 @@ it('does not come back with what is read after a lost answer', async () => {
   reading.release();
   await asking;
   expect(listed()).toEqual(['skull']);
+});
+
+describe('the deletion of a surface whose answer is lost', () => {
+  /** The request arrives, or not, and the next answers are as good as the connection. */
+  const loses = (arrives: boolean, asks: () => Promise<unknown> = async () => undefined) => Object.assign(api.meshes, { remove: async (id: string) => {
+    if (arrives) they.removeMesh(id);
+    await asks();
+    throw networkDown();
+  } });
+
+  it('is taken as done when the case does not have the surface any more', async () => {
+    loses(true);
+    await deleteFromCase(tumor());
+    expect([listed(), shown(), said]).toEqual([['skull'], ['Skull'], []]);
+  });
+
+  it('is said to have failed when the case still has it', async () => {
+    loses(false);
+    await deleteFromCase(tumor());
+    expect([listed(), said]).toEqual([['skull', 'tumor'], ['error: The surface was not deleted (The server cannot be reached. Check the connection.)']]);
+  });
+
+  it('is not known while nobody can be asked', async () => {
+    loses(true, async () => void (server.state.before = () => networkDown()));
+    await deleteFromCase(tumor());
+    expect([listed(), said]).toEqual([['skull', 'tumor'], ['warn: The server did not answer (It is not known whether the surface was deleted. Look at the list when the connection is back.)']]);
+  });
 });
 
 it('is no reason to leave out a surface that was built elsewhere and is heard of for the first time', async () => {

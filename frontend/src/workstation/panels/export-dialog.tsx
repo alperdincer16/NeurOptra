@@ -44,7 +44,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
 
 /** A file has been handed over. What is on the screen and not in it is said beside that, until somebody closes it. */
 export function sayExported(what: string, remark?: Remark | null | void): void {
-  toast.success(`${remark?.made ?? what} exported`, { description: 'The file is in your downloads folder.' });
+  toast.success(`${what} exported`, { description: 'The file is in your downloads folder.' });
   if (remark) toast.warn(remark.title, { description: remark.description, durationMs: 0 });
 }
 

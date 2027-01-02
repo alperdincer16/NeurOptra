@@ -113,7 +113,10 @@ class Resection:
 UNRECORDED = "the surface was stored before NeurOptra recorded what it is made of"
 UNMARKED = "it was not marked as a tumor when it was operated on"
 JOINED = "another structure was joined with it"
-SIZES = "parts of different size were joined"
+SIZES = "parts that overlap or have different sizes were joined"
+SHOWN_TWICE = "part of it is shown twice"
+MISSING = "no operation of this plan has taken it out, and it can be in another structure"
+OPEN = "its surface is open, which encloses no volume"
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,10 +127,11 @@ class _Part:
     tumors: tuple[str, ...]  # mesh ids
     scale: float | None  # how much larger its volume is than it was reconstructed
     doubt: str  # why it does not tell how much of it is left of them
+    pieces: tuple[tuple[str, ...], ...] = ()  # which parts of them it has, see ``Tissue``
 
 
 def _is_tumor(mesh: Mesh) -> bool:
-    return "tumor" in mesh.structure
+    return _is_real(mesh) and "tumor" in mesh.structure
 
 
 def _is_real(mesh: Mesh) -> bool:
@@ -146,7 +150,9 @@ def _held_before(content: PlanContent, meshes: Mapping[str, Mesh]) -> dict[str, 
             held[mesh_id] = set()
             mesh = meshes.get(mesh_id)
             if mesh is not None and _is_tumor(mesh):
-                held[mesh_id] |= {mesh_id} if _is_real(mesh) else of(mesh.parent_mesh_id or "")
+                held[mesh_id].add(mesh_id)
+            elif mesh is not None and not _is_real(mesh) and "tumor" in mesh.structure:
+                held[mesh_id] |= of(mesh.parent_mesh_id or "")
         return held[mesh_id]
 
     for operation in (operation for step in content.steps for operation in step.operations):
@@ -172,18 +178,39 @@ def _parts(
         mesh = meshes.get(item.mesh_id)
         if mesh is None or not (item.visible or _is_real(mesh)):
             continue
-        own = (mesh.id,) if _is_real(mesh) and _is_tumor(mesh) else ()
+        own = (mesh.id,) if _is_tumor(mesh) else ()
         known = recorded.get(item.version_id, Tissue(tumors=own))
         if known is None:
             part = _Part(item, tuple(sorted(held_before[mesh.id])), None, UNRECORDED)
         else:
+            # What was never divided has all of its own structure, and of the tumors in it
+            whole = dict.fromkeys((*((mesh.id,) if _is_real(mesh) else ()), *known.tumors))
+            pieces = known.pieces or tuple((name,) for name in whole)
+            # What was separated from a structure before that was marked as a tumor does not say so
+            marked = [*own, *(name for name, *_ in pieces if name in meshes and _is_tumor(meshes[name]))]
             doubt = JOINED if known.other else SIZES if known.scale is None else ""
-            if not set(own).issubset(known.tumors):
-                doubt = UNMARKED  # parts of it that were separated by then do not say so either
-            part = _Part(item, tuple(dict.fromkeys((*own, *known.tumors))), known.scale, doubt)
+            if not set(marked).issubset(known.tumors):
+                doubt = UNMARKED
+            part = _Part(item, tuple(dict.fromkeys((*marked, *known.tumors))), known.scale, doubt, pieces)
         if part.tumors:
             found.append(part)
     return found
+
+
+def _is_twice(parts: Iterable[_Part], tumors: Collection[str]) -> bool:
+    """Whether there is a part beside the whole that it was separated from, or a tumor beside the one that it
+    was merged into."""
+    return not tissue.are_apart([[piece for piece in part.pieces if piece[0] in tumors] for part in parts])
+
+
+def _is_vague(step: Step, meshes: Mapping[str, Mesh], recorded: Mapping[str, Tissue | None]) -> bool:
+    """Whether a surface of the step does not tell all that is in it, such as a tumor that an older plan has
+    merged, or that was merged before it was marked."""
+    for item in step.objects:
+        mesh, record = meshes.get(item.mesh_id), recorded.get(item.version_id, Tissue())
+        if mesh and (item.visible or _is_real(mesh)) and (record is None or record.other):
+            return True
+    return False
 
 
 def _together(sets: Iterable[Collection[str]]) -> list[set[str]]:
@@ -221,9 +248,14 @@ def resections(
     first = shown[0]
     named = dict.fromkeys(name for part in first for name in part.tumors)
     tumors = [name for name in named if name in by_id and _is_tumor(by_id[name])]
+    # A model of what a step has left of a tumor is no second one. It counts where the plan starts with such
+    # models alone.
+    tumors = [name for name in tumors if by_id[name].origin != "simulation"] or tumors
+    operations = [operation for step in content.steps for operation in step.operations]
+    taken_out = {name for operation in operations if operation.type != "merge" for name in operation.removed}
     result: list[list[Resection]] = []
     unknown: list[tuple[str, str]] = []
-    for parts in shown:
+    for step, parts in zip(content.steps, shown, strict=True):
         rows: list[Resection] = []
         held = [set(part.tumors).intersection(tumors) for part in (*first, *parts)]
         for group in _together([*([name] for name in tumors), *filter(None, held)]):
@@ -231,8 +263,11 @@ def resections(
             start, left = (
                 [part for part in some if not group.isdisjoint(part.tumors)] for some in (first, parts)
             )
-            if any(volumes.get(part.item.version_id) is None for part in (*start, *left)):
-                continue  # an open surface has no volume
+            # An open surface has no volume. That is told of a tumor of which a step has taken something
+            first_shown, now_shown = ({part.item.version_id for part in some} for some in (start, left))
+            open_ = {version for version in first_shown | now_shown if volumes.get(version) is None}
+            if open_ and first_shown == now_shown:
+                continue
 
             def doubt(part: _Part) -> str:
                 # What the first step does not show as a tumor is other tissue
@@ -241,12 +276,23 @@ def resections(
             def volume(some: Iterable[_Part]) -> float:
                 return sum((volumes[part.item.version_id] or 0.0) / (part.scale or 1.0) for part in some)
 
+            twice = [_is_twice(some, group) for some in (start, left)]
             name = _listed([by_id[member].name for member in members])
             reason = next(filter(None, map(doubt, (*left, *start))), "")
+            if not reason and any(twice):
+                reason = SHOWN_TWICE
+            if not (reason or left or taken_out.issuperset(members)) and _is_vague(step, by_id, recorded):
+                reason = MISSING
+            reason = reason or (OPEN if open_ else "")
             if reason:
                 unknown.append((name, reason))
             original = volume(start)
-            if not original or any(doubt(part) in (JOINED, SIZES) for part in start):
+            if (
+                not original
+                or open_ & first_shown
+                or twice[0]
+                or any(doubt(part) in (JOINED, SIZES) for part in start)
+            ):
                 continue
             scales = [*(part.scale or 1.0 for part in (*start, *left)), *(part.item.scale for part in left)]
             rows.append(
@@ -280,7 +326,8 @@ def changed(now: list[Resection], before: list[Resection]) -> list[Resection]:
         known = [row for row in before if not set(row.tumors).isdisjoint(item.tumors)]
         left = [row.residual_ml for row in known if row.residual_ml is not None]
         same = len(left) == len(known) and {name for row in known for name in row.tumors} == set(item.tumors)
-        if abs(item.residual_ml - (sum(left) if same else item.original_ml)) > 5e-4:
+        is_known_again = any(row.unknown for row in known)
+        if is_known_again or abs(item.residual_ml - (sum(left) if same else item.original_ml)) > 5e-4:
             told.append(item)
     return told
 

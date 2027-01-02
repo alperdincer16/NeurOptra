@@ -651,7 +651,10 @@ def _likely_drawn_on(label_map: LabelMap, found: list[_Target], several: str) ->
             f"onto {which}. If that is not the right one, upload the mask again as a segmentation mask and "
             "choose the series."
         )
-        label_map.warnings.append(DataWarning("several_series_fit", "info", text))
+        # Where one of them was moved by a registration, the choice decides where the mask lies in the case
+        places = [np.eye(4) if grid.to_world is None else np.asarray(grid.to_world) for grid in found]
+        apart = not all(np.allclose(place, places[0], rtol=0, atol=1e-6) for place in places)
+        label_map.warnings.append(DataWarning("several_series_fit", "warning" if apart else "info", text))
     return alike[0]
 
 
@@ -1020,7 +1023,9 @@ def _imported(
     upload: int | None,
     notes: list[str],
 ) -> ImportedMask:
-    notes = [item.message for item in label_map.warnings if item.code in _ABOUT_THE_OUTLINE] + notes
+    for item in reversed(label_map.warnings):
+        if item.code in _ABOUT_THE_OUTLINE or (item.code, item.severity) == ("several_series_fit", "warning"):
+            notes = [item.message, *notes]
     notes = piece.notes + notes
     mask = Mask(np.ascontiguousarray(piece.data), piece.name, piece.structure, "imported", limitations=notes)
     return ImportedMask(mask, volume, reference, label_map.raw.item.path, upload, piece.simulated)

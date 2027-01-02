@@ -6,8 +6,9 @@ So no figure of a resection depends on which steps the plan still has, or in whi
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import combinations, product
 from typing import Any
 
 from sqlalchemy import select
@@ -26,22 +27,39 @@ class Tissue:
     scale: float | None = 1.0  # how much larger its volume is than reconstructed. None: in parts differently
     tumors: tuple[str, ...] = ()  # mesh ids
     other: bool = False  # whether something that is no tumor was joined with it
+    # Once something was divided, which parts it has: the mesh of each, and the sides of the cuts it lies on
+    pieces: tuple[tuple[str, ...], ...] = ()
 
     def same_as(self, known: Tissue) -> bool:
         if (self.scale is None) != (known.scale is None) or self.other != known.other:
             return False
         alike = self.scale is None or known.scale is None or abs(self.scale / known.scale - 1) < 1e-6
-        return alike and set(self.tumors) == set(known.tumors)
+        return alike and set(self.tumors) == set(known.tumors) and set(self.pieces) == set(known.pieces)
 
 
 def write(tissue: Tissue) -> dict[str, Any]:
-    return {"scale": tissue.scale, "tumors": list(tissue.tumors), "other": tissue.other}
+    kept = {"scale": tissue.scale, "tumors": list(tissue.tumors), "other": tissue.other}
+    return kept | ({"pieces": [list(piece) for piece in tissue.pieces]} if tissue.pieces else {})
 
 
 def read(quality: Mapping[str, Any]) -> Tissue | None:
     """None for a version from before this was recorded."""
-    kept = quality.get(RECORD)
-    return None if kept is None else Tissue(kept["scale"], tuple(kept["tumors"]), kept["other"])
+    if (kept := quality.get(RECORD)) is None:
+        return None
+    pieces = tuple(tuple(piece) for piece in kept.get("pieces", ()))
+    return Tissue(kept["scale"], tuple(kept["tumors"]), kept["other"], pieces)
+
+
+def _differ(one: Sequence[str], other: Sequence[str]) -> bool:
+    """Whether two pieces are of two structures, or lie on different sides of one cut (``<cut>.<side>``)."""
+    sides = product(one[1:], other[1:])
+    return one[0] != other[0] or any(a != b and a.split(".")[0] == b.split(".")[0] for a, b in sides)
+
+
+def are_apart(surfaces: Sequence[Sequence[Sequence[str]]]) -> bool:
+    """Whether no two of these surfaces, given by their pieces, have the same tissue."""
+    pairs = combinations(surfaces, 2)
+    return all(_differ(one, other) for first, second in pairs for one in first for other in second)
 
 
 def fits(version: MeshVersion, tissue: Tissue | None) -> bool:

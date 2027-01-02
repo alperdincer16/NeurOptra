@@ -187,6 +187,8 @@ export interface Resection {
 }
 /** Said with original and extent of a tumor that is marked as `replaced`, and with the figures of such a plan in the comparison. */
 export const REPLACED_NOTICE = 'The first step of this plan shows another tumor surface than the case has now. Original and extent of resection refer to the surface in the first step.';
+/** Said with the original when the plan starts with a model of what a simulated surgery has left, and with no reconstructed tumor. */
+export const SIMULATED_START_NOTICE = 'This plan starts with a model of a simulated surface. The original volume is that of this surface, not of the reconstructed tumor.';
 /** Said with original, residual and extent of a tumor that is marked as `overlapping`. */
 export const OVERLAP_NOTICE = 'Parts of this tumor surface overlap or are inside out. Its volumes are not exact, and neither is the extent of resection.';
 /** Said with original, residual and extent of a tumor that is marked as `onlyHere`. */

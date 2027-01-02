@@ -1,7 +1,6 @@
 /** Files made from the case. Models, masks and reports come from the server; pictures and videos are made here and reported to its audit log. */
 import { api, saveFile } from '@/lib/api/client';
 import type { CameraState, Mesh, MeshVersion, PlanData, PlanStage, ReportRequest, Series, StageObject } from '@/lib/api/types';
-import { plural } from '@/lib/format';
 import { dot, isIdentity } from '@/lib/vec';
 import { planeContour } from '../engine/contour';
 import { live } from '../engine/live';
@@ -17,12 +16,13 @@ import { releaseStills, stillCanvas } from '../views/still';
 import { unalignedNote } from './alignment';
 import { caseId, findMesh, findSeries, fromImages, useCase, withinCase } from './case';
 import { complete, imagesInScene, listed, masksOnTheirWay, tractsInView, type Parts } from './complete';
+import { finalId } from './ids';
 import { beganWith, isEstimated } from './kept';
 import { baseVersion } from './operations';
 import { currentStage, drawnFrom, isSimulated, localVersions, planData, usePlan } from './plan';
-import { activeStage, referencedIds } from './plan-data';
+import { referencedIds } from './plan-data';
 import { loadPlan, readPlan } from './show-plan';
-import { ensureStored, hasOnlyFollowed } from './sync';
+import { ensureStored } from './sync';
 import { SLICE_KINDS, view } from './view';
 
 const slug = (text: string) => text.normalize('NFKD').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'neuroptra';
@@ -73,7 +73,7 @@ const objectsFor = (source: ModelExport['source'], stage: PlanStage): StageObjec
 export const exportable = (source: ModelExport['source'], stage: PlanStage): ExportItem[] => objectsFor(source, stage).flatMap((object) => exportItem(source, object) ?? []);
 
 /** What is on the screen and not in a finished file, for a message beside the one that it is there */
-export interface Remark { title: string; description: string; /** What the file has, where that is less than was asked for */ made?: string }
+export interface Remark { title: string; description: string }
 interface StoredPlan { data: PlanData; /** Structures of the case that it does not have yet */ lacks: Mesh[]; /** The masks they were built from, which a slice would show without a name */ withoutMasks: Set<string>; /** It still has some that the case no longer has */ hasDeleted: boolean }
 /**
  * The plan as the server has it, for somebody who may only look. They see more than that: what the case got since the
@@ -97,47 +97,53 @@ async function storedPlan(planId: string): Promise<StoredPlan | null> {
     hasDeleted: !data.stages.every((stage) => stage.objects.every(isThere)),
   };
 }
-function notIn(file: 'file' | 'report' | 'presentation', lacks: Mesh[]): Remark {
+/** What the plan on the screen has of its own. It takes the rest over from the case: new structures, other surfaces, and what is out of date by them. */
+const ownPart = ({ stages, critical_mesh_ids }: PlanData, isCommon: (id: string) => boolean): unknown => [
+  critical_mesh_ids.filter(isCommon),
+  stages.map((stage) => ({ ...stage, based_on: null, objects: stage.objects.filter((o) => isCommon(o.mesh_id)).map((o) => ({ ...o, version_id: null })) })),
+];
+/** The figures in a plan that somebody who may only look can change here */
+const figuresIn = ({ stages }: PlanData): unknown => stages.map(({ measurements, trajectories }) => [measurements, trajectories.map(({ name, points }) => [name, points])]);
+
+/** What is on the screen and not in a file that is made from the stored plan. Whatever is the same in both is not mentioned. */
+function remarkOn(file: 'report' | 'presentation' | 'table', { data, lacks, hasDeleted }: StoredPlan): Remark | null {
+  const [here, known] = [planData(), referencedIds(data).meshes];
+  const part = (plan: PlanData) => JSON.stringify(file === 'table' ? figuresIn(plan) : ownPart(plan, (id) => known.has(id) && findMesh(id) !== undefined));
+  const before = new Map(data.stages.flatMap(({ id, objects }) => objects.map((o) => [`${id} ${o.mesh_id}`, o.version_id])));
+  const replaced = new Set(here.stages.flatMap(({ id, objects }) => objects.filter((o) => (before.get(`${id} ${o.mesh_id}`) ?? o.version_id) !== o.version_id).map((o) => findMesh(o.mesh_id)?.name)));
+  const quoted = (names: Iterable<string | undefined>) => listed([...names].map((name) => `“${name}”`));
   const [are, them] = lacks.length > 1 ? ['are', 'them'] : ['is', 'it'];
-  return {
-    title: `${listed(lacks.map((mesh) => `“${mesh.name}”`))} ${are} not in the ${file}`,
-    description: `The case got ${them} after this plan was stored. The plan takes ${them} in when somebody who may edit opens the plan and changes something.`,
-  };
-}
-function remarkOn(file: 'report' | 'presentation', { lacks, hasDeleted }: StoredPlan): Remark | null {
-  const isChanged = usePlan.getState().status !== 'saved' && !hasOnlyFollowed();
-  const more = [
-    ...(hasDeleted ? ['Structures that were deleted from the case since are not on the pictures.'] : []),
-    ...(isChanged ? [`What you changed here is not stored, and so it is not in the ${file}.`] : []),
+  const said = [
+    ...(lacks.length ? [`The case got ${them} after this plan was stored. The plan takes ${them} in when somebody who may edit opens the plan and changes something.`] : []),
+    ...(replaced.size ? [`The case got another surface of ${quoted(replaced)} since. The ${file} has the earlier one.`] : []),
+    ...(hasDeleted && file !== 'table' ? ['Structures that were deleted from the case since are not on the pictures.'] : []),
+    ...(part(here) !== part(data) ? [`What you changed here is not stored, and so it is not in the ${file}.`] : []),
   ];
-  const { title, description } = lacks.length ? notIn(file, lacks) : { title: `The ${file} shows the plan as it is stored`, description: '' };
-  return lacks.length || more.length ? { title, description: [description, ...more].filter(Boolean).join(' ') } : null;
+  const title = lacks.length ? `${quoted(lacks.map((mesh) => mesh.name))} ${are} not in the ${file}` : `The ${file} shows the plan as it is stored`;
+  return said.length ? { title, description: said.join(' ') } : null;
 }
 
-export async function exportModels(spec: ModelExport): Promise<Remark | null> {
-  // Ids of new structures change when they are stored.
-  const objects = objectsFor(spec.source, currentStage());
-  const wanted = spec.meshIds.map((id) => objects.findIndex((o) => o.mesh_id === id)).filter((i) => i >= 0);
+/** What is on the screen goes into the file, also for somebody who may only look: every surface that they see is stored in the case. */
+export async function exportModels(spec: ModelExport): Promise<void> {
+  // Ids of new structures change when they are stored, and a structure can leave the case meanwhile.
+  const chosen = () => {
+    const objects = new Map(objectsFor(spec.source, currentStage()).map((o) => [o.mesh_id, o]));
+    return spec.meshIds.flatMap((id) => {
+      const object = objects.get(finalId(id));
+      const item = object && exportItem(spec.source, object);
+      return item ? [{ object, item }] : [];
+    });
+  };
   // The server has to know every shape it is asked for: the step as it is shown, or a correction made since the last save.
-  const unsaved = wanted.some((i) => localVersions.has(exportItem(spec.source, objects[i])?.version ?? ''));
-  const planId = spec.source === 'step' || unsaved ? await ensureStored() : null;
-  const plan = planId && spec.source === 'step' ? await storedPlan(planId) : null;
-  const stored = objectsFor(spec.source, plan ? activeStage(plan.data) : currentStage());
-  const chosen = plan ? spec.meshIds.flatMap((id) => stored.find((o) => o.mesh_id === id) ?? []) : wanted.map((i) => stored[i]);
-  const lacks = plan?.lacks.filter((mesh) => spec.meshIds.includes(mesh.id)) ?? [];
-  const remark = lacks.length ? { ...notIn('file', lacks), made: plural(chosen.length, 'structure') } : null;
-  if (remark && !chosen.length) throw new Error(`${remark.title}. ${remark.description}`);
-  const items = chosen.flatMap((object) => {
-    const item = exportItem(spec.source, object);
-    if (!item) return [];
-    return [{
-      mesh_version_id: item.version, name: item.name, color: item.color,
-      ...(spec.source === 'step' && object.opacity < 1 ? { opacity: object.opacity } : {}),
-      ...(spec.source === 'step' && !isIdentity(object.transform) ? { transform: object.transform } : {}),
-    }];
-  });
+  if (spec.source === 'step' || chosen().some(({ item }) => localVersions.has(item.version))) await ensureStored();
+  const stored = chosen();
+  if (stored.length < spec.meshIds.length) throw new Error('The structures have changed while the plan was being stored. Look at the list and choose again.');
+  const items = stored.map(({ object, item }) => ({
+    mesh_version_id: item.version, name: item.name, color: item.color,
+    ...(spec.source === 'step' && object.opacity < 1 ? { opacity: object.opacity } : {}),
+    ...(spec.source === 'step' && !isIdentity(object.transform) ? { transform: object.transform } : {}),
+  }));
   saveFile(await api.exports.models(caseId(), { items, format: spec.format, space: spec.space, combined: spec.combined }));
-  return remark;
 }
 export async function exportMasks(ids: string[], format: 'nifti' | 'nrrd' | 'dicom-seg', combined: boolean): Promise<void> {
   saveFile(await api.exports.segmentations(caseId(), { segmentation_ids: ids, format, combined }));
@@ -428,8 +434,12 @@ function notInImage({ simulated, planned, estimated, imported }: Shown): string 
   ];
   return outlines.length ? `, with ${listed(outlines)}` : '';
 }
-export async function exportMeasurements(): Promise<void> {
-  saveFile(await api.plans.measurementsCsv(await ensureStored()));
+export async function exportMeasurements(): Promise<Remark | null> {
+  const planId = await ensureStored();
+  const stored = await storedPlan(planId);
+  const remark = stored && remarkOn('table', stored);
+  saveFile(await api.plans.measurementsCsv(planId));
+  return remark;
 }
 const base64 = (blob: Blob): Promise<string> =>
   new Promise((resolve, reject) => {

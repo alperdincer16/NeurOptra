@@ -28,8 +28,9 @@ beforeEach(() => {
 });
 
 describe('a tool that opens a layer leaves out what the step has locked', () => {
-  it('along a corridor: brain and edema, and with a retractor the vessels beside it', async () => {
-    await openBench({ brain: box([40, 40, 40], 4), edema: box([20, 20, 20], 4), vessel: box([2, 2, 40], 1, [12, 0, 0]) }, [structure('brain'), structure('edema'), structure('vessel', { structure: 'arteries' })]);
+  it('along a corridor: brain and edema, and with a retractor what lies in the brain beside it', async () => {
+    const inBrain = [structure('vessel', { structure: 'arteries' }), structure('speech', { structure: 'functional_area' })];
+    await openBench({ brain: box([40, 40, 40], 4), edema: box([20, 20, 20], 4), vessel: box([2, 2, 40], 1, [12, 0, 0]), speech: box([4, 4, 4], 1, [-8, 0, 16]), tumor: box([6, 6, 6], 1) }, [structure('brain'), structure('edema'), ...inBrain, structure('tumor')]);
     addStep('Corridor');
     changeStage('Plan', (stage) => ({ ...stage, trajectories: [{ id: 'path', name: 'Path', purpose: 'surgical', points: [[0, 0, 30], [0, 0, 5]], color: '#ffffff', visible: true, preferred: false, corridor: { shape: 'cylinder', entry_radius_mm: 4, target_radius_mm: 4 }, implant: null, notes: '' } as never] }));
     setView({ selectedTrajectory: 'path' });
@@ -37,7 +38,7 @@ describe('a tool that opens a layer leaves out what the step has locked', () => 
     lock(['brain', 'vessel']);
     expect([ids(corridorTargets().cut), ids(corridorTargets().locked)]).toEqual([['edema'], ['brain']]);
     setOptions('corridor', { method: 'retraction' });
-    expect([ids(corridorTargets().follow), ids(corridorTargets().locked)]).toEqual([[], ['brain', 'vessel']]);
+    expect([ids(corridorTargets().follow), ids(corridorTargets().locked)]).toEqual([['speech'], ['brain', 'vessel']]);
 
     setOptions('corridor', { method: 'corticectomy' });
     await applyCorridor();
@@ -50,6 +51,11 @@ describe('a tool that opens a layer leaves out what the step has locked', () => 
     expect(told().at(-1)).toEqual(['“Brain”, “Edema” are locked', { description: 'Unlock them in the list on the left to change them.' }]);
     lock(['brain', 'edema'], false);
     expect(ids(corridorTargets().cut)).toEqual(['brain', 'edema']);
+
+    // A functional area would stay behind otherwise, and distances to it would be measured at its old place.
+    setOptions('corridor', { method: 'retraction' });
+    await applyCorridor();
+    expect(changed().slice(1)).toEqual(['brain', 'speech']); // the corridor is open in the edema already
   });
 
   it('at the spine: one vertebra of several, and the one that was clicked', async () => {

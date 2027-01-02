@@ -70,7 +70,7 @@ def test_the_report_does_not_deny_what_the_simulation_moves():
     assert "retracted brain and the edges of an open wound are pushed aside, by geometric rules" in told
     # Nor is anything that moves with them passed over.
     assert "nothing else moves" not in told
-    assert "Vessels, nerves and fluid spaces in the retracted brain move with it." in told
+    assert "functional areas in the retracted brain move with it if they are shown and not locked." in told
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -134,6 +134,9 @@ def test_an_export_gives_the_volume_of_a_folded_flap_before_folding_as_well(alic
     assert not {"folded", "volume_before_folding_ml"} & bone.keys()
     twice = [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
     assert manifest(transform=twice)[0]["volume_before_folding_ml"] == pytest.approx(9)
+    # As it was cut, no step shows the flap, but the plan names that version: it is known not to be folded.
+    flat = manifest(mesh_version_id=flap["original_version"]["id"])[0]
+    assert flat["kind"] == "simulated" and "folded" not in flat
 
     # Taken out of the step again, it is still known from the plan as it was saved before.
     planned.data["stages"][1]["objects"].pop()

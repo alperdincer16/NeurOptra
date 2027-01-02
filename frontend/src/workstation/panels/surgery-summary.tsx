@@ -13,7 +13,7 @@ import { findMesh, useCase } from '../state/case';
 import { distanceMeaning, distanceSetup, distanceText, distanceTone, fiberText, groupDistances, isKept, keepDistance, keptAs, measureDistances, openMeaning, placeOfDistance, useDistances, type StepDistance } from '../state/distances';
 import { exposureKey, keepExposure, measureExposure, useExposure } from '../state/exposure';
 import { isEstimated } from '../state/kept';
-import { measureObject, ONLY_HERE_NOTICE, OVERLAP_NOTICE, REPLACED_NOTICE, resections, useMeasures } from '../state/measures';
+import { measureObject, ONLY_HERE_NOTICE, OVERLAP_NOTICE, REPLACED_NOTICE, resections, SIMULATED_START_NOTICE, useMeasures } from '../state/measures';
 import { meshOptions } from '../state/operations';
 import { currentSurfaceFor, setVisible, takeCurrentSurface } from '../state/objects';
 import { usePlan, useStage } from '../state/plan';
@@ -81,6 +81,7 @@ function ExtentSection() {
               {r.overlapping && <p className="mt-1 text-xs text-warn">{OVERLAP_NOTICE}</p>}
               {r.onlyHere && <p className="mt-1 text-xs text-dim">{ONLY_HERE_NOTICE}</p>}
               {(r.unknown ?? r.resized) && <p className="mt-1 text-xs text-warn">{r.unknown ?? r.resized}</p>}
+              {meshes.find((mesh) => mesh.id === r.meshId)?.origin === 'simulation' && <p className="mt-1 text-xs text-warn">{SIMULATED_START_NOTICE}</p>}
               {r.replaced && <p className="mt-1 text-xs text-warn">{REPLACED_NOTICE}</p>}
               {r.replaced && !readOnly && behind && <Button size="sm" className="mt-1.5" onClick={() => void takeCurrentSurface(behind)}>Use the current surface</Button>}
             </div>

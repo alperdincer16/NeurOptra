@@ -66,10 +66,12 @@ def _tissue_of_case(ctx: CaseContext, given: TissueRecord | None, simulated: boo
     if not simulated:
         raise invalid("Only a surface that a plan makes says what it has of a tumor.", field="tissue")
     tumors = tuple(dict.fromkeys(given.tumors))
-    query = select(Mesh.id).where(Mesh.case_id == ctx.case.id, Mesh.id.in_(tumors))
-    if len(ctx.db.scalars(query).all()) < len(tumors):
-        raise invalid("This case has no such mesh.", field="tissue.tumors")
-    return Tissue(given.scale, tumors, given.other)
+    pieces = tuple(dict.fromkeys(map(tuple, given.pieces)))
+    known = set(ctx.db.scalars(select(Mesh.id).where(Mesh.case_id == ctx.case.id)))
+    for field, named in (("tumors", tumors), ("pieces", [piece[0] for piece in pieces])):
+        if not known.issuperset(named):
+            raise invalid("This case has no such mesh.", field=f"tissue.{field}")
+    return Tissue(given.scale, tumors, given.other, pieces)
 
 
 def _geometry_form(form: tuple[str, bytes], ctx: CaseContext) -> tuple[bytes, MeshGeometry]:

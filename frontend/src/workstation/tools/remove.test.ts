@@ -277,7 +277,7 @@ describe('the drill once it is through', () => {
 });
 
 describe('a surface from before drilling that cannot be loaded', () => {
-  const FAILED = 'The surface of this bone from before drilling could not be loaded. Without it the drill cannot tell how deep it is or when it is through. Hold it here to try again.';
+  const FAILED = 'The surface of the bone here from before drilling could not be loaded. Without it the drill cannot tell how deep it is or when it is through. Hold it here to try again.';
   const C1 = icosphere(12, 8, [0, 0, 110]);
   /** A skull and a vertebra beside it that were both drilled in this step; the surface of one from before that is not in memory and the server does not answer. */
   async function openLost(lost: string, depthMm: number): Promise<{ arrive(): void; tries: () => number }> {
@@ -332,6 +332,33 @@ describe('a surface from before drilling that cannot be loaded', () => {
       drill.deactivate!();
       vi.restoreAllMocks();
     }
+  });
+
+  it('keeps it out of what lies behind the hole in that bone as well, where it would stop otherwise', async () => {
+    const top = (at: Vec3) => scenePane([at[0], 0, 420], [at[0], 0, 0]).at(at);
+    await openBench({ skull: boxMesh([60, 40, 6], 30, [0, 0, 60]), vertebra_c1: boxMesh([60, 40, 6], 30, [0, 0, 30]) });
+    setOptions('drill', { burr: 'round', diameterMm: BURR_MM, depthMm: 0, targets: 'bone', step: '' });
+    setView({ tool: 'drill', hint: null });
+    drill = toolById('drill')!;
+    drill.activate!();
+    await hold(top([0, 0, 63]), 24);
+    expect(view().hint).toMatch(/^The drill is through here/);
+    // The step that the surface from before is taken from is not in memory, and the server does not answer.
+    const { meshes } = session();
+    const [exact, load] = [meshes.exact.bind(meshes), meshes.load.bind(meshes)];
+    vi.spyOn(meshes, 'exact').mockImplementation((id) => (id === 'skull-v1' ? null : exact(id)));
+    vi.spyOn(meshes, 'load').mockImplementation((version, priority) => (version.id === 'skull-v1' ? Promise.reject(new Error('No connection.')) : load(version, priority)));
+    const before = currentStage();
+    const behind = top([0, 0, 33]);
+    expect(behind.hit?.id).toBe('vertebra_c1');
+    await hold(behind, 12);
+    expect(view().hint).toBe(FAILED);
+    expect(currentStage()).toBe(before);
+    // Where the skull was not drilled, nothing of it is missing in front: beside its edge the vertebra is drilled.
+    changeStage('Move', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === 'vertebra_c1' ? { ...o, transform: [...o.transform.slice(0, 12), 20, 0, 0, 1] as typeof o.transform } : o)) }));
+    await hold(top([40, 0, 33]), 3);
+    expect(view().hint).toMatch(/^Hold on the bone/);
+    expect(currentStage().operations.at(-1)!.params.targets).toEqual(['vertebra_c1']);
   });
 
   it('does not keep it out of another bone, and leaves the one alone that is not known', async () => {

@@ -36,7 +36,7 @@ from neuroptra.imaging.dicom_tags import (
     value_of,
     vector_of,
 )
-from neuroptra.imaging.types import ImagingError
+from neuroptra.imaging.types import ImagingError, of_the_server
 
 Vector = npt.NDArray[np.float64]
 
@@ -165,10 +165,16 @@ class Frame:
     window: tuple[float, float] | None
     kernel: str = ""
     unit: str = ""  # RescaleType
+    others: int = 0  # images of other kinds in the series with smaller numbers, see ``count_others``
 
     @property
     def normal(self) -> Vector:
         return np.cross(self.along_columns, self.along_rows)
+
+    @property
+    def turn(self) -> int:
+        """The number of the image as if those of other kinds were not there."""
+        return int(self.instance) - self.others
 
 
 @dataclass(slots=True)
@@ -443,6 +449,8 @@ def _any_damage() -> Iterator[None]:
     except MemoryError as problem:
         raise ImagingError("too_large", "The file is too large to be opened here.") from problem
     except Exception as problem:  # every kind of damage ends in another error of pydicom
+        if of_the_server(problem):
+            raise
         raise ImagingError("damaged_file", "The DICOM header is damaged.") from problem
 
 

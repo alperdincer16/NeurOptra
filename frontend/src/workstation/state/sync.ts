@@ -209,6 +209,14 @@ export async function ensureStored(): Promise<string> {
   checkCase();
   return meta.id;
 }
+/** Whether this person could not change the case at any time since it was opened. Nothing that they do here can be stored. */
+const onlyLooks = (): boolean => useCase.getState().readOnly && useCase.getState().ended === null;
+/** Whether somebody who may only look has measured or noted something. What they have hidden or colored is no work that could be lost. */
+function hasOwnMarks(): boolean {
+  const marks = (data: PlanData | null | undefined) => (data?.stages ?? []).flatMap(({ measurements, annotations }) => [...measurements, ...annotations]).map((mark) => JSON.stringify(mark));
+  const before = new Set(marks(openedAs()?.data));
+  return marks(usePlan.getState().document.data).some((mark) => !before.has(mark));
+}
 /** Everything here is stored, so saving has not found out whether somebody else stored the plan since. Their version is opened, and whoever asked for something looks at it first. */
 async function takeNewer(): Promise<void> {
   await refreshPlans();
@@ -217,10 +225,22 @@ async function takeNewer(): Promise<void> {
   if (!listed || listed.revision <= revision) return;
   following(() => undefined); // nothing is new here, so that version simply takes the place of this one
   const plan = opened;
+  const gone = () => plan !== opened;
   let same = true;
-  await alone(async () => {
-    same = await compare({ gone: () => plan !== opened, renewed: false });
+  const look = () => alone(async () => {
+    same = await compare({ gone, renewed: false });
   });
+  if (onlyLooks() && !hasOwnMarks()) known.followed = contents();
+  await look();
+  const question = {
+    title: 'A newer version of this plan was stored elsewhere',
+    body: 'You can only view this case, so what you measured or noted here cannot be stored. It is lost when the newer version opens.',
+    confirmLabel: 'Open the newer version',
+  };
+  if (!same && !gone() && onlyLooks() && hasOwnMarks() && (await askUnsaved(question, () => !gone(), usePlan))) {
+    known.followed = contents();
+    await look();
+  }
   if (!same) throw new Error(usePlan.getState().saveError ?? 'A newer version of this plan was stored elsewhere. Look at it first, then try again.');
 }
 
@@ -522,11 +542,12 @@ async function compare({ gone }: Attempt): Promise<boolean> {
     if (gone()) return false;
     if (onlyFollowed()) {
       showPlan(loaded, { stageId: usePlan.getState().document.data.active_stage_id });
-      toast.info('A newer version of this plan is open', { description: 'It was stored elsewhere in the meantime. You had not changed anything here since you last saved.' });
+      toast.info('A newer version of this plan is open', { description: `It was stored elsewhere in the meantime. ${useCase.getState().readOnly ? 'Everything is shown as it was stored.' : 'You had not changed anything here since you last saved.'}` });
       return false;
     }
   }
-  return decide({ kind: 'changed' });
+  // Somebody who may only look cannot keep a version of their own.
+  return onlyLooks() ? false : decide({ kind: 'changed' });
 }
 
 /** The first version after `revision` that this person has stored. Undefined when there is none. */

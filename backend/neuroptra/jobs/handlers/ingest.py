@@ -396,6 +396,7 @@ class _Import:
         self._note(self._about_places(placement, chosen))
         if chosen is not None and asked:
             self._warn_about_frame(placement, chosen, maps)
+        self._note(self._about_faults())
         for item in (*self.masks, *self.meshes, *self.tractograms):
             item.insert(db)
         if chosen is not None:
@@ -439,6 +440,25 @@ class _Import:
         series = placement.series.values()
         together = all(item.id in known and same_matrix(item.to_world, IDENTITY) for item in series)
         return None if together else DataWarning("unregistered", "info", NOT_NAMED.format(what))
+
+    def _about_faults(self) -> DataWarning | None:
+        """The notes on a series stand in the list of series. Nobody looks there after a check mark."""
+        faulty = sum(
+            any(note["severity"] == "error" or note["code"] == "fewer_images" for note in item.row.warnings)
+            for item in self.images
+        )
+        if not faulty:
+            return None
+        what = (
+            "One imported series has a serious note"
+            if faulty == 1
+            else f"{faulty} imported series have serious notes"
+        )
+        text = (
+            f"{what}, for example that images are missing or that left and right are not known. Read the "
+            "notes in the list of series before you use the images."
+        )
+        return DataWarning("series_faults", "warning", text)
 
     def _note(self, note: DataWarning | None) -> None:
         if note is not None and note not in self.warnings:  # once for several maps

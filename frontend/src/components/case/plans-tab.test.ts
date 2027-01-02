@@ -5,7 +5,7 @@ import { api, ApiError } from '@/lib/api/client';
 import type { Plan, PlanVersion } from '@/lib/api/types';
 import { loadResource } from '@/lib/resource';
 import { textOf } from '../page.fixtures';
-import { restoreVersion, Versions } from './plans-tab';
+import { markPreferred, restoreVersion, Versions } from './plans-tab';
 
 vi.mock('@/lib/resource', async (original) => (await import('../page.fixtures')).storeOnly(await original()));
 
@@ -36,4 +36,20 @@ it.each<[string, Error | null, boolean, string]>([
   expect(restore.mock.calls).toEqual([['p', 1]]);
   expect(useToasts.getState().items.map(({ title, description }) => `${title}: ${description}`)).toEqual([text]);
   restore.mockRestore();
+});
+
+it.each<[string, Error | null, string]>([
+  ['marks a plan as the preferred one', null, 'Preferred plan set: Left side'],
+  ['says that the list was older, and nothing of versions that only an open plan has', new ApiError(409, 'revision_conflict', 'Somebody else saved this plan in the meantime. Load their version, or save yours as a branch.'), 'The change was not saved: This plan was changed elsewhere in the meantime. The list shows it as it is now. Try again.'],
+  ['says why a mark was refused', new ApiError(403, 'case_archived', 'This case is archived.'), 'The change was not saved: This case is archived.'],
+])('%s', async (_, refusal, text) => {
+  useToasts.setState({ items: [] });
+  const save = vi.spyOn(api.plans, 'save').mockImplementation(async () => {
+    if (refusal) throw refusal;
+    return {} as Plan;
+  });
+  await markPreferred({ id: 'p', name: 'Left side', revision: 3, is_preferred: false } as Plan);
+  expect(save.mock.calls).toEqual([['p', { revision: 3, is_preferred: true }]]);
+  expect(useToasts.getState().items.map(({ title, description }) => `${title}: ${description}`)).toEqual([text]);
+  save.mockRestore();
 });

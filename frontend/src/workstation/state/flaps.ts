@@ -7,7 +7,7 @@ import { session } from '../session';
 import { toast } from '@/components/ui';
 import { finalId } from './ids';
 import { beforeFolding } from './measures';
-import { CHANGED_FLAP, refold } from './operations';
+import { CHANGED_FLAP, refold, whileStored } from './operations';
 import { currentStage, planData, stageObjectOf } from './plan';
 
 let current: { meshId: string; restId: string; surface: LiveSurface; positions: Float32Array; shading: Int16Array } | null = null;
@@ -62,5 +62,6 @@ export function commitFold(meshId: string, change: Partial<FlapFold>): Promise<v
     current?.surface.dispose();
     current = null;
   });
+  whileStored(queue);
   return queue;
 }

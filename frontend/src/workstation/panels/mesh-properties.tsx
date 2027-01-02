@@ -337,7 +337,7 @@ function CombineTools({ mesh, why }: { mesh: Mesh; why: string | null }) {
   const [other, setOther] = useState<string | null>(null);
   const chosen = others.some((o) => o.id === other) ? other : null;
   const combine = (kind: BooleanKind, label: string, description: string) => (
-    <Tooltip title={label} description={description}><Button size="sm" disabled={working || !chosen || !!why} onClick={() => void combineMeshes(chosen!, kind)}>{label}</Button></Tooltip>
+    <Tooltip title={label} description={description}><Button size="sm" disabled={working || !chosen || (!!why && kind !== 'union')} onClick={() => void combineMeshes(chosen!, kind)}>{label}</Button></Tooltip>
   );
   return (
     <Section title="Separate and combine" id="ws-combine" defaultOpen={false}>

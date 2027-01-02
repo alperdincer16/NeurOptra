@@ -127,8 +127,8 @@ export const incise = defineOperation<IncisionParams>({
         cutHere = opening.slits > 0;
         if (cutHere) metrics.push(metric('incision_length', 'Incision length', opening.cutMm, 'mm'));
         if (opening.openMm !== undefined && opening.openMm < heldOpenMm * 0.9) {
-          metrics.push(metric('open_width', 'Held open at the narrowest', opening.openMm, 'mm'));
-          notes.push(`The wound is ${Math.round(opening.openMm)} mm wide at its narrowest and not ${heldOpenMm} mm: the line runs at an angle to the way its edges are drawn apart.`);
+          metrics.push(metric('open_width', 'Held open square to the line', opening.openMm, 'mm'));
+          notes.push(`Square to its line the wound is ${Math.round(opening.openMm)} mm wide and not ${heldOpenMm} mm: the line runs at an angle to the way its edges are drawn apart.`);
         }
         const [inner, closed] = [opening.innerAreaMm2, opening.closedMm2];
         // A filled body has no inner side there: the cut ends at its deepest, and that is no thickness.
@@ -558,13 +558,17 @@ export const resect = defineOperation<ResectParams>({
       for (const cavity of cavitiesOf(context, p.meshId)) {
         const mesh = await whereMade(context, cavity).catch(() => null);
         if (mesh && !checkSolidity(mesh).problem) {
-          taken.push(mesh);
-          from.push(context.name(cavity.mesh_id));
+          // One that was moved by hand was moved together with the tumor, or alone: the place counts where the two fit together.
+          for (const one of isIdentity(cavity.transform) ? [mesh] : [mesh, await context.mesh(cavity.mesh_id)]) {
+            taken.push(one);
+            from.push(cavity.mesh_id);
+          }
         } else notes.push(`The surface of ${context.name(cavity.mesh_id)} is ${mesh ? 'open' : 'not available'}. The rim is left beside it as well.`);
       }
       const { mesh, removedMm3, core, apart } = await geometry.debulk(tumor, p.rimMm, taken);
       // A tumor that was moved since has its hollow somewhere else than the cavity lies.
-      notes.push(...apart.map((i) => `${name} does not border on ${from[i]} where it lies now. The rim is left on all its sides, beside a hollow in it as well.`));
+      const fitting = new Set(from.filter((_, i) => !apart.includes(i)));
+      notes.push(...[...new Set(from)].filter((id) => !fitting.has(id)).map((id) => `${name} and ${context.name(id)} do not fit together where they lie now. The rim is left beside the hollow in ${name} as well, so more of it stays.`));
       return result(`Debulk ${name}`, core, mesh, [metric('resected', 'Resected volume', ml(removedMm3), 'mL'), metric('rim', 'Remaining rim', p.rimMm, 'mm')], notes);
     }
     if (!p.corridor) throw new GeometryError('invalid_input', 'Choose a trajectory with a corridor first.');

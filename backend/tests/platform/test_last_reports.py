@@ -223,9 +223,9 @@ def test_the_table_gives_a_resection_in_the_size_that_was_reconstructed(planned)
         f"Falx tumor: Volume left {resized} | 0.25 | Simulated",
         f"Falx tumor: Extent of resection {resized} | 96.875 | Simulated",
     ]
-    # Parts of different size were joined in it. Nothing tells how much of the tumor that is.
+    # Parts of different sizes were joined in it. Nothing tells how much of the tumor that is.
     shown["version_id"] = planned.left(cuboid((0, 0, 0), (20, 20, 5)), scale=None)
-    unknown = "(not known: parts of different size were joined)"
+    unknown = "(not known: parts that overlap or have different sizes were joined)"
     rows = [row for row in rows_of(planned) if row["Kind"] == "Resection"]
     assert short(rows, "Label", "Value", "Anatomy") == [
         "Falx tumor: Volume at the start | 8.0 | Original",

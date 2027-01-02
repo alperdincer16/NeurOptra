@@ -88,7 +88,7 @@ def run(context: JobContext) -> Finish:
             made.insert(db)
             mesh_id, version_id, action = made.row.id, made.version.id, "mesh.created"
         else:
-            simulated = builds.is_simulated(current)
+            simulated = builds.is_called_simulated(current)
             if simulated:  # for a model from before such a mask made it one of the simulation
                 mesh.origin = "simulation"
             existing = surfaces.same_geometry(db, mesh.id, stored.sha256, current=True)

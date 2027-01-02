@@ -63,7 +63,7 @@ export const plans: HelpTopic = {
     {
       id: 'delete',
       title: 'Delete a plan',
-      body: <p>Deleting a plan also deletes the simulated surfaces that belong to it. Branches that were made from it stay. The models and images of the case are not affected. If somebody else has saved the plan in the meantime, NeurOptra says who it was and asks once more. To give a plan to somebody else, <Link href="/help/sharing">share the case</Link>.</p>,
+      body: <p>Deleting a plan also deletes the simulated surfaces that belong to it. Branches that were made from it stay. The models and images of the case are not affected. If the plan was saved elsewhere in the meantime, NeurOptra says who saved it and asks once more. To give a plan to somebody else, <Link href="/help/sharing">share the case</Link>.</p>,
     },
   ],
 };

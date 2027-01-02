@@ -12,7 +12,8 @@ const TOUCH_MM = 0.05;
 /**
  * The outer border of a structure together with parts that were taken out of it before. Each part
  * shares a wall with what is left; those walls are no border. A part that lies somewhere else by
- * now, because the structure was moved since, is left out.
+ * now, because the structure was moved since, is left out. `apart` names it, and also one that
+ * still touches the structure but reaches into it, which nothing does that was taken out there.
  */
 function borderOf(mesh: MeshData, taken: MeshData[]): { border: MeshData; apart: number[] } {
   const near = new NearestPoint();
@@ -21,36 +22,40 @@ function borderOf(mesh: MeshData, taken: MeshData[]): { border: MeshData; apart:
     return { solid, tree, sides: new SurfaceSides(tree) };
   });
   type Solid = (typeof solids)[number];
-  /** The faces of a solid: how large each is, and the point right before it */
+  /** The faces of a solid: how large each is, and the points right before it and behind it */
   const faces = ({ solid: { positions: p, indices: t } }: Solid) => Array.from({ length: t.length / 3 }, (_, f) => {
     const [a, b, c] = [0, 1, 2].map((k): Vec3 => { const i = t[f * 3 + k] * 3; return [p[i], p[i + 1], p[i + 2]]; });
     const normal = cross(sub(b, a), sub(c, a));
     const size = norm(normal);
-    return { f, size, before: size > 1e-9 ? along(centroid([a, b, c]), scale(normal, 1 / size), TOUCH_MM) : null };
+    const at = (mm: number) => (size > 1e-9 ? along(centroid([a, b, c]), scale(normal, 1 / size), mm) : null);
+    return { f, size, before: at(TOUCH_MM), behind: at(-TOUCH_MM) };
   });
   const lies = (within: Solid, [x, y, z]: Vec3, closeTo = Infinity): boolean =>
     within.tree.nearest(x, y, z, near, closeTo).triangle >= 0 && within.sides.isBehind(near, x, y, z);
+  const apart: number[] = [];
   const touching = solids.filter((one, i) => {
     if (!i) return true;
-    let [shared, all] = [0, 0];
-    for (const { size, before } of faces(one)) {
+    let [shared, within, all] = [0, 0, 0];
+    for (const { size, before, behind } of faces(one)) {
       all += size;
       if (before && solids.some((other) => other !== one && lies(other, before, TOUCH_MM * 2))) shared += size;
+      if (behind && lies(solids[0], behind)) within += size;
     }
+    if (shared <= all * 0.1 || within > all * 0.01) apart.push(i - 1);
     return shared > all * 0.1;
   });
   const border = mergeMeshes(touching.map((one) => ({
     positions: one.solid.positions,
     indices: Uint32Array.from(faces(one).flatMap(({ f, before }) => (before && !touching.some((other) => lies(other, before)) ? [...one.solid.indices.subarray(f * 3, f * 3 + 3)] : []))),
   })));
-  return { border, apart: taken.flatMap((_, i) => (touching.includes(solids[i + 1]) ? [] : [i])) };
+  return { border, apart };
 }
 
 /**
  * Hollows a closed structure so that a rim of the given thickness remains. The inner surface is
  * where the exact distance to the outer one equals the rim, sampled at `gridMm`. What was `taken`
  * out before belongs to the structure for that: its walls are not the outer surface. `apart` names
- * what of it has no wall in common with the structure and is left out.
+ * what of it does not fit the structure any more.
  */
 export async function debulk(mesh: MeshData, rimMm: number, taken: MeshData[] = [], gridMm?: number): Promise<{ mesh: MeshData; removedMm3: number; core: MeshData; apart: number[] }> {
   // The walls of parts that reach into others are not the outside of the structure

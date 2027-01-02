@@ -74,12 +74,7 @@ function Row({ item, mayEdit, plan, depth }: CaseTabProps & { plan: Plan; depth:
   const indent = Math.min(depth, 6) * 26;
 
   const prefer = async () => {
-    try {
-      await api.plans.save(plan.id, { revision: plan.revision, is_preferred: !plan.is_preferred });
-      toast.success(plan.is_preferred ? 'No longer the preferred plan' : 'Preferred plan set', { description: plan.name });
-    } catch (cause) {
-      toast.error('The change was not saved', cause);
-    }
+    await markPreferred(plan);
     void refresh();
   };
   const remove = async () => {
@@ -184,6 +179,18 @@ function EditForm({ plan, onDone, onCancel }: { plan: Plan; onDone: () => void; 
       </DialogActions>
     </form>
   );
+}
+
+/** Marks a plan as the preferred one, or takes the mark away. */
+export async function markPreferred(plan: Plan): Promise<void> {
+  try {
+    await api.plans.save(plan.id, { revision: plan.revision, is_preferred: !plan.is_preferred });
+    toast.success(plan.is_preferred ? 'No longer the preferred plan' : 'Preferred plan set', { description: plan.name });
+  } catch (cause) {
+    // What the server says to this is meant for somebody who has the plan open, with changes of their own.
+    const isOlder = cause instanceof ApiError && cause.code === 'revision_conflict';
+    toast.error('The change was not saved', isOlder ? new Error('This plan was changed elsewhere in the meantime. The list shows it as it is now. Try again.') : cause);
+  }
 }
 
 /** Takes an earlier version as the newest one. False when it was refused, or when nobody knows what became of it. */

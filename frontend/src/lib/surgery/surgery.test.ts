@@ -608,6 +608,10 @@ describe('flaps with a drawn base', () => {
     const onSkin = cuts.map((c) => ({ ...c, line: c.line.map(([, y, z]): Vec3 => [17, y, z]), normals: c.line.map((): Vec3 => [1, 0, 0]) }));
     const alike = await detachAbove(mergeMeshes([...halves, ...cuff]), { ...across, cuts: onSkin });
     expect([alike.volumeMm3, alike.apart]).toEqual([volumeMm3, true]);
+    // A cuff of a quarter of a millimeter is one as well, less than a hundredth of what is turned back.
+    const narrow = await detachAbove(mergeMeshes([...halves, box([10, 60, 0.25], 12, [0, 0, 20.875])]), { ...across, cuts });
+    expect(narrow.volumeMm3).toBeCloseTo(volumeMm3, 0);
+    expect(narrow.apart).toBe(true);
     // Pieces that no cut has separated belong together.
     expect((await detachAbove(mergeMeshes([...halves, ...cuff]), across)).volumeMm3).toBeCloseTo(10 * 58.5 * 29.25 + 10 * 60 * 14.25 - 64, 0);
   });
@@ -682,6 +686,22 @@ describe('resection', () => {
     expect(removedMm3 / (24 * 14 * 14)).toBeCloseTo(1, 1);
     expect(removedMm3).toBeCloseTo(enclosedVolume(core)!, 1);
     expect(removedMm3 + enclosedVolume(mesh)!).toBeCloseTo(12_000, 1);
+  });
+
+  it('names what was taken out before and does not fit what is left, however little that was moved', async () => {
+    // 32 x 20 x 20 mm
+    const first = await debulk(transformMesh(icosphere(10, 12), [1.6, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), 6, [], 1.5);
+    const again = (matrix: number[]) => debulk(transformMesh(first.mesh, matrix), 2, [first.core], 1.5);
+    const [cos, sin] = [Math.cos(Math.PI / 60), Math.sin(Math.PI / 60)];
+    const unmoved = await again([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    expect(unmoved.apart).toEqual([]);
+    for (const matrix of [...[0.15, 0.5, 9].map((mm) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, mm, 0, 0, 1]), [cos, sin, 0, 0, -sin, cos, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]]) {
+      const moved = await again(matrix);
+      expect(moved.apart, String(matrix)).toEqual([0]);
+      expect(enclosedVolume(moved.mesh)! / enclosedVolume(unmoved.mesh)!, String(matrix)).toBeGreaterThan(1.02);
+      // Moved together with it, it fits.
+      expect((await debulk(moved.mesh, 1, [transformMesh(first.core, matrix), moved.core], 1.5)).apart, String(matrix)).toEqual([]);
+    }
   });
 });
 

@@ -282,12 +282,17 @@ Group = Annotated[Line, StringConstraints(max_length=64, strip_whitespace=True)]
 Label = Annotated[Line, StringConstraints(max_length=200, strip_whitespace=True)]
 
 
+# A part of a structure that was divided: its mesh, and then the sides of the cuts that it lies on
+Piece = Annotated[list[Id], Field(min_length=1, max_length=64)]
+
+
 class TissueRecord(Model):
     """What a surface that a plan makes can have of the reconstructed tumors."""
 
     scale: Annotated[Finite, Field(gt=0)] | None
     tumors: Annotated[list[Id], Field(max_length=64)]
     other: bool
+    pieces: Annotated[list[Piece], Field(max_length=64)] = Field(default_factory=list)
 
 
 class MeshMeta(Model):

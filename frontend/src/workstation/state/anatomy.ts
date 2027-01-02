@@ -3,7 +3,7 @@ import type { Mesh, StageObject } from '@/lib/api/types';
 import { IDENTITY } from '@/lib/vec';
 import type { MaterialKey } from '../engine/shading';
 
-export type Tissue = 'skin' | 'muscle' | 'bone' | 'dura' | 'brain' | 'tumor' | 'edema' | 'vessel' | 'nerve' | 'canal' | 'fluid' | 'instrument' | 'other';
+export type Tissue = 'skin' | 'muscle' | 'bone' | 'dura' | 'brain' | 'tumor' | 'edema' | 'vessel' | 'nerve' | 'canal' | 'fluid' | 'function' | 'instrument' | 'other';
 
 const RULES: [RegExp, Tissue][] = [
   [/^(bone_flap|bone_piece|burr)/, 'bone'],
@@ -19,6 +19,7 @@ const RULES: [RegExp, Tissue][] = [
   [/^(cranial_nerves|white_matter|nerve_roots|spinal_cord)/, 'nerve'],
   [/^spinal_canal/, 'canal'],
   [/^(ventricles|discs)/, 'fluid'],
+  [/^functional_area/, 'function'],
   [/^(implant|screw|electrode)/, 'instrument'],
 ];
 export const tissueOf = (structure: string): Tissue => RULES.find(([rule]) => rule.test(structure))?.[1] ?? 'other';

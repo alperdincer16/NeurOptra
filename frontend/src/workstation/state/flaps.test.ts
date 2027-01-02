@@ -6,6 +6,7 @@ import { live } from '../engine/live';
 import { session } from '../session';
 import { addStep, openBench, showStep, structure } from './edit.fixtures';
 import { commitFold, previewFold } from './flaps';
+import { setLocked } from './objects';
 import { CHANGED_FLAP, commit, updateFollowing } from './operations';
 import { applyIds, changeData, changeObject, changeStage, currentStage, planData, undo } from './plan';
 import { removeStage } from './plan-data';
@@ -101,6 +102,19 @@ describe('a flap that is stored while it is being folded', () => {
     expect(currentStage().objects).toMatchObject([{ mesh_id: 'b', flap: { angle_deg: 0 } }]);
     expect(live.objects.size).toBe(0);
   });
+});
+
+it('a flap is locked with the angle that was chosen before the lock was pressed', async () => {
+  await openBench({ flap: sheet(12, 12, 6, 6) }, [structure('flap')]);
+  changeObject('Cut', 'flap', { flap: { ...POSE, rest_version_id: 'flap-v1' } });
+  void commitFold('flap', { angle_deg: 30 });
+  await setLocked('flap', true);
+  expect(currentStage().objects).toMatchObject([{ locked: true, flap: { angle_deg: 30 } }]);
+  expect(toast.error).not.toHaveBeenCalled();
+  // What is chosen after it is refused.
+  await commitFold('flap', { angle_deg: 60 });
+  expect(currentStage().objects).toMatchObject([{ locked: true, flap: { angle_deg: 30 } }]);
+  expect(toast.error).toHaveBeenCalledOnce();
 });
 
 it('a flap keeps its angle when another tool has changed its folded shape since, because folding it again would undo that', async () => {

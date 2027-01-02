@@ -43,12 +43,12 @@ export const models: HelpTopic = {
     {
       id: 'closed',
       title: 'Closed and open surfaces',
-      body: <p>Volume is only defined for a closed surface. If a model has holes, NeurOptra shows no volume instead of a wrong one. Repair the surface in the workstation, or build it again from the segmentation.</p>,
+      body: <p>Volume is only defined for a closed surface. If a model has holes, NeurOptra shows no volume instead of a wrong one. Repair the surface in the workstation, or build it again from the segmentation. On the Models tab, a closed surface whose parts share edges has <strong>no volume</strong> either: <strong>Rebuild closed</strong> in the workstation makes one closed surface of its parts.</p>,
     },
     {
       id: 'outdated',
       title: 'Outdated models',
-      body: <p>When a segmentation changes, or its series is moved, the model no longer matches. It is marked as outdated until you choose <strong>Rebuild 3D model</strong> on the Segmentation tab. Existing plans keep the surface they were made with. A model that is built again contains nothing that was corrected by hand on the one before. NeurOptra says so when it takes the place of such a version, and the corrected version stays in the list of versions.</p>,
+      body: <p>When a segmentation changes, or its series is moved, the model no longer matches. It is marked as outdated until you choose <strong>Rebuild 3D model</strong> on the Segmentation tab. Existing plans keep the surface they were made with. A model that is built again contains nothing that was corrected by hand on the one before. NeurOptra says so when it takes the place of such a version, and the corrected version stays in the list of versions. A model or fiber tract of a series that is not known to be aligned with the reference series is marked <strong>Not aligned</strong>: nothing confirms where it lies. Imported surfaces and fiber tracts keep both marks when their series is deleted. The models of its segmentations are deleted with it.</p>,
     },
     {
       id: 'import',
@@ -75,7 +75,7 @@ export const models: HelpTopic = {
               ['GLB', 'Yes', 'Presentations, web and mobile viewers'],
             ]}
           />
-          <p>Coordinates are millimeters in the space of the reference series. A surface of a series that is not aligned lies in the space of that series instead, and the name of its file says “not aligned”. An imported surface keeps the coordinates of its file, and nothing says whether they fit the images. The export dialog of the workstation names every chosen surface to which this applies. A name also says “source unknown” when nothing tells how a surface was made, and ends with a number when the plan has moved it. Choose <strong>RAS</strong> for research software and <strong>LPS</strong> for software that follows DICOM. The file states the choice, and 3D Slicer reads it. GLB prescribes meters, so NeurOptra writes that format in meters.</p>
+          <p>Coordinates are millimeters in the space of the reference series. A surface of a series that is not aligned lies in the space of that series instead, and the name of its file says “not aligned”. An imported surface lies where the import has placed it, and nothing says whether it fits the images. The export dialog of the workstation names every chosen surface to which this applies. A name also says “source unknown” when nothing tells how a surface was made, and ends with a number when the plan has moved it. Choose <strong>RAS</strong> for research software and <strong>LPS</strong> for software that follows DICOM. The file states the choice, and 3D Slicer reads it. GLB prescribes meters, so NeurOptra writes that format in meters.</p>
           <p>Surfaces with simulated steps are exported from the workstation. Before you upload an exported model anywhere, remember that the shape of a head can identify a person. See <Link href="/help/limitations">Known limitations</Link>.</p>
         </>
       ),

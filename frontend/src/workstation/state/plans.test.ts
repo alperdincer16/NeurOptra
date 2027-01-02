@@ -99,7 +99,7 @@ const says = (known: Record<string, Partial<TissueRecord> | null>): void =>
   useTissue.setState({ known: Object.fromEntries(Object.entries(known).map(([id, record]) => [id, record && { scale: 1, tumors: ['tumor'], other: false, ...record }])) });
 
 describe('figures of a plan', () => {
-  beforeEach(() => says({ 'tumor-v2': {}, 'piece-v1': {}, 'tumor-resected': {} }));
+  beforeEach(() => says({ 'tumor-v2': { pieces: [['tumor', 'cut.0']] }, 'piece-v1': { pieces: [['tumor', 'cut.1']] }, 'tumor-resected': {} }));
 
   it('adds up openings and removed volumes by tissue', () => {
     const figures = planFigures(planWith(

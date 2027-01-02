@@ -112,8 +112,8 @@ export const workstation: HelpTopic = {
       title: 'Structures in 3D',
       body: (
         <>
-          <p>Every row under <strong>Structures</strong> has an eye to hide the structure, its color, its name, a slider for opacity, and a lock. A lock belongs to the step: no tool changes the structure there. Strokes of the drill or the aspirator that you made before you pressed the lock are kept. The menu of a row can isolate, rename and duplicate the structure, move it to another group of the list, and mark it as <strong>Critical structure</strong>, so that trajectories warn about it. <strong>Remove from this step</strong> takes it out of the step that you see; <strong>Delete from the case</strong> deletes the surface with all its versions, for everybody. Only the owner of the case can delete a surface that was built from its images.</p>
-          <p>A dot marks what a surgical step changed or created, and <strong>est.</strong> an estimate. A warning sign means that the structure was drawn on a series that is not aligned with the reference series, or that its mask was changed or its series moved after the surface was made. A line above the list counts the structures that nobody has compared with the images; <strong>Review</strong> leads to them.</p>
+          <p>Every row under <strong>Structures</strong> has an eye to hide the structure, its color, its name, a slider for opacity, and a lock. A lock belongs to the step: no tool changes the structure there. What you did before you pressed the lock is kept: strokes of the drill, the aspirator, <strong>Sculpt</strong> and the <strong>Surface eraser</strong>, and a region that you moved. The menu of a row can isolate, rename and duplicate the structure, move it to another group of the list, and mark it as <strong>Critical structure</strong>, so that trajectories warn about it. <strong>Remove from this step</strong> takes it out of the step that you see; <strong>Delete from the case</strong> deletes the surface with all its versions, for everybody. Only the owner of the case can delete a surface that was built from its images.</p>
+          <p>A dot marks what a surgical step changed or created, and <strong>est.</strong> an estimate. A warning sign means that the structure or fiber tract belongs to a series that is not known to be aligned with the reference series, or that its mask was changed or its series moved after it was made or imported. Without a sign, the place can still be wrong: a surface or fiber tract for which no series was named at the import never gets one. A line above the list counts the structures that nobody has compared with the images; <strong>Review</strong> leads to them.</p>
           <p>To look inside:</p>
           <ul>
             <li><strong>See through the layers</strong>, in the menu of the list, makes skin, muscle, bone, dura and brain translucent. <strong>Solid layers</strong> leads back.</li>
@@ -131,7 +131,7 @@ export const workstation: HelpTopic = {
       body: (
         <>
           <ToolTable groups={['measure']} />
-          <p>A measurement belongs to the step in which you take it. Click it to see its value on the right, whether it was taken on the original or on the simulated anatomy, and whether the structure has changed since. Between two structures it counts as simulated as soon as one of them was changed by a step.</p>
+          <p>A measurement belongs to the step in which you take it. Click it to see its value on the right, whether it was taken on the original or on the simulated anatomy, and whether the structure has changed since. Between two structures it counts as simulated as soon as one of them was changed by a step. An area on the model ends at an opening or an edge: the wall of the opening and the other side do not count, and the name of the measurement says so.</p>
           <p>Volumes and surface areas need no tool: they are shown for the selected structure. <strong>Units</strong> on the right shows volumes in mL or in cm³; the number is the same.</p>
         </>
       ),
@@ -185,7 +185,7 @@ export const workstation: HelpTopic = {
         <>
           <p>Your work is saved a few seconds after each change. The top bar shows <strong>Saved</strong>, or <strong>Not saved</strong> when the server cannot be reached. In that case your work stays in the window and is saved as soon as possible: leave the window open. If the server refuses to store something, for example because the storage is full, point at the words to see the reason, and click them to try again once that is settled. A segmentation that was changed or deleted elsewhere is not saved by itself; it waits for your decision.</p>
           <p>When you leave the workstation, also with the Back button of the browser, your changes are saved first, and you are asked if something cannot be saved. When you open the case again, it shows the plan, the step and the views where you stopped. Undo covers the last 200 changes since you opened the plan. For anything older, the tab <strong>History</strong> lists the saved versions.</p>
-          <p>If somebody else has changed the same plan, NeurOptra asks what to do: keep your version as a new plan, or discard it and open theirs.</p>
+          <p>If the same plan was changed elsewhere, by somebody else or by you in another window, NeurOptra asks what to do: keep your version as a new plan, or discard it and open the stored one.</p>
           <p>In a case that was shared with you for viewing you can look around and measure, but nothing is stored.</p>
         </>
       ),
@@ -206,7 +206,7 @@ export const workstation: HelpTopic = {
               ['Video', 'All steps of the plan or one turn around the model. It is made in your browser; nothing is uploaded.'],
             ]}
           />
-          <p>An export waits until all surfaces, fiber tracts, images and masks that it shows have been loaded. When it holds structures that nobody has compared with the images, or that somebody rejected, the window says so first, and <strong>Review</strong> leads to them.</p>
+          <p>An export waits until all surfaces, fiber tracts, images and masks that it shows have been loaded. When it holds structures that nobody has compared with the images, or that somebody rejected, the window says so first, and <strong>Review</strong> leads to them. If you may only view a case, reports, tables and the models of a step show the plan as it is stored, without what you changed yourself. With a report or models, a message names the structures that are not in the file yet.</p>
           <p>Exported files leave the protection of NeurOptra. See <Link href="/help/plans#report">Reports and tables</Link> and <Link href="/help/models#export">Export models</Link>.</p>
         </>
       ),

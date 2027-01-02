@@ -107,6 +107,88 @@ describe('the area around an opening', () => {
     }
   }, 120_000);
 
+  it('leaves out the wall also where the round burr has made it, which is flat towards its bottom', async () => {
+    for (const thickMm of [6, 2.5]) {
+      const inside = icosphere(75 - thickMm, 36);
+      const bone = mergeMeshes([icosphere(75, 36), { positions: inside.positions, indices: inside.indices.toReversed() }]);
+      for (const radius of [4, 8]) {
+        // Held still until it is through, half a millimeter below the bone
+        const center = 75 - thickMm - 0.5 + radius;
+        const open = await bored(bone, [{ kind: 'capsule', a: [0, 0, 100], b: [0, 0, center], radius }]);
+        const edge = center > 75 ? Math.sqrt(radius ** 2 - (center - 75) ** 2) : radius;
+        // In the middle of a wide outline the bone looks elsewhere than at the outline.
+        for (const degrees of thickMm === 6 && radius === 8 ? [12, 20, 85] : [12, 20]) await expectPatch(open, ring(75, degrees, 24), cap(75, degrees) - cap(75, (Math.asin(edge / 75) * 180) / Math.PI), 'opening', `burr of ${radius} mm in bone of ${thickMm} mm, ${degrees}`);
+      }
+    }
+  }, 120_000);
+
+  it('leaves it out on the slope of a bump as well, where the wall lies level', async () => {
+    // A plate with a ridge: two slopes of 30 degrees, 17.5 mm wide and 2.5 mm thick. A burr is pressed into one of them, square to it, until it is through.
+    const rise = Math.tan(Math.PI / 6);
+    const thick = 2.5 / Math.cos(Math.PI / 6);
+    const plate = box([100, 80, thick], 40);
+    for (let i = 0; i < plate.positions.length; i += 3) plate.positions[i + 2] += Math.max(0, 17.5 - Math.abs(plate.positions[i])) * rise;
+    const top = (x: number, y: number): Vec3 => [x, y, thick / 2 + Math.max(0, 17.5 - Math.abs(x)) * rise];
+    const over = (mm: number) => top(8.75, 0).map((v, i) => v + [0.5, 0, Math.sqrt(0.75)][i] * mm) as Vec3;
+    const open = await bored(plate, [{ kind: 'capsule', a: over(35), b: over(6.8), radius: 10 }]);
+    const around = Array.from({ length: 24 }, (_, i) => top(30 * Math.sin((i * Math.PI) / 12), 30 * Math.cos((i * Math.PI) / 12)));
+    const [whole, rest] = [(await patchOn(plate, around))!, (await patchOn(open, around))!];
+    expect([whole.gap, rest.gap]).toEqual([null, 'opening']);
+    // What is missing is the mouth of the hole.
+    expect((whole.areaMm2 - rest.areaMm2) / (Math.PI * (100 - 6.8 ** 2))).toBeCloseTo(1, 1);
+  });
+
+  it('is said as well where the surface has no thickness', async () => {
+    const ball = icosphere(75, 30);
+    const isLeft = (f: number) => [0, 1, 2].some((k) => { const i = ball.indices[f * 3 + k] * 3; return ball.positions[i + 2] < 0 || Math.hypot(ball.positions[i], ball.positions[i + 1]) > 7; });
+    const sheet = { positions: ball.positions, indices: ball.indices.filter((_, i) => isLeft(Math.floor(i / 3))) };
+    const gone = (surfaceArea(ball) - surfaceArea(sheet)) / 100;
+    expect(gone).toBeGreaterThan(0.8);
+    for (const degrees of [14, 28]) await expectPatch(sheet, ring(75, degrees, 24), cap(75, degrees) - gone, 'opening', `${degrees}`);
+    await expectPatch(sheet, ring(75, 8, 24).map(([x, y, z]): Vec3 => [z, x, y]), cap(75, 8), null, 'beside the hole');
+  }, 60_000);
+
+  it('goes down to the floor of a deep furrow and of a corridor, and takes neither for an opening', async () => {
+    const ball = icosphere(65, 36);
+    const added = (mesh: MeshData) => (surfaceArea(mesh) - surfaceArea(ball)) / 100;
+    for (const depth of [30, 55]) {
+      const furrow = await bored(ball, [{ kind: 'box', matrix: [3, 0, 0, 0, 0, 20, 0, 0, 0, 0, 100, 0, 0, 0, 115 - depth, 1] }]);
+      const corridor = await bored(ball, [{ kind: 'frustum', a: [0, 0, 80], b: [0, 0, 65 - depth], radiusA: 6, radiusB: 6 }]);
+      for (const [what, mesh] of Object.entries({ furrow, corridor })) await expectPatch(mesh, ring(65, degreesOf(65, 15), 24), cap(65, degreesOf(65, 15)) + added(mesh), null, `${what} of ${depth} mm`);
+      // Between the halves of a brain, along its whole length and beyond the outline: its top, the two walls and the floor
+      const halves = await bored(ball, [{ kind: 'box', matrix: [3, 0, 0, 0, 0, 200, 0, 0, 0, 0, 100, 0, 0, 0, 115 - depth, 1] }]);
+      const found = (await patchOn(halves, ring(65, degreesOf(65, 15), 24).map(([x, y, z]): Vec3 => (Math.abs(x) < 1.6 ? [1.6, y, z] : [x, y, z]))))!;
+      expect(found.gap, `${depth}`).toBeNull();
+      expect(found.areaMm2 / 100 / (cap(65, degreesOf(65, 15)) + (2 * 30 * (depth - 1)) / 100), `${depth}`).toBeCloseTo(1, 1);
+    }
+  }, 120_000);
+
+  it('does not follow a narrow way into a hollow deep below', async () => {
+    const hollow = icosphere(14, 14, [8, 0, -20]);
+    const brain = mergeMeshes([icosphere(65, 36), { positions: hollow.positions, indices: hollow.indices.toReversed() }]);
+    const open = await bored(brain, [{ kind: 'frustum', a: [18, 0, 80], b: [18, 0, -14], radiusA: 2, radiusB: 2 }]);
+    const found = (await patchOn(open, ring(65, degreesOf(65, 25), 30)))!;
+    expect(found.gap).toBeNull();
+    // The hollow alone has 24 cm², the whole way down to it 9 cm².
+    expect(found.areaMm2 / 100 - cap(65, degreesOf(65, 25))).toBeGreaterThan(0);
+    expect(found.areaMm2 / 100 - cap(65, degreesOf(65, 25))).toBeLessThan(4);
+  }, 60_000);
+
+  it('is half of a ball or of a tube where the outline runs around its widest place', async () => {
+    for (const degrees of [80, 88, 90]) await expectPatch(icosphere(10, 14), ring(10, degrees, 24), cap(10, degrees), null, `ball, ${degrees}`);
+    // A tube of 2 mm along z, 30 mm of it
+    const [sides, rows] = [48, 120];
+    const at = (turn: number, z: number): Vec3 => [2 * Math.sin(turn), 2 * Math.cos(turn), z];
+    const positions = Float32Array.from(Array.from({ length: (rows + 1) * sides }, (_, i) => at(((i % sides) * 2 * Math.PI) / sides, Math.floor(i / sides) - 60)).flat());
+    const indices = Uint32Array.from(Array.from({ length: rows * sides }, (_, i) => { const next = i - (i % sides) + ((i + 1) % sides); return [i, i + sides, next, next, i + sides, next + sides]; }).flat());
+    for (const degrees of [45, 88, 90]) {
+      const half = (degrees * Math.PI) / 180;
+      const arc = (z: number) => [-1, -0.5, 0, 0.5, 1].map((t) => at(t * half, z));
+      const around = [...arc(-15), at(half, -7.5), at(half, 0), at(half, 7.5), ...arc(15).toReversed(), at(-half, 7.5), at(-half, 0), at(-half, -7.5)];
+      await expectPatch({ positions, indices }, around, (2 * half * 2 * 30) / 100, null, `tube, ${degrees}`);
+    }
+  }, 60_000);
+
   it('is right close to a bone opening, whose walls run towards the middle of the head', async () => {
     const line = ring(75, degreesOf(75, 20), 60);
     const { rest } = await openLayer(shellOf(36), { points: line, normals: line.map((p) => normalize(p)), slits: [{ points: line, closed: true, widthMm: 1.5 }], panels: [{ line, hinged: false }], burrHoles: [], gapMm: 8, maxDepthMm: 15 });

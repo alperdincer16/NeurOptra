@@ -188,6 +188,16 @@ def _which(word: str, holds: Sequence[bool]) -> list[str]:
     return ([word] if all(holds) else [f"partly {word}"]) if any(holds) else []
 
 
+def _named(model: _Model) -> tuple[str, str]:
+    """The name of a model and what ``_label`` adds to it. An imported mask, and so its surface, can be called
+    "Tumor, simulated" already, which is not said twice."""
+    name, label = model.name, _label([model])
+    for word in ("simulated", "estimated"):
+        if f", {word}" in label:
+            name = name.removesuffix(f", {word}")
+    return name, label
+
+
 def _state(models: Sequence[_Model]) -> str:
     """A number for what a plan has made of the surfaces in a file and where it has put them.
 
@@ -335,10 +345,10 @@ def _folded(ctx: CaseContext, chosen: Sequence[_Model]) -> tuple[dict[str, float
     def look(data: bytes) -> None:
         for step in plan_content.read(plans.unpack(data)).steps:
             for item in step.objects:
-                if item.version_id in of_plan:
-                    seen.add(item.version_id)
-                    if item.folded:
-                        cut_as[item.version_id] = item.unfolded
+                # A flap as it was cut is known as well: no step shows it, but the fold names it.
+                seen.update({item.version_id, item.unfolded} & of_plan.keys())
+                if item.folded and item.version_id in of_plan:
+                    cut_as[item.version_id] = item.unfolded
 
     for plan in ctx.db.scalars(select(Plan).where(Plan.id.in_(set(of_plan.values())))):
         look(plans.current(ctx.db, plan).data)
@@ -417,7 +427,7 @@ def models(ctx: CaseContext, wanted: ModelExportIn) -> Download:
     folded, unclear = _folded(ctx, chosen)
     ctx.db.commit()  # what follows takes a while and must not keep others from writing
     # A file may travel alone, so the name of a model says when it is not a plain reconstruction
-    names = _distinct((model.name, _label([model])) for model in chosen)
+    names = _distinct(_named(model) for model in chosen)
     geometries = [_placed(surfaces.read_geometry(ctx.vault, model.blob), model.transform) for model in chosen]
     # Name, surface, color and, as the fourth member, what the header of the file says about it
     fmt, space = wanted.format, "RAS" if wanted.format == "glb" else wanted.space

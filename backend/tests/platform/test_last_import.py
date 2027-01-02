@@ -290,6 +290,23 @@ def test_what_only_the_name_of_a_file_calls_simulated_is_still_called_so_when_it
     assert found["name"] == "Tumor, simulated" and found["limitations"] == [SIMULATED]
 
 
+@pytest.mark.parametrize("renamed", [False, True], ids=["as it came", "renamed"])
+def test_a_model_of_what_only_a_file_name_calls_simulated_is_not_passed_on_as_original(alice, renamed):
+    """It can show the result of a surgical step, also after a person has given the mask another name."""
+    case = alice.case()
+    series = _add(alice, case, _scan(generate_uid()))
+    [mask] = _mask_like(alice, series).values()
+    [made] = alice.upload(case, {"Tumor_simulated.nii": mask})["result"]["segmentation_ids"]
+    if renamed:
+        alice.patch(f"/segmentations/{made}", {"name": "Brain"})
+    mesh = built(alice, alice.get(f"/segmentations/{made}").json())
+    assert mesh["origin"] == "simulation" and CALLED_SIMULATED in mesh["current_version"]["quality"]["notes"]
+    answer = export(alice, case, {"mesh_version_id": mesh["current_version"]["id"]})
+    name = file_name_of(answer)
+    assert f"{'Brain' if renamed else 'Tumor'}_simulated_v1" in name and name.count("simulated") == 1
+    assert b"KIND=simulated" in answer.content[:80] and b"original" not in answer.content[:80]
+
+
 @pytest.mark.parametrize("edited", [False, True], ids=["as it came", "partly edited"])
 def test_a_model_of_an_imported_estimate_says_that_it_was_estimated(alice, rt, edited):
     """A name that a person gives to the mask does not say it, and the model takes its name from that."""
@@ -566,6 +583,26 @@ def test_a_mask_of_a_series_that_was_corrected_within_its_examination_says_so_on
     assert there == first and said == [note] and "another one (CT angiography)" in note
 
 
+def test_a_mask_says_that_its_series_was_a_guess_where_the_others_lie_elsewhere(alice):
+    """Two days on one grid, and nothing tells on which the mask was drawn. The report alone said so."""
+    case = alice.case()
+    first, second = (_picture(alice, case, f"day {number}.nii", number) for number in range(2))
+    voxels = np.zeros((40, 40, 30), dtype=np.uint8)
+    voxels[12:20, 12:20, 10:16] = 1
+
+    def told() -> tuple[str, list[str], list[str]]:
+        done = alice.upload(case, {"tumor.nii": _nifti(voxels, GRID)})["result"]
+        mask = alice.get(f"/segmentations/{done['segmentation_ids'][0]}").json()
+        said = [item for item in done["warnings"] if item["code"] == "several_series_fit"]
+        assert len(said) == 1 and "on which of them it was drawn" in said[0]["message"]
+        return mask["series_id"], mask["limitations"], [item["severity"] for item in said]
+
+    assert told() == (first, [], ["info"])  # both show the same place, so it does not matter
+    _accept(alice, _register(alice, second, first))
+    there, [note], severity = told()
+    assert there == first and "choose the series" in note and severity == ["warning"]
+
+
 def test_the_series_that_a_person_names_for_a_map_counts_for_a_mask_beside_it(alice):
     """The page suggests none for a map. Without it, the mask would lie on the map, which has its voxels."""
     case = alice.case()
@@ -767,3 +804,22 @@ def test_what_was_imported_goes_by_the_rest_of_its_examination_once_its_series_i
     assert behind() == [True, True]
     alice.delete(f"/series/{other}")
     assert behind() == [True, True]
+
+
+# ---------------------------------------------------------------------- notes on the series themselves
+
+
+def test_the_report_tells_of_series_that_are_not_whole(alice):
+    """Their notes stand in the list of series, and a check mark over the report would keep people from it."""
+    case, picture = alice.case(), np.random.default_rng(0).integers(0, 900, (20, 24, 16), dtype=np.int16)
+
+    def told(files: dict[str, bytes]) -> list[str]:
+        found = alice.upload(case, files)["result"]["warnings"]
+        return [note["message"] for note in found if note["code"] == "series_faults"]
+
+    whole = _scan(generate_uid())
+    assert told(whole) == []
+    [first] = told({name: whole[name] for number, name in enumerate(whole) if number not in (5, 6)})
+    assert first.startswith("One imported series has a serious note, for example that images are missing")
+    [both] = told({"t1.nii": _nifti(picture, None), "t2.nii": _nifti(picture[::-1], None)})
+    assert both.startswith("2 imported series have serious notes")

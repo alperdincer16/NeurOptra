@@ -5,6 +5,7 @@ import { useCase } from './case';
 import { commit, commitCorrection, placeInStep, replaceReconstruction } from './operations';
 import { currentStage, undo } from './plan';
 import { closeWindow, networkDown, note, open, planId, shownVersion, startWorking, status } from './saving.fixtures';
+import { loadPlan, showPlan } from './show-plan';
 import { server, shape, they } from './stand-in.fixtures';
 import { save, saveAsBranch } from './sync';
 import { recordOf, resetTissue } from './tissue';
@@ -18,6 +19,8 @@ const PART = { name: 'Tumor (part)', structure: 'tumor', group: 'Tumor', color: 
 /** What the server has of the surfaces with these names, in the order in which they were stored */
 const stored = (...names: string[]): (TissueRecord | undefined)[] => [...server.versions.values()].filter((v) => names.includes(v.shape)).map((v) => v.tissue);
 const record = (tumors: string[], scale: number | null = 1, other = false): TissueRecord => ({ scale, tumors, other });
+/** The part of the divided tumor that lies on this side of the cut */
+const on = (side: number): string[] => ['tumor', expect.stringMatching(new RegExp(`^[0-9a-f]{32}\\.${side}$`)) as string];
 const named = (name: string) => currentStage().objects.find((o) => useCase.getState().meshes.find((m) => m.id === o.mesh_id)!.name === name)!;
 
 async function openTumors(): Promise<void> {
@@ -35,7 +38,8 @@ describe('the record that is stored with a surface', () => {
     await openTumors();
     await divide();
     await save();
-    expect(stored('rest', 'part')).toEqual([record(['tumor']), record(['tumor'])]);
+    expect(stored('rest', 'part')).toEqual([{ ...record(['tumor']), pieces: [on(0)] }, { ...record(['tumor']), pieces: [on(1)] }]);
+    expect(new Set(stored('rest', 'part').map((tissue) => tissue!.pieces![0][1].split('.')[0])).size).toBe(1);
     expect(stored('cavity', 'copy')).toEqual([record([]), record([])]);
     // The part has its final ids by now.
     const part = named('Tumor (part)');
@@ -43,7 +47,7 @@ describe('the record that is stored with a surface', () => {
     await commit('merge', { label: 'Merge', changes: [{ meshId: part.mesh_id, mesh: shape('both'), joins: ['second'] }], removed: ['second'] });
     await commit('merge', { label: 'Merge', changes: [{ meshId: 'edema', mesh: shape('mixed'), joins: ['tumor'] }], removed: ['tumor'] });
     await save();
-    expect(stored('both', 'mixed')).toEqual([record(['tumor', 'second']), record(['tumor'], 1, true)]);
+    expect(stored('both', 'mixed')).toEqual([{ ...record(['tumor', 'second']), pieces: [on(1), ['second']] }, { ...record(['tumor'], 1, true), pieces: [on(0)] }]);
     expect(status()).toBe('saved');
   });
 
@@ -59,7 +63,7 @@ describe('the record that is stored with a surface', () => {
     expect(status()).toBe('failed');
     server.state.before = null;
     await save();
-    expect(stored('rest', 'part', 'smaller')).toEqual([record(['tumor']), record(['tumor']), record(['tumor'], 8)]);
+    expect(stored('rest', 'part', 'smaller')).toEqual([record(['tumor']), record(['tumor']), record(['tumor'], 8)].map((tissue, i) => ({ ...tissue, pieces: [on(Math.min(i, 1))] })));
   });
 
   it('makes a version of its own of a shape that is there with another one', async () => {
@@ -100,12 +104,28 @@ describe('the record that is stored with a surface', () => {
     note('Mine');
     await save();
     expect(status()).toBe('conflict');
-    const before = named('Tumor (part)').mesh_id;
+    const before = named('Tumor (part)');
     await saveAsBranch('Plan 1 (mine)');
     const copy = named('Tumor (part)');
-    expect(copy.mesh_id).not.toBe(before);
-    expect(server.versions.get(copy.version_id)!.tissue).toEqual(record(['tumor']));
+    expect(copy.mesh_id).not.toBe(before.mesh_id);
+    expect(server.versions.get(copy.version_id)!.tissue).toEqual({ ...record(['tumor']), pieces: [on(1)] });
+    expect(server.versions.get(copy.version_id)!.tissue).toEqual(server.versions.get(before.version_id)!.tissue);
     expect(server.versions.get(named('Tumor (copy)').version_id)!.tissue).toEqual(record([]));
+  });
+
+  it('goes along when the plan is deleted elsewhere before anything here has asked what is left of the tumor', async () => {
+    await openTumors();
+    await commit('carve', { label: 'Aspirate', changes: [{ meshId: 'tumor', mesh: shape('rest') }] });
+    await save();
+    resetTissue();
+    showPlan(await loadPlan(planId()));
+    await vi.advanceTimersByTimeAsync(0);
+    they.removePlan(planId());
+    note('Mine');
+    await save();
+    expect(status()).toBe('conflict');
+    await saveAsBranch('Plan 1 (mine)');
+    expect(server.versions.get(shownVersion('tumor')!)).toMatchObject({ shape: 'rest', tissue: record(['tumor']) });
   });
 
   it('is left out for what was made from a surface without one, and is read before it is needed', async () => {

@@ -69,10 +69,10 @@ export function showCorridor(): void {
   if (view().tool !== 'corridor' || !corridor || !trajectory || (hasOwn(trajectory) && trajectory.visible)) return setGhost('glass', 'corridor', null);
   setGhost('glass', 'corridor', glass(joinMeshes(corridorSolids(corridor).map((solid) => buildToolMesh(solid))), '#f2c14e', 0.35));
 }
-/** What a corridor goes through: brain and lesion margins, but never vessels or nerves by itself. `locked`: what would be among them if the step had not locked it. */
+/** What a corridor goes through: brain and lesion margins, but never vessels or nerves by itself. What lies in the brain moves with it when that is retracted. `locked`: what would be among them if the step had not locked it. */
 export function corridorTargets(): { cut: StageObject[]; follow: StageObject[]; locked: StageObject[] } {
   const cut = objectsOf(['brain', 'edema']);
-  const follow = options().corridor.method === 'retraction' ? objectsOf(['vessel', 'nerve', 'fluid']).filter((o) => findMesh(o.mesh_id)?.structure !== 'cavity') : [];
+  const follow = options().corridor.method === 'retraction' ? objectsOf(['vessel', 'nerve', 'fluid', 'function']).filter((o) => findMesh(o.mesh_id)?.structure !== 'cavity') : [];
   const free = (o: StageObject): boolean => !o.locked;
   return { cut: cut.filter(free), follow: follow.filter(free), locked: [...cut, ...follow].filter((o) => o.locked) };
 }

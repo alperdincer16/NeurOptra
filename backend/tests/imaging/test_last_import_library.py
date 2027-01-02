@@ -850,8 +850,8 @@ def test_a_cut_series_beside_a_complete_one_is_the_one_that_says_so(tmp_path: Pa
 
 @pytest.mark.parametrize(
     ("stated", "sizes"),
-    [(80, [30, 50, 40]), (80, [50, 70]), (320, [64]), (60, [30])],
-    ids=["three reconstructions", "two reconstructions", "thick slices", "one echo of two"],
+    [(80, [30, 50, 40]), (80, [50, 70]), (80, [50, 80]), (320, [64]), (60, [30])],
+    ids=["three reconstructions", "two reconstructions", "one of them", "thick slices", "one echo of two"],
 )
 def test_the_number_of_other_images_is_not_taken_for_that_of_a_series(
     tmp_path: Path, stated: int, sizes: list[int]
@@ -1575,7 +1575,8 @@ def _taken_at(
         if field == "TriggerTime":
             image.TriggerTime = 1000 * time
         else:
-            image.AcquisitionDate, image.AcquisitionTime = "20200101", f"1012{time:09.6f}"
+            image.AcquisitionDate = "20200101"
+            image.AcquisitionTime = f"10{12 + int(time // 60)}{time % 60:09.6f}"
         image.save_as(path)
 
 
@@ -1684,6 +1685,214 @@ def test_a_complete_series_in_two_slabs_loses_no_volume(tmp_path: Path, numbered
     assert [_sources(volume) for volume in result.volumes] == 2 * [[{0}, {1}, {2}]] and not result.rejected
     for volume in result.volumes:
         assert not codes(volume.warnings) & {"incomplete_frames", "extra_images", "uncertain_frames"}
+
+
+PACKAGES: dict[str, tuple[int, int, float, float]] = {  # volumes, slices, s for a package, s for a volume
+    "short": (3, 14, 2.7, 3.4),
+    "long": (4, 20, 30.0, 60.0),
+}
+
+
+@pytest.mark.parametrize("field", ["AcquisitionTime", "TriggerTime"])
+@pytest.mark.parametrize("numbered", ["each from 1", "from 101", "from 2", "not at all"])
+@pytest.mark.parametrize("packages", PACKAGES)
+def test_a_complete_series_in_two_packages_stays_together(
+    tmp_path: Path, packages: str, numbered: str, field: str
+) -> None:
+    """Every second slice is taken first, and the others after a pause. It can be longer than that between
+    two volumes."""
+    volumes, slices, package, every = PACKAGES[packages]
+    files = _part_of_volumes(tmp_path / "in", lambda _: True, lambda _: {}, volumes=volumes, slices=slices)
+    _taken_at(files, lambda n, k: every * n + package * (k % 2) + 0.1 * (k // 2), field, slices)
+    for path in files:
+        image = pydicom.dcmread(path)
+        n, place = divmod(image.InstanceNumber - 1, slices)
+        turn = place // 2 + slices // 2 * (place % 2)
+        image.InstanceNumber = {
+            "each from 1": place + 1,
+            "from 101": 101 + n * slices + turn,
+            "from 2": 2 + n * slices + turn,
+            "not at all": None,
+        }[numbered]
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{n} for n in range(volumes)] and volume.data.shape[2] == slices
+    assert not codes(volume.warnings) & {"incomplete_frames", "extra_images", "uncertain_frames"}
+
+
+def test_a_complete_diffusion_series_in_two_packages_loses_no_image(tmp_path: Path) -> None:
+    weights = [0.0, 1000.0, 1000.0]
+    files = _part_of_volumes(
+        tmp_path / "in", lambda _: True, lambda n: {"DiffusionBValue": weights[n]}, volumes=3, slices=24
+    )
+    _taken_at(files, lambda n, k: 40 * n + 20 * (k % 2) + 0.1 * (k // 2), "AcquisitionTime", 24)
+    for path in files:
+        image = pydicom.dcmread(path)
+        image.InstanceNumber = (image.InstanceNumber - 1) % 24 + 1
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{0}, {1}, {2}] and volume.metadata["b_values"] == weights
+    assert not codes(volume.warnings) & {"incomplete_frames", "extra_images", "uncertain_frames"}
+
+
+@pytest.mark.parametrize("first", [1, 101, 104])
+def test_a_pause_between_the_halves_of_every_volume_does_not_take_a_complete_series_apart(
+    tmp_path: Path, first: int
+) -> None:
+    """The upper half is scanned first. The pause before the lower one is longer than that between volumes."""
+    files = _part_of_volumes(tmp_path / "in", lambda _: True, lambda _: {}, volumes=3)
+    _taken_at(files, lambda n, k: 3 * n + 1.5 * (k < 10) + 0.04 * ((k + 10) % 20), "AcquisitionTime")
+    for path in files:
+        image = pydicom.dcmread(path)
+        n, place = divmod(image.InstanceNumber - 1, 20)
+        image.InstanceNumber = first + 20 * n + (place + 10) % 20
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{0}, {1}, {2}] and volume.data.shape[2] == 20
+    # No volume of 20 images begins with number 104. It could be a part of a longer series
+    assert codes(volume.warnings) & {"incomplete_frames", "uncertain_frames"} == (
+        {"uncertain_frames"} if first == 104 else set()
+    )
+
+
+@pytest.mark.parametrize("field", ["AcquisitionTime", "TriggerTime"])
+@pytest.mark.parametrize("first", [1, 2])
+def test_every_second_image_of_a_series_in_two_packages_loses_no_volume(
+    tmp_path: Path, first: int, field: str
+) -> None:
+    """In the order in which they were taken. Each volume then has the same half of its slices."""
+    files = _part_of_volumes(tmp_path / "in", lambda n: (n - 1) % 4 < 2, lambda _: {}, volumes=3)
+    _taken_at(files, lambda n, k: 4 * n + 0.1 * (k // 2 + 10 * (k % 2)), field)
+    for path in files:
+        image = pydicom.dcmread(path)
+        n, place = divmod(image.InstanceNumber - 1, 20)
+        image.InstanceNumber = first + 20 * n + place // 2 + 10 * (place % 2)
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    empty = {-1}  # where a slice was not uploaded
+    assert [found - empty for found in _sources(volume)] == [{0}, {1}, {2}]
+    assert not codes(volume.warnings) & {"incomplete_frames", "extra_images"}
+
+
+@pytest.mark.parametrize("timed", ["every image", "every volume", "nothing"])
+@pytest.mark.parametrize("first", [1, 101])
+@pytest.mark.parametrize("slices", [19, 20])
+@pytest.mark.parametrize("what", ["two echoes", "magnitude and phase"])
+def test_a_complete_series_with_two_kinds_of_images_in_turn_stays_together(
+    tmp_path: Path, what: str, slices: int, first: int, timed: str
+) -> None:
+    """Every second slice is taken first. The numbers of one kind then look as if images were missing."""
+    files = _part_of_volumes(
+        tmp_path / "in", lambda _: True, lambda n: DIFFERENT[what][0](n % 2), volumes=8, slices=slices
+    )
+    for path in files:
+        image = pydicom.dcmread(path)
+        number, place = divmod(image.InstanceNumber - 1, slices)
+        n, kind = divmod(number, 2)
+        turn = place // 2 + (slices + 1) // 2 * (place % 2)
+        image.InstanceNumber = first + 2 * (n * slices + turn) + kind
+        if timed != "nothing":
+            image.AcquisitionDate = "20200101"
+            image.AcquisitionTime = f"1012{1.5 * n + 0.07 * turn * (timed == 'every image'):09.6f}"
+        image.save_as(path)
+    found = ingest(files, tmp_path / "work").volumes
+    assert sorted(map(_sources, found)) == [[{0}, {2}, {4}, {6}], [{1}, {3}, {5}, {7}]]
+    for volume in found:
+        assert volume.data.shape[2] == slices
+        assert not codes(volume.warnings) & {"incomplete_frames", "extra_images", "uncertain_frames"}
+
+
+@pytest.mark.parametrize("every", [0.8, 1.0, 1.5])
+def test_times_in_whole_seconds_tell_the_volumes_of_a_part_of_a_series(tmp_path: Path, every: float) -> None:
+    """With less than 2 s for a volume, two of them can have the same time or times 1 s apart."""
+    files = _part_of_volumes(
+        tmp_path / "in",
+        lambda n: 11 <= n <= 90,
+        lambda n: {"AcquisitionDate": "20200101", "AcquisitionTime": f"1012{int(every * n):02d}"},
+        volumes=5,
+    )
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{1}, {2}, {3}] and volume.data.shape[2] == 20
+    [text] = [warning.message for warning in volume.warnings if warning.code == "incomplete_frames"]
+    assert text == "2 of 5 volumes of this series are incomplete and were left out."
+
+
+@pytest.mark.parametrize("told", ["trigger time", "time", "acquisition", "a time of every image"])
+@pytest.mark.parametrize("last", [30, 35])
+def test_a_volume_of_two_halves_says_that_it_can_hold_two_points_in_time(
+    tmp_path: Path, last: int, told: str
+) -> None:
+    """Of images 11 to 30, no position has two, and of images 11 to 35 only a few."""
+    tags = OF_A_VOLUME.get(told, lambda _: {})
+    files = _part_of_volumes(tmp_path / "in", lambda n: 11 <= n <= last, tags, volumes=5)
+    if told not in OF_A_VOLUME:
+        _taken_at(files, lambda n, place: 5 * n + 0.2 * place, "AcquisitionTime")
+    volume = only(ingest(files, tmp_path / "work"))
+    [note] = [warning for warning in volume.warnings if warning.code == "uncertain_frames"]
+    assert _sources(volume) == [{0, 1}] and note.severity == "warning"
+    assert "If only a part of the series was uploaded, the volume holds images of two points" in note.message
+
+
+@pytest.mark.parametrize(("last", "told"), [(116, "acquisition"), (132, "nothing")])
+def test_a_part_of_a_series_that_begins_with_a_round_number_says_so(
+    tmp_path: Path, last: int, told: str
+) -> None:
+    """Image 101 is the fifth of its volume. A series can be uploaded in parts of 100 files."""
+    tags = OF_A_VOLUME.get(told, lambda _: {})
+    files = _part_of_volumes(tmp_path / "in", lambda n: 101 <= n <= last, tags, volumes=9, slices=16)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert volume.data.shape[2] == 16 and "uncertain_frames" in codes(volume.warnings)
+
+
+def test_halves_with_and_without_contrast_agent_are_not_joined_without_a_word(tmp_path: Path) -> None:
+    """Nothing but the agent tells them apart, and some headers of one scan can lack it."""
+    files = _part_of_volumes(
+        tmp_path / "in",
+        lambda n: 11 <= n <= 30,
+        lambda n: {"AcquisitionNumber": 1} | ({"ContrastBolusAgent": "GADAVIST"} if n else {}),
+    )
+    volume = only(ingest(files, tmp_path / "work"))
+    assert volume.data.shape[2] == 20 and "uncertain_frames" in codes(volume.warnings)
+
+
+@pytest.mark.parametrize(
+    "scan", ["upper half first", "lower half first", "every second first", "from above", "without a pause"]
+)
+def test_one_scan_in_two_halves_is_not_called_uncertain(tmp_path: Path, scan: str) -> None:
+    """Each half is an acquisition of its own, 30 s after the other."""
+
+    def change(place: int, image: Dataset) -> Dataset:
+        if scan == "every second first":
+            turn = place // 2 + 10 * (place % 2)
+        elif scan == "from above":
+            turn = 19 - place
+        else:
+            turn = (place + 10) % 20 if scan in ("upper half first", "without a pause") else place
+        half = 0 if scan == "without a pause" else turn // 10
+        image.InstanceNumber = turn + (1 if scan == "upper half first" else 101)
+        image.AcquisitionNumber, image.AcquisitionDate = half + 1, "20200101"
+        image.AcquisitionTime = f"1012{30 * half + 0.5 * turn:09.6f}"
+        return image
+
+    series = Series(tmp_path / "in", rows=16, columns=12, offsets=[3.0 * n for n in range(20)])
+    volume = only(ingest(series.write(change), tmp_path / "work"))
+    assert volume.data.shape[2] == 20 and "uncertain_frames" not in codes(volume.warnings)
+
+
+def test_two_echoes_of_one_scan_in_two_halves_are_not_called_uncertain(tmp_path: Path) -> None:
+    """The upper half is scanned first. The echoes are numbered in turn, from 1 on."""
+    files = _part_of_volumes(tmp_path / "in", lambda _: True, lambda n: {"EchoTime": 30.0 + 60 * n})
+    for path in files:
+        image = pydicom.dcmread(path)
+        echo, place = divmod(image.InstanceNumber - 1, 20)
+        turn = (place + 10) % 20
+        image.InstanceNumber = 2 * turn + echo + 1
+        image.AcquisitionNumber, image.AcquisitionDate = turn // 10 + 1, "20200101"
+        image.AcquisitionTime = f"1012{30 * (turn // 10) + 0.5 * turn:09.6f}"
+        image.save_as(path)
+    volumes = ingest(files, tmp_path / "work").volumes
+    assert [volume.data.shape[2] for volume in volumes] == [20, 20]
+    assert all("uncertain_frames" not in codes(volume.warnings) for volume in volumes)
 
 
 @pytest.mark.parametrize(
@@ -1835,6 +2044,22 @@ def test_halves_of_two_scans_are_told_apart_by_the_time_that_the_agent_took(
     _taken_at(files, lambda n, place: 30 * n + every * place, "AcquisitionTime")
     volumes = ingest(files, tmp_path / "work").volumes
     assert sorted(_sources(volume)[0] for volume in volumes) == [{0}, {1}]
+
+
+@pytest.mark.parametrize("first", [1, 2])
+def test_an_agent_that_was_given_during_a_series_is_not_said_of_its_first_volume(
+    tmp_path: Path, first: int
+) -> None:
+    files = _part_of_volumes(
+        tmp_path / "in",
+        lambda _: True,
+        lambda n: _clock(n) | ({"ContrastBolusAgent": "GADAVIST"} if n >= first else {}),
+        volumes=4,
+        SeriesDescription="AX T1",
+    )
+    volume = only(ingest(files, tmp_path / "work"))
+    assert volume.data.shape[3] == 4 and volume.sequence == "T1"
+    assert volume.metadata.get("contrast_agent") is None
 
 
 def test_slices_of_two_acquisitions_between_each_other_are_named(tmp_path: Path) -> None:
@@ -2204,11 +2429,17 @@ def test_an_empty_mask_of_a_file_is_named(tmp_path: Path, fmt: str) -> None:
 
 
 @pytest.mark.parametrize("deidentify", [True, False])
-def test_the_background_of_a_label_map_is_not_called_an_empty_mask(tmp_path: Path, deidentify: bool) -> None:
+@pytest.mark.parametrize("name", ["Background", "Clear Label", "Hintergrund"])
+def test_the_background_of_a_label_map_is_not_called_an_empty_mask(
+    tmp_path: Path, name: str, deidentify: bool
+) -> None:
     files = Series(tmp_path / "in", rows=32, columns=32, offsets=np.arange(0, 18, 3.0)).write()
     _label_map(files, tmp_path / "seg.dcm", ExplicitVRLittleEndian)
-    first = pydicom.dcmread(tmp_path / "seg.dcm").SegmentSequence[0]
-    assert (first.SegmentNumber, first.SegmentLabel) == (0, "Background")
+    image = pydicom.dcmread(tmp_path / "seg.dcm")
+    first = image.SegmentSequence[0]
+    assert (first.SegmentNumber, first.SegmentLabel, image.PixelPaddingValue) == (0, "Background", 0)
+    first.SegmentLabel = first.SegmentedPropertyTypeCodeSequence[0].CodeMeaning = name
+    image.save_as(tmp_path / "seg.dcm")
     found = ingest([*files, tmp_path / "seg.dcm"], tmp_path / "work", deidentify=deidentify)
     assert len(found.masks) == 2 and "empty_mask" not in codes(found.warnings)
 
@@ -2229,6 +2460,20 @@ def test_labels_beyond_the_largest_ones_are_not_called_empty(tmp_path: Path) -> 
     told = {warning.code: warning.message for warning in found.warnings}
     assert told["empty_mask"] == "'Part 70' holds no voxel and was left out."
     assert told["labels_left_out"].startswith("The label map has more than 64 labels.")
+
+
+def test_a_segment_with_the_number_zero_is_named_unless_it_is_the_background(tmp_path: Path) -> None:
+    """Voxels with the value 0 are never read. Without the padding value, they can stand for a structure."""
+    files = Series(tmp_path / "in", rows=32, columns=32, offsets=np.arange(0, 18, 3.0)).write()
+    _label_map(files, tmp_path / "seg.dcm", ExplicitVRLittleEndian)
+    image = pydicom.dcmread(tmp_path / "seg.dcm")
+    del image.PixelPaddingValue
+    first = image.SegmentSequence[0]
+    first.SegmentLabel = first.SegmentedPropertyTypeCodeSequence[0].CodeMeaning = "Brain"
+    image.save_as(tmp_path / "seg.dcm")
+    found = ingest([*files, tmp_path / "seg.dcm"], tmp_path / "work")
+    [note] = [warning.message for warning in found.warnings if warning.code == "empty_mask"]
+    assert len(found.masks) == 2 and "Brain" in note
 
 
 # ------------------------------------------------------------------ what is no fault of the files
@@ -2335,6 +2580,24 @@ def test_a_file_that_was_cut_off_is_damaged_however_little_memory_there_is(
     monkeypatch.setattr("nibabel.arrayproxy.ArrayProxy.get_unscaled", fails)
     [(_, reason)] = ingest(files, tmp_path / "work").rejected
     assert reason == "The file ends before all voxels were read. Copy or export it again."
+
+
+@pytest.mark.parametrize("problem", [NO_SPACE, OSError(5, "Input/output error")])
+@pytest.mark.parametrize("read", [0, 3])
+def test_a_disk_that_fails_while_a_header_is_read_is_no_fault_of_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: int, problem: Exception
+) -> None:
+    files, real, done = Series(tmp_path / "in", offsets=np.arange(0, 21, 3.0)).write(), pydicom.dcmread, []
+
+    def fails(*arguments: Any, **options: Any) -> Dataset:
+        done.append(1)
+        if len(done) > read:
+            raise problem
+        return real(*arguments, **options)
+
+    monkeypatch.setattr(dicom_headers.pydicom, "dcmread", fails)
+    with pytest.raises(OSError, match=str(problem.args[1])):
+        ingest(files, tmp_path / "work")
 
 
 def test_an_error_of_a_decoder_without_a_number_is_one_of_the_file(
@@ -2500,6 +2763,67 @@ def test_every_part_of_a_series_with_two_kinds_of_images_says_that_its_middle_is
         assert "has a gap of 63 mm in which 20 images are missing" in note
 
 
+@pytest.mark.parametrize("numbered", ["one after the other", "in turn", "each from one"])
+@pytest.mark.parametrize("cut", [0, 1])
+def test_a_kind_of_images_that_lost_its_middle_says_so_beside_a_complete_one(
+    tmp_path: Path, cut: int, numbered: str
+) -> None:
+    files = _part_of_volumes(
+        tmp_path / "in",
+        lambda n: (n - 1) // 60 != cut or not 20 <= (n - 1) % 60 < 40,
+        DIFFERENT["two echoes"][0],
+        slices=60,
+    )
+    for path in files:
+        image = pydicom.dcmread(path)
+        kind, place = divmod(image.InstanceNumber - 1, 60)
+        if numbered != "one after the other":
+            image.InstanceNumber = place + 1 if numbered == "each from one" else 2 * place + kind + 1
+        image.save_as(path)
+    volumes = ingest(files, tmp_path / "work").volumes
+    told = {volume.data.shape[2]: [] for volume in volumes}
+    for volume in volumes:
+        told[volume.data.shape[2]] += [note.message for note in volume.warnings if "missing" in note.message]
+    assert len(volumes) == 3 and told[60] == [] and len(told[20]) == 2
+    assert all("has a gap of 63 mm in which 20 images are missing" in message for message in told[20])
+
+
+@pytest.mark.parametrize(
+    ("thin", "gap", "above", "thick"),
+    [((12, 1.25), 5.0, 12, (26, 5.0)), ((20, 1.0), 4.0, 10, (35, 4.0)), ((10, 2.0), 10.0, 10, (25, 10.0))],
+)
+def test_a_gap_as_wide_as_the_distance_of_most_slices_costs_nothing(
+    tmp_path: Path, thin: tuple[int, float], gap: float, above: int, thick: tuple[int, float]
+) -> None:
+    """Two blocks of thin slices and a stretch of thick ones, numbered without a gap: no image is missing."""
+    (count, step), (more, apart) = thin, thick
+    steps = [0.0, *[step] * (count - 1), gap, *[step] * (above - 1), *[apart] * more]
+    series = Series(tmp_path / "in", ramp, rows=16, columns=12, modality="CT", offsets=np.cumsum(steps))
+    found = ingest(series.write(), tmp_path / "work")
+    assert found.rejected == [] and len(found.volumes) == 2
+    assert not any("series_in_parts" in codes(volume.warnings) for volume in found.volumes)
+
+
+def test_images_that_are_missing_among_thick_slices_are_not_measured_by_thin_ones(tmp_path: Path) -> None:
+    offsets = [2.0 * n for n in range(28)] + [54 + 5.0 * n for n in range(1, 31)]
+    series = Series(tmp_path / "in", ramp, rows=16, columns=12, offsets=offsets)
+    files = series.write(lambda number, image: None if 36 <= number < 48 else image)
+    volumes = ingest(files, tmp_path / "work").volumes
+    notes = [note.message for volume in volumes for note in volume.warnings if note.code == "series_in_parts"]
+    assert len(volumes) == len(notes) == 2
+    assert all("has a gap of 65 mm in which 12 images are missing" in note for note in notes)
+
+
+def test_a_gap_across_which_the_numbers_run_on_is_not_said_to_lack_images(tmp_path: Path) -> None:
+    """Images are missing within the upper block, and its volume says so."""
+    offsets = [3.0 * n for n in range(20)] + [117 + 3.0 * n for n in range(40)]
+    series = Series(tmp_path / "in", ramp, rows=16, columns=12, offsets=offsets)
+    files = series.write(lambda number, image: None if 40 <= number < 50 else image)
+    lower, upper = ingest(files, tmp_path / "work").volumes
+    assert lower.data.shape[2] == 20 and not codes(lower.warnings) & {"series_in_parts", "missing_slices"}
+    assert "missing_slices" in codes(upper.warnings) and "series_in_parts" not in codes(upper.warnings)
+
+
 @pytest.mark.parametrize("numbers", ["run on", "start at another thousand"])
 def test_parts_that_were_scanned_one_by_one_are_not_called_incomplete(tmp_path: Path, numbers: str) -> None:
     offsets = [3.0 * n for n in range(20)] + [200 + 3.0 * n for n in range(20)]
@@ -2578,9 +2902,27 @@ def test_parts_that_were_scanned_one_by_one_are_not_called_incomplete(tmp_path: 
         ("T1 pre minus Gd", None, "T1 pre minus Gd"),
         ("T1 KM minus nativ", None, "T1 minus"),
         ("T1 C minus AX", False, "T1 noncontrast AX"),
+        ("AX T1 GAD minus AX T1", True, "AX T1 GAD minus AX T1"),
+        ("3D T1 CE minus 3D T1", True, "3D T1 minus 3D T1"),
+        (
+            "AX T1 POST CONTRAST MINUS AX T1 PRE CONTRAST",
+            None,
+            "AX T1 POST CONTRAST MINUS AX T1 PRE CONTRAST",
+        ),
+        # A hyphen that only separates: the word before the agent tells
+        ("T1 WITH CONTRAST- AXIAL", True, "T1 WITH CONTRAST AXIAL"),
+        ("T1 W/ CONTRAST- SAG", True, "T1 with CONTRAST SAG"),
+        ("T1 WITH IV CONTRAST- AX", True, "T1 WITH CONTRAST AX"),
+        ("T1 MIT KM- TRA", True, "T1 TRA"),
+        ("AX T1 POST GAD- BRAIN", True, "AX T1 POST GAD BRAIN"),
+        ("T1 WITHOUT CONTRAST- AX", False, "T1 WITHOUT CONTRAST AX"),
+        ("T1 PRE CONTRAST- FS", False, "T1 PRE CONTRAST FS"),
+        ("T1 CE- AX", False, "T1 noncontrast AX"),
         ("T1 GD- DTPA", True, "T1 GD"),
         # What is given, and how
         ("AX T1 NO IV CONTRAST", False, "AX T1 NO CONTRAST"),
+        ("AX T1 Magnevist", True, "AX T1"),
+        ("AX T1 no Magnevist", False, "AX T1 no contrast"),
         ("T1 W/O I.V. CONTRAST", False, "T1 without CONTRAST"),
         ("T1 NO INTRAVENOUS KM", False, "T1 NO contrast"),
         ("T1 ohne i.v. KM", False, "T1 noncontrast"),
@@ -2595,6 +2937,19 @@ def test_parts_that_were_scanned_one_by_one_are_not_called_incomplete(tmp_path: 
 def test_a_name_says_whether_contrast_agent_was_given(name: str, enhanced: bool | None, shown: str) -> None:
     assert naming.mentions_contrast(name) is enhanced
     assert naming.sequence_from_text(name) == ("T2" if "T2" in name else "T1C" if enhanced else "T1")
+    assert naming.clean_description(name) == shown
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("CT no Miller brain", "CT no brain"),
+        ("Tumor: no", "Tumor no"),
+        ("Tumor no hemorrhage", "Tumor"),
+    ],
+)
+def test_a_no_stays_before_the_word_that_it_can_belong_to(name: str, shown: str) -> None:
+    """Without it the name would say the opposite. Where nothing of that is shown, it goes as well."""
     assert naming.clean_description(name) == shown
 
 
@@ -2636,6 +2991,14 @@ def test_the_field_for_the_contrast_agent_can_say_that_there_was_none(text: str,
         ("Lesion No B", "Tumor", "tumor"),
         ("cranial nerve no. VII", "Cranial nerves", "cranial_nerves"),
         ("vertebra no L5", "L5 vertebra", "vertebra_l5"),
+        ("vertebrae_no_L5", "vertebrae", "custom"),  # all but that one
+        ("spine no L5", "spine", "custom"),
+        # How the images were taken leaves nothing of the structure out
+        ("T1_wo_contrast_tumor", "Tumor", "tumor"),
+        ("t1 wo gad tumor mask", "Tumor", "tumor"),
+        ("CT without contrast skull", "Skull", "skull"),
+        ("T2_wo_fs_edema", "Peritumoral edema", "edema"),
+        ("Tumor no enhancement", "Tumor", "tumor"),
         ("Patient no. K17 hippocampus", "hippocampus", "custom"),
         ("Tumor exclude edema", "Tumor exclude edema", "custom"),
         ("Tumor w.o. edema", "Tumor without edema", "custom"),
@@ -2810,6 +3173,10 @@ def test_a_surface_file_that_was_cut_is_called_incomplete(tmp_path: Path, part: 
         ("Metastasis_L_4", "Tumor"),
         ("Dura L 4", "Dura mater"),
         ("Tumor L-5", "Tumor"),
+        ("Tumor L 4-5", "Tumor"),
+        ("Meningioma L 3", "Tumor"),
+        ("Schwannoma L 3", "Schwannoma"),
+        ("implant L 4", "implant"),
         ("Spinal tumor L", "Spinal tumor, L"),
         ("Spinal_tumor_R_2", "Spinal tumor, R"),
         ("Tumor_links", "Tumor, links"),

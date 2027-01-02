@@ -43,13 +43,14 @@ from neuroptra.segmentation.catalogue import BY_KEY, structure_from_name
 def _names(dataset: Dataset, options: IngestOptions) -> dict[int, tuple[str, str, str]]:
     """Name and structure of every segment number, and how the file says that it was made."""
     own = text_of(dataset, "Manufacturer") == "NeurOptra"
+    outside = number_of(dataset, "PixelPaddingValue")  # what a label map calls the value of no segment
     found = {}
     for segment in value_of(dataset, "SegmentSequence") or []:
         number = int(number_of(segment, "SegmentNumber") or 0)
         label = text_of(segment, "SegmentLabel")
         kinds = value_of(segment, "SegmentedPropertyTypeCodeSequence")
         kind = text_of(kinds[0], "CodeMeaning") if kinds else ""
-        if number == 0 and "background" in (label.lower(), kind.lower()):
+        if number == 0 and (outside == 0 or "background" in (label.lower(), kind.lower())):
             continue  # a label map can name what lies outside of its segments
         # Only without a label: a cavity or cyst is often coded by the organ it lies in
         label = label or kind

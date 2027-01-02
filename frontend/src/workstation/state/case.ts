@@ -130,7 +130,8 @@ export async function loadCase(id: string, role: string, signal?: AbortSignal): 
     status: 'ready', error: null, case: record, role, readOnly: onlyView(record, role) !== null, ended: null,
     series, segmentations, meshes, tractograms, registrations, plans, structures, system, jobs,
   });
-  for (const job of jobs) void track(job).catch(() => undefined);
+  const isOpen = whileOpen();
+  for (const job of jobs) void track(job, isOpen).catch(() => undefined);
 }
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -142,17 +143,17 @@ export const uncovered = (): Promise<void> => new Promise((resolve) => {
     resolve();
   });
 });
-/** Asks until the server answers, as long as the case of a job is open and the same person is here. What it refuses is thrown. */
-async function untilAnswered<R>(job: Job, ask: () => Promise<R>, unanswered: (error: ApiError) => void = () => undefined): Promise<R | null> {
+/** Asks until the server answers, as long as the case is open and the same person is here. What it refuses is thrown. */
+async function untilAnswered<R>(isOpen: () => boolean, ask: () => Promise<R>, unanswered: (error: ApiError) => void = () => undefined): Promise<R | null> {
   const person = useAuth.getState().auth?.user?.id;
   for (let wait = 1000; ; wait = Math.min(wait * 2, 15_000)) {
     try {
       return await ask();
     } catch (error) {
-      if (!ofOpenCase(job)) return null;
+      if (!isOpen()) return null;
       if (error instanceof ApiError && error.status === 401 && useAuth.getState().covered) {
         await uncovered();
-        if (useAuth.getState().auth?.user?.id !== person || !ofOpenCase(job)) return null;
+        if (useAuth.getState().auth?.user?.id !== person || !isOpen()) return null;
         continue;
       }
       if (!(error instanceof ApiError) || (error.status !== 0 && error.status < 500)) throw error;
@@ -168,27 +169,30 @@ export const isJustBuilt = (versionId: string): boolean => [...ending].some(({ k
 
 /**
  * Follows a job in the background and refreshes what it produced. Only the server knows how it ended: after an
- * interruption it is asked again. Gives the last that is known when another case was opened meanwhile.
+ * interruption it is asked again. Gives the last that is known when another case was opened meanwhile. The jobs that
+ * a case is opened with are followed for that time only (`isWanted`): who opens it again follows them again.
  */
-export async function track(job: Job): Promise<Job> {
+export async function track(job: Job, isWanted: () => boolean = () => true): Promise<Job> {
+  const isOpen = () => isWanted() && ofOpenCase(job);
   let last = job;
   const put = (next: Job) => {
     last = next;
+    if (!isWanted()) throw new Error('This job is not followed any more.');
     if (ofOpenCase(job)) useCase.setState((s) => ({ jobs: [next, ...s.jobs.filter((j) => j.id !== next.id)] }));
   };
   // What has ended leaves the list. A failure stays there until it is dismissed.
   const leave = () => useCase.setState((s) => ({ jobs: s.jobs.filter((j) => j.id !== job.id) }));
   put(job);
-  const done = await untilAnswered(job, () => waitForJob(job.id, put)).catch((error: unknown) => {
+  const done = await untilAnswered(isOpen, () => waitForJob(job.id, put)).catch((error: unknown) => {
     leave();
     throw error;
   });
-  if (!done || !ofOpenCase(job)) return last;
+  if (!done || !isOpen()) return last;
   if (done.status !== 'failed') leave();
   ending.add(done);
   let isSaid = false;
   try {
-    await untilAnswered(job, refreshImagery, ({ message }) => {
+    await untilAnswered(isOpen, refreshImagery, ({ message }) => {
       if (!isSaid) toast.warn('The latest results are not shown yet', { description: `${message} They are loaded as soon as the server answers.` });
       isSaid = true;
     });
@@ -282,10 +286,10 @@ export async function refreshPlans(): Promise<void> {
     return { plans: marked ? plans.map((plan) => (plan === marked ? plan : { ...plan, is_preferred: false })) : plans };
   });
 }
-/** What the server says about a plan. At most one is preferred: when this one is, the others are not any more. */
+/** What the server says about a plan, unless something newer is known here. At most one is preferred: when this one is, the others are not any more. */
 export const putPlan = (plan: Plan): void =>
   useCase.setState((s) => {
-    if (!ofOpenCase(plan)) return s;
+    if (!ofOpenCase(plan) || (s.plans.find((other) => other.id === plan.id)?.revision ?? 0) > plan.revision) return s;
     const header = { ...plan, data: null };
     const others = plan.is_preferred ? s.plans.map((other) => ({ ...other, is_preferred: false })) : s.plans;
     return { plans: others.some((other) => other.id === plan.id) ? others.map((other) => (other.id === plan.id ? header : other)) : [...others, header] };

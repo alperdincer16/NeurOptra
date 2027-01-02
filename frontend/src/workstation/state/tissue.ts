@@ -7,17 +7,26 @@ import { create } from 'zustand';
 import { api, ApiError } from '@/lib/api/client';
 import type { Mesh, MeshVersion, PlanData, PlanStage, StageObject, TissueRecord } from '@/lib/api/types';
 import { tissueOf } from './anatomy';
-import { findMesh } from './case';
+import { findMesh, useCase } from './case';
 import { finalId } from './ids';
 import { volumeScale } from './measures';
-import { localVersions } from './plan';
+import { localVersions, planData } from './plan';
 import type { Shown } from './target';
 
-/** A stored version whose record has not been read yet, and by how much it was resized before it was operated on */
-interface Unread { meshId: string; versionId: string; scale: number }
+/** A stored version whose record has not been read yet, or that has none because it was stored before there were records */
+interface Unread {
+  meshId: string;
+  versionId: string;
+  /** By how much it was resized before it was operated on. Null when that no longer tells how much of it there is */
+  scale: number | null;
+  /** The sides of cuts that it lies on since, see `pieces` of a record */
+  sides: readonly string[];
+  /** The tumors that it can have if it has no record */
+  before: readonly string[];
+}
 /**
- * What a new surface is made of: the record of everything that was joined in it. Null for a surface that has none, which was
- * stored before there were records. An operation does not wait until one is read, so its result can name the version instead.
+ * What a new surface is made of: the record of everything that was joined in it, and null for what the case has lost. An
+ * operation does not wait until a record is read, so its result can name the version instead.
  */
 export type Held = readonly (TissueRecord | Unread | null)[];
 const isUnread = (part: Held[number]): part is Unread => !!part && 'versionId' in part;
@@ -50,27 +59,45 @@ export function recordOf(mesh: Mesh, versionId: string): TissueRecord | null | u
   const known = listed ? toldBy(listed) : useTissue.getState().known[id];
   return known === 'reconstruction' ? own(mesh) : known;
 }
-const resized = <R extends TissueRecord | Unread | null | undefined>(record: R, by: number): R => {
+/** The parts of structures that a surface has tissue of. What was never divided has all of its own structure, and of the tumors in it. */
+const piecesOf = (record: TissueRecord, mesh?: Mesh): string[][] =>
+  record.pieces ?? [...new Set([...(mesh && isReal(mesh) ? [mesh.id] : []), ...record.tumors])].map((id) => [id]);
+const cutOf = (side: string): string => side.split('.')[0];
+/** Whether no two of these surfaces have the same tissue: of a structure that both have, they lie on different sides of one cut. */
+const areApart = (surfaces: readonly string[][][]): boolean => surfaces.every((one, i) => surfaces.slice(i + 1).every((other) =>
+  one.every(([structure, ...sides]) => other.every(([same, ...others]) => same !== structure || sides.some((a) => others.some((b) => a !== b && cutOf(a) === cutOf(b)))))));
+const onSides = (record: TissueRecord, sides: readonly string[], mesh?: Mesh): TissueRecord =>
+  (sides.length ? { ...record, pieces: piecesOf(record, mesh).map((piece) => [...piece, ...sides]) } : record);
+
+const resized = <R extends TissueRecord | Unread | null | undefined>(record: R, by: number | null): R => {
   if (!record || record.scale === null) return record;
-  const scale = record.scale * by;
-  return { ...record, scale: Math.abs(scale - 1) < 1e-6 ? 1 : scale };
+  const scale = by === null ? null : record.scale * by;
+  return { ...record, scale: scale !== null && Math.abs(scale - 1) < 1e-6 ? 1 : scale };
 };
 function read(part: Held[number]): TissueRecord | null | undefined {
   if (!isUnread(part)) return part;
   const mesh = findMesh(part.meshId);
-  return mesh ? resized(recordOf(mesh, part.versionId), part.scale) : null;
+  const record = mesh ? recordOf(mesh, part.versionId) : null;
+  return record && resized(onSides(record, part.sides, mesh), part.scale);
 }
 /** The record of what is joined in one surface */
 function joined(held: Held): TissueRecord | null | undefined {
-  const records = held.map(read);
+  const records = held.map((part): TissueRecord | null | undefined => {
+    const record = read(part);
+    // Nothing tells what such a part is made of. Which tumors were joined with it is known all the same.
+    return record === null && held.length > 1 ? { scale: null, tumors: [...(isUnread(part) ? part.before : [])], other: true } : record;
+  });
   if (records.includes(null)) return null;
   const known = records.filter((record) => !!record);
   if (known.length < records.length) return undefined;
   const scale = known.length ? known[0].scale : 1;
+  const isOneSize = scale !== null && known.every((record) => record.scale !== null && Math.abs(record.scale / scale - 1) < 1e-6);
+  const pieces = known.map((record) => piecesOf(record));
   return {
-    scale: scale !== null && known.every((record) => record.scale !== null && Math.abs(record.scale / scale - 1) < 1e-6) ? scale : null,
+    scale: isOneSize && areApart(pieces) ? scale : null,
     tumors: [...new Set(known.flatMap((record) => record.tumors.map(finalId)))],
     other: known.some((record) => record.other || (known.length > 1 && !record.tumors.length)),
+    ...(known.some((record) => record.pieces) && { pieces: pieces.flat() }),
   };
 }
 
@@ -80,9 +107,18 @@ export const heldBy = (...from: readonly Shown[]): Held => from.flatMap(({ mesh_
   const mesh = findMesh(meshId);
   const local = localVersions.get(versionId);
   const record = mesh && recordOf(mesh, versionId);
-  const held: Held = record ? [record] : ((local?.kind === 'simulated' && local.tissue) || [mesh && record === undefined ? { meshId, versionId, scale: 1 } : null]);
+  const before = (): string[] => [...heldBefore(planData(), new Map(useCase.getState().meshes.map((m) => [m.id, m])))(meshId)];
+  const held: Held = record ? [record] : ((local?.kind === 'simulated' && local.tissue) || [mesh ? { meshId, versionId, scale: 1, sides: [], before: before() } : null]);
   return held.map((part) => resized(part, volumeScale(transform)));
 });
+/** The same for what a structure is divided into. Each of it lies on another side of the cut: `<cut>.<number>`. */
+export function heldOn(side: string, from: Shown): Held {
+  const held = heldBy(from);
+  const mesh = held.length === 1 ? findMesh(finalId(from.mesh_id)) : undefined;
+  return held.map((part) => (isUnread(part) ? { ...part, sides: [...part.sides, side] } : part && onSides(part, [side], mesh)));
+}
+/** The same for what was joined although it shares space: the volumes do not add up, so the result does not tell how much there is of each. */
+export const overlapping = (held: Held): Held => held.map((part) => resized(part, null));
 
 /** Asks the server what versions of a structure have of tumors. One that it no longer has says nothing. */
 async function load(meshId: string, versionIds: readonly string[]): Promise<void> {
@@ -105,17 +141,19 @@ export function readTissue(unread: readonly Pick<Unread, 'meshId' | 'versionId'>
   }
 }
 
-/** As many tumors as the server takes in one record */
+/** As many tumors as the server takes in one record, and pieces, and entries of a piece */
 const MOST = 64;
 /** What is stored with a new version. Nothing when a surface that it was made from says nothing. */
 export async function recordFor(held: Held = [null]): Promise<TissueRecord | undefined> {
-  if (held.includes(null)) return undefined;
   for (const part of held) if (isUnread(part) && read(part) === undefined) await load(part.meshId, [part.versionId]);
   const record = joined(held);
   if (!record) return undefined;
   // A tumor that the case has lost since has no name there. What is left of it is other tissue.
   const tumors = record.tumors.filter((id) => findMesh(id)).slice(0, MOST);
-  return { ...record, tumors, other: record.other || tumors.length < record.tumors.length };
+  const pieces = record.pieces?.filter(([id]) => findMesh(id));
+  // Without its pieces a surface counts as undivided. Beside another part of the tumor it gives no figure then, and never a wrong one.
+  const isShort = pieces?.length && pieces.length <= MOST && pieces.every((piece) => piece.length <= MOST);
+  return { scale: record.scale, tumors, other: record.other || tumors.length < record.tumors.length, ...(isShort && { pieces }) };
 }
 
 // -------------------------------------------------------------- what is left
@@ -125,7 +163,9 @@ const notKnown = (why: string): string => `${why} The residual volume and the ex
 export const UNRECORDED_NOTICE = notKnown('This surface was stored before NeurOptra recorded what it is made of.');
 export const UNMARKED_NOTICE = notKnown('This structure was not marked as a tumor when it was operated on.');
 export const JOINED_NOTICE = notKnown('Another structure was joined with the tumor.');
-export const SIZES_NOTICE = notKnown('Parts of different size were joined in the tumor.');
+export const SIZES_NOTICE = notKnown('Parts that overlap or have different sizes were joined in the tumor.');
+export const TWICE_NOTICE = notKnown('Part of the tumor is shown twice.');
+export const MISSING_NOTICE = notKnown('No operation of this plan has taken the tumor out. It can be in another structure.');
 
 /** A surface that has tissue of tumors */
 export interface Part {
@@ -184,29 +224,34 @@ export function tumorsLeft(data: PlanData, stage: PlanStage, meshes: readonly Me
   const byId = new Map(meshes.map((mesh) => [mesh.id, mesh]));
   let before: ReturnType<typeof heldBefore> | undefined;
   const unread: Pick<Unread, 'meshId' | 'versionId'>[] = [];
-  type Found = Part & { doubt: string | null; open?: boolean };
+  type Found = Part & { pieces: string[][]; doubt: string | null; open?: boolean };
+  const isOne = (id: string): boolean => byId.has(id) && isTumor(byId.get(id)!);
   const found = ({ objects }: PlanStage): Found[] => objects.flatMap((object): Found[] => {
     const mesh = byId.get(object.mesh_id);
     if (!mesh || !(object.visible || isReal(mesh))) return [];
     const record = recordOf(mesh, object.version_id);
     if (record === undefined) {
       const versionId = finalId(object.version_id);
-      unread.push(...(localVersions.get(versionId)?.tissue?.filter(isUnread) ?? [{ meshId: mesh.id, versionId }]));
-      return isTumor(mesh) ? [{ object, tumors: [mesh.id], scale: 1, doubt: null, open: true }] : [];
+      unread.push(...(localVersions.get(versionId)?.tissue?.filter(isUnread).filter((part) => read(part) === undefined) ?? [{ meshId: mesh.id, versionId }]));
+      return isTumor(mesh) ? [{ object, tumors: [mesh.id], pieces: [], scale: 1, doubt: null, open: true }] : [];
     }
     if (!record) {
       const tumors = [...(before ??= heldBefore(data, byId))(mesh.id)];
-      return tumors.length ? [{ object, tumors, scale: 1, doubt: UNRECORDED_NOTICE }] : [];
+      return tumors.length ? [{ object, tumors, pieces: [], scale: 1, doubt: UNRECORDED_NOTICE }] : [];
     }
-    const itself = own(mesh).tumors;
-    const tumors = [...new Set([...itself, ...record.tumors])];
-    // Parts that were separated from it before it was marked do not say that they are tumor, either.
-    const unmarked = itself.some((id) => !record.tumors.includes(id));
-    return tumors.length ? [{ object, tumors, scale: record.scale ?? 1, doubt: unmarked ? UNMARKED_NOTICE : record.other ? JOINED_NOTICE : record.scale === null ? SIZES_NOTICE : null }] : [];
+    const pieces = piecesOf(record, mesh);
+    // What has been separated from a structure before that was marked as a tumor does not say that it is one, either.
+    const marked = [...own(mesh).tumors, ...pieces.map(([id]) => id).filter(isOne)];
+    const tumors = [...new Set([...marked, ...record.tumors])];
+    const unmarked = marked.some((id) => !record.tumors.includes(id));
+    return tumors.length ? [{ object, tumors, pieces, scale: record.scale ?? 1, doubt: unmarked ? UNMARKED_NOTICE : record.other ? JOINED_NOTICE : record.scale === null ? SIZES_NOTICE : null }] : [];
   });
   const first = found(data.stages[0]);
   const now = stage.id === data.stages[0].id ? first : found(stage);
-  const tumors = [...new Set(first.flatMap((part) => part.tumors))].map((id) => byId.get(id)).filter((mesh) => mesh && isTumor(mesh)) as Mesh[];
+  const named = [...new Set(first.flatMap((part) => part.tumors))].filter(isOne).map((id) => byId.get(id)!);
+  // A model of what a step has left of a tumor is no second one. It counts where the plan starts with such models alone.
+  const reconstructed = named.filter((mesh) => mesh.origin !== 'simulation');
+  const tumors = reconstructed.length ? reconstructed : named;
   const ids = new Set(tumors.map((mesh) => mesh.id));
 
   let groups = tumors.map((mesh) => new Set([mesh.id]));
@@ -215,14 +260,25 @@ export function tumorsLeft(data: PlanData, stage: PlanStage, meshes: readonly Me
     if (touched.length > 1) groups = [...groups.filter((group) => !touched.includes(group)), new Set(touched.flatMap((group) => [...group]))];
   }
   const order = (group: ReadonlySet<string>): number => tumors.findIndex((mesh) => group.has(mesh.id));
+  /** Whether a surface of the step does not tell all that is in it: a tumor that an older plan has merged, or that was merged before it was marked */
+  const isVague = (): boolean => stage.objects.some((object) => {
+    const mesh = byId.get(object.mesh_id);
+    const record = mesh && (object.visible || isReal(mesh)) ? recordOf(mesh, object.version_id) : undefined;
+    return record === null || !!record?.other;
+  });
+  const isTakenOut = (id: string): boolean => data.stages.some(({ operations }) => operations.some(({ type, changes }) =>
+    type !== 'merge' && changes.some((change) => change.mesh_id === id && !change.after_version_id)));
   return {
     unread,
     groups: groups.sort((a, b) => order(a) - order(b)).map((group): TumorsLeft => {
       const [start, left] = [first, now].map((parts) => parts.filter((part) => part.tumors.some((id) => group.has(id))));
       // What the first step does not show as a tumor is other tissue.
       const doubt = (part: Found): string | null => part.doubt ?? (part.tumors.every((id) => ids.has(id)) ? null : JOINED_NOTICE);
-      const why = [...left, ...start].map(doubt).find((reason) => reason) ?? null;
-      const mixed = start.some((part) => part.open || [JOINED_NOTICE, SIZES_NOTICE].includes(doubt(part) ?? ''));
+      // A part beside the whole that it was separated from, or a tumor beside the one that it was merged into
+      const isTwice = (parts: Found[]): boolean => !areApart(parts.map(({ pieces }) => pieces.filter(([id]) => group.has(id))));
+      const isMissing = !left.length && ![...group].every(isTakenOut) && isVague();
+      const why = [...left, ...start].map(doubt).find((reason) => reason) ?? (isTwice(left) || isTwice(start) ? TWICE_NOTICE : isMissing ? MISSING_NOTICE : null);
+      const mixed = isTwice(start) || start.some((part) => part.open || [JOINED_NOTICE, SIZES_NOTICE].includes(doubt(part) ?? ''));
       return { tumors: tumors.filter((mesh) => group.has(mesh.id)), start: mixed ? null : start, left: why || unread.length ? null : left, why };
     }),
   };

@@ -3,6 +3,7 @@ import { toast } from '@/components/ui';
 import type { StageObject, Vec3 } from '@/lib/api/types';
 import type { ToolSolid } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
+import { segmentDistance } from '@/lib/geometry/segments';
 import { solidIntervals } from '@/lib/surgery/chart';
 import { BRIDGE_MM, firstWall, limitedBite, reachBelow, type Bite } from '@/lib/surgery/depth';
 import { along, dist, dot, frameMatrix, multiply, normalize, scale, sub, transformPoint } from '@/lib/vec';
@@ -17,7 +18,7 @@ import { drillReference, referenceSurface } from '../state/drill-reference';
 import { sayLocked } from '../state/edit';
 import { currentStage, stageObjectOf } from '../state/plan';
 import { layersAbove } from '../state/outline';
-import { boxMatrix, objectsOf, removalStep } from '../state/surgery';
+import { boxMatrix, objectsOf, removalStep, unpackTools, type CarveParams } from '../state/surgery';
 import { options, setOptions } from '../state/tool-options';
 import { setView, useView, view } from '../state/view';
 import { drawDot } from '../views/pane';
@@ -119,7 +120,7 @@ const LIMIT_HINTS = {
   sight: 'Depth limit reached. The depth is measured along the line of sight, from the surface as it was before drilling.',
   slice: 'The depth limit does not apply on slices. The drill cuts where you hold it.',
   loading: 'Loading the surface from before drilling. The drill starts when it is there.',
-  failed: 'The surface of this bone from before drilling could not be loaded. Without it the drill cannot tell how deep it is or when it is through. Hold it here to try again.',
+  failed: 'The surface of the bone here from before drilling could not be loaded. Without it the drill cannot tell how deep it is or when it is through. Hold it here to try again.',
   through: 'The drill is through here. It does not go on behind a gap. To drill what lies there, add a step first.',
   apart: 'What lies here is behind a gap. Let go and press again to drill it.',
   behind: 'What lies here is behind a gap. Let go and press again to remove it.',
@@ -148,18 +149,25 @@ function notReady(targets: string[]): Map<string, 'loading' | 'failed'> {
  * depth below those surfaces. The surface a step shows will not do, since the pit that the drill
  * has made is part of it as soon as the hand rests.
  */
-function surfacesBeforeDrilling(targets: string[]): { known: { meshId: string; surface: MeshData }[]; loading: boolean } {
+function surfacesBeforeDrilling(targets: string[]): { known: { meshId: string; surface: MeshData }[]; loading: boolean; failed: string[] } {
   const stage = currentStage();
   const known: { meshId: string; surface: MeshData }[] = [];
+  const failed: string[] = [];
   let loading = false;
   for (const meshId of targets) {
     const reference = drillReference(stage, meshId);
     if (!reference) continue;
     const surface = referenceSurface(reference);
     if (typeof surface !== 'string') known.push({ meshId, surface });
-    else loading ||= surface === 'loading';
+    else if (surface === 'failed') failed.push(meshId);
+    else loading = true;
   }
-  return { known, loading };
+  return { known, loading, failed };
+}
+/** Whether a stroke of this step has gone through a line on a bone. */
+function drilledAlong(meshId: string, from: Vec3, to: Vec3): boolean {
+  const strokes = currentStage().operations.flatMap(({ type, params, changes }) => (type === 'carve' && changes.some((c) => c.mesh_id === meshId) ? unpackTools((params as unknown as CarveParams).strokes) : []));
+  return strokes.some((t) => 'a' in t && segmentDistance(Float64Array.of(...from, ...to), 0, 3, Float32Array.of(...t.a, ...t.b), 0, 3, new Float64Array(6)) < (t.kind === 'frustum' ? t.radiusA : t.radius) ** 2);
 }
 
 type Before = ReturnType<typeof surfacesBeforeDrilling>['known'];
@@ -251,11 +259,13 @@ function bite(tool: Handpiece): void {
     if (!touch) return void (held.last = null);
     if (unready.has(touch.meshId)) return void say('absent');
     if (tool.throughStops) {
-      const { known, loading } = surfacesBeforeDrilling(targets);
+      const { known, loading, failed } = surfacesBeforeDrilling(targets);
       if (loading) return void say('loading');
       before = known;
       cut = known.map(({ meshId }) => meshId);
-      if (!cut.includes(touch.meshId)) return void say('failed');
+      // Nor can it tell whether what it touches lies behind the wall of such a bone that it has drilled through.
+      const { origin } = p.pane.projection().rayAt(p.x, p.y);
+      if (!cut.includes(touch.meshId) || failed.some((meshId) => p.pane.items().some(({ id }) => id === meshId) && drilledAlong(meshId, origin, touch.point))) return void say('failed');
       const gap = behindGap(p, touch.at, before);
       if (gap) {
         held.last = null;
