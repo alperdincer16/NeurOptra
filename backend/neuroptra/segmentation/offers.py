@@ -74,6 +74,10 @@ def region(volume: Volume) -> set[str]:
 def without_head(volume: Volume) -> str | None:
     """Why a series cannot show a head, or None when it does or may."""
     named = region(volume)
+    if volume.sequence == "MRA":
+        # Coils for head and neck, and with them whole angiograms of the head, can be filed under the cervical
+        # spine. Whether there is a head is looked up in the image
+        named -= {"spine"}
     if "head" in named:
         return None
     width, depth, height = np.abs(volume.affine[:3, :3]) @ np.asarray(volume.dims)  # along the body's axes
@@ -124,9 +128,13 @@ _VESSELS_IN_CT = Refusal(
     "On CT, calcium, bone and contrast agent cannot be told apart reliably. Where contrast agent fills the "
     "vessels, mark them by hand with Region growing and Threshold."
 )
-_VEINS_IN_MR = Refusal(
+_VEINS_IN_T1 = Refusal(
     "In images like this one, automatic methods miss parts of the sinuses and take bright tissue beside them "
     "for a sinus. Mark the vessels by hand with Region growing and Threshold."
+)
+_VEINS_IN_VENOGRAM = Refusal(
+    "No automatic method for veins has been tested on images like this one. Mark the vessels by hand with "
+    "Region growing and Threshold."
 )
 
 _ALWAYS_BY_HAND: dict[str, Refusal] = {
@@ -228,13 +236,7 @@ def _head_mr(volume: Volume) -> dict[str, Offer | Refusal]:
 
 
 def _arteries_in_mr(volume: Volume) -> Offer | Refusal:
-    if volume.sequence == "MRV":
-        return Refusal(
-            "This series is marked as a venogram, which shows veins. If it shows arteries, set its sequence "
-            "to MR angiography.",
-            ("an MR angiogram",),
-        )
-    if volume.sequence != "MRA":
+    if volume.sequence not in ("MRA", "MRV"):
         return Refusal(f"This image does not show the arteries clearly. {THEM_BY_HAND}", ("an MR angiogram",))
     if volume.metadata.get("role") == "projection" or is_projection(volume.description):
         return Refusal(
@@ -247,6 +249,12 @@ def _arteries_in_mr(volume: Volume) -> Offer | Refusal:
         return Refusal(
             f"Slices of {thick:.1f} mm are too thick for arteries. {THEM_BY_HAND}",
             (f"an angiogram with slices of {THICKEST:.1f} mm or less",),
+        )
+    if volume.sequence == "MRV":
+        return Refusal(
+            "This series is marked as a venogram, which shows veins. If it shows arteries, set its sequence "
+            "to MR angiography.",
+            ("an MR angiogram",),
         )
     return Offer(
         "classical",
@@ -275,7 +283,8 @@ def _rules(volume: Volume, others: Sequence[Volume]) -> dict[str, Offer | Refusa
         rules.update({key: Refusal(headless) for key in cranial})
     rules.update(_ALWAYS_BY_HAND)
     if volume.modality == "CT" or volume.sequence in ("T1C", "MRV"):
-        reason = _VESSELS_IN_CT if volume.modality == "CT" else _VEINS_IN_MR
+        in_mr = _VEINS_IN_VENOGRAM if volume.sequence == "MRV" else _VEINS_IN_T1
+        reason = _VESSELS_IN_CT if volume.modality == "CT" else in_mr
         rules.update(dict.fromkeys(("veins", "venous_sinuses"), reason))
     return rules
 

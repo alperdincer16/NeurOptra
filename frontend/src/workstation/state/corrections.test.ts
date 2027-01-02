@@ -3,8 +3,10 @@ import { api } from '@/lib/api/client';
 import type { Job, Segmentation } from '@/lib/api/types';
 import { stageObject } from './anatomy';
 import { findMesh, putMesh, refreshImagery, track, useCase } from './case';
+import { currentSurfaceFor, takeCurrentSurface } from './objects';
 import { baseVersion, canCorrect, commitCorrection } from './operations';
-import { addMesh, addVersion, changeStage, currentStage, isSimulated, redo, undo, usePlan } from './plan';
+import { addMesh, addVersion, changePlan, changeStage, currentStage, isSimulated, planData, redo, undo, usePlan } from './plan';
+import { insertStage } from './plan-data';
 import { closeWindow, craniotomy, networkDown, note, open, otherPlan, shown, shownVersion, startWorking, status, storedData } from './saving.fixtures';
 import { asked, said, server, shape, they } from './stand-in.fixtures';
 import { chooseCorrection, leavePlan, reloadPlan, save } from './sync';
@@ -210,6 +212,45 @@ describe('corrections by two people', () => {
     await refreshImagery();
     await settled('rebuilt');
     expect(said).toEqual([]);
+  });
+
+  describe('of a structure that a step has locked', () => {
+    const lock = (locked = true): void => changeStage('Lock', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === 'tumor' ? { ...o, locked } : o)) }));
+    const KEEPS = (why: string) => `This plan goes on showing the earlier surface. ${why} and choose “Use the current surface” to take the new one.`;
+
+    it('do not change the plan, which says why and how to take the new surface', async () => {
+      await open(server.anatomy('tumor', 'Tumor'));
+      await correct('mine');
+      lock();
+      await settled('mine');
+      they.correct('tumor', 'theirs');
+      await refreshImagery();
+      expect(said).toEqual([`warn: “Tumor” was changed by Dr. Lund (${KEEPS('This structure is locked in this step. Unlock it')})`]);
+      await save();
+      // The case has the other surface, and nobody asks about it: the plan no longer corrects the case.
+      expect([status(), shownShape(), storedShape(), server.current('tumor'), useUi.getState().dialog]).toEqual(['saved', 'mine', 'mine', 'theirs', null]);
+      expect(currentSurfaceFor('tumor')).toEqual({ from: shownVersion('tumor'), to: findMesh('tumor')!.current_version.id });
+      lock(false);
+      await takeCurrentSurface('tumor');
+      await save();
+      expect([shownShape(), storedShape(), server.current('tumor')]).toEqual(['theirs', 'theirs', 'theirs']);
+    });
+
+    it('do not change its other steps either, nor what undo leads back to', async () => {
+      await open(server.anatomy('tumor', 'Tumor'));
+      const first = currentStage().id;
+      lock();
+      changePlan('Add step', (document) => ({ ...document, data: insertStage(document.data, first, 'Later', 'custom') }));
+      lock(false);
+      await save();
+      they.correct('tumor', 'theirs');
+      await refreshImagery();
+      expect(said).toEqual([`warn: “Tumor” was changed by Dr. Lund (${KEEPS(`This structure is locked in the step “${planData().stages.find((stage) => stage.id === first)!.name}”. Unlock it there`)})`]);
+      expect(planData().stages.map((stage) => stage.objects[0].version_id)).toEqual(['tumor-v1', 'tumor-v1']);
+      undo();
+      undo();
+      expect(planData().stages.map((stage) => stage.objects[0].version_id)).toEqual(['tumor-v1']);
+    });
   });
 
   it('takes back a note and nothing else after the surface was built again from its mask', async () => {

@@ -184,6 +184,17 @@ def _not_shown(db: Session, plan_id: str, revisions: Iterable[int], versions: se
     return versions
 
 
+def picture(db: Session, vault: CaseVault, case: Case) -> None:
+    """Forgets the picture of a case that came from the workstation, as it can show what was deleted.
+
+    The next time somebody works on the case, another one is stored.
+    """
+    shown, case.thumbnail_blob_id, case.thumbnail_type = case.thumbnail_blob_id, None, None
+    if shown is not None:
+        db.flush()
+        vault.remove(db, [shown])
+
+
 def series(db: Session, vault: CaseVault, item: Series) -> None:
     """Deletes a series with its source files, its registrations and its segmentations.
 

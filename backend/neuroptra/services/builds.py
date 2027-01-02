@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -25,9 +24,13 @@ BUILT_FROM = "built_from"  # in MeshVersion.quality
 PLACED_WITH = "placed_with"
 # There instead of that, if nobody named one while the series of the case did not all lie in one place
 UNNAMED = "unnamed"
+# Or this, if the case had no series then. It becomes the above once they do not all lie in one place
+BEFORE_IMAGES = "before_images"
 # And in the first version of a piece of a surface: what that was built from or imported for. The surface can
 # be gone before the piece is
 CUT_FROM = "cut_from"
+# There instead of ``to_world``, if the surface had been built in several places by then: all of them
+PLACES = "places"
 # In each of these once its series was deleted: where that lay last, and whether its place was known
 DELETED = "deleted"
 # In the limitations of a mask that was made from a simulated surface, which is how such a mask is recognized,
@@ -134,33 +137,15 @@ def remember_place(db: Session, series: Series, aligned: bool) -> None:
                 version.quality = {**version.quality, key: {**kept, **last}}
 
 
-def forgotten(kept: dict[str, Any]) -> dict[str, Any]:
-    """The record of a deleted series once other images define the case world: nobody knows its place now."""
-    return {**kept, DELETED: {**kept[DELETED], "aligned": False}}
-
-
-def forget_places(db: Session, case_id: str, deleted_at: datetime | None) -> bool:
-    """Says so of everything that was made from deleted series. False if there is nothing of the kind.
-
-    The last one was ``deleted_at`` this time. A file from before it that came with its series, so that nobody
-    had to name one, belongs to none now.
-    """
-    found = False
-    imported = select(Mesh.original_version_id).where(Mesh.case_id == case_id, Mesh.origin == "imported")
-    files = set(db.scalars(imported))
-    for version in db.scalars(select(MeshVersion).where(MeshVersion.case_id == case_id)):
-        lost = {
-            key: forgotten(version.quality[key])
-            for key in (BUILT_FROM, PLACED_WITH, CUT_FROM)
-            if DELETED in (version.quality.get(key) or {})
-        }
-        open_ = version.id in files and PLACED_WITH not in version.quality
-        if open_ and deleted_at is not None and version.created_at < deleted_at:
-            lost[PLACED_WITH] = {UNNAMED: True}
-        if lost:
-            version.quality = {**version.quality, **lost}
-            found = True
-    return found
+def unname(db: Session, case_id: str) -> None:
+    """Once the series of a case do not all lie in one place: nobody has said to which of them the surfaces
+    belong that were imported before all of them."""
+    first = select(MeshVersion).join(Mesh, Mesh.original_version_id == MeshVersion.id)
+    for version in db.scalars(first.where(Mesh.case_id == case_id)):
+        for key in (PLACED_WITH, CUT_FROM):
+            kept = version.quality.get(key, {})
+            if BEFORE_IMAGES in kept and UNNAMED not in kept:
+                version.quality = {**version.quality, key: {**kept, UNNAMED: True}}
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,6 +264,17 @@ def name_series(db: Session, segmentations: Sequence[Segmentation]) -> None:
                 build.quality = {**build.quality, BUILT_FROM: named}
 
 
+def tells_place(kept: dict[str, Any] | None) -> bool:
+    """Whether the record of a piece says where it lies. The structure that it was cut from can be built again
+    at another place, and the piece does not go there. It does not say so if nobody had to name a series."""
+    return kept is not None and not {"to_world", PLACES, UNNAMED}.isdisjoint(kept)
+
+
+def places_in(kept: dict[str, Any]) -> list[list[list[float]]]:
+    """Where its series can have lain. Once it lies in none of these, the surface was left behind."""
+    return kept.get(PLACES) or [kept["to_world"]]
+
+
 def for_piece(db: Session, parent: Mesh) -> dict[str, Any]:
     """What the first version of a piece keeps of the surface it is cut from, or of what that was cut from.
 
@@ -302,4 +298,6 @@ def for_piece(db: Session, parent: Mesh) -> dict[str, Any]:
     kept["series_id"] = segmentation.series_id if segmentation else versions.series_of(parent) or None
     if last := next((source.last for source in sources if source.last), None):
         kept[DELETED] = asdict(last)
+    if "to_world" not in kept and sources and all(source.to_world for source in sources):
+        kept[PLACES] = [source.to_world for source in sources]
     return {CUT_FROM: {name: value for name, value in kept.items() if value is not None}}

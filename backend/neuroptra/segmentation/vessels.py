@@ -7,6 +7,7 @@ the label of the scan.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import numpy as np
@@ -37,8 +38,8 @@ COARSE = 3.0  # mm; the grid on which the head is found
 MOST_VOXELS = 36e6  # of the fine grid; a whole head gets larger voxels than a slab
 
 # The thickest slices that are worth trying, and those above which the mask comes with a warning, in mm.
-# Slices of 2 mm showed 82 to 90% of the arteries that thin ones had shown in four public scans, 3 mm only
-# 65 to 78%
+# Slices of 2 mm showed 75 to 89% of the arteries that thin ones had shown in four public scans, 3 mm only
+# 64 to 77%
 THICKEST, THICK = 2.0, 1.2
 
 # Fluid has 0.4 to 0.7 of the brightness of the brain, bone and air have less
@@ -73,6 +74,8 @@ def _head(values: Field, seen: Bits) -> Bits:
     """The head on the coarse grid, up to the skin also where the coils show it dark."""
     # Wide vessels are so bright that tissue would count as air beside them
     plain = np.minimum(values, np.percentile(values, 97))
+    if not plain.any():  # the tissue was suppressed down to nothing
+        return np.zeros(values.shape, dtype=bool)
     found = _without_cavities(mr.outline(plain, COARSE)) & seen
     if not found.any():
         return found
@@ -139,12 +142,14 @@ SKIN = 13.0  # mm; vessels that mostly run closer to the skin belong to the scal
 NEAR_SKULL = 35.0  # mm under the skin; venous sinuses run in this layer, most wide arteries below it
 
 
-def _bright_vessels(image: Image) -> Vessels | None:
+def _bright_vessels(image: Image, progress: Progress) -> Vessels | None:
     """The vessels of an angiogram, without most of the fat and without the vessels of the scalp."""
     pieces = stand_out(image, RULES)
+    progress.report(0.45, "Connecting the pieces of the vessels")
     found = None if pieces is None else connect(pieces, RULES, *by_shape(pieces, RULES))
     if pieces is None or found is None or not found.contrast:
         return None
+    progress.report(0.6, "Leaving out fat and the vessels of the scalp")
     everything = found.member.copy()
     # A vessel that is wider than a few voxels shows the full brightness of the blood. What is as wide and
     # much darker is fat, marrow or a vein with slow flow. Arteries that run through it belong to the same
@@ -166,7 +171,8 @@ def _bright_vessels(image: Image) -> Vessels | None:
 def _dark_and_alone(found: Vessels, dark: Bits, least: float = 50.0) -> Bits:
     """Wide dark pieces that hang on no bright artery, and the dark ones that touch them.
 
-    An aneurysm in which blood flows slowly is dark as well, but it hangs on a bright artery and stays.
+    An aneurysm in which blood flows slowly is dark as well, but it hangs on a bright artery and stays. What
+    this rule does was only seen on real scans. The images of the tests do not show it.
     """
     pieces, passes, bright = found.pieces, found.passes, 0.5 * found.contrast
     wide = found.member & dark & (found.radius > 1.0)
@@ -176,10 +182,10 @@ def _dark_and_alone(found: Vessels, dark: Bits, least: float = 50.0) -> Bits:
     volume = np.bincount(group, found.size * wide, minlength=count) * pieces.image.work.step**3
     alone = wide & (beside[group] < bright) & (volume[group] > least)
     alone |= dark & passes.beside(alone)
-    # Where nothing of a part is as bright as blood, the rest of it is no artery either
+    # Where nothing of a part is as bright as blood and most of it is such pieces, no artery is left in it
     best = np.zeros(count, np.float32)
     np.maximum.at(best, found.part[found.member], pieces.contrast[found.member])
-    return alone | ((found.share(alone) > 0) & (best < bright))[found.part]
+    return alone | ((found.share(alone) > 0.5) & (best < bright))[found.part]
 
 
 def _brightest_in(found: Vessels) -> float:
@@ -244,8 +250,10 @@ def _gray_beside(found: Vessels, wide: float = 6.0, height: float = 0.3) -> floa
 # --------------------------------------------------------------------------------------- the mask
 
 STRUCTURES = ("arteries",)
-IN_VESSELS = 0.5  # share of the brightest tissue; 0.99 and more on eight angiograms, 0.14 at most on others
-LIKE_SINUSES = 0.5  # share of the wide vessels near the skull; 0.35 at most in arteries, 0.7 in venograms
+IN_VESSELS = 0.5  # share of the brightest tissue; 0.97 and more on 17 angiograms, 0.26 at most on others
+# Share of the wide vessels near the skull: 0.35 at most on 17 angiograms, 0.46 where one was cut to the neck.
+# Simulated venograms had 0.64 and more with the sinuses alone, and 0.47 and more with other veins beside them
+LIKE_SINUSES = 0.5
 LEAST_ML = 0.3  # less than this is no tree of arteries
 MOST_ML, MOST_PARTS = 40.0, 50  # more is not arteries alone; 16 ml and 32 parts at most on 17 angiograms
 MOST_CONTRAST = 14.0  # how far blood is above the tissue, which counts as 1; 7.3 at most on 17 angiograms
@@ -265,9 +273,9 @@ SUPPRESSED = (
     "contrast angiogram. The method needs a time-of-flight angiogram, in which the brain is still visible."
 )
 TOO_MUCH = (
-    "Far more stands out in this image than arteries alone. This happens when the tissue around the vessels "
-    "was suppressed, for example by a subtraction. The method needs a time-of-flight angiogram, in which the "
-    "brain is still visible."
+    "Far more stands out in this image than arteries alone. This can happen when the tissue around the "
+    "vessels was suppressed, for example by a subtraction. The method needs a time-of-flight angiogram, in "
+    "which the brain is still visible."
 )
 NO_ANGIOGRAM = (
     "The brightest tissue in this image does not lie in vessels, so this does not look like an angiogram. "
@@ -275,8 +283,9 @@ NO_ANGIOGRAM = (
 )
 LOOKS_VENOUS = (
     "Most wide vessels in this image run close to the skull, as the venous sinuses do. It may be a venogram, "
-    "or there may be a malformation with large veins along the skull. This method is only made for arteries. "
-    "Mark the vessels by hand with Region growing and Threshold."
+    "or there may be a malformation with large veins along the skull. It can also be a small head, or an "
+    "image that shows mostly the neck. This method is only made for the arteries of a head. Mark the vessels "
+    "by hand with Region growing and Threshold."
 )
 
 
@@ -287,7 +296,7 @@ def segment_arteries(scan: Scan, collector: Collector, progress: Progress) -> No
     if image is None:
         return collector.skip("arteries", NO_HEAD)
     progress.report(0.25, "Comparing vessels with the tissue around them")
-    found = _bright_vessels(image)
+    found = _bright_vessels(image, progress)
     if found is None:
         return collector.skip("arteries", NO_VESSELS)
     progress.report(0.7, "Checking what the vessels are")
@@ -304,8 +313,9 @@ def segment_arteries(scan: Scan, collector: Collector, progress: Progress) -> No
     limitations = [
         "Shows what is as bright as blood that flows fast. Slow blood is missing. This can be most of a "
         "large aneurysm.",
-        "Small arteries are missing, and parts of larger ones can be missing as well. A vessel that is not "
-        f"in this mask may still be there. Vessels within about {SKIN:.0f} mm of the skin are left out.",
+        "Small arteries are missing, and parts of larger ones can be missing as well. Arteries on the "
+        "surface of the brain close to the skull are often missing. A vessel that is not in this mask may "
+        f"still be there. Most vessels within about {SKIN:.0f} mm of the skin are left out.",
         "Fat, bone marrow, the pituitary gland and veins with fast flow can be included. Bright clot or a "
         "fresh bleeding can be included as well.",
         "The border is halfway between the brightness of blood and of tissue. It is not the wall of the "
@@ -316,8 +326,8 @@ def segment_arteries(scan: Scan, collector: Collector, progress: Progress) -> No
         limitations.append(f"Slices of {thick:.1f} mm: more small vessels are missing than in thin slices.")
     if wide := _gray_beside(found):
         limitations.append(
-            f"In this scan, a gray area at least {wide:.0f} mm wide touches a marked artery. It can be slow "
-            "blood, as in an aneurysm, or other tissue. It is not in this mask."
+            f"In this scan, a gray area at least {math.floor(wide)} mm wide touches a marked artery. It can "
+            "be slow blood, as in an aneurysm, or other tissue. It is not in this mask."
         )
     collector.add(
         "arteries",

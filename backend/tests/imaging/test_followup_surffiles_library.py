@@ -913,7 +913,7 @@ def test_words_of_a_name_are_not_taken_for_more_than_they_say(tmp_path: Path) ->
     for name in names:
         _write(tmp_path / f"{name}.stl", ball)
     result = ingest([tmp_path / f"{name}.stl" for name in names], tmp_path / "work", deidentify=True)
-    assert [mesh.name for mesh in result.meshes] == ["Skull", "Skull", "Skull, estimated", "Skull"]
+    assert [mesh.name for mesh in result.meshes] == ["Skull", "Skull 2", "Skull, estimated", "Skull 3"]
 
 
 def test_a_mark_in_an_obj_file_is_about_the_triangles_behind_it(tmp_path: Path) -> None:

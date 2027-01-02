@@ -6,8 +6,8 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from fake_imaging import AFFINE, cuboid, image_file
-from support import EMPTY_PLAN
+from fake_imaging import AFFINE, cuboid, image_file, tract_file
+from support import EMPTY_PLAN, plan_with, tamper
 from test_followup_exports import built, report_of, showing
 from test_last_positions import (
     COARSE,
@@ -23,6 +23,8 @@ from test_last_positions import register as register_again
 from test_last_repairs import checks_of
 from test_review_exports_reports import Registered, export, file_name_of, registered
 
+from neuroptra.models import Series
+
 __all__ = ["registered"]  # a fixture
 
 ELSEWHERE = [[1, 0, 0, 5], [0, 1, 0, 6], [0, 0, 2, 7], [0, 0, 0, 1]]  # a grid that nothing else has
@@ -37,6 +39,81 @@ def beside(registered: Registered, seed: int = 3) -> str:
     series = registered.browser.series(registered.case, "FLAIR", seed=seed)["id"]
     assert place(registered, series) == (IDENTITY, True)
     return series
+
+
+# ---------------------------------------------------------------- the last images of a case
+
+PATH = {"name": "Entry", "points": [[1, 2, 3], [4, 5, 6]]}
+LINE = {"ac": [0, 1, 0], "pc": [0, -25, 0], "midline": [0, 0, 40]}
+WHAT = {
+    "a trajectory": plan_with({"id": "a", "trajectories": [PATH]}),
+    "a view": plan_with({"id": "a"}, viewpoints=[{"name": "From above"}]),
+    "the AC-PC line": plan_with({"id": "a"}, acpc=LINE),
+}
+
+
+@pytest.mark.parametrize("what", ["a model", "a tract", *WHAT, "an earlier revision"])
+def test_the_last_images_stay_as_long_as_something_is_positioned_by_them(registered, what):
+    """Others could be added once they are gone. Everything would lie in those, and nobody would be told."""
+    browser, case = registered.browser, registered.case
+    browser.delete(f"/series/{registered.moved}")
+    add_map(registered, registered.reference)  # no images that anything else could be placed by
+    if what == "a model":
+        path = f"/meshes/{browser.mesh(case, cuboid((0, 0, 0), (10, 10, 10)))['id']}"
+    elif what == "a tract":
+        [tract] = browser.upload(case, {"CST.npz": tract_file()})["result"]["tractogram_ids"]
+        path = f"/tractograms/{tract}"
+    else:
+        plan = browser.plan(case, WHAT.get(what, WHAT["a trajectory"]))
+        if what not in WHAT:  # it can be restored
+            plan = browser.put(f"/plans/{plan['id']}", {"revision": 1, "data": EMPTY_PLAN}, 200).json()
+        path = f"/plans/{plan['id']}?revision={plan['revision']}"
+    refused = browser.delete(f"/series/{registered.reference}", 409).json()
+    assert refused["code"] == "reference_in_use"
+    assert "the last one with images. Delete them first, or make a new case" in refused["detail"]
+    assert reference_of(registered) == registered.reference
+    browser.delete(path)
+    browser.delete(f"/series/{registered.reference}")
+    new = browser.series(case, "T1C", affine=ELSEWHERE, frame="7.7")["id"]
+    assert reference_of(registered) == new and place(registered, new) == (IDENTITY, True)
+
+
+def test_a_plan_that_nobody_can_read_holds_the_last_images_as_well(alice, rt):
+    """Its document is damaged, so nobody can tell whether it has positions. It can still be deleted."""
+    case = alice.case()
+    series = alice.series(case, "T1C")["id"]
+    plan = alice.plan(case, EMPTY_PLAN)
+    tamper(rt, "UPDATE plan_versions SET data = :data", data=b"damaged")
+    refused = alice.delete(f"/series/{series}", 409).json()
+    assert refused["code"] == "reference_in_use" and "plans" in refused["detail"]
+    alice.delete(f"/plans/{plan['id']}?revision=1")
+    alice.delete(f"/series/{series}")
+
+
+def test_what_an_earlier_version_noted_about_deleted_images_is_not_shown(alice, rt):
+    series = alice.series(alice.case(), "T1C")["id"]
+    with rt.db.write() as db:
+        row = db.get_one(Series, series)
+        row.details = {**row.details, "older_plans": ["a"], "same_world_as": ["b"]}
+    assert not {"older_plans", "same_world_as"} & alice.get(f"/series/{series}").json()["metadata"].keys()
+
+
+def test_a_wrong_scan_can_be_replaced_with_what_was_made_from_it(registered):
+    """The models that go with it do not stand in the way, and neither does a plan that was only begun."""
+    browser, case, wrong = registered.browser, registered.case, registered.reference
+    browser.delete(f"/series/{registered.moved}")
+    built(browser, registered.mask(wrong, "Tumor"))
+    plan = browser.plan(case, plan_with({"id": "a", "name": "Anatomy"}))
+    assert browser.delete(f"/series/{wrong}", 409).json()["code"] == "in_use"
+    browser.delete(f"/series/{wrong}?cascade=true")
+    right = browser.series(case, "T1C", affine=ELSEWHERE, frame="7.7")["id"]
+    assert reference_of(registered) == right
+    # A window that still shows the wrong one stores nothing for the new one
+    change = {"revision": 1, "data": WHAT["a trajectory"]}
+    path = f"/plans/{plan['id']}"
+    refused = browser.put(path, change | {"reference_series_id": wrong}, 409).json()
+    assert refused["code"] == "reference_changed"
+    browser.put(path, change | {"reference_series_id": right}, 200)
 
 
 # ------------------------------------------------------------- what takes over as the reference
@@ -78,6 +155,49 @@ def test_without_any_images_a_map_is_not_made_the_reference_series(registered):
     assert reference_of(registered) == new and browser.get(f"/series/{shown}").json()["id"] == shown
 
 
+def test_a_map_that_models_were_made_on_makes_way_for_no_other_images(registered):
+    """Without a reference series, the case world is that of the maps. Other images would define it anew."""
+    browser, case = registered.browser, registered.case
+    shown, other = add_map(registered, registered.moved), add_map(registered)
+    assert place(registered, shown)[0] != IDENTITY
+    for series in (registered.moved, registered.reference):
+        browser.delete(f"/series/{series}")
+    assert place(registered, shown) == (IDENTITY, True)  # as that of a reference series, which it can become
+    mesh = built(browser, registered.mask(shown, "Motor"))
+    showing(browser, case, mesh["current_version"])
+    # Its models would go with it, but not what the plan has positioned
+    refused = browser.delete(f"/series/{shown}?cascade=true", 409).json()
+    assert refused["code"] == "reference_in_use"
+    browser.delete(f"/series/{other}")
+    new = browser.series(case, "T1C", affine=ELSEWHERE, frame="7.7")["id"]
+    assert reference_of(registered) == shown and not place(registered, new)[1]
+    name = file_name_of(export(browser, case, {"mesh_version_id": mesh["current_version"]["id"]}))
+    assert name == "C-1 Motor.stl"
+
+
+def test_a_map_takes_over_from_another_one_in_the_same_place(registered):
+    """Both come from one study. Nothing else is in the case but the model of the second."""
+    browser, case = registered.browser, registered.case
+    first, second = add_map(registered, registered.reference), add_map(registered, registered.reference)
+    for series in (registered.moved, registered.reference):
+        browser.delete(f"/series/{series}")
+    mesh = built(browser, registered.mask(second, "Motor"))
+    browser.delete(f"/series/{first}")
+    assert place(registered, second) == (IDENTITY, True)
+    name = file_name_of(export(browser, case, {"mesh_version_id": mesh["current_version"]["id"]}))
+    assert name == "C-1 Motor.stl"
+    assert browser.delete(f"/series/{second}?cascade=true").status_code == 204
+
+
+def test_maps_are_not_taken_for_aligned_because_there_is_no_reference_series(registered):
+    """Two that were made in the space of the same images still lie right to each other without these."""
+    first, second = add_map(registered, registered.reference), add_map(registered, registered.reference)
+    other = add_map(registered)
+    for series in (registered.moved, registered.reference):
+        registered.browser.delete(f"/series/{series}")
+    assert [place(registered, item)[1] for item in (first, second, other)] == [True, True, False]
+
+
 def test_deleting_the_series_of_a_map_leaves_others_with_its_grid_in_place(registered):
     """The map has the voxels of the reference series, but belonged to the one that was registered."""
     browser, case = registered.browser, registered.case
@@ -114,15 +234,31 @@ def test_a_plan_is_stored_when_the_new_reference_series_lies_in_the_same_place(r
     flair = beside(registered)
     built(registered.browser, registered.mask(registered.reference, "Tumor"))
     choose(registered, flair)
-    plan = new_plan(registered, registered.reference)
-    assert plan["reference_series_id"] == flair
-    registered.browser.delete(f"/plans/{plan['id']}?revision=1")
-    # Also once the earlier one was moved by a registration of its own, or is gone
+    assert reference_of(registered) == flair
+    registered.browser.delete(f"/plans/{new_plan(registered, registered.reference)['id']}?revision=1")
+    # Not once a registration has moved the earlier one. What lies right on its images lies elsewhere now
     register_to(registered, registered.reference, flair)
     assert place(registered, registered.reference)[0] != IDENTITY
-    registered.browser.delete(f"/plans/{new_plan(registered, registered.reference)['id']}?revision=1")
+    assert new_plan(registered, registered.reference, 409)["code"] == "reference_changed"
     registered.browser.delete(f"/series/{registered.reference}?cascade=true")
-    assert new_plan(registered, registered.reference)["reference_series_id"] == flair
+    assert new_plan(registered, registered.reference, 409)["code"] == "reference_changed"
+
+
+def test_an_earlier_reference_series_leaves_the_world_with_the_one_that_took_over_from_it(registered):
+    """It was deleted before a registration moved that one. What was found on its images is displaced, too."""
+    browser, case, first = registered.browser, registered.case, registered.reference
+    second = browser.series(case, "FLAIR", seed=3, frame="1.1")["id"]
+    browser.delete(f"/series/{first}")
+    assert reference_of(registered) == second
+    third = beside(registered, seed=4)
+    choose(registered, third)
+    for former in (first, second):
+        browser.delete(f"/plans/{new_plan(registered, former)['id']}?revision=1")
+    register_to(registered, second, third)
+    for former in (first, second):
+        assert new_plan(registered, former, 409)["code"] == "reference_changed"
+    browser.delete(f"/series/{second}")
+    assert new_plan(registered, second, 409)["code"] == "reference_changed"
 
 
 def test_a_plan_is_stored_when_the_reference_series_was_replaced_by_one_in_the_same_place(registered):
@@ -134,15 +270,18 @@ def test_a_plan_is_stored_when_the_reference_series_was_replaced_by_one_in_the_s
     browser.delete(f"/series/{second}")
     assert reference_of(registered) == third
     for former in (registered.reference, second, third, None):
-        assert new_plan(registered, former)["reference_series_id"] == third
+        new_plan(registered, former)
     # How this is known is not shown to anybody
     assert not [key for key in browser.get(f"/series/{third}").json()["metadata"] if "world" in key]
 
 
-def test_a_plan_is_stored_when_all_images_are_gone(registered):
+def test_a_plan_is_refused_when_all_images_are_gone(registered):
+    """Somebody else has deleted them, and can add others. The window that is open still shows them."""
     for series in (registered.moved, registered.reference):
         registered.browser.delete(f"/series/{series}")
-    assert new_plan(registered, registered.reference)["reference_series_id"] is None
+    refused = new_plan(registered, registered.reference, 409)
+    assert refused["code"] == "reference_changed" and "images of this case were deleted" in refused["detail"]
+    new_plan(registered, None)
 
 
 @pytest.mark.parametrize("how", ["chosen", "deleted", "new"])
@@ -170,11 +309,8 @@ def test_a_plan_of_other_coordinates_is_neither_shown_nor_changed(registered, bo
     choose(registered, registered.moved)
     plan = new_plan(registered, registered.moved)
     path = f"/plans/{plan['id']}"
-    assert plan["reference_series_id"] == registered.moved
-    [listed] = bob.get(f"/cases/{case}/plans").json()
-    assert listed["reference_series_id"] == registered.moved
-    assert bob.get(path).json()["reference_series_id"] == registered.moved
-    assert bob.get(f"{path}?reference_series_id={registered.moved}").json()["id"] == plan["id"]
+    for query in ("", f"?reference_series_id={registered.moved}"):
+        assert bob.get(path + query).json()["id"] == plan["id"]
     unseen = bob.get(f"{path}?reference_series_id={registered.reference}", 409).json()
     assert unseen["code"] == "reference_changed" and "Open the case again" in unseen["detail"]
 
@@ -183,7 +319,7 @@ def test_a_plan_of_other_coordinates_is_neither_shown_nor_changed(registered, bo
     assert refused["code"] == "reference_changed" and "nothing was stored" in refused["detail"]
     assert bob.get(path).json()["revision"] == 1
     saved = bob.put(path, change | {"reference_series_id": registered.moved}, 200).json()
-    assert saved["revision"] == 2 and saved["reference_series_id"] == registered.moved
+    assert saved["revision"] == 2
     # A name has no position, and a client from before does not say what it has open
     bob.put(path, {"revision": 2, "name": "Other", "reference_series_id": registered.reference}, 200)
     bob.put(path, change | {"revision": 3}, 200)
@@ -213,94 +349,6 @@ def test_an_earlier_reference_series_does_not_hold_once_the_world_has_moved(regi
     assert browser.get(f"{path}?reference_series_id={former}", 409).json()["code"] == "reference_changed"
     change = {"revision": 1, "data": EMPTY_PLAN, "reference_series_id": former}
     assert browser.put(path, change, 409).json()["code"] == "reference_changed"
-
-
-# ----------------------------------------------------- new images in place of those that were deleted
-
-
-def renewed(registered: Registered, frame: str | None, same: bool) -> tuple[str, str]:
-    """A plan that is open while the only images are deleted and others added, and the new series."""
-    browser, case = registered.browser, registered.case
-    for series in (registered.moved, registered.reference):
-        browser.delete(f"/series/{series}")
-    only = browser.series(case, "T1C", frame=frame)["id"]
-    registered.reference = only
-    plan = new_plan(registered, only)["id"]
-    browser.delete(f"/series/{only}")
-    file = {"frame": frame} if same else {"frame": frame and "7.7", "affine": ELSEWHERE}
-    new = browser.series(case, "T1C", **file)["id"]
-    assert reference_of(registered) == new != only
-    return plan, new
-
-
-@pytest.mark.parametrize("frame", ["1.1", None])
-def test_a_plan_goes_on_when_the_same_file_was_imported_again(registered, frame):
-    """It was refused to the window that had it open, as if another reference series had been chosen."""
-    browser = registered.browser
-    plan, new = renewed(registered, frame, same=True)
-    change = {"revision": 1, "data": EMPTY_PLAN, "reference_series_id": registered.reference}
-    saved = browser.put(f"/plans/{plan}", change, 200).json()
-    assert saved["revision"] == 2 and saved["reference_series_id"] == new
-    shown = browser.get(f"/plans/{plan}?reference_series_id={registered.reference}").json()
-    assert shown["reference_series_id"] == new
-    assert new_plan(registered, registered.reference)["reference_series_id"] == new
-    # Also after it was done twice
-    browser.delete(f"/series/{new}")
-    last = browser.series(registered.case, "T1C", frame=frame)["id"]
-    assert browser.put(f"/plans/{plan}", change | {"revision": 2}, 200).json()["reference_series_id"] == last
-
-
-@pytest.mark.parametrize("frame", ["1.1", None])
-def test_a_plan_from_before_other_images_is_kept_and_told_apart(registered, frame):
-    """What is open is stored: it has the positions that the plan has. Nothing confirms that they fit."""
-    browser, case = registered.browser, registered.case
-    plan, new = renewed(registered, frame, same=False)
-    change = {"revision": 1, "data": EMPTY_PLAN, "reference_series_id": registered.reference}
-    saved = browser.put(f"/plans/{plan}", change, 200).json()
-    assert saved["revision"] == 2 and saved["reference_series_id"] is None
-    # A plan for the new images is none for that window, and that window makes none for them
-    fresh = new_plan(registered, new)
-    assert fresh["reference_series_id"] == new
-    refused = browser.put(f"/plans/{fresh['id']}", change, 409).json()
-    assert refused["code"] == "reference_changed"
-    assert new_plan(registered, registered.reference, 409)["code"] == "reference_changed"
-    browser.get(f"/plans/{plan}?reference_series_id={registered.reference}", 409)
-    # Whoever opens the older one on the new images is told, also in a copy of it
-    assert browser.get(f"/plans/{plan}?reference_series_id={new}").json()["reference_series_id"] is None
-    copies = [
-        browser.post(f"/plans/{plan}/{how}", {"name": how}, 201).json() for how in ("branch", "duplicate")
-    ]
-    listed = {item["id"]: item["reference_series_id"] for item in browser.get(f"/cases/{case}/plans").json()}
-    assert listed == {plan: None, fresh["id"]: new} | {item["id"]: None for item in copies}
-    # Another series in the same place changes nothing
-    second = browser.series(case, "FLAIR", seed=3, frame=frame and "7.7", affine=ELSEWHERE)["id"]
-    choose(registered, second)
-    assert browser.get(f"/plans/{plan}").json()["reference_series_id"] is None
-    assert browser.get(f"/plans/{fresh['id']}").json()["reference_series_id"] == second
-
-
-def test_a_report_says_that_its_plan_is_older_than_the_images(registered):
-    browser, case = registered.browser, registered.case
-    browser.delete(f"/series/{registered.moved}")
-    words = "The plan is older than the images of this case"
-    mesh = browser.mesh(case, cuboid((0, 0, 0), (10, 10, 10)), name="Tumor")
-    planned = showing(browser, case, mesh["current_version"])
-    assert words not in checks_of(report_of(planned))
-    browser.delete(f"/series/{registered.reference}")
-    assert words not in checks_of(report_of(planned))
-    browser.series(case, "T1C", affine=ELSEWHERE, frame="7.7")
-    assert words in checks_of(report_of(planned))
-    assert words not in checks_of(report_of(showing(browser, case, mesh["current_version"])))
-    copy = browser.post(f"/cases/{case}/duplicate", {"name": "Copy", "include_plans": True}, 201).json()
-    assert None in [item["reference_series_id"] for item in browser.get(f"/cases/{copy['id']}/plans").json()]
-
-
-def test_a_plan_from_before_there_were_any_images_is_no_older_than_they_are(alice):
-    """Nothing was deleted that it could have been made with."""
-    case = alice.case()
-    plan = alice.post(f"/cases/{case}/plans", {"name": "Plan", "data": EMPTY_PLAN}, 201).json()
-    series = alice.series(case, "T1C")["id"]
-    assert alice.get(f"/plans/{plan['id']}").json()["reference_series_id"] == series
 
 
 # ---------------------------------------------------------------- a map whose series was deleted

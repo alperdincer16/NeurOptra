@@ -83,6 +83,8 @@ export interface AuditEntry {
   case_id: string | null;
   ip: string | null;
   detail: Record<string, unknown>;
+  /** The names of those whom the details mention, by identifier */
+  people: Record<string, string>;
 }
 export interface OutboxEmail { id: string; to: string; subject: string; body: string; link: string | null; created_at: string }
 
@@ -196,6 +198,8 @@ export interface Series {
   acquisition_plane: 'axial' | 'coronal' | 'sagittal' | 'oblique' | 'isotropic';
   num_files: number;
   size_bytes: number;
+  /** What it takes of the storage, with its original files. `size_bytes` counts its voxels as they are in memory. */
+  stored_bytes: number;
   warnings: Warning[];
   deidentified: boolean;
   metadata: Record<string, unknown>;
@@ -560,8 +564,6 @@ export interface Plan {
   revision: number;
   stage_count: number;
   is_preferred: boolean;
-  /** That of the case when the server answered, which the positions in the plan belong to. Null if the case has no images, or if they came in place of those that the plan was made with. */
-  reference_series_id: string | null;
   created_by: PersonRef;
   created_at: string;
   updated_at: string;
@@ -588,6 +590,8 @@ export interface Share {
   user: PersonRef & { email: string };
   permission: 'view' | 'edit';
   expires_at: string | null;
+  /** The owner's institution does not allow access from outside, so this person has none */
+  blocked: boolean;
   created_at: string;
 }
 export interface Comment {

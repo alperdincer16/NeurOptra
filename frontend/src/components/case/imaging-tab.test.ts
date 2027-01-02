@@ -82,7 +82,7 @@ describe('an upload that is still open when the case is archived', () => {
 it('says of registrations that imported surfaces and fiber tracts do not follow', async () => {
   const head = {
     id: 'ct', case_id: 'c1', modality: 'CT', sequence: 'CT', sequence_source: 'header', description: 'Head', source_format: 'dicom', dims: [512, 512, 180], frames: 1, spacing: [0.5, 0.5, 1], dtype: 'int16', unit: 'HU',
-    acquisition_plane: 'axial', num_files: 180, size_bytes: 1000, warnings: [], deidentified: true, metadata: {}, derived_from: null, registration_id: null, created_at: '2026-01-05T08:00:00Z',
+    acquisition_plane: 'axial', num_files: 180, size_bytes: 1000, stored_bytes: 600, warnings: [], deidentified: true, metadata: {}, derived_from: null, registration_id: null, created_at: '2026-01-05T08:00:00Z',
     to_world: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
   } as unknown as Series;
   expect(await open(caseOf({ reference_series_id: 'ct' }), [], [head, { ...head, id: 'mr' }])).toMatch(/A registration aligns them\. .* Imported surfaces and fiber tracts stay where they are\./);

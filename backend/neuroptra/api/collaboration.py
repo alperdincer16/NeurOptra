@@ -52,7 +52,7 @@ def _terms(share: Share) -> dict[str, Any]:
 
 @router.get("/cases/{case_id}/shares", tags=["Sharing"])
 def list_shares(ctx: CaseView) -> list[ShareOut]:
-    return [sharing.present(share) for share in sharing.list_of(ctx.db, ctx.case.id)]
+    return [sharing.present(share, ctx.case.owner) for share in sharing.list_of(ctx.db, ctx.case.id)]
 
 
 @router.post("/cases/{case_id}/shares", status_code=201, tags=["Sharing"])
@@ -61,7 +61,7 @@ def share_case(body: ShareIn, ctx: CaseOwner) -> ShareGiven:
     share, new = sharing.grant(ctx.db, ctx.lock_case(), ctx.user, person_id, body)
     told = new and sharing.tell(ctx.rt, ctx.db, ctx.case, share)
     ctx.audit("share.created", "share", share.id, _terms(share))
-    return ShareGiven(**dict(sharing.present(share)), notified=told)
+    return ShareGiven(**dict(sharing.present(share, ctx.case.owner)), notified=told)
 
 
 @router.patch("/shares/{share_id}", tags=["Sharing"])
@@ -75,7 +75,7 @@ def update_share(body: SharePatch, ctx: ShareOwner) -> ShareOut:
         sharing.change_end(share, ctx.case, values["expires_at"])
     ctx.audit("share.updated", "share", share.id, _terms(share))
     ctx.db.flush()
-    return sharing.present(share)
+    return sharing.present(share, ctx.case.owner)
 
 
 @router.delete("/shares/{share_id}", status_code=204, tags=["Sharing"])

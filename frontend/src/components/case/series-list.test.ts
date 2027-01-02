@@ -13,7 +13,7 @@ const atScan: Matrix4Rows = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0,
 const moved: Matrix4Rows = [[1, 0, 0, 4.5], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
 const series = (to_world: Matrix4Rows): Series => ({
   id: 'ct', case_id: 'c1', modality: 'CT', sequence: 'CT', sequence_source: 'header', description: 'Head', source_format: 'dicom', dims: [512, 512, 180], frames: 1, spacing: [0.5, 0.5, 1], affine: atScan, to_world, dtype: 'int16', unit: 'HU',
-  intensity: { min: -1024, max: 3000, p01: -1000, p50: 0, p99: 1500 }, window: { center: 40, width: 80 }, acquisition_plane: 'axial', num_files: 180, size_bytes: 1000, warnings: [], deidentified: true, metadata: {}, derived_from: null,
+  intensity: { min: -1024, max: 3000, p01: -1000, p50: 0, p99: 1500 }, window: { center: 40, width: 80 }, acquisition_plane: 'axial', num_files: 180, size_bytes: 1000, stored_bytes: 600, warnings: [], deidentified: true, metadata: {}, derived_from: null,
   registration_id: null, created_at: '2026-01-05T08:00:00Z',
 });
 function menuOf(entry: Series, contains_phi = false) {
@@ -40,6 +40,15 @@ describe('a series that is not aligned with the reference', () => {
     expect(shown([series(atScan), copy])).toContain('Deformed by a registration that nobody has accepted.');
     expect(shown([series(atScan), copy])).not.toContain('Check whether it is aligned');
     expect(shown([series(atScan), apart])).toContain('Not aligned with the reference series.');
+  });
+});
+
+describe('the size of a series', () => {
+  it('is what it takes of the storage, as the case and the settings count it', () => {
+    const entry: Series = { ...series(atScan), size_bytes: 31 * 1024 ** 2, stored_bytes: 15 * 1024 ** 2 };
+    const text = textOf(createElement(SeriesList, { item: caseOf(), mayEdit: true, isOwner: true, series: [entry], onRegister: vi.fn() }));
+    expect(text).toContain('180 files, 15 MB stored');
+    expect(text).not.toContain('31 MB');
   });
 });
 

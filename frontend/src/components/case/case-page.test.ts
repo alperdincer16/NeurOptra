@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MenuItem } from '@/components/ui';
+import { ApiError } from '@/lib/api/client';
 import type { Case, Job, Upload } from '@/lib/api/types';
 import { loadResource } from '@/lib/resource';
 import { caseOf, entriesOf, modelOf, signIn, textOf } from '../page.fixtures';
@@ -9,9 +10,14 @@ import { CasePage } from './case-page';
 const menus = vi.hoisted((): MenuItem[][] => []);
 const place = vi.hoisted(() => ({ tab: null as string | null }));
 const interrupted = vi.hoisted(() => ({ uploads: [] as Upload[] }));
+/** What the last check of the case came back with. The answer before it stays in the store. */
+const check = vi.hoisted(() => ({ error: null as ApiError | null }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock('@/lib/url-state', () => ({ useUrlState: () => ({ get: () => place.tab, set: vi.fn() }) }));
-vi.mock('@/lib/resource', async (original) => (await import('../page.fixtures')).storeOnly(await original()));
+vi.mock('@/lib/resource', async (original) => {
+  const store = (await import('../page.fixtures')).storeOnly(await original());
+  return { ...store, useResource: (query: { key: string } | null) => ({ ...store.useResource(query as never), error: query?.key === '/cases/c1' ? check.error : null }) };
+});
 vi.mock('@/components/ui', async (original) => ({ ...(await original<object>()), Menu: ({ items }: { items: MenuItem[] }) => void menus.push(items) }));
 // They are looked up once the page is there.
 vi.mock('./upload-card', async (original) => ({ ...(await original<object>()), useInterruptedUploads: () => ({ ...interrupted, look: vi.fn(), drop: vi.fn() }) }));
@@ -33,7 +39,24 @@ async function open(item: Case, { tab = null, jobs = [] }: { tab?: string | null
 }
 
 beforeEach(() => signIn({ role: 'surgeon' }));
-afterEach(() => { interrupted.uploads = []; });
+afterEach(() => { interrupted.uploads = []; check.error = null; });
+
+describe('a case whose access ends while its page is open', () => {
+  const item = caseOf({ permission: 'edit' });
+
+  it('says that it is not available any more', async () => {
+    expect((await open(item)).text).toContain(item.name);
+    check.error = new ApiError(404, 'not_found', 'This case does not exist, or you do not have access to it.');
+    const { text } = await open(item);
+    expect(text).toContain('This case is not available It was deleted, or you do not have access to it.');
+    expect(text).not.toContain(item.name);
+  });
+
+  it('stays on the page when only the check failed', async () => {
+    check.error = new ApiError(0, 'network', 'The server could not be reached.');
+    expect((await open(item)).text).toContain(item.name);
+  });
+});
 
 describe('an archived case', () => {
   const archived = caseOf({ status: 'archived' });

@@ -10,7 +10,7 @@ import { formatCount, formatMeasure } from '@/lib/format';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { dist, isIdentity } from '@/lib/vec';
 import { hasSession, session } from '../session';
-import { placeNote, seriesBehind, tractNote, unalignedNote, type PlaceNote } from './alignment';
+import { placeNote, placesItself, seriesBehind, tractNote, unalignedNote, type PlaceNote } from './alignment';
 import { isLoose, tissueOf } from './anatomy';
 import { findMesh, fromImages, useCase } from './case';
 import { isEstimated, keptLabel, onSameSurfaces } from './kept';
@@ -208,8 +208,8 @@ function standing(id: string): { doubt: PlaceNote | null; series?: string | null
   if (tract) return { doubt: tractNote(tract), series: tract.outdated ? null : tract.series_id };
   const mesh = findMesh(id);
   if (!mesh) return { doubt: null };
-  // A piece speaks for itself once the structure that it was cut from is gone.
-  const source = fromImages(mesh) ?? mesh;
+  // A piece speaks for itself, and has to once the structure is gone that it was cut from.
+  const source = (!placesItself(mesh) && fromImages(mesh)) || mesh;
   // "Out of date" can also mean that only the mask has changed, which moves nothing.
   const doubt = source.left_behind ? placeNote(mesh, source, segmentations, series) : unalignedNote(source, segmentations, series);
   return { doubt, series: source.left_behind ? null : seriesBehind(source, segmentations) };

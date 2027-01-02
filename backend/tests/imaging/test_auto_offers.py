@@ -37,7 +37,8 @@ def test_vessels_on_ct_are_marked_by_hand(sequence, key):
 def test_veins_on_images_that_show_them_are_marked_by_hand(sequence, key):
     found = answers("MR", sequence)[key]
     assert not found.supported and (found.kind, found.yields) == ("manual", None) and not found.requires
-    assert "miss parts of the sinuses and take bright tissue beside them for a sinus" in found.reason
+    tried = "miss parts of the sinuses and take bright tissue beside them for a sinus"
+    assert ("No automatic method for veins has been tested" if sequence == "MRV" else tried) in found.reason
     assert found.reason.endswith(BY_HAND)
 
 

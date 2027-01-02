@@ -126,8 +126,9 @@ def _stl(geometry: MeshGeometry, space: Space, marks: Marks) -> bytes:
 
 def _stl_header(space: Space, marks: Marks) -> str:
     """As many whole marks as fit into 80 bytes. What says that a surface is in the wrong place is left out
-    last. Beside it, the name of the program makes room for the kind and for how the surface was made, and
-    the unit for the kind and for an estimate. What the file is for makes room for an estimate alone.
+    last. Beside it or for an estimate, the name of the program makes room for the kind and for how the
+    surface was made, and the unit for the kind and for an estimate. What the file is for makes room for an
+    estimate alone.
 
     It must not begin with "solid", which would mark a text file.
     """
@@ -135,8 +136,8 @@ def _stl_header(space: Space, marks: Marks) -> str:
     short = whole.partition(", ")[2]
     bare = short.partition("; ")[2]
     shorter = [short, short.removesuffix("; UNIT=mm"), bare, bare.removesuffix("; UNIT=mm")]
-    heads = [whole, *shorter] if PLACE & marks.keys() else [whole]
     estimate = "estimated" in marks.get("SOURCE", "")
+    heads = [whole, *shorter] if PLACE & marks.keys() or estimate else [whole]
     fitting = {head: _that_fit(marks, 80 - len(head)) for head in heads}
 
     def worth(head: str) -> tuple[bool, ...]:

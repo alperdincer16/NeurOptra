@@ -156,6 +156,8 @@ class Operation:
     type: str = ""
     id: str = ""
     changes: tuple[Change, ...] = ()
+    # Mesh ids with the versions that were set by hand before it. None is the reconstruction
+    chosen: tuple[tuple[str, str | None], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +195,7 @@ class Step:
     objects: list[Placed] = field(default_factory=list)
     shows_solid: bool = False  # of a planned implant or corridor, also of one from an earlier step
     follows: int = 0  # the number of the first step before this one that is out of date
+    based_on: str = ""  # the id of the step that it was made from
 
     @property
     def doubt(self) -> str:
@@ -258,6 +261,7 @@ def read(data: Data, cavities: Collection[str] = ()) -> PlanContent:
             kind=label,
             notes=_paragraphs(stage.get("notes")),
             outdated=_is_outdated(stages, number - 1),
+            based_on=_text(next(iter(_objects([stage.get("based_on")])), {}).get("stage_id")),
         )
         for item in _objects(stage.get("measurements")):
             if _is_new(seen, item, _SHOWN):
@@ -624,6 +628,11 @@ def _operation(item: Data, step: Step) -> Operation:
         ),
         created=tuple(change["mesh_id"] for change in changes if not change.get("before_version_id")),
         removed=tuple(change["mesh_id"] for change in changes if not change.get("after_version_id")),
+        chosen=tuple(
+            (str(mark.get("mesh_id")), _text(mark.get("version_id")) or None)
+            for mark in _objects(item.get("hand"))
+            if mark.get("reconstruction") is True or mark.get("version_id")
+        ),
         placed=tuple(
             (str(mark.get("mesh_id")), mark["transform"])
             for mark in _objects(item.get("hand"))

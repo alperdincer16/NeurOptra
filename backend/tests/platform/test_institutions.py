@@ -228,13 +228,19 @@ def test_sharing_outside_the_institution(world, home, admin, bob):
     refusal = owner.post(f"/cases/{case}/shares", body, 403).json()
     assert refusal["code"] == "external_sharing_disabled"
     settings_of(admin, allow_external_sharing=True)
-    owner.share(case, bob)
+    assert not owner.share(case, bob)["blocked"]
     bob.get(f"/cases/{case}")
     # The policy applies to shares that exist already
     settings_of(admin, allow_external_sharing=False)
     bob.get(f"/cases/{case}", 404)
     assert bob.get("/cases").json()["total"] == 0
     colleague.get(f"/cases/{case}")
+    # The list of the people with access says so, to everybody who sees it
+    for reader in (owner, colleague):
+        found = {
+            item["user"]["email"]: item["blocked"] for item in reader.get(f"/cases/{case}/shares").json()
+        }
+        assert found == {"colleague@example.org": False, "bob@example.org": True}
 
 
 def test_shares_end_within_the_limit(world, home, admin):

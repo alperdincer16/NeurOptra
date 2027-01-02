@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Container
 from itertools import pairwise
 
 from neuroptra.imaging.types import Sequence_
@@ -98,7 +99,11 @@ _FORMAT = re.compile(
 _T1 = _any(r"\bt1\w*", r"mprage|\bmp\s?rage\b|\bmp2rage\b", r"bravo|spgr\b|\bvibe\b|\btfl(?:3?d)?\b")
 _T2 = re.compile(r"\bt2\w*")
 _FLAIR = re.compile(r"flair|\bt2f\b|\bdark\s?fluid\b")
-_VENOUS = r"(?:ven(?:o|ous|en)|veins|vein(?!\sof\b))"  # the vein of Galen is the name of a malformation
+# The vein of Galen is the name of a malformation, and a name can say that the veins were suppressed
+_VENOUS = (
+    r"(?<!\bno\s)(?<!\bsat\s)(?<!\bohne\s)(?<!\bwithout\s)(?:ven(?:o|ous|en)|veins|vein(?!\sof\b))"
+    r"(?!\s(?:sat\b|satur|suppr))"
+)
 _FLOW = r"(?:tof|pca?|mra|phase\scontrast|(?<!chol)angio(?!ma)\w*)"
 _RULES: tuple[tuple[re.Pattern[str], Sequence_], ...] = (
     # Calculated from the diffusion coefficient, but not one: bright where that is low
@@ -241,35 +246,66 @@ _VOCABULARY = (
     "venous delayed phase mag magnitude head brain skull neck spine cervical thoracic lumbar sacral sacrum",
     "orbit orbits iac pituitary sella bone soft tissue standard std sharp smooth thin thick helical volume",
     "vol recon reformat mpr mip subtraction derived map high low res resolution hr dose and mask seg",
-    "segmentation label labels left right hippocampus thalamus caudate putamen pallidum amygdala cortex",
-    "nucleus stn gpi gpe vim cst ica mca aca pca basilar vertebral artery arteries vein veins nerve tract",
-    "tracts sinus clivus core necrosis necrotic enhancing nonenhancing cavity resection hematoma aneurysm",
-    "meningioma glioma excision of previous removed excluded excluding excludes exclude excl minus defect",
-    "cyst burr hole",
-    "metastasis schwannoma plate screw implant electrode catheter shunt craniotomy ventricle ventricles",
-    "cerebellum brainstem vertebra vertebrae disc cord canal tumor tumour edema oedema angio carotid",
+    "segmentation label labels left right links rechts angio",
+    "excision of previous removed excluded excluding excludes exclude excl minus defect burr hole",
+    "plate screw implant electrode catheter shunt craniotomy",
     "chest thorax lung abdomen liver pelvis body whole kernel atten attenuation corrected correction",
     "stent stents stenting coil coils coiling embolization embolisation clip clips clipping bypass biopsy",
     "treatment therapy intervention evd trauma",
-    # Parts of the head, as masks and models are called
-    "frontal parietal temporal occipital insula insular lobe lobes gyrus gyri sulcus condyle condyles",
-    "petrous mastoid sphenoid ethmoid maxillary mandible maxilla zygomatic flap sigmoid cavernous",
-    "superior inferior links rechts",
-    "anterior posterior medial lateral middle falx tentorium dura scalp skin muscle optic chiasm facial",
-    "trigeminal pons midbrain medulla fossa foramen csf lesion lesions",
     # What a functional series, a calibration or a stored screen shows
     "resting rest state task motor sensory language visual auditory verb generation finger tapping",
     "fingertapping naming memory calibration calib asset hardi screen save report field",
     "region regions interest roi rois",
 )
-_SAFE_WORDS = frozenset(word for line in _VOCABULARY for word in line.split())
+# What masks, models and fiber tracts are called: parts of the head, and findings in it
+_PARTS = (
+    "hippocampus thalamus caudate putamen pallidum amygdala cortex nucleus stn gpi gpe vim cst ica mca aca",
+    "pca basilar vertebral artery arteries carotid vein veins nerve tract tracts sinus sinuses clivus core",
+    "necrosis necrotic enhancing nonenhancing cavity resection hematoma aneurysm meningioma glioma cyst",
+    "metastasis schwannoma ventricle ventricles cerebellum brainstem vertebra vertebrae disc cord canal",
+    "tumor tumour edema oedema ii iii vii viii",
+    "frontal parietal temporal occipital insula insular lobe lobes gyrus gyri sulcus condyle condyles",
+    "petrous mastoid sphenoid ethmoid maxillary mandible maxilla zygomatic flap sigmoid cavernous",
+    "superior inferior straight",
+    "anterior posterior medial lateral middle falx tentorium dura scalp skin muscle optic chiasm facial",
+    "trigeminal pons midbrain medulla fossa foramen csf lesion lesions",
+    # Fiber tracts, and areas that functional series show
+    "corticospinal corticobulbar corticopontine pyramidal thalamocortical thalamic arcuate fasciculus",
+    "fasciculi longitudinal uncinate cingulum cingulate corpus callosum fornix commissure aslant lemniscus",
+    "dentatorubrothalamic cerebellar cerebral peduncle peduncles internal external capsule slf ilf ifof iffo",
+    "cbt mlf drt drtt fiber fibers fibre fibres bundle bundles tractography premotor somatosensory speech",
+    "sma precentral postcentral central prefrontal activation area areas",
+    # Vessels and small parts
+    "pica aica sca acom acomm pcom pcomm ophthalmic choroidal communicating perforator perforators",
+    "lenticulostriate pericallosal callosomarginal sylvian jugular torcula vessel vessels hippocampal",
+    "subthalamic accumbens vermis tonsil tonsils tectum pineal gland stalk infundibulum oculomotor trochlear",
+    "abducens vestibulocochlear cochlea cochlear labyrinth glossopharyngeal vagus hypoglossal clinoid eye",
+    "eyes choroid plexus aqueduct third fourth cistern cisterns meninges meningeal",
+    # Findings
+    "avm avms avf davf nidus fistula malformation malformations cavernoma cavernomas abscess abscesses",
+    "hemorrhage hemorrhages haemorrhage haematoma infarct infarction stroke ischemia ischemic gliosis gbm",
+    "glioblastoma astrocytoma oligodendroglioma ependymoma medulloblastoma craniopharyngioma adenoma",
+    "macroadenoma microadenoma neurinoma epidermoid dermoid lipoma hemangioblastoma hemangioma lymphoma",
+    "metastases meningiomas gliomas tumors tumours cysts cystic arachnoid colloid dural subdural epidural",
+    "extradural subarachnoid intraventricular residual recurrent recurrence remnant calcification",
+    "calcifications peritumoral perilesional trajectory margin eloquent",
+)
+_PART_WORDS = frozenset(word for line in _PARTS for word in line.split())
+_SAFE_WORDS = _PART_WORDS.union(word for line in _VOCABULARY for word in line.split())
+_NEGATIONS = frozenset({"no", "not", "non", "without", "wo", "minus"})
 # They join two words and say nothing when one of these was left out
 _JOINING = frozenset({"of", "and"})
+_BESIDE_A_SIDE = r"(?:af|uf|or|cc|ba|va|cn|m1|s1)"  # a tract, a vessel, an area, or the initials of somebody
+_A_SIDE = r"(?:left|right|links|rechts|lh|rh|lt|rt|l|r)"
 # These words can be names of people as well. Beside the other one they are not
 _SAFE_PAIRS = re.compile(
     r"(?:frontal|temporal|occipital|anterior|posterior|inferior) horns?|(?:gray|grey|white) matter"
-    r"|(?:left|right|motor|finger) (?:hand|foot|arm|leg)|(?:hand|foot|arm|leg) (?:motor|tapping|area)"
+    r"|(?:left|right|motor|finger) (?:hand|foot|arm|leg)|(?:hand|foot|arm|leg) (?:motor|tapping|area|knob)"
+    r"|[ms]1 (?:hand|foot|arm|leg|face)|(?:broca|wernicke)(?:'?s)? area"
+    r"|(?:slf|cn|nerve) (?:i{1,3}|i?v|vi{1,3}|ix|xi{0,2})"
+    rf"|{_BESIDE_A_SIDE} {_A_SIDE}|{_A_SIDE} {_BESIDE_A_SIDE}"
 )
+_DIRECTION = re.compile(r"sagittal|transverse", re.IGNORECASE)
 _SAFE_PATTERN = re.compile(r"\d+\.\d+|\d+(?:\.\d+)?mm|b\d{1,4}|\d{1,3}dir|[zt]stat\d{0,3}|[zt]map")
 _SEPARATORS = re.compile(
     r"[\s_/,;:()\[\]\\=]+|(?<![0-9])\.|\.(?![0-9])|(?<=[A-Za-z0-9])-(?=[A-Za-z0-9])|(?<=[a-z])(?=\+c\b)",
@@ -407,6 +443,32 @@ def clean_description(text: str) -> str:
     while kept[0].lower() in _JOINING:
         kept.pop(0)
     return " ".join(kept)
+
+
+def numbered(name: str, taken: Container[str]) -> str:
+    """The name, with the next free number behind it if it is taken: "Tumor 2", "Label 1 (2)"."""
+    form = "{} ({})" if name[-1:].isdigit() else "{} {}"
+    number, free = 1, name
+    while free in taken:
+        number += 1
+        free = form.format(name, number)
+    return free
+
+
+def parts_in(text: str) -> list[str]:
+    """The words of a name that say which part of the head or which finding it is, in their order.
+
+    There are none if the name says that one of them is not meant: "no enhancing core".
+    """
+    words = clean_description(text).split()
+    found = []
+    for before, word, then in zip(["", *words], words, [*words[1:], ""], strict=False):
+        sinus = _DIRECTION.fullmatch(word) and then.lower().startswith("sinus")  # else a slice lies that way
+        if word.lower() in _PART_WORDS or sinus:
+            if before.lower() in _NEGATIONS:
+                return []
+            found.append(word)
+    return found
 
 
 def _parts(word: str) -> list[str]:

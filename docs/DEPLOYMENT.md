@@ -73,6 +73,7 @@ four busy cores, so the times are longer than on a free machine:
 | Cranial demonstration case: 5 series, 13 structures with models | 1.0 GB | 65 s |
 | Import of a head CT, 512 × 512 × 600 voxels, 315 MB | 2.3 GB, of which 0.5 GB decrypted files | 42 s |
 | Eight structures with models from this CT | 4.1 GB | 14 min |
+| Arteries from an MR angiogram, 652 × 768 × 168 voxels | 1.9 GB | 1 min |
 | Rigid registration of an MRI with this CT | 3.3 GB | 33 s |
 | Deformable registration of the same images | 2.2 GB while it ran | Stopped after 10 min, not finished |
 
@@ -162,7 +163,7 @@ files as the next section, which explains them step by step.
 
 **You need**
 
-- A server of its own with Ubuntu 22.04 or 24.04 or Debian 12 or 13 and access as root: 4 or more processor
+- A server of its own with Ubuntu 22.04, 24.04 or 26.04 or Debian 12 or 13 and access as root: 4 or more processor
   cores, 16 GB of memory (8 are enough for smaller images), 100 GB of disk. Take the plain system, without a
   panel such as cPanel or Plesk and without a prepared website, because these use the ports 80 and 443. Ordinary
   web hosting cannot run NeurOptra, and neither can a server that is itself a container (OpenVZ, LXC).
@@ -425,9 +426,11 @@ After=network-online.target postgresql.service redis-server.service
 User=neuroptra
 UMask=0077
 EnvironmentFile=/etc/neuroptra/neuroptra.env
+Environment=MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=1048576 MALLOC_TRIM_THRESHOLD_=67108864
 WorkingDirectory=/var/lib/neuroptra
 ExecStart=/opt/neuroptra/venv/bin/uvicorn neuroptra.main:app --host 127.0.0.1 --port 8000 --workers 2 \
-    --no-server-header --no-proxy-headers --timeout-keep-alive 75 --timeout-graceful-shutdown 20
+    --no-server-header --no-proxy-headers --timeout-worker-healthcheck 120 --timeout-keep-alive 75 \
+    --timeout-graceful-shutdown 20
 Restart=on-failure
 TimeoutStopSec=45
 NoNewPrivileges=yes
@@ -440,7 +443,8 @@ ReadWritePaths=/var/lib/neuroptra /run/neuroptra-work
 WantedBy=multi-user.target
 ```
 
-The worker is the same with these lines. `KillMode=mixed` lets a running job finish when the service
+The line with `MALLOC` belongs to both services: with it, a process gives the memory of large images back to the
+server. The worker is the same with these lines. `KillMode=mixed` lets a running job finish when the service
 stops. Without the three options that begin with `--without`, a worker never ends if Redis was stopped before it:
 
 ```ini
@@ -701,8 +705,8 @@ institution, retention and the automatic sign-out.
   for the members of the institution on the page **Administration**, in the menu of the member (**Remove
   second factor**). The command is for accounts without an institution, and for an administrator when there
   is no other one.
-- Too many failed sign-ins lock an account for up to 15 minutes. The lock ends by itself, and choosing a
-  new password by mail works meanwhile.
+- Too many wrong passwords lock an account for up to 15 minutes. The lock ends by itself, and choosing a
+  new password by mail works meanwhile. After too many wrong codes of the second factor, only waiting helps.
 
 ## Email
 
@@ -1035,10 +1039,12 @@ With the files in `deploy/`, on one machine with 4 cores and 16 GB:
 - The installation with one command on an empty server with Ubuntu 24.04 (a container with systemd that stands for
   one): the questions, Docker, the certificate, the administrator, the timers. The certificate came from a test
   authority that speaks the language of Let's Encrypt, not from Let's Encrypt itself.
-- Updates on that server. One that works, and then those that cannot be built, do not start, change the tables and do
-  not start, are older than the database, have a mistake in the settings of nginx, or find the disk full. In each of
-  these cases the earlier version ran again with its data, also with encrypted backups, and also after everything was
-  killed in the middle of the update or while it was going back.
+- The same with Debian 13 and Ubuntu 26.04: the installation with one order of a certificate, a backup, an update, a
+  restart of the server, and the command once more to add a mail server and a certificate of one's own.
+- Updates on the server with Ubuntu 24.04. One that works, and then those that cannot be built, do not start, change
+  the tables and do not start, are older than the database, have a mistake in the settings of nginx, or find the disk
+  full. In each of these cases the earlier version ran again with its data, also with encrypted backups, and also after
+  everything was killed in the middle of the update or while it was going back.
 - On the same server: the weekly rebuild, also with a newer Docker, a restart of Docker and of the server, a newer
   certificate of one's own, `neuroptra restore` with an encrypted backup, and the same with a wrong key.
 - Building both images and starting everything from nothing. Accounts with a second factor, uploads of up
@@ -1062,4 +1068,4 @@ Not tested:
 - PostgreSQL in other versions than 16, Python in other versions than 3.13.
 - An upgrade from an earlier release: this is the first one. Updates were tried with changed copies of it.
 - The service files for an installation without containers were only checked for mistakes in their syntax.
-- The installation with one command on Debian and on Ubuntu 22.04.
+- The installation with one command on Debian 12 and on Ubuntu 22.04.

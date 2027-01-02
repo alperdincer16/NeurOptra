@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from fake_imaging import AFFINE, image_file
 from sqlalchemy import select
+from support import plan_with
 
 from neuroptra import engine
 from neuroptra.jobs.handlers.ingest import without_names
@@ -46,7 +47,8 @@ def test_a_series_of_unknown_place_does_not_become_the_reference_under_models(
     if positioned == "model":
         alice.mesh(case)
     else:
-        alice.plan(case)
+        path = {"name": "Entry", "points": [[0, 0, 0], [10, 0, 0]]}
+        alice.plan(case, plan_with({"id": "a", "trajectories": [path]}))
     refusal = alice.patch(f"/cases/{case}", {"reference_series_id": ct}, 409).json()
     assert refusal["code"] == "reference_in_use"
     assert alice.get(f"/cases/{case}").json()["reference_series_id"] == mr
@@ -54,6 +56,7 @@ def test_a_series_of_unknown_place_does_not_become_the_reference_under_models(
 
 def test_a_series_of_unknown_place_may_become_the_reference_of_an_empty_case(alice, two_examinations):
     case, mr, ct = two_examinations
+    alice.plan(case)  # one that was only begun has nothing that it would displace
     alice.patch(f"/cases/{case}", {"reference_series_id": ct})
     assert alice.get(f"/cases/{case}").json()["reference_series_id"] == ct
     assert "unregistered" not in _warnings(alice, ct) and "unregistered" in _warnings(alice, mr)

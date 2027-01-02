@@ -316,6 +316,7 @@ def test_an_account_is_locked_after_five_failures(world):
             browser.post("/auth/login", wrong, 401)
         refusal = browser.post("/auth/login", wrong, 429)
         assert refusal.json()["code"] == "locked"
+        assert refusal.json()["detail"].endswith("minutes, or reset your password.")
         assert 0 < int(refusal.headers["retry-after"]) <= 15 * 60 + 1
     # Not even the right password helps now, and trying does not make it longer
     browser.post("/auth/login", {"email": "ada@example.org", "password": PASSWORD}, 429)
@@ -337,7 +338,8 @@ def test_an_address_is_locked_after_trying_many_accounts(world):
     browser = world.anonymous()
     for number in range(30):
         browser.post("/auth/login", {"email": f"p{number}@example.org", "password": "wrong"}, 401)
-    browser.post("/auth/login", {"email": "ada@example.org", "password": PASSWORD}, 429)
+    refusal = browser.post("/auth/login", {"email": "ada@example.org", "password": PASSWORD}, 429)
+    assert refusal.json()["detail"].endswith(" minutes.")  # another password would not help
     elsewhere = world.anonymous()
     elsewhere.http._transport.client = ("198.51.100.4", 1)
     elsewhere.sign_in("ada@example.org")
@@ -449,7 +451,11 @@ def test_codes_cannot_be_guessed(world):
     browser.sign_in("ada@example.org")
     for _ in range(5):
         browser.post("/auth/mfa", {"code": "000000"}, 422)
-    assert browser.post("/auth/mfa", {"code": code_of(secret)}, 429).json()["code"] == "locked"
+    refusal = browser.post("/auth/mfa", {"code": code_of(secret)}, 429).json()
+    assert refusal["code"] == "locked"
+    # A new password does not end this, so it is not recommended
+    assert refusal["detail"].startswith("Too many failed attempts. Try again in 15 minute")
+    assert "password" not in refusal["detail"]
 
 
 def test_turning_the_second_factor_off(world):

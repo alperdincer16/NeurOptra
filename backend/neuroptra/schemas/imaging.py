@@ -65,6 +65,7 @@ class SeriesOut(Model):
     acquisition_plane: Literal["axial", "coronal", "sagittal", "oblique", "isotropic"]
     num_files: int
     size_bytes: int
+    stored_bytes: int  # what it takes of the storage, with the original files
     warnings: list[Warning_]
     deidentified: bool
     metadata: dict[str, Any]

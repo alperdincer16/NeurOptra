@@ -658,7 +658,8 @@ def test_the_advice_of_a_refused_reference_leads_to_it(registered, what):
     browser, case = registered.browser, registered.case
     wanted = {"reference_series_id": registered.moved}
     if what == "plan":
-        browser.plan(case)
+        path = {"name": "Entry", "points": [[0, 0, 0], [10, 0, 0]]}
+        browser.plan(case, plan_with({"id": "a", "trajectories": [path]}))
     else:
         name, data = ("m.npmg", encode_npmg(cuboid())) if what == "model" else ("t.npz", tract_file())
         browser.upload(case, {name: data}, reference_series_id=registered.reference)

@@ -718,6 +718,36 @@ describe('a small remnant of a tumor', () => {
   });
 });
 
+describe('a tumor that was aspirated in several places', () => {
+  it('is left with the rim that was chosen where these places run into each other', async () => {
+    const strokes: [Vec3, Vec3][] = [[[-8, -2, 3], [4, 5, -6]], [[6, -4, 2], [-3, 6, 4]], [[0, 7, -3], [2, -8, 5]], [[-4, 0, -7], [7, 2, 6]]];
+    let left = icosphere(20, 24);
+    const taken: MeshData[] = [];
+    for (const [a, b] of strokes) {
+      const [part] = (await removeTools([left], [{ kind: 'capsule', a, b, radius: 5 }])).parts as { mesh: MeshData; removed: MeshData }[];
+      taken.push(part.removed);
+      left = part.mesh;
+    }
+    /** What lies in the outer `rimMm` of the ball and in none of the strokes, counted */
+    const expected = (rimMm: number): number => {
+      let count = 0;
+      for (let x = -19.6; x < 20; x += 0.8) for (let y = -19.6; y < 20; y += 0.8) for (let z = -19.6; z < 20; z += 0.8) {
+        const r = Math.hypot(x, y, z);
+        if (r < 20 && r > 20 - rimMm && strokes.every((stroke) => nearestOnPath(stroke, [x, y, z]).distance > 5)) count++;
+      }
+      return count * 0.8 ** 3;
+    };
+    let cavity = mergeMeshes(taken);
+    for (const rimMm of [5, 2]) {
+      const { mesh, core, apart } = await debulk(left, rimMm, [cavity]);
+      expect(apart, `${rimMm} mm`).toEqual([]);
+      expect(enclosedVolume(mesh)! / expected(rimMm), `${rimMm} mm`).toBeCloseTo(1, 1);
+      left = mesh;
+      cavity = mergeMeshes([cavity, core]);
+    }
+  });
+});
+
 describe('the rim of a tumor in two parts that touch', () => {
   // A rim of 15 mm around a core of 9 mm that fills it: one tumor, in which the wall between both is no outside
   const ring = mergeMeshes([icosphere(15, 24), flipped(icosphere(9, 16))]);

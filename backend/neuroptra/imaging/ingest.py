@@ -26,10 +26,14 @@ from neuroptra.imaging.dicom_read import read_dicom
 from neuroptra.imaging.dicom_seg import read_segmentation
 from neuroptra.imaging.geometry import canonicalize, plane_of, spacing_of
 from neuroptra.imaging.masks import (
+    Guess,
     LabelMap,
+    Piece,
+    about_guess,
     display_name,
     fit,
     is_mask,
+    listed,
     read_label_map,
     read_legend,
     stem_of,
@@ -40,6 +44,7 @@ from neuroptra.imaging.naming import (
     clean_description,
     method_from_text,
     names_ct_angiography,
+    numbered,
     sequence_from_text,
     without_phase,
 )
@@ -62,6 +67,8 @@ from neuroptra.imaging.types import (
     DataWarning,
     GridReference,
     ImagingError,
+    ImportedMesh,
+    ImportedTractogram,
     IngestOptions,
     IngestResult,
     Progress,
@@ -81,6 +88,8 @@ _REASONS: dict[Kind, str] = {
     "picture": "Pictures are not medical images: they carry no position or scale.",
     "unknown": "The file is not in a format NeurOptra reads.",
 }
+_VIEWER = "Not medical images: a viewer program and what belongs to it."
+_DOCUMENTS = (".pdf", ".doc", ".docx", ".rtf", ".odt")
 _INDEX = "This is only the index of a disc, without images. Upload the folder with the images."
 _CUT_STL = "The STL file is incomplete or damaged: its length does not fit the number of its triangles."
 # Nobody knows of these files or misses them. The page does not send them either (frontend/src/lib/files.ts)
@@ -109,6 +118,10 @@ _BELOW = re.compile(
 )
 
 
+# What something is called when none of the words in its name is known
+_NAMELESS = re.compile(r"Imported (?:mask|model|tracts)\b")
+
+
 @dataclass(slots=True)
 class Ingested(IngestResult):
     """The result, and the input file behind each path in it, also behind a cleaned copy.
@@ -131,10 +144,26 @@ class _Job:
     label_maps: list[tuple[InputFile, Callable[[], LabelMap]]] = field(default_factory=list)  # read last
     used: set[Path] = field(default_factory=set)
     unfit: dict[Path, str] = field(default_factory=dict)  # gradient tables that were read, and why not used
+    guesses: dict[Guess, list[str]] = field(default_factory=dict)  # names of the masks that were put there
+    unclear: list[str] = field(default_factory=list)  # names that say little since their words were removed
     copies: int = 0
 
     def reject(self, item: InputFile, reason: str) -> None:
         self.result.rejected.append(Refused(item.name, reason, [item]))
+
+    def tell_apart(self, items: Sequence[Piece | ImportedMesh | ImportedTractogram], known: set[str]) -> None:
+        """Gives a number to those with a name that is among the ``known`` ones of this upload.
+
+        Different names become equal when only known words are kept of them.
+        """
+        if not self.options.deidentify:
+            return
+        for item in items:
+            name = item.name
+            item.name = numbered(name, known)
+            known.add(item.name)
+            if item.name != name or _NAMELESS.match(name):
+                self.unclear.append(item.name)
 
     def copy_path(self, item: InputFile, extension: str, prefix: str = "image") -> Path:
         """A new neutral file name for a cleaned copy."""
@@ -175,6 +204,8 @@ def ingest_files(
     progress.report(0.9, "Matching masks to their series")
     for item, read in job.label_maps:
         _guard(job, item, partial(_add_masks, job, read))
+    job.result.warnings += [about_guess(guess, names) for guess, names in job.guesses.items()]
+    _warn_about_names(job)
     _warn_about_faces(job)
     _name_leftovers(job)
     progress.report(1.0, "Finishing the import")
@@ -271,26 +302,36 @@ def _name_leftovers(job: _Job) -> None:
             lines += [Refused(item.name, reason, [item]) for item in items]
         else:
             lines.append(Refused(f"{len(items):,} {extension} files", reason, items))
-    program = any(item.name.lower().endswith((".exe", ".dll")) for item in clutter)
-    if program and len(others) + len(clutter) > 1:
-        lines.append(
-            _counted(others + clutter, "Not medical images: a viewer program and what belongs to it.")
+    for packed in (False, True):  # a program in an archive tells nothing of what was chosen beside it
+        lines += _of_no_use(
+            [item for item in others if item.packed is packed],
+            [item for item in clutter if item.packed is packed],
         )
-    elif len(others) > _LISTED:
-        lines.append(_counted(others + clutter, "The files are not in a format NeurOptra reads."))
-    else:
-        lines += [
-            Refused(item.name, _REASONS["unknown" if item.path.stat().st_size else "empty"], [item])
-            for item in others
-        ]
-        # What comes along in an archive is not worth a line of its own. What somebody chose is
-        chosen = [item for item in clutter if not item.packed]
-        if len(chosen) <= _LISTED:
-            lines += [Refused(item.name, _LEFT_OUT, [item]) for item in chosen]
-            clutter = [item for item in clutter if item.packed]
-        if clutter:
-            lines.append(_counted(clutter, _LEFT_OUT))
     job.result.rejected += _condensed(lines)
+
+
+def _of_no_use(others: list[InputFile], clutter: list[InputFile]) -> list[Refused]:
+    """The lines on files that are in no known format, and on those that are no image or model for sure.
+
+    Either all of them came in an archive, or none.
+    """
+    everything = others + clutter
+    if len(everything) > 1 and any(item.name.lower().endswith((".exe", ".dll")) for item in clutter):
+        kinds: dict[bool, list[InputFile]] = {False: [], True: []}
+        for item in everything:
+            kinds[item.name.lower().endswith(_DOCUMENTS)].append(item)
+        documents = [_counted(kinds[True], _LEFT_OUT)] if kinds[True] else []  # one can be a report
+        return [_counted(kinds[False], _VIEWER), *documents]
+    if len(others) > _LISTED:
+        return [_counted(everything, "The files are not in a format NeurOptra reads.")]
+    lines = [
+        Refused(item.name, _REASONS["unknown" if item.path.stat().st_size else "empty"], [item])
+        for item in others
+    ]
+    # What comes along in an archive is not worth a line of its own. What somebody chose is
+    if len(clutter) <= _LISTED and not any(item.packed for item in clutter):
+        return lines + [Refused(item.name, _LEFT_OUT, [item]) for item in clutter]
+    return [*lines, _counted(clutter, _LEFT_OUT)]
 
 
 def _counted(items: list[InputFile], reason: str) -> Refused:
@@ -639,8 +680,15 @@ def _preserve(job: _Job, raw: RawImage) -> list[Path]:
 def _add_masks(job: _Job, read: Callable[[], LabelMap]) -> None:
     """Attaches masks to their series, once all series of the upload are known."""
     label_map = read()
-    job.result.masks += fit(label_map, job.references, job.options.preferred_reference, job.result.volumes)
-    job.result.warnings += label_map.warnings
+    job.tell_apart(label_map.pieces, {item.mask.name for item in job.result.masks})
+    found = fit(label_map, job.references, job.options.preferred_reference, job.result.volumes)
+    job.result.masks += found
+    if label_map.guess is None:
+        job.result.warnings += label_map.warnings
+    else:  # said once for all masks that were put onto the same image
+        job.guesses.setdefault(label_map.guess, []).extend(item.mask.name for item in found)
+        said = about_guess(label_map.guess)
+        job.result.warnings += [note for note in label_map.warnings if note != said]
 
 
 # ----------------------------------------------------------------------- surfaces and tractograms
@@ -663,6 +711,7 @@ def _read_surfaces(job: _Job, progress: Progress) -> None:
         def read(item: InputFile = item, kind: MeshKind = kind) -> None:
             meshes, used = read_meshes(item, kind, job.partners, job.options, job.references or volumes)
             job.used.update(used)
+            job.tell_apart(meshes, {mesh.name for mesh in job.result.meshes})
             if job.options.deidentify:
                 extension = ".glb" if kind == "gltf" else f".{kind}"
                 copy = job.copy_path(item, extension, "model")
@@ -681,6 +730,7 @@ def _read_tractograms(job: _Job, progress: Progress) -> None:
 
         def read(item: InputFile = item) -> None:
             tractogram = read_tractogram(item, job.options.deidentify)
+            job.tell_apart([tractogram], {other.name for other in job.result.tractograms})
             if job.options.deidentify:
                 copy = job.copy_path(item, f".{tractogram.source_format}", "tracts")
                 scrub_tractogram(tractogram, item.path, copy)
@@ -691,6 +741,16 @@ def _read_tractograms(job: _Job, progress: Progress) -> None:
 
 
 # ----------------------------------------------------------------------------------- general
+
+
+def _warn_about_names(job: _Job) -> None:
+    if job.unclear:
+        text = (
+            "Only words that NeurOptra knows were kept of the names of files and structures, because a name "
+            f"can identify a patient. These say little now: {listed(job.unclear)}. Compare them with your "
+            "files and rename them."
+        )
+        job.result.warnings.append(DataWarning("names_shortened", "info", text))
 
 
 def _warn_about_faces(job: _Job) -> None:

@@ -295,7 +295,7 @@ def test_a_joined_file_says_when_it_mixes_original_and_simulated_surfaces(models
     joined = models.export(models.original, models.opened, models.nerve, combined=True)
     assert re.fullmatch(r"NP-0042 models_partly_estimated_partly_simulated_\d{6}\.stl", file_name_of(joined))
     header = stl_header(joined.content)
-    assert header == "NeurOptra, research only; SPACE=RAS; UNIT=mm; KIND=original+simulated"
+    assert header == "research only; SPACE=RAS; UNIT=mm; KIND=original+simulated; SOURCE=estimated+"
 
     ply = models.export(models.original, models.opened, models.nerve, combined=True, format="ply")
     assert b"comment KIND=original+simulated; SOURCE=automated+estimated; STATE=" in ply.content[:400]

@@ -54,6 +54,15 @@ NOT_NAMED = (
     "No series was named for the imported {}, so nothing tells whether they lie in the right place. Upload "
     "these files again and choose the series that they belong to."
 )
+# Notes that images of a series are missing, were left out, or may stand in the wrong volume
+_ABOUT_IMAGES = {
+    "fewer_images",
+    "series_in_parts",
+    "incomplete_frames",
+    "extra_images",
+    "uncertain_frames",
+    "unexplained_images",
+}
 # Files that say nothing of the images they were made from, see looksLikeMesh and looksLikeTract of the page
 _OF_A_SERIES = {".stl", ".obj", ".ply", ".gltf", ".glb", ".trk", ".tck"}
 T = TypeVar("T")
@@ -396,6 +405,9 @@ class _Import:
                 self._note(placement.follow(series, chosen, rows))
         for note in placement.place_new(rows):
             self._note(note)
+        if rows and not _in_one_place(placement):
+            builds.unname(db, case.id)
+            tracts.unname(db, case.id)
         self._note(self._about_places(placement, chosen))
         if chosen is not None and asked:
             self._warn_about_frame(placement, chosen, maps)
@@ -435,25 +447,25 @@ class _Import:
         what = " and ".join(name for name, items in kinds if items)
         if not what:
             return None
-        known = placement.aligned()
         if chosen is not None:
-            missing = chosen.id not in known
+            missing = chosen.id not in placement.aligned()
             return DataWarning("unregistered", "warning", NO_PLACE.format(what)) if missing else None
         # Where all series lie in one place, it makes no difference to which of them they belong
-        series = placement.series.values()
-        if all(item.id in known and same_matrix(item.to_world, IDENTITY) for item in series):
+        if placement.series and _in_one_place(placement):
             return None
-        unnamed = {builds.PLACED_WITH: {builds.UNNAMED: True}}
+        # Images that were there when the upload began can have been deleted since
+        had_images = bool(placement.series or self.known)
+        why = builds.UNNAMED if had_images else builds.BEFORE_IMAGES
         for mesh in self.meshes:
-            mesh.version.quality = {**mesh.version.quality, **unnamed}
+            mesh.version.quality = {**mesh.version.quality, builds.PLACED_WITH: {why: True}}
         for tract in self.tractograms:
-            tract.row.length_mm = {**tract.row.length_mm, **unnamed}
-        return DataWarning("unregistered", "warning", NOT_NAMED.format(what))
+            tract.row.length_mm = {**tract.row.length_mm, builds.PLACED_WITH: {why: True}}
+        return DataWarning("unregistered", "warning", NOT_NAMED.format(what)) if had_images else None
 
     def _about_faults(self) -> DataWarning | None:
         """The notes on a series stand in the list of series. Nobody looks there after a check mark."""
         faulty = sum(
-            any(note["severity"] == "error" or note["code"] == "fewer_images" for note in item.row.warnings)
+            any(note["severity"] == "error" or note["code"] in _ABOUT_IMAGES for note in item.row.warnings)
             for item in self.images
         )
         if not faulty:
@@ -464,8 +476,8 @@ class _Import:
             else f"{faulty} imported series have serious notes"
         )
         text = (
-            f"{what}, for example that images are missing or that left and right are not known. Read the "
-            "notes in the list of series before you use the images."
+            f"{what}, for example that images are missing or were left out, or that left and right are not "
+            "known. Read the notes in the list of series before you use the images."
         )
         return DataWarning("series_faults", "warning", text)
 
@@ -505,6 +517,16 @@ def _moved(points: npt.NDArray[np.float32], world: npt.NDArray[np.float64] | Non
     if world is None:
         return points
     return np.asarray(points @ world[:3, :3].T + world[:3, 3], dtype=np.float32)
+
+
+def _in_one_place(placement: Placement) -> bool:
+    """Whether all series of a case lie where the reference series does."""
+    known = placement.aligned()
+    return all(
+        item.id in known and same_matrix(item.to_world, IDENTITY)
+        for item in placement.series.values()
+        if not placement.is_unreviewed_copy(item)
+    )
 
 
 def _reference(series: Series, placement: Placement) -> GridReference:

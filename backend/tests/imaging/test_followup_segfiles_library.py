@@ -1127,7 +1127,7 @@ def test_what_a_segment_is_survives_a_name_that_does_not_tell(
     found = ingest([path], tmp_path / "work", [_known(volume)], deidentify=deidentify).masks
     assert [item.mask.structure for item in found] == list(names.values())
     if deidentify:  # the words are not known, so only what is known of the structure is shown
-        shown = ["Tumor", "Peritumoral edema", "Arteries", "Segment 4", "Tumor"]
+        shown = ["Tumor", "Peritumoral edema", "Arteries", "Segment 4", "Tumor 2"]
         assert [item.mask.name for item in found] == shown[: len(names)]
     else:
         assert [item.mask.name for item in found] == list(names)

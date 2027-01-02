@@ -45,36 +45,33 @@ class Lockout:
     def _key(self, account: str) -> str:
         return self._keys.mac("login-attempts", account.encode())
 
-    def begin(self, account: str, ip: str | None) -> None:
-        """Counts an attempt. Raises 429 when the account or the address has used up its share."""
+    def begin(self, account: str, ip: str | None, *, codes: bool = False) -> None:
+        """Counts an attempt. Raises 429 when the account or the address has used up its share.
+
+        ``codes``: the attempt is one with a code of the second factor. Those have a count of their own.
+        """
         now = clock.utcnow()
         attempt = LoginAttempt(account=self._key(account), ip=_origin(ip), created_at=now)
         with self._db.write() as db:
             db.execute(delete(LoginAttempt).where(LoginAttempt.created_at <= now - self._window))
             db.add(attempt)
         with self._db.write() as db:
-            retry_at = max(
-                (
-                    until
-                    for column, value, limit in (
-                        (LoginAttempt.account, attempt.account, self._per_account),
-                        (LoginAttempt.ip, attempt.ip, self._per_address),
-                    )
-                    if (until := self._locked_until(db, column == value, limit, now)) is not None
-                ),
-                default=None,
-            )
+            of_account = LoginAttempt.account == attempt.account
+            by_account = self._locked_until(db, of_account, self._per_account, now)
+            by_address = self._locked_until(db, LoginAttempt.ip == attempt.ip, self._per_address, now)
+            retry_at = max((end for end in (by_account, by_address) if end is not None), default=None)
             if retry_at is None:
                 return
             # Attempts during a lock do not prolong it
             db.execute(delete(LoginAttempt).where(LoginAttempt.id == attempt.id))
         seconds = max(1, int((retry_at - now).total_seconds()) + 1)
         minutes = (seconds + 59) // 60
+        # A new password only ends the count of wrong passwords for the account
+        other = ", or reset your password." if by_address is None and not codes else "."
         raise ApiError(
             429,
             "locked",
-            f"Too many failed attempts. Try again in {minutes} minute{'s' if minutes > 1 else ''}, "
-            "or reset your password.",
+            f"Too many failed attempts. Try again in {minutes} minute{'s' if minutes > 1 else ''}{other}",
             headers={"Retry-After": str(seconds)},
         )
 

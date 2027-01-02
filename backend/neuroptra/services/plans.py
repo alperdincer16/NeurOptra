@@ -173,6 +173,27 @@ def stages_of(data: Data) -> list[Data]:
     return _objects(data.get("stages"))
 
 
+def _holds_position(data: Data) -> bool:
+    """Whether anything in the plan lies somewhere in the images. In one that was only begun, nothing does."""
+    placed = any(stage.get(name) for stage in stages_of(data) for name in STAGE_LISTS)
+    return placed or bool(data.get("viewpoints") or data.get("acpc"))
+
+
+def hold_positions(db: Session, case_id: str) -> bool:
+    """Whether that is so for a plan of the case, or for an earlier revision of one, which can be restored."""
+    of = PlanVersion
+    query = select(of.plan_id, of.revision).join(Plan, Plan.id == of.plan_id).where(Plan.case_id == case_id)
+    for plan_id, revision_ in db.execute(query.order_by(of.revision.desc())).all():
+        # One at a time, as each can be large
+        document = select(of.data).where(of.plan_id == plan_id, of.revision == revision_)
+        try:
+            if _holds_position(unpack(db.scalars(document).one())):
+                return True
+        except (zlib.error, ValueError):  # nobody can tell what a damaged document holds
+            return True
+    return False
+
+
 def version_references(data: Data) -> set[str]:
     """Every mesh version the plan refers to, including the steps of its operations."""
     found: set[Any] = set()
@@ -364,7 +385,7 @@ def prefer(db: Session, plan: Plan, preferred: bool) -> None:
     plan.is_preferred = preferred
 
 
-def present(plan: Plan, reference_series_id: str | None, data: Data | None = None) -> PlanOut:
+def present(plan: Plan, data: Data | None = None) -> PlanOut:
     return PlanOut(
         id=plan.id,
         case_id=plan.case_id,
@@ -376,7 +397,6 @@ def present(plan: Plan, reference_series_id: str | None, data: Data | None = Non
         revision=plan.revision,
         stage_count=plan.stage_count,
         is_preferred=plan.is_preferred,
-        reference_series_id=reference_series_id,
         created_by=PersonRef(id=plan.author.id, full_name=plan.author.full_name),
         created_at=plan.created_at,
         updated_at=plan.updated_at,

@@ -167,7 +167,8 @@ Everybody else gets 403 `admin_only`, and 404 on the routes that name a member o
 | GET | /institution/audit.csv | CSV |
 
 `AuditEntry = {id, created_at, user: {id, email, full_name}|null, action, resource_type, resource_id,
-case_id, ip, detail: object}`. Entries never contain patient names or file contents.
+case_id, ip, detail: object, people: {[id]: name}}`. `people` has the names of the users whose ids stand in `detail`, also
+of those who have left. Entries never contain patient names or file contents.
 
 ### Development mail outbox
 
@@ -259,7 +260,9 @@ reference_series_id?: string, mesh_space: "auto"|"RAS"|"LPS" = "auto", mesh_unit
   in it and their voxel grids differ.
 * If no series is named for a mask, the import takes the one that its file names, else one with the same voxel grid, else
   one that shows the place of the mask. Where several fit and nothing says that they are of one examination, it prefers
-  one of the same upload and gives the warning `several_series_fit`. The file is rejected with the reason if they are of
+  one of the same upload, and among those with the same voxels the one that would become the reference series. The
+  warning `several_series_fit` then names the series and all masks that were put onto it, `warning` if the choice decides
+  where they lie in the case, else `info`. The file is rejected with the reason if they are of
   several examinations and none of them came with the mask, or those that did are of several as well. If no image fits,
   the mask is stored on a grid of its own (`metadata.role` `label_map`, section 6). A file that does not say how the
   patient lies in it is rejected, unless exactly one image of the same upload does not say it either and has the same
@@ -274,8 +277,13 @@ reference_series_id?: string, mesh_space: "auto"|"RAS"|"LPS" = "auto", mesh_unit
 * The warning `unregistered` of an import says that nothing confirms where its surfaces or fiber tracts lie: as `warning`
   because the series that was named for them is not aligned with the reference series, as `info` because none was named
   and at least one series of the case was moved or is not aligned with the reference series.
-* The warning `series_faults` says how many of the imported series have a note of the severity `error`, or the note that
-  the series may be incomplete (`fewer_images`). The notes themselves are in `warnings` of the series.
+* The warning `series_faults` says how many of the imported series have a note of the severity `error`, or a note that
+  images are missing, were left out, or may stand in the wrong volume (`fewer_images`, `series_in_parts`,
+  `incomplete_frames`, `extra_images`, `uncertain_frames`, `unexplained_images`). The notes themselves are in `warnings`
+  of the series.
+* When names are removed (`deidentify`), masks, models and tracts of one upload whose names became equal get a number,
+  and one without a known word is called "Imported mask", "Imported model" or "Imported tracts". The note
+  `names_shortened` (`info`) lists both.
 * A full disk or a lack of memory during the import is not the fault of a file: the job fails, and the uploaded
   files are kept for another try.
 
@@ -318,8 +326,11 @@ files is not known; these archives then hold at least one of them.
 description, source_format: "dicom"|"nifti"|"nrrd"|"derived", dims: [nx,ny,nz], frames: int, spacing: [sx,sy,sz],
 affine, to_world, dtype, unit: string, intensity: {min, max, p01, p50, p99},
 window: {center, width}, acquisition_plane: "axial"|"coronal"|"sagittal"|"oblique"|"isotropic",
-num_files, size_bytes, warnings: Warning[], deidentified: bool, metadata: object,
+num_files, size_bytes, stored_bytes, warnings: Warning[], deidentified: bool, metadata: object,
 derived_from: string|null, registration_id: string|null, created_at}`
+
+`size_bytes` is what the voxels take uncompressed. `stored_bytes` is what the series takes of the storage: its compressed
+voxels and its original files.
 
 `Sequence`: `T1` `T1C` `T2` `FLAIR` `DWI` `ADC` `SWI` `CT` `CTA` `MRA` `MRV` `DTI` `FMRI` `PD` `OTHER`
 
@@ -738,7 +749,7 @@ with `_estimated` or `_simulated` where that is so, and each name occurs once in
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | /cases/{id}/shares | `[{id, user: {id, email, full_name}, permission, expires_at, created_at}]`, for everybody who sees the case |
+| GET | /cases/{id}/shares | `[{id, user: {id, email, full_name}, permission, expires_at, blocked, created_at}]`, for everybody who sees the case. `blocked`: the institution of the owner does not allow access from outside, so this person has none |
 | POST | /cases/{id}/shares | owner only. `{email, permission: "view"\|"edit", expires_at?}` → 201; changes the share if this person has one. The grantee must be a verified user (404 `no_such_user`); outside the owner's institution only if its settings allow it (403 `external_sharing_disabled`). After 20 of these refusals within an hour 429 `too_many_attempts` with `Retry-After`. A wrong `expires_at` is refused before the address is looked up. The answer is the share with `notified`: whether an email went out. It goes out for a new share, not for a changed one, names the email address of the owner and nothing about the case, and is limited to one a day for the same case and person and to five a day from one owner to one person. Without a mail server nobody is notified |
 | PATCH / DELETE | /shares/{id} | PATCH `{permission?, expires_at?}`, owner only. DELETE: the owner, or the person it was given to |
 | GET / POST | /cases/{id}/comments | `Comment = {id, user: {id, full_name}, body, anchor: {plan_id?, stage_id?, point?: [x,y,z]}\|null, resolved, created_at}` |

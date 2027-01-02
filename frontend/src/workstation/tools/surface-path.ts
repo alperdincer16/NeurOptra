@@ -69,7 +69,7 @@ export function follow(meshId: string, points: Vec3[], closed: boolean, spacing 
     if (side >= 0) return nearest.point;
     const last = out[out.length - 1];
     const [ahead, behind] = surface.facing(p, normal);
-    const above = side < -0.5 ? ahead.filter((q) => dist(p, q) < length / 4) : [];
+    const above = side < -0.2 ? ahead.filter((q) => dist(p, q) < length / 4) : [];
     return (above.length ? above : [nearest.point, ...ahead, ...behind]).reduce((best, q) => (dist(q, last) < dist(best, last) ? q : best));
   };
   for (let i = 1; i < list.length; i++) {
@@ -126,18 +126,21 @@ function untangled(outline: Vec3[], up: Vec3): Vec3[] | null {
 }
 
 /** Of the map inside an outline, a surface that closes covers all but this share */
-const OPEN = 0.005;
+const OPEN = 0.01;
 /** No furrow is deeper. A surface that goes on further has found a narrow way into another part of the structure */
 export const DEEP_MM = 60;
 /** As seen from so far below, the fence around an outline goes straight down */
 const FAR_MM = 1000;
-/** A fence that comes together soon cuts furrows off. The surface has to end this close to the outline */
-const NEAR_MM = 5;
-/** More than this share of an outline lies below other parts of the structure only where it runs around it */
-const BELOW = 0.25;
+/**
+ * More than this share of an outline lies below other parts of the structure only where it runs around
+ * it, like a ring around a neck. Gyri hang over as well, but there the surface lies within the outline
+ * and not beside it: its normals agree with the axis by more than `BESIDE`.
+ */
+const BELOW = { brain: 0.25, other: 0.05 };
+const BESIDE = 0.35;
 /** Roofs of cavities look more than 30 degrees downwards. Less than this share of a surface is its uneven edge */
 const ROOF = -0.5;
-const SPECK = 0.02;
+const SPECK = 0.005;
 
 /** Why the area of a surface inside an outline cannot be told */
 export type Across = 'open' | 'deep' | 'folded' | 'ring';
@@ -169,15 +172,17 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
   const middle = centroid(local);
   // Square to the outline, on the side where it was drawn. The walls of furrows would turn the mean of the normals aside.
   const spanned = around(local);
-  if (!(norm(spanned) > 0.01)) return null;
+  if (!(norm(spanned) > 2)) return null; // less than 1 mm²: a line drawn there and back
   const axis = normalize(scale(spanned, Math.sign(dot(spanned, centroid(outwards))) || 1));
   const reach = Math.max(...local.map((p) => dist(p, middle)));
-  const isBelow = (p: Vec3, i: number): boolean => {
+  const isBelow = ({ point }: { point: Vec3 }, i: number): boolean => {
     // Just inside, also at a sharp edge
-    const leaves = surface.leaves(along(lerp(transformPoint(surface.toLocal, p), middle, 0.001), outwards[i], -0.05), axis, reach);
+    const leaves = surface.leaves(along(lerp(transformPoint(surface.toLocal, point), middle, 0.001), outwards[i], -0.05), axis, reach);
     return !leaves.length || !leaves.every(Boolean);
   };
-  if (outline.filter(isBelow).length > outline.length * BELOW) return { outline, across: 'ring' };
+  const tissue = tissueOf(findMesh(meshId)?.structure ?? '');
+  const below = hits.filter(isBelow).length / hits.length;
+  if (tissue === 'brain' ? below > BELOW.brain && dot(centroid(outwards), axis) < BESIDE : below > BELOW.other) return { outline, across: 'ring' };
 
   // Everything is looked at from the point below, where a fence is a line and a straight edge stays straight.
   const x = perpendicular(axis);
@@ -238,7 +243,9 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
       const corners = [0, 1, 2].map((k) => vertex(indices[f * 3 + k]));
       const within = corners.filter((_, k) => isInside(indices[f * 3 + k])).length;
       const mid = centroid(corners);
-      if (depth === FAR_MM ? height(mid) < lowest - DEEP_MM : within < 3 && !isNear(mid, NEAR_MM)) return { areaMm2, closes: false, deep: depth === FAR_MM, roofMm2 };
+      // A fence that comes together soon must not cut furrows off: it may meet the surface at the outline only.
+      const isTooFar = (): boolean => within < 3 && !isNear(mid, Math.max(...corners.map((p, k) => dist(p, corners[(k + 1) % 3]))) + 1);
+      if (depth === FAR_MM ? height(mid) < lowest - DEEP_MM : isTooFar()) return { areaMm2, closes: false, deep: depth === FAR_MM, roofMm2 };
       const [size, onMap] = parts.get(f)!;
       areaMm2 += size;
       covered += onMap;
@@ -254,7 +261,7 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
   const straight = fenced(FAR_MM);
   const view = straight.closes ? straight : fenced(norm(spanned) / pathLength([...local, local[0]]) - lowest);
   if (!view.closes) return { outline, across: straight.deep ? 'deep' : 'open' };
-  const hasCavities = ['skin', 'bone', 'dura'].includes(tissueOf(findMesh(meshId)?.structure ?? ''));
+  const hasCavities = ['skin', 'bone', 'dura'].includes(tissue);
   return hasCavities && view.roofMm2 > view.areaMm2 * SPECK ? { outline, across: 'folded' } : { outline, areaMm2: view.areaMm2 };
 }
 export const SURFACE_PATHS = { follow, patch };

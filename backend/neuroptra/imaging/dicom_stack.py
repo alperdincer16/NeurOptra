@@ -229,7 +229,7 @@ def _unmixed(frames: list[Frame], name: str) -> list[tuple[list[Frame], str]]:
 def _given_between(frames: list[Frame]) -> bool:
     """Whether the contrast agent was given between two scans. Otherwise some headers of one lack it."""
     parts = [[frame for frame in frames if _has_agent(frame) == agent] for agent in (False, True)]
-    return all(parts) and _are_two_scans(parts, (_seconds,))
+    return all(parts) and _are_two_scans(parts, (_seconds, _trigger_seconds))
 
 
 def _are_two_scans(parts: list[list[Frame]], clocks: Sequence[Callable[[Frame], float | None]]) -> bool:
@@ -483,6 +483,11 @@ def _joins_two(volume: list[Frame]) -> bool:
     The images reach one end of it and go on from the other one, in a second scan or with contrast agent.
     """
     numbered = None if _begin_a_volume(volume, len(volume)) else _by_number(list(enumerate(volume)))
+    if numbered is None and _begin_within([volume]):  # every second slice first, numbered as they were taken
+        return any(
+            all(halves) and _are_two_scans(halves, (_seconds, _trigger_seconds))
+            for halves in (_halves(volume, first) for first in (1, 0))
+        )
     if numbered is None or len(set(numbered.values())) != 2:
         return False
     parts: dict[int, list[Frame]] = {}
@@ -493,10 +498,21 @@ def _joins_two(volume: list[Frame]) -> bool:
         return False
     place = {id(frame): n for n, frame in enumerate(volume)}
     places = {number: [place[id(frame)] for frame in part] for number, part in parts.items()}
-    if _step(volume) > 1 and not _apart(places):  # one of two kinds of images of a scan in two packages
+    step, begun = _step(volume), min(frame.turn for frame in volume) - 1
+    # One of two kinds of images of a scan in two packages, unless the numbers begin within a volume
+    if step > 1 and begun // step % len(volume) == 0 and not _apart(places):
         return False
     agents = [{_has_agent(frame) for frame in part} for part in (first, second)]
     return agents == [{False}, {True}] or _are_two_scans([first, second], (_seconds, _trigger_seconds))
+
+
+def _halves(volume: list[Frame], first: int) -> tuple[list[Frame], list[Frame]]:
+    """The images before and after the last end of a volume in their numbers, which count from ``first``."""
+    numbers = [(frame.turn - first) // len(volume) for frame in volume]
+    before, last = [], []
+    for frame, number in zip(volume, numbers, strict=True):
+        (last if number == max(numbers) else before).append(frame)
+    return before, last
 
 
 def _hold_an_agent_in_part(volumes: list[list[Frame]]) -> bool:
@@ -507,22 +523,31 @@ def _hold_an_agent_in_part(volumes: list[list[Frame]]) -> bool:
     """
     if len(volumes) > 1 and _are_complete([frame for volume in volumes for frame in volume]):
         return False
-    for volume in volumes:
+    numbers = [{frame.acquisition for frame in volume} for volume in volumes]
+    for volume, own in zip(volumes, numbers, strict=True):
         given = [_has_agent(frame) for frame in volume]
         if len(set(given)) == 1:
             continue
-        taken = [(time, frame.turn) for frame in volume if (time := _seconds(frame)) is not None]
-        if len(taken) < len(volume):
-            return True
-        parts = [
-            [time for (time, _), one in zip(taken, given, strict=True) if one == agent]
-            for agent in (False, True)
-        ]
-        before, after = sorted(parts, key=min)
-        turns = [turn for _, turn in sorted(taken)]
-        # Two times alone are those of two parts, and not of the images
-        whole = _are_complete(volume) and turns == sorted(turns) and len({*before, *after}) > 2
-        if min(after) > max(before) and not whole:
+        others = [number for number in numbers if number is not own]
+        if others and len(own) == 1 and None not in own and all(own.isdisjoint(other) for other in others):
+            continue  # the scanner has counted the scans, and this is one of them
+        timed = False
+        for clock in (_seconds, _trigger_seconds):
+            taken = [(time, frame.turn) for frame in volume if (time := clock(frame)) is not None]
+            if len(taken) < len(volume):
+                continue
+            timed = True
+            parts = [
+                [time for (time, _), one in zip(taken, given, strict=True) if one == agent]
+                for agent in (False, True)
+            ]
+            before, after = sorted(parts, key=min)
+            turns = [turn for _, turn in sorted(taken)]
+            # Two times alone are those of two parts, and not of the images
+            whole = _are_complete(volume) and turns == sorted(turns) and len({*before, *after}) > 2
+            if min(after) > max(before) and not whole:
+                return True
+        if not timed:
             return True
     return False
 
@@ -623,8 +648,9 @@ def _are_shifted(sets: list[list[Frame]]) -> bool:
     marks: list[_Mark] = [_acquisition, _index]
     # Times are often rounded to seconds, so that the end of a volume shares one with the start of the next
     numbered = None if _are_complete(images) else _numbered(sets)
-    if not _are_complete(images) and (numbered is None or not _are_parts(numbered, sets)):
-        marks += [_trigger, _moment]
+    if not _are_complete(images):
+        told = numbered is None or not _are_parts(numbered, sets)
+        marks += [mark for mark in (_trigger, _moment) if told or _of_volumes(images, mark)]
     for mark in marks:
         found: dict[Hashable, list[tuple[int, int]]] = {}
         for number, volume in enumerate(sets):
@@ -638,6 +664,13 @@ def _are_shifted(sets: list[list[Frame]]) -> bool:
             if len(volumes) > 1 and whole <= len(levels) == len(places):
                 return True
     return _hold_two_times(sets) is True
+
+
+def _of_volumes(images: list[Frame], mark: _Mark) -> bool:
+    """Whether the times are those of whole volumes, and not those of the images, rounded to seconds."""
+    clock = _trigger_seconds if mark is _trigger else _seconds
+    times = {time for frame in images if (time := clock(frame)) is not None}
+    return len(times) > 1 and min(later - one for one, later in pairwise(sorted(times))) > 1
 
 
 def _are_complete(images: list[Frame]) -> bool:
@@ -693,15 +726,22 @@ def _begin_within(sets: list[list[Frame]]) -> bool:
     size, images = len(sets[0]), [frame for volume in sets for frame in volume if frame.index is None]
     if len(images) < size * len(sets) or len({_weighting(frame) for frame in images}) > 1:
         return False  # the number is the place in a file, or weightings can be numbered in turn
-    if not _run_on(images) or _begin_a_volume(images, size):
+    numbers = sorted({frame.instance for frame in images})
+    steps_between = {later - one for one, later in pairwise(numbers)}
+    if len(numbers) < len(images) or len(steps_between) != 1 or (between := int(steps_between.pop())) < 1:
         return False
-    places = {int(frame.instance): place for volume in sets for place, frame in enumerate(volume)}
+    # Counted without those of the other kinds, where these were numbered in turn
+    own = {id(frame): (int(frame.instance) - 1) // between + 1 for frame in images}
+    first = min(own.values())
+    if first % size in (0, 1) or (between > 1 and first > size):
+        return False  # a volume begins with it, or the numbers of several kinds were not counted from 1
+    places = {own[id(frame)]: place for volume in sets for place, frame in enumerate(volume)}
     steps = {number: abs(places[number + 1] - places[number]) for number in sorted(places)[:-1]}
     usual = Counter(steps.values()).most_common(1)[0][0]
     begun = [min(number for number in places if number % size == first) for first in (0, 1)]
     return any(
         min(places[number], size - 1 - places[number]) <= (usual == 2)
-        and steps[number] == usual != steps[number - 1]
+        and steps.get(number) == usual != steps[number - 1]
         for number in begun
     )
 
@@ -789,13 +829,8 @@ def _spans(volumes: dict[int, int], times: dict[int, float]) -> list[float]:
 
 
 def _by_number(images: list[_Image]) -> dict[int, int] | None:
-    """The volume of every image, by its id, as its number and its slice tell it. None if they do not.
-
-    This is for positions that hold equally many images. Otherwise some are missing for everybody to see, and
-    one volume is kept with a note.
-    """
-    held = Counter(level for level, _ in images)
-    if len(set(held.values())) > 1 or any(frame.index is not None for _, frame in images):
+    """The volume of every image, by its id, as its number and its slice tell it. None if they do not."""
+    if any(frame.index is not None for _, frame in images):
         return None  # the index is the place in a file
     return _counted_through(images) or _counted_from_one(images)
 
@@ -892,11 +927,33 @@ def _is_mixture(volume: list[Frame]) -> bool:
 def _parts(images: list[_Image], mark: _Mark) -> list[list[_Image]]:
     """The images by what the header says of them; all together if it does not say it of each."""
     numbered = (_by_number(images) or {}) if mark is _number else None
+    if (
+        numbered
+        and (owners := _whole_times(images))
+        and any(
+            len({owners[id(frame)] for _, frame in images if numbered[id(frame)] == volume}) > 1
+            for volume in set(numbered.values())
+        )
+    ):
+        numbered = {}  # the times of the volumes contradict the numbers
     parts: dict[Hashable, list[_Image]] = {}
     for image in images:
         told = mark(image[1]) if numbered is None else numbered.get(id(image[1]))
         parts.setdefault(told, []).append(image)
     return [images] if None in parts or len(parts) == 1 else list(parts.values())
+
+
+def _whole_times(images: list[_Image]) -> dict[int, float]:
+    """The time of the volume of every image, if the header has one and at least one volume is whole."""
+    frames, count = [frame for _, frame in images], len({level for level, _ in images})
+    for mark, clock in ((_trigger, _trigger_seconds), (_moment, _seconds)):
+        times = {id(frame): time for frame in frames if (time := clock(frame)) is not None}
+        if len(times) < len(frames) or not _of_volumes(frames, mark):
+            continue
+        held = Counter((times[id(frame)], level) for level, frame in images)
+        if max(held.values()) == 1 and count in Counter(times.values()).values():
+            return times
+    return {}
 
 
 def _fullest(images: list[_Image], count: int, marks: Sequence[_Mark]) -> list[_Image]:

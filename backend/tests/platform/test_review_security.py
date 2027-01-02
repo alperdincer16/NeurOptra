@@ -75,6 +75,10 @@ def test_a_transfer_after_somebody_left_is_in_the_audit_trail_of_the_institution
     assert entry["user"]["email"] == "chief@example.org" and entry["case_id"] == case
     assert entry["detail"] == {"from_user_id": leaving.user["id"], "to_user_id": heir.user["id"]}
     assert "case.transferred" in heir.audit(case)  # and so does the new owner, in the case itself
+    # Nothing else in the case says who the person was that owned it before
+    [own] = heir.get(f"/cases/{case}/audit?action=case.transferred").json()["items"]
+    names = {person.user["id"]: person.user["full_name"] for person in (leaving, heir)}
+    assert own["people"] == entry["people"] == names
     assert second.get("/institution/audit/verify").json()["ok"]
     # Back in the institution, the previous owner is active again and keeps what is theirs from then on
     admin.patch(member, {"disabled": False})

@@ -252,6 +252,7 @@ def test_what_the_mask_says_about_itself(slab):
         "Slow blood is missing",
         "most of a large aneurysm",
         "parts of larger ones can be missing",
+        "surface of the brain close to the skull are often missing",
         "may still be there",
         "within about 13 mm of the skin are left out",
         "Fat, bone marrow, the pituitary gland and veins",
@@ -400,6 +401,13 @@ def test_an_empty_image_says_so(empty):
     assert reason(dataclasses.replace(empty, data=np.zeros_like(empty.data))) == "The image is empty."
 
 
+def test_an_image_in_which_nothing_but_vessels_is_left_says_so(coarse):
+    """A subtraction without noise. Its tissue is exactly 0."""
+    tissue = 200 * coils(world(coarse.dims, coarse.affine))
+    data = np.where(coarse.data > 3 * tissue, coarse.data, 0).astype(np.int16)
+    assert reason(dataclasses.replace(coarse, data=data)) == vessels.NO_HEAD
+
+
 def test_an_image_without_a_head_says_so():
     empty = np.random.default_rng(1).integers(0, 9, (160, 160, 70)).astype(np.int16)
     empty[50:100, 50:100, 10:50] = 900  # a bottle for testing the scanner
@@ -452,7 +460,13 @@ def test_large_veins_along_the_skull(coarse, half, refused):
     volume = with_tubes(coarse, Vessel(line, 3.0, 4.5))
     if refused:
         said = reason(volume)
-        for word in ("venogram", "malformation", "only made for arteries", "Region growing and Threshold"):
+        for word in (
+            "venogram",
+            "malformation",
+            "small head",
+            "only made for the arteries",
+            "Region growing",
+        ):
             assert word in said, word
     else:
         assert reached(arteries(volume).data > 0, beyond(volume.dims, volume.affine, line, 3.0) < 0) > 0.95
@@ -557,6 +571,23 @@ def test_arteries_are_offered_on_an_mr_angiogram():
     assert not any(item.supported for item in found.values())
 
 
+def test_an_angiogram_can_be_narrower_than_a_head():
+    """It often shows little more than the circle of Willis. An image of the anatomy has to hold the head."""
+    assert answers("MR", "MRA", (200, 200, 100), description="TOF")["arteries"].supported
+    other = answers("MR", "T1", (200, 200, 160), description="T1")["brain"]
+    assert "does not fit into that" in other.reason
+
+
+@pytest.mark.parametrize(("part", "possible"), [("CSPINE", True), ("NECK", True), ("ABDOMEN", False)])
+def test_an_angiogram_can_be_filed_under_the_cervical_spine(part, possible):
+    """A public angiogram of a head is. The method looks for the head itself."""
+    found = answers("MR", "MRA", description="MRA TOF", body_part=part)["arteries"]
+    assert found.supported == possible
+    assert possible or found.reason == "This image does not show the head."
+    other = answers("MR", "T1", (400, 400, 300), description="T1", body_part="CSPINE")["brain"]
+    assert other.reason == "This image does not show the head."
+
+
 def along_a_slab(slices: float, count: int) -> list[Capability]:
     """What is said about arteries for a slab in every direction of TILTED."""
     found = []
@@ -591,10 +622,14 @@ def test_projections_are_refused():
         answers("MR", "MRA", role="projection")["arteries"],
         answers("MR", "MRA", description="TOF MIP COR")["arteries"],
         answers("MR", "MRA", description="tof3d_tra_multi-slab_MIP_SAG")["arteries"],
+        answers("MR", "MRA", description="MRA COW PROJECTIONS")["arteries"],
+        answers("MR", "MRA", description="PJN:Ax 3D TOF")["arteries"],
+        answers("MR", "MRA", description="3D Collapse")["arteries"],
     ):
         assert not found.supported and not found.requires
         assert "Choose the series that it was calculated from." in found.reason
-    assert answers("MR", "MRA", role="map", description="Ax 3D TOF COW")["arteries"].supported
+    for original in ("Ax 3D TOF COW", "TOF 3D for MIP", "MIP source"):
+        assert answers("MR", "MRA", role="map", description=original)["arteries"].supported
 
 
 @pytest.mark.parametrize(
@@ -605,3 +640,11 @@ def test_arteries_are_not_offered_on_other_mr_images(sequence):
     assert not found.supported and found.kind == "manual" and found.yields is None
     expected = "set its sequence to MR angiography" if sequence == "MRV" else "does not show the arteries"
     assert expected in found.reason
+
+
+def test_a_venogram_whose_slices_are_too_thick_is_not_called_an_arteriogram_in_disguise():
+    """With another sequence it would be refused as well."""
+    found = answers("MR", "MRV", slices=3.0)["arteries"]
+    assert found.reason == "Slices of 3.0 mm are too thick for arteries. Draw them by hand."
+    veins = answers("MR", "MRV")["venous_sinuses"]
+    assert not veins.supported and "has been tested on images like this one" in veins.reason

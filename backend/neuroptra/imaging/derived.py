@@ -131,7 +131,11 @@ CONTENTS = (
 )
 
 
-_PROJECTION = re.compile(r"\b(?:m|max|min|mn) ?ips?\b|\bintensity projection\b")
+# Not the series that one is calculated from, such as "TOF 3D for MIP" or "MIP source"
+_PROJECTION = re.compile(
+    r"(?<!\bfor )\b(?:m|max|min|mn) ?ips?\b(?! (?:source|src|raw)\b)|\bprojections?\b(?! fib)|\bpjn\b|"
+    r"\bcollapsed?\b"
+)
 _AVERAGE = _content(
     "average", "average", "mean of all directions", r"ISOTROPIC", r"\btrace\w*|\bisotropic\b|\bmean\b"
 )

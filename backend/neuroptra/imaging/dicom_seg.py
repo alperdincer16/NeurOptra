@@ -331,8 +331,6 @@ def _read(file: DicomFile, options: IngestOptions) -> LabelMap:
     label_map = file.sop_class == LABEL_MAP or text_of(file.dataset, "SegmentationType").upper() == "LABELMAP"
     # The value that a label map has outside of its segments. Only where it is another one, 0 can be a segment
     outside = int(number_of(file.dataset, "PixelPaddingValue") or 0) if label_map else 0
-    if outside:
-        names.pop(outside, None)
     segments = [0 if label_map else _segment_of(file, frame) for frame in frames]
     drawn: set[int] = set()  # fractional segments with any probability above zero
     early = False
@@ -342,6 +340,10 @@ def _read(file: DicomFile, options: IngestOptions) -> LabelMap:
         early = _packed_early(dataset, places)
         present: list[Any] = [[segment] for segment in segments]
         if label_map:
+            if outside in names and 0 not in names and any(np.any(p == 0) for p in _planes(dataset, early)):
+                outside = 0  # the header contradicts itself: this value is that of a segment
+            if outside:
+                names.pop(outside, None)
             unused = [outside] if 0 in names else [outside, 0]
             present = _labels(_planes(dataset, early), layout.dims, unused)
         numbers = {int(number) for found in present for number in found}

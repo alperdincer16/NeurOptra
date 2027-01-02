@@ -495,7 +495,7 @@ def _refusal(user: User) -> ApiError | None:
 def _check_code(rt: Runtime, db: Session, user: User, code: str, ip: str | None) -> bool:
     """Checks a code of the app or a recovery code. Returns whether it was a recovery code."""
     account = f"mfa:{user.id}"
-    rt.lockout.begin(account, ip)
+    rt.lockout.begin(account, ip, codes=True)
     recovery = False
     if not totp.verify_code(db, user, code, rt.master_keys):
         recovery = totp.use_recovery_code(db, user, code)
@@ -643,7 +643,7 @@ def confirm_mfa(
 ) -> tuple[list[str], str]:
     """Turns the second factor on. Returns the recovery codes and the new session token."""
     account = f"mfa:{user.id}"
-    rt.lockout.begin(account, ip)
+    rt.lockout.begin(account, ip, codes=True)
     if user.mfa_enabled or user.totp_pending is None:
         raise conflict("no_pending_setup", "Start the setup of two-factor authentication again.")
     if not totp.verify_code(db, user, code, rt.master_keys, pending=True):

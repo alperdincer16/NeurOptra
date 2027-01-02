@@ -12,11 +12,11 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from neuroptra import engine
 from neuroptra.db import Database, Session, new_id
-from neuroptra.imaging.types import Affine, DataWarning, ImagingError, Volume, from_wire
+from neuroptra.imaging.types import ANATOMICAL, Affine, DataWarning, ImagingError, Volume, from_wire
 from neuroptra.models import Blob, Series, SeriesFrame
 from neuroptra.schemas.imaging import SeriesOut
 from neuroptra.services.values import (
@@ -287,7 +287,28 @@ def _alignment_warning(contradicts: bool) -> dict[str, str]:
     }
 
 
-def present(series: Series, *, aligned: bool, contradicts: bool) -> SeriesOut:
+def stored_sizes(db: Session, chosen: Iterable[Series]) -> dict[str, int]:
+    """How much of the storage each series takes: its voxels, its original files and its picture."""
+    beside = {
+        blob_id: series.id
+        for series in chosen
+        for blob_id in (series.originals_blob_id, series.thumbnail_blob_id)
+        if blob_id
+    }
+    found = dict.fromkeys((series.id for series in chosen), 0)
+    frames = select(SeriesFrame.series_id, func.sum(Blob.stored_size)).join(
+        Blob, Blob.id == SeriesFrame.blob_id
+    )
+    for series_id, size in db.execute(
+        frames.where(SeriesFrame.series_id.in_(found)).group_by(SeriesFrame.series_id)
+    ):
+        found[series_id] += int(size)
+    for blob_id, size in db.execute(select(Blob.id, Blob.stored_size).where(Blob.id.in_(beside))):
+        found[beside[blob_id]] += size
+    return found
+
+
+def present(series: Series, *, aligned: bool, contradicts: bool, stored: int) -> SeriesOut:
     """``contradicts``: the headers name two different frames of reference."""
     extra = [] if aligned else [_alignment_warning(contradicts)]
     return SeriesOut(
@@ -310,6 +331,7 @@ def present(series: Series, *, aligned: bool, contradicts: bool) -> SeriesOut:
         acquisition_plane=series.acquisition_plane,  # type: ignore[arg-type]
         num_files=series.num_files,
         size_bytes=series.size_bytes,
+        stored_bytes=stored,
         warnings=[*series.warnings, *extra],  # type: ignore[list-item]
         deidentified=series.deidentified,
         metadata=series.details,
@@ -319,7 +341,6 @@ def present(series: Series, *, aligned: bool, contradicts: bool) -> SeriesOut:
     )
 
 
-_ANATOMICAL = ("T1C", "T1", "CTA", "CT", "T2", "FLAIR", "MRA", "MRV", "PD", "SWI", "OTHER")
 _CALCULATED_ROLES = ("reformat", "projection", "map", "average", "phase")
 
 
@@ -331,8 +352,8 @@ def choose_reference(candidates: Sequence[Series]) -> Series:
     """
 
     def rank(series: Series) -> tuple[bool, float, bool, int, int]:
-        anatomical = series.sequence in _ANATOMICAL and series.frames == 1
-        kind = _ANATOMICAL.index(series.sequence) if series.sequence in _ANATOMICAL else len(_ANATOMICAL)
+        anatomical = series.sequence in ANATOMICAL and series.frames == 1
+        kind = ANATOMICAL.index(series.sequence) if series.sequence in ANATOMICAL else len(ANATOMICAL)
         return not anatomical, _resolution(series), _calculated(series), kind, -series.voxels
 
     return min(candidates, key=rank)

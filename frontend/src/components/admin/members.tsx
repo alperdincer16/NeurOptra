@@ -32,7 +32,7 @@ export function Members() {
         <Loaded resource={members} what="members">
           {(list) => (
             <ScrollBox label="Members" className="border-b-0">
-              <table className="w-full min-w-[46rem] text-[13px]">
+              <table className="w-full min-w-[43rem] text-[13px]">
                 <thead className="border-b border-line text-left text-faint">
                   <tr>
                     <th scope="col" className="py-2 pr-4 font-medium">Person</th>

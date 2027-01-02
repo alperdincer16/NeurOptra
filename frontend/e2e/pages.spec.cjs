@@ -50,6 +50,20 @@ test('the landing page introduces the product and leads to an account', async ({
   expect(complaints).toEqual([]);
 });
 
+test('the figure of the five steps leaves the words above it free', async ({ page }) => {
+  await page.goto('/');
+  for (const width of [390, 640, 768, 1024, 1279]) {
+    await page.setViewportSize({ width, height: 900 });
+    const room = await page.locator('#workflow').evaluate((section) => {
+      const words = [...section.querySelectorAll('p')].find((text) => text.textContent.includes('ICBM 152')).getBoundingClientRect();
+      // A clip path is not drawn, and the picture that it cuts reaches beyond it.
+      const shapes = [...section.querySelectorAll('svg path, svg rect, svg circle, svg line, svg text')].filter((shape) => !shape.closest('clipPath'));
+      return Math.min(...shapes.map((shape) => shape.getBoundingClientRect()).filter((box) => box.width + box.height > 0).map((box) => box.top)) - words.bottom;
+    });
+    expect(room, `at ${width} pixels`).toBeGreaterThan(0);
+  }
+});
+
 /** Share of a picture whose colors have a hue in this range, in degrees. Pale and dark colors do not count. */
 const shareOfHue = (page, picture, from, to) => page.evaluate(async ({ url, from, to }) => {
   const image = new Image();

@@ -17,7 +17,7 @@ vi.mock('@/components/ui', async (original) => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 
-const share: Share = { id: 's1', user: { id: 'quinn', full_name: 'Quinn Adler', email: 'quinn@hospital.example' }, permission: 'view', expires_at: null, created_at: '2026-01-05T08:00:00Z' } as Share;
+const share: Share = { id: 's1', user: { id: 'quinn', full_name: 'Quinn Adler', email: 'quinn@hospital.example' }, permission: 'view', expires_at: null, blocked: false, created_at: '2026-01-05T08:00:00Z' } as Share;
 
 /** Lets the owner change the permission, and returns what the page says about it. */
 async function change(before: string | null, after: string | null): Promise<string> {
@@ -46,5 +46,18 @@ describe('changing the access of somebody', () => {
     expect(await change(day, day)).toBe('Quinn Adler');
     vi.clearAllMocks();
     expect(await change(null, null)).toBe('Quinn Adler');
+  });
+});
+
+describe('access that the rules of an institution block', () => {
+  const list = async (blocked: boolean, isOwner: boolean) => {
+    await loadResource({ key: '/cases/c1/shares', load: async () => [{ ...share, blocked }] }, true);
+    return textOf(createElement(SharingTab, { item: caseOf(), mayEdit: isOwner, isOwner }));
+  };
+
+  it('is not listed as if the person could open the case', async () => {
+    expect(await list(true, true)).toContain('Cannot open the case: your institution does not allow sharing outside of it.');
+    expect(await list(true, false)).toContain('Cannot open the case: the owner’s institution does not allow sharing outside of it.');
+    expect(await list(false, true)).not.toContain('Cannot open the case');
   });
 });

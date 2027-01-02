@@ -29,17 +29,19 @@ type Tab = 'imaging' | 'segmentation' | 'models' | 'plans' | 'sharing' | 'commen
 
 export function CasePage({ id }: { id: string }) {
   const { data: item, error, reload } = useResource(queries.case(id), { pollMs: (data) => (data?.processing_status === 'processing' ? 5000 : 60_000) });
-  if (item) return <CaseView key={id} item={item} />;
+  // What was loaded before stays in memory. A case that was deleted or is not shared any more must not go on looking available.
+  const gone = error?.status === 404;
+  if (item && !gone) return <CaseView key={id} item={item} />;
   return (
     <main id="content" className={clsx(pageWidth, 'py-16')}>
       {!error ? (
         <div className="flex justify-center text-faint"><Spinner size={20} label="Loading the case" /></div>
       ) : (
         <div className="mx-auto max-w-md">
-          <h1 className="text-lg font-semibold">{error.status === 404 ? 'This case is not available' : 'The case could not be loaded'}</h1>
-          <p className="mt-1 text-dim">{error.status === 404 ? 'It was deleted, or you do not have access to it.' : error.message}</p>
+          <h1 className="text-lg font-semibold">{gone ? 'This case is not available' : 'The case could not be loaded'}</h1>
+          <p className="mt-1 text-dim">{gone ? 'It was deleted, or you do not have access to it.' : error.message}</p>
           <div className="mt-4 flex gap-2">
-            {error.status !== 404 && <Button variant="primary" onClick={() => void reload()}>Try again</Button>}
+            {!gone && <Button variant="primary" onClick={() => void reload()}>Try again</Button>}
             <Link href="/cases" className={buttonClass('secondary')}>All cases</Link>
           </div>
         </div>

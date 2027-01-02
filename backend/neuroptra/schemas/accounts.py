@@ -235,6 +235,7 @@ class AuditEntryOut(Model):
     case_id: str | None
     ip: str | None
     detail: dict[str, Any]
+    people: dict[str, str]  # the names of those whom the details mention, by identifier
 
 
 class AuditVerification(Model):

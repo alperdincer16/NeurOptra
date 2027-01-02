@@ -8,7 +8,7 @@ const STEP = 'b7e21f04c9d84a3fb6157e0c2d9f8a61';
 const names: Names = new Map([[PLAN, 'Plan 1'], [OTHER, 'Endoscopic approach']]);
 
 const entry = (action: string, detail: AuditEntry['detail']): AuditEntry =>
-  ({ id: 'e1', created_at: '2026-01-05T08:00:00Z', user: null, action, resource_type: 'case', resource_id: 'c1', case_id: 'c1', ip: null, detail });
+  ({ id: 'e1', created_at: '2026-01-05T08:00:00Z', user: null, action, resource_type: 'case', resource_id: 'c1', case_id: 'c1', ip: null, detail, people: {} });
 const picture = (detail: AuditEntry['detail'], known: Names = names) => describeDetail(entry('export.screenshot', { width: 1920, height: 1080, ...detail }), known).details;
 const video = (detail: AuditEntry['detail'], known: Names = names) => describeDetail(entry('export.video', { width: 1280, height: 720, ...detail }), known).details;
 
@@ -64,8 +64,21 @@ describe('details that belong to another entry', () => {
     expect(describeAction('share.refused')).toBe('Sharing refused');
     const made = { limitations: ['Only the bright part.'], edited_fraction: 0.2 };
     expect(describeDetail(entry('segmentation.deleted', { structure: 'tumor', versions: 2, method: 'estimated', made })).details).not.toMatch(/made|bright|object/i);
-    const world = { examination: '6f1ed002ab5595859014ebf0951522d9', older_plans: [PLAN] };
-    expect(describeDetail(entry('series.deleted', { segmentations: 1, meshes: 0, world })).details).toBe('1 segmentation');
     expect(describeDetail(entry('share.refused', { reason: 'no_such_user' })).details).toBe('Reason: no such user');
+  });
+});
+
+describe('people whom the audit log mentions', () => {
+  const [FORMER, NOW] = ['36bd88db7d5e4f60a1b2c3d4e5f60718', '498f2ba5a2b34c5d8e7f60718293a4b5'];
+
+  it('have their names also when they no longer own the case or have access to it', () => {
+    const moved = { ...entry('case.transferred', { from_user_id: FORMER, to_user_id: NOW }), people: { [FORMER]: 'Quinn Adler', [NOW]: 'Petra Lang' } };
+    expect(describeDetail(moved, new Map([[NOW, 'Petra Lang']])).details).toBe('from Quinn Adler, to Petra Lang');
+    const shared = { ...entry('share.created', { user_id: FORMER, permission: 'view' }), people: { [FORMER]: 'Quinn Adler' } };
+    expect(describeDetail(shared).details).toBe('Quinn Adler, can view');
+  });
+
+  it('are shown by a part of their identifier when nobody knows them', () => {
+    expect(describeDetail(entry('case.transferred', { from_user_id: FORMER, to_user_id: NOW })).details).toBe('from 36bd88db, to 498f2ba5');
   });
 });

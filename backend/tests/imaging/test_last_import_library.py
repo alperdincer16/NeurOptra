@@ -1232,6 +1232,110 @@ def test_a_mask_says_that_several_images_without_a_frame_fit_it(tmp_path: Path) 
         assert [told in note for note in notes] == ([True] if told else [])
 
 
+def test_images_on_one_grid_share_their_masks_with_the_reference_series(tmp_path: Path) -> None:
+    """All fit the FLAIR as well, which came first. Every mask had a note of its own that named neither."""
+    grid = np.array([[2.0, 0, 0, -24], [0, 2, 0, -28], [0, 0, 2, -20], [0, 0, 0, 1]])
+    files = []
+    for number, name in enumerate(("flair axial", "t1 contrast", "t2 axial")):
+        picture = np.random.default_rng(number).integers(0, 900, SHAPE, dtype=np.int16)
+        files.append(tmp_path / f"{name}.nii.gz")
+        nib.save(nib.Nifti1Image(picture, grid), files[-1])
+    names = ("tumor", "edema", "ventricles", "brain", "scalp", "skull")
+    for name in names:
+        files.append(tmp_path / f"{name}.nii.gz")
+        nib.save(nib.Nifti1Image(LESION, grid), files[-1])
+
+    def told(files: list[Path]) -> str:
+        found = ingest(files, tmp_path / "work")
+        assert [found.volumes[item.upload_volume_index].sequence for item in found.masks] == ["T1C"] * len(
+            found.masks
+        )
+        [note] = [warning for warning in found.warnings if warning.code == "several_series_fit"]
+        assert note.severity == "info"
+        return note.message
+
+    assert told(files) == (
+        "Several images fit 6 masks ('Tumor', 'Peritumoral edema', 'Ventricles', 'Brain' and 2 more), and "
+        "the files do not say on which of them they were drawn. They were put onto 't1 contrast', one that "
+        "came with them. If that is not the right one, upload the masks again as segmentation masks and "
+        "choose the series."
+    )
+    assert told(files[:4]).startswith(
+        "Several images fit the mask 'Tumor', and the file does not say on which "
+    )
+
+
+# ------------------------------------------------------------ names that nothing was left of
+
+
+def _bundle(path: Path) -> Path:
+    lines = [np.array([[0, 0, 0], [1, 2, 3], [2, 4, 6]], dtype=np.float32)]
+    nib.streamlines.save(nib.streamlines.Tractogram(lines, affine_to_rasmm=np.eye(4)), str(path))
+    return path
+
+
+def test_names_without_a_known_word_can_be_told_apart(tmp_path: Path) -> None:
+    """Four bundles were called "left", and the report said nothing of it."""
+    names = ("Kx1_left", "Kx2_left", "AF_left", "Kx3")
+    files = [_bundle(tmp_path / f"{name}.trk") for name in names]
+    for name in ("Miller", "Smith"):
+        trimesh.creation.icosphere(1, 10).export(tmp_path / f"{name} tumor.stl")
+        files.append(tmp_path / f"{name} tumor.stl")
+    found = ingest(files, tmp_path / "work")
+    assert [item.name for item in found.tractograms] == [
+        "Imported tracts, left",
+        "Imported tracts, left 2",
+        "AF left",
+        "Imported tracts",
+    ]
+    assert [item.name for item in found.meshes] == ["Tumor", "Tumor 2"]
+    [note] = [warning for warning in found.warnings if warning.code == "names_shortened"]
+    assert note.severity == "info" and note.message == (
+        "Only words that NeurOptra knows were kept of the names of files and structures, because a name can "
+        "identify a patient. These say little now: 'Tumor 2', 'Imported tracts, left', "
+        "'Imported tracts, left 2', 'Imported tracts'. Compare them with your files and rename them."
+    )
+    for some, removed in (([files[2], files[4]], True), (files, False)):
+        found = ingest(some, tmp_path / "again", deidentify=removed)
+        assert "names_shortened" not in codes(found.warnings)
+
+
+def test_labels_of_several_files_can_be_told_apart(tmp_path: Path) -> None:
+    labels = np.zeros(SHAPE, dtype=np.uint8)
+    labels[4:8, 4:8, 4:8], labels[12:16, 12:16, 12:16] = 1, 2
+    files = [tmp_path / f"first labels {number}.nii.gz" for number in range(2)]
+    for path in files:
+        nib.save(nib.Nifti1Image(labels, GRID), path)
+    found = ingest(files, tmp_path / "work", kind="mask")
+    assert [item.mask.name for item in found.masks] == ["Label 1", "Label 2", "Label 1 (2)", "Label 2 (2)"]
+
+
+# ------------------------------------------------------------ a disc, and what was chosen beside it
+
+
+def test_a_viewer_in_an_archive_does_not_own_what_was_chosen_beside_it(tmp_path: Path) -> None:
+    """Notes of the user and reports of findings were called a part of the viewer program."""
+    entries = {"VIEWER/start.exe": b"MZ\x90\0" + bytes(90), "VIEWER/lib.dll": b"MZ\x90\0" + bytes(60)}
+    entries |= {"README.TXT": b"read me", "autorun.inf": b"[a]"}
+    entries |= {f"REPORTS/{number}.pdf": b"%PDF-1.4\n" + bytes(50) for number in range(3)}
+    disc = tmp_path / "disc.zip"
+    with zipfile.ZipFile(disc, "w") as archive:
+        for name, content in entries.items():
+            archive.writestr(name, content)
+    (tmp_path / "notes.txt").write_bytes(b"my notes")
+    (tmp_path / "values.xyz").write_bytes(b"\1\2\3" * 50)
+    scan = Series(tmp_path / "in").write()
+    lines = ingest([*scan, disc, tmp_path / "notes.txt", tmp_path / "values.xyz"], tmp_path / "work").rejected
+    viewer = "Not medical images: a viewer program and what belongs to it."
+    nothing = "Not medical images or surface models: text files, documents, the index of a disc and the like."
+    assert dict(lines) == {
+        "values.xyz": "The file is not in a format NeurOptra reads.",
+        "notes.txt": nothing,
+        "4 other files": viewer,
+        "3 other files": nothing,
+    }
+
+
 def test_a_mask_with_the_voxels_of_another_examination_than_the_chosen_series_says_so(tmp_path: Path) -> None:
     """A person decides, and both series are named. If the grid speaks for no other one, nothing is said."""
     scan = Series(tmp_path / "head", spacing=(2.0, 2.0))
@@ -1590,6 +1694,16 @@ def test_a_part_of_a_dynamic_series_does_not_mix_points_in_time(tmp_path: Path, 
     assert text == "2 of 5 volumes of this series are incomplete and were left out."
 
 
+def test_the_numbers_alone_tell_the_volumes_of_a_part_of_a_dynamic_series(tmp_path: Path) -> None:
+    """Of images 11 to 110, some positions hold five and the others four. The first image of each was taken,
+    which joined the end of the first volume with the beginning of the second one."""
+    files = _part_of_volumes(tmp_path / "in", lambda n: 11 <= n <= 110, lambda _: {}, volumes=5, slices=24)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{1}, {2}, {3}] and volume.data.shape[2] == 24
+    [text] = [warning.message for warning in volume.warnings if warning.code == "incomplete_frames"]
+    assert text == "2 of 5 volumes of this series are incomplete and were left out."
+
+
 @pytest.mark.parametrize("told", [*OF_A_VOLUME, "a time of every image"])
 def test_every_second_image_of_a_dynamic_series_does_not_mix_points_in_time_without_a_word(
     tmp_path: Path, told: str
@@ -1733,6 +1847,100 @@ def test_a_part_of_a_series_in_two_packages_says_so_where_the_pauses_do_not_tell
     [note] = [warning for warning in volume.warnings if warning.code == "uncertain_frames"]
     assert _sources(volume) == [{0, 1}, {1, 2}, {2, 3}, {3, 4}] and note.severity == "warning"
     assert "each volume can hold images of two points in time" in note.message
+
+
+def _turn(place: int, first: int = 0) -> int:
+    """When a slice is taken, if every second one is taken first."""
+    return place // 2 + 10 * (place % 2 != first)
+
+
+@pytest.mark.parametrize(("begin", "first"), [(11, 0), (31, 1)])
+def test_halves_of_two_volumes_in_packages_say_so_although_each_was_an_acquisition(
+    tmp_path: Path, begin: int, first: int
+) -> None:
+    """20 images in the order in which they were taken, from the middle of one volume to that of the next."""
+
+    def kept(number: int) -> bool:
+        n, place = divmod(number - 1, 20)
+        return begin <= 20 * n + _turn(place, first) + 1 < begin + 20
+
+    files = _part_of_volumes(tmp_path / "in", kept, OF_A_VOLUME["acquisition"], volumes=5)
+    _taken_at(files, lambda n, place: 2 * n + 0.1 * _turn(place, first), "AcquisitionTime")
+    for path in files:
+        image = pydicom.dcmread(path)
+        n, place = divmod(image.InstanceNumber - 1, 20)
+        image.InstanceNumber = 20 * n + _turn(place, first) + 1
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    [note] = [warning for warning in volume.warnings if warning.code == "uncertain_frames"]
+    assert _sources(volume) == [{begin // 20, begin // 20 + 1}] and note.severity == "warning"
+
+
+@pytest.mark.parametrize(
+    ("echoes", "begin", "end", "told"),
+    [
+        ("the first", 11, 30, "acquisition"),
+        ("the first", 11, 50, "nothing"),
+        ("both", 11, 90, "time of every image"),
+        ("both", 11, 90, "nothing"),
+    ],
+)
+def test_a_part_of_echoes_that_are_numbered_in_turn_says_that_it_can_mix_points_in_time(
+    tmp_path: Path, echoes: str, begin: int, end: int, told: str
+) -> None:
+    """Every second slice was taken first. Images ``begin`` to ``end`` of an echo were uploaded."""
+
+    def kept(number: int) -> bool:
+        n, place = divmod(number - 1, 20)
+        return begin <= 20 * n + _turn(place) + 1 <= end
+
+    one, files = None, []
+    for echo in (1, 2) if echoes == "both" else (1,):
+        tags = OF_A_VOLUME["acquisition"] if told == "acquisition" else lambda _: {}
+        folder = tmp_path / f"in{echo}"
+        part = _part_of_volumes(folder, kept, tags, volumes=5, EchoTime=15.0 * echo, RepetitionTime=2000.0)
+        if told != "nothing":
+            _taken_at(part, lambda n, place: 2 * n + 0.1 * _turn(place), "AcquisitionTime")
+        for path in part:
+            image = pydicom.dcmread(path)
+            one = one or image
+            n, place = divmod(image.InstanceNumber - 1, 20)
+            image.InstanceNumber = 2 * (20 * n + _turn(place)) + echo
+            for field in ("StudyInstanceUID", "SeriesInstanceUID", "FrameOfReferenceUID"):
+                setattr(image, field, getattr(one, field))
+            image.save_as(path)
+        files += part
+    volumes = ingest(files, tmp_path / "work").volumes
+    assert len(volumes) == (2 if echoes == "both" else 1)
+    for volume in volumes:
+        assert all(len(found) == 2 for found in _sources(volume))
+        [note] = [warning for warning in volume.warnings if warning.code == "uncertain_frames"]
+        assert note.severity == "warning"
+
+
+@pytest.mark.parametrize(("end", "whole", "of"), [(90, [{1}, {2}, {3}], 5), (75, [{1}, {2}], 4)])
+def test_the_time_of_every_volume_tells_it_where_the_upper_half_was_taken_first(
+    tmp_path: Path, end: int, whole: list[set[int]], of: int
+) -> None:
+    begin = {90: 11, 75: 16}[end]
+
+    def number_of(n: int, place: int) -> int:
+        return 20 * n + (place - 10 if place >= 10 else place + 10) + 1
+
+    files = _part_of_volumes(
+        tmp_path / "in",
+        lambda number: begin <= number_of(*divmod(number - 1, 20)) <= end,
+        lambda n: {"AcquisitionDate": "20200101", "AcquisitionTime": f"1012{5 * n:02d}.000000"},
+        volumes=5,
+    )
+    for path in files:
+        image = pydicom.dcmread(path)
+        image.InstanceNumber = number_of(*divmod(image.InstanceNumber - 1, 20))
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == whole and volume.data.shape[2] == 20
+    [text] = [warning.message for warning in volume.warnings if warning.code == "incomplete_frames"]
+    assert text == f"2 of {of} volumes of this series are incomplete and were left out."
 
 
 @pytest.mark.parametrize("told", [*OF_A_VOLUME, "the pauses between the volumes"])
@@ -2283,6 +2491,56 @@ def test_a_time_of_every_image_does_not_hide_that_the_agent_was_given_between_tw
         assert "If only a part of the series was uploaded, the volume" in note.message
 
 
+@pytest.mark.parametrize("numbered", ["through the volumes", "in each volume"])
+@pytest.mark.parametrize("kept", PARTS)
+@pytest.mark.parametrize("timed", ["every volume", "every image"])
+def test_one_time_of_the_whole_series_does_not_hide_that_the_agent_was_given_between_two_scans(
+    tmp_path: Path, timed: str, kept: str, numbered: str
+) -> None:
+    """Every image has the time at which the series began, and its trigger time is counted from there."""
+    files = _part_of_volumes(
+        tmp_path / "in",
+        lambda number: PARTS[kept](*divmod(number - 1, 20)),
+        lambda n: {"ContrastBolusAgent": "GADAVIST"} if n >= 2 else {},
+        volumes=5,
+        AcquisitionNumber=1,
+        AcquisitionDate="20200101",
+        AcquisitionTime="101500",
+        SeriesDescription="AX T1",
+    )
+    _taken_at(files, lambda n, place: 12 * n + 0.6 * place * (timed == "every image"), "TriggerTime")
+    for path in files if numbered == "in each volume" else []:
+        image = pydicom.dcmread(path)
+        image.InstanceNumber = (image.InstanceNumber - 1) % 20 + 1
+        image.save_as(path)
+    volumes = ingest(files, tmp_path / "work").volumes
+    if timed == "every image" and kept == "halves":  # the second scan follows the first one without a pause
+        [volume] = volumes
+        [note] = [warning for warning in volume.warnings if warning.code == "uncertain_frames"]
+        assert _sources(volume) == [{1, 2}] and note.severity == "warning"
+    else:
+        found = sorted((_sources(volume)[0] - {-1}, volume.sequence) for volume in volumes)
+        assert found == [({1}, "T1"), ({2}, "T1C")]
+
+
+def test_an_agent_named_within_a_volume_raises_no_doubt_where_the_scanner_counted_the_scans(
+    tmp_path: Path,
+) -> None:
+    """A complete series. The agent is named from the 8th image of the third volume on."""
+    files = _part_of_volumes(tmp_path / "in", lambda _: True, OF_A_VOLUME["acquisition"], volumes=5)
+    _taken_at(files, lambda n, place: 5 * n + 0.1 * _turn(place), "AcquisitionTime")
+    for path in files:
+        image = pydicom.dcmread(path)
+        n, place = divmod(image.InstanceNumber - 1, 20)
+        if (n, _turn(place)) >= (2, 7):
+            image.ContrastBolusAgent = "GADAVIST"
+        image.InstanceNumber = place + 1
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert _sources(volume) == [{0}, {1}, {2}, {3}, {4}]
+    assert "uncertain_frames" not in codes(volume.warnings)
+
+
 def test_two_scans_in_packages_are_told_apart_by_their_acquisitions(tmp_path: Path) -> None:
     """Every second slice is taken first, and the others 180 s later. The second scan begins 10 s after the
     first one, which is no pause beside that. Every third image was uploaded."""
@@ -2747,6 +3005,18 @@ def test_a_label_map_can_have_another_value_than_zero_outside_of_its_segments(
     sizes = {item.mask.name: np.count_nonzero(item.mask.data) for item in found.masks}
     assert sizes == {"Tumor": np.count_nonzero(labels == 1), "Edema": np.count_nonzero(labels == 2)}
     assert "empty_mask" not in codes(found.warnings)
+
+
+def test_a_label_map_whose_segment_has_the_number_of_what_lies_outside_keeps_it(tmp_path: Path) -> None:
+    """The header contradicts itself: 1 is the value outside of the segments and that of the tumor."""
+    files = Series(tmp_path / "in", rows=32, columns=32, offsets=np.arange(0, 18, 3.0)).write()
+    labels = _label_map(files, tmp_path / "seg.dcm", ExplicitVRLittleEndian)
+    image = pydicom.dcmread(tmp_path / "seg.dcm")
+    image.PixelPaddingValue = 1
+    image.save_as(tmp_path / "seg.dcm")
+    found = ingest([*files, tmp_path / "seg.dcm"], tmp_path / "work", deidentify=False)
+    sizes = {item.mask.name: np.count_nonzero(item.mask.data) for item in found.masks}
+    assert sizes == {"Tumor": np.count_nonzero(labels == 1), "Edema": np.count_nonzero(labels == 2)}
 
 
 # ------------------------------------------------------------------ what is no fault of the files
@@ -3218,7 +3488,8 @@ def test_a_name_says_whether_contrast_agent_was_given(name: str, enhanced: bool 
     [
         ("CT no Miller brain", "CT no brain"),
         ("Tumor: no", "Tumor no"),
-        ("Tumor no hemorrhage", "Tumor"),
+        ("Tumor no hemorrhage", "Tumor no hemorrhage"),
+        ("Tumor no Miller", "Tumor"),
     ],
 )
 def test_a_no_stays_before_the_word_that_it_can_belong_to(name: str, shown: str) -> None:
@@ -3260,9 +3531,9 @@ def test_the_field_for_the_contrast_agent_can_say_that_there_was_none(text: str,
         ("Patient no tumor", "no tumor", "custom"),
         ("Study no. Brain", "Brain", "brain"),
         ("Brain.no.tumor", "Brain no tumor", "custom"),
-        ("Tumor No II", "Tumor", "tumor"),
-        ("Lesion No B", "Tumor", "tumor"),
-        ("cranial nerve no. VII", "Cranial nerves", "cranial_nerves"),
+        ("Tumor No II", "Tumor (II)", "tumor"),
+        ("Lesion No B", "Tumor (lesion)", "tumor"),
+        ("cranial nerve no. VII", "Cranial nerves (VII)", "cranial_nerves"),
         ("vertebra no L5", "L5 vertebra", "vertebra_l5"),
         ("vertebrae_no_L5", "vertebrae", "custom"),  # all but that one
         ("spine no L5", "spine", "custom"),
@@ -3272,10 +3543,12 @@ def test_the_field_for_the_contrast_agent_can_say_that_there_was_none(text: str,
         ("CT without contrast skull", "Skull", "skull"),
         ("T2_wo_fs_edema", "Peritumoral edema", "edema"),
         ("Tumor no enhancement", "Tumor", "tumor"),
+        ("Tumor, no enhancing core", "Tumor", "tumor"),
+        ("Tumor without contrast, cystic", "Tumor (cystic)", "tumor"),
         ("Patient no. K17 hippocampus", "hippocampus", "custom"),
         ("Tumor exclude edema", "Tumor exclude edema", "custom"),
         ("Tumor w.o. edema", "Tumor without edema", "custom"),
-        ("Tumor and edema", "Peritumoral edema", "edema"),
+        ("Tumor and edema", "Peritumoral edema (tumor)", "edema"),
     ],
 )
 def test_what_is_no_tumor_is_not_shown_as_one(tmp_path: Path, name: str, shown: str, structure: str) -> None:
@@ -3417,7 +3690,7 @@ def test_a_surface_file_that_was_cut_is_called_incomplete(tmp_path: Path, part: 
 @pytest.mark.parametrize(
     ("name", "shown"),
     [
-        ("Optic nerve L", "Cranial nerves, L"),
+        ("Optic nerve L", "Cranial nerves (optic), L"),
         ("Motor cortex L", "Motor cortex, L"),
         ("R hippocampus", "hippocampus, R"),
         ("Tumor_L", "Tumor, L"),
@@ -3430,7 +3703,7 @@ def test_a_surface_file_that_was_cut_is_called_incomplete(tmp_path: Path, part: 
         ("R. Miller tumor", "Tumor"),
         ("L", "Imported mask"),
         # Something that is said of the file can stand behind the side, or before it
-        ("Optic_nerve_L_mask", "Cranial nerves, L"),
+        ("Optic_nerve_L_mask", "Cranial nerves (optic), L"),
         ("ICA_L_seg", "ICA seg, L"),
         ("Tumor_L_v2", "Tumor, L"),
         ("tumor_L_1", "Tumor, L"),
@@ -3443,11 +3716,11 @@ def test_a_surface_file_that_was_cut_is_called_incomplete(tmp_path: Path, part: 
         ("Spinal tumor L 5", "Spinal tumor"),
         ("Intradural_tumor_L_2_mask", "Spinal tumor"),
         ("pedicle screw L 5", "screw"),
-        ("Metastasis_L_4", "Tumor"),
+        ("Metastasis_L_4", "Tumor (metastasis)"),
         ("Dura L 4", "Dura mater"),
         ("Tumor L-5", "Tumor"),
         ("Tumor L 4-5", "Tumor"),
-        ("Meningioma L 3", "Tumor"),
+        ("Meningioma L 3", "Tumor (meningioma)"),
         ("Schwannoma L 3", "Schwannoma"),
         ("implant L 4", "implant"),
         ("Spinal tumor L", "Spinal tumor, L"),

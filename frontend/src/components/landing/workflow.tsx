@@ -17,7 +17,8 @@ const steps = [
 export function Workflow() {
   const [active, setActive] = useState<number | null>(null);
   return (
-    <div className="grid grid-cols-1 gap-y-8 sm:grid-cols-[minmax(0,46%)_minmax(0,1fr)] xl:grid-cols-[560px_minmax(0,1fr)]">
+    // The path begins above the figure, by almost a quarter of its width. Where the text stands above it, that needs room.
+    <div className="grid grid-cols-1 gap-y-8 pt-[23.2%] sm:grid-cols-[minmax(0,46%)_minmax(0,1fr)] sm:pt-[10.7%] xl:grid-cols-[560px_minmax(0,1fr)] xl:pt-0">
       <SliceStack active={active} annotated />
       <ol className="relative">
         {steps.map((step, index) => (

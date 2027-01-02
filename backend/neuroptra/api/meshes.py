@@ -216,6 +216,7 @@ def delete_mesh(ctx: MeshEdit) -> None:
     mesh = ctx.lock()
     surfaces.require_right(mesh, ctx.case, ctx.user.id)
     removal.meshes(ctx.db, [mesh.id])
+    removal.picture(ctx.db, ctx.vault, ctx.case)
     ctx.audit("mesh.deleted", "mesh", mesh.id, {"origin": mesh.origin, "structure": mesh.structure})
     ctx.touch()
 
@@ -427,5 +428,6 @@ def delete_tractogram(ctx: TractogramEdit) -> None:
     ctx.db.delete(row)
     ctx.db.flush()
     ctx.vault.remove(ctx.db, [row.blob_id])
+    removal.picture(ctx.db, ctx.vault, ctx.case)
     ctx.audit("tractogram.deleted", "tractogram", row.id)
     ctx.touch()

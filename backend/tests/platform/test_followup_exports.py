@@ -35,6 +35,7 @@ from neuroptra import engine
 from neuroptra.imaging.types import Mask, SegmentationOutcome
 from neuroptra.models import Mesh, MeshVersion
 from neuroptra.services import plan_content
+from neuroptra.services.placement import Placement
 from neuroptra.services.wording import METHOD
 
 # ----------------------------------------------------------------- what the picture of a step shows
@@ -749,6 +750,8 @@ def test_a_piece_of_a_surface_that_was_built_twice_does_not_say_from_which(regis
     again = built(browser, segmentation)
     if older:
         forget(rt, again["original_version"], again["current_version"])
+        with rt.db.write() as db:  # nor did a piece keep where it was cut
+            db.get_one(MeshVersion, piece["id"]).quality = {}
     # Both surfaces lie where the series does, as far as they tell
     assert told(entries_of(browser, case, piece)) == [(True, None, older)]
     browser.draw(drawn, OTHER_VOXELS)  # neither of the two shows these
@@ -950,13 +953,16 @@ def test_a_report_says_what_nothing_tells_about_the_surface_in_the_plan(register
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_case_that_lost_its_images_does_not_call_its_models_imported(alice, kind):
-    """They were deleted with everything that was made from them, but the plan still shows the model."""
+def test_a_case_that_lost_its_images_does_not_call_its_models_imported(alice, monkeypatch, kind):
+    """They were deleted with everything that was made from them, but the plan still shows the model. Earlier
+    versions allowed that."""
     case = alice.case()
     series = alice.series(case, "T1C")["id"]
     mesh = built(alice, alice.draw(alice.segmentation(case, series), box()).json())
     planned = showing(alice, case, mesh["current_version"], alice.mesh(case, name="Plate")["current_version"])
-    alice.delete(f"/series/{series}?cascade=true")
+    with monkeypatch.context() as earlier:
+        earlier.setattr(Placement, "_has_geometry", lambda *_, **__: False)
+        alice.delete(f"/series/{series}?cascade=true")
     text = report_of(planned, kind)
     assert "Reconstruction from medical images, with imported models. picture of it" in text
     lost = "These structures were made from images that have been deleted: Tumor."

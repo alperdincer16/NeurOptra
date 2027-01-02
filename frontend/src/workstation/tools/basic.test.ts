@@ -271,11 +271,11 @@ describe('what a measurement in 3D was taken on', () => {
     it('measures nothing where it encloses nothing of the surface, or crosses itself', () => {
       const info = vi.spyOn(toast, 'info').mockImplementation(() => undefined);
       const patch = vi.spyOn(SURFACE_PATHS, 'patch');
-      for (const [found, why] of [[null, 'encloses no part of the surface'], ['crosses', 'crosses itself']] as const) {
+      for (const [found, why] of [[null, 'encloses no part of the surface. Draw it again.'], ['crosses', 'crosses itself. Draw it again, with points closer together across furrows.']] as const) {
         patch.mockReturnValue(found);
         expect(draw()).toBe(true);
         expect(currentStage().measurements).toEqual([]);
-        expect(info).toHaveBeenLastCalledWith('Nothing was measured', { description: `The outline ${why}. Draw it again.` });
+        expect(info).toHaveBeenLastCalledWith('Nothing was measured', { description: `The outline ${why}` });
       }
       patch.mockRestore();
     });

@@ -203,6 +203,8 @@ class ShareOut(Model):
     user: PersonWithEmail
     permission: Literal["view", "edit"]
     expires_at: datetime | None
+    # The institution of the owner does not allow access from outside, so this person has none
+    blocked: bool
     created_at: datetime
 
 

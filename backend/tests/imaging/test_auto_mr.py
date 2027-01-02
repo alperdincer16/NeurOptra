@@ -316,6 +316,27 @@ def test_images_that_scalp_and_skull_are_offered_for(sequence, slices, scalp, sk
     assert not found["skull_base"].supported
 
 
+def test_a_brain_that_was_found_in_part_does_not_turn_the_average_head(sagittal, monkeypatch):
+    """On a T1 with contrast agent 1.0 of 1.7 liters were found. The average head was turned by up to 20
+    degrees then: the border between the hemispheres ran across the brain, and the agreement did not tell."""
+    rough_brain = mr.rough_brain
+
+    def in_part(work: Work, *rest: object) -> tuple[np.ndarray, np.ndarray]:
+        brain, middle = rough_brain(work, *rest)
+        index = np.argwhere(brain)
+        missing = (work.points(index) - middle) @ [0.7, 0.5, 0.5] > 5
+        brain[tuple(index[missing].T)] = False
+        assert 0.5 < 1 - missing.mean() < 0.65
+        return brain, middle
+
+    monkeypatch.setattr(mr, "rough_brain", in_part)
+    found, usual = mr.analyze(Scan(sagittal.volume), False), sagittal.placed
+    there = np.array(list(itertools.product((-60, 0, 60), (-90, -20, 60), (-30, 10, 65))), dtype=float)
+    places = [apply_affine(np.linalg.inv(placed.matrix), there) for placed in (found, usual)]
+    assert np.linalg.norm(places[0] - places[1], axis=1).max() < 2
+    assert found.agreement > usual.agreement - 0.02
+
+
 def test_registration_repeats_exactly(sagittal):
     """Several threads would add up the metric in changing order. So the masks would change, too."""
     work = Work.around(sagittal.placed.scan, sagittal.placed.scan.box(), 6.0)

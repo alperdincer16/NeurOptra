@@ -24,13 +24,14 @@ REFUSALS_PER_HOUR = 20
 MAILS_PER_DAY = 5
 
 
-def present(share: Share) -> ShareOut:
+def present(share: Share, owner: User) -> ShareOut:
     person = share.user
     return ShareOut(
         id=share.id,
         user=PersonWithEmail(id=person.id, email=person.email, full_name=person.full_name),
         permission=share.permission,  # type: ignore[arg-type]
         expires_at=share.expires_at,
+        blocked=not external_sharing_allowed(owner, person),
         created_at=share.created_at,
     )
 

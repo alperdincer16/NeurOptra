@@ -18,6 +18,14 @@ const keptOf = ({ original_version: first, current_version: current }: Source): 
   (first?.quality?.placed_with ?? current?.quality?.built_from ?? first?.quality?.built_from ?? first?.quality?.cut_from) as ReturnType<typeof keptOf>;
 /** Whether nobody has said to which series an imported surface belongs, where that matters */
 export const isUnnamed = (source: Source): boolean => !!keptOf(source)?.unnamed;
+/**
+ * Whether a piece that a step has made says itself where it was cut. The structure behind it can have been built again at another place since, and the
+ * piece did not go there. It does not say so where that structure had been built in several places before.
+ */
+export const placesItself = ({ original_version: first }: Partial<Source>): boolean => {
+  const cut = first?.quality?.cut_from as { to_world?: unknown; places?: unknown; unnamed?: boolean } | undefined;
+  return !!(cut?.to_world || cut?.places || cut?.unnamed);
+};
 /** The series that a surface belongs to, which can have been deleted since */
 export const seriesBehind = (source: Source, segmentations: Pick<Segmentation, 'id' | 'series_id'>[]): string | undefined =>
   segmentations.find(({ id }) => id === source.segmentation_id)?.series_id ?? keptOf(source)?.series_id;
@@ -60,8 +68,13 @@ export function tractNote({ unaligned, outdated, series_id }: Pick<Tractogram, '
  * surface was made before its series was moved or its mask was changed. `source` is the structure from the images that
  * it goes back to. Null when there is nothing to say, and for what has no images behind it.
  */
-export function placeNote(mesh: Pick<Mesh, 'id'>, source: Source | undefined, segmentations: Pick<Segmentation, 'id' | 'series_id'>[], series: Pick<Series, 'id' | 'warnings'>[]): PlaceNote | null {
+export function placeNote(mesh: Pick<Mesh, 'id'> & Partial<Source>, source: Source | undefined, segmentations: Pick<Segmentation, 'id' | 'series_id'>[], series: Pick<Series, 'id' | 'warnings'>[]): PlaceNote | null {
   if (!source) return null;
+  if (source.id !== mesh.id && placesItself(mesh)) {
+    const said = placeNote(mesh, mesh as Source, segmentations, series);
+    // Of the structure behind it, a piece has the mask that was changed since, but not the place.
+    if (said || source.left_behind) return said;
+  }
   const apart = unalignedNote(source, segmentations, series);
   if (apart) return apart;
   if (!source.outdated) return null;

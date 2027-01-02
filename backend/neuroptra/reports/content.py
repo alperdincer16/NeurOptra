@@ -17,7 +17,7 @@ from neuroptra import clock, engine
 from neuroptra.db import Session
 from neuroptra.deps import ItemContext
 from neuroptra.errors import invalid
-from neuroptra.models import AuditEntry, Case, Mesh, Plan, Registration, Segmentation, Series, Tractogram
+from neuroptra.models import AuditEntry, Case, Mesh, Plan, Registration, Segmentation, Tractogram
 from neuroptra.reports import limitations
 from neuroptra.reports.pictures import (
     IMPORTED_MODELS,
@@ -31,7 +31,7 @@ from neuroptra.schemas.imaging import MeshOut, MeshVersionOut
 from neuroptra.services import builds, figures, plan_content, plans, surfaces, tissue, tracts
 from neuroptra.services.exports import cavities_of, mesh_names
 from neuroptra.services.figures import Resection, changed
-from neuroptra.services.placement import Placement, is_older
+from neuroptra.services.placement import Placement
 from neuroptra.services.plan_content import Path, PlanContent, Step, Value
 from neuroptra.services.provenance import Provenance, Version, source_of, trace, versions_of
 from neuroptra.services.wording import NOT_KNOWN, REGION, REVIEW, SEQUENCE, amount, plural, structure
@@ -396,12 +396,6 @@ def _misplaced(db: Session, case: Case) -> tuple[list[str], list[str], list[str]
     return groups[0], groups[1], groups[2]
 
 
-_OLDER = (
-    "The plan is older than the images of this case, which came in place of others that were deleted. "
-    "Nothing confirms that its positions fit them."
-)
-
-
 def _checks(
     content: PlanContent,
     bases: Sequence[_Basis],
@@ -694,7 +688,6 @@ def gather(
         structures=_structures(bases, content, placements, volumes),
         series=series,
         checks=[
-            *([_OLDER] if is_older(plan.id, db.get(Series, case.reference_series_id or "")) else []),
             *_checks(
                 content, bases, series, case, _not_in_model(db, case, bases), unknown, _misplaced(db, case)
             ),

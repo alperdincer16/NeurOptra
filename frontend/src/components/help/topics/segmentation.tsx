@@ -61,7 +61,7 @@ export const segmentation: HelpTopic = {
           <p>An artery that is missing in the mask of an MR angiogram may still be there:</p>
           <ul>
             <li>The images show only blood that flows fast. Slow blood and clot are missing, and that can be most of a large aneurysm.</li>
-            <li>Small arteries, those close to the skin, and parts of larger ones can be missing. Fat, bone marrow, the pituitary gland and veins with fast flow can be included.</li>
+            <li>Arteries on the surface of the brain close to the skull are often missing. This matters when you plan an opening. Small arteries, most of those close to the skin, and parts of larger ones can be missing as well. Fat, bone marrow, the pituitary gland and veins with fast flow can be included.</li>
             <li>The border of the mask is not the wall of the artery, which can lie about 1 mm further out. So a path can be closer to an artery than a distance says.</li>
           </ul>
           <p>Choose the original time-of-flight series: venograms and projections (MIP) are refused. Mark vessels on a CT, veins and venous sinuses by hand with <strong>Region growing</strong> and <strong>Threshold</strong>.</p>

@@ -13,7 +13,7 @@ import { mainScene, redrawAll, scenePanes, slicePanes } from '../views/panes';
 import { SCENE_BACKGROUND, type ScenePane } from '../views/scene-pane';
 import type { SlicePane } from '../views/slice-pane';
 import { releaseStills, stillCanvas } from '../views/still';
-import { isUnnamed, unalignedNote } from './alignment';
+import { isUnnamed, placesItself, unalignedNote } from './alignment';
 import { caseId, findMesh, findSeries, fromImages, useCase, withinCase } from './case';
 import { complete, imagesInScene, listed, masksOnTheirWay, tractsInView, type Parts } from './complete';
 import { finalId } from './ids';
@@ -36,13 +36,15 @@ export interface ModelExport { source: 'step' | 'original'; meshIds: string[]; f
 export interface ExportItem { id: string; name: string; color: string; visible: boolean; version: string; kind: MeshVersion['kind']; /** Most of it is derived from an average anatomy, not seen in the images */ estimated: boolean; place: 'known' | 'unaligned' | 'changed' | 'earlier' | 'unknown' }
 /** The server follows a model to its images in the same way, for the manifest of the file (`trace` in backend/neuroptra/services/provenance.py). */
 function placeOf(mesh: Mesh, source: ModelExport['source']): ExportItem['place'] {
-  // What a plan has made lies where the structure does that it was made from.
+  // What a plan has made lies where the structure does that it was made from, unless it says itself where it was cut.
   const root = fromImages(mesh) ?? mesh; // a piece speaks for itself once that is gone
+  const placed = placesItself(mesh) ? mesh : root;
   const mask = useCase.getState().segmentations.find((s) => s.id === root.segmentation_id);
   const series = findSeries(mask?.series_id ?? null);
-  if (root.outdated && !mask) return 'changed'; // its series was moved, and no segmentation stands behind it any more
-  if (!isUnnamed(root) && unalignedNote(root, useCase.getState().segmentations, useCase.getState().series)) return 'unaligned';
+  if (placed.outdated && (placed !== root || !mask)) return 'changed'; // its series was moved, and no segmentation stands behind it any more
+  if (!isUnnamed(placed) && unalignedNote(placed, useCase.getState().segmentations, useCase.getState().series)) return 'unaligned';
   if (!series) return 'unknown';
+  if (placed !== root) return root.outdated && !root.left_behind ? 'changed' : 'known';
   if (source === 'step' && !beganWithPresent(root)) return 'earlier';
   return root.outdated ? 'changed' : 'known';
 }

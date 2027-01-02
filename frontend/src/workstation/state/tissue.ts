@@ -206,7 +206,7 @@ export const UNMARKED_NOTICE = notKnown('This structure was not marked as a tumo
 export const JOINED_NOTICE = notKnown('Another structure was joined with the tumor.');
 export const SIZES_NOTICE = notKnown('Parts that overlap or have different sizes were joined in the tumor.');
 export const TWICE_NOTICE = notKnown('Part of the tumor is shown twice.');
-export const MISSING_NOTICE = notKnown('Some of the tumor is in no structure of this step, and no operation of this plan has taken it out.');
+export const MISSING_NOTICE = notKnown('Some of the tumor is in no structure of this step, and no operation up to this step has taken it out.');
 
 /** A surface that has tissue of tumors */
 export interface Part {
@@ -314,10 +314,20 @@ export function tumorsLeft(data: PlanData, stage: PlanStage, meshes: readonly Me
   }
   const has = heldBefore(data, byId);
   const known = [...versions].flatMap(([id, meshId]) => has(meshId, id));
-  // An operation takes out what the surfaces had that it removed, but not what it made or changed has. A merge takes out nothing.
-  const taken = operations.filter(({ type }) => type !== 'merge').flatMap(({ changes }): readonly Piece[] => {
-    const made = changes.flatMap((c) => (c.after_version_id ? has(c.mesh_id, c.after_version_id) : []));
-    return changes.flatMap((c) => (c.before_version_id && !c.after_version_id ? has(c.mesh_id, c.before_version_id) : [])).filter((piece) => areApart([[piece], made]));
+  // An operation takes out what the surfaces had that it removed, but not what another surface of its step has then. A merge takes out nothing.
+  // Those of the steps before this one count, and of the steps that it was made from, wherever these are now.
+  const made = new Set<string>();
+  for (let one: PlanStage | undefined = stage; one && !made.has(one.id); one = data.stages.find(({ id }) => id === one!.based_on?.stage_id)) made.add(one.id);
+  const at = data.stages.findIndex(({ id }) => id === stage.id);
+  const taken = data.stages.filter(({ id }, i) => i <= at || made.has(id)).flatMap(({ objects, operations: done }) => {
+    const shown = new Map(objects.map((object) => [object.mesh_id, object.version_id]));
+    return done.flatMap(({ type, changes, hand }): readonly Piece[] => {
+      for (const { mesh_id, version_id, reconstruction } of hand ?? []) { const id = reconstruction ? byId.get(mesh_id)?.current_version.id : version_id; if (id) shown.set(mesh_id, id); }
+      for (const { mesh_id, after_version_id } of changes) if (after_version_id) shown.set(mesh_id, after_version_id); else shown.delete(mesh_id);
+      const beside = [...shown].flatMap(([meshId, id]) => has(meshId, id));
+      const gone = type === 'merge' ? [] : changes.flatMap((c) => (c.before_version_id && !c.after_version_id ? has(c.mesh_id, c.before_version_id) : []));
+      return gone.flatMap((piece) => known.filter((one) => piece.every((side, i) => one[i] === side) && areApart([[one], beside])));
+    });
   });
   type Found = Part & { pieces: readonly Piece[]; doubt: string | null; open?: boolean };
   const isOne = (id: string): boolean => byId.has(id) && isTumor(byId.get(id)!);

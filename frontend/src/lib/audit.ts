@@ -233,7 +233,7 @@ const phrases: Record<string, (value: unknown, text: string, all: AuditEntry['de
   versions: counted('version', 'versions'),
   width: (value, _, all) => (isNumber(value) && isNumber(all.height) ? `${value} × ${all.height} pixels` : null),
   with_plans: either('with plans', 'without plans'),
-  world: () => false, // how the server recognizes the deleted images when they are added again
+  world: () => false, // entries of an earlier version: how it recognized deleted images that were added again
 };
 
 /** The order in which details are read, where the alphabet would be confusing. */
@@ -247,7 +247,9 @@ const rank = (key: string) => (key === 'by' ? 99 : first.indexOf(key) + 1 || fir
  * The details of an entry in words, after what it is about where that has a name. Details without
  * a phrase are shown as pairs, e.g. "Idle minutes: 30".
  */
-export function describeDetail(entry: AuditEntry, names: Names = new Map()): { subject: string | null; details: string } {
+export function describeDetail(entry: AuditEntry, known: Names = new Map()): { subject: string | null; details: string } {
+  // People stay in the log after they have left the case, so their names come with the entry.
+  const names: Names = new Map([...Object.entries(entry.people), ...known]);
   const subject = entry.resource_id && entry.resource_id !== entry.user?.id ? names.get(entry.resource_id) : undefined;
   const details = Object.entries(entry.detail)
     .filter(([, value]) => value !== null && value !== '' && !(Array.isArray(value) && !value.length))

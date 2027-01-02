@@ -93,6 +93,24 @@ describe('models as reconstructed', () => {
   });
 });
 
+describe('the place of a piece that a step has made', () => {
+  const places = (piece: Partial<Mesh>, skull: Partial<Mesh> = {}) => {
+    const cut_from = { series_id: 'ct', to_world: [] };
+    const meshes = [mesh('skull', 'skull-v1', { segmentation_id: 'mask', ...skull }), mesh('piece', 'piece-v1', { origin: 'simulation', parent_mesh_id: 'skull', original_version: { id: 'piece-v1', quality: { cut_from } } as unknown as Mesh['original_version'], ...piece })];
+    useCase.setState({ meshes, series: [{ id: 'ct', warnings: [] }] as never, segmentations: [{ id: 'mask', series_id: 'ct' }] as never });
+    openPlan(null, meshes);
+    return exportable('step', currentStage()).map((item) => item.place);
+  };
+  const left = { outdated: true, left_behind: true };
+
+  it('is where it was cut, also when its structure was built again at another place', () => {
+    expect(places({})).toEqual(['known', 'known']);
+    expect(places(left)).toEqual(['known', 'changed']);
+    expect(places({}, left)).toEqual(['changed', 'known']);
+    expect(places({}, { outdated: true })).toEqual(['changed', 'changed']); // the mask of both
+  });
+});
+
 describe('structures that leave the case while the plan is stored', () => {
   const models = (...meshIds: string[]) => exportModels({ source: 'step', meshIds, format: 'stl', space: 'RAS', combined: false });
   /** What the plan is when it was stored: these structures have left it, and a new one has got its final id. */

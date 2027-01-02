@@ -124,7 +124,7 @@ UNMARKED = "it was not marked as a tumor when it was operated on"
 JOINED = "another structure was joined with it"
 SIZES = "parts that overlap or have different sizes were joined"
 SHOWN_TWICE = "part of it is shown twice"
-MISSING = "some of it is in no structure of the step, and no operation of this plan has taken it out"
+MISSING = "some of it is in no structure of the step, and no operation up to this step has taken it out"
 OPEN = "its surface is open, which encloses no volume"
 
 
@@ -274,19 +274,40 @@ def _is_twice(parts: Iterable[_Part], tumors: Collection[str]) -> bool:
     return not tissue.are_apart([[piece for piece in part.pieces if piece[0] in tumors] for part in parts])
 
 
-def _taken_out(content: PlanContent, has: Held) -> tuple[set[Piece], set[Piece]]:
-    """What the operations have taken out, and every part that they know. An operation takes out what the
-    surfaces had that it removed, but not what it made or changed has. A merge takes out nothing."""
-    taken, known = set[Piece](), set[Piece]()
-    for operation in (operation for step in content.steps for operation in step.operations):
-        changes = operation.changes
-        made = [piece for change in changes if change.after for piece in has(change.mesh_id, change.after)]
-        had = [(change, has(change.mesh_id, change.before)) for change in changes if change.before]
-        known.update(made, *(pieces for _, pieces in had))
-        if operation.type != "merge":
-            gone = [piece for change, pieces in had if not change.after for piece in pieces]
-            taken.update(piece for piece in gone if tissue.are_apart([[piece], made]))
-    return taken, known
+def _taken_out(
+    content: PlanContent, meshes: Mapping[str, Mesh], has: Held, known: Collection[Piece]
+) -> list[set[Piece]]:
+    """What the operations have taken out by the end of each step. Those of the steps before it count, and of
+    the steps that it was made from, wherever these are now. An operation takes out what the surfaces had that
+    it removed, but not what another surface of its step has then. A merge takes out nothing."""
+    taken: dict[str, set[Piece]] = {}
+    for step in content.steps:
+        out = taken.setdefault(step.id, set())
+        shown = {item.mesh_id: item.version_id for item in step.objects}
+        for operation in step.operations:
+            for name, version in operation.chosen:
+                if version := version or (meshes[name].current_version_id if name in meshes else None):
+                    shown[name] = version
+            for change in operation.changes:
+                if change.after:
+                    shown[change.mesh_id] = change.after
+                else:
+                    shown.pop(change.mesh_id, None)
+            if operation.type == "merge":
+                continue
+            beside = [piece for name, version in shown.items() for piece in has(name, version)]
+            removed = [change for change in operation.changes if change.before and not change.after]
+            gone = {piece for change in removed for piece in has(change.mesh_id, change.before)}
+            parts = {one for one in known if any(one[: len(piece)] == piece for piece in gone)}
+            out.update(one for one in parts if tissue.are_apart([[one], beside]))
+    made_from = {step.id: step.based_on for step in content.steps}
+    by_step = []
+    for number, step in enumerate(content.steps, 1):
+        counted, line = {one.id for one in content.steps[:number]}, [step.id]
+        while (one := made_from.get(line[-1])) in made_from and one not in line:
+            line.append(one)
+        by_step.append(set[Piece]().union(*(taken[one] for one in counted.union(line))))
+    return by_step
 
 
 def _together(sets: Iterable[Collection[str]]) -> list[set[str]]:
@@ -324,12 +345,14 @@ def resections(
         return [], [], []
     by_id = {mesh.id: mesh for mesh in meshes}
     has = _held_before(content, by_id, recorded)
-    taken, known = _taken_out(content, has)
     inside = [
         {piece for item in step.objects for piece in has(item.mesh_id, item.version_id)}
         for step in content.steps
     ]
-    known.update(*inside)
+    known = set[Piece]().union(*inside)
+    for change in (c for step in content.steps for operation in step.operations for c in operation.changes):
+        known.update(*(has(change.mesh_id, version) for version in (change.before, change.after) if version))
+    taken = _taken_out(content, by_id, has, known)
     shown = [_parts(step, by_id, recorded, has) for step in content.steps]
     first = shown[0]
     named = dict.fromkeys(name for part in first for name in part.tumors)
@@ -342,8 +365,8 @@ def resections(
     left_out = [name for name in models if name in visible and tumors and name not in tumors]
     result: list[list[Resection]] = []
     unknown: list[tuple[str, str]] = []
-    for parts, pieces in zip(shown, inside, strict=True):
-        there = taken | pieces
+    for parts, pieces, gone in zip(shown, inside, taken, strict=True):
+        there = gone | pieces
         rows: list[Resection] = []
         held = [set(part.tumors).intersection(tumors) for part in (*first, *parts)]
         for group in _together([*([name] for name in tumors), *filter(None, held)]):

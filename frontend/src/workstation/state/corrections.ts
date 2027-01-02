@@ -12,6 +12,7 @@ import { caseId, findMesh, isJustBuilt, isReserved, OWNER_ONLY, putMesh, updateM
 import { finalId, noteFinalIds, remapIds } from './ids';
 import { applyIds, caseVersion, localVersions, onFinalIds, replaced, usePlan, type HistoryEntry, type PlanDocument, type VersionInfo } from './plan';
 import { adoptMeshes, referencedIds } from './plan-data';
+import { whyNotEverywhere } from './protected';
 import { noteVersions, recordFor } from './tissue';
 
 // ------------------------------------------------------ what stops storing
@@ -368,14 +369,15 @@ export const disputedIn = ({ corrected }: PlanDocument): string | null => Object
 /**
  * One state of the plan after structures changed in the case. `yields` says for a structure that
  * changed whether the state gives up a correction of its own; without one it always follows.
+ * A structure in `held` keeps the surface that the plan shows, which then is not that of the case any more.
  */
-function followed(document: PlanDocument, meshes: Mesh[], before: Mesh[], yields: ReadonlyMap<string, (own: string) => boolean>): PlanDocument {
+function followed(document: PlanDocument, meshes: Mesh[], before: Mesh[], yields: ReadonlyMap<string, (own: string) => boolean>, held: ReadonlyMap<string, string> = new Map()): PlanDocument {
   const { corrected } = document;
   const follows = (id: string) => yields.has(id) && (!(id in corrected) || yields.get(id)!(corrected[id]));
   // What counts as the reconstruction in this state: its own correction, or what the case had. A correction that was undone does not count, also while the case still has it.
   const counts = new Map(before.map((mesh) => [mesh.id, corrected[mesh.id] ?? caseVersion(mesh, document)]));
   const counted = (mesh: Mesh): Mesh => (counts.has(mesh.id) ? { ...mesh, current_version: { ...mesh.current_version, id: counts.get(mesh.id)! } } : mesh);
-  const data = adoptMeshes(document.data, meshes.map((mesh) => (follows(mesh.id) ? mesh : counted(mesh))), before.map(counted));
+  const data = adoptMeshes(document.data, meshes.map((mesh) => (follows(mesh.id) && !held.has(mesh.id) ? mesh : counted(mesh))), before.map(counted));
   const stays = Object.entries(corrected).filter(([id]) => !follows(id) && meshes.some((mesh) => mesh.id === id));
   if (stays.length === Object.keys(corrected).length) return data === document.data ? document : { data, corrected };
   return { data, corrected: Object.fromEntries(stays) };
@@ -419,9 +421,14 @@ export function followCase(listed: Mesh[], before: Mesh[]): void {
   const lost = before.filter((mesh) => !there.has(mesh.id));
   if (!theirs.length && !lost.length && !meshes.some((mesh) => mesh.plan_id === null && !known.has(mesh.id))) return;
 
-  const dropped = theirs.filter(({ was }) => document.corrected[was.id] === was.current_version.id);
+  // Nothing changes what a step shows of a structure that it has locked, and all steps with that surface stay alike.
+  const held = new Map(theirs.flatMap(({ was }) => {
+    const why = whyNotEverywhere(was, document.corrected[was.id] ?? caseVersion(was, document));
+    return why ? [[was.id, why] as const] : [];
+  }));
+  const dropped = theirs.filter(({ was }) => document.corrected[was.id] === was.current_version.id && !held.has(was.id));
   const yields = new Map(theirs.map(({ was }) => [was.id, (own: string) => own === was.current_version.id]));
-  followEverywhere((state) => followed(state, meshes, before, yields));
+  followEverywhere((state) => followed(state, meshes, before, yields, held));
   for (const { was, mesh } of theirs) {
     replaced.delete(mesh.id);
     const own = [document, ...[...past, ...future].map((entry) => entry.before)].map((state) => state.corrected[mesh.id]);
@@ -432,18 +439,28 @@ export function followCase(listed: Mesh[], before: Mesh[]): void {
     firstOf.set(id, first.id);
   }
   for (const { was, mesh } of dropped) sayReplaced(was, mesh);
+  for (const { was, mesh } of theirs) {
+    const why = held.get(mesh.id);
+    if (why) toast.warn(`“${mesh.name}” ${whatHappened(was, mesh).text}`, { description: `This plan goes on showing the earlier surface. ${why.replace('to change it.', 'and choose “Use the current surface” to take the new one.')}`, durationMs: 15_000 });
+  }
+}
+
+/** What became of a surface in the case, and by whom if that is known: "was built again by Dr. Lund" */
+function whatHappened(was: Mesh, mesh: Mesh): { text: string; person: Mesh['current_version']['created_by'] } {
+  const { id, created_by: maker, number } = mesh.current_version;
+  // An earlier surface can have been chosen again by anybody.
+  const person = was.reconstruction_ids.includes(id) || number <= was.current_version.number ? null : maker;
+  const by = person ? ` by ${person.full_name}` : '';
+  // The same mask gives the same surface, so a job can lead back to an earlier one.
+  return { text: isJustBuilt(id) ? `was built again${by}` : `was changed${by || ' elsewhere'}`, person };
 }
 
 /** A correction of the open plan that was stored no longer counts, because the structure was changed after it. */
 function sayReplaced(was: Mesh, mesh: Mesh): void {
-  const { id, created_by: maker, number } = mesh.current_version;
-  // An earlier surface can have been chosen again by anybody.
-  const person = was.reconstruction_ids.includes(id) || number <= was.current_version.number ? null : maker;
+  const { text, person } = whatHappened(was, mesh);
   // Somebody who builds the surface again from its mask knows what they have done.
   if (person && person.id === useAuth.getState().auth?.user?.id) return;
-  const by = person ? ` by ${person.full_name}` : '';
-  // The same mask gives the same surface, so a job can lead back to an earlier one.
-  toast.warn(`“${mesh.name}” was ${isJustBuilt(id) ? `built again${by}` : `changed${by || ' elsewhere'}`}`, { description: 'The plan shows that surface now. Your correction is still in the list of versions of the structure.', durationMs: 15_000 });
+  toast.warn(`“${mesh.name}” ${text}`, { description: 'The plan shows that surface now. Your correction is still in the list of versions of the structure.', durationMs: 15_000 });
 }
 
 /**

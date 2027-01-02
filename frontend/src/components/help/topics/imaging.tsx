@@ -69,6 +69,7 @@ export const imaging: HelpTopic = {
       body: (
         <>
           <p>Unless you turn it off, NeurOptra removes identifying information during the import: names, dates, numbers, institutions and free text in the file headers. The stored original is the cleaned file.</p>
+          <p>A file name can identify a patient, too. So only the technical words that NeurOptra knows stay in the names of series, masks, models and fiber tracts. Without any, a structure is called “Imported mask”, “Imported model” or “Imported tracts”, and equal names get a number. The report lists these: compare them with your files and rename them.</p>
           <Caution>
             <p>Two things cannot be removed automatically. Text that is burned into the pixels stays visible, for example on screenshots and secondary captures. And a thin-slice scan of the head shows the face, from which a person can be recognized. Treat such images as identifiable.</p>
           </Caution>
@@ -80,7 +81,7 @@ export const imaging: HelpTopic = {
       title: 'After the import',
       body: (
         <>
-          <p>A report says what was added to the case. A check mark means that the report gives no warning and lists no file under <strong>Not imported</strong>. Read its notes all the same: one of them can say that nothing tells whether a surface lies in the right place. If a series has a serious note, for example that slices are missing, the report says so, and the note itself is in the list of series. Files that were not used are in two lists, with the reason:</p>
+          <p>A report says what was added to the case. A check mark means that the report gives no warning and lists no file under <strong>Not imported</strong>. Read its notes all the same: one of them can say that nothing tells whether a surface lies in the right place. If a series has a serious note, for example that images are missing or were left out, the report says so, and the note itself is in the list of series. Files that were not used are in two lists, with the reason:</p>
           <ul>
             <li><strong>Not imported</strong>: files that you may miss, for example damaged images, a series of only a few slices, or a ZIP archive with a password.</li>
             <li><strong>Left out, not needed for planning</strong>: what most discs carry along, such as pictures, documents, a viewer program, and the localizer scans that only served to plan the examination.</li>

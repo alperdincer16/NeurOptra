@@ -34,13 +34,22 @@ def header(**marks: str) -> str:
         ("original", "automated+unknown", "KIND=original; SOURCE=unknown+"),
         ("simulated", "automated+estimated+unknown", "KIND=simulated; SOURCE=estimated+"),
         # The kind comes first and stays whole. Then there is no room even for one word more
-        ("original+simulated", "automated+estimated", "KIND=original+simulated"),
-        ("original+edited+simulated", "automated+estimated", "KIND=original+edited+simulated"),
+        ("original+simulated", "automated+manual", "KIND=original+simulated"),
+        ("original+edited+simulated", "automated+manual", "KIND=original+edited+simulated"),
     ],
 )
 def test_an_stl_header_names_one_source_where_it_cannot_name_all(kind, source, said):
     """An estimate before any other, then what nothing tells. The plus sign says that there are more."""
     assert header(KIND=kind, SOURCE=source) == f"{START}; {said}"
+
+
+@pytest.mark.parametrize("kind", ["original+edited", "original+simulated", "original+edited+simulated"])
+def test_an_stl_header_makes_room_for_an_estimate(kind):
+    """A file that was joined from several surfaces named its kinds, and not that one is an estimate."""
+    said = header(KIND=kind, SOURCE="automated+estimated")
+    assert said.startswith("research only; SPACE=RAS; ") and said.endswith(
+        f"; KIND={kind}; SOURCE=estimated+"
+    )
 
 
 def test_an_estimate_is_still_one_when_a_joined_file_comes_back(tmp_path):

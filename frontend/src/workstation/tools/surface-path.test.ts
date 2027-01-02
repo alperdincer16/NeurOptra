@@ -162,6 +162,10 @@ describe('what an outline encloses', () => {
     const thick = mergeMeshes([icosphere(75, 36), { positions: icosphere(61, 36).positions, indices: icosphere(61, 36).indices.toReversed() }]);
     const hole = await bored(mergeMeshes([thick, sinus]), [{ kind: 'frustum', a: [0, 0, 95], b: [0, 0, 69], radiusA: 3, radiusB: 3 }]);
     for (const mm of [14, 22]) await expectAcross(hole, ring(75, degreesOf(75, mm), 24), 'folded', `sinus, ${mm} mm`);
+    // An air cell of 8 mm that a hole of 6 mm leads into, far within the outline
+    const cell = { positions: ball.positions.map((v, i) => v * 4 + [0, 0, 68][i % 3]), indices: ball.indices.toReversed() };
+    const opened = await bored(mergeMeshes([thick, cell]), [{ kind: 'frustum', a: [0, 0, 95], b: [0, 0, 69], radiusA: 3, radiusB: 3 }]);
+    for (const mm of [20, 28]) await expectAcross(opened, ring(75, degreesOf(75, mm), 24), 'folded', `air cell, ${mm} mm`);
     const pit = await bored(thick, [{ kind: 'frustum', a: [20 * Math.tan(Math.PI / 9), 0, 90], b: [-5 * Math.tan(Math.PI / 9), 0, 65], radiusA: 3, radiusB: 3 }]);
     await expectArea(pit, ring(75, degreesOf(75, 14), 24), cap(75, degreesOf(75, 14)) + (surfaceArea(pit) - surfaceArea(thick)) / 100, 'pit');
   }, 120_000);
@@ -190,6 +194,9 @@ describe('what an outline encloses', () => {
       await expectAcross(dome, level(3.6), 'ring', `neck below ${center}`, 'arteries');
       await expectArea(dome, level(center + 2), (2 * Math.PI * 5 * 3) / 100, `top above ${center}`, 'arteries');
     }
+    // A dome of 20 mm on a vessel of 4 mm: only where the vessel leaves it does something lie above the outline
+    const wide = await engine.boolean(icosphere(10, 18, [0, 0, 11]), await engine.toolMesh({ kind: 'capsule', a: [-25, 0, 0], b: [25, 0, 0], radius: 2 }), 'union');
+    for (const z of [3, 6]) await expectAcross(wide, ring(Math.sqrt(100 - (z - 11) ** 2), 90, 16).map(([x, y]): Vec3 => [x, y, z]), 'ring', `wide neck at ${z} mm`, 'arteries');
   }, 60_000);
 
   it('is not measured where the outline crosses itself, but a small loop at its end is cut off', async () => {
@@ -199,6 +206,9 @@ describe('what an outline encloses', () => {
     for (const corners of [swapped, swapped.map(([u, v]) => [u, v + (v > 0 ? -3 : -3)]), [[-15, -15], [15, -15], [0, 1], [-15, 15], [15, 15]]]) expect(await patchOn(shell, corners.map(at))).toBe('crosses');
     // Drawn around twice
     expect(await patchOn(shell, Array.from({ length: 48 }, (_, i) => at([(16 + i / 12) * Math.cos((i * Math.PI) / 12), (16 + i / 12) * Math.sin((i * Math.PI) / 12)])))).toBe('crosses');
+    // Drawn there and back, it encloses nothing.
+    const there = Array.from({ length: 12 }, (_, i) => at([-10 + i * 2, i]));
+    expect(await patchOn(shell, [...there, ...there.toReversed()])).toBeNull();
     const around = (to: number): Vec3[] => Array.from({ length: to }, (_, i) => at([18 * Math.cos((i * Math.PI) / 24), 18 * Math.sin((i * Math.PI) / 24)]));
     await expectArea(shell, around(48), cap(75, degreesOf(75, 75 * Math.asin(18 / 75))), 'closed well');
     const looped = [...around(47), ...[[20, 0], [23, 2], [24, 0], [22, -2], [17, -1]].map(at)];

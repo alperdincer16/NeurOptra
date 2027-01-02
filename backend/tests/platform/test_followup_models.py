@@ -24,7 +24,7 @@ from test_review_seg_backend import LIMITS, estimate, mask_of, read, share
 
 from neuroptra import engine
 from neuroptra.meshing import overlap
-from neuroptra.models import Mesh
+from neuroptra.models import Mesh, MeshVersion
 
 __all__ = ["estimate"]  # a fixture
 
@@ -372,7 +372,7 @@ def test_no_mask_is_made_on_images_that_are_not_aligned_with_the_surface(alice, 
         assert np.array_equal(mask_of(alice, voxelize(alice, surface, series)["id"]), box())
 
 
-def test_no_mask_is_made_from_a_surface_whose_images_were_moved(alice, apart):
+def test_no_mask_is_made_from_a_surface_whose_images_were_moved(alice, apart, rt):
     case, series, other, mesh, clot = apart
     segmentation = read(alice, clot["segmentation_id"])
     plan = alice.plan(case)["id"]
@@ -392,7 +392,10 @@ def test_no_mask_is_made_from_a_surface_whose_images_were_moved(alice, apart):
     on_mr = voxelize(alice, clot, series)
     assert np.array_equal(mask_of(alice, on_mr["id"]), box(start=(5, 3, 2), stop=(8, 6, 5)))
     assert on_mr["limitations"] == voxelize(alice, mesh, series)["limitations"] == []
-    # A piece does not say whether it was cut from the surface before or after that
+    # The piece still lies where it was cut. One from before that was kept does not say so
+    assert voxelize(alice, piece, series, status=409)["code"] == "series_moved"
+    with rt.db.write() as db:
+        db.get_one(MeshVersion, piece["current_version"]["id"]).quality = {}
     [*_, doubt] = voxelize(alice, piece, series)["limitations"]
     assert "not known whether the images were moved" in doubt and "Compare" in doubt
 

@@ -417,10 +417,10 @@ def _left_behind(
         first = versions.rows[mesh.original_version_id].quality
         named = first.get(builds.PLACED_WITH) or first.get(builds.CUT_FROM) or {}
         source = sources[mesh.id] if mesh.segmentation_id is None else None
-        if "series_id" in named and "to_world" in named:
-            lay[mesh.id] = named["series_id"], named["to_world"], builds.last_place(named)
+        if "series_id" in named and ("to_world" in named or builds.PLACES in named):
+            lay[mesh.id] = named["series_id"], builds.places_in(named), builds.last_place(named)
         elif source is not None and source.series_id is not None:
-            lay[mesh.id] = source.series_id, source.to_world, source.last
+            lay[mesh.id] = source.series_id, [source.to_world], source.last
     if not lay:
         return set()
     query = select(Series.id, Series.to_world)
@@ -429,7 +429,7 @@ def _left_behind(
     behind = set()
     for mesh_id, (series_id, then, last) in lay.items():
         place = now.get(series_id) or (last and last.to_world)
-        if place and not same_matrix(then, place):
+        if place and not any(same_matrix(one, place) for one in then):
             behind.add(mesh_id)
     return behind
 

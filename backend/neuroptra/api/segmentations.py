@@ -221,6 +221,7 @@ def delete_segmentation(
     detail |= {"made": made, "series_id": segmentation.series_id}
     builds.name_series(ctx.db, [segmentation])
     removal.segmentation(ctx.db, ctx.vault, segmentation)
+    removal.picture(ctx.db, ctx.vault, ctx.case)
     ctx.audit("segmentation.deleted", "segmentation", segmentation.id, detail)
     ctx.touch()
 

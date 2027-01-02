@@ -259,7 +259,7 @@ export const api = {
 
   cases: {
     list: (q: T.CaseQuery = {}) => json<T.Page<T.Case>>(`/cases${query(q)}`),
-    facets: () => json<T.CaseFacets>('/cases/facets'),
+    facets: (status?: T.CaseQuery['status']) => json<T.CaseFacets>(`/cases/facets${query({ status })}`),
     create: (body: T.CaseInput) => post<T.Case>('/cases', body),
     createSample: (sample: 'cranial' | 'spine') => post<{ case: T.Case; job: T.Job }>('/cases/sample', { sample }),
     get: (id: string, background = false) => json<T.Case>(`/cases/${id}`, { background }),

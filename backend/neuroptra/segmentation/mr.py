@@ -86,6 +86,11 @@ def outline(values: Field, step: float) -> Bits:
     return head
 
 
+def _about_contrast(sequence: str) -> list[str]:
+    bright = "Parts of a tumor that take up much contrast agent are as bright as vessels and can be missing."
+    return [bright] if sequence == "T1C" else []
+
+
 def rough_brain(work: Work, values: Field, head: Bits, bright_fluid: bool) -> tuple[Bits, Points]:
     """About where the brain is, without the average head. Also returns the middle of the brain.
 
@@ -193,16 +198,18 @@ def analyze(scan: Scan, bright_fluid: bool, step: float | None = None) -> Head |
     if not brain.any():
         return None
     edge = np.pad(np.ones([n - 2 for n in coarse.dims], dtype=bool), 1)
-    shape = template.fit_cavity(
+    matrix = template.fit_cavity(
         coarse, signed_distance(brain, COARSE), -signed_distance(edge, COARSE), middle
-    )
-    matrix = shape.to_template
+    ).to_template
     fits = agreement(coarse, values, head, matrix, bright_fluid)
     images = [_scaled(part, head) for part in (values, _evened(values, head, COARSE))]
-    for tilt in (0.0, -0.2, 0.2):
-        if tilt and fits > DOUBTFUL:
+    # A brain that was not found as a whole can turn the head, and nothing tells. Mostly it lies upright.
+    nods = [_upright(middle) @ _tilted(nod, middle) for nod in np.linspace(-0.5, 0.3, 9)]
+    upright = max(nods, key=lambda one: agreement(coarse, values, head, one, bright_fluid))
+    others = [matrix @ _tilted(tilt, middle) for tilt in (-0.2, 0.2)]
+    for number, start in enumerate((matrix, upright, *others)):
+        if number > 1 and fits > DOUBTFUL:
             break
-        start = shape.to_template @ _tilted(tilt, middle)
         for evened, image in enumerate(images):
             other, _ = template.align(coarse, image, head, _model(bright_fluid, bool(evened)), start)
             likely = agreement(coarse, values, head, other, bright_fluid)
@@ -235,6 +242,13 @@ def analyze(scan: Scan, bright_fluid: bool, step: float | None = None) -> Head |
         fits,
         bright_fluid,
     )
+
+
+def _upright(middle: Points) -> Affine:
+    """The average head in the directions of the images, with its brain where the one of the scan is."""
+    place = np.diag([template.SCALE] * 3 + [1.0])
+    place[:3, 3] = template.MIDDLE - template.SCALE * middle
+    return place
 
 
 def _tilted(angle: float, middle: Points) -> Affine:
@@ -753,6 +767,7 @@ def segment_head(
                 "Cerebellum and brainstem are included, down to the foramen magnum.",
                 "Fluid was left out where it can be seen. Narrow sulci are filled.",
                 "Tumor and edema count as brain. Dura and vessels that touch the brain may be included.",
+                *_about_contrast(head.scan.volume.sequence),
                 *notes,
             ],
         )

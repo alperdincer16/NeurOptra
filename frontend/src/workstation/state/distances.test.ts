@@ -129,6 +129,9 @@ describe('distance to or from what may not be in the right place', () => {
     expect(await mark({ series_id: 't2' })).toEqual(['warn', 'Not aligned']);
     expect(await mark({ series_id: 't1' }, { outdated: true, left_behind: true })).toEqual(['warn', 'Out of date']);
     expect(await mark({ series_id: 't9', deleted: { aligned: false } })).toEqual(['warn', 'Not aligned']);
+    // The structure was built again where its series lies now. The piece did not go there
+    expect(await mark({ series_id: 't1', to_world: [] }, { parent_mesh_id: 'tumor', outdated: true, left_behind: true })).toEqual(['warn', 'Out of date']);
+    expect(await mark({ series_id: 't1', to_world: [] }, { parent_mesh_id: 'tumor' })).toEqual(['ok', '']);
   });
 
   it('is what it says for everything that is in its place, and for a surface whose mask alone has changed', async () => {

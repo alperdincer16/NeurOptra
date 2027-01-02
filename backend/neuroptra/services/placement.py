@@ -22,7 +22,6 @@ import json
 from collections.abc import Callable, Container, Iterable, Sequence
 from functools import cached_property
 from itertools import combinations, product
-from typing import Any
 
 import numpy as np
 from sqlalchemy import select
@@ -30,20 +29,10 @@ from sqlalchemy import select
 from neuroptra.db import Session, new_id
 from neuroptra.errors import conflict
 from neuroptra.imaging.types import ORIGINAL_FRAME, Affine, DataWarning
-from neuroptra.models import (
-    AuditEntry,
-    Case,
-    Job,
-    Mesh,
-    MeshVersion,
-    Plan,
-    Registration,
-    Series,
-    Tractogram,
-)
+from neuroptra.models import Case, Job, Mesh, MeshVersion, Registration, Series, Tractogram
 from neuroptra.schemas.common import Warning_
 from neuroptra.schemas.imaging import SeriesOut
-from neuroptra.services import builds, images, tracts
+from neuroptra.services import builds, images, plans, tracts
 from neuroptra.services.values import IDENTITY, matrix, rows, same_matrix
 from neuroptra.services.wording import SEQUENCE
 
@@ -58,12 +47,8 @@ _SPACE = "space_of"
 _FORMER = "space_was"
 # In the details of a reference series: the ones before it under which the case world was the same
 _SAME_WORLD = "same_world_as"
-# Also there: the plans from before its images came, which were made with others that are gone
-_OLDER_PLANS = "older_plans"
-# Where the audit trail keeps both once the last reference series was deleted, with ``_examination`` of it
-WORLD = "world"
 # What of the details is not shown to anybody
-_INTERNAL = {_UPLOAD, _SPACE, _FORMER, _SAME_WORLD, _OLDER_PLANS, tracts.PLACED, ORIGINAL_FRAME}
+_INTERNAL = {_UPLOAD, _SPACE, _FORMER, _SAME_WORLD, "older_plans", tracts.PLACED, ORIGINAL_FRAME}
 # How far the registration of images that already lay right may move a corner of them
 _ACCURACY_MM = 3.0
 # What is said of a map with the voxels of other images than those that were named for it. First that the
@@ -98,6 +83,15 @@ _NEVER_REVIEWED = (
     "The registration that deformed these images was deleted before it had been accepted, so they can only "
     "be looked at. Use the original images instead.",
 )
+# Why the reference series cannot be deleted: other images are left, or none
+_NO_OTHER = (
+    "The models and plans of this case are positioned relative to this series, and no other "
+    "series could take its place. Delete them first."
+)
+_LAST = (
+    "Models, tracts or plans of this case are positioned relative to this series, the last one with images. "
+    "Delete them first, or make a new case for other images."
+)
 
 
 def _frames(series: Series) -> set[str]:
@@ -118,7 +112,8 @@ def _same_frame(a: Series, b: Series) -> bool:
 
 def _same_space(a: Series, b: Series) -> bool:
     """Whether the scanner says that the two have one coordinate system, or a person does, see ``follow``."""
-    return _same_frame(a, b) or a.details.get(_SPACE) == b.id or b.details.get(_SPACE) == a.id
+    one, other = a.details.get(_SPACE), b.details.get(_SPACE)  # which can have been deleted
+    return _same_frame(a, b) or one == b.id or other == a.id or (one is not None and one == other)
 
 
 def _other_frame(a: Series, b: Series) -> bool:
@@ -143,9 +138,11 @@ def _same_place(a: Series, b: Series) -> bool:
 
 def _examination(series: Series) -> str:
     """What tells later, when these images are gone, that others are of the same examination: their frame of
-    reference or, if the files name none, their voxel grid. Only to be compared, so it shows neither."""
+    reference or, if the files name none, that they are the same images once more. Two heads in a standard
+    space have the same voxel grid, so the values count as well. Only to be compared, so it shows nothing."""
     grid = [*series.dims, *np.round(matrix(series.affine), 3).ravel().tolist()]
-    return hashlib.sha256(json.dumps(series.frame_of_reference_uid or grid).encode()).hexdigest()
+    images = [grid, sorted(series.intensity.items())]
+    return hashlib.sha256(json.dumps(series.frame_of_reference_uid or images).encode()).hexdigest()
 
 
 def _elsewhere(a: Series, b: Series) -> bool:
@@ -153,18 +150,6 @@ def _elsewhere(a: Series, b: Series) -> bool:
     corners = matrix(a.affine) @ np.array([(*corner, 1) for corner in product(*((0, n) for n in a.dims))]).T
     steps = (matrix(a.to_world) - matrix(b.to_world)) @ corners
     return bool(np.linalg.norm(steps[:3], axis=0).max() > _ACCURACY_MM)
-
-
-def is_older(plan_id: str, reference: Series | None) -> bool:
-    """Whether a plan is from before these images came in place of others, see ``Placement.begin``."""
-    return reference is not None and plan_id in reference.details.get(_OLDER_PLANS, ())
-
-
-def note_copy(plan_id: str, copy_id: str, reference: Series | None) -> None:
-    """A copy of an older plan has the same positions, so it is no newer."""
-    if reference is not None and is_older(plan_id, reference):
-        older = [*reference.details[_OLDER_PLANS], copy_id]
-        reference.details = {**reference.details, _OLDER_PLANS: older}
 
 
 class _Examinations:
@@ -276,6 +261,12 @@ class Placement:
     def reference(self) -> Series | None:
         return self.series.get(self._case.reference_series_id or "")
 
+    @property
+    def origin(self) -> Series | None:
+        """The reference series. Where only maps are left, the first of them stands in for it."""
+        left = (item for item in self.series.values() if not self.is_unreviewed_copy(item))
+        return self.reference or next(left, None)
+
     def is_copy(self, series: Series) -> bool:
         """Whether a registration made these images by deforming others."""
         return series.id in self._copies
@@ -383,9 +374,7 @@ class Placement:
 
     def aligned(self) -> set[str]:
         """The series whose place in the case world is known."""
-        if self.reference is None:
-            return {item.id for item in self.series.values() if not self.is_unreviewed_copy(item)}
-        return self.known_from(self.reference)
+        return self.known_from(self.origin) if self.origin else set()
 
     def companions(self, series: Series) -> list[tuple[Series, Affine]]:
         """The other series whose place relative to this one is known.
@@ -419,12 +408,13 @@ class Placement:
 
     def present(self, chosen: Iterable[Series] | None = None) -> list[SeriesOut]:
         known, reference = self.aligned(), self.reference
-        result = []
-        for item in images.in_order(self.series.values()) if chosen is None else chosen:
+        shown_ones = images.in_order(self.series.values()) if chosen is None else list(chosen)
+        stored, result = images.stored_sizes(self._db, shown_ones), []
+        for item in shown_ones:
             obstacle = None if item is reference else self._obstacle(item)
             contradicts = reference is not None and _other_frame(item, reference)
             aligned = obstacle is not None or item.id in known
-            shown = images.present(item, aligned=aligned, contradicts=contradicts)
+            shown = images.present(item, aligned=aligned, contradicts=contradicts, stored=stored[item.id])
             shown.metadata = {key: value for key, value in shown.metadata.items() if key not in _INTERNAL}
             if obstacle is not None:
                 note = Warning_(code="unregistered", severity="info", message=obstacle[0])
@@ -583,6 +573,15 @@ class Placement:
             follower = self.series[series_id]
             follower.to_world = rows(change @ matrix(follower.to_world))
         moving.to_world = to_world
+        self._part_worlds([moving, *(self.series[series_id] for series_id in followers)])
+
+    def _part_worlds(self, moved: Iterable[Series]) -> None:
+        """Positions from when one of these was the reference series do not hold under the present one any
+        more, and neither do those from before it that held under it."""
+        if self.reference is None or _SAME_WORLD not in self.reference.details:
+            return
+        gone = {key for item in moved for key in (item.id, *item.details.get(_SAME_WORLD, ()))}
+        self._note_world(self.reference, set(self.reference.details[_SAME_WORLD]) - gone)
 
     def accept(self, registration: Registration) -> None:
         if registration.quality == "failed":
@@ -658,10 +657,7 @@ class Placement:
                 f"series. Another reference series would displace them. {advice}",
             )
         if moved:
-            change = np.linalg.inv(matrix(series.to_world))
-            for item in self.series.values():
-                item.to_world = rows(change @ matrix(item.to_world))
-            series.to_world = IDENTITY
+            self._take_world_of(series)
         self._turn_around(series)
         self._case.reference_series_id = series.id
         if former is not None and stays:
@@ -669,51 +665,36 @@ class Placement:
         else:
             self._note_world(series)
 
+    def _take_world_of(self, series: Series) -> None:
+        """Moves all series together, so that the case world is that of this one."""
+        change = np.linalg.inv(matrix(series.to_world))
+        for item in self.series.values():
+            item.to_world = rows(change @ matrix(item.to_world))
+        series.to_world = IDENTITY
+
     def _keep_world(self, reference: Series, former: Series) -> None:
         """What is known of the case world under the former reference series holds under the new one."""
-        same = {former.id, *former.details.get(_SAME_WORLD, ())}
-        self._note_world(reference, same - {reference.id}, former.details.get(_OLDER_PLANS, ()))
+        self._note_world(reference, {former.id, *former.details.get(_SAME_WORLD, ())} - {reference.id})
 
-    def _note_world(self, reference: Series, same: Iterable[str] = (), older: Iterable[str] = ()) -> None:
+    def _note_world(self, reference: Series, same: Iterable[str] = ()) -> None:
         """In place of what it has kept if it was the reference before: the world can have moved since."""
-        notes = {_SAME_WORLD: sorted(same), _OLDER_PLANS: sorted(older)}
-        kept = {key: value for key, value in reference.details.items() if key not in notes}
-        reference.details = kept | {key: value for key, value in notes.items() if value}
+        kept = {key: value for key, value in reference.details.items() if key != _SAME_WORLD}
+        reference.details = kept | ({_SAME_WORLD: sorted(same)} if same else {})
 
     def begin(self, reference: Series) -> None:
-        """New images define the case world of a case that has none.
-
-        What was made with images that were deleted lies right under them only if they are of the same
-        examination, for example the same files once more. Otherwise nothing tells where it lies.
-        """
-        self._case.reference_series_id = reference.id
-        case_id, of = self._case.id, AuditEntry
-        query = select(of.resource_id, of.detail, of.created_at)
-        query = query.where(of.case_id == case_id, of.action == "series.deleted")
-        deleted = self._db.execute(query.order_by(of.created_at.desc(), of.seq.desc())).all()
-        worlds = ((series_id, json.loads(detail).get(WORLD)) for series_id, detail, _ in deleted)
-        former, world = next((found for found in worlds if found[1]), (None, {}))
-        if former is not None and world["examination"] == _examination(reference):
-            self._note_world(reference, [former, *world.get(_SAME_WORLD, ())], world.get(_OLDER_PLANS, ()))
-            for item in self.series.values():  # the maps that were made in its space
-                if item.details.get(_SPACE) == former and same_matrix(item.to_world, IDENTITY):
-                    item.details = {**item.details, _SPACE: reference.id}
-            return
-        last = deleted[0].created_at if deleted else None
-        surfaces_lost = builds.forget_places(self._db, case_id, last)
-        tracts_lost = tracts.forget_places(self._db, case_id, last, self.series.values())
-        if deleted or surfaces_lost or tracts_lost:
-            plans = self._db.scalars(select(Plan.id).where(Plan.case_id == case_id))
-            self._note_world(reference, older=plans)
+        """New images define the case world of a case without any. Maps alone do so only if something was
+        positioned by them, which would be displaced otherwise."""
+        map_ = self.origin if self._has_geometry() else None
+        self._case.reference_series_id = (map_ or reference).id
 
     def has_world_of(self, series_id: str) -> bool:
         """Whether positions that somebody found while this was the reference series are still right."""
         reference, series = self.reference, self.series.get(series_id)
-        if reference is None or series_id in (reference.id, *reference.details.get(_SAME_WORLD, ())):
-            return True
+        noted = reference is not None and series_id in reference.details.get(_SAME_WORLD, ())
+        if series is None:  # deleted, and others with it that were in its place
+            return noted
         # The reference can have changed before that was noted
-        known = series is not None and series.id in self.aligned()
-        return series is not None and known and same_matrix(series.to_world, IDENTITY)
+        return same_matrix(series.to_world, IDENTITY) and (noted or series.id in self.aligned())
 
     def _turn_around(self, reference: Series) -> None:
         """Registrations that placed the new reference now place the series it was fitted to."""
@@ -732,14 +713,14 @@ class Placement:
             reference.registration_id = None
 
     def _has_geometry(self, *, with_plans: bool = True) -> bool:
+        """Whether something in the case has a position, which would be wrong in the world of other images."""
         case_id = self._case.id
-        queries = [
+        queries = (
             select(Mesh.id).where(Mesh.case_id == case_id, Mesh.deleted_at.is_(None)),
             select(Tractogram.id).where(Tractogram.case_id == case_id),
-        ]
-        if with_plans:
-            queries.append(select(Plan.id).where(Plan.case_id == case_id))
-        return any(self._db.scalars(query.limit(1)).first() is not None for query in queries)
+        )
+        made = any(self._db.scalars(query.limit(1)).first() is not None for query in queries)
+        return made or (with_plans and plans.hold_positions(self._db, case_id))
 
     # ------------------------------------------------------------------------- deletion
 
@@ -776,16 +757,16 @@ class Placement:
             heir.details = {**heir.details, tracts.PLACED: [*heir.details.get(tracts.PLACED, ()), *lay]}
         first = select(MeshVersion).join(Mesh, Mesh.original_version_id == MeshVersion.id)
         for version in self._db.scalars(first.where(Mesh.case_id == self._case.id)):
-            named = version.quality.get(builds.PLACED_WITH, {})
-            if named.get("series_id") == series.id:
-                version.quality = {**version.quality, builds.PLACED_WITH: {**named, "series_id": heir.id}}
+            for key in (builds.PLACED_WITH, builds.CUT_FROM):
+                named = version.quality.get(key, {})
+                brought = key == builds.PLACED_WITH or "imported" in named  # not a piece of what was built
+                if brought and named.get("series_id") == series.id:
+                    version.quality = {**version.quality, key: {**named, "series_id": heir.id}}
 
-    def remove(self, series: Series) -> dict[str, Any] | None:
-        """Takes a series out before it is deleted. All others stay where they are.
-
-        If nothing takes its place as the reference series, this returns what ``begin`` has to know of it.
-        """
-        known, near = self.aligned(), self.known_from(series)  # before it and its registrations are gone
+    def remove(self, series: Series) -> None:
+        """Takes a series out before it is deleted. All others stay where they are."""
+        # Before it and its registrations are gone
+        known, near, origin = self.aligned(), self.known_from(series), self.origin
         builds.remember_place(self._db, series, series.id in known)
         tracts.remember_place(self._db, series, series.id in known)
         self._hand_over(series, near)
@@ -797,27 +778,23 @@ class Placement:
             if item.registration_id in involved:  # goes with the series; nothing vouches for the place now
                 item.registration_id = None
         self._accepted = [item for item in self._accepted if item.id not in involved]
-        if self._case.reference_series_id != series.id:
-            return None
+        if series is not origin:
+            return
         self._case.reference_series_id = None
         # The statistics of a functional study are no images that anything else could be placed by
         others = [
             item for item in self.series.values() if not (is_map(item) or self.is_unreviewed_copy(item))
         ]
-        unmoved = [item for item in others if item.id in known and same_matrix(item.to_world, IDENTITY)]
+        # Where there were only maps, another one can take over
+        alike = others or [item for item in self.series.values() if is_map(series) and is_map(item)]
+        unmoved = [item for item in alike if item.id in known and same_matrix(item.to_world, IDENTITY)]
         if unmoved:  # lies exactly where the old one was, so nothing has to move
             successor = images.choose_reference(unmoved)
             self._case.reference_series_id = successor.id
             self._keep_world(successor, series)
-        elif others and not self._has_geometry():
-            self.set_reference(images.choose_reference(others))
+        elif self._has_geometry():
+            raise conflict("reference_in_use", _NO_OTHER if others or is_map(series) else _LAST)
         elif others:
-            raise conflict(
-                "reference_in_use",
-                "The models and plans of this case are positioned relative to this series, and no other "
-                "series could take its place. Delete them first.",
-            )
-        else:
-            notes = {key: series.details[key] for key in (_SAME_WORLD, _OLDER_PLANS) if key in series.details}
-            return {"examination": _examination(series), **notes}
-        return None
+            self.set_reference(images.choose_reference(others))
+        elif self.origin is not None:
+            self._take_world_of(self.origin)

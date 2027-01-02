@@ -38,6 +38,7 @@ DEEP, CEREBELLUM = (11, 12), (13, 14)
 BRAINSTEM, VENTRICLES = 15, 16
 
 SCALE = 1.1  # size of the template relative to an average head
+MIDDLE = np.array([0.0, -20.0, 5.0])  # of its brain, about, in mm
 
 
 @dataclass(frozen=True, slots=True)

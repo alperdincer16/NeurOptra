@@ -217,7 +217,7 @@ function finish(): void {
   } else if (tool === 'area' && points.length > 2) {
     if (on === '3d' && mesh) {
       const patch = SURFACE_PATHS.patch(mesh, points);
-      if (!patch || patch === 'crosses') toast.info('Nothing was measured', { description: `The outline ${patch ? 'crosses itself' : 'encloses no part of the surface'}. Draw it again.` });
+      if (!patch || patch === 'crosses') toast.info('Nothing was measured', { description: `The outline ${patch ? 'crosses itself' : 'encloses no part of the surface'}. Draw it again${patch ? ', with points closer together across furrows' : ''}.` });
       else if (patch.across) {
         addMeasurement('image_area', outlineArea(patch.outline) / 100, 'cm²', patch.outline, { ...p, label: ACROSS });
         toast.info(ACROSS, { description: `${WHY[patch.across]}, so this is the area straight across it.` });

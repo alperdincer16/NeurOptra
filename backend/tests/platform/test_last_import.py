@@ -823,3 +823,17 @@ def test_the_report_tells_of_series_that_are_not_whole(alice):
     assert first.startswith("One imported series has a serious note, for example that images are missing")
     [both] = told({"t1.nii": _nifti(picture, None), "t2.nii": _nifti(picture[::-1], None)})
     assert both.startswith("2 imported series have serious notes")
+    # Images 7 to 50 of a dynamic series of five points in time with 12 slices each: three of them are whole
+    frame, points = generate_uid(), []
+    for number in range(5):
+        for image in map(pydicom.dcmread, map(io.BytesIO, _scan(frame, seed=number).values())):
+            image.InstanceNumber += 12 * number
+            points.append(image)
+    first, sent = points[0], {}
+    for image in points[6:50]:
+        image.SeriesInstanceUID, image.StudyInstanceUID = first.SeriesInstanceUID, first.StudyInstanceUID
+        content = io.BytesIO()
+        image.save_as(content, enforce_file_format=True)
+        sent[f"{image.InstanceNumber:03d}.dcm"] = content.getvalue()
+    [left_out] = told(sent)
+    assert "images are missing or were left out" in left_out

@@ -305,10 +305,10 @@ def trace(db: Session, case: Case, version_ids: Iterable[str]) -> dict[str, Prov
         mesh.id: placement.series.get(series_ids.get(mesh.segmentation_id or "") or behind.series_of(mesh))
         for mesh in imaged.values()
     }
-    # Where the surface that a piece was cut from is gone, the piece itself says what that was made from
-    lost = [meshes[version.mesh_id] for key, version in shown.items() if roots[key] is None]
+    # A piece itself says where it lies, and what the surface was made from that it was cut from
+    pieces = {item.mesh_id for key, item in shown.items() if roots[key] is not meshes[item.mesh_id]}
     named = [mesh for mesh in roots.values() if mesh is not None and mesh.id not in imaged]
-    noted = _noted(db, [*named, *lost])
+    noted = _noted(db, [*named, *(meshes[key] for key in pieces)])
     sources = _sources(db, case, list(imaged.values()), series, behind)
 
     def imported(kept: dict[str, Any], corrected: bool) -> Provenance:
@@ -335,23 +335,33 @@ def trace(db: Session, case: Case, version_ids: Iterable[str]) -> dict[str, Prov
             corrected=corrected,
         )
 
+    def lying(kept: dict[str, Any], place: Series | None) -> _Source:
+        """A piece of what was built in several places lies wrong once its series lies in none of them."""
+        source = builds.source_in(kept)
+        found = [_now(replace(source, to_world=there), (), place) for there in builds.places_in(kept)]
+        return replace(found[0], moved=_agreed(item.moved for item in found))
+
     def follow(version: Version, root: Mesh | None) -> Provenance:
+        kept = noted.get(version.mesh_id) if version.mesh_id in pieces else None
+        if kept is not None and "imported" in kept and (root is None or builds.tells_place(kept)):
+            return imported(kept, corrected=True)
         if root is None:
-            kept = noted.get(version.mesh_id)
             if kept is None:
                 return Provenance(coordinates=_PLANNED if has_images else "")
-            if "imported" in kept:
-                return imported(kept, corrected=True)
             source, place = builds.source_in(kept), placement.series.get(kept.get("series_id", ""))
-            behind_it = _now(source, (), place)
-            if source.to_world is None:  # the builds of that surface lay in different places
-                behind_it = replace(behind_it, moved=None)
+            if builds.tells_place(kept):
+                behind_it = lying(kept, place)
+            else:  # the builds of that surface lay in different places
+                behind_it = replace(_now(source, (), place), moved=None)
             return built([behind_it], place, corrected=True)
         if root.id not in imaged:
             return imported(noted.get(root.id, {}), corrected=version.id != root.original_version_id)
         # A piece says what it was cut from, but not which version of it
         build = behind.build_behind(root, version.id)
         possible = [sources[root.id][build.id]] if build else list(sources[root.id].values())
+        if kept is not None and builds.tells_place(kept):
+            own = lying(kept, series[root.id])
+            possible = [replace(source, moved=own.moved, aligned=own.aligned) for source in possible]
         return built(possible, series[root.id], corrected=build is None or build.id != version.id)
 
     def built(possible: Sequence[_Source], place: Series | None, corrected: bool) -> Provenance:

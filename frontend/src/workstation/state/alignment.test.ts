@@ -27,6 +27,20 @@ describe('the place of a structure', () => {
     expect(placeNote(flap, surface('tumor', true), segmentations, series)!.description).toContain('after the surface of “Skull” was made, from which this comes');
     expect(placeNote(flap, undefined, segmentations, series)).toBeNull();
   });
+  it('is said by a piece itself once the structure it was cut from was built again at another place', () => {
+    const piece = (kept: object, more: object = {}) => ({ ...surface(null), id: 'flap', name: 'Flap', original_version: { quality: { cut_from: { series_id: 't1', ...kept } } }, ...more }) as never;
+    const noteOf = (mesh: never, source: object) => placeNote(mesh, source as never, segmentations, series);
+    const there = { to_world: [] };
+    const left = { outdated: true, left_behind: true };
+    expect(noteOf(piece(there, left), surface('tumor'))).toEqual({ label: 'Out of date', title: 'Not in the right place', description: 'Its series was moved after it was made or imported, so it lies where the series lay before.' });
+    expect(noteOf(piece({ unnamed: true }), surface('tumor'))!.label).toBe('Not aligned');
+    expect(noteOf(piece(there), surface('tumor'))).toBeNull();
+    // The other way round as well, but a mask that was changed since is also that of the piece
+    expect(noteOf(piece(there), { ...surface('tumor'), ...left })).toBeNull();
+    expect(noteOf(piece(there), surface('tumor', true))!.description).toContain('after the surface of “Skull” was made, from which this comes');
+    // It does not say so where the structure had been built in several places before
+    expect(noteOf(piece({}, left), surface('tumor'))).toBeNull();
+  });
   it('says nothing about a surface without images behind it', () => {
     for (const id of [null, 'gone', 'lost']) expect(note(surface(id))).toBeNull();
   });

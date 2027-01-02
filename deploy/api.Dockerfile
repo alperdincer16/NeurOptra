@@ -31,12 +31,17 @@ ENV PATH=/opt/neuroptra/bin:$PATH \
     NEUROPTRA_ENV=production \
     NEUROPTRA_ENV_FILE= \
     NEUROPTRA_WORK_DIR=/var/lib/neuroptra/work
+# A process that has read large images should give their memory back to the server. With these limits
+# of the C library it kept less than half as much in a trial with two cases and many downloads.
+ENV MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=1048576 MALLOC_TRIM_THRESHOLD_=67108864
 WORKDIR /var/lib/neuroptra
 USER neuroptra
 EXPOSE 8000
 # The client's address is taken from X-Forwarded-For by NeurOptra itself (NEUROPTRA_TRUSTED_PROXIES),
 # not by the web server. Connections stay open longer here than in the reverse proxy, so that the
-# proxy never sends a request into one that is being closed.
+# proxy never sends a request into one that is being closed. A process that does not answer the web
+# server in time is ended and started again. While it loads the imaging libraries it cannot answer,
+# on a busy server or a slow disk for longer than the usual 5 seconds: it would never start.
 CMD ["uvicorn", "neuroptra.main:app", "--host", "0.0.0.0", "--port", "8000", \
-     "--no-server-header", "--no-proxy-headers", \
+     "--no-server-header", "--no-proxy-headers", "--timeout-worker-healthcheck", "120", \
      "--timeout-keep-alive", "75", "--timeout-graceful-shutdown", "20"]

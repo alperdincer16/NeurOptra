@@ -66,7 +66,7 @@ export function Dashboard() {
   const pollMs = (data: Page<Case> | undefined) => (data?.items.some((item) => item.processing_status === 'processing') ? 6000 : 60_000);
   const { data, error, reload } = useResource(queries.cases(query), { pollMs });
   const shown = useLatest(data);
-  const { data: facets } = useResource(queries.facets());
+  const facets = useLatest(useResource(queries.facets(status)).data);
   const { data: recent } = useResource(queries.cases({ sort: 'opened', limit: 5 }));
   const { data: any, error: unknown } = useResource(queries.cases({ status: 'all', limit: 1 }));
 

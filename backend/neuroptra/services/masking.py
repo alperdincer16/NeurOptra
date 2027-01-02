@@ -40,6 +40,10 @@ MOVED_FILE = (
     "The series that this surface was imported for was moved since, so a mask of it would lie at the wrong "
     "place. Import the surface again first."
 )
+MOVED_PIECE = (
+    "The images that this piece was cut from were moved since, so a mask of it would lie at the wrong place. "
+    "Build the surface again if it is out of date, then make the step again."
+)
 NEVER_ALIGNED = (
     "The images that this surface belongs to were deleted, and nothing tells how they were aligned with the "
     "images of this case. So no mask can be made of it."
@@ -81,31 +85,34 @@ def describe(db: Session, case: Case, mesh: Mesh, version: MeshVersion, series: 
         sources = [source] if source else []
     else:
         sources = versions.sources(root)
-    first = db.get_one(MeshVersion, root.original_version_id)
-    named, cut = first.quality.get(builds.PLACED_WITH), None
-    if root.origin == "simulation" and not sources:  # the structure that it was cut from is gone
-        cut = first.quality.get(builds.CUT_FROM)
-        if cut is not None and "imported" not in cut:
-            sources = [builds.source_in(cut)]
-        elif cut is not None and ("series_id" in cut or builds.UNNAMED in cut):
-            named = cut
+    named = db.get_one(MeshVersion, root.original_version_id).quality.get(builds.PLACED_WITH)
+    # A piece itself says where it lies, and the rest as well once the structure is gone that it was cut from
+    cut = db.get_one(MeshVersion, mesh.original_version_id).quality.get(builds.CUT_FROM)
+    placed = builds.tells_place(cut)
+    if cut is not None and "imported" not in cut:
+        sources = sources or [builds.source_in(cut)]
+    elif placed:
+        named = cut
     if named is not None and builds.UNNAMED in named:
         raise conflict("not_aligned", NOT_NAMED)
     if named is not None:
         sources = [replace(builds.source_in(named), method="imported")]
+    lying = sources
+    if cut is not None and placed and named is None:
+        lying = [replace(builds.source_in(cut), to_world=place) for place in builds.places_in(cut)]
     segmentation = db.get(Segmentation, root.segmentation_id) if root.segmentation_id else None
-    kept = next((source.series_id for source in sources if source.series_id), None)
+    kept = next((source.series_id for source in lying if source.series_id), None)
     placement = Placement(db, case)
     own = placement.series.get((segmentation.series_id if segmentation else kept) or "")
     if named is not None and own is not None and not same_matrix(named["to_world"], own.to_world):
         raise conflict("series_moved", MOVED_FILE)
-    moved = MOVED if segmentation else MOVED_ALONE
-    last = None if own else next((source.last for source in sources if source.last), None)
-    if last and all(item.to_world and not same_matrix(item.to_world, last.to_world) for item in sources):
+    moved = MOVED_PIECE if root is not mesh else MOVED if segmentation else MOVED_ALONE
+    last = None if own else next((source.last for source in lying if source.last), None)
+    if last and all(item.to_world and not same_matrix(item.to_world, last.to_world) for item in lying):
         raise conflict("series_moved", MOVED_FILE if named is not None else moved)
     if last and not last.aligned:
         raise conflict("not_aligned", NEVER_ALIGNED)
-    doubts = _doubts(placement, series, sources if named is None or own else [], own, last, moved)
+    doubts = _doubts(placement, series, lying if named is None or own else [], own, last, moved)
     if root.origin == "simulation" and not sources and cut is None:
         doubts = [UNSURE]  # the piece does not say either where the images of that structure lay
 

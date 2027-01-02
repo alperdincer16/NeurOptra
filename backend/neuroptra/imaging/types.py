@@ -32,6 +32,8 @@ Modality = Literal["MR", "CT", "OTHER"]
 Sequence_ = Literal[
     "T1", "T1C", "T2", "FLAIR", "DWI", "ADC", "SWI", "CT", "CTA", "MRA", "MRV", "DTI", "FMRI", "PD", "OTHER"
 ]
+# What can be the reference series of a case. Among images that are equally sharp, the first one comes first
+ANATOMICAL: Sequence[str] = ("T1C", "T1", "CTA", "CT", "T2", "FLAIR", "MRA", "MRV", "PD", "SWI", "OTHER")
 Severity = Literal["info", "warning", "error"]
 Method = Literal["automated", "estimated", "manual", "edited", "imported"]
 AlgorithmKind = Literal["classical", "atlas", "ai_model"]

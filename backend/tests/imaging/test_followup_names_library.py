@@ -187,6 +187,11 @@ def test_a_long_text_beside_an_image_does_not_stall_the_import(tmp_path: Path, l
         ("tof_fl2d_cor_veins", "MRV"),
         ("2D TOF VEINS", "MRV"),
         ("MRA vein", "MRV"),
+        ("TOF without veins", "MRA"),
+        ("MRA no veins", "MRA"),
+        ("TOF sat veins", "MRA"),
+        ("TOF_veins_suppressed", "MRA"),
+        ("tof_venous_sat", "MRA"),
         ("TOF vein of Galen", "MRA"),  # a malformation with this name, shown with its arteries
         ("TOF_3D", "MRA"),
         ("MRAHead", "MRA"),

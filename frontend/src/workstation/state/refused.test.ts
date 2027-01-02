@@ -739,19 +739,4 @@ describe('a plan of other coordinates', () => {
     expect(await goToPlan(other)).toBe(true);
     expect(planId()).toBe(other);
   });
-
-  it('is shown with a word about its positions when it is older than the images', async () => {
-    const first = await open(server.anatomy('skull', 'Skull'));
-    reference('t2');
-    expect(await switchPlan(first)).toBe(true);
-    expect(said).toEqual([]);
-    server.state.older = first;
-    expect(await switchPlan(first)).toBe(true);
-    expect(said).toEqual([expect.stringMatching(/^warn: This plan is older than the images \(.*Nothing confirms that the positions in this plan fit them\.\)$/)]);
-    // Without any images there is nothing to compare it with
-    said.length = 0;
-    useCase.setState((s) => ({ case: { ...s.case!, reference_series_id: null } }));
-    expect(await switchPlan(first)).toBe(true);
-    expect(said).toEqual([]);
-  });
 });

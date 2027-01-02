@@ -428,6 +428,9 @@ def test_a_projection_says_that_its_slices_are_slabs(tmp_path: Path) -> None:
         ("TOF_3D", {"SeriesDescription": "TOF maximum intensity projection"}, True),
         ("TOF_3D", {"ImageType": ["ORIGINAL", "PRIMARY", "M", "TOF"]}, False),
         ("TOF_mippy_ship", {}, False),
+        ("TOF_3D_PJN", {}, True),
+        ("TOF_3D_for_MIP", {}, False),
+        ("projection_fibers", {}, False),
     ],
 )
 def test_a_projection_in_a_file_without_a_header(

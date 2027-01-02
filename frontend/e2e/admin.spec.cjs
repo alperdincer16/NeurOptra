@@ -51,6 +51,17 @@ test('an institution is registered, staffed and administered', async ({ page, re
   const name = `Spinal metastasis ${run}`;
   await createCase(other, { name, region: 'Thoracic spine' });
 
+  // The menu of a member is the only way to disable an account. It is in sight in a narrow window as well.
+  await page.reload();
+  const menu = page.getByRole('button', { name: `Actions for ${resident.name}` });
+  await expect(menu).toBeVisible();
+  for (const width of [1024, 768]) {
+    await page.setViewportSize({ width, height: 768 });
+    const cut = await menu.evaluate((button) => button.getBoundingClientRect().right - button.closest('table').parentElement.getBoundingClientRect().right);
+    expect(cut, `at ${width} pixels`).toBeLessThanOrEqual(0);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
   // A new institution does not let cases go outside until its administrator allows it.
   const share = async () => {
     await other.getByLabel('Email').fill(outsider.email);

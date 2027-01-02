@@ -29,9 +29,19 @@ COLUMNS = (
 )
 
 
+# Details that name a person by identifier
+_PERSONS = ("user_id", "from_user_id", "to_user_id", "author_id")
+
+
 def _people(db: Session, entries: Sequence[AuditEntry]) -> dict[str, User]:
+    """Those who did something, and those to whom it was done."""
     ids = {entry.user_id for entry in entries if entry.user_id}
+    ids |= {person for entry in entries for person in _mentioned(json.loads(entry.detail))}
     return {user.id: user for user in db.scalars(select(User).where(User.id.in_(ids)))} if ids else {}
+
+
+def _mentioned(detail: dict[str, Any]) -> list[str]:
+    return [detail[key] for key in _PERSONS if isinstance(detail.get(key), str)]
 
 
 def _before(db: Session, value: str) -> ColumnElement[bool]:
@@ -76,10 +86,11 @@ def page(
     order = (AuditEntry.created_at.desc(), AuditEntry.chain, AuditEntry.seq.desc())
     entries = db.scalars(query.order_by(*order).limit(limit)).all()
     people = _people(db, entries)
-    return Page(items=[_present(entry, people.get(entry.user_id or "")) for entry in entries], total=total)
+    return Page(items=[_present(entry, people) for entry in entries], total=total)
 
 
-def _present(entry: AuditEntry, user: User | None) -> AuditEntryOut:
+def _present(entry: AuditEntry, people: dict[str, User]) -> AuditEntryOut:
+    user, detail = people.get(entry.user_id or ""), json.loads(entry.detail)
     person = PersonWithEmail(id=user.id, email=user.email, full_name=user.full_name) if user else None
     return AuditEntryOut(
         id=entry.id,
@@ -90,7 +101,8 @@ def _present(entry: AuditEntry, user: User | None) -> AuditEntryOut:
         resource_id=entry.resource_id,
         case_id=entry.case_id,
         ip=entry.ip,
-        detail=json.loads(entry.detail),
+        detail=detail,
+        people={key: people[key].full_name for key in _mentioned(detail) if key in people},
     )
 
 

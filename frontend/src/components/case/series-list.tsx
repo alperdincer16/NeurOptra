@@ -116,7 +116,7 @@ function SeriesRow({ item, series, all, mayEdit, onRegister }: { item: Case; ser
           <div className="text-[13px] text-dim max-md:mt-1 max-md:pl-[18px]">
             <p>{[modalityLabel[series.modality], sourceFormatLabel[series.source_format], planeLabel[series.acquisition_plane], describeFrames(series)].filter(Boolean).join(', ')}</p>
             <p className="num text-xs leading-5">{seriesGeometry(series)}</p>
-            <p>{series.num_files > 0 && `${plural(series.num_files, 'file')}, `}{formatBytes(series.size_bytes)}</p>
+            <p>{series.num_files > 0 && `${plural(series.num_files, 'file')}, `}{formatBytes(series.stored_bytes)} stored</p>
           </div>
         </div>
         {busy ? <span className="flex size-8 items-center justify-center text-dim"><Spinner label="Preparing the download" /></span> : <Menu align="end" trigger={<IconButton label={`Actions for ${name}`}><MoreVertical size={16} aria-hidden /></IconButton>} items={items} />}

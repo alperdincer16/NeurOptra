@@ -5,7 +5,6 @@ from __future__ import annotations
 import struct
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -134,23 +133,12 @@ def remember_place(db: Session, series: Series, aligned: bool) -> None:
             row.length_mm = {**row.length_mm, builds.PLACED_WITH: kept}
 
 
-def forget_places(
-    db: Session, case_id: str, deleted_at: datetime | None, remaining: Iterable[Series]
-) -> bool:
-    """Once other images define the case world, see builds.py. Tracts can belong to a map that remains."""
-    placed = {item["tractogram_id"] for series in remaining for item in series.details.get(PLACED, ())}
-    found = False
+def unname(db: Session, case_id: str) -> None:
+    """The same for tracts as for surfaces, see builds.py."""
     for row in db.scalars(select(Tractogram).where(Tractogram.case_id == case_id)):
-        kept = row.length_mm.get(builds.PLACED_WITH)
-        if kept is not None and builds.DELETED in kept:
-            lost = builds.forgotten(kept)
-        elif kept is None and deleted_at is not None and row.created_at < deleted_at and row.id not in placed:
-            lost = {builds.UNNAMED: True}
-        else:
-            continue
-        row.length_mm = {**row.length_mm, builds.PLACED_WITH: lost}
-        found = True
-    return found
+        kept = row.length_mm.get(builds.PLACED_WITH, {})
+        if builds.BEFORE_IMAGES in kept and builds.UNNAMED not in kept:
+            row.length_mm = {**row.length_mm, builds.PLACED_WITH: {**kept, builds.UNNAMED: True}}
 
 
 def unnamed(rows: Iterable[Tractogram]) -> set[str]:

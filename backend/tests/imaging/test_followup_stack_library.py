@@ -208,13 +208,16 @@ def test_a_lost_image_of_a_repeat_costs_as_little_as_the_header_allows(tmp_path:
     headers = [b(0), b(0), b(0), b(1000)]
     numbered = [{**header, "AcquisitionNumber": n + 1} for n, header in enumerate(headers)]
     found = only(ingest(volumes_of(tmp_path / "a", numbered, {(1, 16)}), tmp_path / "work_a"))
-    assert origins(found) == [[0], [2], [3]]
-    assert "1 of 4 volumes" in message(found, "incomplete_frames").message
-    # Nothing says which of the three lacks an image, so none of them is put together. A time of its own in
-    # every image does not say it either
-    for tag in ("b", "c"):
-        files = volumes_of(tmp_path / tag, headers, {(1, 16)})
-        for n, path in enumerate(files if tag == "c" else []):
+    left_out = "1 of 4 volumes of this series is incomplete and was left out."
+    assert origins(found) == [[0], [2], [3]] and message(found, "incomplete_frames").message == left_out
+    # The numbers of the images run on through all volumes, so they say which one lacks an image
+    found = only(ingest(volumes_of(tmp_path / "b", headers, {(1, 16)}), tmp_path / "work_b"))
+    assert origins(found) == [[0], [2], [3]] and message(found, "incomplete_frames").message == left_out
+    # Where they begin anew with every volume, nothing says it, and none of the three is put together. A time
+    # of its own in every image does not say it either
+    for tag in ("c", "d"):
+        files = volumes_of(tmp_path / tag, headers, {(1, 16)}, restart=True)
+        for n, path in enumerate(files if tag == "d" else []):
             image = pydicom.dcmread(path)
             image.AcquisitionTime = f"12{n // 60:02d}{n % 60:02d}"
             image.save_as(path)
@@ -227,7 +230,9 @@ def test_a_lost_image_of_a_repeat_costs_as_little_as_the_header_allows(tmp_path:
 
 
 def test_volumes_that_nothing_tells_apart_give_one_volume(tmp_path: Path) -> None:
-    files = volumes_of(tmp_path / "in", [{}] * 5, {(2, 16)})
+    files = volumes_of(tmp_path / "numbered", [{}] * 5, {(2, 16)})
+    assert origins(only(ingest(files, tmp_path / "work_numbered"))) == [[0], [1], [3], [4]]
+    files = volumes_of(tmp_path / "in", [{}] * 5, {(2, 16)}, restart=True)
     found = only(ingest(files, tmp_path / "work"))
     assert found.frames == 1 and origins(found) == [[0]]
     warning = message(found, "extra_images")
@@ -253,8 +258,12 @@ def test_an_image_that_is_there_twice_costs_no_volume(tmp_path: Path) -> None:
     assert origins(found) == [[n] for n in range(9)]
     warning = message(found, "extra_images")
     assert warning.message == "1 further image of this series was left out. Its position was already taken."
-    # With a number of its own, nothing tells which of the four images there is the additional one
+    # A number behind all others belongs to none of the volumes
     found = only(ingest([*files, twice(files[41], number=999)], tmp_path / "work2"))
+    assert origins(found) == [[n] for n in range(9)]
+    assert message(found, "incomplete_frames").message.startswith("1 of 10 volumes of this series is incomp")
+    # With one that another image has as well, nothing tells which of the four there is the additional one
+    found = only(ingest([*files, twice(files[41], number=50)], tmp_path / "work3"))
     assert origins(found) == [[n] for n in range(3, 9)]
     assert message(found, "incomplete_frames").message == (
         "3 of 9 volumes of this series were left out: some positions hold more images than others, and the "

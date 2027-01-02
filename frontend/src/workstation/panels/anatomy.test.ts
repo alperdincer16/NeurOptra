@@ -88,6 +88,11 @@ describe('the marks of a structure', () => {
     expect(at(piece({ series_id: 'gone' }, { outdated: true, left_behind: true }))).toContain('aria-label="Out of date"');
     expect(wordsOf(at(piece({ method: 'estimated' })))).toContain(' est.');
   });
+  it('stay with a piece when the structure that it was cut from was built again at another place', () => {
+    const quality = { cut_from: { series_id: 'ct', to_world: IDENTITY } };
+    const piece = { ...flap, outdated: true, left_behind: true, original_version: { id: 'flap-v1', quality } as unknown as Mesh['original_version'] };
+    expect(at([mesh('skull', 'Skull'), piece]).split('aria-label="Out of date"')).toHaveLength(2);
+  });
   it('stand after the buttons that appear with the pointer, so that these push nothing away', () => {
     const row = at([mesh('skull', 'Skull', { outdated: true })]);
     const order = ['Lock Skull', 'Actions for Skull', 'Out of date', 'Opacity of Skull'].map((label) => row.indexOf(`aria-label="${label}"`));

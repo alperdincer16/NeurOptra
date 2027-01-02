@@ -151,6 +151,7 @@ function Row({ share, item, isOwner }: { share: Share; item: Case; isOwner: bool
       <div className="min-w-40 flex-1">
         <p className="truncate font-medium">{share.user.full_name}{mine && <span className="font-normal text-dim"> (you)</span>}</p>
         <p className="truncate text-[13px] text-dim">{share.user.email}</p>
+        {share.blocked && <p className="text-[13px] text-danger">Cannot open the case: {isOwner ? 'your' : 'the owner’s'} institution does not allow sharing outside of it.</p>}
       </div>
       {isOwner ? (
         <div className="flex flex-wrap items-center gap-2">

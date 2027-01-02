@@ -340,8 +340,10 @@ surface](#build-a-surface) says how to add these.
 
 Unless you turn it off, NeurOptra removes names, dates, numbers, institutions and free text from the
 headers of the files during the import. Of the names of series and structures it keeps the technical words
-that it knows; beside one of them, a side written as L, R, lt, rt, lh or rh stays as well. The stored original
-is the cleaned file. Two things cannot be removed:
+that it knows, such as “arcuate”, “meningioma” or “PICA”; beside one of them, a side written as L, R, lt, rt, lh or rh
+stays as well. If a name has none of these words, the structure is called “Imported mask”, “Imported model” or “Imported
+tracts”. Equal names get a number in the order of the files, and the report lists them: compare them with your files and
+rename them. The stored original is the cleaned file. Two things cannot be removed:
 
 * Text that is burned into the pixels, for example on screenshots and secondary captures.
 * The face. A person can be recognized from a thin-slice scan of the head.
@@ -359,9 +361,9 @@ Treat such images as identifiable.
 ### What the report says
 
 After the import, a report says what was added to the case. A check mark means that it gives no warning and that no
-file is missing. Read its notes all the same. If a series has a serious note, for example that slices are missing or
-that left and right are not known, the report says so, and the note itself is in the list of series. Files that were
-not used are in two lists, with the reason:
+file is missing. Read its notes all the same. If a series has a serious note, for example that images are missing or
+were left out, or that left and right are not known, the report says so, and the note itself is in the list of series.
+Files that were not used are in two lists, with the reason:
 
 * **Not imported**: files that you may miss, for example damaged images, a series of only a few
   slices, or a ZIP archive with a password.
@@ -680,13 +682,14 @@ An artery that is missing in the mask of an MR angiogram may still be there:
 
 * The images show only blood that flows fast. Slow blood and clot are missing, and that can be most of a large
   aneurysm. Where a wide gray area touches a marked artery, the mask says so.
-* Small arteries, those within about 13 mm of the skin, and parts of larger ones can be missing. Fat, bone marrow,
-  the pituitary gland and veins with fast flow can be included.
+* Arteries on the surface of the brain close to the skull are often missing. **This matters when you plan an
+  opening.** Small arteries, most of those within about 13 mm of the skin, and parts of larger ones can be missing as
+  well. Fat, bone marrow, the pituitary gland and veins with fast flow can be included.
 * The border of the mask is not the wall of the artery, which can lie about 1 mm further out. So a path can be closer
   to an artery than a distance says.
 
 Choose the original time-of-flight series. A venogram, a projection (MIP) and an angiogram from which the tissue was
-subtracted are refused. For vessels on a CT, veins and venous sinuses no automatic method was reliable enough. Mark
+subtracted are refused, a venogram with the label of an arteriogram in most cases. For vessels on a CT, veins and venous sinuses no automatic method was reliable enough. Mark
 them by hand with **Region growing** and **Threshold**.
 
 In many T1 images with contrast agent the fat under the skin is dark, so that scalp and bone look
@@ -1345,7 +1348,7 @@ not listed.
 | **Distance** | `D` | A straight line between two points, on slices or on the model |
 | **Angle** | `A` | Three points; the second one is the corner |
 | **Path length** | | Click along a curve, and double-click to finish. On the model it follows the surface. |
-| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. An outline that encloses nothing of the surface is not measured. On the model, furrows and pits count with their walls. At an opening through the structure, or where the outline runs over an edge to the other side of a wall, the area ends: neither the wall of the opening nor the other side counts, and the figure is named **Surface around an opening** or **Surface up to an edge**. |
+| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. An outline that encloses nothing of the surface is not measured. On the model, furrows and pits count with their walls. The surface area is given where the surface inside the outline closes. If it has an opening or an edge, goes deeper than 60 mm, folds back beneath itself (skin, bone and dura), or if the outline runs around the structure like a ring around a neck, you get the **Area straight across** the outline instead, and a message says why. An outline that crosses itself is not measured; a small loop where you drew over its beginning is ignored. |
 | **Probe** | `I` | The value of the image and the position under the pointer |
 | **Note** | `N` | A text that is attached to a point |
 
@@ -1508,7 +1511,8 @@ You can change or remove access at any time, and it takes effect immediately. Af
 hour that a case cannot be shared with, you have to wait before you try the next. Files that somebody has
 already exported are out of your control. So is a copy of the case: everybody you share it with can make one
 with **Duplicate**, even if they can only view the case, and it belongs to them. Only accounts with the role
-**Viewer** cannot. Your institution may forbid sharing with people outside, or limit how long a share lasts.
+**Viewer** cannot. Your institution may forbid sharing with people outside, or limit how long a share lasts. If it
+forbids it later, people outside lose their access at once, and the list under **People with access** says so.
 Accounts with the role **Viewer** can neither change a case nor comment on it, whatever permission you give
 them.
 
@@ -1555,8 +1559,8 @@ earlier version of a plan still refers to it.
 When your storage is full, uploads are refused until you delete something, and so are copies of cases and new
 or changed masks and models. An upload that is running stops as well and says why. An import can also end this way, if the
 images need more room than the files that were sent; send the files again when there is room. Plans can still be
-saved, but not new shapes that a surgical step makes. **Settings**, **Storage** shows how much each case takes. Archived cases
-count as well.
+saved, but not new shapes that a surgical step makes. **Settings**, **Storage** shows how much each case takes, and the
+details of a series how much is stored of it. Archived cases count as well.
 
 ## Administration
 
@@ -1744,7 +1748,8 @@ adult measures. Muscles and organs appear in the images only.
 
 * *The email with the link does not arrive.* Look in the spam folder, then choose **Send the link
   again**. If nothing helps, ask the person who runs the server whether it can send mail.
-* *“Too many failed attempts.”* Wait for the number of minutes shown, or reset the password.
+* *“Too many failed attempts.”* Wait for the number of minutes shown. After wrong passwords you can also reset the
+  password. After wrong codes only waiting helps.
 
 ### Images
 

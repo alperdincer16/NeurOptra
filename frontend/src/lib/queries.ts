@@ -19,7 +19,8 @@ function search(params: object): string {
 
 export const queries = {
   cases: (q: T.CaseQuery) => get<T.Page<T.Case>>(`/cases${search(q)}`),
-  facets: () => get<T.CaseFacets>('/cases/facets'),
+  /** What the cases with this status hold, for the filters beside their list */
+  facets: (status: NonNullable<T.CaseQuery['status']>) => get<T.CaseFacets>(`/cases/facets${search({ status })}`),
   case: (id: string) => get<T.Case>(`/cases/${id}`),
   /** Newest first. */
   jobs: (caseId: string) => get<T.Job[]>(`/cases/${caseId}/jobs`),

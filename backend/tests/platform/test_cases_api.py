@@ -407,6 +407,41 @@ def test_the_picture(alice):
     assert alice.get(f"/cases/{case}").json()["updated_at"] > before
 
 
+def test_the_picture_goes_with_what_it_showed(alice):
+    """The workstation took it of the models. Of a case without images and models there is none."""
+    case = alice.case()
+    first, second = alice.series(case), alice.series(case, "T2", seed=2)
+    mask = alice.segmentation(case, second["id"])
+
+    def taken() -> None:
+        alice.put(f"/cases/{case}/thumbnail", content=picture(), status=204)
+        assert alice.get(f"/cases/{case}/thumbnail").content == picture()
+
+    def own_slice() -> bytes:
+        return alice.get(f"/cases/{case}/thumbnail").content
+
+    model = alice.mesh(case)
+    for path in (f"/meshes/{model['id']}", f"/segmentations/{mask['id']}", f"/series/{second['id']}"):
+        taken()
+        alice.delete(path)
+        assert own_slice() != picture()  # that of the reference series
+    taken()
+    alice.delete(f"/series/{first['id']}")
+    alice.get(f"/cases/{case}/thumbnail", 404)
+    assert not alice.get(f"/cases/{case}").json()["has_thumbnail"]
+
+
+def test_what_the_series_of_a_case_take_of_the_storage(alice):
+    case = alice.case()
+    series = [alice.series(case, kind, seed=n) for n, kind in enumerate(("T1", "T2", "FLAIR"))]
+    listed = {item["id"]: item["stored_bytes"] for item in alice.get(f"/cases/{case}/series").json()}
+    assert all(0 < listed[item["id"]] == item["stored_bytes"] for item in series)
+    for item in series:
+        before = alice.get(f"/cases/{case}").json()["storage_bytes"]
+        alice.delete(f"/series/{item['id']}")
+        assert before - alice.get(f"/cases/{case}").json()["storage_bytes"] == listed[item["id"]]
+
+
 def test_the_workspace_belongs_to_the_person(alice, bob):
     case = alice.case()
     alice.share(case, bob)

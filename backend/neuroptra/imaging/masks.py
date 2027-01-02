@@ -22,9 +22,10 @@ from neuroptra.imaging.geometry import (
     same_grid,
     spacing_of,
 )
-from neuroptra.imaging.naming import clean_description, short_side
+from neuroptra.imaging.naming import clean_description, parts_in, short_side
 from neuroptra.imaging.nifti import Label, RawImage
 from neuroptra.imaging.types import (
+    ANATOMICAL,
     CALLED_SIMULATED,
     ORIGINAL_FRAME,
     TOLD,
@@ -138,6 +139,35 @@ _UNSEEN = re.compile(r"(?<![a-z])(?<!no[nt][ _-])(estimated|simulated)(?![a-z])"
 _MADE = re.compile(r"(?<![a-z])(partly )?(estimated|simulated|automated|not reviewed|unreviewed)(?![a-z])")
 
 
+@dataclass(frozen=True, slots=True)
+class Guess:
+    """Onto which of several images that fit it a mask was put, when its file does not name the right one."""
+
+    reference: int | None  # the series of the case, or the image of the upload
+    upload: int | None
+    title: str  # what the image is called, if it is known
+    why: str  # with {} where the mask or the masks are meant
+    apart: bool  # whether the images lie in different places of the case, so that the choice matters
+
+
+def about_guess(guess: Guess, names: Sequence[str] = ()) -> DataWarning:
+    """The note on the masks that were put onto one image by such a guess."""
+    called = f" '{names[0]}'" if names else ""
+    if len(names) > 1:
+        text = (
+            f"Several images fit {len(names):,} masks ({listed(names)}), and the files do not say on which "
+            f"of them they were drawn. They were put onto {guess.title}{guess.why.format('them')}. If that "
+            "is not the right one, upload the masks again as segmentation masks and choose the series."
+        )
+    else:
+        text = (
+            f"Several images fit the mask{called}, and the file does not say on which of them it was drawn. "
+            f"It was put onto {guess.title}{guess.why.format('it')}. If that is not the right one, upload "
+            "the mask again as a segmentation mask and choose the series."
+        )
+    return DataWarning("several_series_fit", "warning" if guess.apart else "info", text)
+
+
 @dataclass(slots=True)
 class LabelMap:
     raw: RawImage
@@ -156,6 +186,7 @@ class LabelMap:
     # mm, if some between them were left out. None if the file says that none were, or does not tell it
     slices: int | None = None
     least: float | None = None
+    guess: Guess | None = None  # about the image it was drawn on
 
 
 _EXTENSIONS = re.compile(
@@ -169,6 +200,12 @@ def stem_of(name: str) -> str:
     return _EXTENSIONS.sub("", re.split(r"[\\/]", name)[-1])
 
 
+_SIDES = frozenset({"left", "right", "links", "rechts"})
+_SAYS_NOTHING = frozenset(
+    {"mask", "seg", "segmentation", "label", "labels", "roi", "rois", "region", "regions", "volume", "vol"}
+)
+
+
 def display_name(name: str, structure: str, deidentify: bool, fallback: str) -> str:
     """A name to show. When de-identifying, nothing of a free file name survives but known words."""
     if not deidentify:
@@ -177,11 +214,24 @@ def display_name(name: str, structure: str, deidentify: bool, fallback: str) -> 
     short = "" if side else short_side(name)
     if structure == "custom":
         shown = clean_description(without_number_sign(name))
-        return (f"{shown}, {short}" if shown and short else shown) or fallback
+        words = shown.lower().split()
+        if set(words) <= _SAYS_NOTHING | _SIDES:  # "left" alone does not tell what lies there
+            return ", ".join([fallback, *(word for word in words if word in _SIDES)])
+        return f"{shown}, {short}" if short else shown
     label = BY_KEY[structure].label
+    named = label + _more_precisely(name, label)
     if side and side.group(1).lower() not in label.lower():
-        return f"{label}, {side.group(1).lower()}"
-    return f"{label}, {short}" if short and not label.startswith(("Left ", "Right ")) else label
+        return f"{named}, {side.group(1).lower()}"
+    return f"{named}, {short}" if short and not label.startswith(("Left ", "Right ")) else named
+
+
+def _more_precisely(name: str, label: str) -> str:
+    """What a name says beyond the structure that it was taken for: " (lesion)", " (optic)"."""
+    known = label.lower().split()
+    parts = parts_in(without_number_sign(name))
+    more = [word for word in parts if not any(term.startswith(word.lower()[:4]) for term in known)]
+    words = [word.lower() if len(word) > 4 else word for word in more if word.lower() != "oedema"]
+    return f" ({' '.join(words)})" if words else ""
 
 
 def is_mask(raw: RawImage, kind: str) -> bool:
@@ -368,14 +418,18 @@ def read_label_map(raw: RawImage, options: IngestOptions) -> LabelMap:
     return LabelMap(raw, affine, dims, filled, warnings, deidentified=options.deidentify)
 
 
+def listed(names: Sequence[str]) -> str:
+    """The first names in quotation marks, and how many more there are."""
+    text = ", ".join(f"'{name}'" for name in names[:_LISTED])
+    return text + (f" and {len(names) - _LISTED:,} more" if len(names) > _LISTED else "")
+
+
 def without_voxels(names: Sequence[str]) -> list[DataWarning]:
     """What there is to say about masks of a file that show nothing."""
     if not names:
         return []
-    listed = ", ".join(f"'{name}'" for name in names[:_LISTED])
-    listed += f" and {len(names) - _LISTED:,} more" if len(names) > _LISTED else ""
     said = "holds no voxel and was" if len(names) == 1 else "hold no voxel and were"
-    return [DataWarning("empty_mask", "info", f"{listed} {said} left out.")]
+    return [DataWarning("empty_mask", "info", f"{listed(names)} {said} left out.")]
 
 
 def _offset(affine: Affine, target: Affine) -> npt.NDArray[np.int64] | None:
@@ -449,6 +503,8 @@ class _Target:
     copied: bool  # whether other images were deformed onto this grid
     name: str | None  # what a note calls its images. None if it only carries masks
     to_world: Affine | None = None  # where a series lies in the case
+    title: str = ""  # what an image of the upload is called
+    rank: int = 0  # the images of the upload in the order in which one of them becomes the reference series
 
     @property
     def placed(self) -> bool:
@@ -508,6 +564,8 @@ def fit(
                 positioned,
                 False,
                 "uploaded with it",
+                title=f"'{title}', " if (title := volume.description) else "",
+                rank=1 + _rank(volume),
             )
         )
     # Several volumes can come from one series, also from different places
@@ -629,8 +687,9 @@ def _likely_drawn_on(label_map: LabelMap, found: list[_Target], several: str) ->
 
     Refuses if they are of different examinations. The patient lay differently in these, so the mask would
     show another part of the head. Only an image that came with the mask is taken for the one it belongs to.
+    Of several with the same voxels, it is the one that everything else is placed relative to.
     """
-    found = sorted(found, key=lambda grid: grid.copied)
+    found = sorted(found, key=lambda grid: (grid.copied, grid.rank))
     alone = [set(grid.frames) for grid in found if not grid.copied]
     unclear = len(alone) > 1 and not set.intersection(*alone)  # nothing says that they are of one
     if unclear:
@@ -644,18 +703,22 @@ def _likely_drawn_on(label_map: LabelMap, found: list[_Target], several: str) ->
     unlike = [abs(np.log(abs(np.linalg.det(grid.affine[:3, :3])) / size)) for grid in found]
     alike = [grid for grid, by in zip(found, unlike, strict=True) if by < min(unlike) + 1e-3]
     if unclear:
-        which = "the first of them" if len(alike) > 1 else "the one with the most similar voxels"
-        which = "one that came with it" if alike[0].upload is not None else which
-        text = (
-            "Several images fit the mask, and the files do not say on which of them it was drawn. It was put "
-            f"onto {which}. If that is not the right one, upload the mask again as a segmentation mask and "
-            "choose the series."
-        )
+        best = alike[0]
+        why = "the first of them" if len(alike) > 1 else "the one with the most similar voxels"
+        why += f" ({best.name})" if best.name else ""
+        why = why if best.upload is None else "one that came with {}"
         # Where one of them was moved by a registration, the choice decides where the mask lies in the case
         places = [np.eye(4) if grid.to_world is None else np.asarray(grid.to_world) for grid in found]
         apart = not all(np.allclose(place, places[0], rtol=0, atol=1e-6) for place in places)
-        label_map.warnings.append(DataWarning("several_series_fit", "warning" if apart else "info", text))
+        label_map.guess = Guess(best.reference, best.upload, best.title, why, apart)
+        label_map.warnings.append(about_guess(label_map.guess))
     return alike[0]
+
+
+def _rank(volume: Volume) -> int:
+    """The place of an image among those that can become the reference series, as far as its kind tells it."""
+    plain = volume.frames == 1 and not volume.metadata.get("role") and volume.sequence in ANATOMICAL
+    return ANATOMICAL.index(volume.sequence) if plain else len(ANATOMICAL)
 
 
 def _on_its_own_grid(

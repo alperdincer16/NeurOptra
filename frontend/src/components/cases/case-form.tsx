@@ -27,7 +27,7 @@ export function CaseFormDialog({ open, onOpenChange, existing, onSaved }: { open
 
 function CaseForm({ existing, onCancel, onSaved }: { existing?: Case; onCancel: () => void; onSaved: (saved: Case) => void }) {
   const lists = useId();
-  const { data: facets } = useResource(queries.facets());
+  const { data: facets } = useResource(queries.facets('all'));
   const [name, setName] = useState(existing?.name ?? '');
   const [identifier, setIdentifier] = useState(existing?.case_identifier ?? suggestIdentifier);
   const [region, setRegion] = useState<Region | null>(existing?.region ?? null);

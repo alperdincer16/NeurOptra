@@ -21,7 +21,7 @@ must not be the only basis of a surgical decision.
 | Vault of the skull | T1, slices up to 3 mm | estimated | **Accuracy not measured** for these slices. With slices of 5 to 6.6 mm: 0.8 to 1.6 mm off, up to 25 % too small |
 | Skull, scalp, fat, temporalis, brain, ventricles | CT | automated | **No reference.** Looked at on slices only |
 | Skull base, dura | CT | estimated | **No reference.** Looked at on slices only |
-| Arteries | MR angiogram (time of flight), slices up to 2 mm | automated | In seven scans, the mask holds 63 to 94 % of what experts outlined at an aneurysm, and 95 to 100 % lies within one voxel of it. **Of two aneurysms with slow blood, it holds 30 and 18 %** |
+| Arteries | MR angiogram (time of flight), slices up to 2 mm | automated | In seven scans, the mask holds 63 to 94 % of what experts outlined at an aneurysm, and 95 to 100 % lies in it or in a voxel next to it. Arteries on the surface of the brain are often missing. **Of two aneurysms with slow blood, it holds 30 and 18 %** |
 | Vessels on CT, veins, venous sinuses | | not offered | See [What is not offered](#what-is-not-offered) |
 | Tumor, edema | | not offered | See [What is not offered](#what-is-not-offered) |
 
@@ -72,9 +72,11 @@ two public scans that were compared before and after, these were six and ten pie
 
 ## How the masks are made
 
-**MR.** The average head is laid over the image, first by moving and stretching it, then by bending. The
-uneven brightness of the coils is removed on the way. From then on, brightness counts relative to the
-brain.
+**MR.** The average head is laid over the image, first by moving and stretching it, then by bending. This starts from
+two positions: from the brain as it was first found in the image, and from a head that is held upright. The one that
+fits better counts. Contrast agent can hide a part of the brain at first, and the average head would otherwise be
+turned by it. The uneven brightness of the coils is removed on the way. From then on, brightness counts relative to
+the brain.
 
 * *Brain and ventricles*: The brightness of fluid, gray and white matter is measured in the image itself.
   Pools of fluid belong to the ventricles as a whole or not at all, depending on where they lie on the
@@ -103,7 +105,12 @@ under the skin. The border lies halfway between the brightness of the blood and 
 
 What was measured decides, not only the label of the series. An image whose brightest tissue does not lie in
 vessels gets a reason instead of a mask. So do a venogram, a projection (MIP), and an angiogram from which the tissue
-was subtracted or suppressed. For the last three there were only computed examples.
+was subtracted or suppressed. For the last three there were only computed examples. Of 56 computed venograms with the
+label of an arteriogram, 54 got a reason. The other two showed the lower part of the head with the jugular veins, and
+most of their mask was veins. So check the label of a series whose mask looks unusual.
+
+Voxels that only touch at an edge or a corner count as connected. A thin artery that runs at an angle through the
+voxels therefore stays one piece.
 
 The same input gives the same mask every time, voxel by voxel. Tests check this for MR and CT.
 
@@ -239,16 +246,16 @@ method may do worse.
 Experts outlined an aneurysm in nine scans, mostly with a part of the arteries beside it. There is no reference for
 the other arteries.
 
-| Scan | Voxels (mm) | Mask (ml) | Parts | Outline (ml) | Of it in the mask | Within one voxel of it |
+| Scan | Voxels (mm) | Mask (ml) | Parts | Outline (ml) | Of it in the mask | In it or in a voxel next to it |
 |---|---|---|---|---|---|---|
 | Brisbane 000 | 0.31 x 0.31 x 0.45 | 6.1 | 32 | 0.36 | 77 % | 99 % |
 | Brisbane 004, 2016-05 | 0.39 x 0.39 x 0.6 | 6.8 | 11 | | | |
 | Brisbane 004, 2016-08 * | 0.39 x 0.39 x 0.6 | 6.9 | 10 | | | |
 | Brisbane 004, 2019-02 * | 0.39 x 0.39 x 0.6 | 7.7 | 10 | 0.44 | 69 % | 99 % |
 | Brisbane 011, slow blood | 0.52 x 0.52 x 0.8 | 8.5 | 18 | 3.85 | **18 %** | **27 %** |
-| Brisbane 013 | 0.39 x 0.39 x 0.4 | 10.7 | 19 | 0.38 | 94 % | 100 % |
-| Brisbane 019 * | 0.35 x 0.35 x 0.5 | 7.0 | 22 | 1.00 | 63 % | 95 % |
-| Brisbane 022 | 0.39 x 0.39 x 0.9 | 6.2 | 13 | | | |
+| Brisbane 013 | 0.39 x 0.39 x 0.4 | 10.8 | 19 | 0.38 | 94 % | 100 % |
+| Brisbane 019 * | 0.35 x 0.35 x 0.5 | 7.6 | 24 | 1.00 | 63 % | 95 % |
+| Brisbane 022 | 0.39 x 0.39 x 0.9 | 6.3 | 14 | | | |
 | Brisbane 023 * | 0.39 x 0.39 x 0.6 | 9.0 | 22 | 0.47 | 68 % | 98 % |
 | Brisbane 027 | 0.39 x 0.39 x 0.7 | 3.1 | 6 | | | |
 | Brisbane 031 * | 0.31 x 0.31 x 0.4 | 7.9 | 26 | 0.95 | 72 % | 98 % |
@@ -266,14 +273,19 @@ the other arteries.
   0.5 mm (median) away from the mask, 95 % of it within 0.4 to 0.9 mm, and all of it within 1.2 to 2.3 mm. A path can
   therefore be closer to an artery than a distance to the mask says.
 * The carotid, basilar, middle, anterior and posterior cerebral arteries could be seen in the masks of all nine scans
-  of the check. Missing were small arteries, some on the surface of the brain close to the skull, branches of the
-  dura, and everything within about 13 mm of the skin.
+  of the check. Missing were small arteries, branches of the dura, and nearly everything within about 13 mm of the
+  skin.
+* **Arteries on the surface of the brain close to the skull are often missing.** Of long bright structures 14 to 25 mm
+  under the skin, the masks of all 17 scans held 45 % of the length, against 85 % at 25 to 35 mm and 93 % deeper. Not
+  all of these structures are arteries.
 * **Up to about a sixth of a mask was no artery**, as far as somebody who is no radiologist could tell from pictures:
   fat, bone marrow, and the pituitary gland where it touches a carotid artery.
-* Noise, a smaller section of the image, and a brightness that differs from side to side changed four of the masks by
-  at most 0.3 ml, in 046 by up to 1.5 ml. This was measured before the last corrections.
-* Slices of about 2 mm, computed from the thin ones of four scans, showed 82 to 90 % of their arteries within one
-  voxel, and slices of 3 mm only 65 to 78 %. Above 2 mm the program therefore refuses, and above 1.2 mm the mask says that
+* More noise (2 to 4 %) and an image cut by 12 voxels at the sides changed the volume of five masks by at most 1 %, in
+  046 by up to 5 %. When the computing grid lies half a voxel elsewhere, 11 of the 17 masks change by at most 1.3 % and
+  the others by 3 to 11 %. Single darker stretches of a large artery can disappear then. In 046 it was a bend of an
+  internal carotid artery, 16 mm long.
+* Slices of about 2 mm, computed from the thin ones of four scans, showed 75 to 89 % of their arteries within one
+  voxel, and slices of 3 mm only 64 to 77 %. Above 2 mm the program therefore refuses, and above 1.2 mm the mask says that
   arteries can be missing.
 
 ## The clinical examination
@@ -302,7 +314,7 @@ On a computer with four cores that other programs used as well. Memory is the ma
 | T2 and FLAIR with slices of 4 to 5 mm (4 series) | 7 to 9 s | 8 to 11 s | 1.2 GB |
 | T1 with slices of 6 to 6.6 mm (4 series, commit 927ef2d) | 16 to 24 s | 13 to 17 s | 1.1 GB |
 | CT, all structures (7 series, commit 927ef2d) | 9 to 34 s | 9 to 27 s | 2.1 GB |
-| MR angiogram, arteries (17 series) | 9 to 58 s | not measured | 2.3 GB |
+| MR angiogram, arteries (17 series) | 9 to 88 s | not measured | 1.9 GB |
 
 ## What is not offered
 
@@ -364,7 +376,9 @@ On a computer with four cores that other programs used as well. Memory is the ma
 * The third ventricle, the temporal horns and the aqueduct are often missing. The confidence of the
   ventricles only judges the noise of the image. It was 100 % on all 26 public series, also where half of
   them was missing.
-* Tumor and edema count as brain. The borders between the lobes do not follow a shift by a tumor.
+* Tumor and edema count as brain. With contrast agent, parts of a tumor can be as bright as vessels and be missing
+  from the brain: 15 % of the computed tumor of the sample case. The borders between the lobes do not follow a shift by a
+  tumor.
 * In MR, air directly under the bone counts as bone, and gaps from earlier operations are closed.
 * Thirty-five persons and one clinical examination are few. Children, metal, motion, and MR of a skull with a
   missing piece of bone were not tested.

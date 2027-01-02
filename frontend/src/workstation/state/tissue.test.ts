@@ -558,6 +558,46 @@ describe('a tumor that is not in the step any more', () => {
     expect(said()[0]).toEqual(lost('Tumor', 8));
   });
 
+  it('was not resected when it was removed because another surface has it as well', async () => {
+    await combineMeshes('second', 'union');
+    await removeObject('second');
+    expect(said()).toEqual([['Tumor and Second', 9, 9]]);
+    resetToReconstruction('tumor');
+    expect(said()).toEqual([['Tumor', 8, 8], lost('Second', 1)]);
+    undo();
+    addStep('Later');
+    resetToReconstruction('tumor');
+    expect(said()).toEqual([['Tumor', 8, 8], lost('Second', 1)]);
+
+    // The same with a part of a tumor
+    await openBench(LOOSE, MESHES);
+    await separateParts();
+    const divided = shownNow().version_id;
+    const [part] = parts();
+    await combineMeshes(part, 'union');
+    await removeObject(part);
+    addStep('Later');
+    await restoreVersion(version(divided), 'tumor');
+    expect(said()[0]).toEqual(lost('Tumor', 8));
+  });
+
+  it('was not resected before the step that took it out', async () => {
+    const merge = addStep('Merge');
+    await mergeMeshes('second');
+    const resection = addStep('Resection');
+    await removeObject('tumor');
+    expect(said()).toEqual([['Tumor', 8, 0], ['Second', 1, 0]]);
+    showStep(merge.id);
+    resetToReconstruction('tumor');
+    expect(said()).toEqual([['Tumor', 8, 8], lost('Second', 1)]);
+    undo();
+    // Made from the resection, a step goes on without what that took out, also in front of it
+    showStep(resection.id);
+    const closure = addStep('Closure');
+    changeData('Move step', (data) => ({ ...data, stages: [data.stages[0], closure, ...data.stages.slice(1, -1)] }));
+    expect(said(planData().stages[1])).toEqual([['Tumor', 8, 0], ['Second', 1, 0]]);
+  });
+
   it('was resected when an operation has taken out the surface that it was merged into', async () => {
     const bones = { skull: box([10, 10, 10], 1, [0, -50, 0]), base: box([10, 10, 10], 1, [30, -50, 0]) };
     await openBench({ ...PARTS, ...bones }, [...MESHES, structure('skull'), structure('base', { structure: 'skull' })]);
