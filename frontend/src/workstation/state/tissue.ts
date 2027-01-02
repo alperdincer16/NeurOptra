@@ -13,6 +13,7 @@ import { finalId } from './ids';
 import { volumeScale } from './measures';
 import { localVersions, planData } from './plan';
 import { newId, referencedIds } from './plan-data';
+import { reasonOf } from './surfaces';
 import type { Shown } from './target';
 
 /** A part of a structure: the id of that, and the sides of the cuts that it lies on, one after the other. See `pieces` of a record. */
@@ -46,11 +47,11 @@ export const isTumorPart = (mesh: Mesh): boolean => !isReal(mesh) && tissueOf(me
 /** A reconstruction needs no record. It has its own size, and its own tissue alone. */
 const own = (mesh: Mesh): TissueRecord => ({ scale: 1, tumors: isTumor(mesh) ? [mesh.id] : [], other: false });
 
-/** What the server has told about versions that plans have made, by their ids */
-export const useTissue = create<{ known: Record<string, TissueRecord | 'reconstruction' | null> }>(() => ({ known: {} }));
+/** What the server has told about versions that plans have made, by their ids, and why it could not be asked */
+export const useTissue = create<{ known: Record<string, TissueRecord | 'reconstruction' | null>; failed: Record<string, string> }>(() => ({ known: {}, failed: {} }));
 const toldBy = ({ kind, quality }: MeshVersion): TissueRecord | 'reconstruction' | null =>
   (kind !== 'simulated' || quality?.built_from ? 'reconstruction' : ((quality?.tissue as TissueRecord | undefined) ?? null));
-export const resetTissue = (): void => useTissue.setState({ known: {} });
+export const resetTissue = (): void => useTissue.setState({ known: {}, failed: {} });
 export const noteVersions = (versions: readonly MeshVersion[]): void =>
   useTissue.setState(({ known }) => ({ known: { ...known, ...Object.fromEntries(versions.map((version) => [version.id, toldBy(version)])) } }));
 /**
@@ -170,14 +171,20 @@ async function load(meshId: string, versionIds: readonly string[]): Promise<void
   useTissue.setState(({ known }) => ({ known: { ...Object.fromEntries(versionIds.filter((id) => !(id in known)).map((id) => [id, null])), ...known } }));
 }
 const reading = new Set<string>();
-/** Reads the records that figures lack. When that fails they stay open: the next change of the plan asks again. */
+const setFailures = (ids: readonly string[], reason: string | null): void => {
+  const { failed } = useTissue.getState();
+  const others = Object.entries(failed).filter(([id]) => !ids.includes(id));
+  if (reason || others.length < Object.keys(failed).length) useTissue.setState({ failed: Object.fromEntries([...others, ...(reason ? ids.map((id) => [id, reason]) : [])]) });
+};
+/** Reads the records that figures lack. When that fails they stay open: the next change of the plan asks again, and so does the user. */
 export function readTissue(unread: readonly Pick<Unread, 'meshId' | 'versionId'>[]): void {
   // An answer that is on its way can be older than a version that has come since, so that one is asked for by itself.
   const open = unread.filter((part) => !reading.has(part.versionId));
   for (const meshId of new Set(open.map((part) => part.meshId))) {
     const ids = open.filter((part) => part.meshId === meshId).map((part) => part.versionId);
     ids.forEach((id) => reading.add(id));
-    void load(meshId, ids).catch(() => undefined).finally(() => ids.forEach((id) => reading.delete(id)));
+    setFailures(ids, null);
+    void load(meshId, ids).catch((error: unknown) => setFailures(ids, reasonOf(error, 'The server did not tell what the surface is made of.'))).finally(() => ids.forEach((id) => reading.delete(id)));
   }
 }
 

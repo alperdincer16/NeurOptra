@@ -421,6 +421,33 @@ def test_files_from_before_any_images_say_so_once_the_series_lie_apart(alice):
 # ------------------------------------------------------------ a surface that was left behind
 
 
+@pytest.mark.parametrize("wrong", ["a scan", "a map"])
+def test_files_from_before_the_images_belong_to_them_again_once_the_wrong_ones_are_gone(alice, wrong):
+    """The case has the same single series as before the mistake."""
+    case = alice.case(case_identifier="C-9")
+    files = {"Tumor.npmg": encode_npmg(cuboid((0, 0, 0), (10, 10, 10))), "CST.npz": tract_file()}
+    mesh = alice.upload(case, files)["result"]["mesh_ids"][0]
+    series = alice.series(case, "T1C", frame="1.1")["id"]
+    version = alice.get(f"/meshes/{mesh}").json()["current_version"]["id"]
+
+    def told() -> tuple[str, bool, int]:
+        mask = alice.post(f"/meshes/{mesh}/voxelize", {"series_id": series, "name": "Mask"}, status=None)
+        name = file_name_of(export(alice, case, {"mesh_version_id": version}))
+        return name, tract_of(alice, case)[0], mask.status_code
+
+    before = told()
+    assert before == ("C-9 Tumor.stl", False, 201)
+    apart = [[1, 0, 0, 5], [0, 1, 0, 6], [0, 0, 2, 7], [0, 0, 0, 1]]
+    if wrong == "a map":
+        image = image_file("FMRI", seed=5, affine=apart)
+        other = alice.upload(case, {"tmap.npz": image}, kind="activation")["result"]["series_ids"][0]
+    else:
+        other = alice.series(case, "CT", seed=5, frame="7.7", affine=apart)["id"]
+    assert told() == ("C-9 Tumor_not_aligned.stl", True, 409)
+    alice.delete(f"/series/{other}")
+    assert told() == before
+
+
 def test_a_surface_says_whether_its_series_or_only_its_mask_has_changed(registered):
     """Both make it out of date. Only the first puts it in the wrong place."""
     browser = registered.browser

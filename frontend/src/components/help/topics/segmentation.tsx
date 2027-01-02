@@ -20,7 +20,7 @@ export const segmentation: HelpTopic = {
             [<MethodBadge key="e" method="estimated" />, 'Inferred from an atlas or a geometric rule. The structure is not directly seen in the images, and its true position can differ.'],
             [<MethodBadge key="m" method="manual" />, 'Drawn by a person.'],
             [<MethodBadge key="c" method="edited" />, 'Found by an algorithm or imported, then changed by a person. The share of changed voxels is recorded. An estimate stays Estimated as long as anything of it is left.'],
-            [<MethodBadge key="i" method="imported" />, 'Came with an uploaded file. NeurOptra did not verify how it was made. If the file says that it was estimated or made automatically, a model built from it is labeled Estimated or Automated.'],
+            [<MethodBadge key="i" method="imported" />, 'Came with an uploaded file. NeurOptra did not verify how it was made. If the file says that it was estimated, simulated or made automatically, a model built from it says so as well.'],
           ]}
         />
       ),
@@ -60,11 +60,11 @@ export const segmentation: HelpTopic = {
           <p>On a CT with contrast agent, vessels next to the bone count as bone, because they are as dense. If the images do not say whether contrast agent was given, the note at the skull tells you.</p>
           <p>An artery that is missing in the mask of an MR angiogram may still be there:</p>
           <ul>
-            <li>The images show only blood that flows fast. Slow blood and clot are missing, and that can be most of a large aneurysm.</li>
-            <li>Arteries on the surface of the brain close to the skull are often missing. This matters when you plan an opening. Small arteries, most of those close to the skin, and parts of larger ones can be missing as well. Fat, bone marrow, the pituitary gland and veins with fast flow can be included.</li>
+            <li>The images show only blood that flows fast. Slow blood is missing, and that can be most of a large aneurysm. Clot is missing as well, unless it is bright.</li>
+            <li>Arteries on the surface of the brain close to the skull are often missing. This matters when you plan an opening. Small arteries are missing, and so are most of those close to the skin. Parts of larger ones can be missing as well. Fat, bone marrow, the pituitary gland, a fresh bleeding and veins with fast flow can be included.</li>
             <li>The border of the mask is not the wall of the artery, which can lie about 1 mm further out. So a path can be closer to an artery than a distance says.</li>
           </ul>
-          <p>Choose the original time-of-flight series: venograms and projections (MIP) are refused. Mark vessels on a CT, veins and venous sinuses by hand with <strong>Region growing</strong> and <strong>Threshold</strong>.</p>
+          <p>Choose the original time-of-flight series: venograms, projections (MIP) and angiograms from which the tissue was subtracted are refused. A venogram that is labeled as an arteriogram is not always noticed. Mark vessels on a CT, veins and venous sinuses by hand with <strong>Region growing</strong> and <strong>Threshold</strong>.</p>
           <p>In many T1 images with contrast agent the fat under the skin is dark, so that scalp and bone look alike. NeurOptra then needs a second T1 of the case with bright fat, from the same examination or registered to it. If that second T1 has thick slices, one more in another direction may be needed; the refusal says so.</p>
           <p>With slices thicker than 3 mm, scalp, bone and brain run into each other where the slices lie flat on the head. Scalp and skull are then not offered, and the note at the brain says that its top can lie several millimeters off.</p>
           <p>Hemispheres, lobes, cerebellum and brainstem are placed with the help of an average head that is matched with your MRI. If it fits only weakly, these parts are refused, and brain, ventricles, scalp and skull ask you, as the first of their limits, to check that front, back, top and bottom of the image are where its markers say. Wrong directions in the headers of an image are the usual cause. If the directions are right, outline the parts by hand. If the average head does not fit at all, nothing is made from that series.</p>

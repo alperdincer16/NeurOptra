@@ -667,7 +667,7 @@ describe('merging two structures into one', () => {
     await openBench({ tumor, nodule });
     const first = currentStage();
     await mergeMeshes('nodule');
-    expect(vi.mocked(toast.warn).mock.calls).toEqual([[`Part of ${name} is inside out`, expect.objectContaining({ description: 'Merged, it would be taken away from the volume instead of being added. Use Repair on that structure first.' })]]);
+    expect(vi.mocked(toast.warn).mock.calls).toEqual([[`Part of ${name} is inside out`, expect.objectContaining({ description: 'Merged, it would be taken away from the volume instead of being added. Use Repair on that structure first, unless it is a cavity that lies largely outside.' })]]);
     expect(usePlan.getState().document.data.stages).toEqual([first]);
   });
 

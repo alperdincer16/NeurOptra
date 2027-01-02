@@ -128,7 +128,7 @@ def _stl_header(space: Space, marks: Marks) -> str:
     """As many whole marks as fit into 80 bytes. What says that a surface is in the wrong place is left out
     last. Beside it or for an estimate, the name of the program makes room for the kind and for how the
     surface was made, and the unit for the kind and for an estimate. What the file is for makes room for an
-    estimate alone.
+    estimate alone, and so do all kinds but one.
 
     It must not begin with "solid", which would mark a text file.
     """
@@ -138,25 +138,30 @@ def _stl_header(space: Space, marks: Marks) -> str:
     shorter = [short, short.removesuffix("; UNIT=mm"), bare, bare.removesuffix("; UNIT=mm")]
     estimate = "estimated" in marks.get("SOURCE", "")
     heads = [whole, *shorter] if PLACE & marks.keys() or estimate else [whole]
-    fitting = {head: _that_fit(marks, 80 - len(head)) for head in heads}
 
-    def worth(head: str) -> tuple[bool, ...]:
-        kept = fitting[head]
+    def worth(one: tuple[str, Marks]) -> tuple[bool, ...]:
+        head, kept = one
         return "KIND" in kept, estimate and "SOURCE" in kept, USE in head, "UNIT" in head, "SOURCE" in kept
 
-    best = max(heads, key=worth)  # the first of those that are worth the same
-    return best + "".join(f"; {key}={fitting[best][key]}" for key in marks if key in fitting[best])
+    def best(brief: bool) -> tuple[str, Marks]:
+        fitting = [(head, _that_fit(marks, 80 - len(head), brief)) for head in heads]
+        return max(fitting, key=worth)  # the first of those that are worth the same
+
+    head, kept = best(brief=False)
+    if estimate and "SOURCE" not in kept:
+        head, kept = best(brief=True)
+    return head + "".join(f"; {key}={kept[key]}" for key in marks if key in kept)
 
 
-def _that_fit(marks: Marks, room: int) -> Marks:
+def _that_fit(marks: Marks, room: int, brief: bool) -> Marks:
     """The marks that fit into so many bytes. One that names several things ("automated+estimated") can still
     name one of them and say that there are more: "estimated+". That is the one which people must not take
-    for the others."""
+    for the others. ``brief`` does so also where all of them would fit."""
     kept: Marks = {}
     for key in sorted(marks, key=lambda key: key not in PLACE):
         named = marks[key].split("+")
         one = next((word for word in ("estimated", "unknown", "simulated") if word in named), named[0])
-        for words in (marks[key], f"{one}+") if len(named) > 1 else (marks[key],):
+        for words in (marks[key], f"{one}+")[brief:] if len(named) > 1 else (marks[key],):
             if (size := len(f"; {key}={words}")) <= room:
                 room -= size
                 kept[key] = words

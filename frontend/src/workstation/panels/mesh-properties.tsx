@@ -209,16 +209,18 @@ function FlapSection({ object, why }: { object: StageObject; why: string | null 
     setDraft(next);
     previewFold(object.mesh_id, next);
   };
-  const keep = () => {
+  const keep = (change: Partial<typeof shown>) => {
+    const next = { angle_deg: shown.angle_deg, bend_radius_mm: shown.bend_radius_mm, ...change };
+    setDraft(next);
     // A position chosen while this one is being kept stays on the slider.
-    if (draft) void commitFold(object.mesh_id, draft).finally(() => setDraft((now) => (now === draft ? null : now)));
+    void commitFold(object.mesh_id, next).finally(() => setDraft((now) => (now === next ? null : now)));
   };
   return (
     <Section title="Flap" id="ws-flap">
       <div className="space-y-3">
         {why && <WhyOff>{why}</WhyOff>}
-        <Slider label="Turned back by" disabled={!!why} value={shown.angle_deg} min={0} max={180} step={1} format={(v) => `${Math.round(v)}°`} onChange={(angle_deg) => slide({ angle_deg })} onCommit={keep} />
-        <Slider label="Bend radius at the base" disabled={!!why} value={shown.bend_radius_mm} min={1} max={40} step={0.5} format={formatMm} onChange={(bend_radius_mm) => slide({ bend_radius_mm })} onCommit={keep} />
+        <Slider label="Turned back by" disabled={!!why} value={shown.angle_deg} min={0} max={180} step={1} format={(v) => `${Math.round(v)}°`} onChange={(angle_deg) => slide({ angle_deg })} onCommit={(angle_deg) => keep({ angle_deg })} />
+        <Slider label="Bend radius at the base" disabled={!!why} value={shown.bend_radius_mm} min={1} max={40} step={0.5} format={formatMm} onChange={(bend_radius_mm) => slide({ bend_radius_mm })} onCommit={(bend_radius_mm) => keep({ bend_radius_mm })} />
         <Note>Rolled about its base. The fold stretches its outer side and changes its volume. Tissue elasticity is not simulated.</Note>
       </div>
     </Section>

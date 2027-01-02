@@ -137,15 +137,21 @@ def remember_place(db: Session, series: Series, aligned: bool) -> None:
                 version.quality = {**version.quality, key: {**kept, **last}}
 
 
-def unname(db: Session, case_id: str) -> None:
+def unname(db: Session, case_id: str, *, unclear: bool = True) -> None:
     """Once the series of a case do not all lie in one place: nobody has said to which of them the surfaces
-    belong that were imported before all of them."""
+    belong that were imported before all of them. It is not ``unclear`` any more once they do so again."""
     first = select(MeshVersion).join(Mesh, Mesh.original_version_id == MeshVersion.id)
     for version in db.scalars(first.where(Mesh.case_id == case_id)):
         for key in (PLACED_WITH, CUT_FROM):
             kept = version.quality.get(key, {})
-            if BEFORE_IMAGES in kept and UNNAMED not in kept:
-                version.quality = {**version.quality, key: {**kept, UNNAMED: True}}
+            if BEFORE_IMAGES in kept:
+                version.quality = {**version.quality, key: unnamed(kept, unclear)}
+
+
+def unnamed(kept: dict[str, Any], unclear: bool) -> dict[str, Any]:
+    """What a record of the above says from then on."""
+    rest = {name: value for name, value in kept.items() if name != UNNAMED}
+    return {**rest, UNNAMED: True} if unclear else rest
 
 
 @dataclass(frozen=True, slots=True)

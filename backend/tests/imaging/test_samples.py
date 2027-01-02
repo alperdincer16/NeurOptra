@@ -34,7 +34,9 @@ from neuroptra.samples.images import uid
 from neuroptra.samples.shapes import Space
 from neuroptra.samples.spine import column
 from neuroptra.samples.vertebrae import LEVELS, vertebra
+from neuroptra.segmentation import mr
 from neuroptra.segmentation.catalogue import BY_KEY
+from neuroptra.segmentation.fields import Scan
 
 LAYERS = ("scalp", "temporalis_muscle", "skull", "dura", "brain")  # what a craniotomy cuts through
 
@@ -208,6 +210,16 @@ def test_registration_finds_the_movement_between_the_examinations(cranial: Sampl
     there = apply_affine(np.linalg.inv(second_visit()), points)
     error = np.linalg.norm(apply_affine(result.matrix, there) - points, axis=1)
     assert error.mean() < 0.7
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("sequence", ["T1", "T1C", "FLAIR"])
+def test_the_average_head_lies_upright_on_it(cranial: SampleCase, sequence: str) -> None:
+    """With contrast agent the halves of the brain came apart. One of them alone turned the average head."""
+    head = mr.analyze(Scan(image(cranial, sequence)), bright_fluid=False)
+    assert head is not None and head.agreement > 0.7
+    left, _, right = np.linalg.svd(head.matrix[:3, :3])
+    assert np.degrees(np.arccos((np.trace(left @ right) - 1) / 2)) < 3
 
 
 @pytest.mark.slow

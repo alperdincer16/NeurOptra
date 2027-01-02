@@ -38,7 +38,7 @@ def test_what_makes_a_place_wrong_is_in_every_stl_header():
             assert (f"; {key}={marks[key]}" in said) == (marks[key] is not None), marks
         # Beside it the kind of the surface is always said, and that it is an estimate
         assert f"; KIND={kind}" in said or ("+" in kind and "; KIND=simulated+" in said), marks
-        if "estimated" in source and "+" not in kind:
+        if "estimated" in source:
             assert "SOURCE=estimated" in said or "SOURCE=automated+estimated" in said, marks
 
 

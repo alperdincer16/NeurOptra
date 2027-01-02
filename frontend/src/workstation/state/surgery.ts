@@ -98,7 +98,8 @@ export const incise = defineOperation<IncisionParams>({
       const cut: LayerCut = {
         points: p.line, normals: p.normals, slits: [{ points: p.line, closed: p.closed, widthMm: p.widthMm, unlessOpen: p.cutBefore ? 'mostly' : 'throughout' }],
         panels: p.flap ? [{ line: p.line, closing: p.closing ?? undefined, hinged: !p.closed }] : [], burrHoles: [], gapMm: 2, maxDepthMm: 30, floor: await floorFor(context, meshId),
-        heldOpenMm,
+        // The line is drawn on the first layer.
+        lineAbove: meshId !== p.layers[0], heldOpenMm,
       };
       let opening;
       try {
@@ -238,6 +239,11 @@ function endsInside(name: string, deepestMm: number, { innerAreaMm2, closedMm2 }
   const [where, there] = innerAreaMm2 > 0 ? [' in places', ' there'] : ['', ''];
   return [`${name} is thicker than the deepest cut of ${deepestMm} mm${where}. Its inner surface stays closed${there}.`];
 }
+/** Less than this lies below the uneven edge of an opening */
+const DEEPER_MM2 = 100;
+/** Through an earlier opening other parts of the structure can lie below the outline, such as the sphenoid wing or a fragment pressed in. */
+const staysBelow = (name: string, { deeperMm2 }: Pick<LayerOpening, 'deeperMm2'>): string[] =>
+  deeperMm2 < DEEPER_MM2 ? [] : [`Inside the outline, ${name} has other parts that lie deeper. They stay as they are.`];
 /** Off the skull and past the edge of the opening, towards the top of the head, so that the view into it stays free. */
 const aside = (outward: Vec3, liftMm: number, widthMm: number): Vec3 => add(scale(outward, liftMm), scale(perpendicular(outward, Math.abs(outward[2]) > 0.8 ? [0, -1, 0] : [0, 0, 1]), widthMm * 0.9));
 export const craniotomy = defineOperation<CraniotomyParams>({
@@ -271,7 +277,7 @@ export const craniotomy = defineOperation<CraniotomyParams>({
         ...(piece ? [metric('flap_volume', 'Bone flap', ml(piece.volumeMm3), 'mL')] : []),
         metric('bone_lost', 'Bone lost to drill and saw', ml(opening.lostMm3), 'mL'),
       ],
-      notes: [...endsInside(name, p.maxDepthMm, opening), ...(opening.crumbs ? [`${opening.crumbs} loose splinter${opening.crumbs > 1 ? 's' : ''} at the edge removed.`] : [])],
+      notes: [...endsInside(name, p.maxDepthMm, opening), ...staysBelow(name, opening), ...(opening.crumbs ? [`${opening.crumbs} loose splinter${opening.crumbs > 1 ? 's' : ''} at the edge removed.`] : [])],
     };
   },
 });
@@ -319,7 +325,10 @@ export const openDura = defineOperation<DuraParams>({
         name: several ? `Dural flap ${i + 1}` : p.kind === 'flap' ? 'Dural flap' : 'Dura, removed part', structure: 'dura', group: 'Flaps', parentMeshId: p.meshId, label: 'Dural flap', mesh: piece.mesh, ...look(context, p.meshId),
         fold: piece.fold ? foldOf(piece.fold, p.angleDeg, p.bendMm) : null, hidden: p.kind === 'remove',
       })),
-      notes: opening.hollowed ? [`The dura itself is not visible in the images. ${name} was given a wall of ${DURA_MM} mm; fluid inside is not shown.`] : [],
+      notes: [
+        ...(opening.hollowed ? [`The dura itself is not visible in the images. ${name} was given a wall of ${DURA_MM} mm; fluid inside is not shown.`] : []),
+        ...staysBelow(name, opening),
+      ],
       metrics: [metric('dural_opening', 'Dural opening', cm2(opening.areaMm2), 'cm²')],
     };
   },

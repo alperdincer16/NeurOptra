@@ -8,6 +8,7 @@ import type { Matrix4Elements, PlanStage, StageKind, Vec3 } from '@/lib/api/type
 import type { ToolSolid } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { CallStopped } from '@/lib/geometry/rpc';
+import { along, dist, normalize, sub } from '@/lib/vec';
 import { timesStopped, uncounted } from '../calculations';
 import { live, setLive } from '../engine/live';
 import { GpuMesh, type Capsule } from '../engine/scene-renderer';
@@ -75,7 +76,13 @@ onFinalIds((map) => {
   job.targets = new Map(targets.map((target) => [target.meshId, target]));
 });
 
-const capsuleOf = (t: ToolSolid): Capsule[] => (t.kind === 'capsule' || t.kind === 'matchhead' ? [{ a: t.a, b: t.b, radius: t.radius }] : t.kind === 'frustum' ? [{ a: t.a, b: t.b, radius: Math.min(t.radiusA, t.radiusB) }] : []);
+function capsuleOf(t: ToolSolid): Capsule[] {
+  if (t.kind === 'capsule' || t.kind === 'matchhead') return [{ a: t.a, b: t.b, radius: t.radius }];
+  if (t.kind !== 'frustum') return [];
+  // Its round end touches the flat one. Around the same point it would reach beyond it, where the tool has removed nothing.
+  const radius = Math.min(t.radiusA, t.radiusB);
+  return [{ a: t.a, b: along(t.b, normalize(sub(t.a, t.b)), Math.min(radius, dist(t.a, t.b))), radius }];
+}
 
 function open(stage: PlanStage, meshId: string): Target | null {
   const object = objectIn(stage, meshId);
@@ -192,10 +199,12 @@ async function work(owner: Job, target: Target): Promise<void> {
         const tools = [...target.waiting];
         if (target.large && (!target.focus || !inside(target.focus, tools[tools.length - 1]))) {
           // Bring the whole structure up to date, then cut out a new block around the tool.
-          const [{ a, b }] = capsuleOf(tools[tools.length - 1]);
+          const [{ a, b, radius }] = capsuleOf(tools[tools.length - 1]);
           const center = [0, 1, 2].map((c) => (a[c] + b[c]) / 2) as Vec3;
+          // It holds all of the tool. Where a long or wide one reaches out of it, what that has removed would be missing in what is shown.
+          const half = Math.max(BLOCK_MM, dist(a, b) / 2 + radius + 2);
           await geometry.carverCommit(id, target.all.splice(0));
-          const focus = { min: center.map((v) => v - BLOCK_MM) as Vec3, max: center.map((v) => v + BLOCK_MM) as Vec3 };
+          const focus = { min: center.map((v) => v - half) as Vec3, max: center.map((v) => v + half) as Vec3 };
           const { mesh, prepared } = await geometry.carverFocus(id, focus.min, focus.max);
           target.focus = focus;
           target.waiting.splice(0, tools.length);

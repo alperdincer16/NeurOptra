@@ -204,10 +204,10 @@ create one (403 `read_only_role`).
 | GET | /cases/facets | query `status` as above → `{regions: [{value,count}], pathologies: [...], procedures: [...], modalities: [...]}` |
 | POST | /cases | `{case_identifier, name, contains_phi?, pathology?, region?, procedure?, notes?, tags?}` → 201 `Case` |
 | POST | /cases/sample | `{sample: "cranial"\|"spine"}` → 202 `{case: Case, job: Job}` |
-| GET / PATCH | /cases/{id} | `Case`; GET records the visit, except with `X-Background: 1`. PATCH any editable field, `status` (owner only; 409 `jobs_running` for archiving while a job is still working in the case), or `reference_series_id` (409 `reference_in_use` if that would displace models, tracts or plans). While the case is archived, only `status` |
+| GET / PATCH | /cases/{id} | `Case`; GET records the visit, except with `X-Background: 1`. PATCH any editable field, `status` (owner only; 409 `jobs_running` for archiving while a job is still working in the case), or `reference_series_id` (409 `reference_in_use` if that would displace models, tracts or a plan that holds a position, see section 6). While the case is archived, only `status` |
 | DELETE | /cases/{id} | owner only. Requires `?confirm=<case_identifier>`, else 422 `confirmation_required`. Destroys the case's encryption key, then its files and rows. 204 |
 | POST | /cases/{id}/duplicate | `{name?, case_identifier?, include_plans: bool = false}` → 201 `Case`. The copy belongs to the caller. Shares, comments, the audit trail and earlier revisions of plans stay with the original. 413 `quota_exceeded`, also when the documents of the copied plans do not fit into the caller's space for plans; 409 `conflict` when the case kept changing while it was copied |
-| GET / PUT | /cases/{id}/thumbnail | PNG or WebP, max 1 MB and 4096 × 4096 pixels (422 `bad_picture`, 413 `quota_exceeded`). Without a saved picture, GET answers with the one of the reference series, or 404 |
+| GET / PUT | /cases/{id}/thumbnail | PNG or WebP, max 1 MB and 4096 × 4096 pixels (422 `bad_picture`, 413 `quota_exceeded`). Deleting a series, a segmentation, a model or a fiber tract deletes the saved picture as well, because it can show what is gone. Without a saved picture, GET answers with the one of the reference series, or 404 |
 | GET / PUT | /cases/{id}/workspace | per-user JSON (layout, active plan and stage, windows), max 256 KB. `{}` when unset |
 
 The audit trail notes that somebody uses a case (`case.accessed`), once in 15 minutes per person. Seeing it
@@ -251,39 +251,49 @@ reference_series_id?: string, mesh_space: "auto"|"RAS"|"LPS" = "auto", mesh_unit
 * `deidentify` is always true if the institution of the owner demands it.
 * `reference_series_id` gives surfaces, fiber tracts and, with the kind `activation`, activation maps the place of that
   series. A map moves along with the series from then on, unless the frames of reference of the two contradict each
-  other. Surfaces and tracts are placed once: when the series is moved later, they are `outdated`. A deformed copy
-  that nobody has accepted cannot be chosen (409 `registration_unreviewed`). The import fails with the reason if
-  the series was deleted in the meantime, or moved, when there are surfaces or tracts.
+  other. When the series is deleted, the map goes by another one in the same place that is of the same examination or
+  has the voxels of the map. Without one it stays where it is, and nothing confirms its place. Surfaces and tracts are
+  placed once: when the series is moved later, they are `outdated`. A deformed copy that nobody has accepted cannot be
+  chosen (409 `registration_unreviewed`). The import fails with the reason if the series was deleted in the meantime,
+  or moved, when there are surfaces or tracts.
 * Masks are put onto the series that `reference_series_id` names if the kind is `mask` or `activation`, or
   `auto` and none of the uploaded files has the ending of a surface or tract file; what a ZIP file holds does not count. A file is rejected with the
   reason if its masks lie wholly outside of that series, or if one of the two does not say how or where the patient lies
   in it and their voxel grids differ.
 * If no series is named for a mask, the import takes the one that its file names, else one with the same voxel grid, else
-  one that shows the place of the mask. Where several fit and nothing says that they are of one examination, it prefers
-  one of the same upload, and among those with the same voxels the one that would become the reference series. The
-  warning `several_series_fit` then names the series and all masks that were put onto it, `warning` if the choice decides
-  where they lie in the case, else `info`. The file is rejected with the reason if they are of
-  several examinations and none of them came with the mask, or those that did are of several as well. If no image fits,
-  the mask is stored on a grid of its own (`metadata.role` `label_map`, section 6). A file that does not say how the
-  patient lies in it is rejected, unless exactly one image of the same upload does not say it either and has the same
-  voxel grid.
+  one that shows the place of the mask. Where several fit, it takes the one with the most similar voxels. Of several with
+  the same voxels, this is the series of the case that was added first, which need not be the reference series, or else
+  the image of the upload that would become the reference series. If nothing says that the images are of one examination,
+  those of the upload go before the series of the case, and the warning `several_series_fit` names the series and the
+  masks that were put onto it, of many the first four and how many more there are. It is `warning` if the choice decides
+  where they lie in the case, else `info`. The file is rejected with the reason if the images that fit are of several
+  examinations and none of them came with the mask, or those that did are of several as well. If no image fits, the mask
+  is stored on a grid of its own (`metadata.role` `label_map`, section 6). A file that does not say how the patient lies
+  in it is rejected, unless exactly one image of the same upload does not say it either and has the same voxel grid.
 * The warning `mask_grid` says that a mask was put onto the series that was named, although it has the voxels of another
-  one. It names both, and so do the `limitations` of the mask.
+  one or was cut out of it, and nothing says that both lie in the same place. It names both, and so do the
+  `limitations` of the mask.
 * The warning `map_grid` is about a map with the voxels of another series of the case than the one that was named. As
   `info` it says that the map was not placed like the reference series for that reason; as `warning`, that it was
   nevertheless placed like the series that was named. It also comes with images that are added after the map.
 * An activation map in DICOM format lies where its header says. The warning `map_frame` says that the series that was
   named for it was not used.
-* The warning `unregistered` of an import says that nothing confirms where its surfaces or fiber tracts lie: as `warning`
-  because the series that was named for them is not aligned with the reference series, as `info` because none was named
-  and at least one series of the case was moved or is not aligned with the reference series.
+* The warning `unregistered` (`warning`) of an import says that nothing confirms where its surfaces or fiber tracts lie:
+  the series that was named for them is not aligned with the reference series, or none was named although not all series
+  of the case are known to lie in one place, because one is not aligned with the reference series or was moved by a
+  registration. Files without a named series then count as not aligned until they are uploaded again with one: a surface
+  has `quality.placed_with = {unnamed: true}`, a tract `unaligned: true` with `series_id: null`. Files that come before
+  the first series bring no warning, and a surface has `placed_with = {before_images: true}`. Once an import adds series
+  and not all series of the case are known to lie in one place, such a surface gets `unnamed` too, and such a tract is
+  `unaligned`. Both lose the mark when series are deleted and all others lie in one place again.
 * The warning `series_faults` says how many of the imported series have a note of the severity `error`, or a note that
   images are missing, were left out, or may stand in the wrong volume (`fewer_images`, `series_in_parts`,
   `incomplete_frames`, `extra_images`, `uncertain_frames`, `unexplained_images`). The notes themselves are in `warnings`
   of the series.
-* When names are removed (`deidentify`), masks, models and tracts of one upload whose names became equal get a number,
-  and one without a known word is called "Imported mask", "Imported model" or "Imported tracts". The note
-  `names_shortened` (`info`) lists both.
+* When names are removed (`deidentify`), masks, models and tracts of one upload whose names became equal get a number.
+  One without a known word is called "Imported mask", "Imported model" or "Imported tracts", but a segment of a file with
+  named segments goes by its number, as in "Segment 3". The note `names_shortened` (`info`) names them, of many the first
+  four, except the segments that have only their own number.
 * A full disk or a lack of memory during the import is not the fault of a file: the job fails, and the uploaded
   files are kept for another try.
 
@@ -330,7 +340,7 @@ num_files, size_bytes, stored_bytes, warnings: Warning[], deidentified: bool, me
 derived_from: string|null, registration_id: string|null, created_at}`
 
 `size_bytes` is what the voxels take uncompressed. `stored_bytes` is what the series takes of the storage: its compressed
-voxels and its original files.
+voxels, its original files and its thumbnail.
 
 `Sequence`: `T1` `T1C` `T2` `FLAIR` `DWI` `ADC` `SWI` `CT` `CTA` `MRA` `MRV` `DTI` `FMRI` `PD` `OTHER`
 
@@ -351,25 +361,39 @@ voxels and its original files.
   not known. `severity` is `warning` if the headers contradict each other, else `info`. The copy that a
   deformable registration made has it until that registration is accepted; until then the copy can only be
   looked at (409 `registration_unreviewed` for everything that would build on it).
-* The warning `uncertain_frames` says that the numbers of the images do not begin with a whole volume, and that no time
-  tells which images belong together. If only a part of the series was uploaded, each volume can hold images of two points
-  in time; then the complete series should be uploaded.
+* The warning `uncertain_frames` says that the numbers and times of the images do not show for certain which of them
+  belong to one volume. Nothing is left out for this reason. If only a part of the series was uploaded, a volume can hold
+  images of two points in time, or from before and after a contrast agent was given; then the complete series should be
+  uploaded.
+* The warning `unexplained_images` says that the header does not tell how the images at one position differ. They are
+  shown as frames, which are no time series, and `metadata.frame_spacing_s` is missing. If their numbers and times do not
+  tell either which of them belong together, each frame can hold slices of several volumes.
 
 **Order.** `GET /cases/{id}/series` lists the examinations in the order they arrived, and the series of each by
 their number.
 
-**Reference series.** The import chooses it for the first images of a case, and again when the reference series
-is deleted: anatomical images with one time point first; then the best resolution, in steps of half a
-millimeter; then acquired images before reformats, projections and other calculated ones; then by sequence
-(`T1C`, `T1`, `CTA`, `CT`, `T2`, `FLAIR`, `MRA`, `MRV`, `PD`, `SWI`, `OTHER`); then the one with more voxels. An
-activation map never takes over from a deleted reference series. If only maps are left, the case has none until other
-images are added. The user can choose another one (`PATCH /cases/{id}`), but no deformed copy whose registration was
-not accepted.
+**Reference series.** The import chooses it for the first images of a case: anatomical images with one time point
+first; then the best resolution, in steps of half a millimeter; then acquired images before reformats, projections and
+other calculated ones; then by sequence (`T1C`, `T1`, `CTA`, `CT`, `T2`, `FLAIR`, `MRA`, `MRV`, `PD`, `SWI`, `OTHER`);
+then the one with more voxels. When the reference series is deleted, another one takes over in the same order, but those
+that are known to lie in its place come first. The user can choose another one (`PATCH /cases/{id}`), but no deformed
+copy whose registration was not accepted.
+
+An activation map does not take over from images. If only maps are left after images were deleted, the case has no
+reference series, and the first map stands in for it: another map is `unregistered` unless its place relative to that one
+is known. Images that are added then bring a new reference series. But if something in the case has a position, the map
+becomes the reference series, and the new images have to be registered to it. So does another map in the same place if
+the one that stands in is deleted. As long as nothing has a position, the next map only stands in.
+
+As long as something in the case has a position, only a series can take over that is known to lie in the place of the
+reference series, or of the map that stands in for it. Otherwise, choosing another one and deleting the present one are
+refused with 409 `reference_in_use`, also when no other images are left. Models and fiber tracts have a position. A plan
+has one if any of its revisions has `viewpoints`, `acpc` or an entry in one of the lists of a stage (section 11).
 
 | Method | Path | Notes |
 |---|---|---|
 | GET | /cases/{id}/series | `Series[]` |
-| GET / PATCH / DELETE | /series/{id} | PATCH `{sequence?, description?, window?}`; a new `sequence` makes `sequence_source` `user` and can change `modality` and `unit`. DELETE: 409 `in_use` with `segmentation_ids` if segmentations were drawn on it, unless `?cascade=true` (owner only if models were made from them); 409 `reference_in_use` for the reference series if the case has models, tracts or plans and other images are left, none of which is known to lie in the same place |
+| GET / PATCH / DELETE | /series/{id} | PATCH `{sequence?, description?, window?}`; a new `sequence` makes `sequence_source` `user` and can change `modality` and `unit`. DELETE: 409 `in_use` with `segmentation_ids` if segmentations were drawn on it, unless `?cascade=true` (owner only if models were made from them); 409 `reference_in_use` for the reference series as described above; what `cascade` deletes does not count as a position |
 | GET | /series/{id}/volume?frame=0 | Volume bytes. Immutable; `ETag` + `Cache-Control: private, no-store` |
 | GET | /series/{id}/thumbnail | PNG |
 | GET | /series/{id}/download?format=nifti\|nrrd\|original | `original` is a ZIP of the stored source files, byte-identical; with de-identification these are the cleaned copies. 409 `no_original` for a series that NeurOptra computed. `nifti` and `nrrd` keep the coordinates of the scan. For a series that a registration has moved they come in a ZIP with a `manifest.json`, whose `to_world_rows` leads to the case world |
@@ -449,7 +473,7 @@ mesh_outdated: bool, created_at, updated_at}`
 | GET / PATCH / DELETE | /segmentations/{id} | PATCH `{name?, structure?, color?, review_status?, reviewed_version?, reviewed_structure?}`. The last two say which version and which structure the reviewer looked at; when one of them was changed since, the answer is 409 `version_conflict` with `current_version`. DELETE keeps a model that was built from it, with `segmentation_id: null`. With `?version=`, what the person has seen, it is refused with 409 `version_conflict` when something was stored since |
 | GET | /segmentations/{id}/mask?version= | Mask bytes, header `X-Mask-Version` |
 | PUT | /segmentations/{id}/mask | Mask bytes; headers `X-Base-Version` (409 `version_conflict` with `current_version` if stale) and optional `X-Edit-Note` (percent-encoded). → `Segmentation`. A mask that equals the current one makes no new version and is never refused as stale, so that a save whose answer was lost can be sent again |
-| POST | /segmentations/{id}/duplicate | 201 `Segmentation`. The copy of an edited one starts with the unedited version, so that `edited_fraction` stays true |
+| POST | /segmentations/{id}/duplicate | 201 `Segmentation`. The copy of an edited one starts with the unedited version, so that `edited_fraction` stays true. 404 if the segmentation, its series or the case is deleted while it is copied |
 | GET | /segmentations/{id}/versions | `[{version, method, voxel_count, volume_ml, note, created_at, created_by}]`, newest first. `volume_ml` as above, in case world |
 | POST | /segmentations/{id}/revert | `{version}` → `Segmentation` (as a new version) |
 | POST | /segmentations/{id}/mesh | `MeshOptions` → 202 `Job`, result `{mesh_id, mesh_version_id, replaced_correction}`. If there is a model already, it gets an `edited` version that becomes current. `replaced_correction` is the number of the version that was current until then if a person had corrected that one, else null; `quality.notes` of the new version names it too. A model with `owner_only` is built again only for the owner of the case: the job of anybody else fails and says why. Without a voxel: 422 `empty_mask` |
@@ -471,7 +495,8 @@ name, structure, group, color, opacity, origin: "imaging"|"imported"|"simulation
 source_method: Segmentation.method|null, source_edited_fraction: number|null,
 review_status: "unreviewed"|"approved"|"rejected"|null, changed_since_review: bool,
 reviewed_by: {id, full_name}|null, reviewed_at, owner_only: bool, original_version: MeshVersion,
-current_version: MeshVersion, reconstruction_ids: string[], version_count, outdated: bool, created_at, updated_at}`
+current_version: MeshVersion, reconstruction_ids: string[], version_count, outdated: bool, left_behind: bool,
+created_at, updated_at}`
 
 `MeshVersion = {id, mesh_id, number, kind: "original"|"edited"|"simulated", label, plan_id, parent_version_id, sha256,
 vertex_count, triangle_count, volume_ml: number|null, area_cm2, watertight, manifold, bounds: [[x,y,z],[x,y,z]],
@@ -484,19 +509,21 @@ quality: object, deviation: {max_mm, mean_mm, tolerance_mm}|null, created_at, cr
 * `reconstruction_ids` are the versions of the kinds `original` and `edited`, oldest first. Every other version
   shows something simulated.
 * `volume_ml` is null when the surface is not closed, and also when more than two triangles meet at an edge or
-  neighboring triangles face different ways: `watertight` or `manifold` is false then. All metrics are recomputed by
-  the server. Space that parts of the surface share counts once. What cavities share is taken off once, and what a
-  cavity has outside of the surface is not taken off. `quality.overlap_mm3` says how much smaller this makes the volume
-  than the sum over all parts, below 0 when the cavities make the larger part: an estimate, mostly less than 0.1 % off. It
-  is missing when nothing was found, and null when it could not be measured. Then `volume_ml` may count that space more
-  than once, and `quality.notes` says so. Solids that only share a point are parts of their own. Parts that are inside out
-  are not corrected.
+  neighboring triangles face different ways: `watertight` or `manifold` is false then. `quality.boundary_edges` is 0 where
+  such a surface has no opening; reports then say that it has no volume, and otherwise that it is open. All metrics are
+  recomputed by the server. Space that parts of the surface share counts once. What cavities share is taken off once, and
+  what a cavity has outside of the surface is not taken off. `quality.overlap_mm3` says how much smaller this makes the
+  volume than the sum over all parts, below 0 when the cavities make the larger part: an estimate, mostly less than 0.1 %
+  off. It is missing when nothing was found, and null when it could not be measured. Then `volume_ml` may count that space
+  more than once, and `quality.notes` says so. Solids that only share a point are parts of their own. Parts that are
+  inside out are not corrected.
 * `deviation` compares an `original` version with the voxel surface and an `edited` one with the original. It
   is null for what a plan has made, which is meant to differ, for the `original` version of an imported surface,
   and for a version that could not be compared within 60 seconds; `quality.notes` says so then.
 * `outdated`: `current_version` shows other voxels than its segmentation has now, or the place where their series
-  lay before. The place is also told after the segmentation or the series was deleted, and for an imported surface for
-  which a series was named with the upload: `quality.placed_with = {series_id, to_world}` keeps where that series lay then.
+  lay before. The place is also told after the segmentation or the series was deleted, for an imported surface for which
+  a series was named with the upload, and for an object that a plan has cut from one of these. `left_behind` says whether
+  the place is a reason: the series was moved since. It is false when only the mask was changed, and when nothing tells.
 * The geometry must have triangles (422 `empty_mesh`) and may have up to 512 MB (`NEUROPTRA_MAX_GEOMETRY_MB`).
 * A new mesh, a new version and a mask made from a mesh need free storage (413 `quota_exceeded`).
 * A model built from a series that an affine registration has resized says so in `quality.notes`, like the mask,
@@ -515,15 +542,22 @@ steps have none: they rest on the version that their `parent_version_id` leads t
 this was recorded lack it. Where nothing else tells what such a version was built from, `outdated` is true, and
 `source_method` is null, or `estimated` if another version of the model is an estimate.
 
-The first version of an object that a plan has made with a `parent_mesh_id` has `quality.cut_from`. It tells where the
-object comes from once that surface is gone: what all builds of the surface have in common of `built_from`, without
-`segmentation_version` and `simulated`, or `imported: true` with what its `placed_with` says. It is missing if the surface
-was itself created in a plan and comes from no other one.
+The first version of an imported surface has `quality.placed_with`: `{series_id, to_world}`, the series that was named for
+it and where that lay then, or what section 5 says of files without one. It is missing if none was named while all
+series of the case were known to lie in one place.
+
+The first version of an object that a plan has made with a `parent_mesh_id` has `quality.cut_from`: what all builds of
+that surface have in common of `built_from`, without `segmentation_version` and `simulated`, or for an imported one
+`imported: true` with what its `placed_with` says. If the surface had been built in several places, `places` lists them in
+place of `to_world`, and the object is `outdated` once the series lies in none of them. This tells where the object lies,
+also when the surface is built again elsewhere, because the object does not move with it. Everything else about its
+origin comes from the surface as long as that exists, and from `cut_from` afterwards. It is missing if the surface was
+itself created in a plan and comes from no other one.
 
 When their series is deleted, `built_from`, `placed_with` and `cut_from` get `deleted: {to_world, aligned}`: where it lay
-last, and whether that place was known. `placed_with` then names another series of its examination, if one lies in the
-same place, and the surface goes by that one. If none does, it goes on naming the series that is gone, and `deleted`
-tells the place.
+last, and whether that place was known. If another series of its examination lies in the same place, `placed_with` and
+the `cut_from` of an imported surface name that one from then on, and the surface goes by it. Otherwise they go on naming
+the series that is gone, and `deleted` tells the place.
 
 * `source_method`, `source_edited_fraction`, `outdated` and the review hold for `current_version`, not for what was
   built last: an earlier version that was restored is out of date when it shows earlier voxels.
@@ -533,6 +567,7 @@ tells the place.
 * A surface that is built from the mask of a simulated surface stays simulated: the mesh has `origin: "simulation"`
   without a `plan_id`, its versions are of the kind `simulated`, `built_from.simulated` is true, and `quality.notes`
   repeats the `limitations` of the mask. Its versions belong to the case and not to a plan, so each can become current.
+  The same holds for an imported mask that only the name of its file calls simulated.
 
 **What a surface has of the tumors.** A surface that a plan makes says it itself, in `quality.tissue`:
 
@@ -540,30 +575,42 @@ tells the place.
 
 `tumors` are the ids of the reconstructed tumors whose tissue the surface can have. `scale` says by how much its volume is
 larger than it was reconstructed, because something was resized by hand before the operation: null when parts that overlap
-or have different sizes were joined, because then the volume does not tell how much there is of each. `other`: something
-that is no tumor was joined with it, such as another tissue or a copy, or a surface without `tissue`. The workstation
-sends it with the geometry, and it never changes. An operation or a correction of a simulated surface gives its result what
-the version had that it started from, with `scale` times the size in which the step shows that one. A part that is separated
-from a structure has the same. Structures that are joined have the tumors of all. What else is created, such as a copy, a
-cavity or a flap, has `tumors: []`. A version of the kind `original` or `edited`, and one that was built from voxels, has no
-`tissue`: it is in its own size, and a tumor has its own tissue. A surgical step that was stored before this was recorded
-lacks `tissue` as well.
+or have different sizes were joined, because then the volume does not tell how much there is of each. Parts overlap if the
+joined surface has over 0.1 % less volume than they have together, or if one of these volumes cannot be measured. `other`:
+something that is no tumor was joined with it, such as another tissue or a copy, or a surface without `tissue`. The
+workstation sends it with the geometry, and it never changes. An operation or a correction of a simulated surface gives its
+result what the version had that it started from, with `scale` times the size in which the step shows that one. A part that
+is separated from a structure has the same. Structures that are joined have the tumors of all, and one that stays in the
+step beside the result, as after **Unite**, keeps its own. What else is created, such as a copy, a cavity or a flap, has
+`tumors: []`. A version of the kind `original` or `edited`, and one that was built from voxels, has no `tissue`: it is in
+its own size, and a tumor has its own tissue. A surgical step that was stored before this was recorded lacks `tissue` as
+well.
 
 `pieces` is there once a structure was divided, and says which parts of it the surface has. Each piece is the id of a mesh,
-whether it is a tumor or not, and then the sides of the cuts that it lies on, as `<cut>.<side>`. Every division has an id of
-its own, and everything that it makes of a structure lies on another side. Two surfaces have the same tissue of a structure
-unless one cut lies between them. Without `pieces` a surface can have all of its structure and of its `tumors`.
+whether it is a tumor or not, and then the sides of the cuts that it lies on: `<cut>.<side>`, or `<cut>.<side>/<sides>` if
+there are more than two. `<cut>` is the id of the operation, and everything that it makes of a structure lies on another
+side. Two surfaces have the same tissue of a structure unless one cut lies between them. Of a side that begins with `?`
+nobody knows the others: more of the structure can be elsewhere. A surface with more than 64 pieces has such sides in their
+place, and one that was joined with a surface without `tissue` can have them. Without `pieces` a surface can have all of
+its structure and of its `tumors`.
 
-Extent of resection and residual volume in the workstation, in the report and in the table come from this. Every surface
-with tissue of a tumor that the first step shows counts with its volume divided by `scale`, a part that was separated from
-a tumor only while it is visible. Tumors that one surface holds together are one row. Nothing tells how much is left
-without `tissue`, with `scale` null, with `other`, with a tumor that the first step does not show, and when the `tissue` of
-a tumor does not name the tumor itself, because it was marked as one only after the operation. The same holds when a step
-shows the same tissue twice, such as a part beside the whole tumor, and for a tumor that no surface of a step has although
-no operation but a `merge` has taken it out, as long as a surface of that step lacks `tissue` or has `other`. Then no
-figure is given, and the reason is. The same holds once a step has changed a tumor of which one of the surfaces that count
-has no `volume_ml`. A model that was built from a mask of a simulated surface is no second tumor: it counts only
-in a plan whose first step shows no reconstructed one.
+Extent of resection and residual volume in the workstation, in the report and in the table come from this and from the
+operations of the plan. Every surface with tissue of a tumor that the first step shows counts with its volume divided by
+`scale`, a part that was separated from a tumor only while it is visible. Tumors that one surface holds together are one
+row. Nothing tells how much is left without `tissue`, with `scale` null, with `other`, with a tumor that the first step does
+not show, and when the `tissue` of a tumor does not name the tumor itself, because it was marked as one only after the
+operation. The same holds when a step shows the same tissue twice, such as a part beside the whole tumor, and when some of
+the tumor is in no surface of the step, shown or hidden, although no operation has taken it out. Then no figure is given,
+and the reason is. The same holds once a step has changed a tumor of which one of the surfaces that count has no
+`volume_ml`.
+
+An operation takes out what the surfaces had that it removed, except what another surface of its step still has. A `merge`
+takes out nothing. The operations up to the step count, and those of the steps that it was made from. A part of a tumor is
+accounted for if one surface or one such operation has all of it, or if all sides of a further cut are. For a surface
+without `tissue`, the operations of the plan tell which tumors it had.
+
+A model that was built from a mask of a simulated surface is no second tumor: it counts only in a plan whose first step
+shows no reconstructed one. Where it does not count, the workstation, the report and the table say so.
 
 **Review.** `review_status` is that of the segmentation as long as `current_version` is what was built from it, and
 `unreviewed` while the model is `outdated`. A surface that a person has corrected needs a review of its own. Until then
@@ -586,7 +633,7 @@ edit access can still use it in plans, make masks from it and review it.
 | POST | /meshes/{id}/versions | multipart: `meta` = JSON `{kind: "edited"\|"simulated", label, plan_id?, parent_version_id, base_version_id?, tissue?}`, `geometry` → 201 `MeshVersion`. `simulated` needs a `plan_id` (422 `plan_required`); `edited` ignores it, because corrections belong to the case. `tissue` as for a new mesh, only for `simulated`. A geometry that the mesh already has returns the existing version with 200, for `edited` never a surgical step, and for `simulated` only one that says the same of the tumors: otherwise it becomes a version of its own. With `edited` the existing version becomes current. `base_version_id` is the current version that the client knows: if another one is current by now, an `edited` version is refused with 409 `version_conflict` and `current_version_id`, and nothing is stored |
 | POST | /meshes/{id}/restore | `{version_id, base_version_id?}` → `Mesh`. Makes a version current that is no surgical step; 409 `simulated_version` for those, and `version_conflict` as above |
 | GET | /mesh-versions/{id}/geometry?lod=0\|1 | NPMG bytes. `lod=1` is a preview of at most 20 000 triangles for progressive loading; never use it for measurement or editing |
-| POST | /meshes/{id}/voxelize | `{series_id, version_id?, name}` → 201 `Segmentation` (mesh → mask), from the current version by default. The surface must be closed, as for `volume_ml` (422 `mesh_not_closed`), and enclose a voxel (422 `empty_mask`). The mask must lie where the surface does: 409 `not_aligned` for a series that is not aligned with the images that the surface was built from, or with the reference series if it was not built from any; 409 `series_moved` if those images, or the series that was named for an imported surface, were moved since; 409 `registration_unreviewed` for a deformed copy that nobody has accepted. Once those images were deleted, `not_aligned` and `series_moved` go by the place that they had last or, for an imported surface, by the series that `placed_with` names in their place, if there is one. `limitations` says so if it is not known whether they were moved, and repeats those of the segmentation behind the surface. `method` is how that one was made (`imported` for an imported surface), or `edited` after a correction by hand; an estimate stays `estimated`, with `edited_fraction` for what was changed in it. A mask of a simulated surface is `manual`, or `estimated` if there is an estimate behind it, and `limitations` says that it is simulated |
+| POST | /meshes/{id}/voxelize | `{series_id, version_id?, name}` → 201 `Segmentation` (mesh → mask), from the current version by default. The surface must be closed, as for `volume_ml` (422 `mesh_not_closed`), and enclose a voxel (422 `empty_mask`). The mask must lie where the surface does: 409 `not_aligned` for a series that is not aligned with the images that the surface was built from or imported for, or with the reference series if there are none, and for an imported surface whose `placed_with` is `unnamed`; 409 `series_moved` if those images were moved since; 409 `registration_unreviewed` for a deformed copy that nobody has accepted. An object that a plan has cut from a surface goes by its `cut_from`, also after that surface was built again elsewhere. Once those images were deleted, `not_aligned` and `series_moved` go by the place that they had last or, for an imported surface, by the series that `placed_with` names in their place, if there is one. `limitations` says so if it is not known whether they were moved, and repeats those of the segmentation behind the surface. `method` is how that one was made (`imported` for an imported surface), or `edited` after a correction by hand; an estimate stays `estimated`, with `edited_fraction` for what was changed in it. A mask of a simulated surface is `manual`, or `estimated` if there is an estimate behind it, and `limitations` says that it is simulated |
 
 ## 10. Tractograms
 
@@ -595,9 +642,9 @@ length_mm: {min, mean, max}, series_id: string|null, unaligned: bool, outdated: 
 
 `series_id` is the series that was named with the upload, if one was. When that is deleted, another series of its
 examination replaces it here if one lies in the same place; otherwise `series_id` can name a series that is gone.
-`unaligned`: the place of that series in the case is not known. `outdated`: that series has been moved since, so the
-tract lies where the series lay before. When the series is deleted, both go by the series that replaces it. If none does,
-they stay.
+`unaligned`: the place of that series in the case is not known, or none was named although that matters (section 5).
+`outdated`: that series has been moved since, so the tract lies where the series lay before. When the series is deleted,
+both go by the series that replaces it. If none does, they stay.
 
 | GET | /cases/{id}/tractograms | `Tractogram[]` |
 |---|---|---|
@@ -607,10 +654,8 @@ they stay.
 ## 11. Plans
 
 `Plan = {id, case_id, name, description, approach, parent_plan_id: string|null, parent_stage_id: string|null,
-revision: int, stage_count, is_preferred: bool, reference_series_id: string|null, created_by: {id, full_name},
-created_at, updated_at, data: PlanData|null}`
-
-`reference_series_id` is the reference series that the case has now. The positions in the plan belong to it.
+revision: int, stage_count, is_preferred: bool, created_by: {id, full_name}, created_at, updated_at,
+data: PlanData|null}`
 
 `PlanData` is defined in `frontend/src/lib/api/types.ts`. The workstation opens the last plan of a case by itself,
 and it stops at a plan that lacks something it relies on. The server refuses such a plan with 422 and says which
@@ -638,8 +683,8 @@ All revisions of the plans in the cases of one account together may be as large 
 | Method | Path | Notes |
 |---|---|---|
 | GET | /cases/{id}/plans | `Plan[]` with `data: null` |
-| POST | /cases/{id}/plans | `{name, description?, approach?, data, reference_series_id?}` → 201 `Plan`. `reference_series_id` is the reference series that the positions in the plan belong to: 409 `reference_changed` if they do not hold for the one that the case has now, and nothing is stored. They hold if both series lie in the same place |
-| GET | /plans/{id}?reference_series_id= | `Plan` with data. `reference_series_id`, optional, is the one that the client has the case open with: 409 `reference_changed` if the plan would be shown in the wrong place there |
+| POST | /cases/{id}/plans | `{name, description?, approach?, data, reference_series_id?}` → 201 `Plan`. `reference_series_id` is the reference series that the positions in the plan belong to: 409 `reference_changed` if they do not hold for the one that the case has now, and nothing is stored. They hold if that series lies in the place of this one or, once deleted, lay there, and no registration has moved the one that took over from it since. They do not if the case has no reference series any more |
+| GET | /plans/{id}?reference_series_id= | `Plan` with data and with `tissue: {[version_id]: object\|null}`: the `tissue` (section 9) of every mesh version that the plan names and a plan has made, null for one without it and for one that the case no longer has. `reference_series_id`, optional, is the one that the client has the case open with: 409 `reference_changed` if the plan would be shown in the wrong place there |
 | PUT | /plans/{id} | `{revision, name?, description?, approach?, is_preferred?, data?, reference_series_id?}` → `Plan` with `data: null`, because the caller has just sent it. `reference_series_id` is the one that the positions in `data` belong to: 409 `reference_changed` as for a new plan. 409 `revision_conflict` with `current_revision` when `revision` is stale. At most one plan of a case is preferred |
 | POST | /plans/{id}/branch | `{name, from_stage_id?}` → 201 `Plan` (stages up to and including `from_stage_id`; 422 `unknown_stage` if there is none) |
 | POST | /plans/{id}/duplicate | `{name}` → 201 `Plan` |
@@ -668,14 +713,14 @@ that were made from a surface that has been replaced since, structures of which 
 reconstruction than the case has now, those of which nothing says how they were made or whether they were
 reviewed, and, in a case that has no images any more, those whose images have been deleted. It also names
 measurements that no longer fit, critical structures that are not part of the model, tumors of which nothing tells how
-much is left, with the reason, surfaces and fiber tracts whose series was moved or is not aligned with the reference
-series, and surfaces whose overlap could not be measured. Of the margins of a path, a report has only those
-that somebody kept in a step. They stand below their path in the table of trajectories, which says for a path
-without any that no margin to a critical structure was kept, and for one whose margins are all out of date
-that there is no up-to-date one. A value measured on the model whose path or structure has changed or was
-moved since says so behind its label, for example “(out of date: the path has changed since)”. In a plan that
-was saved before the places of structures were stored with measurements, it is “(may be out of date: the
-structure has been moved)”. The same holds for `measurements.csv`.
+much is left, with the reason, models of simulated surfaces that do not count as tumors, surfaces and fiber tracts whose
+series was moved, is not aligned with the reference series or was not named, and surfaces whose overlap could not be
+measured. Of the margins of a path, a report has only those that somebody kept in a step. They stand below their path
+in the table of trajectories, which says for a path without any that no margin to a critical structure was kept, and for
+one whose margins are all out of date that there is no up-to-date one. A value measured on the model whose path or
+structure has changed or was moved since says so behind its label, for example “(out of date: the path has changed
+since)”. In a plan that was saved before the places of structures were stored with measurements, it is “(may be out of
+date: the structure has been moved)”. The same holds for `measurements.csv`.
 
 **Revisions.** Every PUT is one, and the workstation saves by itself. Kept are the first and the current
 revision, all of the last 24 hours, the last of each hour for 30 days, and then the last of each day.
@@ -692,7 +737,7 @@ prescribes otherwise.
 |---|---|---|
 | POST | /cases/{id}/exports/models | `{items: [{mesh_version_id, name?, color?, opacity?: 0 to 1, transform?: number[16] column-major}], format: "stl"\|"obj"\|"ply"\|"glb", space: "RAS"\|"LPS", combined: bool}` → one file, or a ZIP with `manifest.json`. Too many triangles for one export: 422 `export_too_large` |
 | POST | /cases/{id}/exports/segmentations | `{segmentation_ids, format: "nifti"\|"nrrd"\|"dicom-seg", combined: bool}` → file or ZIP. `dicom-seg` needs a series that was imported from DICOM (422 `no_dicom_source`) |
-| GET | /plans/{id}/measurements.csv | CSV. The first column has the identifier of the case, and another one tells original from simulated anatomy. Besides measurements and results it has rows of the kinds `Path` (length, angles), `Resection` (volume at the start, volume left, extent) and `Surface` (volume, area). The volume at the start is that of the images, and `Simulated` if a step had already cut or moved the tumor; a size that was set by hand is left out of all three. Tumors that one surface holds together are one structure there. A tumor has these rows in each step that changes what is left of it, except while one of its surfaces has no volume, and none at all if the first step already shows it joined with something else or in parts of different size. Where nothing tells how much is left, volume left and extent have no value, and their label ends with the reason, as in `(not known: …)`. `Still fits` is `Yes`, `No` or `Not known`, and empty for values on images, for results and for the rows of these three kinds |
+| GET | /plans/{id}/measurements.csv | CSV. The first column has the identifier of the case, and another one tells original from simulated anatomy. Besides measurements and results it has rows of the kinds `Path` (length, angles), `Resection` (volume at the start, volume left, extent) and `Surface` (volume, area). The volume at the start is that of the images, and `Simulated` if a step had already cut or moved the tumor; a size that was set by hand is left out of all three. Tumors that one surface holds together are one structure there. A tumor has these rows in each step that changes what is left of it, and none at all if the first step already shows it twice, joined with something else, in parts of different size or with a surface that has no volume. Where nothing tells how much is left, volume left and extent have no value, and their label ends with the reason, as in `(not known: …)`. `Still fits` is `Yes`, `No` or `Not known`, and empty for values on images, for results and for the rows of these three kinds |
 | POST | /cases/{id}/exports/log | `{kind: "screenshot"\|"video", detail?}` → 204, audits exports produced in the browser. Of `detail` it keeps `format`, `view`, `content` (`3d`, `panes`, `turn` or `plan`), the numbers `width`, `height`, `seconds`, `frames`, `count`, `steps` and `step` (the position of the step, from 1), and `plan_id` and `stage_id`. For a picture with a second step beside the first, `compared_plan_id`, `compared_stage_id` and `compared_step` name that one. Everything else is dropped, free text above all |
 
 **Models** lie in case world, the coordinates of the reference series. Those of a series that is not aligned lie
@@ -707,9 +752,10 @@ behind the surface, `VERSION=n` for an edited or simulated surface, `MOVED=yes`,
 a joined file that is not all original. `SOURCE=unknown` means that nothing tells how a surface was made.
 The header of an STL file has 80 bytes and holds as many of these marks as fit, and never `STATE`. Of several sources or
 kinds that do not fit it names one with a plus sign, an estimate before all others: `SOURCE=estimated+`. After several
-kinds there is mostly no room for a source, and only the name tells it. `ALIGNED` and `OUTDATED` always have room. Beside
-them, `NeurOptra, ` can be missing at the beginning to make room for the kind and the source, and `UNIT=mm` to make room
-for the kind and an estimate. In a GLB file the marks are in the `extras` of each node.
+kinds there is mostly no room for a source that is no estimate. Then only the name tells it. `ALIGNED`, `OUTDATED` and
+an estimate always have room. Beside the first two, or if a source is an estimate, the beginning can be shorter:
+`NeurOptra, ` makes room for the kind and the source, `UNIT=mm` for the kind and an estimate, and `research only` for an
+estimate alone. In a GLB file the marks are in the `extras` of each node.
 
 The name of a model that is not a plain reconstruction says so at its end, in the name of the file and inside it:
 `, estimated`, `, source unknown`, `, edited` (the mask behind it, also after the one before: `, estimated, edited`), `, edited v2` (the surface), `, simulated v3`, `, moved 483920`, `, not aligned`, `, outdated`, or `, partly …`

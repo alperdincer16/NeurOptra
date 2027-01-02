@@ -189,6 +189,19 @@ def test_a_map_takes_over_from_another_one_in_the_same_place(registered):
     assert browser.delete(f"/series/{second}?cascade=true").status_code == 204
 
 
+def test_a_map_takes_over_only_where_something_is_positioned_by_it(registered):
+    """Otherwise the images that are added next would have to go by the map that happens to be left."""
+    browser, case = registered.browser, registered.case
+    maps = [add_map(registered, registered.reference) for _ in range(2)]
+    for series in (registered.moved, registered.reference, maps[0]):
+        browser.delete(f"/series/{series}")
+    assert reference_of(registered) is None
+    new = browser.series(case, "T1C", affine=ELSEWHERE, frame="7.7")["id"]
+    assert reference_of(registered) == new and place(registered, new) == (IDENTITY, True)
+    assert not place(registered, maps[1])[1]
+    assert browser.delete(f"/series/{maps[1]}").status_code == 204
+
+
 def test_maps_are_not_taken_for_aligned_because_there_is_no_reference_series(registered):
     """Two that were made in the space of the same images still lie right to each other without these."""
     first, second = add_map(registered, registered.reference), add_map(registered, registered.reference)

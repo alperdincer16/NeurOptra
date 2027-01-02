@@ -37,7 +37,7 @@ from neuroptra.services.masks import NewSegmentation
 from neuroptra.services.placement import Placement, is_map
 from neuroptra.services.surfaces import NewMesh
 from neuroptra.services.tracts import NewTractogram
-from neuroptra.services.values import IDENTITY, matrix, plain_json, same_matrix
+from neuroptra.services.values import matrix, plain_json, same_matrix
 from neuroptra.services.wording import SEQUENCE
 from neuroptra.storage.vault import read_uid_salt
 
@@ -405,7 +405,7 @@ class _Import:
                 self._note(placement.follow(series, chosen, rows))
         for note in placement.place_new(rows):
             self._note(note)
-        if rows and not _in_one_place(placement):
+        if rows and not placement.in_one_place():
             builds.unname(db, case.id)
             tracts.unname(db, case.id)
         self._note(self._about_places(placement, chosen))
@@ -451,7 +451,7 @@ class _Import:
             missing = chosen.id not in placement.aligned()
             return DataWarning("unregistered", "warning", NO_PLACE.format(what)) if missing else None
         # Where all series lie in one place, it makes no difference to which of them they belong
-        if placement.series and _in_one_place(placement):
+        if placement.series and placement.in_one_place():
             return None
         # Images that were there when the upload began can have been deleted since
         had_images = bool(placement.series or self.known)
@@ -517,16 +517,6 @@ def _moved(points: npt.NDArray[np.float32], world: npt.NDArray[np.float64] | Non
     if world is None:
         return points
     return np.asarray(points @ world[:3, :3].T + world[:3, 3], dtype=np.float32)
-
-
-def _in_one_place(placement: Placement) -> bool:
-    """Whether all series of a case lie where the reference series does."""
-    known = placement.aligned()
-    return all(
-        item.id in known and same_matrix(item.to_world, IDENTITY)
-        for item in placement.series.values()
-        if not placement.is_unreviewed_copy(item)
-    )
 
 
 def _reference(series: Series, placement: Placement) -> GridReference:

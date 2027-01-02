@@ -9,6 +9,7 @@ import { mergeMeshes } from '@/lib/geometry/parts';
 import { box as boxMesh, flipped, icosphere } from '@/lib/geometry/testing/shapes';
 import { solidIntervals } from '@/lib/surgery/chart';
 import { normalize, scale } from '@/lib/vec';
+import { live } from '../engine/live';
 import { session } from '../session';
 import { finish, useCarving } from '../state/carving';
 import { addStep, openBench, scenePane, structure } from '../state/edit.fixtures';
@@ -136,10 +137,145 @@ describe('the depth limit of the drill', () => {
           if (before && after) deepest = Math.max(deepest, after[0] - before[0]);
         }
       expect(deepest, what).toBeGreaterThan(limit * 0.75);
-      // The edge of a flat end is followed to 2% of its radius, which is more along a steep slope.
-      expect(deepest, what).toBeLessThan(limit + 0.3);
+      expect(deepest, what).toBeLessThan(limit + 0.05);
       // Pressed again in the same place it finds nothing to remove.
       expect(await click(at), what).toBeLessThan(0.002);
+    }
+  });
+});
+
+describe('a wall and the depth limit', () => {
+  const LIMIT = 3;
+  /** What the drill says when it does not go on where it is held */
+  const OVER = /^(Depth limit reached|The drill is through)/;
+  const flat = (thick: number): MeshData => boxMesh([56, 56, thick], 7, [0, 0, -thick / 2]);
+  /** Part of a skull of this thickness, its outer surface through the origin */
+  const curved = (thick: number): MeshData => mergeMeshes([icosphere(85, 16, [0, 0, -85]), flipped(icosphere(85 - thick, 16, [0, 0, -85]))]);
+  const heightOn = (curvedOne: boolean, x: number, y: number): number => (curvedOne ? Math.sqrt(85 * 85 - x * x - y * y) - 85 : 0);
+  /** A bone at the origin with its outer surface up, seen from above at a slant to the right */
+  async function openAt(bone: MeshData, degrees: number, burr: 'round' | 'cylinder' | 'matchhead', depthMm = LIMIT) {
+    await openBench({ skull: bone });
+    setOptions('drill', { burr, diameterMm: 6, depthMm, targets: 'bone', step: '' });
+    setView({ tool: 'drill', hint: null });
+    drill = toolById('drill')!;
+    drill.activate!();
+    const angle = (degrees * Math.PI) / 180;
+    const sight: Vec3 = [Math.sin(angle), 0, -Math.cos(angle)];
+    const { at } = scenePane(scale(sight, -400), [0, 0, 0], 800, 600, { orthographic: true });
+    return { at, sight };
+  }
+  /** One bite at each place. Returns what was said on the way. */
+  async function stroke(places: ToolPointer[], held = false): Promise<Set<string>> {
+    const told = new Set<string>();
+    places.forEach((place, i) => {
+      if (held && OVER.test(view().hint ?? '')) return;
+      if (i) drill.move!(place, 0, 0);
+      else drill.down!(place);
+      told.add(view().hint ?? '');
+    });
+    drill.up!(places.at(-1)!);
+    await finish();
+    return told;
+  }
+  /** How deep the first wall on the lines of sight was drilled, and how thick it is where nothing of it is left */
+  function pit(before: MeshData, sight: Vec3): { deepest: number; opened: number } {
+    const across: Vec3 = [-sight[2], 0, sight[0]];
+    const found = { deepest: 0, opened: 0 };
+    for (let x = -9.03; x < 9; x += 0.5) for (let y = -9.02; y < 9; y += 0.5) {
+      const start: Vec3 = [across[0] * x - 50 * sight[0], y, across[2] * x - 50 * sight[2]];
+      const [wall] = solidIntervals(before, start, sight);
+      if (!wall) continue;
+      const left = solidIntervals(shown(), start, sight).filter(([from]) => from < wall[1] - 1e-3);
+      found.deepest = Math.max(found.deepest, (left[0]?.[0] ?? wall[1]) - wall[0]);
+      if (!left.length) found.opened = Math.max(found.opened, wall[1] - wall[0]);
+    }
+    return found;
+  }
+
+  it.each((['round', 'cylinder', 'matchhead'] as const).flatMap((burr) => [0, 30, 60].map((degrees) => [burr, degrees] as const)))('is never opened where it is thicker, with the %s burr at %i degrees', async (burr, degrees) => {
+    // So thick along the line of sight, and the curved one a little more
+    for (const [thick, isCurved, drawn] of [[3.05, false, false], [3.5, false, true], [3.2, true, true], [5, true, false]] as const) {
+      const what = `${thick} mm, ${isCurved ? 'curved' : 'flat'}, ${drawn ? 'drawn along' : 'held still'}`;
+      const normalMm = thick * Math.cos((degrees * Math.PI) / 180);
+      const bone = isCurved ? curved(normalMm) : flat(normalMm);
+      const { at, sight } = await openAt(bone, degrees, burr);
+      const on = (x: number, y: number): ToolPointer => at([x, y, heightOn(isCurved, x, y)]);
+      const row = (from: [number, number], to: [number, number]): ToolPointer[] => Array.from({ length: 9 }, (_, i) => on(from[0] + ((to[0] - from[0]) * i) / 8, from[1] + ((to[1] - from[1]) * i) / 8));
+      const told = drawn ? await stroke([...row([0, -3], [0, 3]), ...row([0, 3], [0, -3]), ...row([-3, 0], [3, 0]), ...row([3, 0], [-3, 0]), ...row([1, -3], [1, 3])]) : await stroke(Array.from({ length: 30 }, () => on(0.3, 0.2)), true);
+      const { deepest, opened } = pit(bone, sight);
+      expect(opened, what).toBe(0);
+      expect(deepest, what).toBeLessThan(LIMIT + 0.05);
+      // The deepest place of a pit in a slope is an edge, which can lie between two of the lines.
+      expect(deepest, what).toBeGreaterThan(LIMIT - 0.3 - 0.5 * Math.tan((degrees * Math.PI) / 180));
+      if (!drawn) expect([...told].at(-1), what).toMatch(/^Depth limit reached/);
+      expect([...told].filter((words) => words.startsWith('The drill is through')), what).toEqual([]);
+    }
+  });
+
+  it('can be opened where it is thinner, and the drill says so', async () => {
+    const bone = mergeMeshes([flat(2), boxMesh([56, 56, 6], 7, [0, 0, -60])]);
+    for (const burr of ['round', 'cylinder', 'matchhead'] as const) {
+      const { at, sight } = await openAt(bone, 0, burr);
+      const told = [...(await stroke(Array.from({ length: 30 }, () => at([0.3, 0.2, 0])), true))];
+      expect(told.at(-1), burr).toMatch(/^The drill is through here/);
+      expect(pit(bone, sight).opened, burr).toBeCloseTo(2, 3);
+    }
+  });
+
+  it('does not keep the drill from bone that lies deeper, behind the edge of an opening of an earlier step', async () => {
+    // A wall of 5 mm with an opening, and bone that begins 14 mm behind it. Part of a burr of 12 mm is under the wall then, and not in it.
+    const opened = (await createGeometryEngine().subtractTools(flat(5), [{ kind: 'frustum', a: [0, 0, 10], b: [0, 0, -12], radiusA: 15, radiusB: 15 }])).mesh;
+    const bone = mergeMeshes([opened, boxMesh([56, 56, 12], 7, [0, 0, -25])]);
+    const { at } = await openAt(bone, 0, 'round');
+    setOptions('drill', { diameterMm: 12 });
+    await stroke(Array.from({ length: 12 }, () => at([-14, 0, -19])), true);
+    const line = solidIntervals(shown(), [-14, 0.3, 50], [0, 0, -1]);
+    expect(line[0][0] - 50 - 19).toBeGreaterThan(2.7);
+    expect(line[0][0] - 50 - 19).toBeLessThan(3.05);
+    expect(solidIntervals(shown(), [-15.5, 0.3, 50], [0, 0, -1])[0]).toEqual([expect.closeTo(50, 3), expect.closeTo(55, 3)]);
+  });
+
+  it('is kept at the edge of an opening on a slope, where a line of sight just beside the edge is the longest in the burr', async () => {
+    // Bone of 7 mm that ends at x = 0
+    const bone = boxMesh([28, 56, 7], 7, [-14, 0, -3.5]);
+    for (const burr of ['round', 'cylinder', 'matchhead'] as const) for (const degrees of [-60, -30, 30]) {
+      const { at, sight } = await openAt(bone, degrees, burr);
+      await stroke(Array.from({ length: 12 }, () => at([-1.5, 0.2, 0])), true);
+      let deepest = 0;
+      for (let x = -8.013; x < 8; x += 0.05) {
+        const start: Vec3 = [-sight[2] * x - 50 * sight[0], 0.21, sight[0] * x - 50 * sight[2]];
+        const [wall] = solidIntervals(bone, start, sight);
+        if (wall) deepest = Math.max(deepest, (solidIntervals(shown(), start, sight)[0]?.[0] ?? wall[1]) - wall[0]);
+      }
+      expect(deepest, `${burr}, ${degrees} degrees`).toBeLessThan(LIMIT + 0.05);
+      expect(deepest, `${burr}, ${degrees} degrees`).toBeGreaterThan(LIMIT - 0.8);
+    }
+  });
+
+  it('lets a later step go on in an older pit, also at another slant', async () => {
+    for (const burr of ['round', 'cylinder', 'matchhead'] as const) {
+      const { at } = await openAt(flat(7), 0, burr);
+      await stroke(Array.from({ length: 12 }, () => at([0, 0, 0])), true);
+      addStep('Deeper');
+      const slanted = scenePane([200, 0, 400 * Math.cos(Math.PI / 6)], [0, 0, 0], 800, 600, { orthographic: true });
+      let removedMl = 0;
+      for (const x of [0, 1]) {
+        useCarving.setState({ lastRemovedMl: 0 });
+        setView({ hint: null });
+        await stroke(Array.from({ length: 12 }, () => slanted.at([x, 0, 0])), true);
+        removedMl += useCarving.getState().lastRemovedMl ?? 0;
+      }
+      // The rim of the older pit, which the burr touches on the way in, does not stop it after the first bite.
+      expect(removedMl, burr).toBeGreaterThan(0.02);
+    }
+  });
+
+  it('is reached in bites that go as far below the last one each, with any burr, also before they are stored', async () => {
+    // 1.4 mm each, in 20 mm of bone and without a limit
+    for (const burr of ['round', 'cylinder', 'matchhead'] as const) {
+      const { at, sight } = await openAt(flat(20), 0, burr, 0);
+      await stroke(Array.from({ length: 5 }, () => at([0.3, 0.2, 0])));
+      expect(pit(flat(20), sight).deepest, burr).toBeCloseTo(5 * 1.4, 0);
     }
   });
 });
@@ -180,6 +316,24 @@ describe('the drill once it is through', () => {
     await press(at, 2);
     expect(bone()[0][0]).toBeLessThan(-78.5);
   });
+
+  it('goes on from the floor of the pit in a large bone, of which only the part around the burr is shown as it is by then', async () => {
+    const large = boxMesh([60, 60, 12], 90, [0, 0, -6]);
+    for (const burr of ['round', 'cylinder', 'matchhead'] as const) {
+      await openBench({ skull: large });
+      setOptions('drill', { burr, diameterMm: 16, depthMm: 0, targets: 'bone', step: '' });
+      drill = toolById('drill')!;
+      drill.activate!();
+      const at = scenePane([0, 0, 420], [0, 0, 0]).at([0, 0, 0]);
+      drill.down!(at);
+      await vi.waitFor(() => expect(live.objects.get('skull')).toMatchObject({ block: {}, carve: [] }), { timeout: 30_000 });
+      drill.move!(at, 0, 0);
+      expect(view().hint, burr).toMatch(/^Hold on the bone/);
+      drill.up!(at);
+      await finish();
+      expect(bone()[0][0], burr).toBeCloseTo(-2 * 1.4, 1);
+    }
+  }, 60_000);
 
   it('does not go on in the vertebral body behind the canal, and does not count the depth limit anew there', async () => {
     const lamina = box([40, 20, 6], [0, 0, 30]);
@@ -273,6 +427,83 @@ describe('the drill once it is through', () => {
     setView({ isolated: null });
     expect(view().hint).toMatch(/^Hold on the bone/);
     expect(currentStage().operations.at(-1)!.changes.map((change) => change.mesh_id)).toEqual(['vertebra_c1']);
+  });
+});
+
+describe('the cut face of a clip plane', () => {
+  const clip = (normal: Vec3, constant: number): void => changeStage('Clip', (stage) => ({ ...stage, clips: [{ id: 'plane', name: 'Plane', normal, constant, enabled: true, scope: null }] as typeof stage.clips }));
+  const BONE = 'A clip plane cuts the bone here. Turn it off or move it to drill at this place.';
+  const inside = (id: string, [x, y, z]: Vec3): boolean => {
+    const surface = session().meshes.exact(currentStage().objects.find((o) => o.mesh_id === id)!.version_id)!;
+    return solidIntervals(surface, [x, y, z], [0, 0, 1]).some(([from]) => from < 1e-6);
+  };
+  const wait = () => new Promise((done) => setTimeout(done));
+
+  it('is not drilled, and the drill says why', async () => {
+    await open(0);
+    // What lies right of x = 40 is hidden. Seen from the right, the bone is a ring there.
+    clip([-1, 0, 0], 40);
+    const { at } = scenePane([420, 0, 0], [0, 0, 0], 800, 600, { up: [0, 0, 1] });
+    for (const place of [[40, 0, 71], [40, 50, 50], [40, -71, 0]] as Vec3[]) {
+      setView({ hint: null });
+      drill.activate!();
+      expect(at(place).hit).toBeNull();
+      // The view can be turned from there, as from beside the bone.
+      expect(drill.down!(at(place))).toBe(false);
+      expect(view().hint).toBe(BONE);
+    }
+    await finish();
+    expect(currentStage().operations).toHaveLength(0);
+    // Where a second plane hides what the first one shows, nothing is seen and nothing is said.
+    changeStage('Clip', (stage) => ({ ...stage, clips: [...stage.clips, { ...stage.clips[0], id: 'second', normal: [0, 0, -1], constant: 60 }] }));
+    setView({ hint: null });
+    expect(drill.down!(at([40, 0, 71]))).toBe(false);
+    expect(view().hint).toBeNull();
+    // In the hollow of the skull there is no cut face, and what is seen behind it can be drilled.
+    expect(await click(at([40, 0, 0]))).toBeGreaterThan(0);
+    expect(view().hint).toMatch(/^Hold on the bone/);
+  });
+
+  it('is left alone also by a drill that is moved onto it, and the bone beside it is drilled', async () => {
+    await open(0);
+    clip([-1, 0, 0], 40);
+    const { at } = scenePane([300, 0, 300], [0, 0, 0]);
+    const [surface, face]: Vec3[] = [[30, 0, Math.sqrt(85 * 85 - 900)], [40, 0, 71]];
+    drill.down!(at(surface));
+    expect(view().hint).toMatch(/^Hold on the bone/);
+    for (let i = 0; i < 12; i++) {
+      drill.move!(at(face), 0, 0);
+      expect(view().hint).toBe(BONE);
+      if (i % 4 === 0) await wait();
+    }
+    drill.move!(at(surface), 0, 0);
+    expect(view().hint).toMatch(/^Hold on the bone/);
+    drill.up!(at(surface));
+    await finish();
+    expect(inside('skull', [30, 0, surface[2] - 0.5])).toBe(false);
+    for (const x of [39.9, 39, 38, 37]) expect(inside('skull', [x, 0, 71])).toBe(true);
+    // Nor the far side of the skull, which lies behind it
+    expect(enclosedVolume(SKULL)! - enclosedVolume(shown())!).toBeLessThan(50);
+  });
+
+  it('is not aspirated, either', async () => {
+    const tumor = icosphere(15, 8);
+    await openBench({ tumor });
+    setOptions('resect', { method: 'aspirate', diameterMm: 8, targets: 'tumor' });
+    setView({ tool: 'resect', hint: null });
+    drill = toolById('resect')!;
+    drill.activate!();
+    clip([0, 0, -1], 5);
+    const { at } = scenePane([0, -200, 200], [0, 0, 0]);
+    expect(drill.down!(at([0, 0, 5]))).toBe(false);
+    expect(view().hint).toBe('A clip plane cuts the tissue here. Turn it off or move it to remove tissue at this place.');
+    drill.down!(at([0, -15, 0]));
+    drill.move!(at([0, 0, 5]), 0, 0);
+    expect(view().hint).toMatch(/^A clip plane cuts the tissue here/);
+    drill.up!(at([0, 0, 5]));
+    await finish();
+    expect(inside('tumor', [0, -14, 0])).toBe(false);
+    for (const z of [4.9, 4, 3]) expect(inside('tumor', [0, 0, z])).toBe(true);
   });
 });
 

@@ -100,8 +100,8 @@ and shares the types in `imaging/types.py` with it. The platform tests replace t
   messages too. When the session ends while that page has work that is not stored, it is covered and not closed.
 - **An answer can arrive after its case was left.** What goes on after an `await` asks `whileOpen()` or `withinCase()`
   (`workstation/state/case.ts`), or looks at the signal of the session that it began in. What the server answers
-  about a structure of the list goes through `updateMesh()` there, so that one that was deleted here meanwhile does
-  not come back.
+  about a structure or a plan of the list goes through `updateMesh()` or `updatePlan()` there, so that one that was
+  deleted here meanwhile does not come back.
 - **Heavy geometry never runs on the main thread.** Use the worker client in `lib/geometry`. Arguments are
   copied and results are moved, so a function in the worker must not keep arrays that it has returned. A call
   ends after 10 minutes at the latest (`rpc.ts`). Run it in `busy()` (`workstation/state/operations.ts`),
@@ -222,12 +222,14 @@ meantime. They put the result into the step in which the tool was started, or in
 between reading and writing the plan uses the same module. A tool works on the surface as it lies in the case,
 so that every length is in millimeters also for a structure that was scaled.
 
-An operation states what its results are made of: `joins` names the structures that a change has in it now, and
-`partOf` the one that a new object was separated from. Everything else that is created is no tissue of a tumor.
-A structure that is joined and leaves the step has to be in `removed` too. One that stays in the step, as after
-**Unite**, counts as a copy, and then nothing tells how much of a tumor in the result is left. Each surface is
-stored with this as its record (`state/tissue.ts`, `tissue` in `docs/API.md`). `tumorsLeft()` there and
-`resections()` in `services/figures.py` work out from the records what is left of a tumor: change them together.
+An operation states what its results are made of: `joins` names the structures that a change has in it now,
+`overlapping` says that they share space, and `partOf` names the one that a new object was separated from.
+Everything else that is created is no tissue of a tumor. A structure that is joined and leaves the step has to be
+in `removed` too. Of one that stays in the step, as after **Unite**, both surfaces have the tissue, and no figure is
+given while both count. Each surface is stored with this as its record (`state/tissue.ts`, `tissue` in
+`docs/API.md`). `tumorsLeft()` there and `resections()` in `services/figures.py` work out from the records and the
+operations of the plan what is left of a tumor. The first uses `isThere()`, the second `is_there()` in
+`services/tissue.py`: change both sides together.
 
 A tool that corrects the reconstruction uses `correctable()` instead. It also asks `whyNotCorrect(mesh,
 versionId)` (`state/protected.ts`), which knows the locks of the steps that show the reconstruction and the
@@ -242,9 +244,12 @@ plan as it is shown.
 ### A geometry operation
 
 Add it to `lib/geometry` with tests, expose it through the worker (`geometry.worker.ts`, `client.ts`), and
-document its limits in the comment of its function: `docs/VALIDATION.md` quotes them. The worker serves
-three groups: the mesh engine (`engine.ts`), the surgical operations (`lib/surgery/worker-ops.ts`), and the
-measurements of a plan (`analysis.ts`: what a path crosses, margins, distances from tumor and cavity).
+document its limits in the comment of its function: `docs/VALIDATION.md` quotes them. To work out what a tool
+takes out of a structure, use `cutOut()` (`cut-out.ts`): it also measures rightly where the walls of thin bone
+have passed each other. Where it cannot tell how much is there, it throws an error that names **Rebuild closed**.
+The worker serves three groups: the mesh engine (`engine.ts`), the surgical operations
+(`lib/surgery/worker-ops.ts`), and the measurements of a plan (`analysis.ts`: what a path crosses, margins,
+distances from tumor and cavity).
 
 ### An API route
 

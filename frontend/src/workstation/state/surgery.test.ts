@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mesh, StageObject } from '@/lib/api/types';
 import type { ToolSolid } from '@/lib/geometry/contract';
+import { booleanMeshes } from '@/lib/geometry/cut';
 import { enclosedVolume } from '@/lib/geometry/measure';
 import { transformMesh, type MeshData, type Vec3 } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
@@ -557,6 +558,19 @@ describe('opening of a craniotomy', () => {
     expect(share).toBeGreaterThan(0.29);
     expect(share).toBeLessThan(0.34);
     expect(partly.notes).toContain('Skull is thicker than the deepest cut of 9 mm in places. Its inner surface stays closed there.');
+  });
+
+  it('leaves bone that lies deeper below an earlier opening, and says so', async () => {
+    const small = onSphere(openingOutline('circle', 40, 40), 85);
+    const params: CraniotomyParams = { meshId: 'skull', ...small, kerfMm: 2, burrHoles: [], burrDiameterMm: 12, maxDepthMm: 25, flap: 'remove', liftMm: 45 };
+    const opened = (await craniotomy.run(step({ skull: { structure: 'skull', mesh: skull, name: 'Skull' } }), params)).changes![0].mesh!;
+    // A piece of bone 16 mm below the vault, like the sphenoid wing below the opening of a pterional craniotomy
+    const wing = await booleanMeshes(shell(69, 66), box([34, 34, 60], 4, [0, 0, 85]), 'intersect');
+    const [plain, deeper] = [await cut(2, 0, 25, opened), await cut(2, 0, 25, mergeMeshes([opened, wing]))];
+    expect(plain.notes).toEqual([]);
+    expect(deeper.notes).toEqual(['Inside the outline, Skull has other parts that lie deeper. They stay as they are.']);
+    for (const key of ['opening_area', 'opening_inner_area', 'flap_volume']) expect(value(deeper, key)! / value(plain, key)!, key).toBeCloseTo(1, 2);
+    expect(volume(deeper.changes![0].mesh!) - volume(plain.changes![0].mesh!)).toBeCloseTo(volume(wing), -1);
   });
 });
 

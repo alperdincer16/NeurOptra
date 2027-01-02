@@ -43,6 +43,19 @@ vi.mock('react/jsx-dev-runtime', async (original) => {
   } };
 });
 
+// Every picture of a panel starts anew here. While `kept` is set, its states go on from one picture to the next, told apart by their order.
+const states = vi.hoisted(() => ({ kept: null as unknown[] | null, asked: 0 }));
+vi.mock('react', async (original) => {
+  const real = await original<typeof import('react')>();
+  return { ...real, useState: (first: unknown) => {
+    const { kept } = states;
+    if (!kept) return real.useState(first);
+    const i = states.asked++;
+    if (!(i in kept)) kept[i] = typeof first === 'function' ? first() : first;
+    return [kept[i], (next: unknown) => void (kept[i] = typeof next === 'function' ? next(kept[i]) : next)];
+  } };
+});
+
 it('shows what a check found for the size in which the step shows the structure', async () => {
   const version = { id: 'tumor-v1', kind: 'original', number: 1, triangle_count: 1280, area_cm2: 12.5, volume_ml: 4.1 } as MeshVersion;
   await openBench({ tumor: icosphere(10, 8) }, [structure('tumor', { original_version: version, current_version: version })]);
@@ -468,6 +481,60 @@ it('gives the size of a flap as it was before folding, which changes it', async 
   // Turned again it would be whole, so it is not.
   expect(said()).toContain(CHANGED_FLAP);
   expect(slidersOff()).toBe(2);
+});
+
+describe('the sliders of a flap', () => {
+  const [ANGLE, BEND] = [0, 1];
+  const stored = () => { const { angle_deg, bend_radius_mm } = shownIn(currentStage().id, 'flap')!.flap!; return [angle_deg, bend_radius_mm]; };
+  interface Root { value: number[]; onValueChange: (values: number[]) => void; onValueCommit: (values: number[]) => void }
+  const drawn = (): Root[] => {
+    stand.made.length = states.asked = 0;
+    markupOf(createElement(MeshProperties, { mesh: findMesh('flap')!, object: shownIn(currentStage().id, 'flap')! }));
+    // Up to 180 degrees and up to 40 mm
+    return [180, 40].map((max) => (stand.made as Made[]).find(({ props }) => props.onValueCommit && props.max === max)!.props as unknown as Root);
+  };
+  const values = (): number[] => drawn().map(({ value }) => value[0]);
+  /** What Radix does when an arrow key is pressed on a slider */
+  function pressKey(which: number, step: number): void {
+    const { value, onValueChange, onValueCommit } = drawn()[which];
+    onValueChange([value[0] + step]);
+    onValueCommit([value[0] + step]);
+  }
+  beforeEach(async () => {
+    const flat = box([60, 40, 4], 10);
+    const cut: MeshVersion = { ...VERSION, id: 'flap-v1', kind: 'simulated', label: 'Flap', sha256: '' };
+    await openBench({ flap: flat }, [structure('flap', { origin: 'simulation', structure: 'scalp', original_version: cut, current_version: cut })]);
+    const fold: FlapFold = { hinge: [[-30, -20, 2], [30, -20, 2]], normal: [0, 0, 1], direction: [0, 1, 0], angle_deg: 30, bend_radius_mm: 14 };
+    await session().meshes.put('flap-folded', foldFlap(flat, fold));
+    changeStage('Fold', (stage) => ({ ...stage, objects: stage.objects.map((o) => ({ ...o, version_id: 'flap-folded', flap: { ...fold, rest_version_id: 'flap-v1' } })) }));
+    states.kept = [];
+  });
+  afterEach(() => void (states.kept = null));
+
+  it('keep the value of the key that was pressed, also of a single one, and show it while the flap is folded', async () => {
+    expect(values()).toEqual([30, 14]);
+    pressKey(ANGLE, 1);
+    expect([values(), stored()]).toEqual([[31, 14], [30, 14]]);
+    await settle();
+    expect([values(), stored()]).toEqual([[31, 14], [31, 14]]);
+    pressKey(BEND, 0.5);
+    await settle();
+    expect([values(), stored()]).toEqual([[31, 14.5], [31, 14.5]]);
+    // A key that is held down: the last value is the one that stays.
+    for (let i = 0; i < 4; i++) pressKey(ANGLE, 1);
+    expect(values()).toEqual([35, 14.5]);
+    await settle();
+    expect([values(), stored()]).toEqual([[35, 14.5], [35, 14.5]]);
+  });
+
+  it('go back to what is stored when the flap could not be folded', async () => {
+    vi.spyOn(session().meshes, 'load').mockRejectedValue(new Error('The surface is gone.'));
+    pressKey(ANGLE, 1);
+    expect(values()).toEqual([31, 14]);
+    await settle();
+    expect(toast.error).toHaveBeenCalledWith('The flap could not be folded', expect.any(Error));
+    expect([values(), stored()]).toEqual([[30, 14], [30, 14]]);
+  });
 });
 
 describe('a surface that its series has left behind', () => {

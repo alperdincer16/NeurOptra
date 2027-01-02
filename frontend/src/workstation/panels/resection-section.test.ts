@@ -1,21 +1,22 @@
-import { createElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
-import type { Mesh } from '@/lib/api/types';
+import { api } from '@/lib/api/client';
+import type { Mesh, MeshVersion } from '@/lib/api/types';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, flipped, icosphere, withoutFaces } from '@/lib/geometry/testing/shapes';
 import { weldExact } from '@/lib/geometry/weld';
 import { session } from '../session';
 import { openBench, resetBench } from '../state/analysis.fixtures';
 import { useCase } from '../state/case';
-import { measureObject, ONLY_HERE_NOTICE, OVERLAP_NOTICE, REPLACED_NOTICE, resections, resetMeasures, RESIZED_NOTICE, SIMULATED_START_NOTICE, useMeasures } from '../state/measures';
+import { measureObject, ONLY_HERE_NOTICE, OPEN_NOTICE, OVERLAP_NOTICE, REPLACED_NOTICE, resections, resetMeasures, RESIZED_NOTICE, SIMULATED_START_NOTICE, useMeasures } from '../state/measures';
 import { combineMeshes, mergeMeshes as merge } from '../state/mesh-tools';
 import { setVisible, takeCurrentSurface } from '../state/objects';
 import { placeInStep, runOperation, updateFollowing } from '../state/operations';
 import { currentStage, planData } from '../state/plan';
 import { resect } from '../state/surgery';
 import { setView } from '../state/view';
-import { JOINED_NOTICE, TWICE_NOTICE, UNRECORDED_NOTICE, useTissue } from '../state/tissue';
+import { JOINED_NOTICE, readTissue, resetTissue, TWICE_NOTICE, UNRECORDED_NOTICE, useTissue } from '../state/tissue';
 import { markupOf, wordsOf } from './panel.fixtures';
 import { ResectionSection } from './surgery-summary';
 
@@ -23,6 +24,18 @@ import { ResectionSection } from './surgery-summary';
 vi.mock('../session', async (original) => {
   const bench = { current: null as unknown };
   return { ...(await original<typeof import('../session')>()), bench, hasSession: () => bench.current !== null, session: () => bench.current };
+});
+
+// The elements are kept as they are made, to press the buttons.
+type Made = ReactElement<Record<string, unknown>>;
+const stand = vi.hoisted(() => ({ made: [] as unknown[] }));
+vi.mock('react/jsx-dev-runtime', async (original) => {
+  const real = await original<{ jsxDEV: (...given: unknown[]) => unknown }>();
+  return { ...real, jsxDEV: (...given: unknown[]) => {
+    const element = real.jsxDEV(...given);
+    stand.made.push(element);
+    return element;
+  } };
 });
 
 const USE_CURRENT = 'Use the current surface';
@@ -117,7 +130,19 @@ describe('extent of resection of a tumor for which the server gives no volume', 
     await openBench({ tumor: withoutFaces(icosphere(10, 8), (t) => t === 0) }, { meshes: { tumor: stored } });
     const measured = await said();
     expect(measured).toContain('– Original open surface Residual –');
+    expect(measured).toContain(OPEN_NOTICE);
     expect(measured).not.toContain(ONLY_HERE_NOTICE);
+  });
+
+  it('says so, and not that it is being computed, when only the surface of the step is open', async () => {
+    await openBench({ tumor: icosphere(10, 8) });
+    await session().meshes.put('tumor-open', withoutFaces(icosphere(10, 8), (t) => t === 0));
+    placeInStep('Surface eraser', { mesh_id: 'tumor', version_id: 'tumor-open' });
+    useTissue.setState({ known: { 'tumor-open': { scale: 1, tumors: ['tumor'], other: false } } });
+    expect(shown()).not.toContain(OPEN_NOTICE);
+    const measured = await said();
+    expect(measured).toMatch(/Tumor – Original 4\.1\d mL Residual –/);
+    expect(measured).toContain(OPEN_NOTICE);
   });
 });
 
@@ -146,6 +171,90 @@ describe('extent of resection of a tumor that was resized by hand', () => {
     expect(text).toMatch(/Tumor ?– ?Original/i);
     expect(text).not.toContain('%');
     expect(/Original [\d.]+ mL/.exec(text)![0]).toBe(/Original [\d.]+ mL/.exec(before)![0]);
+  });
+});
+
+describe('extent of resection of a tumor with a surface that cannot be loaded', () => {
+  const now = (): string => (stand.made.length = 0, wordsOf(markupOf(createElement(ResectionSection))));
+  const tryAgain = (): void => void ((now(), stand.made as Made[]).find(({ props }) => props.children === 'Try again')!.props.onClick as () => void)();
+  /** What the panel does when it is drawn */
+  const measure = (): Promise<unknown> => Promise.all(resections(planData(), currentStage(), useMeasures.getState().sizes).needed.map(measureObject));
+  const TOLD = { scale: 1, tumors: ['tumor'], other: false };
+  /** A plan that was opened again, whose step shows what it has left of the tumor. Only the server has that surface. */
+  async function openAgain(): Promise<void> {
+    await openBench({ tumor: icosphere(10, 8) }, { meshes: { tumor: { current_version: { id: 'tumor-v1', sha256: 'a', area_cm2: 12.5, volume_ml: 4.1, quality: { overlap_mm3: 0 } } } as unknown as Partial<Mesh> } });
+    placeInStep('Resected', { mesh_id: 'tumor', version_id: 'tumor-left' });
+    useTissue.setState({ known: { 'tumor-left': TOLD } });
+  }
+  const answer = () => vi.mocked(api.meshes.geometry);
+  const served = async () => (await import('@/lib/geometry/codec')).encodeMesh(icosphere(8, 8)) as unknown as ArrayBuffer;
+  const KNOWN = 'Tumor 48% Original 4.10 mL Residual 2.13 mL';
+  beforeEach(resetTissue);
+
+  it('is a dash with the reason, and not that it is being computed, until the surface is there', async () => {
+    await openAgain();
+    expect(now()).toContain('Tumor … Original 4.10 mL Residual –');
+    expect(now()).not.toContain('Not measured');
+    answer().mockRejectedValueOnce(new Error('The server did not answer.'));
+    await measure();
+    expect(now()).toContain('Not measured: Tumor The server did not answer. Try again Tumor – Original 4.10 mL Residual –');
+    expect(now()).not.toContain('…');
+
+    // Asked for again it is being loaded, and then there is a figure.
+    let arrive = (_: ArrayBuffer): void => undefined;
+    answer().mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)));
+    tryAgain();
+    expect(now()).toContain('Tumor … Original 4.10 mL Residual –');
+    expect(now()).not.toContain('Not measured');
+    arrive(await served());
+    await vi.waitFor(() => expect(now()).toContain(KNOWN));
+    expect(now()).not.toContain('Not measured');
+  });
+
+  it('has the figures also when something else has loaded the surface since', async () => {
+    await openAgain();
+    answer().mockRejectedValueOnce(new Error('The server did not answer.'));
+    await measure();
+    expect(now()).toContain('Not measured: Tumor');
+    answer().mockResolvedValueOnce(await served());
+    await session().meshes.load({ id: 'tumor-left', triangle_count: 0 });
+    await vi.waitFor(() => expect(now()).toContain(KNOWN));
+    expect(now()).not.toContain('Not measured');
+  });
+
+  it('says so also of the original, and of a surface that could not be measured', async () => {
+    await openBench({ tumor: icosphere(10, 8) });
+    const fails = vi.spyOn(session().background, 'measure').mockRejectedValueOnce(new Error('Not enough memory.'));
+    expect(now()).toContain('Tumor – Original … Residual –');
+    await measure();
+    expect(now()).toContain('Not measured: Tumor Not enough memory. Try again Tumor – Original – Residual –');
+    fails.mockRestore();
+    tryAgain();
+    await vi.waitFor(() => expect(now()).toMatch(/Tumor 0% Original 4\.1\d mL Residual 4\.1\d mL/));
+  });
+
+  it('does not say so while the figures are known without that surface', async () => {
+    await openBench({ tumor: icosphere(10, 8) }, { gone: ['tumor'], meshes: { tumor: { current_version: { id: 'tumor-v1', sha256: 'a', area_cm2: 12.5, volume_ml: 4.1, quality: { overlap_mm3: 0 } } } as unknown as Partial<Mesh> } });
+    await measure();
+    expect(now()).toContain('Tumor 0% Original 4.10 mL Residual 4.10 mL');
+    expect(now()).not.toContain('Not measured');
+  });
+
+  it('is the same when the server could not be asked what the surface is made of', async () => {
+    await openAgain();
+    useTissue.setState({ known: {} });
+    expect(now()).toContain('Tumor … Original');
+    const ask = vi.spyOn(api.meshes, 'versions').mockRejectedValueOnce(new Error('The server did not answer.'));
+    readTissue(resections(planData(), currentStage(), useMeasures.getState().sizes).unread);
+    await vi.waitFor(() => expect(now()).toContain('Not measured: Tumor The server did not answer. Try again Tumor –'));
+    expect(now()).not.toContain('…');
+    ask.mockResolvedValueOnce([{ id: 'tumor-left', kind: 'simulated', quality: { tissue: TOLD } } as unknown as MeshVersion]);
+    answer().mockResolvedValue(await served());
+    tryAgain();
+    await vi.waitFor(() => expect(useTissue.getState().known).toHaveProperty('tumor-left'));
+    expect(now()).toContain('Tumor … Original 4.10 mL Residual –');
+    await measure();
+    expect(now()).toContain(KNOWN);
   });
 });
 

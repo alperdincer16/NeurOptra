@@ -374,13 +374,13 @@ export async function mergeMeshes(otherId: string): Promise<void> {
     const { geometry } = session();
     const parts = [inWorld(data, object.transform), await secondSurface(other)];
     const merged = await geometry.merge(parts);
-    // Only the place of a part that faces inwards tells a cavity from one that is inside out.
+    // Only the place of a part that faces inwards tells a cavity from one that is inside out. A cavity that lies largely outside looks like one.
     const { volumeMm3, insideOutParts } = await geometry.quality(merged);
     if (volumeMm3 !== null && insideOutParts > 0) {
       const alone = await Promise.all(parts.map((part) => geometry.quality(part)));
       const turned = [a, b].filter((_, i) => alone[i].insideOutParts > 0);
       return void toast.warn(`Part of ${(turned.length === 1 ? turned : [b, a]).map((mesh) => mesh.name).join(' or ')} is inside out`, {
-        description: 'Merged, it would be taken away from the volume instead of being added. Use Repair on that structure first.', durationMs: 12_000,
+        description: 'Merged, it would be taken away from the volume instead of being added. Use Repair on that structure first, unless it is a cavity that lies largely outside.', durationMs: 12_000,
       });
     }
     const shared = await sharedVolume(parts[0], parts[1]);

@@ -133,12 +133,12 @@ def remember_place(db: Session, series: Series, aligned: bool) -> None:
             row.length_mm = {**row.length_mm, builds.PLACED_WITH: kept}
 
 
-def unname(db: Session, case_id: str) -> None:
+def unname(db: Session, case_id: str, *, unclear: bool = True) -> None:
     """The same for tracts as for surfaces, see builds.py."""
     for row in db.scalars(select(Tractogram).where(Tractogram.case_id == case_id)):
         kept = row.length_mm.get(builds.PLACED_WITH, {})
-        if builds.BEFORE_IMAGES in kept and builds.UNNAMED not in kept:
-            row.length_mm = {**row.length_mm, builds.PLACED_WITH: {**kept, builds.UNNAMED: True}}
+        if builds.BEFORE_IMAGES in kept:
+            row.length_mm = {**row.length_mm, builds.PLACED_WITH: builds.unnamed(kept, unclear)}
 
 
 def unnamed(rows: Iterable[Tractogram]) -> set[str]:

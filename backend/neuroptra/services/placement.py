@@ -763,6 +763,15 @@ class Placement:
                 if brought and named.get("series_id") == series.id:
                     version.quality = {**version.quality, key: {**named, "series_id": heir.id}}
 
+    def in_one_place(self) -> bool:
+        """Whether all series of the case lie where the reference series does."""
+        known = self.aligned()
+        return all(
+            item.id in known and same_matrix(item.to_world, IDENTITY)
+            for item in self.series.values()
+            if not self.is_unreviewed_copy(item)
+        )
+
     def remove(self, series: Series) -> None:
         """Takes a series out before it is deleted. All others stay where they are."""
         # Before it and its registrations are gone
@@ -778,15 +787,22 @@ class Placement:
             if item.registration_id in involved:  # goes with the series; nothing vouches for the place now
                 item.registration_id = None
         self._accepted = [item for item in self._accepted if item.id not in involved]
-        if series is not origin:
-            return
+        if series is origin:
+            self._succeed(series, known)
+        if self.in_one_place():
+            builds.unname(self._db, self._case.id, unclear=False)
+            tracts.unname(self._db, self._case.id, unclear=False)
+
+    def _succeed(self, series: Series, known: Container[str]) -> None:
+        """Another series takes over from that which defined the world. ``known`` were aligned with it."""
         self._case.reference_series_id = None
         # The statistics of a functional study are no images that anything else could be placed by
         others = [
             item for item in self.series.values() if not (is_map(item) or self.is_unreviewed_copy(item))
         ]
-        # Where there were only maps, another one can take over
-        alike = others or [item for item in self.series.values() if is_map(series) and is_map(item)]
+        # Where there were only maps, another one can take over what was positioned by this one
+        maps = [item for item in self.series.values() if is_map(series) and is_map(item)]
+        alike = others or (maps if self._has_geometry() else [])
         unmoved = [item for item in alike if item.id in known and same_matrix(item.to_world, IDENTITY)]
         if unmoved:  # lies exactly where the old one was, so nothing has to move
             successor = images.choose_reference(unmoved)

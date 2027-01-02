@@ -68,15 +68,16 @@ The numbers for MR belong to commit 50e92b0 and those for CT to 927ef2d, unless 
 scripts that made these comparisons are not in the repository. The numbers can therefore not be repeated
 with one command yet. Since 50e92b0, pieces of the brain below 0.1 ml that hang on nothing are left out. In the
 two public scans that were compared before and after, these were six and ten pieces of a few voxels, less than
-0.01 % of the volume.
+0.01 % of the volume. The upright start of the average head, described below, came later as well.
 
 ## How the masks are made
 
 **MR.** The average head is laid over the image, first by moving and stretching it, then by bending. This starts from
-two positions: from the brain as it was first found in the image, and from a head that is held upright. The one that
-fits better counts. Contrast agent can hide a part of the brain at first, and the average head would otherwise be
-turned by it. The uneven brightness of the coils is removed on the way. From then on, brightness counts relative to
-the brain.
+two positions: from the brain as it was first found in the image, and from a head that is held upright. The second one
+counts only if it fits clearly better, by more than 0.1 on the scale below. Contrast agent can hide a part of the
+brain at first, and the average head would otherwise be turned by it. With wrong headers neither fits well, and
+without this margin the upright one could hide that. The uneven brightness of the coils is removed on the way. From
+then on, brightness counts relative to the brain.
 
 * *Brain and ventricles*: The brightness of fluid, gray and white matter is measured in the image itself.
   Pools of fluid belong to the ventricles as a whole or not at all, depending on where they lie on the

@@ -7,7 +7,7 @@ import type { MeshData, Vec3 } from '@/lib/geometry/mesh';
 import { measureParts } from '@/lib/geometry/outward';
 import { mergeMeshes, subsetMesh } from '@/lib/geometry/parts';
 import { add, along, centroid, cross, dist, dot, lerp, norm, normalize, pathLength, perpendicular, scale, sub } from '@/lib/vec';
-import { chartFor, fromChart, measureLayer, openingArea, sampleLayer, solidIntervals, toChart, type Covered, type LayerMap, type Point2, type Side } from './chart';
+import { areaBelow, chartFor, fromChart, isThere, measureLayer, openingArea, sampleLayer, solidIntervals, toChart, type Covered, type LayerMap, type Point2, type Side } from './chart';
 import { flatten, getsThrough, layerCutter, region, track, UNDER_MM } from './cutter';
 import { foldFor, type FlapFold } from './flap';
 import { spreadWound } from './spread';
@@ -35,6 +35,8 @@ export interface LayerCut {
   wallMm?: number;
   stepMm?: number;
   floor?: MeshData;
+  /** The points lie on another layer above this one, such as a line on the skin for the muscle below it */
+  lineAbove?: boolean;
   /** Loose bits smaller than this are taken away with the cut */
   crumbMm3?: number;
   /** The edges of the slits that are made are drawn apart to this distance, in the middle of each */
@@ -57,6 +59,8 @@ export interface LayerOpening {
   closedMm2: number;
   /** Of the outer surface inside the outlines of the pieces alone: up to the middle of the blade, without burr holes */
   panelAreaMm2: number;
+  /** Inside these outlines, where the layer was open and other parts of the structure lie below it: they stay as they are */
+  deeperMm2: number;
   /** Longest extent of the opening and the one across it, along the surface */
   lengthMm: number;
   widthMm: number;
@@ -141,6 +145,7 @@ export async function openLayer(mesh: MeshData, cut: LayerCut, name = 'This stru
     }, { mesh: tidy.mesh });
     return {
       rest: held.mesh, openMm: held.openMm, pieces, lostMm3, crumbs, hollowed, slits: slits.length, cutMm, ...areas, panelAreaMm2: openingArea(layer, regions.map((shape) => ({ shape }))),
+      deeperMm2: areaBelow(layer, regions.map((shape) => ({ shape }))),
       ...extent(opened('outer').flatMap(({ shape }) => shape.flat())), thicknessMm: meanThickness(layer, regions.length ? regions : tracks, Math.max(cut.maxDepthMm, THICKNESS_TO_MM)),
     };
   });
@@ -398,20 +403,22 @@ function extent(points: Point2[]): { lengthMm: number; widthMm: number } {
 }
 /** How deep the thickness of a layer is measured at least, also when the cut may not be as deep. */
 const THICKNESS_TO_MM = 25;
-/** Of the layer itself, down to where it ends or to `deepest`: a cut that ends inside it does not make it thinner. */
+/** A layer that is missing where it is no thicker than this has thinned out by itself. Around an opening that was cut it is as thick as before. */
+const THIN_MM = 0.5;
+/**
+ * Of the layer itself, down to where it ends or to `deepest`: a cut that ends inside it does not make it thinner. Where an
+ * earlier cut has opened it, it has no thickness, and the map only holds that of the neighborhood.
+ */
 function meanThickness(layer: LayerMap, regions: Point2[][][], deepest: number): number {
   const ends = layer.end.map((end, at) => Math.max(end, layer.outer[at] - deepest));
   const points = regions.flat(2) as Point2[];
-  let sum = 0;
-  let count = 0;
   const [cu, cv] = [points.reduce((s, p) => s + p[0], 0) / points.length, points.reduce((s, p) => s + p[1], 0) / points.length];
-  for (const [u, v] of points)
-    for (const t of [0.3, 0.6, 0.9]) {
-      const [x, y] = [cu + (u - cu) * t, cv + (v - cv) * t];
-      sum += sampleLayer(layer, layer.outer, x, y) - sampleLayer(layer, ends, x, y);
-      count++;
-    }
-  return count ? sum / count : 0;
+  const places = (shares: number[]) => points.flatMap(([u, v]) => shares.map((t): Point2 => [cu + (u - cu) * t, cv + (v - cv) * t]));
+  const thickness = ([u, v]: Point2): number => sampleLayer(layer, layer.outer, u, v) - sampleLayer(layer, ends, u, v);
+  const counts = (at: Point2): boolean => thickness(at) < THIN_MM || (isThere(layer, 'outer', ...at) && isThere(layer, 'inner', ...at));
+  const inside = places([0.3, 0.6, 0.9]);
+  const counted = [inside.filter(counts), places([1]).filter(counts), inside].find((list) => list.length) ?? [];
+  return counted.reduce((sum, at) => sum + thickness(at), 0) / (counted.length || 1);
 }
 
 // ----------------------------------------------------- flaps with a drawn base

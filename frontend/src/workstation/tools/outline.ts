@@ -6,7 +6,7 @@ import { add, cross, dist, dot, lerp, normalize, pathLength, perpendicular, resa
 import { aimAt } from '../engine/live';
 import { useCase } from '../state/case';
 import { sayLocked } from '../state/edit';
-import { applyOutline, drawOutline, isBase, isCruciate, isOnlyCut, layerObjects, layersAbove, LAYER_OF, lengthOf, lockedLayers, moveControl, outlineDraft, placeShape, setDraft, tissueNames, usesPreset, type OutlineTool } from '../state/outline';
+import { applyOutline, drawOutline, isBase, isCruciate, isOnlyCut, layerObjects, layersAbove, LAYER_OF, lengthOf, lockedLayers, moveControl, outlineDraft, placeShape, placeUnder, sayOpen, setDraft, tissueNames, usesPreset, type OutlineTool } from '../state/outline';
 import { options, setOptions, type ToolOptions } from '../state/tool-options';
 import { setView } from '../state/view';
 import { drawDot, drawPlate, strokeLine } from '../views/pane';
@@ -60,11 +60,20 @@ for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
     if (locked.length) sayLocked(...locked);
     return locked.length > 0;
   };
+  /** On the side of the head that is seen, and not what the pointer meets through an opening. A burr hole needs bone under the burr. */
+  const under = (p: ToolPointer) => {
+    const place = p.on === '3d' ? placeUnder(id, p.pane, p.x, p.y) : null;
+    return place && place !== 'open' && burrOnly() && place.beside > options().craniotomy.burrDiameterMm / 2 ? 'open' : place;
+  };
+  const placeAt = (p: ToolPointer) => {
+    const place = under(p);
+    return place === 'open' ? null : place;
+  };
   registerTool({
     id,
     works: '3d',
     targets: () => layerObjects(id).map((o) => o.mesh_id),
-    cursor: (p) => (dragging !== null || controlAt(p) !== null ? 'move' : p.on === '3d' && p.hit ? 'crosshair' : 'grab'),
+    cursor: (p) => (dragging !== null || controlAt(p) !== null ? 'move' : placeAt(p) ? 'crosshair' : 'grab'),
     activate() {
       showHint(id);
       if (outlineDraft()?.tool !== id) setDraft(null);
@@ -85,18 +94,18 @@ for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
         return;
       }
       // With a preset or an existing line, dragging turns the view and a click places or adds.
-      if (!p.hit || usesPreset(id) || burrOnly() || (outlineDraft() && !isBase(id))) return false;
-      stroke = { meshId: p.hit.id, points: [p.hit.point] };
+      const start = usesPreset(id) || burrOnly() || (outlineDraft() && !isBase(id)) ? null : placeAt(p);
+      if (!start) return false;
+      stroke = { meshId: start.meshId, points: [start.point] };
     },
     move(p) {
-      if (p.on !== '3d') return;
-      if (dragging !== null) {
-        if (p.hit) moveControl(dragging, p.hit.point);
-        return;
-      }
-      if (!stroke || !p.hit || p.hit.id !== stroke.meshId) return;
-      if (isBase(id)) stroke.points = [stroke.points[0], p.hit.point];
-      else if (dist(p.hit.point, stroke.points[stroke.points.length - 1]) > 1) stroke.points.push(p.hit.point);
+      if (p.on !== '3d' || (dragging === null && !stroke)) return;
+      const place = placeAt(p);
+      if (!place) return;
+      if (dragging !== null) return moveControl(dragging, place.point);
+      if (!stroke || (!place.beside && place.meshId !== stroke.meshId)) return;
+      if (isBase(id)) stroke.points = [stroke.points[0], place.point];
+      else if (dist(place.point, stroke.points[stroke.points.length - 1]) > 1) stroke.points.push(place.point);
       redrawOverlays();
     },
     up() {
@@ -112,11 +121,13 @@ for (const id of ['incision', 'muscle', 'craniotomy', 'dura'] as const) {
     },
     click(p) {
       if (p.on !== '3d' || useCase.getState().readOnly) return;
-      if (!p.hit) return void allLocked();
+      const place = under(p);
+      if (!place) return void allLocked();
+      if (place === 'open') return sayOpen(id);
       const draft = outlineDraft();
-      if (burrOnly()) return drawOutline(id, p.hit.id, draft?.meshId === p.hit.id ? [...draft.controls, p.hit.point] : [p.hit.point], false);
-      if (usesPreset(id)) return placeShape(id, p.hit.id, p.hit.point, p.hit.normal);
-      if (draft && draft.meshId === p.hit.id && !isBase(id)) drawOutline(id, draft.meshId, [...draft.controls, p.hit.point], draft.closed);
+      if (burrOnly()) return drawOutline(id, place.meshId, draft?.meshId === place.meshId ? [...draft.controls, place.point] : [place.point], false);
+      if (usesPreset(id)) return placeShape(id, place.meshId, place.point, place.normal);
+      if (draft && (place.beside || draft.meshId === place.meshId) && !isBase(id)) drawOutline(id, draft.meshId, [...draft.controls, place.point], draft.closed);
     },
     hover(p) {
       const now = controlAt(p);

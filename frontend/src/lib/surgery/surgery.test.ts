@@ -178,6 +178,20 @@ describe('opening a layer', () => {
     }
   });
 
+  it('gives the thickness of the bone that is cut, and not of what an earlier opening has taken out', async () => {
+    // A cavity of 74 mm in a ball of 85 mm, moved up by 8 mm: the bone gets thinner towards the top.
+    const up: Vec3 = [0, 0, 8];
+    const skull = mergeMeshes([icosphere(85, 30), flipped(icosphere(74, 30, up))]);
+    const thickness = (p: Vec3): number => { const high = (p[2] / 85) * 8; return 85 - high - Math.sqrt(74 ** 2 - 64 + high ** 2); };
+    const first = await openLayer(skull, sawn(50, 2, side));
+    for (const [across, high] of [[60, 30], [60, -30], [64, 0]]) {
+      const [next] = onSphere([[0, high]], 85, side).normals;
+      const places = [0.3, 0.6, 0.9].flatMap((share) => onSphere(openingOutline('circle', across * share, across * share), 85, next).points).filter((p) => 85 * Math.acos(dot(p, side) / 85) > 26);
+      const { thicknessMm } = await openLayer(first.rest, sawn(across, 2, next));
+      expect(Math.abs(thicknessMm - places.reduce((sum, p) => sum + thickness(p), 0) / places.length), `${across} mm, ${high} mm up`).toBeLessThan(0.15);
+    }
+  });
+
   it('measures burr holes that reach far beyond the outline', async () => {
     for (const [cut, name] of [[sawn(40, 1, side, 4, 20), 'four holes of 20 mm around 40 mm'], [sawn(50, 2, side, 3, 30), 'three holes of 30 mm around 50 mm']] as const) {
       const { outer, inner } = await measured(skull, cut);
@@ -217,6 +231,40 @@ describe('opening a layer', () => {
     const second = await openLayer(first.rest, sawn(50, 2, next));
     expect((first.innerAreaMm2 + second.innerAreaMm2) / 100).toBeCloseTo(30.7, 0);
   });
+
+  it('leaves alone what lies below an earlier opening', async () => {
+    const axis: Vec3 = [1, 0, 0];
+    const within = (mesh: MeshData): Promise<MeshData> => booleanMeshes(mesh, box([70, 30, 30], 1, [40, 0, 0]), 'intersect');
+    const first = (await openLayer(skull, sawn(50, 2, axis))).rest;
+    const enlarged = await openLayer(first, sawn(68, 2, axis));
+    expect(enlarged.deeperMm2).toBe(0);
+    const plate = (deep: number): Promise<MeshData> => booleanMeshes(shell(85 - deep, 82 - deep), box([60, 44, 44], 4, [85, 0, 0]), 'intersect');
+    const shelf = (deep: number): Promise<MeshData> => booleanMeshes(skull, box([4, 60, 20], 4, [83 - deep, -25, 0]), 'union');
+    const cases: [string, MeshData][] = [
+      // Bone of its own, as deep as the orbital roof can lie below the vault, and bone that hangs on the inner table beside the opening
+      ...(await Promise.all([10, 17].map(async (deep): Promise<[string, MeshData]> => [`a plate ${deep} mm deep`, mergeMeshes([first, await plate(deep)])]))),
+      ...(await Promise.all([12, 15].map(async (deep): Promise<[string, MeshData]> => [`a shelf ${deep} mm deep`, (await openLayer(await shelf(deep), sawn(50, 2, axis))).rest]))),
+    ];
+    for (const [name, opened] of cases) {
+      const next = await openLayer(opened, sawn(68, 2, axis));
+      closed(next.rest);
+      expect(next.areaMm2 / enlarged.areaMm2, name).toBeCloseTo(1, 2);
+      expect(next.deeperMm2, name).toBeGreaterThan(400);
+      const [before, after] = (await Promise.all([opened, next.rest].map(within))).map((part) => enclosedVolume(part)!);
+      expect(before, name).toBeGreaterThan(1500);
+      expect(after / before, name).toBeGreaterThan(0.9);
+      // Without any bone at its own height the outline is not on the layer.
+      await expect(openLayer(opened, sawn(24, 2, axis)), name).rejects.toMatchObject({ code: 'empty_result', message: expect.stringMatching(/does not lie on/) });
+    }
+    // So near that it counts as the far wall of an air cell under the bone beside the opening: there it goes with the bone, in one cut.
+    const near = await openLayer(mergeMeshes([first, await plate(12)]), { ...sawn(68, 2, axis), gapMm: 8 });
+    closed(near.rest);
+    expect(near.areaMm2 / enlarged.areaMm2).toBeCloseTo(1, 2);
+    // What a drill has left of the bone itself belongs to it.
+    const thinned = await subtractTools(skull, [{ kind: 'frustum', a: [120, 0, 0], b: [81, 0, 0], radiusA: 12, radiusB: 12 }]);
+    const { rest } = await openLayer(thinned.mesh, sawn(68, 2, axis));
+    await expect(within(rest).then((part) => enclosedVolume(part))).rejects.toMatchObject({ code: 'empty_result' });
+  }, 60_000);
 
   it('does not take the wall of an earlier cut for the surface of the bone', async () => {
     // The walls of a burr hole are parallel, those of a craniotomy are not: seen from the point below the outline, one of the two stands in the light.
@@ -528,7 +576,7 @@ describe('opening a layer', () => {
       slits: [middle, [ends[0], middle[0], ends[1]], [ends[2], middle[20], ends[3]]].map((points) => ({ points, closed: false, widthMm: 0.4 })),
       panels: [{ line: [ends[0], ...middle, ends[2]], hinged: true }, { line: [ends[3], ...middle.toReversed(), ends[1]], hinged: true }],
     };
-    const { rest, pieces, hollowed, lostMm3, thicknessMm } = await openLayer(sac, cut);
+    const { rest, pieces, hollowed, lostMm3, thicknessMm, areaMm2 } = await openLayer(sac, cut);
     expect(hollowed).toBe(true);
     closed(rest);
     // Loose pieces as an automatic segmentation leaves them: two are thinner than two walls and stay as they are, a third is hollow
@@ -555,11 +603,20 @@ describe('opening a layer', () => {
       closed(foldFlap(mesh, foldOf(fold!, 120, 1)));
     }
     // A second opening leaves the wall as it is.
-    const lower = { ...cut, points: cut.points.map((q) => q.with(axis, q[axis] - 40) as Vec3), slits: cut.slits.map((slit) => ({ ...slit, points: slit.points.map((q) => q.with(axis, q[axis] - 40) as Vec3) })), panels: cut.panels.map((panel) => ({ ...panel, line: panel.line.map((q) => q.with(axis, q[axis] - 40) as Vec3) })) };
-    const again = await openLayer(rest, lower);
+    const moved = (mm: number): LayerCut => {
+      const along = (points: Vec3[]) => points.map((q) => q.with(axis, q[axis] + mm) as Vec3);
+      return { ...cut, points: along(cut.points), slits: cut.slits.map((slit) => ({ ...slit, points: along(slit.points) })), panels: cut.panels.map((panel) => ({ ...panel, line: along(panel.line) })) };
+    };
+    const again = await openLayer(rest, moved(-40));
     expect(again.hollowed).toBe(false);
     closed(again.rest);
     expect(again.pieces[0].volumeMm3).toBeCloseTo(pieces[0].volumeMm3, 0);
+    // One that lies over the first for 10 of its 30 mm opens the rest, and not the opposite wall below the first.
+    const longer = await openLayer(rest, moved(20));
+    const opposite = ({ positions: p }: MeshData) => Array.from({ length: p.length / 3 }, (_, i) => [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]]).filter((q) => q[y] < -2).map((q) => q.map((v) => v.toFixed(2)).join()).sort();
+    closed(longer.rest);
+    expect(longer.areaMm2 / areaMm2).toBeCloseTo(20 / 30, 1);
+    expect(opposite(longer.rest)).toEqual(opposite(rest));
   });
 
   it('says when the line misses the structure', async () => {

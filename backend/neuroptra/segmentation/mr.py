@@ -113,6 +113,9 @@ def rough_brain(work: Work, values: Field, head: Bits, bright_fluid: bool) -> tu
         votes[0] = 0
         if not votes.any():
             break
+        second, first = np.partition(votes, -2)[-2:]
+        if second > first / 3:  # the halves of the brain came apart
+            break
         core = grow(pieces == int(votes.argmax()), bridge, step) & similar
         found = fill_holes(close_gaps(core, 6.0, step))
         if found.sum() * step**3 < 1_750_000:  # a larger piece is not the brain alone
@@ -210,10 +213,12 @@ def analyze(scan: Scan, bright_fluid: bool, step: float | None = None) -> Head |
     for number, start in enumerate((matrix, upright, *others)):
         if number > 1 and fits > DOUBTFUL:
             break
+        # With wrong headers neither fits well. The upright one counts only if it is clearly better.
+        least = fits + 0.1 if number == 1 else 0.0
         for evened, image in enumerate(images):
             other, _ = template.align(coarse, image, head, _model(bright_fluid, bool(evened)), start)
             likely = agreement(coarse, values, head, other, bright_fluid)
-            if likely > fits:
+            if likely > max(fits, least):
                 fits, matrix = likely, other
 
     # Uneven brightness is measured inside the brain, where the tissue is known

@@ -21,7 +21,7 @@ export const sharing: HelpTopic = {
             ]}
           />
           <p>Access ends after 30 days unless you choose another time, or <strong>Never</strong>, under <strong>Access ends</strong>. You can change or remove access at any time, and it takes effect immediately. After 20 addresses within an hour that a case cannot be shared with, you have to wait before you try the next. Files that somebody already exported are out of your control. So is a copy of the case: everybody you share it with can make one with <strong>Duplicate</strong>, even if they can only view the case, and it belongs to them. Only accounts with the role Viewer cannot.</p>
-          <p>Your institution may forbid sharing with people outside, or limit how long a share lasts. Accounts with the role Viewer can neither change a case nor comment on it, whatever permission you give them.</p>
+          <p>Your institution may forbid sharing with people outside, or limit how long a share lasts. If it forbids it later, people outside lose their access at once, and the list under <strong>People with access</strong> says so. Accounts with the role Viewer can neither change a case nor comment on it, whatever permission you give them.</p>
         </>
       ),
     },

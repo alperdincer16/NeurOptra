@@ -5,7 +5,7 @@ import type { ToolSolid } from '@/lib/geometry/contract';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { segmentDistance } from '@/lib/geometry/segments';
 import { solidIntervals } from '@/lib/surgery/chart';
-import { beside, BRIDGE_MM, firstWall, limitedBite, reachBelow, throughCapsule, type Bite } from '@/lib/surgery/depth';
+import { beside, BRIDGE_MM, cornersOf, firstWall, limitedBite, reachBelow, throughCapsule, type Bite } from '@/lib/surgery/depth';
 import { along, dist, dot, frameMatrix, multiply, normalize, scale, sub, transformPoint } from '@/lib/vec';
 import { aimAt, live } from '../engine/live';
 import type { Capsule, HalfSpace, PickHit } from '../engine/scene-renderer';
@@ -85,7 +85,7 @@ interface Held {
   found: Found[] | null;
   timer: ReturnType<typeof setInterval>;
 }
-interface Handpiece { id: 'drill' | 'resect'; meant(): StageObject[]; radius(): number; label(meshId: string): string; shape(center: Vec3, last: Vec3 | null, axis: Vec3): ToolSolid; depth(): number; /** Stops when it is through, in the next press as well */ throughStops: boolean; missing: string }
+interface Handpiece { id: 'drill' | 'resect'; meant(): StageObject[]; radius(): number; label(meshId: string): string; shape(center: Vec3, last: Vec3 | null, axis: Vec3): ToolSolid; depth(): number; /** Stops when it is through, in the next press as well */ throughStops: boolean; /** What it says on the cut face of a clip plane */ cutFace: 'cutBone' | 'cutTissue'; missing: string }
 let held: Held | null = null;
 let hovered: ToolPointer | null = null;
 const unlocked = (objects: StageObject[]): string[] => objects.filter((o) => !o.locked).map((o) => o.mesh_id);
@@ -116,6 +116,8 @@ const LIMIT_HINTS = {
   through: 'The drill is through here. It does not go on behind a gap. To drill what lies there, add a step first.',
   apart: 'What lies here is behind a gap. Let go and press again to drill it.',
   behind: 'What lies here is behind a gap. Let go and press again to remove it.',
+  cutBone: 'A clip plane cuts the bone here. Turn it off or move it to drill at this place.',
+  cutTissue: 'A clip plane cuts the tissue here. Turn it off or move it to remove tissue at this place.',
   unready: 'The surface is still loading. The tool starts when it is there.',
   absent: 'The surface could not be loaded, so nothing can be removed from it.',
 };
@@ -197,6 +199,21 @@ function structuresNow(pane: ScenePane, targets: string[]): Found[] {
     return typeof surface === 'string' ? [] : [{ surface, holes: notStoredOn(mesh_id), clips: items.find((item) => item.id === mesh_id)?.clips ?? [] }];
   });
 }
+/**
+ * Where a clip plane cuts through one of the structures, by distance from the viewer, or null. What is seen there is the
+ * inside of the structure: it has no surface that the tool could begin on, or that a depth could be measured from.
+ */
+function cutFaceAt({ pane, x, y }: ScenePointer, targets: string[]): number | null {
+  const { origin, direction } = pane.projection().rayAt(x, y);
+  const faces = pane.items().filter(({ id }) => targets.includes(id)).flatMap(({ id, clips }) => {
+    const from = Math.max(0, ...clips.map((clip) => shownFrom(clip, origin, direction)));
+    // Where the line comes out of one plane, another one can hide it still.
+    if (!from || from === Infinity || clips.some(({ normal, constant }) => dot(normal, along(origin, direction, from + 1e-3)) + constant < 0)) return [];
+    const left = structuresNow(pane, [id]).flatMap(({ surface, holes }) => beside(solidIntervals(surface, origin, direction), holes, origin, direction));
+    return left.some(([near, far]) => near < from && far > from) ? [from] : [];
+  });
+  return faces.length ? Math.min(...faces) : null;
+}
 /** Whether what the aspirator touches, at a distance from the viewer, lies behind a gap. Only a gap that this press has found is one: the tool hollows out what it is held on, and thin edges hang over the pit. */
 function behindGapFound(p: ScenePointer, at: number, found: Found[]): boolean {
   const wallAt = (x: number, y: number, beyond = 0): Range | null => {
@@ -256,6 +273,11 @@ function bite(tool: Handpiece): void {
     if (held.last && dist(center, held.last) < 0.05) return;
   } else {
     const touch = contact(p.pane, p.x, p.y, targets);
+    const face = cutFaceAt(p, targets);
+    if (face !== null && !(touch && touch.at < face - 0.01)) {
+      held.last = null;
+      return void say(tool.cutFace);
+    }
     if (!touch) return void (held.last = null);
     if (unready.has(touch.meshId)) return void say('absent');
     if (tool.throughStops) {
@@ -281,7 +303,7 @@ function bite(tool: Handpiece): void {
   }
   let made: Bite | null = { center, from: held.last && dist(held.last, center) < radius * 3 ? held.last : null };
   if (limit > 0) {
-    made = limitedBite((at, from) => tool.shape(at, from, axis), made, axis, feed, limit, before.map(({ surface }) => surface));
+    made = limitedBite((at, from) => tool.shape(at, from, axis), made, axis, feed, limit, before.map(({ surface }) => surface), cornersOf(radius));
     if (!made) {
       held.last = null;
       return void say('sight');
@@ -302,6 +324,7 @@ const HANDPIECES: Handpiece[] = [
     label: (meshId) => named(meshId, 'Drill', 'bone', options().drill.step || 'Drill'),
     depth: () => options().drill.depthMm,
     throughStops: true,
+    cutFace: 'cutBone',
     shape(center, last, axis) {
       const { burr, diameterMm } = options().drill;
       const radius = diameterMm / 2;
@@ -318,6 +341,7 @@ const HANDPIECES: Handpiece[] = [
     label: (meshId) => named(meshId, 'Aspirate', 'tumor', 'Aspirate tumor'),
     depth: () => 0,
     throughStops: false,
+    cutFace: 'cutTissue',
     shape: (center, last) => ({ kind: 'capsule', a: last ?? center, b: center, radius: options().resect.diameterMm / 2 }),
     missing: 'No tumor in this step',
   },
@@ -348,7 +372,10 @@ for (const piece of HANDPIECES) {
     },
     down(p) {
       if (!works() || useCase.getState().readOnly) return false;
-      if (p.on === '3d' && !p.hit) return false;
+      if (p.on === '3d' && !p.hit) {
+        if (cutFaceAt(p, targets()) !== null) say(piece.cutFace);
+        return false;
+      }
       if (hasNone(piece)) return;
       held = { p, last: null, wall: null, found: null, timer: setInterval(() => bite(piece), 110) };
       bite(piece);

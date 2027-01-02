@@ -8,13 +8,14 @@ import type { MeshQuality } from '@/lib/geometry/contract';
 import { transformMesh, type MeshData } from '@/lib/geometry/mesh';
 import { IDENTITY } from '@/lib/vec';
 import { live, type HeatMap } from '../engine/live';
-import { hasSession, session } from '../session';
+import { hasSession, session, type MeshStore } from '../session';
 import { redrawScenes } from '../views/panes';
 import { useCase } from './case';
 import { finalId } from './ids';
 import { baseVersion } from './operations';
 import { onFinalIds, planData, stageObjectOf, usePlan } from './plan';
 import { isReshaped, referencedIds } from './plan-data';
+import { reasonOf } from './surfaces';
 import { nameOf, tumorsLeft, type Part, type TumorsLeft } from './tissue';
 import { useView, view } from './view';
 
@@ -40,20 +41,23 @@ export interface Size {
 export interface DeviationResult { versionId: string; referenceId: string; maxMm: number; meanMm: number; p95Mm: number; perVertex: Float32Array }
 interface MeasureState {
   sizes: Record<string, Size>;
+  /** Why a size could not be computed, by the keys of `sizes`. `missing`: the surface could not be loaded. Once it is in memory it is measured */
+  failed: Record<string, { reason: string; missing: Placed | null }>;
   quality: Record<string, MeshQuality>;
   deviation: DeviationResult | null;
   heat: boolean;
 }
-export const useMeasures = create<MeasureState>(() => ({ sizes: {}, quality: {}, deviation: null, heat: false }));
+export const useMeasures = create<MeasureState>(() => ({ sizes: {}, failed: {}, quality: {}, deviation: null, heat: false }));
 export const resetMeasures = (): void => {
   running.clear();
-  useMeasures.setState({ sizes: {}, quality: {}, deviation: null, heat: false }, true);
+  useMeasures.setState({ sizes: {}, failed: {}, quality: {}, deviation: null, heat: false }, true);
   live.heat = null;
 };
 
 onFinalIds((map) => {
   const keys = <T,>(record: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(record).map(([key, value]) => { const [id, ...rest] = key.split('|'); return [[map.get(id) ?? id, ...rest].join('|'), value]; }));
-  useMeasures.setState((s) => ({ sizes: keys(s.sizes), quality: keys(s.quality), deviation: s.deviation && { ...s.deviation, versionId: map.get(s.deviation.versionId) ?? s.deviation.versionId, referenceId: map.get(s.deviation.referenceId) ?? s.deviation.referenceId } }));
+  // What failed is asked for again under its new id.
+  useMeasures.setState((s) => ({ sizes: keys(s.sizes), failed: {}, quality: keys(s.quality), deviation: s.deviation && { ...s.deviation, versionId: map.get(s.deviation.versionId) ?? s.deviation.versionId, referenceId: map.get(s.deviation.referenceId) ?? s.deviation.referenceId } }));
   if (live.heat) showHeat();
 });
 
@@ -102,13 +106,28 @@ export const isComplete = (size: Size | null): boolean => size !== null && size.
 const stillCounted = (shared: number, { volumeMm3, takenOffMm3: takenOff = 0 }: Size): number =>
   takenOff && Math.abs(shared - takenOff) < Math.max(0.1 * Math.abs(takenOff), (volumeMm3 ?? 0) / 1000) ? 0 : shared - takenOff;
 
+/** Why the size of an object is not known. Null while it is being loaded or measured. */
+export const whyNotMeasured = (object: Placed, failed = useMeasures.getState().failed): string | null => failed[sizeKey(object)]?.reason ?? null;
+const setFailure = (key: string, failure: MeasureState['failed'][string] | null): void => {
+  const { [key]: before, ...failed } = useMeasures.getState().failed;
+  if (before || failure) useMeasures.setState({ failed: failure ? { ...failed, [key]: failure } : failed });
+};
+const followed = new WeakSet<MeshStore>();
+/** Measures what could not be loaded as soon as it is there: whatever else shows or measures the surface can have asked for it again. */
+function follow(meshes: MeshStore): void {
+  if (followed.has(meshes)) return;
+  followed.add(meshes);
+  meshes.subscribe(() => Object.values(useMeasures.getState().failed).forEach(({ missing }) => missing && meshes.exact(missing.version_id) && void measureObject(missing)));
+}
+
 /** Computes what is not known yet about the size of an object. */
 export async function measureObject(object: Placed): Promise<Size | null> {
   const known = sizeOf(object);
   const key = sizeKey(object);
   if (isComplete(known) || running.has(key) || !hasSession()) return known;
   running.add(key);
-  const { meshes, background } = session();
+  setFailure(key, null);
+  const { meshes, background, signal } = session();
   try {
     // Versions of other steps may not be in memory.
     const data = meshes.exact(object.version_id) ?? (await meshes.load({ id: object.version_id, triangle_count: 0 }, 2));
@@ -120,8 +139,12 @@ export async function measureObject(object: Placed): Promise<Size | null> {
       : known ? { ...known, overlapMm3: overlapMm3 + wrong, insideOut, ...(!wrong && { sharedMm3, sharedCavityMm3 }) } : measured;
     useMeasures.setState((s) => ({ sizes: { ...s.sizes, [key]: size } }));
     return size;
-  } catch {
-    return known; // The loading error is shown where the surface is listed.
+  } catch (error) {
+    if (!signal.aborted) {
+      setFailure(key, { reason: reasonOf(error, 'The surface could not be measured.'), missing: meshes.exact(object.version_id) ? null : object });
+      follow(meshes);
+    }
+    return known;
   } finally {
     running.delete(key);
   }
@@ -184,6 +207,10 @@ export interface Resection {
   unknown?: string;
   /** A volume was measured here, and the server gives none for that surface */
   onlyHere?: boolean;
+  /** A volume lacks because its surface is open */
+  open?: boolean;
+  /** Surfaces that have to be measured for figures that lack */
+  lacking?: Placed[];
 }
 /** Said with original and extent of a tumor that is marked as `replaced`, and with the figures of such a plan in the comparison. */
 export const REPLACED_NOTICE = 'The first step of this plan shows another tumor surface than the case has now. Original and extent of resection refer to the surface in the first step.';
@@ -193,6 +220,8 @@ export const SIMULATED_START_NOTICE = 'This plan starts with a model of a simula
 export const OVERLAP_NOTICE = 'Parts of this tumor surface overlap or are inside out. Its volumes are not exact, and neither is the extent of resection.';
 /** Said with original, residual and extent of a tumor that is marked as `onlyHere`. */
 export const ONLY_HERE_NOTICE = 'Parts of this tumor surface share edges. Its volumes were measured here. The report and the comparison of plans give no extent of resection for it. “Rebuild closed” makes one closed surface of its parts.';
+/** Said with a tumor of which the original, the residual or both lack because of an open surface. */
+export const OPEN_NOTICE = 'A surface of this tumor is open, and an open surface has no volume. “Fill holes” closes it.';
 /** Said with original, residual and extent of a tumor that was resized by hand. */
 export const RESIZED_NOTICE = 'This tumor was resized by hand, which is no resection. Original and residual volume are given in the size that was reconstructed.';
 /** Whether figures of a tumor leave out that somebody has resized it by hand: in the step, or before an operation. */
@@ -213,19 +242,24 @@ export function shareGone(original: number, residual: number): number {
  */
 export function resections(data: PlanData, stage: PlanStage, sizes: Record<string, Size>): { rows: Resection[]; needed: Placed[] } & Pick<ReturnType<typeof tumorsLeft>, 'unread' | 'leftOut'> {
   const needed: Placed[] = [];
-  const sized = ({ object }: Part): Size | null => {
+  const sized = ({ object }: Part, lacking: Placed[]): Size | null => {
     const reconstructed = { ...object, transform: IDENTITY };
     const size = sizeOf(reconstructed, sizes);
-    if (!isComplete(size)) needed.push(reconstructed);
+    if (!isComplete(size)) {
+      needed.push(reconstructed);
+      if (size?.volumeMm3 == null) lacking.push(reconstructed);
+    }
     return size;
   };
   const { groups, unread, leftOut } = tumorsLeft(data, stage, useCase.getState().meshes);
   const rows = groups.map((group): Resection => {
     const { tumors: [tumor, ...others], start, left, why } = group;
-    const [began, remain] = [start, left].map((parts) => parts && parts.map((part) => ({ size: sized(part), scale: part.scale })));
+    const lacking: Placed[] = [];
+    const [began, remain] = [start, left].map((parts) => parts && parts.map((part) => ({ size: sized(part, lacking), scale: part.scale })));
     const total = (parts: typeof began): number | null =>
       parts && parts.reduce<number | null>((sum, { size, scale }) => (sum === null || size?.volumeMm3 == null ? null : sum + size.volumeMm3 / scale), 0);
     const [originalMm3, residualMm3] = [total(began), total(remain)];
+    const measured = [...(began ?? []), ...(remain ?? [])].flatMap(({ size }) => size ?? []);
     const first = (meshId: string) => data.stages[0].objects.find((o) => o.mesh_id === meshId);
     return {
       meshId: tumor.id, joined: others.length ? others.map((mesh) => mesh.id) : undefined, name: nameOf(group), color: first(tumor.id)?.color ?? tumor.color,
@@ -234,9 +268,11 @@ export function resections(data: PlanData, stage: PlanStage, sizes: Record<strin
         const [shown, current] = [first(id), baseVersion(id)];
         return !!shown && current !== null && finalId(current) !== finalId(shown.version_id);
       }),
-      overlapping: [...(began ?? []), ...(remain ?? [])].some(({ size }) => size && isInexact(size)),
+      overlapping: measured.some(isInexact),
       ...(why ? { unknown: why } : isResized(group) && { resized: RESIZED_NOTICE }),
-      ...([...(began ?? []), ...(remain ?? [])].some(({ size }) => size?.onlyHere) && { onlyHere: true }),
+      ...(measured.some(({ onlyHere }) => onlyHere) && { onlyHere: true }),
+      ...(measured.some((size) => isComplete(size) && size.volumeMm3 === null) && { open: true }),
+      ...(lacking.length > 0 && { lacking }),
     };
   });
   return { rows, needed, unread, leftOut };

@@ -131,6 +131,8 @@ export interface LayerMap {
   end: Float32Array;
   /** 1 where that surface was found, 0 where the layer is open already and the radius is that of the neighborhood */
   found: Record<Side, Float32Array>;
+  /** Grid points where the layer is open and something else of the same structure lies below it, with the height where that begins. No cut of the layer reaches it. */
+  below: ReadonlyMap<number, number>;
   /** Whether that surface of the layer is there, looked up at this very place */
   has(side: Side, u: number, v: number): boolean;
   /** Share of the grid points around the outline where the layer was found */
@@ -143,8 +145,12 @@ export interface LayerOptions {
   maxDepthMm: number;
   /** Uses this constant thickness from the outer surface instead of the layer's own */
   thicknessMm?: number;
+  /** The layer is a wall this thick around a narrow sac, such as the dural one */
+  wallMm?: number;
   /** The layer ends where this structure begins, e.g. the scalp at the skull */
   floor?: MeshData;
+  /** The line lies on another layer above this one: its height does not tell where this one is */
+  lineAbove?: boolean;
   stepMm?: number;
   /** The map reaches as far beyond these points as beyond the outline */
   beside?: Vec3[];
@@ -152,10 +158,68 @@ export interface LayerOptions {
   base?: Vec3[];
 }
 
-/** How a ray passes the layer: the radius of each surface and its normal there, null where the layer is given another limit; `end` as in the map */
-interface Passage { outer: number; inner: number; end: number; normals: Record<Side, Vec3 | null> }
+/**
+ * How a ray passes the layer: the radius of each surface and its normal there, null where the layer is given another limit; `end` as in the map.
+ * `lower`: how far below the height of the line
+ */
+interface Passage { outer: number; inner: number; end: number; lower: number; normals: Record<Side, Vec3 | null> }
 /** Around a place this far, the surfaces of the layer tell the wall of a cut */
 const AROUND_MM = 6;
+/** Less than half the width of a dural sac */
+export const WITHIN_SAC_MM = 6;
+
+/** Where the surface of a layer goes on, a ray meets it as near as this to the plane in which the ray beside it has met it, in mm */
+const JUMP_MM = 4;
+/** What ends this far below the layer is not what an earlier cut has left of it */
+const LEFT_MM = 1;
+/** Where the layer is thicker than this many times its usual thickness, something else hangs on it */
+const THICKER = 1.5;
+/** The grid points where only something below the layer was met, with its height, and whether a ray near a grid point has met it */
+interface Below { at: Map<number, number>; has(passage: Passage, at: number): boolean }
+/**
+ * Something else that lies below the layer and is seen through an earlier opening, such as the sphenoid wing: at the edge of the
+ * opening the surface jumps down to it, and it lies below the inner surface that the layer has there.
+ * `onLayer`: places where the layer is known to be, with its height, if anything tells that
+ */
+function belowLayer(met: (Passage | null)[], { nu, nv, direction }: { nu: number; nv: number; direction(at: number): Vec3 }, onLayer: { at: number; r: number }[] | null): Below | null {
+  if (!onLayer) return null;
+  const directions = met.map((_, at) => direction(at));
+  const beside = (at: number): number[] => {
+    const [i, j] = [at % nu, Math.floor(at / nu)];
+    return [-1, 0, 1].flatMap((dj) => [-1, 0, 1].map((di) => [i + di, j + dj])).filter(([a, b]) => a >= 0 && a < nu && b >= 0 && b < nv).map(([a, b]) => a + b * nu);
+  };
+  /** How far the surface at `b` lies from the plane of the surface at `a`, along the ray */
+  const off = (a: number, b: number): number => {
+    const normal = met[a]!.normals.outer!;
+    const slope = dot(directions[b], normal);
+    return slope > 0.05 ? Math.abs((met[a]!.outer * dot(directions[a], normal)) / slope - met[b]!.outer) : Infinity;
+  };
+  const goesOn = (a: number, b: number): boolean => {
+    const upper = met[a]!.outer > met[b]!.outer ? met[a]! : met[b]!;
+    const most = Math.min(JUMP_MM, Math.max(1, (upper.outer - upper.inner) / 2));
+    return off(a, b) < most && off(b, a) < most;
+  };
+  const reached = new Set(onLayer.flatMap(({ at, r }) => beside(at).filter((near) => met[near] && Math.abs(met[near].outer - r) < JUMP_MM)));
+  for (const at of reached) for (const next of beside(at)) if (met[next] && !reached.has(next) && goesOn(at, next)) reached.add(next);
+  // An outline that lies wholly over an opening: what is met below its height is not the layer.
+  const those = (which: (passage: Passage, at: number) => boolean) => new Map(met.flatMap((passage, at): [number, number][] => (passage && which(passage, at) ? [[at, passage.outer]] : [])));
+  if (!reached.size) return { at: those((passage) => passage.lower > JUMP_MM), has: (passage) => passage.lower > JUMP_MM };
+  if (met.every((passage, at) => !passage || reached.has(at))) return null;
+
+  // Each surface of the layer, and over an opening its level around it. The wall of a cut is none.
+  const level = (side: Side): Float32Array => {
+    const field = Float32Array.from(met, (passage, at) => (passage && reached.has(at) && Math.abs(dot(passage.normals[side] ?? directions[at], directions[at])) > 0.5 ? passage[side] : NaN));
+    fillGaps(field, nu, nv);
+    return field;
+  };
+  const [outer, inner] = [level('outer'), level('inner')];
+  const thickness = [...reached].map((at) => outer[at] - inner[at]).sort((a, b) => a - b)[reached.size >> 1];
+  const lowest = inner.map((r, at) => Math.max(r, outer[at] - THICKER * thickness));
+  const isBelow = (passage: Passage, at: number): boolean => passage.outer < lowest[at] + LEFT_MM && passage.inner < lowest[at] - LEFT_MM;
+  const others = those((passage, at) => !reached.has(at) && isBelow(passage, at));
+  const near = new Set([...others.keys()].flatMap(beside));
+  return others.size ? { at: others, has: (passage, at) => near.has(at) && isBelow(passage, at) } : null;
+}
 
 /**
  * Measures the layer that carries the outline by casting rays from the apex. Where a ray misses
@@ -180,7 +244,8 @@ export function measureLayer(mesh: MeshData, chart: Chart, outline: Vec3[], opti
   const nv = Math.ceil((hi[1] - lo[1]) / step) + 1;
   // How far from the height of the outline the layer is looked for. The point below the outline lies deep under a flat surface; the
   // floor of an earlier cut in a filled body, which is as far down as a cut goes, is not the surface of the layer for that.
-  const tolerance = Math.max(20, Math.min(chart.radius * 0.25, options.maxDepthMm * 0.8));
+  // Through an opening of a sac, its opposite wall is no more than the width of the sac away.
+  const tolerance = options.wallMm ? WITHIN_SAC_MM : Math.max(20, Math.min(chart.radius * 0.25, options.maxDepthMm * 0.8));
   /** Null where a ray does not meet the layer */
   const pass = (u: number, v: number): Passage | null => {
     // Radius expected from the points on the surface, weighted by closeness.
@@ -210,9 +275,12 @@ export function measureLayer(mesh: MeshData, chart: Chart, outline: Vec3[], opti
     const end = bottom;
     const least = Math.max(top - (options.thicknessMm ?? options.maxDepthMm), 0.5);
     if (options.thicknessMm !== undefined || bottom < least) [bottom, entry] = [least, null];
-    return { outer: top, inner: bottom, end, normals: { outer: faceNormal(mesh, face), inner: entry === null ? null : faceNormal(mesh, entry) } };
+    return { outer: top, inner: bottom, end, lower: expected - top, normals: { outer: faceNormal(mesh, face), inner: entry === null ? null : faceNormal(mesh, entry) } };
   };
-  const passages = Array.from({ length: nu * nv }, (_, at) => pass(lo[0] + (at % nu) * step, lo[1] + Math.floor(at / nu) * step));
+  const met = Array.from({ length: nu * nv }, (_, at) => pass(lo[0] + (at % nu) * step, lo[1] + Math.floor(at / nu) * step));
+  const nearest = (u: number, v: number): number => Math.min(nu - 1, Math.max(0, Math.round((u - lo[0]) / step))) + Math.min(nv - 1, Math.max(0, Math.round((v - lo[1]) / step))) * nu;
+  const below = belowLayer(met, { nu, nv, direction: (at) => directionAt(chart, lo[0] + (at % nu) * step, lo[1] + Math.floor(at / nu) * step) }, options.lineAbove ? null : onSurface.map((p) => ({ at: nearest(p.u, p.v), r: p.r })));
+  const passages = met.map((passage, at) => (below?.at.has(at) ? null : passage));
   const count = passages.filter(Boolean).length;
   // The base of a flap does not tell whether the outline lies on the layer.
   const nearby = passages.filter((_, at) => [at % nu, Math.floor(at / nu)].every((i, c) => lo[c] + i * step > near.lo[c] - step && lo[c] + i * step < near.hi[c] + step));
@@ -245,7 +313,6 @@ export function measureLayer(mesh: MeshData, chart: Chart, outline: Vec3[], opti
     const mean = normal && facing(side, at);
     return !!mean && dot(normal, normalize(mean, normal)) <= 0.5;
   };
-  const nearest = (u: number, v: number): number => Math.min(nu - 1, Math.max(0, Math.round((u - lo[0]) / step))) + Math.min(nv - 1, Math.max(0, Math.round((v - lo[1]) / step))) * nu;
   const measured = (side: Side) => {
     // Where nothing but walls is left of the layer, they are its surface.
     const walls = passages.some((passage, at) => passage && !onWall(passage, side, at));
@@ -254,15 +321,21 @@ export function measureLayer(mesh: MeshData, chart: Chart, outline: Vec3[], opti
     const radii = (of: Side | 'end'): Float32Array => {
       const field = Float32Array.from(passages, (passage, at) => (found[at] ? passage![of] : NaN));
       if (count) fillGaps(field, nu, nv);
+      // No cut reaches what lies below, also where the layer beside the opening goes deeper than that begins.
+      if (of !== 'outer') for (const [at, top] of below?.at ?? []) field[at] = Math.max(field[at], top + LEFT_MM);
       return field;
     };
-    return { radii, found, has: (u: number, v: number) => counts(pass(u, v), nearest(u, v)) };
+    const has = (u: number, v: number): boolean => {
+      const [passage, at] = [pass(u, v), nearest(u, v)];
+      return counts(passage && below?.has(passage, at) ? null : passage, at);
+    };
+    return { radii, found, has };
   };
   const sides = { outer: measured('outer'), inner: measured('inner') };
   return {
     chart, u0: lo[0], v0: lo[1], step, nu, nv, outer: sides.outer.radii('outer'), inner: sides.inner.radii('inner'), end: sides.inner.radii('end'),
     found: { outer: sides.outer.found, inner: sides.inner.found },
-    has: (side, u, v) => sides[side].has(u, v), coverage: nearby.filter(Boolean).length / nearby.length,
+    below: below?.at ?? new Map<number, number>(), has: (side, u, v) => sides[side].has(u, v), coverage: nearby.filter(Boolean).length / nearby.length,
   };
 }
 
@@ -334,6 +407,19 @@ function openedBy(cuts: Covered[]): (u: number, v: number) => boolean {
   return (u, v) => bounded.some(({ shape, reaches, u0, u1, v0, v1 }) => u >= u0 && u <= u1 && v >= v0 && v <= v1 && insideShape(shape, u, v) && (!reaches || reaches(u, v)));
 }
 
+/** Inside the cuts, where something else of the structure lies below the layer, in mm² */
+export function areaBelow({ below, u0, v0, nu, step }: LayerMap, cuts: Covered[]): number {
+  const covered = openedBy(cuts);
+  return [...below.keys()].filter((at) => covered(u0 + (at % nu) * step, v0 + Math.floor(at / nu) * step)).length * step ** 2;
+}
+
+/** Whether a surface of the layer is at a place, and not open */
+export function isThere(map: LayerMap, side: Side, u: number, v: number): boolean {
+  const found = sampleLayer(map, map.found[side], u, v);
+  // Between a place where the layer was found and one where it was not, its edge can be anywhere.
+  return found > 0.999 || (found > 0.001 && map.has(side, u, v));
+}
+
 /** At the edge of a shape a cell is looked at in this many parts each way */
 const PARTS = 5;
 /**
@@ -345,12 +431,7 @@ export function openingArea(map: LayerMap, cuts: Covered[], side: Side = 'outer'
   const h = map.step / 2;
   const [nx, ny] = [2 * (map.nu - 1), 2 * (map.nv - 1)];
   const [inside, before] = [openedBy(cuts), openedBy(opened?.before ?? [])];
-  const there = (u: number, v: number): boolean => {
-    const found = sampleLayer(map, map.found[side], u, v);
-    // Between a place where the layer was found and one where it was not, its edge can be anywhere.
-    return found > 0.999 || (found > 0.001 && map.has(side, u, v));
-  };
-  const counts = (u: number, v: number): boolean => inside(u, v) && (!opened || (!before(u, v) && there(u, v)));
+  const counts = (u: number, v: number): boolean => inside(u, v) && (!opened || (!before(u, v) && isThere(map, side, u, v)));
   const row = (j: number): number[] => Array.from({ length: nx + 1 }, (_, i) => (counts(map.u0 + i * h, map.v0 + j * h) ? 1 : 0));
   /** Share of a cell that counts, from its lower left corner */
   const share = (u: number, v: number): number => {

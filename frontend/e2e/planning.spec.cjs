@@ -76,6 +76,43 @@ test('segmentations are reviewed, restored, exported and deleted', async ({ page
   await expect(page.getByRole('tab', { name: /Segmentation 0/ })).toBeVisible();
 });
 
+test('edits of a mask that somebody else has changed meanwhile become a new segmentation', async ({ page, request }) => {
+  const user = await createAccount(request, person('Ada Winther'));
+  await openCases(page, user);
+  const { address, series, call } = await createCaseWithImages(page, { name: `Two editors ${run}`, region: 'Cranial' });
+  const lesion = await drawBall(call, address, series, { name: 'Lesion', structure: 'tumor', center: [28, 28, 28], radius: 5 });
+  await page.goto(`${address}/workstation`);
+  await page.getByRole('radio', { name: 'Segment', exact: true }).click();
+  const row = page.getByRole('button', { name: 'Hide Lesion', exact: true }).last().locator('xpath=..');
+  await row.getByText('Lesion', { exact: true }).click();
+  await page.getByRole('toolbar', { name: 'Tools' }).getByRole('button', { name: 'Brush', exact: true }).click();
+  await expect(row).toContainText(/mL/);
+
+  // Stored elsewhere while this window still shows the version before.
+  const other = await paintBall(call, series, lesion, { center: [28, 28, 28], radius: 8, note: 'Margin added' });
+  const view = await page.getByRole('region', { name: 'Axial view' }).boundingBox();
+  const shown = await row.innerText();
+  await expect(async () => {
+    await page.mouse.move(view.x + view.width * 0.3, view.y + view.height * 0.4);
+    await page.mouse.down();
+    await page.mouse.move(view.x + view.width * 0.4, view.y + view.height * 0.45, { steps: 6 });
+    await page.mouse.up();
+    await expect(row).not.toHaveText(shown, { timeout: 5000 }); // not before the mask has arrived
+  }).toPass({ timeout: 60_000 });
+  await expect(page.getByText('Your edits are not stored')).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Keep as new segmentation' }).click();
+  await expect(page.getByText(/^Your version is stored as/)).toBeVisible({ timeout: 60_000 });
+
+  const stored = await call('GET', `${address}/segmentations`);
+  expect(stored).toHaveLength(2);
+  const first = stored.find((entry) => entry.id === lesion.id);
+  const kept = stored.find((entry) => entry.id !== lesion.id);
+  expect([first.version, first.volume_ml]).toEqual([other.version, other.volume_ml]);
+  expect(kept.volume_ml).toBeGreaterThan(lesion.volume_ml);
+  expect(kept.volume_ml).toBeLessThan(other.volume_ml);
+  expect(kept.structure).toBe('tumor');
+});
+
 test('a corrected model keeps its original, and both can be exported', async ({ page, request }) => {
   const user = await createAccount(request, person('Omar Reyes'));
   await openCases(page, user);
