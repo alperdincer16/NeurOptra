@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/ui';
 import type { Matrix4Elements, Mesh, Vec3 } from '@/lib/api/types';
@@ -8,15 +9,15 @@ import { dist, dot, IDENTITY, normalize, sub, translation } from '@/lib/vec';
 import { live } from '../engine/live';
 import { session } from '../session';
 import { useCase } from '../state/case';
-import { useCut } from '../state/cut';
-import { setSelection, useEdit } from '../state/edit';
+import { cancelCut, previewCut, useCut } from '../state/cut';
+import { editable, setSelection, useEdit } from '../state/edit';
 import { addStep, openBench, place, scenePane, shownIn, showStep, structure } from '../state/edit.fixtures';
 import { setLocked } from '../state/objects';
 import { useBusy } from '../state/operations';
 import { applyIds, changeStage, currentStage, planData, redo, undo, usePlan } from '../state/plan';
 import { setOptions } from '../state/tool-options';
 import { setView } from '../state/view';
-import { depthRange, transformBy, transformFrame, worldCopy } from './edit';
+import { depthRange, moveShape, showShape, transformBy, transformFrame, worldCopy } from './edit';
 import { toolById } from './types';
 
 vi.mock('../session', async (original) => {
@@ -501,6 +502,41 @@ describe('cutting out what was drawn around', () => {
     // The parts are in the coordinates of the structure: half of the cube as it was made.
     expect(enclosedVolume(pending!.a)! / 12 ** 3).toBeCloseTo(0.5, 2);
     expect(enclosedVolume(pending!.b)! / 12 ** 3).toBeCloseTo(0.5, 2);
+  });
+});
+
+describe('what is drawn beside a structure that was moved', () => {
+  /** Where an object is on the screen. The renderer brings only those up to date that say that they were moved. */
+  const drawnAt = (object: THREE.Object3D): number[] => {
+    new THREE.Scene().add(object).updateMatrixWorld();
+    return object.matrixWorld.toArray();
+  };
+  const aside = translation([40, 0, 0]);
+
+  it('lies where the structure is: the selection, and both parts of a cut before it is applied', async () => {
+    await openBench({ tumor: icosphere(10, 8) });
+    setView({ mode: 'edit' });
+    place(currentStage().id, 'tumor', { transform: aside });
+    setSelection(currentStage().objects[0], { mode: 'face', elements: Uint32Array.of(0, 1, 2) });
+    expect(drawnAt(live.selection!)).toEqual(aside);
+
+    await previewCut('tumor', { a: icosphere(9, 8), b: icosphere(4, 8) }, editable()!.start);
+    const parts = [...live.solids.values(), ...live.glass.values()];
+    expect(parts.map(drawnAt)).toEqual([aside, aside]);
+    cancelCut();
+  });
+
+  it('lies where the shape of a cut was set, and has its size', async () => {
+    await openBench({ tumor: icosphere(10, 8) });
+    const matrix: Matrix4Elements = [20, 0, 0, 0, 0, 10, 0, 0, 0, 0, 5, 0, 3, 4, 5, 1];
+    useCut.setState({ shape: { meshId: 'tumor', matrix } });
+    await showShape();
+    expect(drawnAt(live.glass.get('cutter')!)).toEqual(matrix);
+    moveShape(translation([7, 0, 0]));
+    await vi.waitFor(() => expect(drawnAt(live.glass.get('cutter')!)).toEqual(translation([7, 0, 0])));
+    useCut.setState({ shape: null });
+    await showShape();
+    expect(live.glass.get('cutter')).toBeUndefined();
   });
 });
 

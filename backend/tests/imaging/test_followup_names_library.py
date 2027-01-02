@@ -200,6 +200,12 @@ def test_a_long_text_beside_an_image_does_not_stall_the_import(tmp_path: Path, l
         ("TOF veno sat art", "MRV"),
         ("AX 2D TOF INF SAT VEINS", "MRV"),
         ("2D TOF venous sat inf", "MRV"),
+        ("TOF neck sat veins", "MRA"),
+        ("TOF COW sat veins", "MRA"),
+        ("TOF venous sat neck", "MRA"),
+        ("TOF venous sat MIP", "MRA"),
+        ("TOF venous sat band", "MRA"),
+        ("2D TOF neck inf sat veins", "MRV"),
         ("TOF vein of Galen", "MRA"),  # a malformation with this name, shown with its arteries
         ("TOF_3D", "MRA"),
         ("MRAHead", "MRA"),

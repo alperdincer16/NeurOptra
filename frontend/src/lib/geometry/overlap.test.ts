@@ -31,6 +31,26 @@ describe('the volume of a surface', () => {
     }
   });
 
+  /** A cube of 20 mm with a square shaft of 10 mm from its top, which can be deeper than the cube. */
+  const pushedIn = (depth: number): MeshData => {
+    const square = (low: number, high: number, z: number) => [[low, low, z], [high, low, z], [high, high, z], [low, high, z]];
+    const faces = [[0, 2, 1], [0, 3, 2], [12, 13, 14], [12, 14, 15]];
+    for (const k of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
+      const next = k % 4 === 3 ? k - 3 : k + 1;
+      faces.push([k, next, next + 4], [k, next + 4, k + 4]);
+    }
+    return {
+      positions: Float32Array.from([...square(0, 20, 0), ...square(0, 20, 20), ...square(5, 15, 20), ...square(5, 15, 20 - depth)].flat()),
+      indices: Uint32Array.from(faces.flat()),
+    };
+  };
+  it.each([[30, 6000, 5000], [120, 10_000, 4000]])('is the space inside one part that runs into itself: a shaft %i mm deep', (depth, space, total) => {
+    const mesh = pushedIn(depth);
+    expect(Math.abs(signedVolume(mesh))).toBeCloseTo(total, 3);
+    expect(meshQuality(mesh)).toMatchObject({ components: 1, watertight: true, misorientedEdges: 0 });
+    for (const surface of [mesh, flipped(mesh)]) expect(measureMesh(surface).volumeMm3! / space).toBeCloseTo(1, 2);
+  });
+
   it('lacks a part that is inside out twice, and says so', () => {
     const turned = mergeMeshes([cube, translated(cube, [60, 0, 0]), flipped(translated(cube, [30, 0, 0]))]);
     const wrong = { volumeMm3: expect.closeTo(8000, 6) as number, overlapMm3: expect.closeTo(-16_000, 6) as number };

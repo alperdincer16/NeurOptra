@@ -100,6 +100,61 @@ def test_the_volume_is_the_space_inside_the_surface(space, parts):
         assert metrics.extra["overlap_mm3"] == pytest.approx(total - space, rel=5e-3)
 
 
+def pipe(*path: tuple[float, float]) -> MeshGeometry:
+    """One closed part: a square of 4 mm that runs along a path in a plane, with a point at every corner."""
+    along = np.diff(np.array(path, dtype=float), axis=0)
+    along /= np.linalg.norm(along, axis=1)[:, None]
+    aside = np.stack([-along[:, 1], along[:, 0]], axis=1)
+    first, second = np.vstack([aside[:1], aside]), np.vstack([aside, aside[-1:]])
+    corner = (first + second) / (1 + np.sum(first * second, axis=1))[:, None]  # the two sides meet there
+    rings = [
+        (*(point + 2 * a * out), 2 * b)
+        for point, out in zip(np.array(path, dtype=float), corner, strict=True)
+        for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+    ]
+    last = 4 * (len(path) - 1)
+    faces = [(0, 1, 2), (0, 2, 3), (last, last + 2, last + 1), (last, last + 3, last + 2)]
+    for start in range(0, last, 4):
+        for k in range(4):
+            a, b = start + k, start + (k + 1) % 4
+            faces += [(a, a + 4, b), (b, a + 4, b + 4)]
+    return topology.as_geometry(np.array(rings), np.array(faces))
+
+
+def pushed_in(depth: float) -> MeshGeometry:
+    """One closed part: a cube of 20 mm with a square shaft of 10 mm from its top, also one deeper than it."""
+    outer = [(x, y, z) for z in (0, 20) for x, y in ((0, 0), (20, 0), (20, 20), (0, 20))]
+    inner = [(x, y, z) for z in (20, 20 - depth) for x, y in ((5, 5), (15, 5), (15, 15), (5, 15))]
+    faces = [(0, 2, 1), (0, 3, 2), (12, 13, 14), (12, 14, 15)]
+    for k in range(4):
+        n = (k + 1) % 4
+        faces += [(k, n, n + 4), (k, n + 4, k + 4)]  # the sides of the cube
+        faces += [(k + 4, n + 4, n + 8), (k + 4, n + 8, k + 8)]  # its top around the shaft
+        faces += [(k + 8, n + 8, n + 12), (k + 8, n + 12, k + 12)]  # the sides of the shaft
+    return topology.as_geometry(np.array(outer + inner, dtype=float), np.array(faces))
+
+
+# overlap.test.ts of the workstation has the last two as well
+INTO_ITSELF = {
+    "a pipe that crosses itself": (1856, 1920, pipe((0, 0), (40, 0), (40, 20), (20, 20), (20, -20))),
+    "a shaft that leaves the cube": (6000, 5000, pushed_in(30)),
+    # The most of it encloses what the shaft has below the cube. That is then the inside
+    "a shaft much deeper than the cube": (10_000, 4000, pushed_in(120)),
+}
+
+
+@pytest.mark.parametrize(("space", "total", "geometry"), INTO_ITSELF.values(), ids=INTO_ITSELF)
+def test_a_single_part_that_runs_into_itself_has_the_space_inside_it(space, total, geometry):
+    """The browser gave that, and after the surface was stored the other figure stood there."""
+    assert topology.measure(geometry).volume_mm3 == pytest.approx(total, rel=1e-6)
+    for faces in (geometry.faces, geometry.faces[:, ::-1]):
+        metrics = mesh_metrics(MeshGeometry(geometry.vertices, faces))
+        assert metrics.components == 1
+        assert metrics.volume_mm3 == pytest.approx(space, rel=2e-3)
+        assert metrics.extra["overlap_mm3"] == pytest.approx(total - space, rel=1e-2)
+    assert "overlap_mm3" not in mesh_metrics(pushed_in(15)).extra
+
+
 def test_what_a_part_that_is_inside_out_takes_off_is_not_added_again():
     """The browser says so next to the volume, and Repair turns the part. No cavity is made up from it."""
     turned = together(cube(20), cube(20, 60), cube(20, 30, True))
@@ -157,14 +212,21 @@ def test_parts_that_share_nothing_are_not_said_to_overlap(solids):
     assert metrics.volume_mm3 == topology.measure(geometry).volume_mm3
 
 
-def test_nothing_is_searched_where_no_parts_can_meet(monkeypatch):
-    """Most surfaces have one part, or parts beside each other."""
-    monkeypatch.setattr(overlap.raster, "ways_through", None)
+def test_nothing_more_is_searched_where_no_parts_can_meet(monkeypatch):
+    """Most surfaces have one part, or parts beside each other: the rays go through them once."""
+    times = []
+    ways = overlap.raster.ways_through
+    monkeypatch.setattr(overlap.raster, "ways_through", lambda *about: times.append(1) or ways(*about))
     for solids in (APART["one part"], APART["apart"]):
         assert mesh_metrics(surface(*solids)).volume_mm3 > 0
+    assert len(times) == 2
     # An open surface has no volume
     opened = surface(*SHARING["two balls"])
     assert mesh_metrics(MeshGeometry(opened.vertices, opened.faces[1:])).volume_mm3 is None
+    assert len(times) == 2
+    # Where the whole has too many triangles for that, parts that cannot meet are taken as they are
+    monkeypatch.setattr(overlap, "_PAIRS", 0)
+    assert "overlap_mm3" not in mesh_metrics(surface(*APART["apart"])).extra
 
 
 def test_very_many_parts_are_searched_as_a_whole(monkeypatch):

@@ -6,7 +6,7 @@ import type { MeshData } from '@/lib/geometry/mesh';
 import { mergeMeshes } from '@/lib/geometry/parts';
 import { box, icosphere } from '@/lib/geometry/testing/shapes';
 import { openLayer } from '@/lib/surgery/open';
-import { lerp, norm, normalize, scale } from '@/lib/vec';
+import { add, cross, dot, lerp, norm, normalize, perpendicular, scale, sub } from '@/lib/vec';
 import { openBench, structure } from '../state/edit.fixtures';
 import { follow, patch } from './surface-path';
 
@@ -186,6 +186,49 @@ describe('what an outline encloses', () => {
     await expectAcross({ positions, indices }, ring(2, 90, 24), 'ring', 'around the tube');
   }, 60_000);
 
+  /** A ball with rounded bumps of about this height and as far apart as `wave`, and how far from its middle that surface lies */
+  const uneven = (ball: MeshData, radius: number, bump: number, wave: number): { mesh: MeshData; at: (way: Vec3) => Vec3 } => {
+    const waves = Array.from({ length: 12 }, (_, i): [Vec3, number] => { const z = 1 - (2 * i + 1) / 12; const r = Math.sqrt(1 - z * z); return [scale([r * Math.cos(i * 2.4), r * Math.sin(i * 2.4), z], (2 * Math.PI * radius) / wave), i * 2.9]; });
+    const at = (way: Vec3): Vec3 => scale(way, radius + (bump * waves.reduce((sum, [k, phase]) => sum + Math.cos(dot(k, way) + phase), 0)) / Math.sqrt(6));
+    const points = Array.from({ length: ball.positions.length / 3 }, (_, i) => at(normalize([0, 1, 2].map((k) => ball.positions[i * 3 + k]) as Vec3)));
+    return { mesh: { positions: Float32Array.from(points.flat()), indices: ball.indices }, at };
+  };
+  /** An outline this many degrees around an axis, and the area in cm² of the part with that axis or of the rest, whichever is smaller */
+  const aroundAxis = ({ mesh, at }: ReturnType<typeof uneven>, axis: Vec3, degrees: number): [Vec3[], number] => {
+    const x = perpendicular(axis);
+    const y = cross(axis, x);
+    const outline = ring(1, degrees, 24).map(([u, v, w]) => at(normalize(add(add(scale(x, u), scale(y, v)), scale(axis, w)))));
+    let [part, rest] = [0, 0];
+    for (let f = 0; f < mesh.indices.length; f += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => { const i = mesh.indices[f + k] * 3; return [mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2]] as Vec3; });
+      const within = [a, b, c].filter((p) => dot(normalize(p), axis) > Math.cos((degrees * Math.PI) / 180)).length / 3;
+      const area = norm(cross(sub(b, a), sub(c, a))) / 200;
+      part += within * area;
+      rest += (1 - within) * area;
+    }
+    return [outline, Math.min(part, rest)];
+  };
+  const AXES: Vec3[] = [[0, 0, 1], [1, 0, 0.2], [-0.3, 1, 0.1], [0.5, -0.6, 0.7]].map((way) => normalize(way as Vec3));
+
+  it('is the smaller part of an uneven tumor or skull up to its widest place, where bumps hang over the outline', async () => {
+    const tumor = uneven(icosphere(1, 36), 20, 2.2, 16);
+    for (const degrees of [60, 75, 80, 85, 90]) for (const [i, axis] of AXES.entries()) await expectArea(tumor.mesh, ...aroundAxis(tumor, axis, degrees), `tumor, ${degrees} degrees around axis ${i}`, 'tumor');
+    const outside = uneven(icosphere(1, 60), 75, 0.6, 9);
+    const inside = icosphere(69, 30);
+    const skull = mergeMeshes([outside.mesh, { positions: inside.positions, indices: inside.indices.toReversed() }]);
+    for (const degrees of [70, 80, 90]) await expectArea(skull, ...aroundAxis(outside, AXES[degrees / 10 - 7], degrees), `skull, ${degrees} degrees`);
+  }, 120_000);
+
+  it('has none around a part that goes on like a tube, however uneven that is', async () => {
+    const tube = await engine.toolMesh({ kind: 'capsule', a: [0, 0, -30], b: [0, 0, 30], radius: 3 });
+    const fine = (await engine.remesh(tube, { edgeLengthMm: 1 })).mesh;
+    for (const bump of [0, 0.15]) {
+      const at = ([x, y, z]: Vec3): Vec3 => { const more = 1 + bump * Math.sin(z * 1.3) * Math.cos(2 * Math.atan2(y, x)); return [x * more, y * more, z]; };
+      const mesh = { ...fine, positions: Float32Array.from(Array.from({ length: fine.positions.length / 3 }, (_, i) => at([fine.positions[i * 3], fine.positions[i * 3 + 1], fine.positions[i * 3 + 2]])).flat()) };
+      for (const z of [-12, 1, 9]) for (const tissue of ['arteries', 'brain']) await expectAcross(mesh, ring(3, 90, 16).map(([x, y]) => at([x, y, z])), 'ring', `tube with bumps of ${bump * 3} mm at ${z} mm, ${tissue}`, tissue);
+    }
+  }, 60_000);
+
   it('has none around the neck of a dome, where the structure goes on beyond the outline', async () => {
     const vessel = await engine.toolMesh({ kind: 'capsule', a: [-25, 0, 0], b: [25, 0, 0], radius: 2.5 });
     for (const center of [7, 8]) {
@@ -197,6 +240,13 @@ describe('what an outline encloses', () => {
     // A dome of 20 mm on a vessel of 4 mm: only where the vessel leaves it does something lie above the outline
     const wide = await engine.boolean(icosphere(10, 18, [0, 0, 11]), await engine.toolMesh({ kind: 'capsule', a: [-25, 0, 0], b: [25, 0, 0], radius: 2 }), 'union');
     for (const z of [3, 6]) await expectAcross(wide, ring(Math.sqrt(100 - (z - 11) ** 2), 90, 16).map(([x, y]): Vec3 => [x, y, z]), 'ring', `wide neck at ${z} mm`, 'arteries');
+    // On brain as well, where gyri hang over an outline, and also on a thin vessel or where little of the vessel is left
+    for (const [vesselMm, halfMm] of [[2, 25], [1, 25], [2, 12]]) {
+      const coarse = await engine.boolean(icosphere(10, 18, [0, 0, 11]), await engine.toolMesh({ kind: 'capsule', a: [-halfMm, 0, 0], b: [halfMm, 0, 0], radius: vesselMm }), 'union');
+      for (const mesh of [coarse, (await engine.remesh(coarse, { edgeLengthMm: 1 })).mesh]) for (const z of [3, 6, 8]) for (const tissue of ['arteries', 'brain']) {
+        await expectAcross(mesh, ring(Math.sqrt(100 - (z - 11) ** 2), 90, 16).map(([x, y]): Vec3 => [x, y, z]), 'ring', `neck at ${z} mm on ${halfMm} mm of a vessel of ${vesselMm} mm, ${tissue}`, tissue);
+      }
+    }
   }, 60_000);
 
   it('is not measured where the outline crosses itself, but a small loop at its end is cut off', async () => {

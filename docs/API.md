@@ -511,8 +511,9 @@ quality: object, deviation: {max_mm, mean_mm, tolerance_mm}|null, created_at, cr
 * `volume_ml` is null when the surface is not closed, and also when more than two triangles meet at an edge or
   neighboring triangles face different ways: `watertight` or `manifold` is false then. `quality.boundary_edges` is 0 where
   such a surface has no opening; reports then say that it has no volume, and otherwise that it is open. All metrics are
-  recomputed by the server. Space that parts of the surface share counts once. What cavities share is taken off once, and
-  what a cavity has outside of the surface is not taken off. `quality.overlap_mm3` says how much smaller this makes the
+  recomputed by the server. Space that parts of the surface share counts once, and so does space that one part fills twice
+  because it runs into itself. What cavities share is taken off once, and what a cavity has outside of the surface is not
+  taken off. `quality.overlap_mm3` says how much smaller this makes the
   volume than the sum over all parts, below 0 when the cavities make the larger part: an estimate, mostly less than 0.1 %
   off. It is missing when nothing was found, and null when it could not be measured. Then `volume_ml` may count that space
   more than once, and `quality.notes` says so. Solids that only share a point are parts of their own. Parts that are
@@ -604,10 +605,13 @@ the tumor is in no surface of the step, shown or hidden, although no operation h
 and the reason is. The same holds once a step has changed a tumor of which one of the surfaces that count has no
 `volume_ml`.
 
-An operation takes out what the surfaces had that it removed, except what another surface of its step still has. A `merge`
-takes out nothing. The operations up to the step count, and those of the steps that it was made from. A part of a tumor is
-accounted for if one surface or one such operation has all of it, or if all sides of a further cut are. For a surface
-without `tissue`, the operations of the plan tell which tumors it had.
+An operation takes out what the surfaces had that it removed, except what another surface of its step has at the end or
+had when the step began. A `merge` takes out nothing. A step begins with what the step in its `based_on` shows, as long as
+that one was not changed since; otherwise with the first `before_version_id` of each structure, and with what the step shows
+of the others. If a structure was exchanged by hand in that case, nothing tells which version it had at the start, and the
+operations of the step count as having taken nothing out. The operations up to the step count, and those of the steps that it
+was made from. A part of a tumor is accounted for if one surface or one such operation has all of it, or if all sides of a
+further cut are. For a surface without `tissue`, the operations of the plan tell which tumors it had.
 
 A model that was built from a mask of a simulated surface is no second tumor: it counts only in a plan whose first step
 shows no reconstructed one. Where it does not count, the workstation, the report and the table say so.

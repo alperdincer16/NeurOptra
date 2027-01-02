@@ -130,9 +130,20 @@ describe('closing a surface', () => {
     expect(said()).toEqual(['There are no holes. More than two triangles meet at some edges. Use Repair first.']);
     expect(shownIn(currentStage().id, 'tumor')!.version_id).toBe(before);
     await repair();
-    expect(toast.success).toHaveBeenCalledWith('Repair finished', { description: expect.stringMatching(/^Repaired: .*, 1 loose piece that enclosed nothing \(0\.01 cm²\)\. The surface moved by up to 1\.0 mm\.$/) as string });
+    expect(toast.success).toHaveBeenCalledWith('Repair finished', { description: expect.stringMatching(/^Repaired: .*, 1 loose piece that enclosed nothing \(0\.01 cm²\)\. The shape did not change\.$/) as string });
     const { volumeMm3 } = await session().geometry.measure(stored(currentStage().id, 'tumor'));
     expect(volumeMm3).toBeCloseTo(volume(ball), 1);
+  });
+
+  it('tells how far the surface moved without the pieces that are gone', async () => {
+    const open = withoutFaces(ball, (t) => [0, 1, 2].every((k) => ball.positions[3 * ball.indices[3 * t + k] + 2] > 9));
+    await openBench({ tumor: joined([open, transformMesh(sheet(0.3, 0.3, 1, 1), translation([60, 0, 0]))]) });
+    await repair();
+    const { description } = vi.mocked(toast.warn).mock.calls[0][1] as { description: string }; // more than 1 mm
+    expect(description).toMatch(/1 loose piece that enclosed nothing/);
+    // That of the new surface over the hole. The loose piece lay 50 mm away.
+    const moved = Number(/The surface moved by up to ([0-9.]+) mm/.exec(description)![1]);
+    expect([moved > 1, moved < 6]).toEqual([true, true]);
   });
 
   it('does not say that nothing is wrong with one that crosses itself, which the check has just said', async () => {
@@ -525,6 +536,33 @@ describe('combining with a structure that is hidden and was never loaded', () =>
     const expected = volume(await session().geometry.boolean(transformMesh(brain, sized(1.5)), transformMesh(lobe, translation([4, 0, 0])), 'subtract'));
     expect(volume(stored(stage.id, 'brain'))).toBeCloseTo(expected, 2);
     expect(shownIn(stage.id, 'brain')!.transform).toEqual(IDENTITY);
+  });
+
+  it.each(['subtract', 'intersect'] as const)('leaves the reconstruction as it is when the other one was moved: %s', async (kind) => {
+    await openBench({ brain, lobe });
+    const first = currentStage();
+    const stage = addStep('Surgery');
+    place(stage.id, 'lobe', { transform: translation([4, 0, 0]) });
+    await combineMeshes('lobe', kind);
+    // The shape comes from where somebody put the lobe. No scan shows that.
+    expect(shownIn(first.id, 'brain')!.version_id).toBe('brain-v1');
+    const { version_id: made } = shownIn(stage.id, 'brain')!;
+    expect(made).not.toBe('brain-v1');
+    expect(volume(session().meshes.exact(made)!)).toBeCloseTo(volume(await session().geometry.boolean(brain, transformMesh(lobe, translation([4, 0, 0])), kind)), 2);
+    // With that result it is the same, also where nothing is moved.
+    setView({ selectedMesh: 'lobe' });
+    place(stage.id, 'lobe', { transform: IDENTITY });
+    await combineMeshes('brain', kind);
+    expect([first, stage].map(({ id }) => shownIn(id, 'lobe')!.version_id === 'lobe-v1')).toEqual([true, false]);
+  });
+
+  it('corrects the reconstruction with another one', async () => {
+    await openBench({ brain, lobe });
+    const first = currentStage();
+    const stage = addStep('Surgery');
+    await combineMeshes('lobe', 'subtract');
+    const made = shownIn(stage.id, 'brain')!.version_id;
+    expect([made === 'brain-v1', shownIn(first.id, 'brain')!.version_id]).toEqual([false, made]);
   });
 
   it('merges it', async () => {

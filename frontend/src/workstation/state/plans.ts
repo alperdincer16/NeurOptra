@@ -13,8 +13,8 @@ import { finalId } from './ids';
 import { isResized, REPLACED_NOTICE, RESIZED_NOTICE, shareGone, volumeScale } from './measures';
 import { baseVersion } from './operations';
 import { freeName, inOneLine, planData, usePlan, type PlanDocument, type PlanMeta } from './plan';
-import { activeStage, adoptMeshes, initialPlanData, isOutdated } from './plan-data';
-import { readPlan } from './show-plan';
+import { activeStage, initialPlanData, isOutdated } from './plan-data';
+import { readAsOpened } from './show-plan';
 import { ensureStored, idle, leavePlan, ownRevisionAfter, save } from './sync';
 import { isTumor, noteVersions, recordOf, tumorsLeft, type Part } from './tissue';
 import { useUi } from './ui';
@@ -246,7 +246,7 @@ export function storedFigures(plan: Plan, tumors: string): Promise<Figures> {
   let figures = loaded.get(key);
   if (!figures) {
     figures = (async () => {
-      const [{ data }, meshes] = await Promise.all([readPlan(plan.id), api.meshes.list(plan.case_id, plan.id)]);
+      const { data, meshes } = await readAsOpened(plan);
       if (!data?.stages.length) return {};
       // Tumors, and bone flaps that were drilled: the volumes that the figures need. And every surface that does not say yet whether it has tissue of a tumor.
       const drilled = new Set(data.stages.flatMap((s) => s.operations).flatMap((o) => (o.type === 'carve' ? cutBy(o).map((c) => c.mesh_id) : [])));
@@ -254,11 +254,8 @@ export function storedFigures(plan: Plan, tumors: string): Promise<Figures> {
       const needed = meshes.filter((m) => tissueOf(m.structure) === 'tumor' || (m.structure === 'bone_flap' && drilled.has(m.id)) || shown.some((o) => o.mesh_id === m.id && recordOf(m, o.version_id)?.tumors.length !== 0));
       const versions = (await Promise.all(needed.map((m) => api.meshes.versions(m.id)))).flat();
       noteVersions(versions);
-      // As the plan is once it is open (state/show-plan.ts): every step has what the case got since, such as a second tumor, and steps that began with
-      // another surface than the one before them shows are marked.
-      const opened = adoptMeshes(data, meshes);
       const unmeasured = new Set(versions.filter((v) => v.quality.overlap_mm3 === null).map((v) => v.id));
-      return planFigures(opened, meshes, storedVolumes(versions), { caveat: (object) => (unmeasured.has(object.version_id) ? OVERLAP_UNKNOWN : null) });
+      return planFigures(data, meshes, storedVolumes(versions), { caveat: (object) => (unmeasured.has(object.version_id) ? OVERLAP_UNKNOWN : null) });
     })();
     loaded.set(key, figures);
     figures.catch(() => loaded.delete(key));

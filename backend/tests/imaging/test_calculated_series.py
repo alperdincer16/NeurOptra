@@ -434,6 +434,7 @@ def test_a_projection_says_that_its_slices_are_slabs(tmp_path: Path) -> None:
         ("TOF_projections", {}, True),
         ("SWI_collapsed", {}, True),
         ("max_projection", {}, True),
+        ("Collapse", {"SeriesDescription": "Collapse", "ProtocolName": "TOF 3D"}, True),
         # A tract, a reconstruction of CT, and images of several slices at once
         ("thalamic_projections", {}, False),
         ("CT_filtered_back_projection", {}, False),

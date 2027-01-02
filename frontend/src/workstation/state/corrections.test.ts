@@ -8,7 +8,7 @@ import { baseVersion, canCorrect, commitCorrection } from './operations';
 import { addMesh, addVersion, changePlan, changeStage, currentStage, isSimulated, planData, redo, undo, usePlan } from './plan';
 import { insertStage } from './plan-data';
 import { closeWindow, craniotomy, networkDown, note, open, otherPlan, shown, shownVersion, startWorking, status, storedData } from './saving.fixtures';
-import { asked, said, server, shape, they } from './stand-in.fixtures';
+import { asked, ME, said, server, shape, THEM, they } from './stand-in.fixtures';
 import { chooseCorrection, leavePlan, reloadPlan, save } from './sync';
 import { useUi } from './ui';
 import { switchPlan } from './workspace';
@@ -250,6 +250,90 @@ describe('corrections by two people', () => {
       undo();
       undo();
       expect(planData().stages.map((stage) => stage.objects[0].version_id)).toEqual(['tumor-v1']);
+    });
+
+    describe('and that is built again from its images', () => {
+      /** What the server says of a surface that was built while its series lay this far to the side. The stand-in knows no images. */
+      const builtAt = (x: number) => ({ built_from: { series_id: 'ct', to_world: [[1, 0, 0, x], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]] } });
+      const build = (id: string, x: number, by = THEM): void => {
+        const { current_version: was, ...mesh } = findMesh('tumor')!;
+        putMesh({ ...mesh, current_version: { ...was, id, number: was.number + 1, parent_version_id: was.id, quality: builtAt(x), created_by: by }, reconstruction_ids: [...mesh.reconstruction_ids, id], updated_at: server.stamp() });
+      };
+      const shows = () => planData().stages.map((stage) => stage.objects[0].version_id);
+      /** The first surface was built where the images lay when the case was opened. */
+      const first = (): void => {
+        const { original_version: was, current_version: now, ...mesh } = findMesh('tumor')!;
+        const original = { ...was, quality: builtAt(0) };
+        putMesh({ ...mesh, original_version: original, current_version: now.id === was.id ? original : now });
+      };
+      beforeEach(async () => {
+        await open(server.anatomy('tumor', 'Tumor'));
+        first();
+      });
+
+      it('do not change the plan as long as its series lies where it did', () => {
+        lock();
+        build('tumor-v2', 1e-9);
+        expect([shows(), said]).toEqual([['tumor-v1'], [`warn: “Tumor” was changed by Dr. Lund (${KEEPS('This structure is locked in this step. Unlock it')})`]]);
+      });
+
+      it('change the plan once its series lies elsewhere: nothing would say that the surface was left behind', () => {
+        changePlan('Add step', (document) => ({ ...document, data: insertStage(document.data, currentStage().id, 'Later', 'custom') }));
+        lock();
+        build('tumor-v2', 30);
+        expect([shows(), said]).toEqual([['tumor-v2', 'tumor-v2'], ['warn: “Tumor” was changed by Dr. Lund (The plan shows that surface now.)']]);
+        undo();
+        undo();
+        expect(shows()).toEqual(['tumor-v2']);
+        // The lock did not hold, so this is said to the person as well who has built the surface.
+        lock();
+        said.length = 0;
+        build('tumor-v3', 60, ME);
+        expect([shows(), said]).toEqual([['tumor-v3'], ['warn: “Tumor” was changed by Dr. Reed (The plan shows that surface now.)']]);
+      });
+
+      it.each([0, 30])('do the same when it was built again before and the plan kept the first surface, with its series %i mm to the side now', (x) => {
+        lock();
+        build('tumor-v2', 0);
+        said.length = 0;
+        build('tumor-v3', x);
+        expect(shows()).toEqual([x ? 'tumor-v3' : 'tumor-v1']);
+        expect(said).toEqual(x ? ['warn: “Tumor” was changed by Dr. Lund (The plan shows that surface now.)'] : []);
+      });
+
+      it.each([0, 30])('do the same when it was corrected by hand in the plan, with its series %i mm to the side now', async (x) => {
+        await correct('by hand');
+        lock();
+        await save();
+        first();
+        const own = shownVersion('tumor')!;
+        build('tumor-v3', x, ME);
+        expect([shows(), usePlan.getState().document.corrected]).toEqual([[x ? 'tumor-v3' : own], {}]);
+        expect(said).toEqual([`warn: “Tumor” was changed by Dr. Reed (${x ? 'The plan shows that surface now. Your correction is still in the list of versions of the structure.' : KEEPS('This structure is locked in this step. Unlock it')})`]);
+      });
+
+      it.each([0, 30])('do the same when several came at once and nothing here knows all versions, with its series %i mm to the side now', (x) => {
+        const correctedTo = (id: string, parent: string, to: number): void => {
+          const mesh = findMesh('tumor')!;
+          useCase.setState({ series: [{ id: 'ct', warnings: [], to_world: builtAt(to).built_from.to_world }] as never });
+          putMesh({ ...mesh, left_behind: false, current_version: { ...mesh.current_version, id, number: mesh.current_version.number + 2, parent_version_id: parent, quality: {}, created_by: THEM }, updated_at: server.stamp() });
+        };
+        correctedTo('tumor-v3', 'tumor-v2', 0);
+        lock();
+        said.length = 0;
+        correctedTo('tumor-v5', 'tumor-v4', x);
+        expect(shows()).toEqual([x ? 'tumor-v5' : 'tumor-v3']);
+        expect(said).toEqual([`warn: “Tumor” was changed by Dr. Lund (${x ? 'The plan shows that surface now.' : KEEPS('This structure is locked in this step. Unlock it')})`]);
+      });
+
+      it.each([0, 30])('leave a correction that is not stored yet, with its series %i mm to the side now: what becomes of it is asked with the next save', async (x) => {
+        await correct('by hand');
+        lock();
+        const own = shownVersion('tumor')!;
+        build('tumor-v3', x);
+        // Nothing is said that does not hold: there is no surface to take, and the plan shows none of the two others.
+        expect([shows(), usePlan.getState().document.corrected, said, currentSurfaceFor('tumor')]).toEqual([[own], { tumor: own }, [], null]);
+      });
     });
   });
 

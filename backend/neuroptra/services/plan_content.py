@@ -159,6 +159,12 @@ class Operation:
     # Mesh ids with the versions that were set by hand before it. None is the reconstruction
     chosen: tuple[tuple[str, str | None], ...] = ()
 
+    @property
+    def versions(self) -> list[tuple[str, str]]:
+        """Mesh ids with what was there before or after it, or was chosen by hand before it."""
+        changes = [(item.mesh_id, name) for item in self.changes for name in (item.before, item.after)]
+        return [(mesh_id, version) for mesh_id, version in (*self.chosen, *changes) if version]
+
 
 @dataclass(frozen=True, slots=True)
 class Placed:
@@ -196,6 +202,8 @@ class Step:
     shows_solid: bool = False  # of a planned implant or corridor, also of one from an earlier step
     follows: int = 0  # the number of the first step before this one that is out of date
     based_on: str = ""  # the id of the step that it was made from
+    # Mesh ids with the versions that it had before anything was done in it. None if nothing tells which
+    began_with: Mapping[str, str | None] = field(default_factory=dict)
 
     @property
     def doubt(self) -> str:
@@ -215,10 +223,10 @@ class PlanContent:
 
     @property
     def versions(self) -> set[str]:
-        """Those that a step shows, or that were there before or after an operation."""
+        """Those that a step shows, or that an operation names."""
         shown = {item.version_id for step in self.steps for item in step.objects}
-        changes = [change for step in self.steps for item in step.operations for change in item.changes]
-        return shown | {name for change in changes for name in (change.before, change.after) if name}
+        named = [item.versions for step in self.steps for item in step.operations]
+        return shown | {version for versions in named for _, version in versions}
 
     @property
     def measurements(self) -> list[Value]:
@@ -262,6 +270,7 @@ def read(data: Data, cavities: Collection[str] = ()) -> PlanContent:
             notes=_paragraphs(stage.get("notes")),
             outdated=_is_outdated(stages, number - 1),
             based_on=_text(next(iter(_objects([stage.get("based_on")])), {}).get("stage_id")),
+            began_with=_began_with(stage, stages),
         )
         for item in _objects(stage.get("measurements")):
             if _is_new(seen, item, _SHOWN):
@@ -410,6 +419,38 @@ def _began_elsewhere(stage: Data, base: Data) -> bool:
                 return True
             seen.add(mesh_id)
     return False
+
+
+def _began_with(stage: Data, stages: list[Data]) -> dict[str, str | None]:
+    """The version of each mesh that a step had before anything was done in it: what the step shows that it
+    was made from. Where that has changed since, it is what the operations began with, and for the rest what
+    the step shows. None for a version that was exchanged by hand then: nothing tells what it was.
+
+    The workstation does the same (``versionsAtStart`` in ``frontend/src/workstation/state/tissue.ts``).
+    """
+    made_from = next(iter(_objects([stage.get("based_on")])), {})
+    at = made_from.get("stage_id"), made_from.get("updated_at")
+    base = next((one for one in stages if made_from and (one.get("id"), one.get("updated_at")) == at), None)
+    began: dict[str, str | None] = {
+        _text(item.get("mesh_id")): _text(item.get("version_id"))
+        for item in _objects((base or stage).get("objects"))
+    }
+    first: dict[str, str | None] = {}  # None for an exchange by hand, and no version for what was created
+    for operation in _objects(stage.get("operations")):
+        for mark in _objects(operation.get("hand")):
+            if mark.get("version_id") or mark.get("reconstruction"):
+                first.setdefault(_text(mark.get("mesh_id")), None)
+        for change in _objects(operation.get("changes")):
+            first.setdefault(_text(change.get("mesh_id")), _text(change.get("before_version_id")))
+    for mark in _objects(stage.get("adjusted")):
+        if mark.get("version") or mark.get("reset"):
+            first.setdefault(_text(mark.get("mesh_id")), None)
+    for mesh_id, version in first.items():
+        if version == "":
+            began.pop(mesh_id, None)
+        elif version or not base:
+            began[mesh_id] = version
+    return began
 
 
 def _simulated(item: Data) -> bool:

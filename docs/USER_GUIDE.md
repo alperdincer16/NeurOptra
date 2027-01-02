@@ -515,7 +515,8 @@ controls** at the bottom edge or `Esc` brings them back.
 In a small window, such as on a tablet, the workstation opens with the views alone. The three buttons at the
 top open a panel; in a window narrower than 700 pixels, the menu **Layout** does. The panels at the sides then
 lie over the views, one at a time. When a tool has settings, a button beside the tools names it and opens
-them.
+them. Where the names of all tools do not fit in a row, only the chosen tool keeps its name. Point at another
+one to read what it is and what it does.
 
 ### Four modes
 
@@ -842,11 +843,13 @@ When a mask changes or its series is moved, its surface no longer matches and is
 surface** in the workstation, or **Rebuild 3D model** on the page of the case, builds it again. For a surface
 that still matches, the button in the workstation is called **Build again**, for example to try another
 smoothing, or **Build again without corrections** if it was corrected by hand. The plan that is open takes
-over the new surface. If a step that shows the structure as reconstructed has it locked, the plan goes on
-showing the earlier surface, and a message says so: unlock the structure there and choose **Use the current
-surface**. Other plans keep the one that they show. A surface that is built again contains nothing that
-was corrected by hand on the one before. NeurOptra says so when it takes the place of such a version, and the
-corrected version stays in the list of versions.
+over the new surface, also when somebody else built or corrected it. If a step that shows the structure as
+reconstructed has it locked, the plan goes on showing the earlier surface, and a message says so: unlock the
+structure there and choose **Use the current surface**. A lock cannot hold a surface that lies in another place
+than the images have now. So if the series was moved in between, or if nothing tells whether both surfaces lie in
+one place, all steps show the new one, and a message says that. Other plans keep the one that they show. A
+surface that is built again contains nothing that was corrected by hand on the one before. NeurOptra says so when
+it takes the place of such a version, and the corrected version stays in the list of versions.
 
 An imported surface or fiber tract is marked as well when the series it belongs to has been moved since.
 Import it again then. Surfaces and fiber tracts are marked **Not aligned** if their series is not aligned with
@@ -931,6 +934,7 @@ millimeters in the case, also for a structure that you scaled.
   leaves one structure. The button **Unite** in the panel keeps the second structure. A structure with a part
   that is inside out has to be repaired first.
 * **Repair** never opens a closed surface. Where it would have to, it leaves the surface as it is and says so.
+  The message counts loose pieces that were removed, and says how far the rest of the surface moved.
 * **Rebuild closed** makes a surface watertight. It says how far the new surface over an opening lies from the
   old one, when that is 0.05 mm or more. That surface is interpolated; it is not anatomy. Separate parts that
   enclose no volume, that are smaller than the grid or that lie inside another part are left out. The message
@@ -950,7 +954,9 @@ corrected, and NeurOptra names that step.
 Moving a structure, dividing it, and merging or uniting it with another one are different. They belong to the
 step in which you do them and count as **Simulated**, because the anatomy of the patient does not look like
 that. In the first step they open a new one. Where a step shows a structure changed or moved, the tools of
-**Edit model** change it in that step only, and this counts as **Simulated** as well.
+**Edit model** change it in that step only, and this counts as **Simulated** as well. So does **Subtract** or
+**Intersect** with a second structure that is simulated or was moved: its shape comes from the plan and not from
+the images.
 
 Under **Versions**, **Compare** shows in colors where two versions differ, and **Use** makes an
 earlier one the current one. A simulated version goes only into the step that you see, or into a new one after
@@ -1163,10 +1169,13 @@ No residual volume and no extent are given if nothing tells how much of a tumor 
 * Another structure was joined with the tumor.
 * Part of the tumor is shown twice, for example after **Unite** in the panel, which keeps the second tumor.
   Take that one out of the step: the figures are then those of both, unless the two overlapped.
+* The tumor was taken out of the step, but another surface of the step has it as well, or had it when the step
+  began.
 * Parts were joined that overlap, or that differ in size because they were resized by hand.
 * Some of the tumor is in no structure of the step, and no operation up to this step has taken it out. This
   happens when the step that removed it was deleted, or when an earlier version of a surface was put into the
-  step.
+  step. It also happens when a surface was exchanged by hand in a step, and the step before it was changed or
+  deleted since.
 * The structure was not marked as a tumor when it was operated on.
 * A surface was stored without a record of what it is made of.
 
@@ -1362,8 +1371,9 @@ Work that cannot be repeated, such as sculpting or cutting a structure apart, is
 NeurOptra names these steps. Look at all later steps again afterwards. If you delete the step of an incision,
 the flap that was reflected along it makes the cut itself at the update.
 
-A plan that was not open when a surface was built again or corrected, or that has the structure locked, keeps
-the one that it began with. The list of structures does not mark this; the panel on the right says so when you
+A plan that is open takes over what is built again or corrected in the case, also by somebody else. A plan that
+was not open then, or that has the structure locked, keeps the surface that it began with. The list of structures
+does not mark this; the panel on the right says so when you
 select the structure. **Use the current surface** there, or for a tumor under **Extent of resection**, puts
 the newer one into the plan. If a step that shows the old one has the structure locked, unlock it there first.
 The steps made from the old one are then out of date. You can undo this.
@@ -1411,7 +1421,7 @@ not listed.
 | **Distance** | `D` | A straight line between two points, on slices or on the model |
 | **Angle** | `A` | Three points; the second one is the corner |
 | **Path length** | | Click along a curve, and double-click to finish. On the model it follows the surface. |
-| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. An outline that encloses nothing of the surface is not measured. On the model, furrows and pits count with their walls. The surface area is given where the surface inside the outline closes. If it has an opening or an edge, goes deeper than 60 mm, folds back beneath itself (skin, bone and dura), or if the outline runs around the structure like a ring around a neck, you get the **Area straight across** the outline instead, and a message says why. An outline that crosses itself is not measured; a small loop where you drew over its beginning is ignored. |
+| **Area** | | Outline a region: the enclosed area on a slice, or the surface area on the model. A line drawn in one go closes by itself; one made of clicks is closed with a double-click or `Enter`. An outline that encloses nothing of the surface is not measured. On the model, furrows and pits count with their walls. The surface area is given where the surface inside the outline closes. An outline around the widest place of a structure divides it in two, and you get the area of the smaller part. If the surface has an opening or an edge, goes deeper than 60 mm, folds back beneath itself (skin, bone and dura), or if the outline runs around the structure like a ring around a neck or a vessel, you get the **Area straight across** the outline instead, and a message says why. An outline that crosses itself is not measured; a small loop where you drew over its beginning is ignored. |
 | **Probe** | `I` | The value of the image and the position under the pointer |
 | **Note** | `N` | A text that is attached to a point |
 

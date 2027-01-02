@@ -4,7 +4,7 @@ import { icosphere, translated, tube, warped, withoutFaces } from '@/lib/geometr
 import { dist, IDENTITY, translation } from '@/lib/vec';
 import { fiber, markCritical, openBench, resetBench, serveSurface, showAs, streamlines } from './analysis.fixtures';
 import { findMesh, putMesh, useCase } from './case';
-import { distanceMeaning, distanceSetup, distanceText, distanceTone, fiberText, groupDistances, isKept, keepDistance, keptAs, measureDistances, openMeaning, placeOfDistance, useDistances, type StepDistance, type StepDistances } from './distances';
+import { distanceMeaning, distanceSetup, distanceText, distanceTone, fiberText, groupDistances, isKept, keepDistance, keptAs, measureDistances, openMeaning, placeInDoubt, placeOfDistance, useDistances, type StepDistance, type StepDistances } from './distances';
 import { currentStage, planData } from './plan';
 import { setTractView } from './tracts';
 import { view } from './view';
@@ -132,6 +132,11 @@ describe('distance to or from what may not be in the right place', () => {
     // The structure was built again where its series lies now. The piece did not go there
     expect(await mark({ series_id: 't1', to_world: [] }, { parent_mesh_id: 'tumor', outdated: true, left_behind: true })).toEqual(['warn', 'Out of date']);
     expect(await mark({ series_id: 't1', to_world: [] }, { parent_mesh_id: 'tumor' })).toEqual(['ok', '']);
+    // The structure had been built in two places before. The images are back in the first, and the piece may lie in the second
+    expect(await mark({ series_id: 't1', places: [[], []] }, { parent_mesh_id: 'tumor' })).toEqual(['ok', '']);
+    putMesh({ ...findMesh('tumor')!, outdated: true, left_behind: true });
+    expect(placeInDoubt('arteries')!.label).toBe('Out of date');
+    expect(await mark({ series_id: 't1', places: [[], []] }, { parent_mesh_id: 'tumor', outdated: true, left_behind: true })).toEqual(['warn', 'Out of date']);
   });
 
   it('is what it says for everything that is in its place, and for a surface whose mask alone has changed', async () => {

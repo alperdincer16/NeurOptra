@@ -2648,8 +2648,8 @@ def _notes(volume: Volume) -> list[str]:
 
 CROWDED = (
     "Positions of this series hold different numbers of images, and the header does not say which of them "
-    "belong together. One image per position was kept. Images left out: {}. Upload the complete series if "
-    "you have it."
+    "belong together. One image per position was kept, and these can be of two points in time. Images left "
+    "out: {}. Upload the complete series if you have it."
 )
 EVERY_VOLUME: dict[str, Callable[[int, int], float] | None] = {
     "no time": None,
@@ -2764,6 +2764,21 @@ def test_a_part_of_a_series_keeps_its_volumes_if_it_begins_with_one(tmp_path: Pa
     assert _notes(volume) == ["2 of 5 volumes of this series are incomplete and were left out."]
 
 
+@pytest.mark.parametrize("seconds", [None, lambda n, place: 2.0 * n + 0.07 * place], ids=["no time", "times"])
+@pytest.mark.parametrize(("first", "begun", "end"), [(101, 9, 144), (101, 9, 130), (51, 12, 144)])
+def test_a_part_of_a_series_that_begins_within_a_volume_keeps_an_unmixed_one(
+    tmp_path: Path, first: int, begun: int, end: int, seconds: Callable[[int, int], float] | None
+) -> None:
+    """Six volumes of 24 slices whose numbers do not begin with 1. The first image of every position was
+    kept: the end of one volume, and the beginning of the next one."""
+    order = [(n, place) if begun <= 24 * n + place < end else None for n in range(6) for place in range(24)]
+    files = _in_order(tmp_path / "in", order, 24, first=first, seconds=seconds)
+    volume = only(ingest(files, tmp_path / "work"))
+    assert all(len(frame) == 1 for frame in _sources(volume)) and volume.data.shape[2] == 24
+    [note] = _notes(volume)
+    assert note == CROWDED.format(len(files) - 24) or "incomplete" in note
+
+
 @pytest.mark.parametrize("what", ["one is missing", "one is there twice"])
 def test_every_second_slice_of_one_of_two_echoes_is_not_taken_for_a_volume(tmp_path: Path, what: str) -> None:
     """Every second slice of 13 is taken first. The other echo was numbered in turn and is not there."""
@@ -2801,6 +2816,30 @@ def test_volumes_are_not_joined_because_they_share_a_whole_second(tmp_path: Path
     volume = only(ingest(files, tmp_path / "work"))
     assert _notes(volume) == [CROWDED.format(len(files) - slices)] and volume.data.shape[2] == slices
     assert numbered == "every second image" or _sources(volume) == [{0}]
+
+
+@pytest.mark.parametrize("what", ["a part of the series", "one is there twice"])
+def test_one_time_in_whole_seconds_for_every_volume_tells_them_apart(tmp_path: Path, what: str) -> None:
+    """One second apart, so that a time could be that of two volumes. But each holds every position once."""
+    order: list[Image | None] = [(n, place) for n in range(8) for place in range(12)]
+    if what == "one is there twice":
+        order = [(n, place) for place in range(12) for n in range(8)] + [None, (3, 5)]
+    else:
+        order = [image if 5 <= index < 89 else None for index, image in enumerate(order)]
+    files = _in_order(tmp_path / "in", order, 12, seconds=EVERY_VOLUME["1 s"])
+    for path in files if what == "a part of the series" else []:
+        image = pydicom.dcmread(path)
+        image.InstanceNumber = 1 + (image.InstanceNumber - 1) % 12
+        image.save_as(path)
+    volume = only(ingest(files, tmp_path / "work"))
+    if what == "one is there twice":
+        assert _sources(volume) == [{n} for n in range(8)]
+        assert _notes(volume) == [
+            "1 further image of this series was left out. Its position was already taken."
+        ]
+    else:
+        assert _sources(volume) == [{n} for n in range(1, 7)]
+        assert _notes(volume) == ["2 of 8 volumes of this series are incomplete and were left out."]
 
 
 @pytest.mark.parametrize("kept", ["halves", "slices in turn"])
@@ -4011,6 +4050,35 @@ def test_a_surface_file_that_was_cut_is_called_incomplete(tmp_path: Path, part: 
         ("L spine tumor", "Spinal tumor"),
         ("L 2 tumor", "Tumor"),
         ("tumor_L_spine", "Tumor"),
+        # It stands beside a number or a word about the file
+        ("ROI_1_L", "Imported mask, L"),
+        ("mask_1_R", "Imported mask, R"),
+        ("mask_L_v2", "Imported mask, L"),
+        ("seg_L_final", "Imported mask, L"),
+        ("final_L_mask", "Imported mask, L"),
+        ("mask_L_20240105", "Imported mask, L"),
+        ("sub-01_L_mask", "Imported mask, L"),
+        ("lh.pial", "Imported mask, lh"),
+        ("rh.pial", "Imported mask, rh"),
+        ("L_2_mask", "Imported mask"),  # a vertebra
+        ("L_Miller_mask", "Imported mask"),
+        ("Miller_L_v2", "Imported mask"),
+        ("v2_L_Miller", "Imported mask"),
+        ("final_R_Meyer", "Imported mask"),
+        # Radiotherapy is no side
+        ("Tumor_left_post_RT", "Tumor, left"),
+        ("Tumor_L_post_RT", "Tumor, L"),
+        ("GTV_left_preRT", "Tumor, left"),
+        ("Tumor_left_RT", "Tumor, left"),
+        ("RT_Tumor_left", "Tumor, left"),
+        ("tumor_postRT", "Tumor"),
+        ("post RT edema", "Peritumoral edema"),
+        ("Left hippocampus RT", "Left hippocampus"),
+        ("Tumor_RT", "Tumor, RT"),
+        # Nor is the way in which something was moved
+        ("right frontal tumor left midline shift", "Tumor (frontal), right"),
+        ("left tumor right shift", "Tumor, left"),
+        ("left tumor, shift to the right", "Tumor, left"),
         # Both sides
         ("Tumor right and left", "Tumor, right and left"),
         ("Tumor R and L", "Tumor, R and L"),
@@ -4059,6 +4127,9 @@ def test_the_side_of_a_structure_outlives_the_removal_of_names(name: str, shown:
         ("enhancing tumor", "Tumor (enhancing)"),
         ("contrast-enhancing tumor", "Tumor (enhancing)"),
         ("tumor, cystic and necrotic", "Tumor (cystic necrotic)"),
+        ("tumor + necrosis", "Tumor (necrosis)"),
+        ("tumor & necrosis", "Tumor (necrosis)"),
+        ("enhancing tumor + necrosis", "Tumor (enhancing necrosis)"),
         ("Miller_tumor_L_frontal", "Tumor (frontal), L"),
         ("optic-nerve", "Cranial nerves (optic)"),
         ("Cranial nerve-VII_L", "Cranial nerves (VII), L"),

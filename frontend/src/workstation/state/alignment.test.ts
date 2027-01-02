@@ -40,6 +40,11 @@ describe('the place of a structure', () => {
     expect(noteOf(piece(there), surface('tumor', true))!.description).toContain('after the surface of “Skull” was made, from which this comes');
     // It does not say so where the structure had been built in several places before
     expect(noteOf(piece({}, left), surface('tumor'))).toBeNull();
+    // Nor does it name one of them. It says so once its series has left them all, and until then it is in doubt with the structure
+    const several = { places: [[], []] };
+    expect(noteOf(piece(several, left), surface('tumor'))!.label).toBe('Out of date');
+    expect(noteOf(piece(several), { ...surface('tumor'), ...left })!.description).toMatch(/where the series lay before\. This comes from “Skull”\.$/);
+    expect(noteOf(piece(several), surface('tumor'))).toBeNull();
   });
   it('says nothing about a surface without images behind it', () => {
     for (const id of [null, 'gone', 'lost']) expect(note(surface(id))).toBeNull();

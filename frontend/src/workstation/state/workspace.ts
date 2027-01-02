@@ -340,7 +340,10 @@ function connect(current: Session): () => void {
       if (state.tool !== before.tool || state.selectedTrajectory !== before.selectedTrajectory) queueAnalysis();
       linkSelection(state, before);
     }),
-    useOptions.subscribe((state, before) => state.corridor !== before.corridor && queueAnalysis()),
+    useOptions.subscribe((state, before) => {
+      redrawOverlays(); // the handles and outlines of the tool
+      if (state.corridor !== before.corridor) queueAnalysis();
+    }),
     usePlan.subscribe((state, before) => {
       if (state.document === before.document) return;
       redrawScenes();

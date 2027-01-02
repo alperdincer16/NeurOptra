@@ -299,6 +299,31 @@ function heldBefore({ stages }: PlanData, byId: ReadonlyMap<string, Mesh>): (mes
 }
 
 /**
+ * The version of each structure that a step had before anything was done in it: what the step shows that it was made from. Where
+ * that has changed since, it is what the operations began with, and for the rest what the step shows. Null for a version that was
+ * exchanged by hand then: nothing tells what it was.
+ */
+function versionsAtStart({ based_on, objects, operations, adjusted }: PlanStage, stages: readonly PlanStage[]): Map<string, string | null> {
+  const base = stages.find((stage) => stage.id === based_on?.stage_id && stage.updated_at === based_on.updated_at);
+  const began = new Map<string, string | null>((base ?? { objects }).objects.map((object) => [object.mesh_id, object.version_id]));
+  const seen = new Set<string>();
+  const byHand = (marks: readonly { mesh_id: string }[]): void => marks.forEach(({ mesh_id: id }) => {
+    if (!base && !seen.has(id)) began.set(id, null);
+    seen.add(id);
+  });
+  for (const { hand, changes } of operations) {
+    byHand((hand ?? []).filter((state) => state.version_id || state.reconstruction));
+    for (const { mesh_id: id, before_version_id: before } of changes) {
+      if (!seen.has(id) && !before) began.delete(id);
+      else if (!seen.has(id)) began.set(id, before);
+      seen.add(id);
+    }
+  }
+  byHand((adjusted ?? []).filter((mark) => mark.version || mark.reset));
+  return began;
+}
+
+/**
  * What a step leaves of the tumors that the first step shows. Every surface with tissue of a tumor counts: a part that was
  * separated until it is hidden or deleted, and a reconstructed structure also while it is hidden. All of a tumor has to be in
  * a surface of the step, or an operation of the plan has taken out the surface that had it. Otherwise nothing tells how much is
@@ -312,7 +337,10 @@ export function tumorsLeft(data: PlanData, stage: PlanStage, meshes: readonly Me
   const operations = data.stages.flatMap((one) => one.operations);
   /** Every version that the plan names, with its structure: together they tell into what the tumors were divided */
   const versions = new Map(data.stages.flatMap(({ objects }) => objects.map((object) => [object.version_id, object.mesh_id] as const)));
-  for (const { mesh_id, before_version_id, after_version_id } of operations.flatMap(({ changes }) => changes)) for (const id of [before_version_id, after_version_id]) if (id) versions.set(id, mesh_id);
+  for (const { changes, hand } of operations) {
+    for (const { mesh_id, before_version_id, after_version_id } of changes) for (const id of [before_version_id, after_version_id]) if (id) versions.set(id, mesh_id);
+    for (const { mesh_id, version_id } of hand ?? []) if (version_id) versions.set(version_id, mesh_id);
+  }
   const open = new Map<string, Pick<Unread, 'meshId' | 'versionId'>>();
   for (const [id, meshId] of versions) {
     if (recordOf(byId.get(meshId), id) !== undefined) continue;
@@ -323,16 +351,21 @@ export function tumorsLeft(data: PlanData, stage: PlanStage, meshes: readonly Me
   const known = [...versions].flatMap(([id, meshId]) => has(meshId, id));
   // An operation takes out what the surfaces had that it removed, but not what another surface of its step has then. A merge takes out nothing.
   // Those of the steps before this one count, and of the steps that it was made from, wherever these are now.
+  // A surface can have been exchanged by hand after the operation, or used up by a later one. So those count that the step has at its end
+  // and those that it had at its start. Where nothing tells what these were, nothing tells what was taken out, either.
   const made = new Set<string>();
   for (let one: PlanStage | undefined = stage; one && !made.has(one.id); one = data.stages.find(({ id }) => id === one!.based_on?.stage_id)) made.add(one.id);
   const at = data.stages.findIndex(({ id }) => id === stage.id);
-  const taken = data.stages.filter(({ id }, i) => i <= at || made.has(id)).flatMap(({ objects, operations: done }) => {
-    const shown = new Map(objects.map((object) => [object.mesh_id, object.version_id]));
-    return done.flatMap(({ type, changes, hand }): readonly Piece[] => {
-      for (const { mesh_id, version_id, reconstruction } of hand ?? []) { const id = reconstruction ? byId.get(mesh_id)?.current_version.id : version_id; if (id) shown.set(mesh_id, id); }
-      for (const { mesh_id, after_version_id } of changes) if (after_version_id) shown.set(mesh_id, after_version_id); else shown.delete(mesh_id);
-      const beside = [...shown].flatMap(([meshId, id]) => has(meshId, id));
-      const gone = type === 'merge' ? [] : changes.flatMap((c) => (c.before_version_id && !c.after_version_id ? has(c.mesh_id, c.before_version_id) : []));
+  const taken = data.stages.filter(({ id }, i) => i <= at || made.has(id)).flatMap((one) => {
+    const states = [new Map<string, string | null>(one.objects.map((object) => [object.mesh_id, object.version_id])), versionsAtStart(one, data.stages)];
+    return one.operations.flatMap(({ type, changes, hand }): readonly Piece[] => {
+      for (const shown of states) {
+        for (const { mesh_id, version_id, reconstruction } of hand ?? []) { const id = reconstruction ? byId.get(mesh_id)?.current_version.id : version_id; if (id) shown.set(mesh_id, id); }
+        for (const { mesh_id, after_version_id } of changes) if (after_version_id) shown.set(mesh_id, after_version_id); else shown.delete(mesh_id);
+      }
+      const versionsBeside = states.flatMap((shown) => [...shown]);
+      const beside = versionsBeside.flatMap(([meshId, id]) => (id ? has(meshId, id) : []));
+      const gone = type === 'merge' || versionsBeside.some(([, id]) => !id) ? [] : changes.flatMap((c) => (c.before_version_id && !c.after_version_id ? has(c.mesh_id, c.before_version_id) : []));
       return gone.flatMap((piece) => known.filter((one) => piece.every((side, i) => one[i] === side) && areApart([[one], beside])));
     });
   });

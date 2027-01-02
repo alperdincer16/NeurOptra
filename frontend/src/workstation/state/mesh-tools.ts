@@ -155,6 +155,12 @@ const describe = (r: RepairReport): string => {
 };
 /** What Repair cannot do, and what can. */
 const crossings = (count: number): string => `${plural(count, 'self-intersection')}. Repair cannot remove ${count === 1 ? 'it' : 'them'}, “Rebuild closed” can.`;
+/** How far a surface lies from the old one where there is any. What was taken out of the old one is not measured. */
+async function farthestFrom(old: MeshData, mesh: MeshData): Promise<number> {
+  const { geometry } = session();
+  // A deviation counts both ways. With the old surface added, nothing of it is missing.
+  return (await geometry.deviation(await geometry.merge([mesh, old]), old)).maxMm;
+}
 export const repairMesh = (options: { holesMm: number; fragmentsMm3: number }): Promise<void> =>
   change('Repair', 'Repairing', async (data) => {
     const { mesh, report } = await session().geometry.repair(data, { fillHolesUpToPerimeterMm: options.holesMm, removeComponentsBelowMm3: options.fragmentsMm3, removeLoosePieces: true });
@@ -165,7 +171,10 @@ export const repairMesh = (options: { holesMm: number; fragmentsMm3: number }): 
     const open = boundaryLoops || boundaryEdges ? `${plural(Math.max(1, boundaryLoops), 'opening')} ${boundaryLoops > 1 ? 'are' : 'is'} left: a hole with a rim longer than ${formatMm(options.holesMm)}, or the outline of a sheet. Raise the limit or use “Fill holes”.` : '';
     const left = [open, selfIntersections ? crossings(selfIntersections) : ''].filter(Boolean).join(' ');
     const note = describe(report);
-    return note ? { mesh, note: [note, left].filter(Boolean).join(' ') } : { mesh: data, note: left ? `No other defects. ${left}` : 'No defects found.' };
+    if (!note) return { mesh: data, note: left ? `No other defects. ${left}` : 'No defects found.' };
+    // The note counts the pieces that are gone. They say nothing about the shape of the rest.
+    const errorMm = report.removedLoosePieces || report.removedComponents ? await farthestFrom(data, mesh) : undefined;
+    return { mesh, errorMm, note: [note, left].filter(Boolean).join(' ') };
   }, { compare: true });
 /** Whether one of the largest pieces of a surface is closed. Thicken would make a hollow shell of it. */
 async function hasClosedPart(mesh: MeshData): Promise<boolean> {
@@ -204,10 +213,7 @@ async function closedOver(mesh: MeshData, old: MeshData, voxelMm: number): Promi
     const corners = mesh.indices.subarray(c, c + 3);
     if (corners.some((v) => Math.abs(perVertex[v]) > BESIDE_SURFACE * voxelMm)) over.push(...corners);
   }
-  if (!over.length) return 0;
-  // A deviation counts both ways. With the old surface added, what remains is how far the triangles over openings lie from it.
-  const both = await geometry.merge([{ positions: mesh.positions, indices: Uint32Array.from(over) }, old]);
-  return (await geometry.deviation(both, old)).maxMm;
+  return over.length ? farthestFrom(old, { positions: mesh.positions, indices: Uint32Array.from(over) }) : 0;
 }
 export const closeMesh = (voxelMm: number): Promise<void> =>
   change('Make watertight', 'Rebuilding a closed surface', async (data) => {
@@ -293,6 +299,11 @@ const VERBS: Record<BooleanKind, string> = { union: 'Unite', subtract: 'Subtract
 /** The second structure of a combination, where the step showed it. It may be hidden, and then nothing has loaded it yet. */
 const secondSurface = async ({ version_id, transform }: Shown): Promise<MeshData> =>
   inWorld(await session().meshes.load({ id: version_id, triangle_count: 0 }, 0), transform);
+/**
+ * Whether a combination belongs to the step and corrects no reconstruction: none has the tissue of two structures, or a shape that
+ * came from something simulated, such as a structure that was moved.
+ */
+export const staysInStep = (kind: BooleanKind, other: StageObject): boolean => kind === 'union' || isSimulated(other);
 export async function combineMeshes(otherId: string, kind: BooleanKind): Promise<void> {
   const other = stageObjectOf(otherId);
   const otherName = findMesh(otherId)?.name;
@@ -302,8 +313,7 @@ export async function combineMeshes(otherId: string, kind: BooleanKind): Promise
     const mesh = await session().geometry.boolean(data, second, kind);
     // The result holds for the second structure as it was read.
     return { mesh, read: [other], ...(kind === 'union' && { joins: [other.mesh_id], overlapping: await sharesSpace([data, second], mesh) }) };
-    // As with a merge: no reconstruction has the tissue of two structures.
-  }, { simulated: kind === 'union' });
+  }, { simulated: staysInStep(kind, other) });
 }
 /** Uniting two surfaces rounds off less than this share of their volume */
 const ROUNDED_OFF = 0.001;

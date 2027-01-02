@@ -5,9 +5,10 @@
  */
 import { toast } from '@/components/ui';
 import { api, ApiError } from '@/lib/api/client';
-import type { Mesh } from '@/lib/api/types';
+import type { Mesh, MeshVersion, Series } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth';
 import { session } from '../session';
+import { seriesBehind } from './alignment';
 import { caseId, findMesh, isJustBuilt, isReserved, OWNER_ONLY, putMesh, updateMesh, useCase, withSurface } from './case';
 import { finalId, noteFinalIds, remapIds } from './ids';
 import { applyIds, caseVersion, localVersions, onFinalIds, replaced, usePlan, type HistoryEntry, type PlanDocument, type VersionInfo } from './plan';
@@ -83,6 +84,7 @@ const firstOf = new Map<string, string>();
 export function forgetCorrections(): void {
   for (const memory of [replaced, unsure, withheld, sent, disputed, uploaded, firstOf]) memory.clear();
   kept = {};
+  lay = useCase.getState().series;
 }
 export const noteStored = ({ corrected }: PlanDocument): void => void (kept = corrected);
 
@@ -394,8 +396,39 @@ function followEverywhere(follow: (document: PlanDocument) => PlanDocument): voi
   });
 }
 
+/** The series as they lay when the case got the surfaces that it has now */
+let lay: Series[] = [];
+const builtAt = (version?: MeshVersion): number[] | undefined => (version?.quality?.built_from as { to_world?: number[][] } | undefined)?.to_world?.flat();
+/**
+ * Whether the surface that a plan shows of a structure lies for sure where the new one of the case does. What was built lies where its series lay then, and
+ * a correction where the surface does that it was made from. Where nothing known here leads to that, a surface lies with its series if that has not left it behind.
+ * Null if nothing tells.
+ */
+function lieAlike(shown: string, was: Mesh, mesh: Mesh, before: Series[]): boolean | null {
+  if (mesh.origin === 'imported') return true; // is never built
+  const { segmentations, series } = useCase.getState();
+  const versions = [was, mesh].flatMap((one) => [one.current_version, one.original_version]);
+  const [a, b] = [shown, mesh.current_version.id].map((version) => {
+    const line = new Set<string>();
+    let withSeries: number[] | undefined;
+    for (let id = version; ; ) {
+      line.add(id);
+      const known = versions.find((v) => v.id === id);
+      const [one, all] = id === mesh.current_version.id ? [mesh, series] : [was, before];
+      if (id === one.current_version.id && !one.left_behind && builtAt(one.original_version)) withSeries ??= all.find((images) => images.id === seriesBehind(one, segmentations))?.to_world.flat();
+      const parent = finalId((known ? known.parent_version_id : (localVersions.get(id) ?? uploaded.get(id))?.parent) ?? '');
+      if (builtAt(known) || known?.quality?.algorithm || !parent || line.has(parent)) return { id, place: builtAt(known) ?? withSeries };
+      id = parent;
+    }
+  });
+  if (a.id === b.id) return true;
+  return a.place && b.place ? a.place.every((value, i) => Math.abs(value - b.place![i]) < 1e-6) : null;
+}
+
 /** The surfaces of the case changed: the open plan follows. */
 export function followCase(listed: Mesh[], before: Mesh[]): void {
+  const seriesBefore = lay;
+  lay = useCase.getState().series;
   // What saving the plan changed in the case is what the plan asked for. It is not a change to follow.
   if (storing) return;
   const known = new Map(before.map((mesh) => [mesh.id, mesh]));
@@ -422,13 +455,32 @@ export function followCase(listed: Mesh[], before: Mesh[]): void {
   if (!theirs.length && !lost.length && !meshes.some((mesh) => mesh.plan_id === null && !known.has(mesh.id))) return;
 
   // Nothing changes what a step shows of a structure that it has locked, and all steps with that surface stay alike.
-  const held = new Map(theirs.flatMap(({ was }) => {
-    const why = whyNotEverywhere(was, document.corrected[was.id] ?? caseVersion(was, document));
-    return why ? [[was.id, why] as const] : [];
-  }));
-  const dropped = theirs.filter(({ was }) => document.corrected[was.id] === was.current_version.id && !held.has(was.id));
+  const held = new Map<string, string>();
+  // But not where its series lies elsewhere by now, or nothing tells that: the surface would stay behind, and nothing that is measured to it would say so.
+  const released = new Set<string>();
+  const behind = new Map<string, Mesh>();
+  for (const { was, mesh } of theirs) {
+    const shown = document.corrected[was.id] ?? caseVersion(was, document);
+    const why = whyNotEverywhere(was, shown);
+    if (why && lieAlike(shown, was, mesh, seriesBefore)) {
+      held.set(was.id, why);
+      continue;
+    }
+    if (why) released.add(was.id);
+    // One that was kept at an earlier change does not stay behind either.
+    for (const { objects } of document.data.stages) for (const { mesh_id, version_id, locked } of objects) {
+      if (mesh_id === was.id && locked && version_id !== shown && was.reconstruction_ids.includes(version_id) && lieAlike(version_id, was, mesh, seriesBefore) === false) behind.set(version_id, was);
+    }
+  }
   const yields = new Map(theirs.map(({ was }) => [was.id, (own: string) => own === was.current_version.id]));
   followEverywhere((state) => followed(state, meshes, before, yields, held));
+  for (const [id, was] of behind) {
+    released.add(was.id);
+    followEverywhere((state) => {
+      const data = adoptMeshes(state.data, meshes, [{ ...was, current_version: { ...was.current_version, id } }]);
+      return data === state.data ? state : { ...state, data };
+    });
+  }
   for (const { was, mesh } of theirs) {
     replaced.delete(mesh.id);
     const own = [document, ...[...past, ...future].map((entry) => entry.before)].map((state) => state.corrected[mesh.id]);
@@ -438,9 +490,11 @@ export function followCase(listed: Mesh[], before: Mesh[]): void {
     for (const memory of [replaced, unsure, withheld, sent, disputed]) memory.delete(id);
     firstOf.set(id, first.id);
   }
-  for (const { was, mesh } of dropped) sayReplaced(was, mesh);
   for (const { was, mesh } of theirs) {
+    // An own correction that is not stored yet stays. Which of the two counts is asked with the next save.
+    if (mesh.id in usePlan.getState().document.corrected) continue;
     const why = held.get(mesh.id);
+    if (!why && (mesh.id in document.corrected || released.has(mesh.id))) sayReplaced(was, mesh, mesh.id in document.corrected, released.has(mesh.id));
     if (why) toast.warn(`“${mesh.name}” ${whatHappened(was, mesh).text}`, { description: `This plan goes on showing the earlier surface. ${why.replace('to change it.', 'and choose “Use the current surface” to take the new one.')}`, durationMs: 15_000 });
   }
 }
@@ -455,12 +509,12 @@ function whatHappened(was: Mesh, mesh: Mesh): { text: string; person: Mesh['curr
   return { text: isJustBuilt(id) ? `was built again${by}` : `was changed${by || ' elsewhere'}`, person };
 }
 
-/** A correction of the open plan that was stored no longer counts, because the structure was changed after it. */
-function sayReplaced(was: Mesh, mesh: Mesh): void {
+/** A correction of the open plan that was stored no longer counts, because the structure was changed after it, or a step shows another surface although it has the structure locked. */
+function sayReplaced(was: Mesh, mesh: Mesh, corrected: boolean, locked: boolean): void {
   const { text, person } = whatHappened(was, mesh);
-  // Somebody who builds the surface again from its mask knows what they have done.
-  if (person && person.id === useAuth.getState().auth?.user?.id) return;
-  toast.warn(`“${mesh.name}” ${text}`, { description: 'The plan shows that surface now. Your correction is still in the list of versions of the structure.', durationMs: 15_000 });
+  // Somebody who builds the surface again from its mask knows what they have done, but not that the lock did not hold.
+  if (!locked && person && person.id === useAuth.getState().auth?.user?.id) return;
+  toast.warn(`“${mesh.name}” ${text}`, { description: `The plan shows that surface now.${corrected ? ' Your correction is still in the list of versions of the structure.' : ''}`, durationMs: 15_000 });
 }
 
 /**

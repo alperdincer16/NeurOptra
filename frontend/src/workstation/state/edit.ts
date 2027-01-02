@@ -8,7 +8,7 @@ import { transformMesh, type MeshData } from '@/lib/geometry/mesh';
 import { selection as select } from '@/lib/geometry/selection';
 import { topologyOf } from '@/lib/geometry/topology';
 import { isIdentity } from '@/lib/vec';
-import { live } from '../engine/live';
+import { live, placeAt } from '../engine/live';
 import { flatMaterial } from '../engine/scene-renderer';
 import { hasSession, session } from '../session';
 import { redrawScenes } from '../views/panes';
@@ -138,10 +138,8 @@ export function elementsObject(data: MeshData, matrix: number[], selection: Sele
     geometry.setIndex(new THREE.BufferAttribute(selection.elements.slice(), 1));
     object = new THREE.Points(geometry, flatMaterial(color, { size: 5, offset: -2 }));
   }
-  object.matrixAutoUpdate = false;
-  object.matrix.fromArray(matrix);
   object.frustumCulled = false;
-  return object;
+  return placeAt(object, matrix);
 }
 export function refreshSelection(): void {
   live.selection = null;

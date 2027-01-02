@@ -133,11 +133,16 @@ export const DEEP_MM = 60;
 const FAR_MM = 1000;
 /**
  * More than this share of an outline lies below other parts of the structure only where it runs around
- * it, like a ring around a neck. Gyri hang over as well, but there the surface lies within the outline
- * and not beside it: its normals agree with the axis by more than `BESIDE`.
+ * it, like a ring around a neck, or around the widest place of something uneven. Gyri hang over as well,
+ * but there the surface lies within the outline and not beside it: its normals agree with the axis by
+ * more than `BESIDE`.
  */
 const BELOW = { brain: 0.25, other: 0.05 };
 const BESIDE = 0.35;
+/** Half of something round has two to three times the area straight across it. What goes on like a tube has more than this */
+const TALL = 4;
+/** Around a neck, the structure goes on beyond the outline and above it. Elsewhere it is less than this share of the surface */
+const BEYOND = 0.1;
 /** Roofs of cavities look more than 30 degrees downwards. Less than this share of a surface is its uneven edge */
 const ROOF = -0.5;
 const SPECK = 0.005;
@@ -173,7 +178,7 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
   // Square to the outline, on the side where it was drawn. The walls of furrows would turn the mean of the normals aside.
   const spanned = around(local);
   if (!(norm(spanned) > 2)) return null; // less than 1 mm²: a line drawn there and back
-  const axis = normalize(scale(spanned, Math.sign(dot(spanned, centroid(outwards))) || 1));
+  let axis = normalize(scale(spanned, Math.sign(dot(spanned, centroid(outwards))) || 1));
   const reach = Math.max(...local.map((p) => dist(p, middle)));
   const isBelow = ({ point }: { point: Vec3 }, i: number): boolean => {
     // Just inside, also at a sharp edge
@@ -182,13 +187,15 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
   };
   const tissue = tissueOf(findMesh(meshId)?.structure ?? '');
   const below = hits.filter(isBelow).length / hits.length;
-  if (tissue === 'brain' ? below > BELOW.brain && dot(centroid(outwards), axis) < BESIDE : below > BELOW.other) return { outline, across: 'ring' };
+  const isBeside = dot(centroid(outwards), axis) < BESIDE;
 
   // Everything is looked at from the point below, where a fence is a line and a straight edge stays straight.
   const x = perpendicular(axis);
-  const y = cross(axis, x);
+  let y = cross(axis, x);
   let pole: Vec3;
   let polygon: Flat[];
+  /** Whether the fence has met the surface somewhere else than at the outline */
+  let isCutFarOff: boolean;
   const flat = (p: Vec3): Flat => { const d = sub(p, pole); const h = Math.max(1e-3, dot(d, axis)); return [dot(d, x) / h, dot(d, y) / h]; };
   const inside = (p: Vec3): boolean => {
     const [u, v] = flat(p);
@@ -217,17 +224,20 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
       const halves = [partOf([corners[k], corners[(k + 1) % 3], half]), partOf([corners[k], half, corners[(k + 2) % 3]])];
       return [halves[0][0] + halves[1][0], halves[0][1] + halves[1][1]];
     }
+    if (within % 3 !== 0 && !isNear(mid, longest + 1)) isCutFarOff = true;
     const map = corners.map(flat);
     const share = isCut ? enclosed(map, polygon) : within / 3;
     const [p, q, r] = corners.map((v) => transformPoint(surface.toWorld, v));
     return [(share * norm(cross(sub(q, p), sub(r, p)))) / 2, share * twiceArea(map)];
   };
   const height = (p: Vec3): number => dot(sub(p, middle), axis);
-  const lowest = Math.min(...local.map(height));
-  /** What the outline encloses with the pole this far below it, whether the surface closes there, and the area of roofs in it */
-  const fenced = (depth: number): { areaMm2: number; closes: boolean; deep: boolean; roofMm2: number } => {
+  const lowest = (): number => Math.min(...local.map(height));
+  /** What the outline encloses with the pole this far below it, whether the surface closes there or goes on beyond the fence, and the area of roofs in it */
+  const fenced = (depth: number): { areaMm2: number; closes: boolean; deep: boolean; roofMm2: number; goesOn: boolean } => {
+    const deepest = lowest() - DEEP_MM;
     pole = along(middle, axis, -depth);
     polygon = local.map(flat);
+    isCutFarOff = false;
     const known = new Map<number, boolean>();
     const isInside = (i: number): boolean => { if (!known.has(i)) known.set(i, inside(vertex(i))); return known.get(i)!; };
     const parts = new Map<number, [number, number]>();
@@ -238,29 +248,68 @@ export function patch(meshId: string, points: Vec3[]): Patch | 'crosses' | null 
     };
     // The points of the outline lead to what it encloses, on the side where it was drawn. Its middle lies inside a curved structure, where the other side of a thin wall is nearer, and that of a crescent lies outside of it.
     hits.forEach(({ face }) => enter(face));
+    const onFence: number[] = [];
     let [areaMm2, covered, roofMm2] = [0, 0, 0];
     for (const f of reached) {
       const corners = [0, 1, 2].map((k) => vertex(indices[f * 3 + k]));
       const within = corners.filter((_, k) => isInside(indices[f * 3 + k])).length;
       const mid = centroid(corners);
       // A fence that comes together soon must not cut furrows off: it may meet the surface at the outline only.
-      const isTooFar = (): boolean => within < 3 && !isNear(mid, Math.max(...corners.map((p, k) => dist(p, corners[(k + 1) % 3]))) + 1);
-      if (depth === FAR_MM ? height(mid) < lowest - DEEP_MM : isTooFar()) return { areaMm2, closes: false, deep: depth === FAR_MM, roofMm2 };
+      if (depth === FAR_MM ? height(mid) < deepest : isCutFarOff) return { areaMm2, closes: false, deep: depth === FAR_MM, roofMm2, goesOn: false };
+      if (within < 3) onFence.push(f);
       const [size, onMap] = parts.get(f)!;
       areaMm2 += size;
       covered += onMap;
-      if (dot(normalize(cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]))), normalize(sub(mid, pole))) < ROOF) roofMm2 += size;
+      const out = normalize(cross(sub(corners[1], corners[0]), sub(corners[2], corners[0])));
+      // Down as well as towards the pole, which the wall of a pit does next to a pole that is near
+      if (Math.max(dot(out, axis), dot(out, normalize(sub(mid, pole)))) < ROOF) roofMm2 += size;
       // Two that meet beyond the fence are not connected: the other one belongs to something else, such as the furrow beside it.
       const map = corners.map(flat);
       const isOpen = (k: number, next = (k + 1) % 3): boolean => within === 3 || isInside(indices[f * 3 + k]) || isInside(indices[f * 3 + next]) || polygon.some((p, i) => cut(map[k], map[next], p, polygon[(i + 1) % polygon.length]));
       for (let k = 0; k < 3; k++) if (triangleNeighbors[f * 3 + k] !== 0xffffffff && isOpen(k)) enter(triangleNeighbors[f * 3 + k]);
     }
-    return { areaMm2, closes: Math.abs(1 - covered / Math.abs(twiceArea(polygon))) < OPEN, deep: false, roofMm2 };
+    return { areaMm2, closes: Math.abs(1 - covered / Math.abs(twiceArea(polygon))) < OPEN, deep: false, roofMm2, goesOn: depth === FAR_MM && goesOn(onFence, parts, areaMm2 * BEYOND) };
   };
-  // Straight down. Where the surface bends away at the outline, as on a ball or a tube that is outlined at its widest place, its other side lies there as well: then towards a point as far below as the outline is wide.
-  const straight = fenced(FAR_MM);
-  const view = straight.closes ? straight : fenced(norm(spanned) / pathLength([...local, local[0]]) - lowest);
-  if (!view.closes) return { outline, across: straight.deep ? 'deep' : 'open' };
+  /** Whether more than this area lies beyond the fence and above the part of the outline that is nearest to it, joined to what lies within */
+  const goesOn = (onFence: number[], parts: Map<number, [number, number]>, limitMm2: number): boolean => {
+    const beyond = new Set<number>();
+    let areaMm2 = 0;
+    const enter = (f: number): void => {
+      const corners = [0, 1, 2].map((k) => vertex(indices[f * 3 + k]));
+      const mid = centroid(corners);
+      if (beyond.has(f) || height(mid) < height(local.reduce((best, q) => (dist(q, mid) < dist(best, mid) ? q : best))) + 1) return;
+      const [p, q, r] = corners.map((v) => transformPoint(surface.toWorld, v));
+      areaMm2 += norm(cross(sub(q, p), sub(r, p))) / 2 - (parts.get(f)?.[0] ?? 0);
+      beyond.add(f);
+    };
+    onFence.forEach(enter);
+    for (const f of beyond) for (let k = 0; k < 3 && areaMm2 <= limitMm2; k++) {
+      const next = triangleNeighbors[f * 3 + k];
+      if (next !== 0xffffffff && !parts.get(next)?.[0]) enter(next);
+    }
+    return areaMm2 > limitMm2;
+  };
+  // Towards a point as far below as the outline is wide, or a fifth of that where the surface beside it stands upright. Where this fence meets the surface at the outline only, nothing else is counted with it.
+  const near = (): ReturnType<typeof fenced> => fenced(((isBeside ? 0.2 : 1) * norm(spanned)) / pathLength([...local, local[0]]) - lowest());
+  /** Whether it goes on like a tube, or has a vessel, which folds back beneath itself */
+  const isPart = ({ areaMm2, roofMm2 }: ReturnType<typeof fenced>): boolean => areaMm2 > (TALL * norm(around(outline))) / 2 || roofMm2 > areaMm2 * SPECK;
+  let view = near();
+  if (view.closes) {
+    if (isPart(view) ? below > BELOW.other : !isBeside && below > BELOW.brain) return { outline, across: 'ring' };
+    if (isBeside) {
+      // Around the widest place of something uneven, the normals can favor either side. The outline encloses the smaller one.
+      [axis, y] = [scale(axis, -1), scale(y, -1)];
+      const other = near();
+      if (other.closes && other.areaMm2 < view.areaMm2) view = other;
+      if (isPart(view) && below > BELOW.other) return { outline, across: 'ring' };
+    }
+  } else {
+    if (tissue === 'brain' ? below > BELOW.brain && isBeside : below > BELOW.other) return { outline, across: 'ring' };
+    // It cuts deep furrows off. Straight down, they belong to it.
+    view = fenced(FAR_MM);
+    if (!view.closes) return { outline, across: view.deep ? 'deep' : 'open' };
+    if (view.goesOn) return { outline, across: 'ring' };
+  }
   const hasCavities = ['skin', 'bone', 'dura'].includes(tissue);
   return hasCavities && view.roofMm2 > view.areaMm2 * SPECK ? { outline, across: 'folded' } : { outline, areaMm2: view.areaMm2 };
 }

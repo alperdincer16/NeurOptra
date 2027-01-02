@@ -68,7 +68,9 @@ The numbers for MR belong to commit 50e92b0 and those for CT to 927ef2d, unless 
 scripts that made these comparisons are not in the repository. The numbers can therefore not be repeated
 with one command yet. Since 50e92b0, pieces of the brain below 0.1 ml that hang on nothing are left out. In the
 two public scans that were compared before and after, these were six and ten pieces of a few voxels, less than
-0.01 % of the volume. The upright start of the average head, described below, came later as well.
+0.01 % of the volume. The upright start of the average head and the search in other directions, described below,
+came later as well. With right headers, this search left the average head where it was in all 26 public series of the
+table that were laid again.
 
 ## How the masks are made
 
@@ -318,6 +320,8 @@ On a computer with four cores that other programs used as well. Memory is the ma
 | T1 with slices of 6 to 6.6 mm (4 series, commit 927ef2d) | 16 to 24 s | 13 to 17 s | 1.1 GB |
 | CT, all structures (7 series, commit 927ef2d) | 9 to 34 s | 9 to 27 s | 2.1 GB |
 | MR angiogram, arteries (17 series) | 9 to 88 s | not measured | 1.9 GB |
+
+Where the average head fits an MR only weakly, the search in other directions takes one to two minutes more.
 
 ## What is not offered
 

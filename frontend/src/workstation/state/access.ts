@@ -7,7 +7,7 @@ import { buildToolMesh } from '@/lib/geometry/tools';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { corridorSolids, type Corridor } from '@/lib/surgery/corridor';
 import { add, along, cross, dot, invertAffine, normalize, scale, sub, transformPoint } from '@/lib/vec';
-import { dispose, live, setGhost } from '../engine/live';
+import { dispose, live, placeAt, setGhost } from '../engine/live';
 import { bvhOf } from '../engine/mesh-prep';
 import { solidMaterial } from '../engine/scene-renderer';
 import { joinMeshes, shadedGeometry } from '../engine/shapes';
@@ -24,11 +24,7 @@ import { view } from './view';
 const glass = (mesh: MeshData, color: string, opacity: number, matrix?: number[]): THREE.Object3D => {
   const object = new THREE.Mesh(shadedGeometry(mesh), solidMaterial(color, { opacity, material: 'matte' }));
   object.frustumCulled = false;
-  if (matrix) {
-    object.matrixAutoUpdate = false;
-    object.matrix.fromArray(matrix);
-  }
-  return object;
+  return matrix ? placeAt(object, matrix) : object;
 };
 
 // ---------------------------------------------------------------- corridor

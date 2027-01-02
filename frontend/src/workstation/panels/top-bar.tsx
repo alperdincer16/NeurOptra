@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Button, IconButton, Menu, Segmented, Tooltip, toast, type MenuItem } from '@/components/ui';
 import { chooseTheme } from '@/lib/preferences';
@@ -214,6 +214,21 @@ export const ToolBar = () => (
   </section>
 );
 
+/** Where there is no room for the names of all tools, only the chosen one keeps its name. Nothing is drawn in between. */
+function useNames(bar: RefObject<HTMLElement | null>, tools: string) {
+  useLayoutEffect(() => {
+    const row = bar.current;
+    if (!row) return;
+    const fit = () => {
+      row.dataset.names = 'all';
+      if (row.scrollWidth > row.clientWidth) row.dataset.names = 'chosen';
+    };
+    const observer = new ResizeObserver(fit); // calls it at once as well
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [bar, tools]);
+}
+
 function Tools() {
   const { mode, tool } = useView(useShallow((s) => ({ mode: s.mode, tool: s.tool })));
   const readOnly = useCase((s) => s.readOnly);
@@ -222,12 +237,13 @@ function Tools() {
   const bar = useRef<HTMLDivElement>(null);
   const small = useSmallWindow();
   const right = useUi((s) => s.panels.right);
+  useNames(bar, tools.map((t) => t.id).join());
   // The chosen tool stays in sight, also when the button for its settings takes room beside it.
   useEffect(() => {
     if (tool !== 'navigate') bar.current?.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [tool, small, right]);
   return (
-    <div ref={bar} role="toolbar" aria-label="Tools" className="scroll-slim flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2">
+    <div ref={bar} role="toolbar" aria-label="Tools" className="group/tools scroll-slim flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2">
       {groups.map((group, i) => (
         <div key={group[0].group} className="flex shrink-0 items-center gap-0.5">
           {i > 0 && <span className="mx-1.5 h-5 w-px bg-line" />}
@@ -249,7 +265,7 @@ function Tools() {
                   )}
                 >
                   <t.icon size={16} aria-hidden />
-                  {wide && <span>{t.label}</span>}
+                  {wide && <span className={clsx(tool !== t.id && 'group-data-[names=chosen]/tools:hidden')}>{t.label}</span>}
                 </button>
               </Tooltip>
             );

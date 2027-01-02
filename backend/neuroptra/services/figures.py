@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import product
 from typing import Any
 
 from sqlalchemy import select
@@ -279,23 +280,29 @@ def _taken_out(
 ) -> list[set[Piece]]:
     """What the operations have taken out by the end of each step. Those of the steps before it count, and of
     the steps that it was made from, wherever these are now. An operation takes out what the surfaces had that
-    it removed, but not what another surface of its step has then. A merge takes out nothing."""
+    it removed, but not what another surface of its step has then. A merge takes out nothing.
+
+    A surface can have been exchanged by hand after the operation, or used up by a later one. So those count
+    that the step has at its end and those that it had at its start. Where nothing tells what these were,
+    nothing tells what was taken out, either."""
     taken: dict[str, set[Piece]] = {}
     for step in content.steps:
         out = taken.setdefault(step.id, set())
-        shown = {item.mesh_id: item.version_id for item in step.objects}
+        shown: dict[str, str | None] = {item.mesh_id: item.version_id for item in step.objects}
+        began = dict(step.began_with)
         for operation in step.operations:
             for name, version in operation.chosen:
                 if version := version or (meshes[name].current_version_id if name in meshes else None):
-                    shown[name] = version
-            for change in operation.changes:
+                    shown[name] = began[name] = version
+            for state, change in product((shown, began), operation.changes):
                 if change.after:
-                    shown[change.mesh_id] = change.after
+                    state[change.mesh_id] = change.after
                 else:
-                    shown.pop(change.mesh_id, None)
-            if operation.type == "merge":
+                    state.pop(change.mesh_id, None)
+            if operation.type == "merge" or None in began.values():
                 continue
-            beside = [piece for name, version in shown.items() for piece in has(name, version)]
+            both = {*shown.items(), *began.items()}
+            beside = [piece for name, version in both for piece in has(name, version)]
             removed = [change for change in operation.changes if change.before and not change.after]
             gone = {piece for change in removed for piece in has(change.mesh_id, change.before)}
             parts = {one for one in known if any(one[: len(piece)] == piece for piece in gone)}
@@ -350,8 +357,8 @@ def resections(
         for step in content.steps
     ]
     known = set[Piece]().union(*inside)
-    for change in (c for step in content.steps for operation in step.operations for c in operation.changes):
-        known.update(*(has(change.mesh_id, version) for version in (change.before, change.after) if version))
+    for operation in (operation for step in content.steps for operation in step.operations):
+        known.update(*(has(mesh_id, version) for mesh_id, version in operation.versions))
     taken = _taken_out(content, by_id, has, known)
     shown = [_parts(step, by_id, recorded, has) for step in content.steps]
     first = shown[0]

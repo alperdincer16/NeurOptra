@@ -18,11 +18,11 @@ import { methodBehind } from '../state/kept';
 import { beforeFolding, compareWith, fromVersion, hasWallsInside, heatScale, isComplete, showHeat, TOLERANCE_MM, useMeasures, useSize, type Size } from '../state/measures';
 import {
   checkKey, checkSurface, closeMesh, combineMeshes, deleteRegion, extrudeRegion, fillMeshHoles, findings, flipNormals, mergeMeshes, remeshMesh, repairMesh, resetToReconstruction, restoreVersion, separateParts, separateRegion, simplifyMesh,
-  smoothMesh, subdivideMesh, surfaceToMask, thickenMesh, VOLUME_TOLERANCE, type BooleanKind,
+  smoothMesh, staysInStep, subdivideMesh, surfaceToMask, thickenMesh, VOLUME_TOLERANCE, type BooleanKind,
 } from '../state/mesh-tools';
 import { baseVersion, canCorrect, meshOptions, useBusy } from '../state/operations';
 import { currentSurfaceFor, focusOn, reserveMesh, setLocked, setObject, takeCurrentSurface, toggleIsolate } from '../state/objects';
-import { changeData, isSimulated, localVersions, usePlan, useStage } from '../state/plan';
+import { changeData, isSimulated, localVersions, stageObjectOf, usePlan, useStage } from '../state/plan';
 import { referencedIds } from '../state/plan-data';
 import { whyNotChange, whyNotCorrect } from '../state/protected';
 import { goToReview } from '../state/review';
@@ -338,9 +338,12 @@ function CombineTools({ mesh, why }: { mesh: Mesh; why: string | null }) {
   const others = meshOptions().filter((o) => o.id !== mesh.id);
   const [other, setOther] = useState<string | null>(null);
   const chosen = others.some((o) => o.id === other) ? other : null;
-  const combine = (kind: BooleanKind, label: string, description: string) => (
-    <Tooltip title={label} description={description}><Button size="sm" disabled={working || !chosen || (!!why && kind !== 'union')} onClick={() => void combineMeshes(chosen!, kind)}>{label}</Button></Tooltip>
-  );
+  const second = chosen ? stageObjectOf(chosen) : undefined;
+  const combine = (kind: BooleanKind, label: string, description: string) => {
+    const inStep = !!second && staysInStep(kind, second);
+    const more = inStep && kind !== 'union' ? ' The second structure is simulated, so the result belongs to this step only.' : '';
+    return <Tooltip title={label} description={description + more}><Button size="sm" disabled={working || !chosen || (!!why && !inStep)} onClick={() => void combineMeshes(chosen!, kind)}>{label}</Button></Tooltip>;
+  };
   return (
     <Section title="Separate and combine" id="ws-combine" defaultOpen={false}>
       <div className="space-y-2">

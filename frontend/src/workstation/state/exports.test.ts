@@ -109,6 +109,18 @@ describe('the place of a piece that a step has made', () => {
     expect(places({}, left)).toEqual(['changed', 'known']);
     expect(places({}, { outdated: true })).toEqual(['changed', 'changed']); // the mask of both
   });
+
+  it('is that of its structure when that had been built in several places before, for nothing tells in which of them it was cut', () => {
+    const piece = { original_version: { id: 'piece-v1', quality: { cut_from: { series_id: 'ct', places: [[], []] } } } as unknown as Mesh['original_version'] };
+    expect(places(piece)).toEqual(['known', 'known']);
+    // The images lie in the first of these places again, and the piece may have been cut in the second
+    expect(places(piece, left)).toEqual(['changed', 'changed']);
+    expect(places({ ...piece, ...left }, left)).toEqual(['changed', 'changed']);
+    // The plan began with the first surface, and the case has the second
+    changeStage('Began', (stage) => ({ ...stage, objects: stage.objects.map((o) => (o.mesh_id === 'skull' ? { ...o, version_id: 'skull-v0' } : o)) }));
+    useCase.setState((s) => ({ meshes: s.meshes.map((m) => ({ ...m, outdated: false, left_behind: false })) }));
+    expect(exportable('step', currentStage()).map((item) => item.place)).toEqual(['earlier', 'earlier']);
+  });
 });
 
 describe('structures that leave the case while the plan is stored', () => {

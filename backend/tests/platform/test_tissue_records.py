@@ -624,6 +624,83 @@ def test_a_tumor_is_not_resected_when_it_is_removed_because_another_surface_has_
     assert left_in(rows_of(both)) == ["2 | Falx tumor | 8.0", "2 | Second tumor | 0"]
 
 
+def united(mesh: dict[str, Any], version: str, with_: str) -> dict[str, Any]:
+    """An operation that puts another structure into a surface as well, and leaves that in the step."""
+    before = mesh["original_version"]["id"]
+    change = {"mesh_id": mesh["id"], "before_version_id": before, "after_version_id": version}
+    return operation("optimize", f"Unite {with_} with {mesh['name']}", {}, [], [change])
+
+
+def test_a_tumor_is_not_resected_when_the_surface_that_had_it_as_well_is_exchanged_later(both):
+    """The second one was removed in the step after the one in which the first one had got it, and then the
+    first one was reset: the second one was "100% resected"."""
+    names = (both.tumor["id"], both.second["id"])
+    first, second, last = both.data["stages"]
+    whole = both.made(both.tumor, 22.5, record(*names))
+    rest = both.made(both.tumor, 10, record(names[0]))
+    second["operations"] = [united(both.tumor, whole, "Second tumor")]
+    second["objects"] = [both.shows(both.tumor, whole), both.shows(both.second), both.shows(both.edema)]
+    last["operations"] = [taken_out(both.second)]
+    last["objects"] = [both.shows(both.tumor), both.shows(both.edema)]
+    last["based_on"] = {"stage_id": second["id"], "updated_at": second["updated_at"]}
+    last["adjusted"] = [{"mesh_id": names[0], "reset": True}]
+    twice, rows = "2 | Falx tumor and Second tumor | ", ["3 | Falx tumor | 8.0", "3 | Second tumor | "]
+    assert left_in(rows_of(both)) == [twice, *rows]
+    text = text_of(both, "pdf", "stages")
+    assert f"1.00 mL originally, what is left is not known: {MISSING}" in text and "100%" not in text
+    # What is made of the exchanged surface says nothing of the one that was there before
+    reset = {"mesh_id": names[0], "before_version_id": both.tumor["original_version"]["id"]}
+    debulked = operation("resection", "Debulk Falx tumor", {}, [], [reset | {"after_version_id": rest}])
+    last["operations"].append(debulked | {"hand": [{"mesh_id": names[0], "reconstruction": True}]})
+    last["objects"][0] = both.shows(both.tumor, rest)
+    marks = last.pop("adjusted")
+    rows = ["3 | Falx tumor | 4.0", "3 | Second tumor | "]
+    assert left_in(rows_of(both)) == [twice, *rows]
+    # Nothing tells what the step began with once the one that it was made from has changed, or is gone
+    second["objects"], second["updated_at"] = first["objects"], "2026-07-01T12:00:00.000Z"
+    assert left_in(rows_of(both)) == rows
+    both.data["stages"] = [first, last]
+    assert left_in(rows_of(both)) == [row.replace("3 |", "2 |") for row in rows]
+    last["operations"], last["objects"][0] = last["operations"][:1], both.shows(both.tumor)
+    assert left_in(rows_of(both)) == ["2 | Falx tumor | 8.0", "2 | Second tumor | 0"]
+    last["adjusted"] = marks
+    assert left_in(rows_of(both)) == ["2 | Falx tumor | 8.0", "2 | Second tumor | "]
+    # The operations tell it where one of them has worked on that surface
+    mixed = both.made(both.tumor, 21, record(names[0], other=True))
+    last["operations"].insert(0, united(both.tumor, mixed, "Edema"))
+    assert left_in(rows_of(both)) == ["2 | Falx tumor | 8.0", "2 | Second tumor | 0"]
+
+
+def test_a_tumor_is_not_resected_when_the_surface_that_had_it_as_well_is_used_up(both):
+    """All in one step: the edema got the first one as well and was removed. Then the first one was merged
+    into the second one, and that one was reset: the first one was "100% resected"."""
+    names = (both.tumor["id"], both.second["id"])
+    last = both.data["stages"][2]
+    mixed = both.made(both.edema, 20, record(names[0], other=True))
+    whole = both.made(both.second, 22.5, record(*reversed(names)))
+    merged = both.merge(both.second, whole)
+    merged["changes"] = [*merged["changes"][1:], *taken_out(both.tumor)["changes"]]
+    last["operations"] = [united(both.edema, mixed, "Falx tumor"), taken_out(both.edema, mixed), merged]
+    last["objects"] = [both.shows(both.second)]
+    last["adjusted"] = [{"mesh_id": names[1], "reset": True}]
+    assert left_in(rows_of(both)) == ["3 | Falx tumor | ", "3 | Second tumor | 1.0"]
+
+
+def test_a_tumor_is_not_resected_when_only_a_choice_by_hand_tells_that_another_surface_had_it(both):
+    """The united surface was chosen by hand in the step, and the one was deleted that had made it. The table
+    said "100% resected", and the workstation that it is not known."""
+    names = (both.tumor["id"], both.second["id"])
+    last = both.data["stages"][2]
+    whole = both.made(both.tumor, 22.5, record(*names))
+    removed = taken_out(both.second)
+    last["operations"] = [removed | {"hand": [{"mesh_id": names[0], "version_id": whole}]}]
+    last["objects"] = [both.shows(both.tumor), both.shows(both.edema)]
+    last["adjusted"] = [{"mesh_id": names[0], "reset": True}]
+    assert left_in(rows_of(both)) == ["3 | Falx tumor | 8.0", "3 | Second tumor | "]
+    told = both.browser.get(f"/plans/{both.plan['id']}").json()["tissue"]
+    assert told[whole] == record(*names)
+
+
 def test_an_operation_tells_nothing_of_the_steps_before_it(both):
     """Both were taken out together in step 3. Then step 2, which had merged them, was set back to the
     anatomy: the second one was "100% resected" there, although nothing is done to it in that step."""

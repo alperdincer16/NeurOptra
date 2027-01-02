@@ -89,6 +89,15 @@ describe('the plans of a case in one table', () => {
     expect(Object.keys(row('tumor-v1', RETRACTION))).not.toContain('Tissue removed');
   });
 
+  it('keeps the columns for what is left of a tumor where that is not known, and says why', () => {
+    const aspiration: Partial<Operation> = { type: 'resection', changes: [{ mesh_id: 'tumor', before_version_id: 'tumor-v1', after_version_id: 'rest' }] };
+    row('tumor-v1', aspiration);
+    // What the step shows is not tumor for sure, as when a surface of something else was merged into it
+    useTissue.setState({ known: { 'tumor-v1': { scale: 1, tumors: ['tumor'], other: false }, rest: { scale: 1, tumors: [], other: true } } });
+    const { 'Extent of resection': extent, 'Residual tumor': residual } = cells();
+    expect([extent, residual]).toEqual([expect.objectContaining({ text: '–' }), expect.objectContaining({ text: '–' })]);
+  });
+
   it('marks the tissue removed when the slit of a retraction is missing from it', () => {
     const corticectomy: Partial<Operation> = { type: 'corridor', metrics: [{ key: 'removed:brain', label: '', value: 5, unit: 'mL', basis: 'simulated' }] };
     expect(row('tumor-v2', corticectomy, RETRACTION)).toMatchObject({ 'Tissue removed': { text: '5.00 mL', inexact: true, marked: false }, 'Extent of resection': { inexact: false, marked: true } });

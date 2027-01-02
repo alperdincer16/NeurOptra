@@ -25,7 +25,7 @@ import { whyNotChange, whyNotEverywhere } from './protected';
 import { CHANGED, objectIn, sayWhere, stageNow, stepHere, stillShown, type Shown } from './target';
 import { heldBy, heldOn, NO_TISSUE, overlapping, type Held } from './tissue';
 import { useUi } from './ui';
-import { view } from './view';
+import { setView, view } from './view';
 import { mainScene } from '../views/panes';
 
 export interface MeshChange {
@@ -392,6 +392,10 @@ export async function commit(type: string, outcome: OperationResult, stageId = c
   const next = withResult(into, type, result, stored);
   if (currentStage().id === stageId) clearLive();
   putStep(result.label, next, stageId);
+  // What a structure was divided into stays in view when that was shown alone.
+  const { isolated } = view();
+  const parts = stored.created.filter((_, i) => isolated?.includes(result.created?.[i]?.partOf ?? ''));
+  if (isolated && parts.length) setView({ isolated: [...isolated, ...parts.map((part) => part.mesh_id)] });
   return next;
 }
 

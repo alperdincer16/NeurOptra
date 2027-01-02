@@ -13,7 +13,7 @@ import { TRANSFERS, type TransferKey } from '../engine/transfer';
 import { gridOf, sliceRange, slideByKey, toSlice } from '../engine/volume';
 import { useCase } from '../state/case';
 import { usePlan, useStage } from '../state/plan';
-import { readPlan } from '../state/show-plan';
+import { readAsOpened } from '../state/show-plan';
 import { isOtherActive, setView, SLICE_KINDS, sliceAxes, toggleSingle, useView, view, type PaneKind, type SliceKind } from '../state/view';
 import { ScenePane } from './scene-pane';
 import { compareSeries, countingDirection, SlicePane } from './slice-pane';
@@ -270,17 +270,18 @@ function CompareStages({ alone = false }: { alone?: boolean }) {
   const plans = useCase((s) => s.plans);
   const [other, setOther] = useState<{ planId: string; data: PlanData | null; error: boolean } | null>(null);
   const otherId = reference?.planId && reference.planId !== meta.id ? reference.planId : null;
+  const caseId = useCase((s) => s.case?.id);
   useEffect(() => {
-    if (!otherId) return;
+    if (!otherId || !caseId) return;
     let live = true;
-    readPlan(otherId).then(
-      (plan) => live && setOther({ planId: otherId, data: plan.data, error: false }),
+    readAsOpened({ id: otherId, case_id: caseId }).then(
+      ({ data }) => live && setOther({ planId: otherId, data, error: false }),
       () => live && setOther({ planId: otherId, data: null, error: true }),
     );
     return () => {
       live = false;
     };
-  }, [otherId]);
+  }, [otherId, caseId]);
   const pool = otherId ? (other?.planId === otherId ? (other.data?.stages ?? []) : []) : stages;
   const chosen = pool.find((s) => s.id === reference?.stageId) ?? (otherId ? pool.at(-1) : pool[Math.max(0, stages.indexOf(stage) - 1)]);
   const planName = otherId ? (plans.find((p) => p.id === otherId)?.name ?? 'Plan') : null;

@@ -556,7 +556,7 @@ def _volume(job: _Job, raw: RawImage) -> Volume:
                 )
             )
     names = [str(sidecar.get(key) or "") for key in ("SeriesDescription", "ProtocolName")]
-    vessels = sequence in ("CTA", "MRA", "MRV", "SWI")
+    vessels = not {"CTA", "MRA", "MRV", "SWI"}.isdisjoint((sequence, sequence_from_text(names[1])))
     if is_projection(f"{stem} {names[0]}", as_strings(sidecar.get("ImageType")), vessels=vessels):
         metadata["role"] = "projection"
         warnings.append(projection_warning(metadata.get("slice_thickness_mm")))

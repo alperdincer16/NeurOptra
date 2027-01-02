@@ -33,6 +33,15 @@ export async function readPlan(planId: string): Promise<Plan> {
   return plan;
 }
 
+/**
+ * A stored plan as it is once it is open: every step has what the case got since, such as a second tumor, and steps that began
+ * with another surface than the one before them shows are marked. Nothing is stored. `meshes`: those of the case and of this plan.
+ */
+export async function readAsOpened({ id, case_id }: Pick<Plan, 'id' | 'case_id'>): Promise<{ data: PlanData | null; meshes: Mesh[] }> {
+  const [{ data }, meshes] = await Promise.all([readPlan(id), api.meshes.list(case_id, id)]);
+  return { data: data && adoptMeshes(data, meshes), meshes };
+}
+
 /** Null stands for a new plan, which starts with the anatomy of the case. */
 export async function loadPlan(planId: string | null): Promise<LoadedPlan> {
   const here = new Set(useCase.getState().meshes.map((mesh) => mesh.id));

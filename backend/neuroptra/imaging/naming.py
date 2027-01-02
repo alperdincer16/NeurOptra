@@ -101,7 +101,10 @@ _T2 = re.compile(r"\bt2\w*")
 _FLAIR = re.compile(r"flair|\bt2f\b|\bdark\s?fluid\b")
 # The vein of Galen is the name of a malformation, and a name can say that the veins were suppressed. With
 # "sat" it does so only between words that are not saturated themselves: not in "FAT SAT VEINS"
-_NOT_SATURATED = r"(?:tof|mra|angio\w*|pca?|ax\w*|tra\w*|cor\w*|sag\w*|with|w|mit|and|und|plus|\d\w*)"
+_NOT_SATURATED = (
+    r"(?:tof|mra|angio\w*|pca?|ax\w*|tra\w*|cor\w*|sag\w*|with|w|mit|and|und|plus|\d\w*"
+    r"|neck|cow|carot\w*|mip|iso|p\d|band|pulse)"
+)
 _VENOUS = (
     rf"(?:(?<!\bno\s)(?<!\bsat\s)(?<!\bohne\s)(?<!\bwithout\s)|\b(?!{_NOT_SATURATED}\b)\w+\ssat\s)"
     r"(?:ven(?:o|ous|en)|veins|vein(?!\sof\b))"
@@ -305,6 +308,8 @@ _NOT_BEHIND = frozenset({"no", "not", "0", "excluded", "removed"})
 _HYPHEN = re.compile(r"[-\u2010-\u2015\u2212]+(?![ivx]+(?![a-z]))", re.IGNORECASE)
 # They join two words and say nothing when one of these was left out
 _JOINING = frozenset({"of", "and"})
+# A "not" before one of these is said of the word behind it: "not in frontal lobe"
+_BETWEEN = _JOINING | {"in", "at", "on", "the", "a", "near", "within", "into", "involving", "reaching"}
 # Tracts, vessels and areas. Not the optic radiation and the basilar and vertebral artery: with an initial
 # beside them, OR, BA and VA can be the names of people
 _BESIDE_A_SIDE = r"(?:af|uf|cc|cn|m1|s1)"
@@ -401,7 +406,14 @@ _OF_THE_SPINE = re.compile(
 
 
 _LETTERS = {"l": "left", "lt": "left", "lh": "left", "r": "right", "rt": "right", "rh": "right"}
+# The way in which something was moved, and not the side where it lies
+_SHIFT = re.compile(
+    r"(?:left|right)[\s_-]+(?:midline[\s_-]+)?shift|shift[\s_-]+(?:to[\s_-]+)?(?:the[\s_-]+)?(?:left|right)",
+    re.IGNORECASE,
+)
 _WHOLE = {"left": "left", "links": "left", "right": "right", "rechts": "right"}
+# Behind them "RT" is a treatment and not the right side
+_BEFORE_RADIOTHERAPY = frozenset({"pre", "post", "before", "after", "prior", "during", "vor", "nach"})
 
 
 def sides_in(name: str, beside: Callable[[str], bool]) -> list[str]:
@@ -411,7 +423,8 @@ def sides_in(name: str, beside: Callable[[str], bool]) -> list[str]:
     apart from the technical terms. In "spinal tumor L 5" it is a level, and the "L spine" is the lumbar one.
     There are two sides if the name tells both: "Tumor R and L".
     """
-    name = re.sub(r"([a-z]{2})([A-Z])", r"\1 \2", name[:_LONGEST])  # "TumorLeft", but not "rTumor"
+    name = _SHIFT.sub(" ", name[:_LONGEST])
+    name = re.sub(r"([a-z]{2})([A-Z])", r"\1 \2", name)  # "TumorLeft", but not "rTumor"
     words = [word for part in _SEPARATORS.split(name) if (word := part.strip("-."))]
     numbered = [i for i, pair in enumerate(pairwise(words)) if re.fullmatch("[Ll] [1-6]", " ".join(pair))]
     behind = [word for i in numbered for word in words[i + 2 :]]
@@ -423,13 +436,20 @@ def sides_in(name: str, beside: Callable[[str], bool]) -> list[str]:
 
     def is_known(part: list[str], index: int) -> bool:
         pairs = [" ".join(part[i : i + 2]).lower() for i in (index - 1, index) if i >= 0]
-        return is_vocabulary(part[index]) or any(map(_SAFE_PAIRS.fullmatch, pairs)) or beside(part[index])
+        # "mask_L_v2" and "ROI_1_R", but "L_2_mask" can be a vertebra
+        file = not level and not numbered and _OF_THE_FILE.fullmatch(part[index])
+        known = file or is_vocabulary(part[index]) or any(map(_SAFE_PAIRS.fullmatch, pairs))
+        return bool(known) or beside(part[index])
 
-    for part in (words, [] if level else inner):
+    for part in () if found else (words, [] if level else inner):  # "Tumor_left_RT"
         for i, word in enumerate(part):
             near = [j for j in (i - 1, i + 1) if 0 <= j < len(part)]
             spine = i + 1 < len(part) and part[i + 1].lower() == "spine"
-            if word.lower() in _LETTERS and near and not spine and all(is_known(part, j) for j in near):
+            treated = word.lower() == "rt" and i and part[i - 1].lower() in _BEFORE_RADIOTHERAPY
+            if word.lower() not in _LETTERS or not near or spine or treated:
+                continue
+            # FreeSurfer writes "lh.pial". Nobody writes initials in small letters
+            if word in ("lh", "rh") or all(is_known(part, j) for j in near):
                 found.append(word)
     sides: dict[str, str] = {}
     for word in found:
@@ -466,7 +486,7 @@ def clean_description(text: str) -> str:
             then = [
                 known
                 for known, other in zip(told[index + 1 :], plain[index + 1 :], strict=True)
-                if other not in _JOINING
+                if other not in _BETWEEN
             ]
             # They belong to a word that may not be shown. But "no IV contrast" must not become "contrast",
             # and a "no" at the end belongs to what is before it
@@ -503,7 +523,7 @@ def parts_in(text: str, label: str, beside: Callable[[str], bool]) -> list[str]:
     from the technical terms.
     """
     text = re.sub(r"contrast[\s_-]+(?=enhanc)", "", _spelled(text), flags=re.IGNORECASE)
-    read = [pair for pair in zip(*_read(_HYPHEN.sub(" minus ", text)), strict=True) if pair[0]]
+    read = [pair for pair in zip(*_read(_HYPHEN.sub(" minus ", text)), strict=True) if pair[0].strip("+&")]
     plain = [word.lower() for word, _ in read]
 
     def is_known(index: int, others: str) -> bool:

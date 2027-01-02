@@ -989,8 +989,17 @@ def _can_share_seconds(images: list[_Image]) -> bool:
     times = sorted({time for time, _ in taken})
     if not all(time.is_integer() for time in times) or all(b - a > 1 for a, b in pairwise(times)):
         return False
-    most = max(Counter(level for level, _ in images).values())
-    return len(times) != most or max(taken.values()) > 1
+    held = Counter(level for level, _ in images)
+    timed = [[image for image in images if _seconds(image[1]) == time] for time in times]
+    whole = [len({level for level, _ in one}) == len(held) for one in timed]
+    if all(whole) and len(times) == np.median(list(held.values())):
+        return False  # also if an image is there twice
+    if max(taken.values()) > 1:
+        return True
+    # Of a part of a series, the first volume lacks its first images and the last one its last images
+    numbers = [[frame.instance for _, frame in one] for one in timed]
+    part = max(numbers[0]) == max(numbers[1]) and min(numbers[-1]) == min(numbers[-2])
+    return len(times) != max(held.values()) and not (part and all(whole[1:-1]))
 
 
 def _whole_times(images: list[_Image]) -> dict[int, float]:
@@ -1057,13 +1066,22 @@ def _left_out(found: _Volumes) -> list[DataWarning]:
 def _incomplete(images: list[_Image], count: int) -> Stack:
     """One volume from a series without a whole one. What the header tells apart is not mixed."""
     together = _fullest(images, count, _MARKS)
-    volume = _one_each(together)
+    counted = _by_number(together) or {}
+    volumes: dict[int, list[_Image]] = {}
+    for image in together:
+        volumes.setdefault(counted.get(id(image[1]), 0), []).append(image)
+    ranges = {volume: [frame.turn for _, frame in part] for volume, part in volumes.items()}
+    # If the numbers begin within a volume, the first images at all positions are of two volumes
+    within = _apart(ranges) and (min(map(min, ranges.values())) - 1) % count
+    likely = max(volumes.values(), key=len)
+    volume = _one_each(likely if within and len(likely) == count else together)
     rest = len(images) - len(volume)
     if len(together) > len(volume):
         code = "extra_images"
         text = (
             "Positions of this series hold different numbers of images, and the header does not say which of "
-            f"them belong together. One image per position was kept. Images left out: {rest}."
+            "them belong together. One image per position was kept, and these can be of two points in time. "
+            f"Images left out: {rest}."
         )
     else:
         code = "incomplete_frames"

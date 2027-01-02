@@ -41,7 +41,7 @@ export function selectMesh(meshId: string | null): void {
 }
 export function toggleIsolate(meshId: string): void {
   const { isolated } = view();
-  const next = isolated?.length === 1 && isolated[0] === meshId ? null : [meshId];
+  const next = isolated?.includes(meshId) ? null : [meshId];
   if (next && !stageObjectOf(meshId)?.visible) setVisible([meshId], true);
   setView({ isolated: next });
   // The others showed where it is. Alone and outside the picture, it would leave an empty view.

@@ -581,6 +581,73 @@ describe('a tumor that is not in the step any more', () => {
     expect(said()[0]).toEqual(lost('Tumor', 8));
   });
 
+  it('was not resected when the surface that had it as well is exchanged after it was removed, or used up', async () => {
+    const unite = addStep('Unite');
+    await combineMeshes('second', 'union');
+    const later = addStep('Later');
+    await removeObject('second');
+    expect(said()).toEqual([['Tumor and Second', 9, 9]]);
+    resetToReconstruction('tumor');
+    expect(said()).toEqual([['Tumor', 8, 8], lost('Second', 1)]);
+    // What is made of the exchanged surface says nothing of the one that was there before.
+    await debulk();
+    const left = round(ml(shape(shownNow().version_id)));
+    expect(said()).toEqual([['Tumor', 8, left], lost('Second', 1)]);
+    addStep('Closure');
+    expect(said()).toEqual([['Tumor', 8, left], lost('Second', 1)]);
+
+    // Nothing tells what the step began with once the one that it was made from has changed, or is gone.
+    showStep(unite.id);
+    resetToReconstruction('tumor');
+    expect(said(planData().stages.find(({ id }) => id === later.id))).toEqual([['Tumor', 8, left], lost('Second', 1)]);
+    changeData('Delete step', (data) => removeStage(data, unite.id));
+    expect(said(planData().stages.find(({ id }) => id === later.id))).toEqual([['Tumor', 8, left], lost('Second', 1)]);
+
+    // All in one step
+    await openBench(PARTS, MESHES);
+    choose('edema');
+    await combineMeshes('tumor', 'union');
+    await removeObject('edema');
+    choose('second');
+    await mergeMeshes('tumor');
+    resetToReconstruction('second');
+    expect(said()).toEqual([lost('Tumor', 8), ['Second', 1, 1]]);
+  });
+
+  it('was resected when no surface had it as well, also when one is exchanged by hand or the step before has changed', async () => {
+    for (const exchanged of [false, true]) {
+      await openBench(PARTS, MESHES);
+      const before = addStep('Before');
+      addStep('Resection');
+      if (exchanged) await combineMeshes('edema', 'union');
+      await removeObject('second');
+      if (exchanged) resetToReconstruction('tumor');
+      expect(said()).toEqual([['Tumor', 8, 8], ['Second', 1, 0]]);
+      showStep(before.id);
+      await removeObject('edema');
+      expect(said(planData().stages[2])).toEqual([['Tumor', 8, 8], ['Second', 1, 0]]);
+      changeData('Delete step', (data) => removeStage(data, before.id));
+      expect(said(planData().stages[1])).toEqual([['Tumor', 8, 8], ['Second', 1, 0]]);
+    }
+  });
+
+  it('was not resected when nothing but the choice before the operation tells that another surface had it', async () => {
+    await combineMeshes('second', 'union');
+    const [first, unite] = planData().stages;
+    const united = shownNow().version_id;
+    addStep('Later');
+    changeData('Without it', (data) => ({ ...data, stages: data.stages.map((s) => (s.id === unite.id ? { ...s, operations: [] } : s.id === first.id ? s : { ...s, objects: first.objects, based_on: null })) }));
+    await restoreVersion(version(united), 'tumor');
+    await removeObject('second');
+    resetToReconstruction('tumor');
+    changeData('Delete step', (data) => removeStage(data, unite.id));
+    expect(JSON.stringify(planData().stages.map((s) => [s.objects, s.operations.map(({ changes }) => changes)]))).not.toContain(united);
+    expect(said()).toEqual([['Tumor', 8, 8], lost('Second', 1)]);
+    // Its record is asked for like that of every other version that the plan names.
+    localVersions.delete(united);
+    expect(tumorsLeft(planData(), currentStage(), meshes()).unread).toEqual([{ meshId: 'tumor', versionId: united }]);
+  });
+
   it('was not resected before the step that took it out', async () => {
     const merge = addStep('Merge');
     await mergeMeshes('second');

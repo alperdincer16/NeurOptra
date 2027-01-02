@@ -5,7 +5,7 @@ import type { Matrix4Elements } from '@/lib/api/types';
 import type { MeshData } from '@/lib/geometry/mesh';
 import { solidMaterial } from '../engine/scene-renderer';
 import { shadedGeometry } from '../engine/shapes';
-import { clearLive, setGhost, setLive } from '../engine/live';
+import { clearLive, placeAt, setGhost, setLive } from '../engine/live';
 import * as THREE from 'three';
 import { session } from '../session';
 import { findMesh } from './case';
@@ -28,10 +28,8 @@ onFinalIds((map) => useCut.setState((s) => remapIds({ pending: s.pending, shape:
 
 const ghost = (mesh: MeshData, matrix: number[], color: string, opacity: number): THREE.Object3D => {
   const object = new THREE.Mesh(shadedGeometry(mesh), solidMaterial(color, { opacity, material: 'matte' }));
-  object.matrixAutoUpdate = false;
-  object.matrix.fromArray(matrix);
   object.frustumCulled = false;
-  return object;
+  return placeAt(object, matrix);
 };
 
 /** Shows what a cut leads to. `start`: where the structure was read that the parts were made from. */

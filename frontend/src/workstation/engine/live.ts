@@ -51,6 +51,13 @@ export function setLive(meshId: string, object: LiveObject | null): void {
   else live.objects.delete(meshId);
   redrawScenes();
 }
+/** Puts an object where a matrix says. Three.js goes on drawing it where it was unless it is told that the matrix is another one. */
+export function placeAt<T extends THREE.Object3D>(object: T, matrix: ArrayLike<number>): T {
+  object.matrixAutoUpdate = false;
+  object.matrix.fromArray(matrix);
+  object.matrixWorldNeedsUpdate = true;
+  return object;
+}
 export function setGhost(kind: 'solids' | 'glass', key: string, object: THREE.Object3D | null): void {
   const before = live[kind].get(key);
   if (before && before !== object) dispose(before);

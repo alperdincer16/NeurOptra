@@ -42,8 +42,11 @@ export function Plans() {
     };
   }, [plans, meta.id, tumors]);
   const valuesOf = (id: string) => (id === (meta.id ?? 'new') ? live : figures[id]);
-  // Columns that no plan has anything for would only be noise.
-  const columns = FIGURES.filter((f) => rows.some(({ id }) => { const values = valuesOf(id); return values && values !== 'failed' && values[f.key] !== undefined; }));
+  // Columns that no plan has anything for would only be noise. What is left of a tumor is not: where that is not known, the cell says why.
+  const columns = FIGURES.filter((f) => rows.some(({ id }) => {
+    const values = valuesOf(id);
+    return values && values !== 'failed' && (values[f.key] !== undefined || ((f.key === 'extent' || f.key === 'residual') && figureCell(f.key, values)));
+  }));
 
   return (
     <div className="scroll-slim h-full overflow-auto">

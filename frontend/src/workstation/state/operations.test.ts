@@ -15,13 +15,13 @@ import { toolById } from '../tools/types';
 import { editable, setSelection } from './edit';
 import { addStep, openBench, place, scenePane, showStep, structure } from './edit.fixtures';
 import { checkSurface, combineMeshes, mergeMeshes, restoreVersion, separateParts, separateRegion, smoothMesh } from './mesh-tools';
-import { duplicateObject, removeObject } from './objects';
+import { duplicateObject, removeObject, toggleIsolate } from './objects';
 import { busy, commit, defineOperation, pending, placeInStep, runOperation, updateFollowing, useBusy } from './operations';
 import { changeStage, currentStage, planData, undo } from './plan';
 import { applyCut, previewCut } from './cut';
 import { resect } from './surgery';
 import { setOptions } from './tool-options';
-import { setView } from './view';
+import { setView, view } from './view';
 
 vi.mock('../session', async (original) => {
   const bench = { current: null as unknown };
@@ -375,6 +375,35 @@ it('nothing is applied while the steps play: the step that would change is not o
   live.playback = null;
   expect(await runOperation(forgiving, { id: 'tumor' }, 'Changing')).toMatchObject({ label: 'Change' });
   expect(planData()).not.toBe(before);
+});
+
+describe('a structure that is shown alone', () => {
+  const divide = async () => {
+    setSelection(currentStage().objects.find((o) => o.mesh_id === 'tumor')!, { mode: 'face', elements: Uint32Array.of(0, 1, 2) });
+    await separateRegion();
+    return currentStage().objects.map((o) => o.mesh_id).find((id) => id !== 'tumor' && id !== 'nodule')!;
+  };
+
+  it('is still shown with all its parts when it was divided', async () => {
+    await openBench({ tumor, nodule });
+    toggleIsolate('tumor');
+    const part = await divide();
+    expect(view().isolated).toEqual(['tumor', part]);
+    // Another one that is made meanwhile stays hidden like the rest, and one click ends it from either part.
+    await duplicateObject('nodule');
+    expect(view().isolated).toEqual(['tumor', part]);
+    toggleIsolate(part);
+    expect(view().isolated).toBeNull();
+  });
+
+  it('is not joined by the parts of one that is hidden', async () => {
+    await openBench({ tumor, nodule });
+    toggleIsolate('nodule');
+    await divide();
+    expect(view().isolated).toEqual(['nodule']);
+    toggleIsolate('tumor');
+    expect(view().isolated).toEqual(['tumor']);
+  });
 });
 
 describe('the first step, which keeps the anatomy as it was reconstructed', () => {

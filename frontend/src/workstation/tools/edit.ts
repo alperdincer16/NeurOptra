@@ -10,7 +10,7 @@ import { selection as select } from '@/lib/geometry/selection';
 import { adoptTopology, topologyOf } from '@/lib/geometry/topology';
 import type { Sight } from '@/lib/surgery/sight';
 import { add, cross, dist, dot, frameMatrix, IDENTITY, invertAffine, isIdentity, multiply, normalize, perpendicular, scale, sub, transformDirection, transformPoint } from '@/lib/vec';
-import { live, setGhost, setLive } from '../engine/live';
+import { live, placeAt, setGhost, setLive } from '../engine/live';
 import { bvhOf } from '../engine/mesh-prep';
 import { boundingSphere, isClipped, LiveSurface, solidMaterial } from '../engine/scene-renderer';
 import { shadedGeometry } from '../engine/shapes';
@@ -564,10 +564,8 @@ export async function showShape(): Promise<void> {
   if (!shape) return setGhost('glass', 'cutter', null);
   const mesh = await shapeMesh([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   const object = new THREE.Mesh(shadedGeometry(mesh), solidMaterial('#f0b44c', { opacity: 0.4, material: 'matte' }));
-  object.matrixAutoUpdate = false;
-  object.matrix.fromArray(useCut.getState().shape?.matrix ?? shape.matrix);
   object.frustumCulled = false;
-  setGhost('glass', 'cutter', object);
+  setGhost('glass', 'cutter', placeAt(object, useCut.getState().shape?.matrix ?? shape.matrix));
 }
 export function moveShape(matrix: Matrix4Elements): void {
   const { shape } = useCut.getState();

@@ -21,7 +21,7 @@ import { beganWith, isEstimated } from './kept';
 import { baseVersion } from './operations';
 import { currentStage, drawnFrom, isSimulated, localVersions, planData, usePlan } from './plan';
 import { referencedIds } from './plan-data';
-import { loadPlan, readPlan } from './show-plan';
+import { readAsOpened, readPlan } from './show-plan';
 import { ensureStored } from './sync';
 import { isTumorPart } from './tissue';
 import { SLICE_KINDS, view } from './view';
@@ -300,8 +300,8 @@ async function scenePicture(spec: PictureSpec, stage: PlanStage): Promise<Pictur
 async function comparedPlan(): Promise<KnownPlan | null | undefined> {
   const id = view().compareStage?.planId;
   if (!id || id === usePlan.getState().meta.id) return undefined;
-  const { plan, listed } = await loadPlan(id).catch(() => ({ plan: null, listed: null }));
-  return plan?.data && listed ? { data: plan.data, meshes: listed } : null;
+  const { data, meshes } = await readAsOpened({ id, case_id: caseId() }).catch(() => ({ data: null, meshes: [] }));
+  return data && { data, meshes };
 }
 /** What a picture of all panes measures in the resolution of the screen. Null when none can be seen. */
 export function panesSize(): { width: number; height: number } | null {

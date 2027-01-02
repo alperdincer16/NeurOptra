@@ -1,4 +1,4 @@
-"""The space that parts of a surface share.
+"""The space that parts of a surface share, or that one part fills twice because it runs into itself.
 
 The sum over the parts of a surface counts twice what two solids share, and so a solid inside of another
 one. What two cavities share it takes off twice. Parallel rays find both: the way of a ray through them is
@@ -38,19 +38,25 @@ def shared_volume(geometry: MeshGeometry) -> float | None:
     """How much more the sum over the parts of a closed surface is than the space inside, in mm³. None if that
     cannot be measured.
 
-    What two parts share counts once, what three share twice. What cavities share, or have outside of the
-    surface, makes it less. Parts that are inside out are turned for this, so what they take off the sum is
-    not in the result. In a surface that is inside out as a whole the result is the same. It is mostly less
-    than 0.1 % off, but more where small pieces lie far apart. A piece that is not as large as the distance
-    between two rays can be missed: 1/256 of what is searched.
+    What two parts share counts once, what three share twice, and the same goes for a part that runs into
+    itself. What cavities share, or have outside of the surface, makes it less. Parts that are inside out are
+    turned for this, so what they take off the sum is not in the result. In a surface that is inside out as a
+    whole the result is the same. It is mostly less than 0.1 % off, but more where small pieces lie far apart.
+    A piece that is not as large as the distance between two rays can be missed: 1/256 of what is searched.
     """
     points, faces = np.asarray(geometry.vertices, dtype=np.float64), geometry.faces
     if topology.signed_volume(points, faces) < 0:
         faces = faces[:, ::-1]
-    searched = _where_boxes_meet(points, faces)
-    if searched is None:
-        return 0.0
-    corners = np.array(np.meshgrid(*zip(*searched, strict=True))).reshape(3, -1).T
+    corners = points[faces].reshape(-1, 3)
+    if found := _shared_within((corners.min(axis=0), corners.max(axis=0)), points, faces):
+        return found
+    # A closer look at where two parts can share something: it can be too small for the rays through the whole
+    meet = _where_boxes_meet(points, faces)
+    return 0.0 if meet is None else _shared_within(meet, points, faces)
+
+
+def _shared_within(box: tuple[Points, Points], points: Points, faces: npt.NDArray[Any]) -> float | None:
+    corners = np.array(np.meshgrid(*zip(*box, strict=True))).reshape(3, -1).T
     turned = points @ _TURNED.T
     area = (corners @ _TURNED.T)[:, 1:]
     found = _search(turned, faces, area)

@@ -20,11 +20,11 @@ const keptOf = ({ original_version: first, current_version: current }: Source): 
 export const isUnnamed = (source: Source): boolean => !!keptOf(source)?.unnamed;
 /**
  * Whether a piece that a step has made says itself where it was cut. The structure behind it can have been built again at another place since, and the
- * piece did not go there. It does not say so where that structure had been built in several places before.
+ * piece did not go there. Where that structure had been built in several places before, it says only once its series has left all of them.
  */
-export const placesItself = ({ original_version: first }: Partial<Source>): boolean => {
+export const placesItself = ({ original_version: first, left_behind }: Partial<Source>): boolean => {
   const cut = first?.quality?.cut_from as { to_world?: unknown; places?: unknown; unnamed?: boolean } | undefined;
-  return !!(cut?.to_world || cut?.places || cut?.unnamed);
+  return !!(cut?.to_world || (cut?.places && left_behind) || cut?.unnamed);
 };
 /** The series that a surface belongs to, which can have been deleted since */
 export const seriesBehind = (source: Source, segmentations: Pick<Segmentation, 'id' | 'series_id'>[]): string | undefined =>
