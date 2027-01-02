@@ -344,7 +344,7 @@ describe('the drill once it is through', () => {
     expect(currentStage().operations).toHaveLength(1);
     // Beside the hole there is bone to drill, and a step later also behind it.
     setView({ hint: null });
-    await press(scenePane([0, 0, 420], [0, 0, 0]).at([4, 0, 85]), 2);
+    await press(scenePane([0, 0, 420], [0, 0, 0]).at([4, 0, 85]), 5);
     expect(volumeMl(shown())).toBeLessThan(left - 0.005);
     expect(view().hint).toMatch(/^Hold on the bone/);
     addStep('Deeper');
@@ -414,7 +414,7 @@ describe('the drill once it is through', () => {
     await open(0);
     // Everything above z = 0 is cut away: from above the inside of the skull base is seen.
     changeStage('Clip', (stage) => ({ ...stage, clips: [{ id: 'plane', name: 'Plane', normal: [0, 0, -1], constant: 0, enabled: true, scope: null }] as typeof stage.clips }));
-    await press(scenePane([0, 0, 420], [0, 0, 0]).at([0, 0, -78]), 3);
+    await press(scenePane([0, 0, 420], [0, 0, 0]).at([0, 0, -78]), 6);
     expect(view().hint).toMatch(/^Hold on the bone/);
     expect(bone()).toHaveLength(2);
     expect(bone()[0][1]).toBeCloseTo(78, 3);
@@ -442,7 +442,7 @@ describe('the drill once it is through', () => {
       // A second plane takes the near side away: then the far side is what the drill is put on.
       await open(0);
       clip([[0, 0, -1], 37.3], [[-1, 0, 0], 60]);
-      await press(from().pixel(400, 300), 3);
+      await press(from().pixel(400, 300), 6);
       expect(view().hint).toMatch(/^Hold on the bone/);
       expect(along()[0]).toEqual([expect.closeTo(85, 3), expect.closeTo(78, 3)]);
       expect(along()[1][0]).toBeLessThan(-79);
@@ -846,7 +846,7 @@ describe('the aspirator', () => {
     const both = mergeMeshes([icosphere(9, 8, [0, 45, 0]), icosphere(16, 8, [0, -20, 0])]);
     await openTumor(both);
     const pane = scenePane([0, 300, 0], [0, 0, 0]);
-    expect(await stroke(held(pane.at([0, 54, 0])))).not.toEqual([]);
+    expect(await stroke(held(pane.at([0, 54, 0]), 40))).not.toEqual([]);
     // In small circles over the far part, where the first press has opened the near one
     const circles = Array.from({ length: 40 }, (_, k) => pane.at([1.5 * Math.cos(k / 3), -4, 1.5 * Math.sin(k / 3)]));
     for (const press of [2, 3]) expect(await stroke(circles), `press ${press}`).toEqual([]);
@@ -860,7 +860,7 @@ describe('the aspirator', () => {
     const front = (): ToolPointer => scenePane([0, 300, 0], [0, 0, 0]).at([0, 20, 0]);
     for (const [radius, stops] of [[12, true], [3, false]] as const) {
       await openTumor(mergeMeshes([ball, flipped(icosphere(radius, 8))]));
-      await press(held(front(), 24));
+      await press(held(front(), 60));
       expect(view().hint === BEHIND, `${radius}`).toBe(stops);
       expect(left(), `${radius}`).toEqual(stops ? [[312, 320]] : []);
       drill.deactivate!();
@@ -868,9 +868,9 @@ describe('the aspirator', () => {
     await openTumor(ball);
     // A bore of 14 mm from the right through the middle, then from the front as far as into it
     setOptions('resect', { diameterMm: 14 });
-    await press(held(scenePane([300, 0, 0], [0, 0, 0]).at([20, 0, 0]), 24));
+    await press(held(scenePane([300, 0, 0], [0, 0, 0]).at([20, 0, 0]), 40));
     setOptions('resect', { diameterMm: 4 });
-    await press(held(front(), 30));
+    await press(held(front(), 40));
     expect(view().hint).toBe(BEHIND);
     expect(left()).toEqual([[307, 320]]);
   });
